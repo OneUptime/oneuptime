@@ -18,22 +18,46 @@
 //!
 //! Somebody who has no setting for the event yet gets one first, on the channels they had on
 //! for "Incident created", which breaches were sent through before.
+//!
+//! A job of its own tells them ([`TELL_OWNERS_OF_BREACH_JOB`]). It is queued in the transaction
+//! that marks the deadline as missed, and is tried again until each of them was told, once. Node
+//! marked it first and told them then, so what failed in between was told to nobody.
 
 use chrono::{DateTime, Utc};
+use futures::{stream, StreamExt};
+use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::metadata::find_table;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
-use ou_workers::executors::owner_notifications::{format_open_duration, resolve_resource_owners};
+use ou_workers::cron::HandlerError;
+use ou_workers::executors::owner_notifications::{
+    format_open_duration, owners_told, resolve_resource_owners, start_telling_owner,
+    DeliveryRowParams, OwnerDeliveryOutcome, Settled,
+};
+use ou_workers::executors::support::{failed, ExecutorDeps};
+use ou_workers::queues::QueueName;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, UserWhatsAppPayload, EVENT_INCIDENT_SLA_BREACHED,
 };
-use serde_json::{Map, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::time::Duration;
 use uuid::Uuid;
 
+/// The job that tells the incident's owners of a missed deadline.
+pub const TELL_OWNERS_OF_BREACH_JOB: &str = "IncidentSla:TellOwnersOfBreach";
+
+/// What the owners' `OwnerNotificationDelivery` rows call the notice.
+const SLA_BREACHED: &str = "IncidentSlaBreached";
+
+/// How many owners are told at the same time: one whose webhook is away holds up no other.
+const OWNERS_TOLD_AT_ONCE: usize = 10;
+
 /// Which deadline an incident missed (`IncidentSlaBreachType`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SlaBreachType {
     /// Nobody acknowledged it in time.
     Response,
@@ -299,160 +323,218 @@ pub fn breach_request(
     }
 }
 
-struct SlaBreachReadInput<'a> {
-    base_url: &'a str,
-    project_id: Uuid,
-    incident_id: Uuid,
-    breach_type: SlaBreachType,
-    deadline: Option<DateTime<Utc>>,
-    sla_rule_name: Option<String>,
-    now: DateTime<Utc>,
+/// A deadline an SLA missed, as the job that tells of it is handed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MissedDeadline {
+    pub(crate) incident_sla_id: Uuid,
+    pub(crate) breach_type: SlaBreachType,
+    pub(crate) deadline: Option<DateTime<Utc>>,
+    /// When it was found.
+    pub(crate) found_at: DateTime<Utc>,
 }
 
-/// The facts of `incident_id`'s breach, read as Node's job reads them; none when the
-/// incident is gone.
-async fn read_facts(
-    pool: &PgPool,
-    input: SlaBreachReadInput<'_>,
-) -> Result<Option<SlaBreachFacts>, sqlx::Error> {
-    let SlaBreachReadInput {
-        base_url,
-        project_id,
-        incident_id,
-        breach_type,
-        deadline,
-        sla_rule_name,
-        now,
-    } = input;
-    let row = sqlx::query(
-        r#"SELECT i."title", i."incidentNumber", i."incidentNumberWithPrefix",
-                  COALESCE(i."declaredAt", i."createdAt") AS "openedAt",
-                  p."name" AS "projectName",
-                  st."name" AS "stateName", st."color" AS "stateColor",
-                  sev."name" AS "severityName", sev."color" AS "severityColor"
-           FROM "Incident" i
-           LEFT JOIN "Project" p ON p."_id" = i."projectId"
-           LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId"
-           LEFT JOIN "IncidentSeverity" sev ON sev."_id" = i."incidentSeverityId"
-           WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
-    )
-    .bind(incident_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let text = |column: &str| row.try_get::<Option<String>, _>(column).ok().flatten();
-    Ok(Some(SlaBreachFacts {
-        breach_type,
-        deadline,
-        sla_rule_name,
-        incident_title: text("title").unwrap_or_default(),
-        incident_number: row.try_get("incidentNumber").ok().flatten(),
-        incident_number_with_prefix: text("incidentNumberWithPrefix"),
-        project_name: text("projectName").unwrap_or_default(),
-        current_state_name: text("stateName"),
-        current_state_color: text("stateColor"),
-        severity_name: text("severityName"),
-        severity_color: text("severityColor"),
-        opened_at: row.try_get("openedAt").ok().flatten(),
-        incident_view_link: format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}"),
-        now,
-    }))
-}
-
-/// `sendBreachNotification`: tells the incident's owners - the project's owners when it has
-/// none - that its SLA was breached, each on every channel they have on for the event. Never
-/// fails the job: a breach is recorded whether or not anyone could be told. How many were
-/// sent the notice.
-#[allow(clippy::too_many_arguments)]
-pub async fn tell_owners_of_breach(
-    pool: &PgPool,
-    notifications: &UserNotificationService,
-    base_url: &str,
-    project_id: Uuid,
-    incident_id: Uuid,
-    breach_type: SlaBreachType,
-    deadline: Option<DateTime<Utc>>,
-    sla_rule_name: Option<String>,
-    now: DateTime<Utc>,
-) -> usize {
-    let facts = match read_facts(
-        pool,
-        SlaBreachReadInput {
-            base_url,
-            project_id,
-            incident_id,
-            breach_type,
-            deadline,
-            sla_rule_name,
-            now,
-        },
-    )
-    .await
-    {
-        Ok(Some(facts)) => facts,
-        Ok(None) => return 0,
-        Err(error) => {
-            tracing::error!(%incident_id, %project_id, %error, "Could not read an incident to tell its owners of an SLA breach");
-            return 0;
+impl MissedDeadline {
+    /// The job that tells of it, to be queued with the write that marks it.
+    pub(crate) fn job(&self) -> JobWithRecord {
+        JobWithRecord {
+            queue: QueueName::Worker.as_str(),
+            idempotency_key: format!(
+                "incident-sla-breach-{}-{}",
+                self.incident_sla_id,
+                self.breach_type.as_str()
+            ),
+            payload: json!({ "jobName": TELL_OWNERS_OF_BREACH_JOB, "data": self }),
+            held_for: Duration::ZERO,
         }
+    }
+}
+
+/// A missed deadline, and what its owners are told of it.
+struct Breach {
+    missed: MissedDeadline,
+    project_id: Uuid,
+    incident_id: Uuid,
+    facts: SlaBreachFacts,
+}
+
+/// Runs the job: tells the incident's owners - the project's owners when it has none - each once,
+/// and on every channel they have on for the event. Fails when one of them could not be told, or
+/// what it takes not be read: the next try tells those. How many it told.
+pub(crate) async fn tell_owners(deps: &ExecutorDeps, payload: &Value) -> Result<u64, HandlerError> {
+    let data = payload.get("data").unwrap_or(payload);
+    let missed = MissedDeadline::deserialize(data).map_err(failed)?;
+    let pool = &deps.pool;
+    let breach = Breach::read(pool, &deps.public_base_url(), missed).await;
+    let Some(breach) = breach.map_err(failed)? else {
+        return Ok(0);
     };
-    let (owners, is_project_owners) = match resolve_resource_owners(
+    let (owners, are_project_owners) = resolve_resource_owners(
         pool,
-        project_id,
+        breach.project_id,
         "IncidentOwnerUser",
         "IncidentOwnerTeam",
         "incidentId",
-        incident_id,
+        breach.incident_id,
         true,
     )
     .await
-    {
-        Ok(owners) => owners,
-        Err(error) => {
-            tracing::error!(%incident_id, %project_id, %error, "Could not read whom to tell of an SLA breach");
-            return 0;
-        }
-    };
+    .map_err(failed)?;
 
-    let mut told = 0;
-    for user_id in owners {
-        let recipient = sqlx::query(
+    let notifications = &UserNotificationService::from_executor_deps(deps);
+    let started: Vec<_> = stream::iter(owners)
+        .map(|user_id| breach.tell(pool, notifications, user_id, are_project_owners))
+        .buffer_unordered(OWNERS_TOLD_AT_ONCE)
+        .collect()
+        .await;
+    let (told, not_told) = owners_told(started).await;
+    if told > 0 {
+        breach.note_when_told(deps).await.map_err(failed)?;
+    }
+    if not_told.is_empty() {
+        return Ok(told);
+    }
+    Err(failed(format!(
+        "{} of the owners of incident {} could not be told that it missed its SLA {} deadline: {}",
+        not_told.len(),
+        breach.incident_id,
+        missed.breach_type.as_str(),
+        not_told.join("; ")
+    )))
+}
+
+impl Breach {
+    /// Reads what the notice of `missed` says; none when the incident or its SLA is gone.
+    async fn read(
+        pool: &PgPool,
+        base_url: &str,
+        missed: MissedDeadline,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let row = sqlx::query(
+            r#"SELECT s."projectId", s."incidentId", r."name" AS "ruleName",
+                      i."title", i."incidentNumber", i."incidentNumberWithPrefix",
+                      COALESCE(i."declaredAt", i."createdAt") AS "openedAt",
+                      p."name" AS "projectName",
+                      st."name" AS "stateName", st."color" AS "stateColor",
+                      sev."name" AS "severityName", sev."color" AS "severityColor"
+               FROM "IncidentSla" s
+               JOIN "Incident" i ON i."_id" = s."incidentId" AND i."deletedAt" IS NULL
+               LEFT JOIN "IncidentSlaRule" r
+                 ON r."_id" = s."incidentSlaRuleId" AND r."deletedAt" IS NULL
+               LEFT JOIN "Project" p ON p."_id" = i."projectId"
+               LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId"
+               LEFT JOIN "IncidentSeverity" sev ON sev."_id" = i."incidentSeverityId"
+               WHERE s."_id" = $1 AND s."deletedAt" IS NULL"#,
+        )
+        .bind(missed.incident_sla_id)
+        .fetch_optional(pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let text = |column: &str| row.try_get::<Option<String>, _>(column);
+        let project_id: Uuid = row.try_get("projectId")?;
+        let incident_id: Uuid = row.try_get("incidentId")?;
+        Ok(Some(Self {
+            missed,
+            project_id,
+            incident_id,
+            facts: SlaBreachFacts {
+                breach_type: missed.breach_type,
+                deadline: missed.deadline,
+                sla_rule_name: text("ruleName")?,
+                incident_title: text("title")?.unwrap_or_default(),
+                incident_number: row.try_get("incidentNumber")?,
+                incident_number_with_prefix: text("incidentNumberWithPrefix")?,
+                project_name: text("projectName")?.unwrap_or_default(),
+                current_state_name: text("stateName")?,
+                current_state_color: text("stateColor")?,
+                severity_name: text("severityName")?,
+                severity_color: text("severityColor")?,
+                opened_at: row.try_get("openedAt")?,
+                incident_view_link: format!(
+                    "{base_url}/dashboard/{project_id}/incidents/{incident_id}"
+                ),
+                now: missed.found_at,
+            },
+        }))
+    }
+
+    /// Begins to tell one of the owners, unless they were told.
+    async fn tell(
+        &self,
+        pool: &PgPool,
+        notifications: &UserNotificationService,
+        user_id: Uuid,
+        is_project_owner: bool,
+    ) -> Result<Result<Settled, OwnerDeliveryOutcome>, sqlx::Error> {
+        let clock: Option<(Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT "timezone", "clockFormat" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(user_id)
         .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|row| SlaBreachRecipient {
-            timezone: row.try_get("timezone").ok().flatten(),
-            clock_format: row.try_get("clockFormat").ok().flatten(),
-            is_owner: !is_project_owners,
-        })
-        .unwrap_or(SlaBreachRecipient {
-            is_owner: !is_project_owners,
-            ..SlaBreachRecipient::default()
-        });
-        if let Err(error) =
-            UserNotificationService::ensure_incident_sla_breached_setting(pool, project_id, user_id)
-                .await
-        {
-            tracing::debug!(%user_id, %project_id, %error, "Could not make sure of a user's SLA breach notification setting");
-        }
-        let request = breach_request(&facts, &recipient, project_id, user_id, incident_id);
-        match notifications.send_user_notification(&request).await {
-            Ok(_) => told += 1,
-            Err(error) => tracing::warn!(
-                %incident_id,
-                %user_id,
-                %error,
-                "Telling an owner of an SLA breach failed"
-            ),
-        }
+        .await?;
+        let (timezone, clock_format) = clock.unwrap_or_default();
+        UserNotificationService::ensure_incident_sla_breached_setting(
+            pool,
+            self.project_id,
+            user_id,
+        )
+        .await?;
+        let recipient = SlaBreachRecipient {
+            timezone,
+            clock_format,
+            is_owner: !is_project_owner,
+        };
+        let request = breach_request(
+            &self.facts,
+            &recipient,
+            self.project_id,
+            user_id,
+            self.incident_id,
+        );
+        let row = DeliveryRowParams {
+            project_id: self.project_id,
+            kind: SLA_BREACHED,
+            resource_id: self.incident_id,
+            event_id: self.missed.incident_sla_id,
+            // An SLA has two deadlines, and each is told of once.
+            occurrence: match self.missed.breach_type {
+                SlaBreachType::Response => 1,
+                SlaBreachType::Resolution => 2,
+            },
+            user_id,
+            is_project_owner,
+            writes_feed: false,
+            now: Utc::now(),
+        };
+        Ok(start_telling_owner(pool, notifications, &row, &request).await)
     }
-    told
+
+    /// Writes on the SLA when its owners were first told of a deadline it missed.
+    async fn note_when_told(&self, deps: &ExecutorDeps) -> Result<(), sqlx::Error> {
+        let sla_id = self.missed.incident_sla_id;
+        let noted = sqlx::query(
+            r#"UPDATE "IncidentSla"
+               SET "breachNotificationSentAt" = NOW(), "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "breachNotificationSentAt" IS NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(sla_id)
+        .execute(&deps.pool)
+        .await?;
+        if noted.rows_affected() == 0 {
+            return Ok(());
+        }
+        if let Some(table) = find_table("IncidentSla") {
+            let project = Some(self.project_id.to_string());
+            let noted = ["breachNotificationSentAt"];
+            (deps.service)
+                .start_workflows_watching(table, sla_id, project, &noted)
+                .await;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
