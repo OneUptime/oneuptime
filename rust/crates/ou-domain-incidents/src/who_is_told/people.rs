@@ -18,9 +18,8 @@ const LIMIT_PER_PROJECT: i64 = 10_000;
 /// The row the server's settings are saved in (`ObjectID.getZeroObjectID()`).
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 
-/// The on-call rules a page of this kind runs (`getOnCallPageRuleType`): a person's rules for
-/// incidents or alerts, or - for the page of an episode a grouping rule opens - for incident or
-/// alert episodes.
+/// The on-call rules a page of this kind runs: a person's rules for incidents or alerts, or - for
+/// the page of an episode a grouping rule opens - for incident or alert episodes.
 pub fn page_rule_type(kind: RecordKind, is_episode: bool) -> &'static str {
     match (kind, is_episode) {
         (RecordKind::Incident, false) => "When incident on-call policy is executed",

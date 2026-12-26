@@ -9,7 +9,7 @@ use super::model::{RecordKind, Rule};
 use super::owners::{owner_rule_additions, OwnerRuleAdditions};
 use super::record_rules::{previewed, RecordRule};
 use crate::grouping::{EpisodeTemplates, EpisodeTexts, NamedAfter};
-use crate::rules::{columns_match, texts_meet};
+use crate::rules::{columns_match, texts_meet, DraftRuleRecord, PrivacyOfNew, RuleRecordKind};
 use crate::state::{DomainError, EpisodeKind};
 use ou_model_hooks::rule_criteria::validation_error;
 use serde_json::Value;
@@ -354,6 +354,32 @@ pub fn plan_new_episode(
         severity_id: severity_id.to_string(),
         label_ids,
     }
+}
+
+/// Whether the project's privacy rules make an episode private as its grouping rule opens it: what
+/// its create asks them, so rules that cannot be read make it private here too.
+pub(crate) async fn is_made_private(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: RecordKind,
+    episode: &PlannedEpisode,
+) -> bool {
+    let rules_about_it = match kind {
+        RecordKind::Incident => RuleRecordKind::IncidentEpisode,
+        RecordKind::Alert => RuleRecordKind::AlertEpisode,
+    };
+    let labels = episode.label_ids.iter();
+    let draft = DraftRuleRecord {
+        project_id,
+        title: episode.title.clone(),
+        description: episode.description.clone(),
+        severity_id: Uuid::parse_str(&episode.severity_id).ok(),
+        label_ids: labels.filter_map(|id| Uuid::parse_str(id).ok()).collect(),
+        ..DraftRuleRecord::default()
+    };
+    PrivacyOfNew::of_draft(pool, rules_about_it, draft)
+        .await
+        .is_private()
 }
 
 /// Gives an episode the labels its episode label rules add (`matchEpisodeWithLabels`): every rule

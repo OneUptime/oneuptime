@@ -13,8 +13,8 @@ use super::criteria::{
 };
 use super::declarations::{declared_description, declared_incident_severity, declared_title};
 use super::episodes::{
-    add_rule_labels, episode_owner_additions, matching_episode_rules, plan_new_episode,
-    read_episode_rules, EpisodeRule, EpisodeRuleEngine, PlannedEpisode,
+    add_rule_labels, episode_owner_additions, is_made_private, matching_episode_rules,
+    plan_new_episode, read_episode_rules, EpisodeRule, EpisodeRuleEngine, PlannedEpisode,
 };
 use super::model::{
     get_breaks, Criteria, Declaration, Episode, Event, GroupingRule, OwnerAddedBy, OwnerIds,
@@ -680,8 +680,14 @@ impl<'a> Resolve<'a> {
         } else {
             Vec::new()
         };
+        // Its privacy says on which status pages it shows and which workflows it starts: a card
+        // alone says those.
+        let project_id = self.context.project_id;
+        let is_private = self.reader.is_some()
+            && is_made_private(self.pool, project_id, kind, &unlabelled).await;
         let matched: Vec<PagingRule> = matched.into_iter().map(PagingRule::from).collect();
         let grouping = Rule::from(rule);
+        let shows_on_status_pages = rule.shows_episode_on_status_pages;
         let named_policy_ids = rule.policy_ids.clone();
         let records_to_open = rule.records_to_open_episode;
         let notifies_on_episode_only = rule.notifies_on_episode_only;
@@ -718,6 +724,8 @@ impl<'a> Resolve<'a> {
                 label_rules,
                 episode,
                 owners,
+                is_private,
+                shows_on_status_pages,
             },
         )))
     }
@@ -950,6 +958,11 @@ pub(crate) struct ResolvedCardGroupingMeta {
     pub(crate) episode: PlannedEpisode,
     /// Who owns the episode, and whom its Created email goes to.
     pub(crate) owners: EventOwners,
+    /// Whether a privacy rule makes the episode private: what opens it may be private and the
+    /// episode not.
+    pub(crate) is_private: bool,
+    /// Whether the rule shows its episodes on status pages.
+    pub(crate) shows_on_status_pages: bool,
 }
 
 /// The incident an alert incident rule declares from an alert.

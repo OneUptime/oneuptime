@@ -96,6 +96,7 @@ import {
   WhoIsToldBreakKind,
   WhoIsToldChannels,
   WhoIsToldCriteria,
+  WhoIsToldEpisode,
   WhoIsToldEvent,
   WhoIsToldFix,
   WhoIsToldOwnerAddedBy,
@@ -108,6 +109,8 @@ import {
   WhoIsToldPolicy,
   WhoIsToldResult,
   WhoIsToldServerChannel,
+  WhoIsToldWorkflow,
+  WhoIsToldWorkflowTrigger,
 } from "../../../Types/Monitor/WhoIsTold";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
@@ -197,6 +200,8 @@ const NAMES: ReadonlyArray<string> = [
   // The episode a grouping rule opens, and its rules (#12124).
   "Checkout outages",
   "Page for checkout episodes",
+  // What a new episode starts (#20123).
+  "Tell the shop",
 ];
 
 const LOCALES: string = path.join(
@@ -1090,6 +1095,57 @@ const ANSWERS: ReadonlyArray<Answer> = [
         ],
       },
     ]),
+  },
+  /*
+   * #20123: the status pages an incident's episode shows on, one the reader
+   * can't see among them, or none as it is private; and the workflows that
+   * wait for what opens, each with what starts it.
+   */
+  {
+    name: "incidents whose episodes show on status pages or are private, and the workflows that start",
+    result: {
+      ...result([
+        {
+          id: "offline",
+          name: "Offline",
+          statusName: "Offline",
+          events: [
+            {
+              statusPages: [
+                {
+                  id: "payments-status",
+                  name: "Payments status",
+                  groups: [
+                    { id: "checkout-monitors", name: "Checkout monitors" },
+                  ],
+                },
+                { id: "hidden-page", name: "" },
+              ],
+            },
+            { isPrivateOffStatusPages: true },
+          ].map((shown: Partial<WhoIsToldEpisode>): WhoIsToldEvent => {
+            return event({
+              statusPages: [],
+              groupingRule: {
+                id: "checkout-outages",
+                name: "Checkout outages",
+                kind: OnCallTestPageRecordKind.Incident,
+                episodePolicies: [],
+                episode: { rules: [], policies: [policy()], ...shown },
+              },
+            });
+          }),
+        },
+      ]),
+      workflows: Object.values(WhoIsToldWorkflowTrigger).flatMap(
+        (trigger: WhoIsToldWorkflowTrigger): Array<WhoIsToldWorkflow> => {
+          return [
+            { id: `named-${trigger}`, name: "Tell the shop", trigger: trigger },
+            { id: `hidden-${trigger}`, name: "", trigger: trigger },
+          ];
+        },
+      ),
+    },
   },
 ];
 

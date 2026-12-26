@@ -390,6 +390,53 @@ impl Shop {
         .await
     }
 
+    /// Has the monitor open `incidents` and `alerts`, and nothing else.
+    async fn open_only(&self, incidents: &[Value], alerts: &[Value]) -> TestResult {
+        let opened = steps(&[criteria("only", self.site.offline, incidents, alerts)]);
+        sqlx::query(r#"UPDATE "Monitor" SET "monitorSteps" = $2 WHERE "_id" = $1"#)
+            .bind(self.monitor)
+            .bind(opened)
+            .execute(&self.site.world.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Adds a status page with the monitor on it, itself or through the monitor group `group`:
+    /// whether it shows incidents, and whether it shows episodes, as `shows` says in that order.
+    async fn status_page(
+        &self,
+        name: &str,
+        shows: [bool; 2],
+        group: Option<Uuid>,
+    ) -> TestResult<Uuid> {
+        let pool = &self.site.world.pool;
+        let page = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug",
+                   "showIncidentsOnStatusPage", "showEpisodesOnStatusPage", "onlyShowScopedIncidents")
+               VALUES ($1, 1, $2, $3, $3, $4, $5, FALSE)"#,
+        )
+        .bind(page)
+        .bind(PROJECT)
+        .bind(name)
+        .bind(shows[0])
+        .bind(shows[1])
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageResource" ("version", "projectId", "statusPageId",
+                   "monitorId", "monitorGroupId", "displayName", "order")
+               VALUES (1, $1, $2, $3, $4, 'Shop', 1)"#,
+        )
+        .bind(PROJECT)
+        .bind(page)
+        .bind(group.is_none().then_some(self.monitor))
+        .bind(group)
+        .execute(pool)
+        .await?;
+        Ok(page)
+    }
+
     /// Adds a rule that posts in the Slack channel "ops" what `event_type` names, when it is all
     /// that `filters` ask.
     async fn chat_rule(&self, name: &str, event_type: &str, filters: Value) -> TestResult<Uuid> {
@@ -1242,5 +1289,212 @@ async fn a_page_for_incidents_limited_to_it_is_not_said_to_show_a_monitor_s() ->
         assert_eq!(event["statusPages"], shown, "{}", event["title"]);
     }
     assert_eq!(card["statusPageIds"], json!([every]));
+    Ok(())
+}
+
+/// An episode of incidents shows on the status pages that show episodes and have the monitor on
+/// them, when its grouping rule shows its episodes there: on none while a privacy rule for episodes
+/// makes it private, or when what opens it is an incident that shows on none itself. A page that
+/// the reader may not read keeps its place without its name. OneUptime AI is told the same.
+#[tokio::test]
+async fn the_card_says_on_which_status_pages_an_incident_episode_shows() -> TestResult {
+    let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let world = &shop.site.world;
+    let storefront = Uuid::new_v4();
+    run(
+        &world.pool,
+        r#"INSERT INTO "MonitorGroup" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Storefront', 'storefront')"#,
+        &[storefront, PROJECT],
+    )
+    .await?;
+    run(
+        &world.pool,
+        r#"INSERT INTO "MonitorGroupResource" ("version", "projectId", "monitorGroupId", "monitorId")
+           VALUES (1, $1, $2, $3)"#,
+        &[PROJECT, storefront, shop.monitor],
+    )
+    .await?;
+    let both = shop.status_page("Both", [true, true], None).await?;
+    let episodes = shop
+        .status_page("Episodes", [false, true], Some(storefront))
+        .await?;
+    let incidents = shop.status_page("Incidents", [true, false], None).await?;
+    shop.status_page("Neither", [false, false], None).await?;
+    let of_incident =
+        json!([{ "id": both, "name": "Both" }, { "id": incidents, "name": "Incidents" }]);
+    let of_episode = json!([
+        { "id": both, "name": "Both" },
+        {
+            "id": episodes,
+            "name": "Episodes",
+            "groups": [{ "id": storefront, "name": "Storefront" }]
+        }
+    ]);
+    // The pages of what opens at `place` and those of its episode, and whether the episode shows
+    // on none because it is private.
+    let shown = |card: &Value, place: &str| -> Value {
+        let opened = card.pointer(place).cloned().unwrap_or_default();
+        let episode = &opened["groupingRule"]["episode"];
+        assert!(episode.is_object(), "{place}: {opened}");
+        json!([
+            opened["statusPages"],
+            episode["statusPages"],
+            episode["isPrivateOffStatusPages"]
+        ])
+    };
+    let down = "/criteria/0/events/0";
+    let slow = "/criteria/1/events/0";
+    let declared = "/criteria/1/events/0/declares/incident";
+    let owner = shop.site.with(ADA, "ProjectOwner")?;
+
+    // A grouping rule shows its episodes on no page until it is told to.
+    let card = shop.site.card(&owner, shop.monitor).await?;
+    assert_eq!(shown(&card, down), json!([of_incident, null, null]));
+
+    world
+        .change(
+            "IncidentGroupingRule",
+            shop.groups_incidents,
+            json!({ "showEpisodeOnStatusPage": true }),
+        )
+        .await?;
+    let card = shop.site.card(&owner, shop.monitor).await?;
+    for incident in [down, declared] {
+        let expected = json!([of_incident, of_episode, null]);
+        assert_eq!(shown(&card, incident), expected, "{incident}");
+    }
+    assert_eq!(shown(&card, slow), json!([[], null, null]));
+    assert_eq!(card["statusPageIds"], json!([both, incidents]));
+    let words = describe_for_model(&card);
+    let told =
+        "- shows on status pages: \"Both\", \"Episodes\" (through monitor group \"Storefront\")";
+    assert!(words.contains(told), "{words}");
+
+    let of_monitors = shop.site.with(BOB, "ReadProjectMonitor")?;
+    let card = shop.site.card(&of_monitors, shop.monitor).await?;
+    let unnamed = json!([
+        { "id": both, "name": "" },
+        { "id": episodes, "name": "", "groups": [{ "id": storefront, "name": "" }] }
+    ]);
+    assert_eq!(shown(&card, down)[1], unnamed);
+
+    // An episode is called after its monitor when its rule has no title for it.
+    let of_shop = json!({ "episodeTitlePattern": "shop" });
+    let of_shop = add_rule(world, "IncidentEpisodePrivacyRule", "Shop's", of_shop).await?;
+    let card = shop.site.card(&owner, shop.monitor).await?;
+    assert_eq!(shown(&card, down), json!([of_incident, null, true]));
+    let words = describe_for_model(&card);
+    let told = "- is private, by an episode privacy rule: it shows on no status page and tells no subscriber";
+    assert!(words.contains(told), "{words}");
+    world.delete("IncidentEpisodePrivacyRule", of_shop).await?;
+
+    let mut private = opens(Kind::Incident, "private", "Private one", &[]);
+    private["isPrivate"] = json!(true);
+    let mut internal = opens(Kind::Incident, "internal", "Internal one", &[]);
+    internal["showIncidentOnStatusPage"] = json!(false);
+    shop.open_only(&[private, internal], &[]).await?;
+    let card = shop.site.card(&owner, shop.monitor).await?;
+    for incident in [down, "/criteria/0/events/1"] {
+        assert_eq!(
+            shown(&card, incident),
+            json!([[], null, null]),
+            "{incident}"
+        );
+    }
+    Ok(())
+}
+
+/// A new episode starts the workflows that wait for one of its kind, and the card lists them beside
+/// those of the incident or alert that opens it: none for an episode that a privacy rule for
+/// episodes makes private, and those of one that is not though a private record opens it. Of that
+/// record who may not read it is told nothing.
+#[tokio::test]
+async fn the_card_lists_the_workflows_that_a_new_episode_starts() -> TestResult {
+    let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let world = &shop.site.world;
+    for trigger in [
+        "incident-on-create",
+        "alert-on-create",
+        "incident-episode-on-create",
+        "incident-episode-on-create-or-update",
+        "incident-episode-on-update",
+        "alert-episode-on-create",
+        "alert-episode-on-create-or-update",
+        "alert-episode-on-delete",
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Workflow" ("version", "projectId", "name", "slug", "isEnabled",
+                   "isArchived", "triggerId")
+               VALUES (1, $1, $2, $2, TRUE, FALSE, $2)"#,
+        )
+        .bind(PROJECT)
+        .bind(trigger)
+        .execute(&world.pool)
+        .await?;
+    }
+    // Each is named after its trigger.
+    let started = |card: &Value| -> Vec<Value> {
+        let workflows = card["workflows"].as_array().into_iter().flatten();
+        workflows
+            .map(|workflow| json!([workflow["name"], workflow["trigger"]]))
+            .collect()
+    };
+    let of_records = [
+        json!(["incident-on-create", "IncidentCreated"]),
+        json!(["alert-on-create", "AlertCreated"]),
+    ];
+    let of_incident_episodes = [
+        json!(["incident-episode-on-create", "IncidentEpisodeCreated"]),
+        json!([
+            "incident-episode-on-create-or-update",
+            "IncidentEpisodeCreated"
+        ]),
+    ];
+    let of_alert_episodes = [
+        json!(["alert-episode-on-create", "AlertEpisodeCreated"]),
+        json!(["alert-episode-on-create-or-update", "AlertEpisodeCreated"]),
+    ];
+    let owner = shop.site.with(ADA, "ProjectOwner")?;
+    let of_monitors = shop.site.with(BOB, "ReadProjectMonitor")?;
+
+    let card = shop.site.card(&owner, shop.monitor).await?;
+    let every = [
+        &of_records[..],
+        &of_incident_episodes[..],
+        &of_alert_episodes[..],
+    ]
+    .concat();
+    assert_eq!(started(&card), every);
+    let words = describe_for_model(&card);
+    for told in [
+        "\"incident-episode-on-create\" (IncidentEpisodeCreated)",
+        "\"alert-episode-on-create\" (AlertEpisodeCreated)",
+    ] {
+        assert!(words.contains(told), "{words}");
+    }
+    let card = shop.site.card(&of_monitors, shop.monitor).await?;
+    let unnamed: Vec<Value> = every.iter().map(|one| json!(["", one[1]])).collect();
+    assert_eq!(started(&card), unnamed);
+
+    let of_all = add_rule(world, "IncidentEpisodePrivacyRule", "All", json!({})).await?;
+    let card = shop.site.card(&owner, shop.monitor).await?;
+    assert_eq!(
+        started(&card),
+        [&of_records[..], &of_alert_episodes[..]].concat()
+    );
+    world.delete("IncidentEpisodePrivacyRule", of_all).await?;
+
+    let mut private = opens(Kind::Alert, "private", "Private slow", &[]);
+    private["isPrivate"] = json!(true);
+    shop.open_only(&[], &[private]).await?;
+    let card = shop.site.card(&owner, shop.monitor).await?;
+    assert_eq!(started(&card), of_alert_episodes);
+    let card = shop.site.card(&of_monitors, shop.monitor).await?;
+    assert_eq!(card["criteria"][0]["events"][0]["isHidden"], true, "{card}");
+    assert_eq!(started(&card), Vec::<Value>::new());
+    add_rule(world, "AlertEpisodePrivacyRule", "All", json!({})).await?;
+    let card = shop.site.card(&owner, shop.monitor).await?;
+    assert_eq!(started(&card), Vec::<Value>::new());
     Ok(())
 }

@@ -162,6 +162,9 @@ pub struct RecordRule {
     /// Whether an alert grouping rule notifies on its episodes instead of each alert in them
     /// (`suppressAlertNotifications`).
     pub notifies_on_episode_only: bool,
+    /// Whether an incident grouping rule shows its episodes on status pages
+    /// (`showEpisodeOnStatusPage`).
+    pub shows_episode_on_status_pages: bool,
     /// An alert incident rule's incident severity.
     pub incident_severity_id: Option<String>,
     /// How many minutes an alert incident rule waits for the alert to be resolved; none, and it
@@ -253,7 +256,8 @@ pub async fn read_enabled_rules(
         RuleEngine::Grouping => {
             r#", "episodeTitleTemplate", "episodeDescriptionTemplate",
                CASE WHEN "enableMinimumIncidentCount" THEN "minimumIncidentCount" END
-                 AS "waitsFor""#
+                 AS "waitsFor",
+               "showEpisodeOnStatusPage""#
         }
         RuleEngine::AlertIncident => {
             r#", "incidentSeverityId"::text AS "incidentSeverityId",
@@ -279,6 +283,11 @@ pub async fn read_enabled_rules(
     .map_err(failed("the rules"))?;
     let text = |row: &sqlx::postgres::PgRow, column: &str| {
         row.try_get::<Option<String>, _>(column).ok().flatten()
+    };
+    // Off where it is unset, and where the engine has no such column.
+    let is_on = |row: &sqlx::postgres::PgRow, column: &str| {
+        row.try_get::<Option<bool>, _>(column)
+            .is_ok_and(|is_on| is_on == Some(true))
     };
     let waits_for = |row: &sqlx::postgres::PgRow, of: RuleEngine| {
         (engine == of)
@@ -392,9 +401,8 @@ pub async fn read_enabled_rules(
                 episode_owner_user_ids: of(&episode_users),
                 episode_owner_team_ids: of(&episode_teams),
                 records_to_open_episode: waits_for(row, RuleEngine::Grouping),
-                notifies_on_episode_only: row
-                    .try_get::<Option<bool>, _>("suppressAlertNotifications")
-                    .is_ok_and(|is_on| is_on == Some(true)),
+                notifies_on_episode_only: is_on(row, "suppressAlertNotifications"),
+                shows_episode_on_status_pages: is_on(row, "showEpisodeOnStatusPage"),
                 incident_severity_id: text(row, "incidentSeverityId"),
                 declare_after_in_minutes: waits_for(row, RuleEngine::AlertIncident),
                 id,
