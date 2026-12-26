@@ -103,7 +103,10 @@ impl SlowServer {
 }
 
 /// Asks `has_happened` until it did.
-async fn wait_until(what: &str, has_happened: impl AsyncFn() -> TestResult<bool>) -> TestResult {
+pub(crate) async fn wait_until(
+    what: &str,
+    has_happened: impl AsyncFn() -> TestResult<bool>,
+) -> TestResult {
     tokio::time::timeout(SOON, async {
         while !has_happened().await? {
             sleep(Duration::from_millis(10)).await;
@@ -149,14 +152,18 @@ async fn run_to_start(
 }
 
 /// Where the record's only run stands, and what it says.
-async fn stands(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<(String, String)> {
+pub(crate) async fn stands(
+    w: &OnCallWorld,
+    kind: Kind,
+    record: Uuid,
+) -> TestResult<(String, String)> {
     let mut runs = w.runs(kind, record).await?;
     assert_eq!(runs.len(), 1, "{runs:?}");
     let run = runs.remove(0);
     Ok((run.status, run.message))
 }
 
-fn on_level(level: usize) -> (String, String) {
+pub(crate) fn on_level(level: usize) -> (String, String) {
     (
         "Executing".to_string(),
         format!("Executed level 'Level {level}'."),

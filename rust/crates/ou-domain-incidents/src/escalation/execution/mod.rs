@@ -543,12 +543,14 @@ impl EscalationEngine {
         &self,
         log: &ExecutionLogRecord,
         to_rule_id: Option<&str>,
+        cache: Option<&dyn CacheBackend>,
     ) -> Result<AdvanceOutcome, DomainError> {
         let place = log.place();
         let options = AdvanceOptions {
             to_rule_id,
             immediate: true,
             only_from: Some(&place),
+            cache,
             ..AdvanceOptions::default()
         };
         self.advance(&log.id, options).await
