@@ -309,7 +309,7 @@ L'analyse indique pourquoi : « L'analyse du contenu nécessite l'autorisation d
 :::
 
 :::details Un contrôle indique qu'il ne peut pas trancher
-Un fait que le lecteur n'a pas pu lire - une autorisation que le rôle n'a pas, une API qui n'est pas activée - est inconnu, jamais deviné. Son contrôle signale qu'il ne peut pas trancher, et un problème qu'il a ouvert reste ouvert : personne ne peut conclure qu'un problème est corrigé parce que OneUptime n'a pas pu regarder. Les avertissements de la lecture de la configuration indiquent ce qu'elle n'a pas pu lire. Exécutez à nouveau la commande de la connexion pour accorder ce qui manque.
+Un fait que le lecteur n'a pas pu lire - une autorisation que le rôle n'a pas, une API qui n'est pas activée - est inconnu, jamais deviné. Son contrôle signale qu'il ne peut pas trancher, et un problème qu'il a ouvert reste ouvert : personne ne peut conclure qu'un problème est corrigé parce que OneUptime n'a pas pu regarder. Les avertissements de la lecture de la configuration indiquent ce qu'elle n'a pas pu lire, tout comme la **Chronologie** du problème. Exécutez à nouveau la commande de la connexion pour accorder ce qui manque.
 :::
 
 :::details L'exposition d'un magasin de données indique Impossible à vérifier

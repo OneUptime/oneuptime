@@ -1,7 +1,7 @@
 //! Azure Resource Graph posture parsers and ARM detail readers.
 
 use super::*;
-use crate::data_security::access::AccessEntry;
+use crate::data_security::access::UnreadAccess;
 use crate::data_security::cloud::{
     add_posture_warning, normalize_cloud_tags, principal_type, set_fact, set_string_list,
     unique_in_order,
@@ -12,7 +12,7 @@ use ou_domain_core::cloud_savings::azure::is_guid;
 use ou_domain_core::cloud_savings::cloud::{CloudError, URI_COMPONENT};
 use percent_encoding::utf8_percent_encode;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub(super) fn new_store(
     store_kind: &'static str,
@@ -36,9 +36,10 @@ pub(super) fn new_store(
         name,
         account_number: sub,
         region: (!region.is_empty()).then_some(region),
-        tags: normalize_cloud_tags(row.get("tags")),
+        tags: Some(normalize_cloud_tags(row.get("tags"))),
         posture,
         access: Vec::new(),
+        unread_access: UnreadAccess::default(),
         size_in_bytes: None,
         object_count: None,
         last_activity_at: None,
@@ -125,12 +126,14 @@ pub(super) fn storage_posture(row: &Map<String, Value>, read_at: &str) -> Map<St
         Some(flag_at(row.get("allowSharedKeyAccess")) != Some(false)),
     );
     let sku = text_at(row.get("skuName")).to_lowercase();
-    let repl = if GEO_REDUNDANT_SKUS.contains(&sku.as_str()) && !secondary.is_empty() {
-        vec![secondary]
+    let copied_to = if !GEO_REDUNDANT_SKUS.contains(&sku.as_str()) {
+        Some(Vec::new())
+    } else if secondary.is_empty() {
+        None
     } else {
-        Vec::new()
+        Some(vec![secondary])
     };
-    set_string_list(&mut posture, "replicationRegions", Some(repl));
+    set_string_list(&mut posture, "replicationRegions", copied_to);
     if !file_storage {
         set_fact(&mut posture, "softDelete", None);
         set_fact(&mut posture, "versioning", None);
@@ -261,13 +264,12 @@ pub(super) fn cosmos_posture(row: &Map<String, Value>, read_at: &str) -> Map<Str
             .unwrap_or_default(),
     );
     set_string_list(&mut posture, "replicationRegions", Some(repl));
-    if let Some(days) = retention {
-        if days.fract() == 0.0 && days.abs() < 1e15 {
-            posture.insert("backupRetentionDays".to_string(), json!(days as i64));
-        } else {
-            posture.insert("backupRetentionDays".to_string(), json!(days));
-        }
-    }
+    let retention_days = match retention {
+        Some(days) if days.fract() == 0.0 && days.abs() < 1e15 => json!(days as i64),
+        Some(days) => json!(days),
+        None => Value::Null,
+    };
+    posture.insert("backupRetentionDays".to_string(), retention_days);
     if !tls.is_empty() {
         posture.insert(
             "minimumTlsVersion".to_string(),
@@ -470,14 +472,15 @@ pub(super) fn has_cosmos_data_roles(row: &Map<String, Value>) -> bool {
 pub(super) async fn read_containers(
     arm: &ArmClient<'_>,
     account_id: &str,
-) -> Result<Vec<AzureContainer>, CallErr> {
+) -> Result<Listed<AzureContainer>, CallErr> {
     let url = arm.management_url(
         account_id,
         "/blobServices/default/containers",
         STORAGE_API_VERSION,
     )?;
-    let (items, _) = arm.list_all(url, "blob containers request").await?;
-    Ok(items
+    let listed = arm.list_all(url, "blob containers request").await?;
+    let items = listed
+        .items
         .into_iter()
         .filter_map(|item| {
             let name = text_at(item.get("name"));
@@ -494,7 +497,11 @@ pub(super) async fn read_containers(
                 public_access,
             })
         })
-        .collect())
+        .collect();
+    Ok(Listed {
+        items,
+        is_whole: listed.is_whole,
+    })
 }
 
 pub(super) async fn read_blob_service(
@@ -518,14 +525,15 @@ pub(super) async fn read_blob_service(
     Ok((soft_delete, versioning))
 }
 
+/// Whether a rule lets every address in; none when no rule that was read does and not all were.
 pub(super) async fn read_firewall_open_to_all(
     arm: &ArmClient<'_>,
     server_id: &str,
     api_version: &str,
-) -> Result<bool, CallErr> {
+) -> Result<Option<bool>, CallErr> {
     let url = arm.management_url(server_id, "/firewallRules", api_version)?;
-    let (items, _) = arm.list_all(url, "firewall rules request").await?;
-    Ok(items.iter().any(|rule| {
+    let listed = arm.list_all(url, "firewall rules request").await?;
+    let is_open = listed.items.iter().any(|rule| {
         let props = rule.get("properties").and_then(Value::as_object);
         let start = props
             .map(|p| text_at(p.get("startIpAddress")))
@@ -534,7 +542,8 @@ pub(super) async fn read_firewall_open_to_all(
             .map(|p| text_at(p.get("endIpAddress")))
             .unwrap_or_default();
         is_all_addresses_range(&start, &end)
-    }))
+    });
+    Ok((is_open || listed.is_whole).then_some(is_open))
 }
 
 pub(super) async fn read_transparent_data_encryption(
@@ -560,12 +569,13 @@ pub(super) async fn read_transparent_data_encryption(
 pub(super) async fn read_cosmos_role_assignments(
     arm: &ArmClient<'_>,
     account_id: &str,
-) -> Result<Vec<AzureCosmosRoleAssignment>, CallErr> {
+) -> Result<Listed<AzureCosmosRoleAssignment>, CallErr> {
     let url = arm.management_url(account_id, "/sqlRoleAssignments", COSMOS_API_VERSION)?;
-    let (items, _) = arm
+    let listed = arm
         .list_all(url, "Cosmos DB role assignments request")
         .await?;
-    Ok(items
+    let items = listed
+        .items
         .into_iter()
         .filter_map(|item| {
             let props = item.get("properties").and_then(Value::as_object)?;
@@ -582,7 +592,11 @@ pub(super) async fn read_cosmos_role_assignments(
                 })
             }
         })
-        .collect())
+        .collect();
+    Ok(Listed {
+        items,
+        is_whole: listed.is_whole,
+    })
 }
 
 pub(super) fn scope_key_of(scope: &str) -> String {
@@ -596,7 +610,7 @@ pub(super) fn scope_key_of(scope: &str) -> String {
 pub(super) async fn read_role_assignments(
     arm: &ArmClient<'_>,
     subscription_id: &str,
-) -> Result<Vec<AzureRoleAssignment>, CallErr> {
+) -> Result<Listed<AzureRoleAssignment>, CallErr> {
     if !is_guid(subscription_id.trim()) {
         return Err(CallErr::Cloud(CloudError::settings(
             "Subscription ID must be a GUID.",
@@ -607,9 +621,9 @@ pub(super) async fn read_role_assignments(
         "{}/subscriptions/{encoded}/providers/Microsoft.Authorization/roleAssignments?api-version={ROLE_ASSIGNMENTS_API_VERSION}",
         arm.management
     );
-    let (items, _) = arm.list_all(url, "role assignments request").await?;
-    let mut out = Vec::new();
-    for item in items {
+    let listed = arm.list_all(url, "role assignments request").await?;
+    let mut items = Vec::new();
+    for item in listed.items {
         let Some(props) = item.get("properties").and_then(Value::as_object) else {
             continue;
         };
@@ -618,7 +632,7 @@ pub(super) async fn read_role_assignments(
         let scope = text_at(props.get("scope"));
         if !role_id.is_empty() && !principal_id.is_empty() && !scope.is_empty() {
             let scope_key = scope_key_of(&scope);
-            out.push(AzureRoleAssignment {
+            items.push(AzureRoleAssignment {
                 role_id,
                 principal_id,
                 principal_type: text_at(props.get("principalType")),
@@ -627,7 +641,10 @@ pub(super) async fn read_role_assignments(
             });
         }
     }
-    Ok(out)
+    Ok(Listed {
+        items,
+        is_whole: listed.is_whole,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -705,18 +722,4 @@ pub(super) fn entra_principal_type(value: &str) -> &'static str {
 
 pub(super) fn is_public_container_access(value: &str) -> bool {
     matches!(value.to_lowercase().as_str(), "blob" | "container")
-}
-
-pub(super) fn keep_entries(entries: Vec<AccessEntry>) -> Vec<AccessEntry> {
-    let mut seen = HashSet::new();
-    let mut kept = Vec::new();
-    for entry in entries {
-        if seen.insert(entry.key()) {
-            kept.push(entry);
-            if kept.len() >= MAX_ACCESS_ENTRIES {
-                break;
-            }
-        }
-    }
-    kept
 }

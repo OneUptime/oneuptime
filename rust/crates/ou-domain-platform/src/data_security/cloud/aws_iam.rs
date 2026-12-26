@@ -28,6 +28,15 @@ pub const MAX_IAM_ENTRIES_PER_STORE: usize = 200;
 /// Longest `grantedVia` text (`MAX_VIA_LENGTH`).
 const MAX_VIA_LENGTH: usize = 500;
 
+/// How what IAM grants begins to be named ([`AccessEntry::granted_via`]): by the policy of an
+/// identity's own, by its group's, and by the role that others may assume.
+pub const IAM_GRANTS: [&str; 4] = [
+    "IAM policy ",
+    "Inline IAM policy ",
+    "Group ",
+    "Can assume role ",
+];
+
 const INLINE_POLICY_PREFIX: &str = "inline policy ";
 const GROUP_PREFIX: &str = "group ";
 const GROUP_SEPARATOR: &str = ": ";
@@ -489,7 +498,10 @@ pub fn read_authorization_details(
                 })
                 .unwrap_or_default();
             let policy_name = child(&member, "PolicyName");
-            let doc = decode_policy_document(&child(&chosen, "Document"));
+            // One without a document to read counts as one the listing does not hold.
+            let Some(doc) = decode_policy_document(&child(&chosen, "Document")) else {
+                continue;
+            };
             documents.insert(
                 arn.clone(),
                 IamPolicy {
@@ -498,7 +510,7 @@ pub fn read_authorization_details(
                     } else {
                         policy_name
                     },
-                    statements: statements_of(doc.as_ref()),
+                    statements: statements_of(Some(&doc)),
                 },
             );
         }
@@ -1397,6 +1409,16 @@ dormant,arn:aws:iam::111122223333:user/dormant,2024-01-01T00:00:00Z,no_informati
             Some(&user_uses),
             now,
         );
+        // What cannot be read of IAM is told by how its grants begin.
+        for entry in map.values().flat_map(|store| &store.entries) {
+            assert!(
+                IAM_GRANTS
+                    .iter()
+                    .any(|begins| entry.granted_via.starts_with(begins)),
+                "{}",
+                entry.granted_via
+            );
+        }
         let s3_prod = map
             .get("arn:aws:s3:::prod-bkt")
             .cloned()

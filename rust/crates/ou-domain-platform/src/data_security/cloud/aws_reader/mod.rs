@@ -9,7 +9,7 @@ mod tests;
 
 pub use account::read_aws_data_security;
 
-use crate::data_security::access::{level, AccessEntry};
+use crate::data_security::access::{level, AccessEntry, UnreadAccess};
 use crate::data_security::cloud::aws_policy::{
     covers_any, describe_principal, has_restricting_condition, is_account_id, policy_values,
     read_principals, PolicyPrincipalKind,
@@ -666,9 +666,10 @@ pub(super) fn new_store(
         name,
         account_number: ctx.account_id.clone(),
         region,
-        tags: Map::new(),
+        tags: None,
         posture,
         access: Vec::new(),
+        unread_access: UnreadAccess::default(),
         size_in_bytes: None,
         object_count: None,
         last_activity_at: None,

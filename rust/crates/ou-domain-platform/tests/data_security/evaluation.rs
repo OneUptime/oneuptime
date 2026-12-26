@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Each issue: its check, its status, how bad it is and what its check saw.
+const VERDICTS: &str = r#"SELECT concat_ws(' ', "checkId", "status", "severity", "evidence") AS "issue"
+    FROM "DataSecurityIssue" ORDER BY "checkId""#;
+
 const ISSUES: &str = r#"SELECT "checkId", "title", "severity", "status", "resolution", "riskScore",
     "evidence", "reopenCount" FROM "DataSecurityIssue" WHERE "deletedAt" IS NULL ORDER BY "checkId""#;
 
@@ -316,6 +320,188 @@ async fn a_check_turned_off_resolves_its_issue_and_checks_turned_off_leave_every
     let off = evaluate_project(&h.deps, h.project, at("2026-12-17T10:00:00Z")).await?;
     assert_eq!(off, EvaluationResult::default());
     assert_eq!(h.read(ISSUES).await?, issues);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fact_nobody_could_read_keeps_its_issue_and_one_the_store_has_not_ends_it() -> TestResult
+{
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    bucket(&h).await?;
+    set_posture(
+        &h,
+        r#"{"publicWrite": true, "sharedWithExternal": ["999988887777"]}"#,
+    )
+    .await?;
+    evaluate_project(&h.deps, h.project, at("2026-12-17T08:00:00Z")).await?;
+    h.run(&[
+        r#"UPDATE "DataSecurityIssue" SET "status" = 'Accepted', "acceptedReason" = 'Until spring',
+             "acceptedUntil" = '2027-03-01T00:00:00Z' WHERE "checkId" = 'public-write'"#,
+    ])
+    .await?;
+    let before = h.read(VERDICTS).await?;
+
+    // None of it could be read: no issue ends, and each open one says so once.
+    set_posture(
+        &h,
+        r#"{"publicRead": null, "publicWrite": null, "sharedWithExternal": null, "encryptedAtRest": null,
+            "blockPublicAccess": null, "readWarnings": ["OneUptime may not call s3:GetBucketPolicy."]}"#,
+    )
+    .await?;
+    for day in ["2026-12-18T08:00:00Z", "2026-12-19T08:00:00Z"] {
+        let unread = evaluate_project(&h.deps, h.project, at(day)).await?;
+        assert_eq!((unread.opened, unread.closed), (0, 0));
+        assert_eq!(h.read(VERDICTS).await?, before);
+    }
+    let said = h
+        .read(
+            r#"SELECT issue."checkId" AS "check", feed."feedInfoInMarkdown" AS "line"
+                 FROM "DataSecurityIssueFeed" feed
+                 JOIN "DataSecurityIssue" issue ON issue."_id" = feed."dataSecurityIssueId"
+                 WHERE feed."dataSecurityIssueFeedEventType" = 'CouldNotBeChecked'
+                 ORDER BY issue."checkId""#,
+        )
+        .await?;
+    assert_eq!(
+        texts(&said, "check"),
+        [
+            "not-encrypted-at-rest",
+            "public-access-not-blocked",
+            "public-read",
+            "shared-with-external-accounts"
+        ]
+    );
+    for line in texts(&said, "line") {
+        assert_eq!(
+            line,
+            "OneUptime could not check this again, so the issue stays as it is. \
+             OneUptime may not call s3:GetBucketPolicy."
+        );
+    }
+
+    // The problem is seen again, and then it could not be read again: that is said once more.
+    set_posture(&h, r#"{"publicRead": true}"#).await?;
+    evaluate_project(&h.deps, h.project, at("2026-12-20T08:00:00Z")).await?;
+    set_posture(&h, r#"{"publicRead": null}"#).await?;
+    evaluate_project(&h.deps, h.project, at("2026-12-21T08:00:00Z")).await?;
+    let said = h
+        .read(
+            r#"SELECT feed."_id" FROM "DataSecurityIssueFeed" feed
+                 JOIN "DataSecurityIssue" issue ON issue."_id" = feed."dataSecurityIssueId"
+                 WHERE feed."dataSecurityIssueFeedEventType" = 'CouldNotBeChecked'
+                   AND issue."checkId" = 'public-read'"#,
+        )
+        .await?;
+    assert_eq!(said.len(), 2);
+
+    // The store has no such settings at all: there is nothing to check any more.
+    h.run(&[
+        r#"UPDATE "DataStore" SET "posture" = "posture" - 'publicRead' - 'publicWrite' - 'sharedWithExternal'"#,
+    ])
+    .await?;
+    let gone = evaluate_project(&h.deps, h.project, at("2026-12-22T08:00:00Z")).await?;
+    assert_eq!((gone.opened, gone.closed), (0, 3));
+    let issues = h.read(ISSUES).await?;
+    for check in [
+        "public-read",
+        "public-write",
+        "shared-with-external-accounts",
+    ] {
+        let ended = issue(&issues, check)?;
+        assert_eq!(
+            (&ended["status"], &ended["resolution"]),
+            (&json!("Resolved"), &json!("NoLongerChecked")),
+            "{check}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_secret_weighs_the_same_while_nobody_could_read_who_reaches_it() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let store = bucket(&h).await?;
+    h.run(&[&format!(
+        r#"INSERT INTO "DataStoreFinding" ("version", "projectId", "dataStoreId", "findingKey",
+               "dataTypeId", "location", "confidence", "matchCount", "lastSeenAt")
+           VALUES (1, '{{project}}', '{store}', 'c', 'private-key', 'deploy.pem', 'High', 1, '2026-12-16T07:00:00Z')"#
+    )])
+    .await?;
+    for (day, posture, severity) in [
+        (
+            "2026-12-17T08:00:00Z",
+            r#"{"publicRead": true}"#,
+            "Critical",
+        ),
+        (
+            "2026-12-18T08:00:00Z",
+            r#"{"publicRead": null}"#,
+            "Critical",
+        ),
+        ("2026-12-19T08:00:00Z", r#"{"publicRead": false}"#, "High"),
+        ("2026-12-20T08:00:00Z", r#"{"publicRead": null}"#, "High"),
+    ] {
+        set_posture(&h, posture).await?;
+        evaluate_project(&h.deps, h.project, at(day)).await?;
+        let issues = h.read(ISSUES).await?;
+        assert_eq!(
+            issue(&issues, "secrets-stored")?["severity"],
+            severity,
+            "{posture}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn data_outside_its_regions_stays_an_issue_while_nobody_could_read_where_it_is() -> TestResult
+{
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    bucket(&h).await?;
+    h.run(&[
+        r#"INSERT INTO "DataSecurityResidencyRule" ("version", "projectId", "name", "dataCategories",
+               "subjectCountries", "allowedRegions", "isEnabled")
+           VALUES (1, '{project}', 'Cards stay in the US', '[]'::jsonb, '[]'::jsonb, '["us-*"]'::jsonb, true)"#,
+    ])
+    .await?;
+    for (day, posture, expected) in [
+        (
+            "2026-12-17T08:00:00Z",
+            r#"{"replicationRegions": ["eu-west-1"]}"#,
+            "Open",
+        ),
+        (
+            "2026-12-18T08:00:00Z",
+            r#"{"replicationRegions": null}"#,
+            "Open",
+        ),
+        // A copy it could name is in the US; where the others are, it could not tell.
+        (
+            "2026-12-19T08:00:00Z",
+            r#"{"replicationRegions": ["us-west-2"], "factsReadInPart": ["replicationRegions"]}"#,
+            "Open",
+        ),
+        (
+            "2026-12-20T08:00:00Z",
+            r#"{"replicationRegions": ["us-west-2"], "factsReadInPart": []}"#,
+            "Resolved",
+        ),
+    ] {
+        set_posture(&h, posture).await?;
+        evaluate_project(&h.deps, h.project, at(day)).await?;
+        let issues = h.read(ISSUES).await?;
+        assert_eq!(
+            issue(&issues, "residency-violation")?["status"],
+            expected,
+            "{posture}"
+        );
+    }
     Ok(())
 }
 

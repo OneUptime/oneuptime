@@ -193,7 +193,7 @@ export function getPostureFactLines(
   }
 
   for (const fact of LIST_FACTS) {
-    const value: Array<string> | undefined = facts[fact.key];
+    const value: Array<string> | null | undefined = facts[fact.key];
 
     if (value === undefined) {
       continue;

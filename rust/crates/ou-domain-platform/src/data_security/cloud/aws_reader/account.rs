@@ -7,14 +7,16 @@ use crate::data_security::access::{is_access_unused, level, AccessEntry};
 use crate::data_security::cloud::aws_iam::{
     build_iam_access_entries, read_authorization_details, read_credential_report,
     CredentialReportUse, IamAuthorization, IamIdentity, IamIdentityKind, IamStoreTarget,
-    IAM_PAGE_SIZE, IAM_READ_STORE_KINDS, MAX_IAM_ENTRIES_PER_STORE, MAX_IAM_PAGES,
+    IAM_GRANTS, IAM_PAGE_SIZE, IAM_READ_STORE_KINDS, MAX_IAM_ENTRIES_PER_STORE, MAX_IAM_PAGES,
 };
 use crate::data_security::cloud::aws_policy::is_account_id;
 use crate::data_security::cloud::{
-    set_fact, set_string_list, shorten, unique_in_order, unique_sorted,
-    CloudDataSecurityReadResult, DEFAULT_MAX_DURATION_SECS, DEFAULT_MAX_REQUESTS, MAX_WARNINGS,
+    fact_any_of, found_or_unknown, note_read_in_part, principal_type, set_fact, set_string_list,
+    shorten, unique_in_order, unique_sorted, CloudDataSecurityReadResult,
+    DEFAULT_MAX_DURATION_SECS, DEFAULT_MAX_REQUESTS, MAX_WARNINGS,
 };
 use crate::data_security::discovery::CloudStoreRead;
+use crate::data_security::posture::ACCESS;
 use crate::data_security::response::aws::is_aws_region;
 use base64::Engine as _;
 use chrono::SecondsFormat;
@@ -38,11 +40,15 @@ use tokio::sync::Mutex;
 // IAM Access & Credential Report
 // ---------------------------------------------------------------------
 
+/// What lists the account's identities and policies.
+const IAM_LISTING_ACTION: &str = "iam:GetAccountAuthorizationDetails";
+
+/// The account's identities and policies, and in words what is missing of them.
 pub(super) async fn read_iam_authorization(
     ctx: &AccountContext<'_>,
-) -> Result<Option<IamAuthorization>, CallErr> {
+) -> Result<Answer<(IamAuthorization, Vec<String>)>, CallErr> {
     let listed = ctx
-        .attempt("iam:GetAccountAuthorizationDetails", || async {
+        .attempt(IAM_LISTING_ACTION, || async {
             let mut pages = Vec::new();
             let mut marker = String::new();
             for _ in 0..MAX_IAM_PAGES {
@@ -78,18 +84,18 @@ pub(super) async fn read_iam_authorization(
         })
         .await?;
 
-    let Ok((pages, complete)) = listed else {
-        return Ok(None);
+    let (pages, complete) = match listed {
+        Ok(listed) => listed,
+        Err(unread) => return Ok(Err(unread)),
     };
 
     let auth = read_authorization_details(&pages, ctx.now, complete);
+    let mut missing = Vec::new();
     if !auth.complete {
-        ctx.notes
-            .note(
-                "The account has more identities and policies than one read lists: the access of the ones listed first was read."
-                    .to_string(),
-            )
-            .await;
+        missing.push(
+            "The account has more identities and policies than one read lists: the access of the ones listed first was read."
+                .to_string(),
+        );
     }
     if !auth.unread_policy_arns.is_empty() {
         let count = auth.unread_policy_arns.len();
@@ -100,14 +106,15 @@ pub(super) async fn read_iam_authorization(
             .cloned()
             .collect::<Vec<_>>()
             .join(", ");
-        ctx.notes
-            .note(format!(
-                "IAM did not return the documents of {count} attached managed {} ({sample}): what they grant is not counted.",
-                if count == 1 { "policy" } else { "policies" }
-            ))
-            .await;
+        missing.push(format!(
+            "IAM did not return the documents of {count} attached managed {} ({sample}): what they grant is not counted.",
+            if count == 1 { "policy" } else { "policies" }
+        ));
     }
-    Ok(Some(auth))
+    for line in &missing {
+        ctx.notes.note(line.clone()).await;
+    }
+    Ok(Ok((auth, missing)))
 }
 
 pub(super) async fn read_user_uses(
@@ -155,7 +162,11 @@ pub(super) async fn read_user_uses(
         })
         .await?;
 
-    Ok(report.ok().map(|csv| read_credential_report(&csv, ctx.now)))
+    // A report that names no user is no answer: it is asked for only where there are some.
+    Ok(report
+        .ok()
+        .map(|csv| read_credential_report(&csv, ctx.now))
+        .filter(|uses| !uses.is_empty()))
 }
 
 pub(super) fn account_of_principal(principal: &str) -> &str {
@@ -167,6 +178,69 @@ pub(super) fn account_of_principal(principal: &str) -> &str {
         account
     } else {
         ""
+    }
+}
+
+/// Says on a store whether IAM lets anybody from outside reach it, beside what the rest of its
+/// configuration says: yes when `entries` name somebody, and no only when all that IAM grants
+/// could be read.
+fn say_who_iam_lets_in(store: &mut CloudStoreRead, entries: &[AccessEntry], is_whole: bool) {
+    let open = |writes: bool| {
+        entries
+            .iter()
+            .any(|entry| entry.is_public && (!writes || entry.access_level != level::READ))
+    };
+    for (fact, is_open) in [("publicRead", open(false)), ("publicWrite", open(true))] {
+        let by_the_rest = match store.posture.get(fact) {
+            None => Some(false),
+            Some(known) => known.as_bool(),
+        };
+        let by_iam = if is_open {
+            Some(true)
+        } else {
+            is_whole.then_some(false)
+        };
+        set_fact(
+            &mut store.posture,
+            fact,
+            fact_any_of(&[by_the_rest, by_iam]),
+        );
+    }
+
+    let known = store.posture.get("sharedWithExternal");
+    let is_rest_known = known.is_none_or(|names| !names.is_null());
+    let mut outside: Vec<String> = known
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    outside.extend(
+        entries
+            .iter()
+            .filter(|entry| entry.is_external && !entry.is_public)
+            .map(|entry| {
+                let account = account_of_principal(&entry.principal);
+                if account.is_empty() {
+                    entry.principal.clone()
+                } else {
+                    account.to_string()
+                }
+            }),
+    );
+    set_string_list(
+        &mut store.posture,
+        "sharedWithExternal",
+        found_or_unknown(unique_sorted(outside), is_whole && is_rest_known),
+    );
+}
+
+/// Notes on a store that not all that IAM grants could be read, and why.
+fn say_iam_is_unread(store: &mut CloudStoreRead, why: &[String]) {
+    store.unread_access.add(&IAM_GRANTS);
+    for line in why {
+        add_store_warning(store, line.clone());
     }
 }
 
@@ -182,12 +256,24 @@ pub(super) async fn read_iam_access(
             arn: s.provider_resource_id.clone(),
         })
         .collect();
-    if targets.is_empty() || ctx.budget.is_spent() {
+    if targets.is_empty() {
         return Ok(());
     }
 
-    let Some(auth) = read_iam_authorization(ctx).await? else {
-        return Ok(());
+    let (auth, missing) = match read_iam_authorization(ctx).await? {
+        Ok(read) => read,
+        Err(unread) => {
+            let why = [ctx.notes.describe(&unread, IAM_LISTING_ACTION)];
+            for store in stores
+                .iter_mut()
+                .filter(|store| IAM_READ_STORE_KINDS.contains(&store.kind))
+            {
+                say_who_iam_lets_in(store, &[], false);
+                say_iam_is_unread(store, &why);
+                store.unread_access.uses_of = vec![principal_type::USER, principal_type::ROLE];
+            }
+            return Ok(());
+        }
     };
     let has_users = auth
         .identities
@@ -248,7 +334,15 @@ pub(super) async fn read_iam_access(
         for entry in &found.entries {
             add_access(store, entry.clone());
         }
+        say_who_iam_lets_in(store, &found.entries, missing.is_empty());
+        if !missing.is_empty() {
+            say_iam_is_unread(store, &missing);
+        }
+        if has_users && user_uses.is_none() {
+            store.unread_access.uses_of = vec![principal_type::USER];
+        }
         if found.left_out > 0 {
+            note_read_in_part(&mut store.posture, ACCESS);
             add_store_warning(
                 store,
                 format!(
@@ -263,48 +357,10 @@ pub(super) async fn read_iam_access(
             );
         }
 
-        let outside: Vec<String> = found
-            .entries
-            .iter()
-            .filter(|e| e.is_external && !e.is_public)
-            .map(|e| {
-                let acc = account_of_principal(&e.principal);
-                if acc.is_empty() {
-                    e.principal.clone()
-                } else {
-                    acc.to_string()
-                }
-            })
-            .collect();
-        if !outside.is_empty() {
-            let mut merged: Vec<String> = store
-                .posture
-                .get("sharedWithExternal")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            merged.extend(outside);
-            set_string_list(
-                &mut store.posture,
-                "sharedWithExternal",
-                Some(unique_sorted(merged)),
-            );
-        }
-
-        let open: Vec<&AccessEntry> = found.entries.iter().filter(|e| e.is_public).collect();
-        if !open.is_empty() {
-            set_fact(&mut store.posture, "publicRead", Some(true));
-            if open.iter().any(|e| e.access_level != level::READ) {
-                set_fact(&mut store.posture, "publicWrite", Some(true));
-            }
+        if let Some(open) = found.entries.iter().find(|entry| entry.is_public) {
             let reason = format!(
                 "Any AWS account can assume a role whose IAM policy reaches it ({})",
-                open[0].granted_via
+                open.granted_via
             );
             let combined = match store.posture.get("publicReason").and_then(Value::as_str) {
                 Some(existing) if !existing.is_empty() => {

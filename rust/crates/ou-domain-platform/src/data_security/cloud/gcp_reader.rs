@@ -1,12 +1,14 @@
 //! Google Cloud configuration and IAM access reader for Data Security (Node's
 //! `Server/Utils/DataSecurity/Cloud/Gcp/GcpDataSecurityReader.ts` at `9d77202ce4e`).
 
-use super::super::access::{level, AccessEntry};
+use super::super::access::{level, AccessEntry, UnreadAccess};
 use super::super::discovery::CloudStoreRead;
 use super::super::kinds::kind;
 use super::{
-    is_valid_gcp_project_id, normalize_cloud_tags, principal_type, set_fact, set_string_list,
-    unique_in_order, CloudDataSecurityReadResult, DEFAULT_MAX_DURATION_SECS, DEFAULT_MAX_REQUESTS,
+    add_posture_warning, found_or_unknown, is_valid_gcp_project_id, keep_entries,
+    normalize_cloud_tags, note_read_in_part, principal_type, set_fact, set_string_list,
+    unique_in_order, CloudDataSecurityReadResult, COPIES_REGION_UNREAD, DEFAULT_MAX_DURATION_SECS,
+    DEFAULT_MAX_REQUESTS, MAX_STORE_WARNINGS,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_domain_core::cloud_costs::records::{
@@ -38,7 +40,6 @@ const GCP_DATA_STORE_POLICY_ASSET_TYPES: &[&str] = &[BUCKET_TYPE, DATASET_TYPE, 
 
 const ASSET_PAGE_SIZE: usize = 1000;
 const ASSET_MAX_PAGES: usize = 20;
-const MAX_ACCESS_ENTRIES: usize = 500;
 const MAX_WARNING_PLACES: usize = 5;
 
 const SERVICE_ACCOUNT_DOMAIN: &str = "gserviceaccount.com";
@@ -161,9 +162,49 @@ struct GcpBinding {
 
 struct GcpPolicies {
     by_asset: HashMap<String, Vec<GcpBinding>>,
-    project: Vec<GcpBinding>,
+    /// The project's own; none when the listing did not name it.
+    project: Option<Vec<GcpBinding>>,
     complete: bool,
 }
+
+impl GcpPolicies {
+    /// What the asset's own policy grants; none when it was not read. A whole listing leaves out
+    /// only what has no policy.
+    fn of_asset(&self, name: &str) -> Option<&[GcpBinding]> {
+        self.by_asset
+            .get(name)
+            .map(Vec::as_slice)
+            .or_else(|| self.complete.then_some(&[][..]))
+    }
+
+    /// What the project's policy grants; none when it was not read.
+    fn of_project(&self) -> Option<&[GcpBinding]> {
+        self.project
+            .as_deref()
+            .or_else(|| self.complete.then_some(&[][..]))
+    }
+}
+
+/// What could not be read of who has access to a store.
+struct Missing {
+    /// How what it grants begins to be named ([`AccessEntry::granted_via`]).
+    granted_via: &'static [&'static str],
+    /// What was not read, in words.
+    what: &'static str,
+}
+
+const NO_OWN_POLICY: Missing = Missing {
+    granted_via: &["IAM: "],
+    what: "its IAM policy was not read",
+};
+const NO_PROJECT_POLICY: Missing = Missing {
+    granted_via: &["Project IAM: "],
+    what: "the project's IAM policy was not read",
+};
+const NO_DATASET_ACCESS: Missing = Missing {
+    granted_via: &["Dataset access: ", "IAM: "],
+    what: "neither its access list nor its IAM policy was read",
+};
 
 struct GcpMember {
     principal: String,
@@ -474,11 +515,11 @@ fn read_bindings(policy: Option<&Map<String, Value>>) -> Vec<GcpBinding> {
 
 fn index_policies(assets: Vec<Map<String, Value>>, complete: bool) -> GcpPolicies {
     let mut by_asset: HashMap<String, Vec<GcpBinding>> = HashMap::new();
-    let mut project: Vec<GcpBinding> = Vec::new();
+    let mut project: Option<Vec<GcpBinding>> = None;
     for asset in assets {
         let bindings = read_bindings(asset.get("iamPolicy").and_then(Value::as_object));
         if text_at(asset.get("assetType")) == PROJECT_TYPE {
-            project.extend(bindings);
+            project.get_or_insert_with(Vec::new).extend(bindings);
         } else {
             let name = text_at(asset.get("name"));
             by_asset.entry(name).or_default().extend(bindings);
@@ -747,21 +788,28 @@ fn dataset_access_member(entry: &Map<String, Value>, project_id: &str) -> Option
     })
 }
 
-fn keep_entries(
-    entries: Vec<AccessEntry>,
-    key_fn: impl Fn(&AccessEntry) -> String,
-) -> Vec<AccessEntry> {
-    let mut seen = HashSet::new();
-    let mut kept = Vec::new();
-    for entry in entries {
-        if seen.insert(key_fn(&entry)) {
-            kept.push(entry);
-            if kept.len() >= MAX_ACCESS_ENTRIES {
-                break;
-            }
-        }
+/// Says on a store who has access to it: whom `tally` found, and nobody from outside only when
+/// nothing is `missing`. Returns the entries of whom it found, one for each `key_of`, and what
+/// was not read.
+fn say_who_has_access(
+    posture: &mut Map<String, Value>,
+    tally: GcpAccessTally,
+    missing: &[Missing],
+    key_of: impl Fn(&AccessEntry) -> String,
+) -> (Vec<AccessEntry>, UnreadAccess) {
+    set_string_list(
+        posture,
+        "sharedWithExternal",
+        found_or_unknown(unique_in_order(tally.external), missing.is_empty()),
+    );
+    let mut unread = UnreadAccess::default();
+    for part in missing {
+        unread.add(part.granted_via);
+        let line = format!("Could not read who has access to it: {}.", part.what);
+        add_posture_warning(posture, line, Some(MAX_STORE_WARNINGS));
     }
-    kept
+
+    (keep_entries(posture, tally.entries, key_of), unread)
 }
 
 fn public_reason(tally: &GcpAccessTally) -> Option<String> {
@@ -890,32 +938,24 @@ fn bucket_store(
             == Some(true);
 
     let asset_name = text_at(asset.get("name"));
-    let own: Option<&[GcpBinding]> = policies.and_then(|p| {
-        p.by_asset
-            .get(&asset_name)
-            .map(Vec::as_slice)
-            .or_else(|| p.complete.then_some(&[][..]))
-    });
     let mut tally = GcpAccessTally::default();
-    if let Some(own_bindings) = own {
-        add_bindings(
-            &mut tally,
-            own_bindings,
-            bucket_role,
-            "IAM",
-            ours,
-            !prevents_public,
-        );
+    let mut missing = Vec::new();
+    if let Some(own) = policies.and_then(|p| p.of_asset(&asset_name)) {
+        add_bindings(&mut tally, own, bucket_role, "IAM", ours, !prevents_public);
+    } else {
+        missing.push(NO_OWN_POLICY);
     }
-    if let Some(p) = policies {
+    if let Some(project) = policies.and_then(GcpPolicies::of_project) {
         add_bindings(
             &mut tally,
-            &p.project,
+            project,
             bucket_role,
             "Project IAM",
             ours,
             !prevents_public,
         );
+    } else {
+        missing.push(NO_PROJECT_POLICY);
     }
     if !uniform && !prevents_public {
         add_bucket_acls(&mut tally, bucket, ours);
@@ -929,7 +969,7 @@ fn bucket_store(
         if prevents_public {
             Some(false)
         } else {
-            public_fact(&tally.public_reads, own.is_some())
+            public_fact(&tally.public_reads, missing.is_empty())
         },
     );
     set_fact(
@@ -938,7 +978,7 @@ fn bucket_store(
         if prevents_public {
             Some(false)
         } else {
-            public_fact(&tally.public_writes, own.is_some())
+            public_fact(&tally.public_writes, missing.is_empty())
         },
     );
     if let Some(reason) = public_reason(&tally) {
@@ -992,18 +1032,8 @@ fn bucket_store(
         "replicationRegions",
         Some(bucket_replication_regions(bucket)),
     );
-    if own.is_some() {
-        set_string_list(
-            &mut posture,
-            "sharedWithExternal",
-            Some(unique_in_order(tally.external)),
-        );
-    } else {
-        posture.insert(
-            "readWarnings".to_string(),
-            json!(["Could not read who has access to it: its IAM policy was not read."]),
-        );
-    }
+    let (access, unread_access) =
+        say_who_has_access(&mut posture, tally, &missing, AccessEntry::key);
 
     let name = {
         let n = text_at(bucket.get("name"));
@@ -1029,9 +1059,10 @@ fn bucket_store(
         name,
         account_number: project_id.to_string(),
         region: (!region.is_empty()).then_some(region),
-        tags: normalize_cloud_tags(bucket.get("labels")),
+        tags: Some(normalize_cloud_tags(bucket.get("labels"))),
         posture,
-        access: keep_entries(tally.entries, AccessEntry::key),
+        access,
+        unread_access,
         size_in_bytes: None,
         object_count: None,
         last_activity_at: None,
@@ -1101,32 +1132,34 @@ fn sql_instance_store(
     };
     let retention = sql_backup_retention_days(backup);
     let mut tally = GcpAccessTally::default();
-    if let Some(p) = policies {
-        add_bindings(&mut tally, &p.project, sql_role, "Project IAM", ours, true);
+    let mut missing = Vec::new();
+    if let Some(project) = policies.and_then(GcpPolicies::of_project) {
+        add_bindings(&mut tally, project, sql_role, "Project IAM", ours, true);
+    } else {
+        missing.push(NO_PROJECT_POLICY);
     }
 
-    let replica_regions: Vec<String> = instance
+    let mut replica_regions = Vec::new();
+    let mut is_every_region_known = true;
+    for replica in instance
         .get("replicaNames")
         .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|rep| {
-                    let name = text_at(Some(rep));
-                    let lookup = match name.find(':') {
-                        Some(idx) => {
-                            if &name[..idx] != project_id {
-                                return None;
-                            }
-                            name[idx + 1..].to_lowercase()
-                        }
-                        None => name.to_lowercase(),
-                    };
-                    let r = regions.get(&lookup)?;
-                    (!r.is_empty() && *r != region).then(|| r.clone())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+    {
+        let name = text_at(Some(replica));
+        let listed = match name.rsplit_once(':') {
+            // Only this project's instances are listed.
+            Some((project, _)) if project != project_id => None,
+            Some((_, own)) => regions.get(&own.to_lowercase()),
+            None => regions.get(&name.to_lowercase()),
+        };
+        match listed.filter(|other| !other.is_empty()) {
+            Some(other) if *other == region => {}
+            Some(other) => replica_regions.push(other.clone()),
+            None => is_every_region_known = false,
+        }
+    }
 
     let open_all = public_ip
         && ip
@@ -1180,17 +1213,12 @@ fn sql_instance_store(
         "replicationRegions",
         Some(unique_in_order(replica_regions)),
     );
-    if policies.is_some() {
-        set_string_list(
-            &mut posture,
-            "sharedWithExternal",
-            Some(unique_in_order(tally.external)),
-        );
-    } else {
-        posture.insert(
-            "readWarnings".to_string(),
-            json!(["Could not read who has access to it: the project's IAM policy was not read."]),
-        );
+    let (access, unread_access) =
+        say_who_has_access(&mut posture, tally, &missing, AccessEntry::key);
+    if !is_every_region_known {
+        note_read_in_part(&mut posture, "replicationRegions");
+        let line = COPIES_REGION_UNREAD.to_string();
+        add_posture_warning(&mut posture, line, Some(MAX_STORE_WARNINGS));
     }
     if backups {
         if let Some(days) = retention {
@@ -1217,9 +1245,10 @@ fn sql_instance_store(
         name,
         account_number: project_id.to_string(),
         region: (!region.is_empty()).then_some(region),
-        tags: normalize_cloud_tags(settings.get("userLabels")),
+        tags: Some(normalize_cloud_tags(settings.get("userLabels"))),
         posture,
-        access: keep_entries(tally.entries, AccessEntry::key),
+        access,
+        unread_access,
         size_in_bytes: None,
         object_count: None,
         last_activity_at: None,
@@ -1265,14 +1294,10 @@ fn dataset_store(
     };
     let access_list = dataset.get("access").and_then(Value::as_array);
     let asset_name = text_at(asset.get("name"));
-    let own: Option<&[GcpBinding]> = policies.and_then(|p| {
-        p.by_asset
-            .get(&asset_name)
-            .map(Vec::as_slice)
-            .or_else(|| p.complete.then_some(&[][..]))
-    });
+    let own = policies.and_then(|p| p.of_asset(&asset_name));
 
     let mut tally = GcpAccessTally::default();
+    let mut missing = Vec::new();
     if let Some(list) = access_list {
         for raw in list {
             let Some(entry) = raw.as_object() else {
@@ -1301,21 +1326,19 @@ fn dataset_store(
             }
         }
     }
+    // Its access list and its IAM policy hold the same: either says who has access to it.
     if let Some(own_bindings) = own {
         add_bindings(&mut tally, own_bindings, dataset_role, "IAM", ours, true);
+    } else if access_list.is_none() {
+        missing.push(NO_DATASET_ACCESS);
     }
-    if let Some(p) = policies {
-        add_bindings(
-            &mut tally,
-            &p.project,
-            dataset_role,
-            "Project IAM",
-            ours,
-            true,
-        );
+    if let Some(project) = policies.and_then(GcpPolicies::of_project) {
+        add_bindings(&mut tally, project, dataset_role, "Project IAM", ours, true);
+    } else {
+        missing.push(NO_PROJECT_POLICY);
     }
 
-    let known = access_list.is_some() || own.is_some();
+    let known = missing.is_empty();
     let mut posture = Map::new();
     posture.insert("readAt".to_string(), Value::String(read_at.to_string()));
     set_fact(
@@ -1349,18 +1372,9 @@ fn dataset_store(
         Vec::new()
     };
     set_string_list(&mut posture, "replicationRegions", Some(repl));
-    if known {
-        set_string_list(
-            &mut posture,
-            "sharedWithExternal",
-            Some(unique_in_order(tally.external)),
-        );
-    } else {
-        posture.insert(
-            "readWarnings".to_string(),
-            json!(["Could not read who has access to it: neither its access list nor its IAM policy was read."]),
-        );
-    }
+    let (access, unread_access) = say_who_has_access(&mut posture, tally, &missing, |entry| {
+        format!("{}|{}", entry.principal, entry.access_level)
+    });
 
     let name = {
         let n = text_at(reference.get("datasetId"));
@@ -1376,11 +1390,10 @@ fn dataset_store(
         name,
         account_number: project_id.to_string(),
         region: (!location.is_empty()).then_some(location),
-        tags: normalize_cloud_tags(dataset.get("labels")),
+        tags: Some(normalize_cloud_tags(dataset.get("labels"))),
         posture,
-        access: keep_entries(tally.entries, |e| {
-            format!("{}|{}", e.principal, e.access_level)
-        }),
+        access,
+        unread_access,
         size_in_bytes: None,
         object_count: None,
         last_activity_at: None,
@@ -2018,6 +2031,16 @@ mod tests {
             Some(&json!(["us-east1"]))
         );
         assert!(no_pol[1].posture.get("readWarnings").is_some());
+        // Nobody could say whom its policies let in, nor where its copy in another project is.
+        assert_eq!(
+            no_pol[1].posture.get("sharedWithExternal"),
+            Some(&Value::Null)
+        );
+        assert!(!no_pol[1].unread_access.granted_via.is_empty());
+        assert_eq!(
+            no_pol[1].posture.get("factsReadInPart"),
+            Some(&json!(["replicationRegions"]))
+        );
         assert_eq!(
             no_pol[2].posture.get("encryptionInTransitEnforced"),
             Some(&json!(true))

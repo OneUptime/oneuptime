@@ -17,7 +17,8 @@ import {
  * Every fact is three-valued. true and false are what the cloud said; null
  * means the reader could not tell (the permission was missing, the call
  * failed) and a check of it reports Unknown rather than guessing; a fact
- * that is absent does not apply to the store's kind.
+ * that is absent does not apply to the store's kind. A list is the same:
+ * empty when there is nobody on it, null when the reader could not tell.
  *
  * A self-managed store no cloud lists is read from its own endpoint
  * instead (#11140, Server/Utils/DataSecurity/Content/SearchEndpointCheck):
@@ -77,19 +78,19 @@ export interface DataStorePostureFacts {
   publicNetworkAccess?: boolean | null | undefined;
   openToAllAddresses?: boolean | null | undefined;
   // Accounts, tenants or projects outside the connected ones that have access.
-  sharedWithExternal?: Array<string> | undefined;
+  sharedWithExternal?: Array<string> | null | undefined;
   snapshotPublic?: boolean | null | undefined;
-  snapshotSharedWith?: Array<string> | undefined;
+  snapshotSharedWith?: Array<string> | null | undefined;
   /*
    * The store's own manual snapshots that are public or shared outside the
    * connected accounts, by id: what a response that revokes sharing acts on.
    */
-  sharedSnapshotIds?: Array<string> | undefined;
+  sharedSnapshotIds?: Array<string> | null | undefined;
   /*
    * All of the store's own manual snapshots, by id: the cloud's activity log
    * names only the snapshot when one is shared, copied or exported.
    */
-  snapshotIds?: Array<string> | undefined;
+  snapshotIds?: Array<string> | null | undefined;
 
   // Encryption.
   encryptedAtRest?: boolean | null | undefined;
@@ -113,7 +114,13 @@ export interface DataStorePostureFacts {
   uniformAccess?: boolean | null | undefined;
 
   // Regions the data is copied to (replication, geo-redundancy, replicas).
-  replicationRegions?: Array<string> | undefined;
+  replicationRegions?: Array<string> | null | undefined;
+
+  /*
+   * The facts the reader saw only a part of, by key: what they say is so, and
+   * there may be more. "access" stands for who can reach the store.
+   */
+  factsReadInPart?: Array<string> | undefined;
 
   // What the reader could not read, in words, for the store's page.
   readWarnings?: Array<string> | undefined;
@@ -218,8 +225,8 @@ export function isPostureFactUnknowable(
  * system: reached only with credentials) is Private, and so is a store
  * OneUptime holds itself. Nothing read at all is Not checked yet, or Can't
  * be checked for a kind nothing reads (getDataStoreExposureCheck); a store
- * whose reachability could not be read, or cannot be from where it was
- * read, is Unknown.
+ * whose reachability, or whom it is shared with, could not be read, or
+ * cannot be from where it was read, is Unknown.
  */
 export function getDataStoreExposure(
   facts: DataStorePostureFacts | null | undefined,
@@ -259,13 +266,18 @@ export function getDataStoreExposure(
   }
 
   /*
-   * Private only when nothing that decides it is missing. A store's policy
+   * Private only when nothing that decides it is missing: whom it is shared
+   * with, and the policy and the network side of it. A store's policy
    * side - who may read or write it anonymously - is unknown when either
    * could not be read, unless public access is blocked outright; its
    * network side is unknown when the network rules could not be read,
    * unless public network access is off (then the firewall rules do not
    * matter).
    */
+  const sharingUnknown: boolean =
+    facts.sharedWithExternal === null ||
+    facts.snapshotSharedWith === null ||
+    facts.snapshotPublic === null;
   const policyUnknown: boolean =
     (facts.publicRead === null || facts.publicWrite === null) &&
     facts.blockPublicAccess !== true;
@@ -273,7 +285,7 @@ export function getDataStoreExposure(
     facts.publicNetworkAccess !== false &&
     (facts.publicNetworkAccess === null || facts.openToAllAddresses === null);
 
-  if (policyUnknown || networkUnknown) {
+  if (sharingUnknown || policyUnknown || networkUnknown) {
     return DataStoreExposure.Unknown;
   }
 
