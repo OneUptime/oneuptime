@@ -133,34 +133,44 @@ fn holds_a_result_to_its_sender_as_node_does() -> TestResult {
     Ok(())
 }
 
+/// What an error of the evaluation is to the job.
+type Kind = fn(String) -> IngestError;
+
 #[test]
 fn evaluation_errors_are_dropped_or_retried_as_node_treats_them() {
-    for (error, dropped) in [
-        (EvaluationError::Refused(refusals::MONITOR_NOT_FOUND), true),
+    use IngestError::{Dropped, Passing, Retry};
+    let not_judged = ou_monitor::criteria::NotJudged("why".to_string());
+    let expected: [(EvaluationError, Kind); 8] = [
         (
-            EvaluationError::NotJudged(ou_monitor::criteria::NotJudged("why".to_string())),
-            true,
+            EvaluationError::Refused(refusals::MONITOR_NOT_FOUND),
+            Dropped,
         ),
-        (EvaluationError::Database(sqlx::Error::RowNotFound), false),
+        (EvaluationError::NotJudged(not_judged), Dropped),
+        (EvaluationError::Database(sqlx::Error::RowNotFound), Retry),
         (
             EvaluationError::Domain(DomainError::BadData("no".to_string())),
-            false,
+            Retry,
         ),
         // Node: the project's resolved state is read again on the next try,
         // and a monitor another evaluation holds is evaluated after it.
         (
             EvaluationError::Records(RecordsError::NoResolvedState),
-            false,
+            Retry,
         ),
-        (EvaluationError::Locked("held".to_string()), false),
-    ] {
-        let message = error.to_string();
-        let expected = if dropped {
-            IngestError::Dropped(message)
-        } else {
-            IngestError::Retry(message)
-        };
-        assert_eq!(IngestError::from(error), expected);
+        (EvaluationError::Locked("held".to_string()), Passing),
+        // PostgreSQL is away for a moment (#17754).
+        (
+            EvaluationError::Database(sqlx::Error::PoolTimedOut),
+            Passing,
+        ),
+        (
+            EvaluationError::Domain(DomainError::Internal("no connection".to_string())),
+            Passing,
+        ),
+    ];
+    for (error, treated_as) in expected {
+        let treated_as = treated_as(error.to_string());
+        assert_eq!(IngestError::from(error), treated_as);
     }
 }
 

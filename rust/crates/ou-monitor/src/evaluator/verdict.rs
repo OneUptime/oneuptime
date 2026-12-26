@@ -104,6 +104,7 @@ impl PgMonitorEvaluator {
             probe_name,
             resources: MonitorRecordResources::for_evaluation(Some(&monitor.steps)),
             acted_on: fingerprints_of(&verdict.series_matches),
+            is_status_left: AtomicBool::new(false),
         };
         let keeping = verdict.series_keeping_status.iter();
         judged
@@ -227,6 +228,12 @@ impl PgMonitorEvaluator {
                         .await?
                 }
             }
+        }
+        // The next check of a probe changes the status, but no message comes twice.
+        if self.records.message().is_some() && judged.is_status_left.load(Ordering::Relaxed) {
+            return Err(EvaluationError::Locked(
+                "somebody else is changing the monitor's status".to_string(),
+            ));
         }
 
         // The evaluation says once what is known of its metrics. Each event of the log keeps the
@@ -669,20 +676,18 @@ impl PgMonitorEvaluator {
             && truthy(criteria.get("openForEveryEmail"));
 
         if is_open_for_every_email {
-            let mut evidence = build_record_evidence(judged, summary);
-            evidence.evaluation_details = build_evaluation_details(judged, criteria, summary);
-            let events = self
-                .open_for_every_email(
-                    judged,
-                    criteria,
-                    &met.root_cause,
-                    &suppression,
-                    &evidence,
-                    evaluation,
-                )
-                .await?;
-            summary.events.extend(events);
-            return Ok(());
+            // Each email opens its own, whatever is open.
+            let pass = OpeningPass {
+                open_incidents: &[],
+                open_alerts: &[],
+                suppression: &suppression,
+                maintenance: &maintenance,
+                guard,
+            };
+            let email = (criteria, met.root_cause.as_str());
+            return self
+                .open_for_every_email(judged, email, &pass, summary, evaluation)
+                .await;
         }
 
         let keys = opens_for(grouping_decision, &met.root_cause);
@@ -997,6 +1002,7 @@ impl PgMonitorEvaluator {
                 tracing::error!(
                     "{monitor_id} - Could not acquire the monitor status timeline lock; skipping {skipped}. It will be retried on the next probe result."
                 );
+                judged.is_status_left.store(true, Ordering::Relaxed);
                 Ok(StatusOfCheck::default())
             }
         }

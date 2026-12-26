@@ -102,6 +102,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -195,6 +196,27 @@ pub enum EvaluationError {
     /// ClickHouse, or what it was asked for, did not answer.
     #[error("The telemetry this monitor checks could not be read: {0}")]
     Telemetry(String),
+}
+
+impl EvaluationError {
+    /// Whether the same check may be judged a moment later.
+    pub(crate) fn may_pass(&self) -> bool {
+        match self {
+            Self::Refused(_) | Self::NotJudged(_) => false,
+            Self::Database(error) => ou_jobs::may_pass(error),
+            Self::Domain(error) => matches!(
+                error,
+                DomainError::Internal(_)
+                    | DomainError::ServiceUnavailable(_)
+                    | DomainError::QueryTimeout(_)
+                    | DomainError::Conflict(_)
+                    | DomainError::TooManyRequests(_)
+                    | DomainError::TooManyRequestsWithRetryAfter { .. }
+            ),
+            Self::Records(error) => error.may_pass(),
+            Self::Locked(_) | Self::Telemetry(_) => true,
+        }
+    }
 }
 
 /// Payload and metadata for [`PgMonitorEvaluator::record_not_evaluated`].
@@ -398,6 +420,16 @@ pub struct Evaluation {
     pub alerts_opened: Vec<Uuid>,
     pub incidents_resolved: Vec<Uuid>,
     pub alerts_resolved: Vec<Uuid>,
+}
+
+impl Evaluation {
+    /// The records of `kind` the check opened.
+    fn opened(&mut self, kind: RecordKind) -> &mut Vec<Uuid> {
+        match kind {
+            RecordKind::Incident => &mut self.incidents_opened,
+            RecordKind::Alert => &mut self.alerts_opened,
+        }
+    }
 }
 
 /// The monitor a check is for, as read from Node's `Monitor` table.
@@ -690,6 +722,8 @@ struct Judged<'a> {
     /// The series that met a criteria or keep the status: a copy of the check that has no room
     /// for all keeps them.
     acted_on: HashSet<&'a str>,
+    /// Whether somebody else changed the monitor's status just then, so that the check did not.
+    is_status_left: AtomicBool,
 }
 
 /// Applies checks from probes, webhooks, servers, emails, network devices,
@@ -799,6 +833,17 @@ impl PgMonitorEvaluator {
     /// What reads and writes the monitors' incidents and alerts.
     pub(crate) fn records(&self) -> &MonitorRecords {
         &self.records
+    }
+
+    /// This, for judging the message with this key, which comes once ([`crate::records::MessageKey`]): when it is
+    /// judged again it opens what it did not the first time, and nothing twice. None for a check
+    /// that nothing tells from the same one made again.
+    #[must_use]
+    pub(crate) fn of_message(&self, message: Option<crate::records::MessageKey>) -> Self {
+        Self {
+            records: self.records.of_message(message),
+            ..self.clone()
+        }
     }
 
     /// Reads the monitors' secrets with `key_secrets`, so that the values of the Text secrets
@@ -1422,6 +1467,7 @@ impl PgMonitorEvaluator {
 
 mod every_email;
 pub use every_email::REPLY_MEMORY_NAMESPACE;
+mod given_up;
 mod held;
 mod helpers;
 mod kept_status;

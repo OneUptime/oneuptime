@@ -8,15 +8,18 @@
 //! changes (`isNonActionableIngestError`) completes its job; a database or
 //! write failure fails it, and the worker tries it again as the queue's
 //! policy says (Node's MonitorIngest queue: three attempts, five seconds
-//! before the second and ten before the third).
+//! before the second and ten before the third). A request or an email, which
+//! comes once, waits instead while the failure may pass
+//! ([`crate::waiting_messages`]).
 
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{id_in, Evaluation, EvaluationError, PgMonitorEvaluator};
 use crate::json::is_uuid;
 use crate::url_in_text::write_probe_response;
+use crate::waiting_messages::MessagePlace;
 use async_trait::async_trait;
-use chrono::Utc;
-use ou_jobs::EnqueueJob;
+use chrono::{DateTime, Utc};
+use ou_jobs::{EnqueueJob, JobError};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
@@ -126,23 +129,33 @@ pub enum IngestError {
     /// the job of a non-actionable ingest error.
     #[error("{0}")]
     Dropped(String),
-    /// A failure a later attempt may not meet (the database, a write): the
-    /// report is retried.
+    /// A failure a later attempt may not meet: the report is retried.
     #[error("{0}")]
     Retry(String),
+    /// A failure that passes: the database did not answer just then, or somebody else was
+    /// changing the monitor. The report is retried, and for longer when it comes once.
+    #[error("{0}")]
+    Passing(String),
+}
+
+impl IngestError {
+    /// What `words` say of a database that failed with `error`.
+    pub(crate) fn of_database(error: &sqlx::Error, words: String) -> Self {
+        if ou_jobs::may_pass(error) {
+            Self::Passing(words)
+        } else {
+            Self::Retry(words)
+        }
+    }
 }
 
 impl From<EvaluationError> for IngestError {
     fn from(error: EvaluationError) -> Self {
+        let words = error.to_string();
         match error {
-            EvaluationError::Refused(_) | EvaluationError::NotJudged(_) => {
-                Self::Dropped(error.to_string())
-            }
-            EvaluationError::Database(_)
-            | EvaluationError::Domain(_)
-            | EvaluationError::Records(_)
-            | EvaluationError::Locked(_)
-            | EvaluationError::Telemetry(_) => Self::Retry(error.to_string()),
+            EvaluationError::Refused(_) | EvaluationError::NotJudged(_) => Self::Dropped(words),
+            error if error.may_pass() => Self::Passing(words),
+            _ => Self::Retry(words),
         }
     }
 }
@@ -165,18 +178,56 @@ pub trait IngestJob: Send + Sync + std::fmt::Debug {
         let _ = is_final_attempt;
         self.apply(data).await
     }
+    /// Where a report waits that its sender sends once: a message. None for one that comes again
+    /// by itself, as a probe's check does.
+    fn waits_in(&self, data: &Value) -> Option<MessagePlace> {
+        let _ = data;
+        None
+    }
+    /// Judges a message that waited, by the `id` it had when it came.
+    async fn judge_again(&self, data: &Value, id: &str) -> Result<Option<Evaluation>, IngestError> {
+        let _ = id;
+        self.apply(data).await
+    }
     /// Gives up a report whose last attempt failed with `error`: says so where the people of its
-    /// monitor look. A job that carries no report has none to give up.
-    async fn give_up(&self, data: &Value, error: &str) {
+    /// monitor look. A job that carries no report has none to give up. An error when the people
+    /// who are to hear of it could not be told.
+    async fn give_up(&self, data: &Value, error: &str) -> Result<(), JobError> {
         let _ = (data, error);
+        Ok(())
     }
 }
 
+/// For how long a message that can neither be judged nor kept with those that wait stays on its
+/// queue.
+const KEPT_ON_ITS_QUEUE_FOR: chrono::Duration = chrono::Duration::hours(1);
+
+/// How soon it is looked at again.
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_secs(10);
+
 /// Runs a monitor report's job: a report applied or dropped completes it, one
-/// that failed fails it for the worker to try again.
+/// that failed fails it for the worker to try again. A message whose failure
+/// passes, or whose monitor has others waiting, waits with them.
 #[derive(Debug)]
 struct IngestJobHandler {
     job: Arc<dyn IngestJob>,
+}
+
+/// The database does not keep a message with those that wait: its job looks again later, which is
+/// not one of its attempts. A failure once the job is old.
+fn not_kept(ctx: &WorkerJobContext, error: &JobError) -> HandlerError {
+    let reason = format!("The message could not be kept: {error}");
+    let due_at = ctx.payload.get("dueAt").and_then(Value::as_str);
+    let due_at = due_at.and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+    let is_young = due_at.is_some_and(|at| Utc::now() - at.to_utc() < KEPT_ON_ITS_QUEUE_FOR);
+    if is_young {
+        HandlerError::NotItsTurn {
+            wait: LOOKS_AGAIN_AFTER,
+            reason,
+        }
+    } else {
+        HandlerError::Failed(reason)
+    }
 }
 
 #[async_trait]
@@ -185,24 +236,47 @@ impl WorkerJobHandler for IngestJobHandler {
         let data = ctx.payload.get_mut("data").map(Value::take);
         let data = data.unwrap_or_default();
         let is_final_attempt = ctx.max_attempts > 0 && ctx.attempt >= ctx.max_attempts;
-        match self.job.apply_with_context(&data, is_final_attempt).await {
-            Ok(_) => Ok(()),
-            Err(IngestError::Dropped(reason)) => {
-                tracing::debug!(job = ctx.job_name, "{reason} The report was dropped.");
-                Ok(())
-            }
-            Err(IngestError::Retry(error)) => {
-                tracing::warn!(
-                    job = ctx.job_name,
-                    attempt = ctx.attempt,
-                    "{error} The report is tried again unless this was its last attempt."
-                );
-                if is_final_attempt {
-                    self.job.give_up(&data, &error).await;
-                }
-                Err(HandlerError::Failed(error))
+        let place = self.job.waits_in(&data);
+        if let Some(place) = &place {
+            let is_behind = place.is_behind_others().await;
+            if is_behind.map_err(|error| not_kept(&ctx, &error))? {
+                let kept = place.keep(&data, 0).await;
+                return kept.map_err(|error| not_kept(&ctx, &error));
             }
         }
+        let error = match self.job.apply_with_context(&data, is_final_attempt).await {
+            Ok(_) => return Ok(()),
+            Err(IngestError::Dropped(reason)) => {
+                tracing::debug!(job = ctx.job_name, "{reason} The report was dropped.");
+                return Ok(());
+            }
+            Err(IngestError::Passing(error)) => {
+                if let Some(place) = &place {
+                    tracing::warn!(
+                        job = ctx.job_name,
+                        "{error} The message waits, and is judged again."
+                    );
+                    let kept = place.keep(&data, 1).await;
+                    return kept.map_err(|error| not_kept(&ctx, &error));
+                }
+                error
+            }
+            Err(IngestError::Retry(error)) => error,
+        };
+        tracing::warn!(
+            job = ctx.job_name,
+            attempt = ctx.attempt,
+            "{error} The report is tried again unless this was its last attempt."
+        );
+        if is_final_attempt {
+            if let Err(untold) = self.job.give_up(&data, &error).await {
+                tracing::error!(
+                    job = ctx.job_name,
+                    "Nobody could be told that the report was given up: {untold}"
+                );
+            }
+        }
+        Err(HandlerError::Failed(error))
     }
 }
 
@@ -329,9 +403,10 @@ impl IngestJob for ProbeCheckJob {
         Ok(Some(evaluation))
     }
 
-    async fn give_up(&self, data: &Value, error: &str) {
+    async fn give_up(&self, data: &Value, error: &str) -> Result<(), JobError> {
         let check = data.get("probeMonitorResponse");
         let monitor_id = check.and_then(|check| id_in(check, "monitorId"));
         self.evaluator.give_up_check(monitor_id, error).await;
+        Ok(())
     }
 }

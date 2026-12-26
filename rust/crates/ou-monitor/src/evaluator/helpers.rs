@@ -833,6 +833,7 @@ mod helpers_unit_tests {
                 resources: MonitorRecordResources::for_evaluation(None),
                 acted_on: HashSet::new(),
                 is_event: false,
+                is_status_left: AtomicBool::new(false),
             };
             let summary = MonitorEvaluationSummary::new(Utc::now());
             let details = build_evaluation_details(&judged, &crit, &summary);
