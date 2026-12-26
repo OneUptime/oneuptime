@@ -1316,6 +1316,70 @@ fn a_protected_column_hidden_under_a_composite_key_reaches_no_sql(
     Ok(())
 }
 
+/// Whoever reads a column that holds a secret may ask whether it is filled in, on the record and
+/// through a relation. Nobody compares it, and nobody else asks anything of it.
+#[test]
+fn a_reader_of_a_secret_may_ask_whether_it_is_filled_in() -> Result<(), Box<dyn std::error::Error>>
+{
+    let rbac = RbacEngine::new();
+    let ask = |table: &str, permission: &str, query: Value| -> Result<(), String> {
+        let table = find_table(table).ok_or("no such table")?;
+        let props = user_with_perms(P1, vec![UserPermission::allow(permission)]);
+        let held = RbacEngine::held_permissions_for(&props, Some(P1));
+        rbac.check_query_columns_permission(table, &object(query), &props, &held)
+            .map_err(|refusal| refusal.to_string())
+    };
+    let webhook = |filter: Value| json!({ "subscriberWebhook": filter });
+    let in_a_group = |filter: Value| {
+        json!({ "filterGroups": {
+            "_type": "FilterGroups",
+            "match": "AnyOf",
+            "groups": [webhook(filter)],
+        } })
+    };
+    let key_of_monitor =
+        |filter: Value| json!({ "monitor": { "incomingRequestSecretKey": filter } });
+    let of_subscribers =
+        "Cannot query protected column 'subscriberWebhook' on Status Page Subscriber.";
+    let of_monitors = "Cannot query protected column 'incomingRequestSecretKey' on Monitor.";
+
+    for kind in ["IsNull", "NotNull"] {
+        let filled_in = json!({ "_type": kind, "value": null });
+        for query in [webhook(filled_in.clone()), in_a_group(filled_in.clone())] {
+            ask("StatusPageSubscriber", "ProjectMember", query.clone())?;
+            ask(
+                "StatusPageSubscriber",
+                "ReadStatusPageSubscriber",
+                query.clone(),
+            )?;
+            assert!(ask("StatusPageSubscriber", "ReadIncident", query).is_err());
+        }
+        ask("Alert", "ProjectOwner", key_of_monitor(filled_in.clone()))?;
+        assert!(ask("Alert", "ReadAlert", key_of_monitor(filled_in)).is_err());
+    }
+    for compared in [
+        json!("https://hooks.example.com/x"),
+        json!({ "_type": "Search", "value": "hooks" }),
+        json!({ "_type": "EqualToOrNull", "value": "hooks" }),
+        json!({ "_type": "Includes", "value": ["hooks"] }),
+    ] {
+        for query in [webhook(compared.clone()), in_a_group(compared.clone())] {
+            let refused = ask("StatusPageSubscriber", "ProjectOwner", query);
+            assert_eq!(refused, Err(of_subscribers.to_string()), "{compared}");
+        }
+        let refused = ask("Alert", "ProjectOwner", key_of_monitor(compared.clone()));
+        assert_eq!(refused, Err(of_monitors.to_string()), "{compared}");
+    }
+    let searched = json!({ "_multiFieldSearch": {
+        "_type": "MultiSearch",
+        "fields": ["subscriberEmail", "subscriberWebhook"],
+        "value": "hooks",
+    } });
+    let refused = ask("StatusPageSubscriber", "ProjectOwner", searched);
+    assert_eq!(refused, Err(of_subscribers.to_string()));
+    Ok(())
+}
+
 #[test]
 fn anonymous_401_readonly_422_and_edition_master_admin_rules(
 ) -> Result<(), Box<dyn std::error::Error>> {
