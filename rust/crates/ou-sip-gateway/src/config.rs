@@ -284,6 +284,7 @@ async fn run_until(
         inbound_sip_enabled: inbound.is_some(),
         inbound_sip_listen_port: inbound.as_ref().map(|_| settings.sip_listen_port),
         registrar: registrar.clone(),
+        ..GatewayServerConfig::default()
     });
     let bound_port = server.start().await?;
     let said = format!("OneUptime SIP Voice Gateway listening on port {bound_port}");

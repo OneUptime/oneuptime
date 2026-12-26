@@ -63,7 +63,7 @@ flowchart TB
 - **媒體：** RFC 3550 8 kHz G.711 PCMU（`PT 0`）與 PCMA（`PT 8`）RTP 串流。閘道只支援 G.711，因此您的 PBX 必須提供這兩種格式之一。兩種都沒有的通話會被拒絕，閘道日誌會列出對方提供的格式。
 - **響鈴時間：** 被呼叫者的電話會響鈴 30 秒。如果這段時間內無人接聽，閘道會停止響鈴，並告知 OneUptime 無人應答。
 - **互動式 DTMF：** 同時擷取 RFC 4733 `telephone-event` 封包與帶內 Goertzel 音訊按鍵音，並支援即時播放插話（`1` 確認、`2` 升級、`3` 解決）。
-- **離線語音合成：** 若 `/voices` 掛載了本地 Piper ONNX 神經語音模型則優先使用，否則自動回退至內建的 eSpeak-NG 多語言合成。
+- **離線語音合成：** 對於 `/voices` 中掛載的本地 Piper ONNX 神經語音模型所支援的語言，使用這些模型；其他語言使用內建的 eSpeak-NG。若兩者都無法朗讀對方的語言，通話會使用英語。
 - **驗證：** 所有 `/call`、`/test`、動作連結與通話狀態 webhook 要求均使用 HMAC-SHA256（`X-OneUptime-Signature`）簽署。
 
 ### 部署 SIP 語音閘道
@@ -156,6 +156,16 @@ sipVoiceGateway:
 ```
 
 3. 確認閘道容器上的 `GET /voices` 回傳 `"activeEngine": "piper"`、`"piperBinaryAvailable": true`、`piperVoices` 中的模型清單以及空的 `orphanedPiperVoices` 清單且沒有 `warning`。OneUptime 會自動將每通電話的語言（例如 `fr-FR`、`de-DE` 或 `en-US`）路由至對應的語音檔案。
+
+### 通話的語言
+
+OneUptime 會以受話者的語言告訴閘道要說的內容，同時也附上英語。閘道絕不會用一種語言的語音朗讀另一種語言。各引擎支援的 OneUptime 語言如下：
+
+- **Piper** 在您為某種語言安裝語音後即可說該語言。有語音的語言包括：Dansk, Deutsch, English, Español, فارسی, Français, हिन्दी, Italiano, 한국어, Nederlands, Norsk, Português, Русский, Svenska, 中文 (`zh_CN-huayan-medium`)。
+- **eSpeak-NG** 不需要語音檔案。它支援 OneUptime 的所有語言，日本語除外，因為它不會讀其中的漢字。
+- 對於**日本語**，通話使用英語。Piper 有日語語音，但需要比映像檔中更新的 Piper。
+
+若兩個引擎都無法說話，例如語音檔案損毀或磁碟已滿，閘道就不會撥打電話。呼叫記錄會說明原因，值班策略會繼續執行。在語音恢復之前，`GET /voices` 會在 `warning` 中說明原因，`GET /healthz` 則在 `ttsWarning` 中說明。
 
 ### SIP REGISTER 中繼註冊
 

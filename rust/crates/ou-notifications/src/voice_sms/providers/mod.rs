@@ -140,8 +140,6 @@ impl AlternativeProviderConfig {
     /// providers that are asked for no voice of their own know their languages by other names.
     pub(super) fn has_voice_for(&self, language: &str) -> bool {
         match self.kind {
-            // OneUptime's own gateway, which chooses the voice by the language.
-            TelephonyProviderKind::SipVoiceGateway => true,
             TelephonyProviderKind::AwsEndUserMessaging => aws::has_voice_for(self, language),
             TelephonyProviderKind::AzureAcs => azure::has_voice_for(self, language),
             _ => false,

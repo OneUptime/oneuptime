@@ -359,8 +359,52 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
 /// is told it failed - not left calling.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_app() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+    // Nothing listens on the PBX's port.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let speaks = GatewayServerConfig {
+        tts_engine: TtsPreference::Only(TtsBackendKind::Synthetic),
+        ..GatewayServerConfig::default()
+    };
+    let Some(message) = why_a_page_failed(speaks, ("tcp", closed)).await? else {
         return Ok(());
+    };
+    assert_eq!(
+        message,
+        format!("connect ECONNREFUSED 127.0.0.1:{closed} (SIP 0)")
+    );
+    Ok(())
+}
+
+/// Nobody is paged by a gateway that has no voice, and the page's log says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_pg_a_page_no_voice_can_speak_is_in_its_log_as_failed() -> TestResult {
+    let pbx = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let nothing = Some("/nonexistent-voice".to_owned());
+    let silent = GatewayServerConfig {
+        piper_binary: nothing.clone(),
+        piper_voices_dir: nothing.clone(),
+        espeak_binary: nothing,
+        ..GatewayServerConfig::default()
+    };
+    let Some(message) = why_a_page_failed(silent, ("udp", pbx.local_addr()?.port())).await? else {
+        return Ok(());
+    };
+    assert_eq!(message, "The gateway has no voice: there is none of Piper's in /nonexistent-voice, and no eSpeak-NG. Every call fails until there is one. (SIP 500)");
+    let mut called = [0; 64];
+    assert!(pbx.try_recv(&mut called).is_err(), "somebody was called");
+    Ok(())
+}
+
+/// What a page's log says of a call that `gateway` places through a PBX at a port, once the call
+/// and the page are both in it as failed. Nothing without a database.
+async fn why_a_page_failed(
+    gateway: GatewayServerConfig,
+    (transport, pbx_port): (&str, u16),
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(None);
     };
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -405,15 +449,10 @@ async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_ap
         port: 0,
         host: Some("127.0.0.1".to_string()),
         gateway_secret: Some(SECRET.to_string()),
-        tts_engine: TtsPreference::Only(TtsBackendKind::Synthetic),
-        ..GatewayServerConfig::default()
+        ..gateway
     });
     let gateway_url = format!("http://127.0.0.1:{}", gateway.start().await?);
 
-    // Nothing listens on the PBX's port.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
     let record = ProjectCallSmsConfigRecord {
         id: Uuid::new_v4().to_string(),
         project_id: project.to_string(),
@@ -422,8 +461,8 @@ async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_ap
             "gatewayUrl": gateway_url,
             "fromNumber": "+15550000000",
             "sipPbxHost": "127.0.0.1",
-            "sipPbxPort": closed,
-            "sipTransport": "tcp",
+            "sipPbxPort": pbx_port,
+            "sipTransport": transport,
             "sipDomain": REALM,
         })),
         provider_secrets: Some(json!({ "gatewaySecret": SECRET }).to_string()),
@@ -461,14 +500,10 @@ async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_ap
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    assert_eq!(
-        message,
-        format!("connect ECONNREFUSED 127.0.0.1:{closed} (SIP 0)")
-    );
 
     gateway.stop().await;
     app_task.abort();
-    Ok(())
+    Ok(Some(message))
 }
 
 /// An Incoming Call Policy of two rules, on the project's SIP Voice Gateway
