@@ -1,15 +1,14 @@
 //! High-level `UserNotificationService` dispatching across enabled user notification channels.
 
 use crate::executors::support::ExecutorDeps;
-use chrono::Utc;
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_delivery_ledger::{
     CustomChannelIdentity, DeliveryChannel, DeliveryDispatch, DeliveryProvider,
 };
 use ou_markdown::FeedMarkdown;
 use ou_notifications::custom_channel::{
-    build_custom_channel_notification_payload, build_personal_webhook_payload,
-    record_custom_channel_health, send_custom_channel, CustomChannelNotificationInput,
-    CustomChannelReference, PersonalWebhookRecord,
+    build_custom_channel_notification_payload, record_custom_channel_health, send_custom_channel,
+    CustomChannelNotificationInput, CustomChannelReference,
 };
 use ou_notifications::email::EmailFileAttachment;
 use ou_notifications::email_templates::EmailEnvelope;
@@ -24,7 +23,7 @@ use ou_notifications::telephony_config::{
 };
 use ou_notifications::voice_sms::TwimlStep;
 use ou_notifications::workspace_bot_posts::MattermostDirectMessage;
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
@@ -646,28 +645,7 @@ impl UserNotificationService {
         if methods.webhooks.is_empty() {
             return;
         }
-        let record = load_personal_webhook_record(self.dispatcher.pool(), about).await;
-        let policy_id_str = about.on_call_duty_policy_id.map(|id| id.to_string());
-        let rule_id_str = about
-            .on_call_duty_policy_escalation_rule_id
-            .map(|id| id.to_string());
-        let mut payload = build_personal_webhook_payload(
-            &req.event_type,
-            Utc::now(),
-            &req.project_id.to_string(),
-            &req.user_id.to_string(),
-            record.as_ref(),
-            policy_id_str.as_deref(),
-            rule_id_str.as_deref(),
-            Some(&req.email_envelope.subject),
-            Some(&req.sms_message),
-        );
-        if let (Some(case_id), Some(fields)) = (about.security_case_id, payload.as_object_mut()) {
-            fields.insert(
-                "securityCaseId".to_string(),
-                Value::String(case_id.to_string()),
-            );
-        }
+        let payload = webhook_summary(req, about, Utc::now());
         for (stored_url, raw_secret) in &methods.webhooks {
             // The address is kept encrypted at rest, as the secret is.
             let Some(url) = self.dispatcher.decrypt_secret(Some(stored_url.clone())) else {
@@ -871,187 +849,50 @@ fn derive_push_entity_data(
     data
 }
 
-async fn load_personal_webhook_record(
-    pool: &PgPool,
+/// What a person's own webhook receives of a notification that is no page
+/// (`UserNotificationSettingService.sendUserNotification`): what happened, in short, and the ids
+/// of what it is about.
+fn webhook_summary(
+    req: &SendUserNotificationRequest,
     about: &NotificationAbout,
-) -> Option<PersonalWebhookRecord> {
-    if let Some(inc_id) = about.incident_id {
-        if let Ok(Some(row)) = sqlx::query(
-            r#"SELECT i."title", i."description", i."incidentNumber",
-                      i."incidentNumberWithPrefix",
-                      sev."name" AS "severityName",
-                      st."name" AS "stateName"
-               FROM "Incident" i
-               LEFT JOIN "IncidentSeverity" sev ON sev."_id" = i."incidentSeverityId"
-               LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId"
-               WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
-        )
-        .bind(inc_id)
-        .fetch_optional(pool)
-        .await
-        {
-            return Some(PersonalWebhookRecord::Incident {
-                id: inc_id.to_string(),
-                title: row
-                    .try_get::<Option<String>, _>("title")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                description: row
-                    .try_get::<Option<String>, _>("description")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                number: row
-                    .try_get::<Option<i32>, _>("incidentNumber")
-                    .ok()
-                    .flatten()
-                    .map(i64::from),
-                number_with_prefix: row
-                    .try_get::<Option<String>, _>("incidentNumberWithPrefix")
-                    .ok()
-                    .flatten(),
-                severity: row
-                    .try_get::<Option<String>, _>("severityName")
-                    .ok()
-                    .flatten(),
-                state: row.try_get::<Option<String>, _>("stateName").ok().flatten(),
-            });
+    now: DateTime<Utc>,
+) -> Value {
+    let mut summary = Map::from_iter([
+        ("eventType".to_string(), json!(req.event_type)),
+        (
+            "timestamp".to_string(),
+            json!(now.to_rfc3339_opts(SecondsFormat::Millis, true)),
+        ),
+        ("projectId".to_string(), json!(req.project_id)),
+        ("userId".to_string(), json!(req.user_id)),
+        ("subject".to_string(), json!(req.email_envelope.subject)),
+        ("message".to_string(), json!(req.sms_message)),
+    ]);
+    let ids = [
+        ("incidentId", about.incident_id),
+        ("alertId", about.alert_id),
+        ("incidentEpisodeId", about.incident_episode_id),
+        ("alertEpisodeId", about.alert_episode_id),
+        ("monitorId", about.monitor_id),
+        ("scheduledMaintenanceId", about.scheduled_maintenance_id),
+        ("statusPageId", about.status_page_id),
+        (
+            "statusPageAnnouncementId",
+            about.status_page_announcement_id,
+        ),
+        ("securityCaseId", about.security_case_id),
+        ("onCallPolicyId", about.on_call_duty_policy_id),
+        (
+            "onCallPolicyEscalationRuleId",
+            about.on_call_duty_policy_escalation_rule_id,
+        ),
+    ];
+    for (key, id) in ids {
+        if let Some(id) = id {
+            summary.insert(key.to_string(), json!(id));
         }
     }
-    if let Some(alert_id) = about.alert_id {
-        if let Ok(Some(row)) = sqlx::query(
-            r#"SELECT a."title", a."description", a."alertNumber",
-                      a."alertNumberWithPrefix",
-                      sev."name" AS "severityName",
-                      st."name" AS "stateName"
-               FROM "Alert" a
-               LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId"
-               LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId"
-               WHERE a."_id" = $1 AND a."deletedAt" IS NULL"#,
-        )
-        .bind(alert_id)
-        .fetch_optional(pool)
-        .await
-        {
-            return Some(PersonalWebhookRecord::Alert {
-                id: alert_id.to_string(),
-                title: row
-                    .try_get::<Option<String>, _>("title")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                description: row
-                    .try_get::<Option<String>, _>("description")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                number: row
-                    .try_get::<Option<i32>, _>("alertNumber")
-                    .ok()
-                    .flatten()
-                    .map(i64::from),
-                number_with_prefix: row
-                    .try_get::<Option<String>, _>("alertNumberWithPrefix")
-                    .ok()
-                    .flatten(),
-                severity: row
-                    .try_get::<Option<String>, _>("severityName")
-                    .ok()
-                    .flatten(),
-                state: row.try_get::<Option<String>, _>("stateName").ok().flatten(),
-            });
-        }
-    }
-    if let Some(ep_id) = about.incident_episode_id {
-        if let Ok(Some(row)) = sqlx::query(
-            r#"SELECT e."title", e."description", e."episodeNumber",
-                      e."episodeNumberWithPrefix",
-                      sev."name" AS "severityName",
-                      st."name" AS "stateName"
-               FROM "IncidentEpisode" e
-               LEFT JOIN "IncidentSeverity" sev ON sev."_id" = e."incidentSeverityId"
-               LEFT JOIN "IncidentState" st ON st."_id" = e."currentIncidentStateId"
-               WHERE e."_id" = $1 AND e."deletedAt" IS NULL"#,
-        )
-        .bind(ep_id)
-        .fetch_optional(pool)
-        .await
-        {
-            return Some(PersonalWebhookRecord::IncidentEpisode {
-                id: ep_id.to_string(),
-                title: row
-                    .try_get::<Option<String>, _>("title")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                description: row
-                    .try_get::<Option<String>, _>("description")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                number: row
-                    .try_get::<Option<i32>, _>("episodeNumber")
-                    .ok()
-                    .flatten()
-                    .map(i64::from),
-                number_with_prefix: row
-                    .try_get::<Option<String>, _>("episodeNumberWithPrefix")
-                    .ok()
-                    .flatten(),
-                severity: row
-                    .try_get::<Option<String>, _>("severityName")
-                    .ok()
-                    .flatten(),
-                state: row.try_get::<Option<String>, _>("stateName").ok().flatten(),
-            });
-        }
-    }
-    if let Some(ep_id) = about.alert_episode_id {
-        if let Ok(Some(row)) = sqlx::query(
-            r#"SELECT e."title", e."description", e."episodeNumber",
-                      e."episodeNumberWithPrefix",
-                      sev."name" AS "severityName",
-                      st."name" AS "stateName"
-               FROM "AlertEpisode" e
-               LEFT JOIN "AlertSeverity" sev ON sev."_id" = e."alertSeverityId"
-               LEFT JOIN "AlertState" st ON st."_id" = e."currentAlertStateId"
-               WHERE e."_id" = $1 AND e."deletedAt" IS NULL"#,
-        )
-        .bind(ep_id)
-        .fetch_optional(pool)
-        .await
-        {
-            return Some(PersonalWebhookRecord::AlertEpisode {
-                id: ep_id.to_string(),
-                title: row
-                    .try_get::<Option<String>, _>("title")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                description: row
-                    .try_get::<Option<String>, _>("description")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                number: row
-                    .try_get::<Option<i32>, _>("episodeNumber")
-                    .ok()
-                    .flatten()
-                    .map(i64::from),
-                number_with_prefix: row
-                    .try_get::<Option<String>, _>("episodeNumberWithPrefix")
-                    .ok()
-                    .flatten(),
-                severity: row
-                    .try_get::<Option<String>, _>("severityName")
-                    .ok()
-                    .flatten(),
-                state: row.try_get::<Option<String>, _>("stateName").ok().flatten(),
-            });
-        }
-    }
-    None
+    Value::Object(summary)
 }
 
 #[cfg(test)]
