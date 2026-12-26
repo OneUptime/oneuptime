@@ -1,18 +1,25 @@
 //! `pg_dump` and `pg_restore` (Node's `ee/Server/Backup/Postgres/PostgresTools.ts`): the ones on
 //! this server, which of them fit a PostgreSQL server, how they connect to it, and running them.
-//! The Enterprise image carries the tools of each PostgreSQL major it may meet.
+//! An archive goes from one, or to the other, through a pipe: this server has no copy of it, so
+//! it needs no room for one. The Enterprise image carries the tools of each PostgreSQL major it
+//! may meet.
 
 use crate::backup_engine::said;
+use bytes::Bytes;
+use futures::stream::{self, BoxStream};
+use futures::{StreamExt, TryStreamExt};
 use ou_config::{EnvSource, PasswordFile, PostgresSettings};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 /// The setting naming a folder of PostgreSQL client tools, before the image's own.
@@ -244,88 +251,158 @@ fn describe_exit(binary: &Path, status: std::process::ExitStatus, stderr: &[u8])
     }
 }
 
-/// Runs a tool to its end, and answers what it wrote.
-pub async fn run_postgres_tool(
-    binary: &Path,
+/// A dump as `pg_dump` writes it, a custom-format archive: read a part at a time, so that it is
+/// never whole on this server, neither in its memory nor on its disk. `pg_dump` stops with it.
+#[derive(Debug)]
+pub struct PostgresDump<'a> {
+    pg_dump: &'a Path,
+    child: Child,
+    output: ChildStdout,
+    /// What it says of a failure, until it has stopped.
+    errors: Option<JoinHandle<Vec<u8>>>,
+    hasher: Sha256,
+    written: &'a AtomicU64,
+}
+
+/// What a tool says of its failure: read as it comes, or a full pipe would stop the tool.
+async fn read_errors(mut from: ChildStderr) -> Vec<u8> {
+    let mut errors = Vec::new();
+    // What of it arrives says enough.
+    let _ = from.read_to_end(&mut errors).await;
+    errors
+}
+
+impl<'a> PostgresDump<'a> {
+    /// Starts `pg_dump` of the database `environment` names. How many bytes it wrote so far is
+    /// in `written`.
+    pub fn start(
+        pg_dump: &'a Path,
+        environment: &PostgresToolEnvironment,
+        written: &'a AtomicU64,
+    ) -> Result<Self, String> {
+        let started = tool_command(pg_dump)
+            .envs(environment.variables())
+            .args(["--format=custom", "--compress=6", "--no-password"])
+            // Waiting on a lock longer than five minutes, it gives up rather than hold the backup.
+            .arg("--lock-wait-timeout=300000")
+            .args(DUMP_WITHOUT_DATA_OF)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = started.map_err(|err| format!("{}: {err}", pg_dump.display()))?;
+        let output = child.stdout.take().ok_or("pg_dump has no output")?;
+        let errors = child
+            .stderr
+            .take()
+            .map(|from| tokio::spawn(read_errors(from)));
+        Ok(Self {
+            pg_dump,
+            child,
+            output,
+            errors,
+            hasher: Sha256::new(),
+            written,
+        })
+    }
+
+    /// The dump in parts of `size` bytes, but for the last. Where `pg_dump` fails there is its
+    /// error in place of the last part, so half a dump is never taken for a whole one.
+    pub fn parts(&mut self, size: usize) -> BoxStream<'_, Result<Vec<u8>, String>> {
+        let parts = stream::try_unfold(self, move |dump| async move {
+            let part = dump.next_part(size).await?;
+            Ok::<_, String>((!part.is_empty()).then_some((part, dump)))
+        });
+        parts.boxed()
+    }
+
+    /// The next `size` bytes: fewer at the end, and none after it.
+    async fn next_part(&mut self, size: usize) -> Result<Vec<u8>, String> {
+        let mut part = Vec::with_capacity(size);
+        while part.len() < size {
+            let so_far = part.len();
+            let mut rest = (&mut self.output).take((size - so_far) as u64);
+            if rest.read_buf(&mut part).await.map_err(said)? == 0 {
+                self.check_end().await?;
+                break;
+            }
+            self.hasher.update(&part[so_far..]);
+            let more = (part.len() - so_far) as u64;
+            self.written.fetch_add(more, Ordering::Relaxed);
+        }
+        Ok(part)
+    }
+
+    /// Whether `pg_dump`, which writes no more, wrote all there is.
+    async fn check_end(&mut self) -> Result<(), String> {
+        let Some(errors) = self.errors.take() else {
+            return Ok(());
+        };
+        let errors = errors.await.unwrap_or_default();
+        let status = self.child.wait().await.map_err(said)?;
+        if !status.success() {
+            return Err(describe_exit(self.pg_dump, status, &errors));
+        }
+        if self.written.load(Ordering::Relaxed) == 0 {
+            return Err("pg_dump wrote nothing".to_string());
+        }
+        Ok(())
+    }
+
+    /// The SHA-256 of what was read of it, in hexadecimal.
+    pub fn sha256(self) -> String {
+        hex::encode(self.hasher.finalize())
+    }
+}
+
+/// Runs `pg_restore` over `archive`, handed to it as it comes, until it reads no more of it.
+/// Answers what it wrote.
+async fn read_archive(
+    pg_restore: &Path,
     args: &[&str],
+    archive: &mut BoxStream<'_, Result<Bytes, String>>,
     environment: &PostgresToolEnvironment,
 ) -> Result<Vec<u8>, String> {
-    let run = tool_command(binary)
+    let named = |err: std::io::Error| format!("{}: {err}", pg_restore.display());
+    let mut child = tool_command(pg_restore)
         .envs(environment.variables())
         .args(args)
-        .output();
-    let output = run
-        .await
-        .map_err(|err| format!("{}: {err}", binary.display()))?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        Err(describe_exit(binary, output.status, &output.stderr))
-    }
-}
-
-/// Dumps the database into the file `to`, a custom-format archive, never through memory. Answers
-/// its size and its SHA-256.
-pub async fn dump_to_file(
-    pg_dump: &Path,
-    to: &Path,
-    environment: &PostgresToolEnvironment,
-) -> Result<(u64, String), String> {
-    let file = std::fs::File::create(to).map_err(said)?;
-    let started = tool_command(pg_dump)
-        .envs(environment.variables())
-        .args(["--format=custom", "--compress=6", "--no-password"])
-        // Waiting on a lock longer than five minutes, it gives up rather than hold the backup.
-        .arg("--lock-wait-timeout=300000")
-        .args(DUMP_WITHOUT_DATA_OF)
-        // Into the file, not through memory: `output()` would take the dump in.
-        .stdout(file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn();
-    let output = match started {
-        Ok(child) => child.wait_with_output().await,
-        Err(err) => Err(err),
-    }
-    .map_err(|err| format!("{}: {err}", pg_dump.display()))?;
-    if !output.status.success() {
-        return Err(describe_exit(pg_dump, output.status, &output.stderr));
-    }
-    let written = file_sha256(to).await?;
-    if written.0 == 0 {
-        return Err("pg_dump wrote nothing".to_string());
-    }
-    Ok(written)
-}
-
-/// A file's size and SHA-256, in hexadecimal, read a little at a time.
-pub async fn file_sha256(path: &Path) -> Result<(u64, String), String> {
-    let read = async {
-        let mut file = tokio::fs::File::open(path).await?;
-        let mut hasher = Sha256::new();
-        let mut size = 0;
-        let mut buffer = vec![0u8; 1024 * 1024];
-        loop {
-            let count = file.read(&mut buffer).await?;
-            if count == 0 {
-                return Ok::<_, std::io::Error>((size, hex::encode(hasher.finalize())));
+        .spawn()
+        .map_err(named)?;
+    let mut input = child.stdin.take().ok_or("pg_restore takes no input")?;
+    let handed_over = async move {
+        while let Some(chunk) = archive.try_next().await? {
+            // It has read what it needs, or stopped: how it ended says which.
+            if input.write_all(&chunk).await.is_err() {
+                break;
             }
-            hasher.update(&buffer[..count]);
-            size += count as u64;
         }
+        Ok::<(), String>(())
     };
-    read.await
-        .map_err(|err| format!("{}: {err}", path.display()))
+    let (handed_over, ended) = tokio::join!(handed_over, child.wait_with_output());
+    handed_over?;
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = ended.map_err(named)?;
+    if status.success() {
+        Ok(stdout)
+    } else {
+        Err(describe_exit(pg_restore, status, &stderr))
+    }
 }
 
-/// Whether `pg_restore` reads the archive at `dump`: how many entries its contents list
-/// (`verify`).
-pub async fn verify_dump(
+/// Whether `pg_restore` reads `archive`: how many entries its contents list
+/// (`readArchiveContents`). They are at its start, and no more than that is read.
+pub async fn list_archive(
     pg_restore: &Path,
-    dump: &Path,
+    mut archive: BoxStream<'_, Result<Bytes, String>>,
     environment: &PostgresToolEnvironment,
 ) -> Result<usize, String> {
-    let args = ["--list", &dump.to_string_lossy()];
-    let listed = run_postgres_tool(pg_restore, &args, environment).await?;
+    let listed = read_archive(pg_restore, &["--list"], &mut archive, environment).await?;
     let entries = String::from_utf8_lossy(&listed)
         .lines()
         .map(str::trim)
@@ -337,15 +414,17 @@ pub async fn verify_dump(
     }
 }
 
-/// Restores the archive at `dump` into `database`, a new, empty one: with no owner and no
-/// privileges of the backup's own (the restored database belongs to OneUptime's user), stopping
-/// at the first error.
-pub async fn restore_dump(
+/// Restores `archive` into `database`, a new, empty one: with no owner and no privileges of the
+/// backup's own (the restored database belongs to OneUptime's user), stopping at the first error
+/// (`restoreInto`). How many bytes of it were read so far is in `read`. Answers its SHA-256: only
+/// now is it known whether the archive is the one that was written.
+pub async fn restore_archive(
     pg_restore: &Path,
-    dump: &Path,
+    archive: BoxStream<'_, Result<Bytes, String>>,
     database: &str,
     environment: &PostgresToolEnvironment,
-) -> Result<(), String> {
+    read: &AtomicU64,
+) -> Result<String, String> {
     let args = [
         &format!("--dbname={database}"),
         "--no-password",
@@ -356,11 +435,19 @@ pub async fn restore_dump(
         "--no-subscriptions",
         "--no-security-labels",
         "--exit-on-error",
-        &dump.to_string_lossy(),
     ];
-    run_postgres_tool(pg_restore, &args, environment)
-        .await
-        .map(|_| ())
+    let mut hasher = Sha256::new();
+    let mut archive = archive
+        .inspect_ok(|chunk| {
+            hasher.update(chunk);
+            read.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        })
+        .boxed();
+    read_archive(pg_restore, &args, &mut archive, environment).await?;
+    // What pg_restore had no need to read is part of the archive, too.
+    while archive.try_next().await?.is_some() {}
+    drop(archive);
+    Ok(hex::encode(hasher.finalize()))
 }
 
 #[cfg(test)]
@@ -538,11 +625,30 @@ mod tests {
         Ok(())
     }
 
+    /// `archive`, as a storage sends it: in two pieces.
+    fn sent(archive: &[u8]) -> BoxStream<'static, Result<Bytes, String>> {
+        let (start, rest) = archive.split_at(archive.len() / 2);
+        stream::iter([start, rest].map(|piece| Ok(Bytes::copy_from_slice(piece)))).boxed()
+    }
+
+    /// What `pg_dump` writes, in parts of `size` bytes, and its SHA-256.
+    async fn dump_of(
+        pg_dump: &Path,
+        environment: &PostgresToolEnvironment,
+        size: usize,
+    ) -> Result<(Vec<Vec<u8>>, String), String> {
+        let written = AtomicU64::new(0);
+        let mut dump = PostgresDump::start(pg_dump, environment, &written)?;
+        let parts: Vec<Vec<u8>> = dump.parts(size).try_collect().await?;
+        let in_all: usize = parts.iter().map(Vec::len).sum();
+        assert_eq!(written.load(Ordering::Relaxed), in_all as u64);
+        Ok((parts, dump.sha256()))
+    }
+
     #[tokio::test]
     async fn a_tool_that_fails_says_why_in_its_own_words() -> TestResult {
         let dir = tempfile::TempDir::new()?;
         let environment = PostgresToolEnvironment::new(&settings(None))?;
-        let dump = dir.path().join("dump");
         let refusing = tool(
             dir.path(),
             "refusing",
@@ -550,52 +656,83 @@ mod tests {
         )?;
         let mute = tool(dir.path(), "mute", "exit 3")?;
         let empty = tool(dir.path(), "empty", "exit 0")?;
+        // It wrote what looks like a dump until something went wrong.
+        let breaking = "printf 'PGDMP half'; echo 'x: error: it broke' >&2; exit 1";
+        let breaking = tool(dir.path(), "breaking", breaking)?;
         let gone = dir.path().join("gone");
         for (binary, said) in [
             (&refusing, "x: error: no pg_hba.conf entry"),
             (&mute, "mute stopped (exit status: 3)"),
             (&empty, "pg_dump wrote nothing"),
+            (&breaking, "x: error: it broke"),
         ] {
-            let dumped = dump_to_file(binary, &dump, &environment).await;
+            let dumped = dump_of(binary, &environment, 5).await;
             assert_eq!(dumped, Err(said.to_string()));
         }
-        assert!(dump_to_file(&gone, &dump, &environment)
-            .await
-            .is_err_and(|err| err.contains("gone: No such file")));
-        assert!(dump_to_file(&empty, &gone.join("dump"), &environment)
-            .await
-            .is_err_and(|err| err.contains("No such file")));
-        assert!(file_sha256(&gone)
-            .await
-            .is_err_and(|err| err.contains("gone: No such file")));
+        let dumped = dump_of(&gone, &environment, 5).await;
+        assert!(dumped.is_err_and(|err| err.contains("gone: No such file")));
+
         for (binary, said) in [
             (&refusing, "x: error: no pg_hba.conf entry"),
             (&empty, "pg_restore finds nothing in the dump"),
         ] {
-            let verified = verify_dump(binary, &dump, &environment).await;
-            assert_eq!(verified, Err(said.to_string()));
+            let listed = list_archive(binary, sent(b"PGDMP a"), &environment).await;
+            assert_eq!(listed, Err(said.to_string()));
         }
-        assert!(restore_dump(&gone, &dump, "d", &environment).await.is_err());
+        let read = AtomicU64::new(0);
+        let restored = restore_archive(&gone, sent(b"PGDMP a"), "d", &environment, &read).await;
+        assert!(restored.is_err_and(|err| err.contains("gone: No such file")));
+        // Where the storage stopped sending, that is why, not what pg_restore makes of it.
+        let reading = "cat >/dev/null; echo 'x: error: unexpected end of file' >&2; exit 1";
+        let reading = tool(dir.path(), "reading", reading)?;
+        let cut_off = [Ok(Bytes::from("PGDMP")), Err("it stopped".to_string())];
+        let cut_off = stream::iter(cut_off).boxed();
+        let restored = restore_archive(&reading, cut_off, "d", &environment, &read).await;
+        assert_eq!(restored, Err("it stopped".to_string()));
+        Ok(())
+    }
 
-        // What it is given: the whole of its environment, and OneUptime's own queue left out.
+    #[tokio::test]
+    async fn an_archive_goes_through_the_tools_piece_by_piece() -> TestResult {
+        let dir = tempfile::TempDir::new()?;
+        let environment = PostgresToolEnvironment::new(&settings(None))?;
+        // What pg_dump is given: the whole of its environment, and OneUptime's own queue left out.
         let telling = tool(dir.path(), "telling", "echo \"$@\"; env | sort")?;
-        let (size, sha256) = dump_to_file(&telling, &dump, &environment).await?;
-        let told = std::fs::read_to_string(&dump)?;
-        assert_eq!(size as usize, told.len());
+        let (parts, sha256) = dump_of(&telling, &environment, 100).await?;
+        let (last, others) = parts.split_last().ok_or("no parts")?;
+        assert!(others.iter().all(|part| part.len() == 100));
+        assert!((1..=100).contains(&last.len()));
+        let told = String::from_utf8(parts.concat())?;
         assert_eq!(sha256, hex::encode(Sha256::digest(told.as_bytes())));
         assert!(told.starts_with("--format=custom --compress=6 --no-password --lock-wait-timeout=300000 --exclude-table-data=public.ou_jobs "), "{told}");
         assert!(told.contains("\nPGUSER=oneuptime\n"));
         assert!(!told.contains("CARGO"), "{told}");
-        assert_eq!(
-            verify_dump(&telling, &dump, &environment).await?,
-            told_lines(&told)
-        );
-        restore_dump(&telling, &dump, "into", &environment).await?;
-        Ok(())
-    }
 
-    /// How many lines a tool that lists its environment writes.
-    fn told_lines(told: &str) -> usize {
-        told.lines().count()
+        // pg_restore reads no further than the contents to list them.
+        let archive = vec![b'x'; 1024 * 1024];
+        let listing =
+            "head -c 5 >/dev/null; echo '; Archive'; echo; echo '1; TABLE'; echo '2; DATA'";
+        let listing = tool(dir.path(), "listing", listing)?;
+        assert_eq!(
+            list_archive(&listing, sent(&archive), &environment).await?,
+            2
+        );
+        // A restore answers the checksum of the whole archive, whether pg_restore needs all of it
+        // or not.
+        let copying = "cat > \"$0.archive\"; echo \"$@\" > \"$0.arguments\"";
+        let copying = tool(dir.path(), "copying", copying)?;
+        for pg_restore in [&listing, &copying] {
+            let read = AtomicU64::new(0);
+            let restored =
+                restore_archive(pg_restore, sent(&archive), "into", &environment, &read).await?;
+            assert_eq!(restored, hex::encode(Sha256::digest(&archive)));
+            assert_eq!(read.into_inner(), archive.len() as u64);
+        }
+        assert!(std::fs::read(dir.path().join("copying.archive"))? == archive);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("copying.arguments"))?,
+            "--dbname=into --no-password --no-owner --no-acl --no-comments --no-publications --no-subscriptions --no-security-labels --exit-on-error\n"
+        );
+        Ok(())
     }
 }
