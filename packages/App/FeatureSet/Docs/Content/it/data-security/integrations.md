@@ -180,35 +180,35 @@ Tutto ciò che conserva Sicurezza dei dati è un record dell'API di OneUptime, l
 | Proprietari, regole del proprietario e regole etichette | `/data-store-owner-user`, `/data-store-owner-team`, `/data-store-owner-rule`, `/data-store-label-rule` |
 | Ciò che OneUptime AI propone per un problema, e perché ha agito o no su uno | `/data-security-ai-proposal`, `/data-security-ai-decision` |
 
-Alcune risposte vengono calcolate su richiesta invece di essere conservate. Ognuna è una `POST`:
+Alcune risposte vengono calcolate su richiesta invece di essere conservate. Ognuna è una `POST`. Una chiave API ottiene ciò che i suoi permessi e le sue etichette le lasciano leggere. Ciò che richiede una persona, come approvare una modifica proposta da OneUptime AI, rifiuta una chiave API e lo dice.
 
-| Percorso | Cosa fa |
-| --- | --- |
-| `/data-security/overview` | I dati della Panoramica: archivi per sensibilità e categoria, problemi aperti per gravità, i problemi più rischiosi e gli ultimi 30 giorni di problemi |
-| `/data-security/compliance` | Il punteggio e i requisiti di ogni framework |
-| `/data-security/resource-scope` | Gli archivi dati di una risorsa - un cluster Kubernetes, un host Docker o Podman, un database, un servizio o una risorsa cloud - e la risorsa di cui seguono gli interruttori di conformità |
-| `/data-security/resource-compliance` | I framework di una risorsa: i loro punteggi per i suoi archivi, e ciò che è disattivato per essa |
-| `/data-security/record-of-processing` | Il registro dei trattamenti del GDPR, una riga per ogni archivio che contiene dati personali. Un archivio che OneUptime conserva per la tua sicurezza ha un oggetto `declared`: la sua finalità e la sua conservazione, e chi può leggerlo |
-| `/data-store/<id>/declared` | Ciò che il registro dice di un archivio che OneUptime conserva per la tua sicurezza: cosa contiene, perché, per quanto tempo e chi può leggerlo |
-| `/data-store/<id>/scan-now` | **Scansiona ora**: campiona subito il contenuto dell'archivio |
-| `/data-store/<id>/check-now` | **Controlla ora**: rilegge la configurazione dell'archivio ed esegue i suoi controlli |
-| `/data-store-finding/<id>/scrub` | **Ripulisci** su un risultato della telemetria |
-| `/data-store-finding/<id>/drop-metric-impact` | Cosa scarterebbe **Scarta questa metrica** per un risultato nel nome di una metrica: quante metriche, e i monitor, le dashboard, gli SLO e le regole di registrazione che le leggono |
-| `/data-store-finding/<id>/drop-metric` | **Scarta questa metrica**: una regola della pipeline delle metriche che scarta per sempre i nuovi punti dati di quelle metriche del servizio. Riceve `{"confirmDataLoss": true}` |
-| `/data-security-issue/<id>/explain` | **Spiega con l'IA**: l'analisi di un problema da parte di OneUptime AI, come la scrive **Analizza il problema**. Restituisce l'analisi conservata sul problema quando nulla di ciò su cui si basa è cambiato, altrimenti ne scrive una nuova; `{"force": true}` ne scrive una nuova, come **Analizza di nuovo** |
-| `/data-security-issue/<id>/analysis` | L'analisi conservata sul problema, come puoi leggerla. Non chiede mai nulla a OneUptime AI |
-| `/data-security-issue/<id>/fix-with-ai` | **Correggi con l'IA** su un problema |
-| `/data-store/<id>/response-actions` | Quali azioni di risposta l'archivio può eseguire ora, e perché no |
-| `/data-store/<id>/respond` | Un'azione di risposta sull'archivio, come **Blocca l'accesso pubblico** o **Attiva il controllo delle versioni**, con il problema da cui è stata eseguita |
-| `/data-security-ai-proposal/<id>/approve` | **Approva** su una modifica proposta da OneUptime AI, che la fa con le tue autorizzazioni. Riceve il `expectedPlanFingerprint` della proposta che ti è stata mostrata, e rifiuta una che è cambiata da allora |
-| `/data-security-ai-proposal/<id>/dismiss` | **Ignora la proposta**, con `{"reason": "..."}`, che viene aggiunto alla cronologia del problema |
-| `/data-security-ai-proposal/<id>/undo` | **Annulla** su una modifica fatta da OneUptime AI: viene annullata, e l'archivio viene controllato di nuovo |
-| `/security-case/<id>/exposure-assessment` | La valutazione dell'esposizione di un caso di sicurezza, così come puoi leggerla: ciò che semplice codice ricava dall'archivio a cui si riferisce, e il resoconto di OneUptime AI |
-| `/security-case/<id>/exposure-assessment/assess` | **Valuta questa esposizione**: avvia la valutazione del caso, dell'archivio che `{"dataStoreId": "..."}` indica quando il caso riguarda più di un archivio |
-| `/security-case/<id>/exposure-assessment/draft` | **Redigi con OneUptime AI**: OneUptime AI redige ogni parte che nessuna persona ha modificato. Non viene inviato nulla |
-| `/security-case/<id>/exposure-assessment/edit` | Una parte con le parole di una persona, come `{"part": "regulatorNotice", "markdown": "..."}`, che non viene mai più redatta |
-| `/security-case/<id>/exposure-assessment/people` | Dove vivono le persone a cui si riferiscono i dati, come `{"places": ["EEA", "GB"]}`; una lista vuota ritira la risposta |
-| `/security-case/<id>/exposure-assessment/held-for` | Se la tua organizzazione conserva i dati per un'altra organizzazione, `{"forAnother": true}` o `false`; `null` ritira la risposta |
+| Percorso | Cosa fa | Chi può chiamarla |
+| --- | --- | --- |
+| `/data-security/overview` | I dati della Panoramica: archivi per sensibilità e categoria, problemi aperti per gravità, i problemi più rischiosi e gli ultimi 30 giorni di problemi | Una persona o una chiave API |
+| `/data-security/compliance` | Il punteggio e i requisiti di ogni framework | Una persona o una chiave API |
+| `/data-security/resource-scope` | Gli archivi dati di una risorsa - un cluster Kubernetes, un host Docker o Podman, un database, un servizio o una risorsa cloud - e la risorsa di cui seguono gli interruttori di conformità | Una persona o una chiave API |
+| `/data-security/resource-compliance` | I framework di una risorsa: i loro punteggi per i suoi archivi, e ciò che è disattivato per essa | Una persona o una chiave API |
+| `/data-security/record-of-processing` | Il registro dei trattamenti del GDPR, una riga per ogni archivio che contiene dati personali. Un archivio che OneUptime conserva per la tua sicurezza ha un oggetto `declared`: la sua finalità e la sua conservazione, e chi può leggerlo | Una persona o una chiave API |
+| `/data-store/<id>/declared` | Ciò che il registro dice di un archivio che OneUptime conserva per la tua sicurezza: cosa contiene, perché, per quanto tempo e chi può leggerlo | Una persona o una chiave API |
+| `/data-store/<id>/scan-now` | **Scansiona ora**: campiona subito il contenuto dell'archivio | Una persona o una chiave API |
+| `/data-store/<id>/check-now` | **Controlla ora**: rilegge la configurazione dell'archivio ed esegue i suoi controlli | Una persona o una chiave API |
+| `/data-store-finding/<id>/scrub` | **Ripulisci** su un risultato della telemetria | Una persona |
+| `/data-store-finding/<id>/drop-metric-impact` | Cosa scarterebbe **Scarta questa metrica** per un risultato nel nome di una metrica: quante metriche, e i monitor, le dashboard, gli SLO e le regole di registrazione che le leggono | Una persona o una chiave API |
+| `/data-store-finding/<id>/drop-metric` | **Scarta questa metrica**: una regola della pipeline delle metriche che scarta per sempre i nuovi punti dati di quelle metriche del servizio. Riceve `{"confirmDataLoss": true}` | Una persona |
+| `/data-security-issue/<id>/explain` | **Spiega con l'IA**: l'analisi di un problema da parte di OneUptime AI, come la scrive **Analizza il problema**. Restituisce l'analisi conservata sul problema quando nulla di ciò su cui si basa è cambiato, altrimenti ne scrive una nuova; `{"force": true}` ne scrive una nuova, come **Analizza di nuovo** | Una persona |
+| `/data-security-issue/<id>/analysis` | L'analisi conservata sul problema, come puoi leggerla. Non chiede mai nulla a OneUptime AI | Una persona o una chiave API |
+| `/data-security-issue/<id>/fix-with-ai` | **Correggi con l'IA** su un problema | Una persona |
+| `/data-store/<id>/response-actions` | Quali azioni di risposta l'archivio può eseguire ora, e perché no | Una persona o una chiave API |
+| `/data-store/<id>/respond` | Un'azione di risposta sull'archivio, come **Blocca l'accesso pubblico** o **Attiva il controllo delle versioni**, con il problema da cui è stata eseguita | Una persona |
+| `/data-security-ai-proposal/<id>/approve` | **Approva** su una modifica proposta da OneUptime AI, che la fa con le tue autorizzazioni. Riceve il `expectedPlanFingerprint` della proposta che ti è stata mostrata, e rifiuta una che è cambiata da allora | Una persona |
+| `/data-security-ai-proposal/<id>/dismiss` | **Ignora la proposta**, con `{"reason": "..."}`, che viene aggiunto alla cronologia del problema | Una persona |
+| `/data-security-ai-proposal/<id>/undo` | **Annulla** su una modifica fatta da OneUptime AI: viene annullata, e l'archivio viene controllato di nuovo | Una persona |
+| `/security-case/<id>/exposure-assessment` | La valutazione dell'esposizione di un caso di sicurezza, così come puoi leggerla: ciò che semplice codice ricava dall'archivio a cui si riferisce, e il resoconto di OneUptime AI | Una persona o una chiave API |
+| `/security-case/<id>/exposure-assessment/assess` | **Valuta questa esposizione**: avvia la valutazione del caso, dell'archivio che `{"dataStoreId": "..."}` indica quando il caso riguarda più di un archivio | Una persona |
+| `/security-case/<id>/exposure-assessment/draft` | **Redigi con OneUptime AI**: OneUptime AI redige ogni parte che nessuna persona ha modificato. Non viene inviato nulla | Una persona |
+| `/security-case/<id>/exposure-assessment/edit` | Una parte con le parole di una persona, come `{"part": "regulatorNotice", "markdown": "..."}`, che non viene mai più redatta | Una persona |
+| `/security-case/<id>/exposure-assessment/people` | Dove vivono le persone a cui si riferiscono i dati, come `{"places": ["EEA", "GB"]}`; una lista vuota ritira la risposta | Una persona |
+| `/security-case/<id>/exposure-assessment/held-for` | Se la tua organizzazione conserva i dati per un'altra organizzazione, `{"forAnother": true}` o `false`; `null` ritira la risposta | Una persona |
 
 Il [provider Terraform](/docs/terraform/index) ha una risorsa per ogni tipo di record che crei - archivi dati che aggiungi tu, tipi di dati personalizzati, impostazioni dei controlli, impostazioni di conformità, regole di residenza, regole del proprietario e regole etichette - che prende il nome dal record, come `oneuptime_residency_rule`.
 

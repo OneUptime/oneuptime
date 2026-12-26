@@ -180,35 +180,35 @@ AI に質問 はデータセキュリティのボタンと同じことを行い�
 | 所有者、所有者ルール、ラベルルール | `/data-store-owner-user`、`/data-store-owner-team`、`/data-store-owner-rule`、`/data-store-label-rule` |
 | OneUptime AI が問題に対して提案する内容と、問題に対応した理由または対応しなかった理由 | `/data-security-ai-proposal`、`/data-security-ai-decision` |
 
-いくつかの回答は、保存されているのではなく、リクエストのたびに算出されます。どれも `POST` です。
+いくつかの回答は、保存されているのではなく、リクエストのたびに算出されます。どれも `POST` です。API キーには、その権限とラベルで読み取れるものが返ります。OneUptime AI が提案した変更の承認など、人が行う必要があるものは、API キーを拒否してその旨を返します。
 
-| パス | 内容 |
-| --- | --- |
-| `/data-security/overview` | 概要の数値: 機密度別とカテゴリ別のデータストア、重大度別の未解決の問題、リスクの最も高い問題、そして直近 30 日間の問題 |
-| `/data-security/compliance` | すべてのフレームワークのスコアと要件 |
-| `/data-security/resource-scope` | 1 つのリソース (Kubernetes クラスター、Docker または Podman ホスト、データベース、サービス、クラウドリソース) のデータストアと、それらがどのリソースのコンプライアンスのスイッチに従うか |
-| `/data-security/resource-compliance` | 1 つのリソースのフレームワーク: そのリソースのデータストアについてのスコアと、そのリソースでオフにされているもの |
-| `/data-security/record-of-processing` | GDPR の処理の記録。個人データを保持するデータストアごとに 1 行。OneUptime がセキュリティのために保持するデータストアには `declared` オブジェクトがあり、独自の目的と保持期間、閲覧できるユーザーを示します |
-| `/data-store/<id>/declared` | OneUptime がセキュリティのために保持するデータストアについて記録が示す内容: 保持しているもの、その理由、保持期間、閲覧できるユーザー |
-| `/data-store/<id>/scan-now` | **今すぐスキャン**: データストアのコンテンツをすぐにサンプリングします |
-| `/data-store/<id>/check-now` | **今すぐチェック**: データストアの設定を再度読み取り、チェックを実行します |
-| `/data-store-finding/<id>/scrub` | テレメトリの検出結果での **スクラブ** |
-| `/data-store-finding/<id>/drop-metric-impact` | メトリクスの名前にある検出結果で **このメトリクスを破棄** が破棄するもの: メトリクスの数と、それらを読み取るモニター、ダッシュボード、SLO、記録ルール |
-| `/data-store-finding/<id>/drop-metric` | **このメトリクスを破棄**: サービスのそれらのメトリクスの新しいデータポイントを完全に破棄するメトリクスのパイプラインルール。 `{"confirmDataLoss": true}` を受け取ります |
-| `/data-security-issue/<id>/explain` | **AI で説明**: OneUptime AI による問題の分析で、**問題を分析** が書くものと同じです。根拠に変化がなければ問題に保存された分析を返し、変化があれば新しく書きます。`{"force": true}` を指定すると、**再分析** と同じく新しく書きます |
-| `/data-security-issue/<id>/analysis` | 問題に保存された分析を、あなたが閲覧できる範囲で返します。OneUptime AI には決して問い合わせません |
-| `/data-security-issue/<id>/fix-with-ai` | 問題での **AI で修正** |
-| `/data-store/<id>/response-actions` | データストアでいま実行できる対応アクションと、実行できない場合はその理由 |
-| `/data-store/<id>/respond` | 実行元の問題を指定して、データストアに対応アクションを 1 つ実行します ( **パブリックアクセスをブロック** や **バージョニングを有効にする** など) |
-| `/data-security-ai-proposal/<id>/approve` | OneUptime AI が提案する変更での **承認**。あなた自身の権限で変更を行います。表示された提案の `expectedPlanFingerprint` を受け取り、その後に変わった提案は拒否します |
-| `/data-security-ai-proposal/<id>/dismiss` | **提案を却下**。 `{"reason": "..."}` を受け取り、理由は問題のタイムラインに記録されます |
-| `/data-security-ai-proposal/<id>/undo` | OneUptime AI が行った変更での **元に戻す**: 変更が取り消され、データストアが再チェックされます |
-| `/security-case/<id>/exposure-assessment` | セキュリティケースの露出の評価を、あなたが閲覧できる範囲で返します: ケースが対象とするデータストアについて通常のコードが算出する内容と、OneUptime AI のまとめです |
-| `/security-case/<id>/exposure-assessment/assess` | **この露出を評価**: ケースの評価を開始します。ケースが複数のデータストアを対象とする場合は、 `{"dataStoreId": "..."}` が示すデータストアを評価します |
-| `/security-case/<id>/exposure-assessment/draft` | **OneUptime AI で下書き**: 人が編集していないすべての部分を OneUptime AI がまとめます。何も送信されません |
-| `/security-case/<id>/exposure-assessment/edit` | 人が自分の言葉で書いた 1 つの部分。たとえば `{"part": "regulatorNotice", "markdown": "..."}` で、再び下書きされることはありません |
-| `/security-case/<id>/exposure-assessment/people` | データの対象となる人々が住む場所。たとえば `{"places": ["EEA", "GB"]}` で、空のリストは回答を取り消します |
-| `/security-case/<id>/exposure-assessment/held-for` | 組織がほかの組織のためにデータを保管しているかどうか。`{"forAnother": true}` または `false` で、`null` は回答を取り消します |
+| パス | 内容 | 呼び出せるのは |
+| --- | --- | --- |
+| `/data-security/overview` | 概要の数値: 機密度別とカテゴリ別のデータストア、重大度別の未解決の問題、リスクの最も高い問題、そして直近 30 日間の問題 | 人または API キー |
+| `/data-security/compliance` | すべてのフレームワークのスコアと要件 | 人または API キー |
+| `/data-security/resource-scope` | 1 つのリソース (Kubernetes クラスター、Docker または Podman ホスト、データベース、サービス、クラウドリソース) のデータストアと、それらがどのリソースのコンプライアンスのスイッチに従うか | 人または API キー |
+| `/data-security/resource-compliance` | 1 つのリソースのフレームワーク: そのリソースのデータストアについてのスコアと、そのリソースでオフにされているもの | 人または API キー |
+| `/data-security/record-of-processing` | GDPR の処理の記録。個人データを保持するデータストアごとに 1 行。OneUptime がセキュリティのために保持するデータストアには `declared` オブジェクトがあり、独自の目的と保持期間、閲覧できるユーザーを示します | 人または API キー |
+| `/data-store/<id>/declared` | OneUptime がセキュリティのために保持するデータストアについて記録が示す内容: 保持しているもの、その理由、保持期間、閲覧できるユーザー | 人または API キー |
+| `/data-store/<id>/scan-now` | **今すぐスキャン**: データストアのコンテンツをすぐにサンプリングします | 人または API キー |
+| `/data-store/<id>/check-now` | **今すぐチェック**: データストアの設定を再度読み取り、チェックを実行します | 人または API キー |
+| `/data-store-finding/<id>/scrub` | テレメトリの検出結果での **スクラブ** | 人 |
+| `/data-store-finding/<id>/drop-metric-impact` | メトリクスの名前にある検出結果で **このメトリクスを破棄** が破棄するもの: メトリクスの数と、それらを読み取るモニター、ダッシュボード、SLO、記録ルール | 人または API キー |
+| `/data-store-finding/<id>/drop-metric` | **このメトリクスを破棄**: サービスのそれらのメトリクスの新しいデータポイントを完全に破棄するメトリクスのパイプラインルール。 `{"confirmDataLoss": true}` を受け取ります | 人 |
+| `/data-security-issue/<id>/explain` | **AI で説明**: OneUptime AI による問題の分析で、**問題を分析** が書くものと同じです。根拠に変化がなければ問題に保存された分析を返し、変化があれば新しく書きます。`{"force": true}` を指定すると、**再分析** と同じく新しく書きます | 人 |
+| `/data-security-issue/<id>/analysis` | 問題に保存された分析を、あなたが閲覧できる範囲で返します。OneUptime AI には決して問い合わせません | 人または API キー |
+| `/data-security-issue/<id>/fix-with-ai` | 問題での **AI で修正** | 人 |
+| `/data-store/<id>/response-actions` | データストアでいま実行できる対応アクションと、実行できない場合はその理由 | 人または API キー |
+| `/data-store/<id>/respond` | 実行元の問題を指定して、データストアに対応アクションを 1 つ実行します ( **パブリックアクセスをブロック** や **バージョニングを有効にする** など) | 人 |
+| `/data-security-ai-proposal/<id>/approve` | OneUptime AI が提案する変更での **承認**。あなた自身の権限で変更を行います。表示された提案の `expectedPlanFingerprint` を受け取り、その後に変わった提案は拒否します | 人 |
+| `/data-security-ai-proposal/<id>/dismiss` | **提案を却下**。 `{"reason": "..."}` を受け取り、理由は問題のタイムラインに記録されます | 人 |
+| `/data-security-ai-proposal/<id>/undo` | OneUptime AI が行った変更での **元に戻す**: 変更が取り消され、データストアが再チェックされます | 人 |
+| `/security-case/<id>/exposure-assessment` | セキュリティケースの露出の評価を、あなたが閲覧できる範囲で返します: ケースが対象とするデータストアについて通常のコードが算出する内容と、OneUptime AI のまとめです | 人または API キー |
+| `/security-case/<id>/exposure-assessment/assess` | **この露出を評価**: ケースの評価を開始します。ケースが複数のデータストアを対象とする場合は、 `{"dataStoreId": "..."}` が示すデータストアを評価します | 人 |
+| `/security-case/<id>/exposure-assessment/draft` | **OneUptime AI で下書き**: 人が編集していないすべての部分を OneUptime AI がまとめます。何も送信されません | 人 |
+| `/security-case/<id>/exposure-assessment/edit` | 人が自分の言葉で書いた 1 つの部分。たとえば `{"part": "regulatorNotice", "markdown": "..."}` で、再び下書きされることはありません | 人 |
+| `/security-case/<id>/exposure-assessment/people` | データの対象となる人々が住む場所。たとえば `{"places": ["EEA", "GB"]}` で、空のリストは回答を取り消します | 人 |
+| `/security-case/<id>/exposure-assessment/held-for` | 組織がほかの組織のためにデータを保管しているかどうか。`{"forAnother": true}` または `false` で、`null` は回答を取り消します | 人 |
 
 [Terraform プロバイダー](/docs/terraform/index) には、作成する各種類のレコード (自分で追加するデータストア、カスタムデータタイプ、チェックの設定、コンプライアンスの設定、データ所在地ルール、所有者ルールとラベルルール) ごとに、 `oneuptime_residency_rule` のようにレコードにちなんだ名前のリソースがあります。
 

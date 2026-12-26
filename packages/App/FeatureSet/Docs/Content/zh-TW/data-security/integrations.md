@@ -180,35 +180,35 @@ OneUptime AI 也會依照您的 AI 規則，自動處理每個新問題：請參
 | 擁有者、擁有者規則和標籤規則 | `/data-store-owner-user`、`/data-store-owner-team`、`/data-store-owner-rule`、`/data-store-label-rule` |
 | OneUptime AI 為問題提出的提議，以及它對問題採取或未採取行動的原因 | `/data-security-ai-proposal`、`/data-security-ai-decision` |
 
-有幾項回應是在請求時才計算，而不是預先儲存。每一項都是 `POST`：
+有幾項回應是在請求時才計算，而不是預先儲存。每一項都是 `POST`。API 金鑰取得的是其權限和標籤允許讀取的內容。需要由人來做的事，例如核准 OneUptime AI 提議的變更，會拒絕 API 金鑰並說明這一點。
 
-| 路徑 | 作用 |
-| --- | --- |
-| `/data-security/overview` | 概覽的數據：依敏感度和類別劃分的資料儲存區、依嚴重性劃分的未解決問題、風險最高的問題，以及最近 30 天的問題 |
-| `/data-security/compliance` | 每個框架的分數和要求 |
-| `/data-security/resource-scope` | 單一資源（Kubernetes 叢集、Docker 或 Podman 主機、資料庫、服務或雲端資源）的資料儲存區，以及它們遵循哪個資源的合規開關 |
-| `/data-security/resource-compliance` | 單一資源的框架：它們針對該資源資料儲存區的分數，以及為該資源關閉了哪些內容 |
-| `/data-security/record-of-processing` | GDPR 處理活動記錄，每個保存個人資料的資料儲存區一列。OneUptime 為你的安全所保留的資料儲存區帶有 `declared` 物件：它自己的目的和保留期，以及誰可以讀取它 |
-| `/data-store/<id>/declared` | 記錄對 OneUptime 為你的安全所保留之資料儲存區的說明：存放什麼、為什麼、保留多久以及誰可以讀取 |
-| `/data-store/<id>/scan-now` | **立即掃描**：立即對資料儲存區的內容抽樣 |
-| `/data-store/<id>/check-now` | **立即檢查**：重新讀取資料儲存區的設定並執行其檢查 |
-| `/data-store-finding/<id>/scrub` | 遙測發現上的 **清除** |
-| `/data-store-finding/<id>/drop-metric-impact` | 對指標名稱中的發現執行 **捨棄此指標** 會捨棄什麼：多少個指標，以及讀取它們的監測器、儀表板、SLO 和記錄規則 |
-| `/data-store-finding/<id>/drop-metric` | **捨棄此指標**：一條永久捨棄該服務這些指標新資料點的指標管道規則。它接受 `{"confirmDataLoss": true}` |
-| `/data-security-issue/<id>/explain` | **用 AI 說明**：OneUptime AI 對問題的分析，與 **分析問題** 撰寫的相同。若其依據沒有改變，則傳回問題上保存的分析，否則撰寫新的分析；`{"force": true}` 會像 **重新分析** 一樣撰寫新的分析 |
-| `/data-security-issue/<id>/analysis` | 問題上保存的分析，依你有權讀取的範圍傳回。它從不詢問 OneUptime AI |
-| `/data-security-issue/<id>/fix-with-ai` | 問題上的 **用 AI 修正** |
-| `/data-store/<id>/response-actions` | 資料儲存區目前可以執行哪些回應動作，以及不能執行的原因 |
-| `/data-store/<id>/respond` | 對資料儲存區執行一項回應動作，例如 **封鎖公開存取** 或 **開啟版本控制**，並附上執行它的問題 |
-| `/data-security-ai-proposal/<id>/approve` | 對 OneUptime AI 提議的變更執行 **核准**，以你自己的權限進行該變更。它接受你看到的提議的 `expectedPlanFingerprint`，並拒絕之後已有變動的提議 |
-| `/data-security-ai-proposal/<id>/dismiss` | **忽略提議**，接受 `{"reason": "..."}`，原因會寫入問題的時間軸 |
-| `/data-security-ai-proposal/<id>/undo` | 對 OneUptime AI 所做的變更執行 **復原**：撤回該變更，並重新檢查資料儲存區 |
-| `/security-case/<id>/exposure-assessment` | 安全案例的暴露評估，依你有權讀取的範圍傳回：一般程式碼根據案例所涉資料儲存區計算出的內容，以及 OneUptime AI 撰寫的文稿 |
-| `/security-case/<id>/exposure-assessment/assess` | **評估此暴露**：開始對案例進行評估；當案例涉及多個資料儲存區時，評估 `{"dataStoreId": "..."}` 所指定的那一個 |
-| `/security-case/<id>/exposure-assessment/draft` | **使用 OneUptime AI 草擬**：OneUptime AI 為每個無人編輯過的部分撰寫草稿。不會傳送任何內容 |
-| `/security-case/<id>/exposure-assessment/edit` | 以某人自己的話寫成的一個部分，例如 `{"part": "regulatorNotice", "markdown": "..."}`，該部分永遠不會再被草擬 |
-| `/security-case/<id>/exposure-assessment/people` | 資料所涉及的人員住在哪裡，例如 `{"places": ["EEA", "GB"]}`；空白清單會撤回該回答 |
-| `/security-case/<id>/exposure-assessment/held-for` | 你的組織是否為另一個組織保管該資料，`{"forAnother": true}` 或 `false`；`null` 會撤回該回答 |
+| 路徑 | 作用 | 誰可以呼叫 |
+| --- | --- | --- |
+| `/data-security/overview` | 概覽的數據：依敏感度和類別劃分的資料儲存區、依嚴重性劃分的未解決問題、風險最高的問題，以及最近 30 天的問題 | 人員或 API 金鑰 |
+| `/data-security/compliance` | 每個框架的分數和要求 | 人員或 API 金鑰 |
+| `/data-security/resource-scope` | 單一資源（Kubernetes 叢集、Docker 或 Podman 主機、資料庫、服務或雲端資源）的資料儲存區，以及它們遵循哪個資源的合規開關 | 人員或 API 金鑰 |
+| `/data-security/resource-compliance` | 單一資源的框架：它們針對該資源資料儲存區的分數，以及為該資源關閉了哪些內容 | 人員或 API 金鑰 |
+| `/data-security/record-of-processing` | GDPR 處理活動記錄，每個保存個人資料的資料儲存區一列。OneUptime 為你的安全所保留的資料儲存區帶有 `declared` 物件：它自己的目的和保留期，以及誰可以讀取它 | 人員或 API 金鑰 |
+| `/data-store/<id>/declared` | 記錄對 OneUptime 為你的安全所保留之資料儲存區的說明：存放什麼、為什麼、保留多久以及誰可以讀取 | 人員或 API 金鑰 |
+| `/data-store/<id>/scan-now` | **立即掃描**：立即對資料儲存區的內容抽樣 | 人員或 API 金鑰 |
+| `/data-store/<id>/check-now` | **立即檢查**：重新讀取資料儲存區的設定並執行其檢查 | 人員或 API 金鑰 |
+| `/data-store-finding/<id>/scrub` | 遙測發現上的 **清除** | 人員 |
+| `/data-store-finding/<id>/drop-metric-impact` | 對指標名稱中的發現執行 **捨棄此指標** 會捨棄什麼：多少個指標，以及讀取它們的監測器、儀表板、SLO 和記錄規則 | 人員或 API 金鑰 |
+| `/data-store-finding/<id>/drop-metric` | **捨棄此指標**：一條永久捨棄該服務這些指標新資料點的指標管道規則。它接受 `{"confirmDataLoss": true}` | 人員 |
+| `/data-security-issue/<id>/explain` | **用 AI 說明**：OneUptime AI 對問題的分析，與 **分析問題** 撰寫的相同。若其依據沒有改變，則傳回問題上保存的分析，否則撰寫新的分析；`{"force": true}` 會像 **重新分析** 一樣撰寫新的分析 | 人員 |
+| `/data-security-issue/<id>/analysis` | 問題上保存的分析，依你有權讀取的範圍傳回。它從不詢問 OneUptime AI | 人員或 API 金鑰 |
+| `/data-security-issue/<id>/fix-with-ai` | 問題上的 **用 AI 修正** | 人員 |
+| `/data-store/<id>/response-actions` | 資料儲存區目前可以執行哪些回應動作，以及不能執行的原因 | 人員或 API 金鑰 |
+| `/data-store/<id>/respond` | 對資料儲存區執行一項回應動作，例如 **封鎖公開存取** 或 **開啟版本控制**，並附上執行它的問題 | 人員 |
+| `/data-security-ai-proposal/<id>/approve` | 對 OneUptime AI 提議的變更執行 **核准**，以你自己的權限進行該變更。它接受你看到的提議的 `expectedPlanFingerprint`，並拒絕之後已有變動的提議 | 人員 |
+| `/data-security-ai-proposal/<id>/dismiss` | **忽略提議**，接受 `{"reason": "..."}`，原因會寫入問題的時間軸 | 人員 |
+| `/data-security-ai-proposal/<id>/undo` | 對 OneUptime AI 所做的變更執行 **復原**：撤回該變更，並重新檢查資料儲存區 | 人員 |
+| `/security-case/<id>/exposure-assessment` | 安全案例的暴露評估，依你有權讀取的範圍傳回：一般程式碼根據案例所涉資料儲存區計算出的內容，以及 OneUptime AI 撰寫的文稿 | 人員或 API 金鑰 |
+| `/security-case/<id>/exposure-assessment/assess` | **評估此暴露**：開始對案例進行評估；當案例涉及多個資料儲存區時，評估 `{"dataStoreId": "..."}` 所指定的那一個 | 人員 |
+| `/security-case/<id>/exposure-assessment/draft` | **使用 OneUptime AI 草擬**：OneUptime AI 為每個無人編輯過的部分撰寫草稿。不會傳送任何內容 | 人員 |
+| `/security-case/<id>/exposure-assessment/edit` | 以某人自己的話寫成的一個部分，例如 `{"part": "regulatorNotice", "markdown": "..."}`，該部分永遠不會再被草擬 | 人員 |
+| `/security-case/<id>/exposure-assessment/people` | 資料所涉及的人員住在哪裡，例如 `{"places": ["EEA", "GB"]}`；空白清單會撤回該回答 | 人員 |
+| `/security-case/<id>/exposure-assessment/held-for` | 你的組織是否為另一個組織保管該資料，`{"forAnother": true}` 或 `false`；`null` 會撤回該回答 | 人員 |
 
 [Terraform 提供者](/docs/terraform/index) 為你建立的每種記錄（你自己新增的資料儲存區、自訂資料類型、檢查設定、合規設定、資料落地規則、擁有者規則和標籤規則）都提供一個以該記錄命名的資源，例如 `oneuptime_residency_rule`。
 

@@ -180,35 +180,35 @@ Everything Data Security keeps is a record of the OneUptime API, read with the s
 | Owners, owner rules and label rules | `/data-store-owner-user`, `/data-store-owner-team`, `/data-store-owner-rule`, `/data-store-label-rule` |
 | What OneUptime AI proposes for an issue, and why it did or did not act on one | `/data-security-ai-proposal`, `/data-security-ai-decision` |
 
-A few answers are worked out on request rather than stored. Each is a `POST`:
+A few answers are worked out on request rather than stored. Each is a `POST`. An API key gets what its permissions and labels let it read. What takes a person, such as approving a change OneUptime AI proposes, refuses an API key and says so.
 
-| Path | What it does |
-| --- | --- |
-| `/data-security/overview` | The Overview's figures: stores by sensitivity and category, open issues by severity, the riskiest issues and the last 30 days of them |
-| `/data-security/compliance` | Every framework's score and requirements |
-| `/data-security/resource-scope` | The data stores of one resource - a Kubernetes cluster, a Docker or Podman host, a database, a service or a cloud resource - and whose compliance switches they follow |
-| `/data-security/resource-compliance` | One resource's frameworks: their scores for its stores, and what is turned off for it |
-| `/data-security/record-of-processing` | The GDPR record of processing, a row for each store that holds personal data. A store OneUptime keeps for your security has a `declared` object: its own purpose and retention, and who can read it |
-| `/data-store/<id>/declared` | What the record says of a store OneUptime keeps for your security: what it holds, why, for how long and who can read it |
-| `/data-store/<id>/scan-now` | **Scan Now**: samples the store's content now |
-| `/data-store/<id>/check-now` | **Check Now**: reads the store's configuration again and runs its checks |
-| `/data-store-finding/<id>/scrub` | **Scrub It** on a telemetry finding |
-| `/data-store-finding/<id>/drop-metric-impact` | What **Drop This Metric** would drop for a finding in a metric's name: how many metrics, and the monitors, dashboards, SLOs and recording rules that read them |
-| `/data-store-finding/<id>/drop-metric` | **Drop This Metric**: a metric pipeline rule that drops the service's new data points of those metrics for good. It takes `{"confirmDataLoss": true}` |
-| `/data-security-issue/<id>/explain` | **Explain with AI**: OneUptime AI's analysis of an issue, as **Analyze Issue** writes it. It answers the analysis the issue keeps when nothing it rests on changed, else writes a new one; `{"force": true}` writes a new one, as **Analyze Again** does |
-| `/data-security-issue/<id>/analysis` | The analysis the issue keeps, as you may read it. It never asks OneUptime AI |
-| `/data-security-issue/<id>/fix-with-ai` | **Fix with AI** on an issue |
-| `/data-store/<id>/response-actions` | Which response actions the store can take now, and why not |
-| `/data-store/<id>/respond` | One response action on the store, such as **Block Public Access** or **Turn On Versioning**, with the issue it was run from |
-| `/data-security-ai-proposal/<id>/approve` | **Approve** on a change OneUptime AI proposes, which makes it with your own permissions. It takes the `expectedPlanFingerprint` of the proposal you were shown, and refuses one that changed since |
-| `/data-security-ai-proposal/<id>/dismiss` | **Dismiss proposal**, with `{"reason": "..."}`, which goes on the issue's timeline |
-| `/data-security-ai-proposal/<id>/undo` | **Undo** on a change OneUptime AI made: it is taken back, and the store is checked again |
-| `/security-case/<id>/exposure-assessment` | A security case's exposure assessment, as you may read it: what plain code works out of the store it is about, and OneUptime AI's write-up |
-| `/security-case/<id>/exposure-assessment/assess` | **Assess This Exposure**: starts the case's assessment, of the store `{"dataStoreId": "..."}` names when the case is about more than one |
-| `/security-case/<id>/exposure-assessment/draft` | **Draft With OneUptime AI**: OneUptime AI writes up every part no person edited. Nothing is sent |
-| `/security-case/<id>/exposure-assessment/edit` | One part in a person's own words, such as `{"part": "regulatorNotice", "markdown": "..."}`, which is never drafted again |
-| `/security-case/<id>/exposure-assessment/people` | Where the people the data is about live, such as `{"places": ["EEA", "GB"]}`; an empty list takes the answer back |
-| `/security-case/<id>/exposure-assessment/held-for` | Whether your organization holds the data for another organization, `{"forAnother": true}` or `false`; `null` takes the answer back |
+| Path | What it does | Who can call it |
+| --- | --- | --- |
+| `/data-security/overview` | The Overview's figures: stores by sensitivity and category, open issues by severity, the riskiest issues and the last 30 days of them | A person or an API key |
+| `/data-security/compliance` | Every framework's score and requirements | A person or an API key |
+| `/data-security/resource-scope` | The data stores of one resource - a Kubernetes cluster, a Docker or Podman host, a database, a service or a cloud resource - and whose compliance switches they follow | A person or an API key |
+| `/data-security/resource-compliance` | One resource's frameworks: their scores for its stores, and what is turned off for it | A person or an API key |
+| `/data-security/record-of-processing` | The GDPR record of processing, a row for each store that holds personal data. A store OneUptime keeps for your security has a `declared` object: its own purpose and retention, and who can read it | A person or an API key |
+| `/data-store/<id>/declared` | What the record says of a store OneUptime keeps for your security: what it holds, why, for how long and who can read it | A person or an API key |
+| `/data-store/<id>/scan-now` | **Scan Now**: samples the store's content now | A person or an API key |
+| `/data-store/<id>/check-now` | **Check Now**: reads the store's configuration again and runs its checks | A person or an API key |
+| `/data-store-finding/<id>/scrub` | **Scrub It** on a telemetry finding | A person |
+| `/data-store-finding/<id>/drop-metric-impact` | What **Drop This Metric** would drop for a finding in a metric's name: how many metrics, and the monitors, dashboards, SLOs and recording rules that read them | A person or an API key |
+| `/data-store-finding/<id>/drop-metric` | **Drop This Metric**: a metric pipeline rule that drops the service's new data points of those metrics for good. It takes `{"confirmDataLoss": true}` | A person |
+| `/data-security-issue/<id>/explain` | **Explain with AI**: OneUptime AI's analysis of an issue, as **Analyze Issue** writes it. It answers the analysis the issue keeps when nothing it rests on changed, else writes a new one; `{"force": true}` writes a new one, as **Analyze Again** does | A person |
+| `/data-security-issue/<id>/analysis` | The analysis the issue keeps, as you may read it. It never asks OneUptime AI | A person or an API key |
+| `/data-security-issue/<id>/fix-with-ai` | **Fix with AI** on an issue | A person |
+| `/data-store/<id>/response-actions` | Which response actions the store can take now, and why not | A person or an API key |
+| `/data-store/<id>/respond` | One response action on the store, such as **Block Public Access** or **Turn On Versioning**, with the issue it was run from | A person |
+| `/data-security-ai-proposal/<id>/approve` | **Approve** on a change OneUptime AI proposes, which makes it with your own permissions. It takes the `expectedPlanFingerprint` of the proposal you were shown, and refuses one that changed since | A person |
+| `/data-security-ai-proposal/<id>/dismiss` | **Dismiss proposal**, with `{"reason": "..."}`, which goes on the issue's timeline | A person |
+| `/data-security-ai-proposal/<id>/undo` | **Undo** on a change OneUptime AI made: it is taken back, and the store is checked again | A person |
+| `/security-case/<id>/exposure-assessment` | A security case's exposure assessment, as you may read it: what plain code works out of the store it is about, and OneUptime AI's write-up | A person or an API key |
+| `/security-case/<id>/exposure-assessment/assess` | **Assess This Exposure**: starts the case's assessment, of the store `{"dataStoreId": "..."}` names when the case is about more than one | A person |
+| `/security-case/<id>/exposure-assessment/draft` | **Draft With OneUptime AI**: OneUptime AI writes up every part no person edited. Nothing is sent | A person |
+| `/security-case/<id>/exposure-assessment/edit` | One part in a person's own words, such as `{"part": "regulatorNotice", "markdown": "..."}`, which is never drafted again | A person |
+| `/security-case/<id>/exposure-assessment/people` | Where the people the data is about live, such as `{"places": ["EEA", "GB"]}`; an empty list takes the answer back | A person |
+| `/security-case/<id>/exposure-assessment/held-for` | Whether your organization holds the data for another organization, `{"forAnother": true}` or `false`; `null` takes the answer back | A person |
 
 The [Terraform provider](/docs/terraform/index) has a resource for each kind of record you create - data stores you add yourself, custom data types, check settings, compliance settings, residency rules, owner and label rules - named after the record, such as `oneuptime_residency_rule`.
 

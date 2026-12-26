@@ -180,35 +180,35 @@ Alles wat Gegevensbeveiliging bewaart, is een record van de OneUptime-API, gelez
 | Eigenaren, eigenaarsregels en labelregels | `/data-store-owner-user`, `/data-store-owner-team`, `/data-store-owner-rule`, `/data-store-label-rule` |
 | Wat OneUptime AI voorstelt voor een probleem, en waarom het wel of niet heeft gehandeld | `/data-security-ai-proposal`, `/data-security-ai-decision` |
 
-Een paar antwoorden worden op verzoek berekend in plaats van opgeslagen. Elk ervan is een `POST`:
+Een paar antwoorden worden op verzoek berekend in plaats van opgeslagen. Elk ervan is een `POST`. Een API-sleutel krijgt wat zijn machtigingen en labels hem laten lezen. Wat een persoon vraagt, zoals een wijziging goedkeuren die OneUptime AI voorstelt, weigert een API-sleutel en zegt dat.
 
-| Pad | Wat het doet |
-| --- | --- |
-| `/data-security/overview` | De cijfers van het Overzicht: opslagen per gevoeligheid en categorie, openstaande problemen per ernst, de riskantste problemen en de laatste 30 dagen ervan |
-| `/data-security/compliance` | De score en de eisen van elk kader |
-| `/data-security/resource-scope` | De gegevensopslagen van één resource - een Kubernetes-cluster, een Docker- of Podman-host, een database, een service of een cloud-resource - en van welke resource ze de compliance-schakelaars volgen |
-| `/data-security/resource-compliance` | De kaders van één resource: hun scores voor de opslagen ervan, en wat ervoor is uitgeschakeld |
-| `/data-security/record-of-processing` | Het verwerkingsregister van de AVG, een rij voor elke opslag die persoonsgegevens bevat. Een opslag die OneUptime voor je beveiliging bewaart, heeft een object `declared`: het eigen doel en de eigen bewaartermijn, en wie hem kan lezen |
-| `/data-store/<id>/declared` | Wat het register zegt over een opslag die OneUptime voor je beveiliging bewaart: wat erin staat, waarom, hoe lang en wie hem kan lezen |
-| `/data-store/<id>/scan-now` | **Nu scannen**: bemonstert nu de inhoud van de opslag |
-| `/data-store/<id>/check-now` | **Nu controleren**: leest de configuratie van de opslag opnieuw en voert de controles ervan uit |
-| `/data-store-finding/<id>/scrub` | **Opschonen** op een telemetriebevinding |
-| `/data-store-finding/<id>/drop-metric-impact` | Wat **Deze metriek verwerpen** zou verwerpen voor een bevinding in de naam van een metriek: hoeveel metrieken, en de monitoren, dashboards, SLO's en opnameregels die ze lezen |
-| `/data-store-finding/<id>/drop-metric` | **Deze metriek verwerpen**: een pipelineregel voor metrieken die de nieuwe datapunten van die metrieken van de service voorgoed verwerpt. Hij neemt `{"confirmDataLoss": true}` aan |
-| `/data-security-issue/<id>/explain` | **Uitleggen met AI**: de analyse van een probleem door OneUptime AI, zoals **Probleem analyseren** die schrijft. Het geeft de analyse die bij het probleem is bewaard als niets is veranderd waarop ze berust, en schrijft anders een nieuwe; `{"force": true}` schrijft een nieuwe, zoals **Opnieuw analyseren** |
-| `/data-security-issue/<id>/analysis` | De analyse die bij het probleem is bewaard, zoals u die mag lezen. Het vraagt OneUptime AI nooit iets |
-| `/data-security-issue/<id>/fix-with-ai` | **Oplossen met AI** op een probleem |
-| `/data-store/<id>/response-actions` | Welke responsacties de opslag nu kan uitvoeren, en waarom niet |
-| `/data-store/<id>/respond` | Eén responsactie op de opslag, zoals **Openbare toegang blokkeren** of **Versiebeheer inschakelen**, met het probleem van waaruit ze werd uitgevoerd |
-| `/data-security-ai-proposal/<id>/approve` | **Goedkeuren** op een wijziging die OneUptime AI voorstelt, die daarmee wordt uitgevoerd met je eigen machtigingen. Neemt de `expectedPlanFingerprint` van het voorstel dat je te zien kreeg, en weigert een voorstel dat sindsdien is veranderd |
-| `/data-security-ai-proposal/<id>/dismiss` | **Voorstel negeren**, met `{"reason": "..."}`, dat op de tijdlijn van het probleem komt |
-| `/data-security-ai-proposal/<id>/undo` | **Ongedaan maken** op een wijziging die OneUptime AI heeft gedaan: die wordt teruggedraaid, en de opslag wordt opnieuw gecontroleerd |
-| `/security-case/<id>/exposure-assessment` | De beoordeling van de blootstelling van een beveiligingszaak, zoals je die mag lezen: wat gewone code afleidt over de opslag waar de zaak over gaat, en de uitwerking van OneUptime AI |
-| `/security-case/<id>/exposure-assessment/assess` | **Deze blootstelling beoordelen**: start de beoordeling van de zaak, van de opslag die `{"dataStoreId": "..."}` noemt als de zaak over meer dan één opslag gaat |
-| `/security-case/<id>/exposure-assessment/draft` | **Opstellen met OneUptime AI**: OneUptime AI werkt elk deel uit dat niemand heeft bewerkt. Er wordt niets verzonden |
-| `/security-case/<id>/exposure-assessment/edit` | Een deel in de eigen woorden van een persoon, zoals `{"part": "regulatorNotice", "markdown": "..."}`, waarvoor nooit opnieuw een concept wordt opgesteld |
-| `/security-case/<id>/exposure-assessment/people` | Waar de betrokkenen over wie de gegevens gaan wonen, zoals `{"places": ["EEA", "GB"]}`; een lege lijst trekt het antwoord in |
-| `/security-case/<id>/exposure-assessment/held-for` | Of je organisatie de gegevens voor een andere organisatie bewaart, `{"forAnother": true}` of `false`; `null` trekt het antwoord in |
+| Pad | Wat het doet | Wie het kan aanroepen |
+| --- | --- | --- |
+| `/data-security/overview` | De cijfers van het Overzicht: opslagen per gevoeligheid en categorie, openstaande problemen per ernst, de riskantste problemen en de laatste 30 dagen ervan | Een persoon of een API-sleutel |
+| `/data-security/compliance` | De score en de eisen van elk kader | Een persoon of een API-sleutel |
+| `/data-security/resource-scope` | De gegevensopslagen van één resource - een Kubernetes-cluster, een Docker- of Podman-host, een database, een service of een cloud-resource - en van welke resource ze de compliance-schakelaars volgen | Een persoon of een API-sleutel |
+| `/data-security/resource-compliance` | De kaders van één resource: hun scores voor de opslagen ervan, en wat ervoor is uitgeschakeld | Een persoon of een API-sleutel |
+| `/data-security/record-of-processing` | Het verwerkingsregister van de AVG, een rij voor elke opslag die persoonsgegevens bevat. Een opslag die OneUptime voor je beveiliging bewaart, heeft een object `declared`: het eigen doel en de eigen bewaartermijn, en wie hem kan lezen | Een persoon of een API-sleutel |
+| `/data-store/<id>/declared` | Wat het register zegt over een opslag die OneUptime voor je beveiliging bewaart: wat erin staat, waarom, hoe lang en wie hem kan lezen | Een persoon of een API-sleutel |
+| `/data-store/<id>/scan-now` | **Nu scannen**: bemonstert nu de inhoud van de opslag | Een persoon of een API-sleutel |
+| `/data-store/<id>/check-now` | **Nu controleren**: leest de configuratie van de opslag opnieuw en voert de controles ervan uit | Een persoon of een API-sleutel |
+| `/data-store-finding/<id>/scrub` | **Opschonen** op een telemetriebevinding | Een persoon |
+| `/data-store-finding/<id>/drop-metric-impact` | Wat **Deze metriek verwerpen** zou verwerpen voor een bevinding in de naam van een metriek: hoeveel metrieken, en de monitoren, dashboards, SLO's en opnameregels die ze lezen | Een persoon of een API-sleutel |
+| `/data-store-finding/<id>/drop-metric` | **Deze metriek verwerpen**: een pipelineregel voor metrieken die de nieuwe datapunten van die metrieken van de service voorgoed verwerpt. Hij neemt `{"confirmDataLoss": true}` aan | Een persoon |
+| `/data-security-issue/<id>/explain` | **Uitleggen met AI**: de analyse van een probleem door OneUptime AI, zoals **Probleem analyseren** die schrijft. Het geeft de analyse die bij het probleem is bewaard als niets is veranderd waarop ze berust, en schrijft anders een nieuwe; `{"force": true}` schrijft een nieuwe, zoals **Opnieuw analyseren** | Een persoon |
+| `/data-security-issue/<id>/analysis` | De analyse die bij het probleem is bewaard, zoals u die mag lezen. Het vraagt OneUptime AI nooit iets | Een persoon of een API-sleutel |
+| `/data-security-issue/<id>/fix-with-ai` | **Oplossen met AI** op een probleem | Een persoon |
+| `/data-store/<id>/response-actions` | Welke responsacties de opslag nu kan uitvoeren, en waarom niet | Een persoon of een API-sleutel |
+| `/data-store/<id>/respond` | Eén responsactie op de opslag, zoals **Openbare toegang blokkeren** of **Versiebeheer inschakelen**, met het probleem van waaruit ze werd uitgevoerd | Een persoon |
+| `/data-security-ai-proposal/<id>/approve` | **Goedkeuren** op een wijziging die OneUptime AI voorstelt, die daarmee wordt uitgevoerd met je eigen machtigingen. Neemt de `expectedPlanFingerprint` van het voorstel dat je te zien kreeg, en weigert een voorstel dat sindsdien is veranderd | Een persoon |
+| `/data-security-ai-proposal/<id>/dismiss` | **Voorstel negeren**, met `{"reason": "..."}`, dat op de tijdlijn van het probleem komt | Een persoon |
+| `/data-security-ai-proposal/<id>/undo` | **Ongedaan maken** op een wijziging die OneUptime AI heeft gedaan: die wordt teruggedraaid, en de opslag wordt opnieuw gecontroleerd | Een persoon |
+| `/security-case/<id>/exposure-assessment` | De beoordeling van de blootstelling van een beveiligingszaak, zoals je die mag lezen: wat gewone code afleidt over de opslag waar de zaak over gaat, en de uitwerking van OneUptime AI | Een persoon of een API-sleutel |
+| `/security-case/<id>/exposure-assessment/assess` | **Deze blootstelling beoordelen**: start de beoordeling van de zaak, van de opslag die `{"dataStoreId": "..."}` noemt als de zaak over meer dan één opslag gaat | Een persoon |
+| `/security-case/<id>/exposure-assessment/draft` | **Opstellen met OneUptime AI**: OneUptime AI werkt elk deel uit dat niemand heeft bewerkt. Er wordt niets verzonden | Een persoon |
+| `/security-case/<id>/exposure-assessment/edit` | Een deel in de eigen woorden van een persoon, zoals `{"part": "regulatorNotice", "markdown": "..."}`, waarvoor nooit opnieuw een concept wordt opgesteld | Een persoon |
+| `/security-case/<id>/exposure-assessment/people` | Waar de betrokkenen over wie de gegevens gaan wonen, zoals `{"places": ["EEA", "GB"]}`; een lege lijst trekt het antwoord in | Een persoon |
+| `/security-case/<id>/exposure-assessment/held-for` | Of je organisatie de gegevens voor een andere organisatie bewaart, `{"forAnother": true}` of `false`; `null` trekt het antwoord in | Een persoon |
 
 De [Terraform-provider](/docs/terraform/index) heeft een resource voor elk soort record dat je aanmaakt - gegevensopslagen die je zelf toevoegt, aangepaste gegevenstypen, controle-instellingen, compliance-instellingen, residentieregels, eigenaars- en labelregels - genoemd naar het record, zoals `oneuptime_residency_rule`.
 

@@ -180,35 +180,35 @@ AI에게 질문 은 데이터 보안의 버튼이 하는 일을 하며, 각 작�
 | 소유자, 소유자 규칙, 레이블 규칙 | `/data-store-owner-user`, `/data-store-owner-team`, `/data-store-owner-rule`, `/data-store-label-rule` |
 | OneUptime AI가 이슈에 대해 제안하는 내용과, 이슈에 조치했거나 조치하지 않은 이유 | `/data-security-ai-proposal`, `/data-security-ai-decision` |
 
-일부 응답은 저장되지 않고 요청할 때 계산됩니다. 모두 `POST` 입니다.
+일부 응답은 저장되지 않고 요청할 때 계산됩니다. 모두 `POST` 입니다. API 키는 권한과 레이블로 읽을 수 있는 것을 받습니다. OneUptime AI가 제안한 변경을 승인하는 것처럼 사람이 해야 하는 일은 API 키를 거부하고 그렇다고 알려 줍니다.
 
-| 경로 | 하는 일 |
-| --- | --- |
-| `/data-security/overview` | 개요의 수치: 민감도와 범주별 저장소, 심각도별 열린 이슈, 위험이 가장 큰 이슈, 최근 30일간의 이슈 |
-| `/data-security/compliance` | 모든 프레임워크의 점수와 요구 사항 |
-| `/data-security/resource-scope` | 리소스 하나(Kubernetes 클러스터, Docker 또는 Podman 호스트, 데이터베이스, 서비스 또는 클라우드 리소스)의 데이터 저장소와, 그 저장소들이 어느 리소스의 규정 준수 스위치를 따르는지 |
-| `/data-security/resource-compliance` | 리소스 하나의 프레임워크: 그 리소스의 저장소에 대한 점수와 그 리소스에서 꺼진 것 |
-| `/data-security/record-of-processing` | GDPR 처리 활동 기록. 개인 데이터가 있는 저장소마다 한 행. OneUptime이 보안을 위해 보관하는 저장소에는 `declared` 객체가 있으며, 자체 목적과 보존 기간, 읽을 수 있는 대상을 담습니다 |
-| `/data-store/<id>/declared` | OneUptime이 보안을 위해 보관하는 저장소에 대해 기록이 말하는 내용: 보관 내용, 이유, 보존 기간, 읽을 수 있는 대상 |
-| `/data-store/<id>/scan-now` | **지금 스캔**: 저장소의 콘텐츠를 지금 샘플링 |
-| `/data-store/<id>/check-now` | **지금 검사**: 저장소의 구성을 다시 읽고 검사를 실행 |
-| `/data-store-finding/<id>/scrub` | 텔레메트리 발견 사항의 **정리** |
-| `/data-store-finding/<id>/drop-metric-impact` | 메트릭 이름에 있는 발견 사항에서 **이 메트릭 삭제** 가 삭제할 대상: 메트릭 수와, 그 메트릭을 읽는 모니터, 대시보드, SLO, 기록 규칙 |
-| `/data-store-finding/<id>/drop-metric` | **이 메트릭 삭제**: 서비스의 해당 메트릭의 새 데이터 포인트를 영구히 삭제하는 메트릭 파이프라인 규칙. `{"confirmDataLoss": true}` 를 받습니다 |
-| `/data-security-issue/<id>/explain` | **AI로 설명**: **이슈 분석** 이 작성하는 것과 같은 OneUptime AI의 이슈 분석입니다. 근거가 바뀌지 않았으면 이슈에 저장된 분석을 반환하고, 아니면 새로 작성합니다. `{"force": true}` 는 **다시 분석** 처럼 새로 작성합니다 |
-| `/data-security-issue/<id>/analysis` | 이슈에 저장된 분석을 회원님이 읽을 수 있는 범위로 반환합니다. OneUptime AI에 절대 묻지 않습니다 |
-| `/data-security-issue/<id>/fix-with-ai` | 이슈의 **AI로 수정** |
-| `/data-store/<id>/response-actions` | 저장소가 지금 취할 수 있는 대응 작업과, 취할 수 없는 경우 그 이유 |
-| `/data-store/<id>/respond` | 실행한 이슈와 함께, 저장소에 대한 대응 작업 하나(예: **공개 액세스 차단** 또는 **버전 관리 켜기**) |
-| `/data-security-ai-proposal/<id>/approve` | OneUptime AI가 제안한 변경의 **승인**. 사용자 본인의 권한으로 변경을 적용합니다. 표시된 제안의 `expectedPlanFingerprint` 를 받으며, 그 후 바뀐 제안은 거부합니다 |
-| `/data-security-ai-proposal/<id>/dismiss` | **제안 무시**. `{"reason": "..."}` 를 받으며, 사유는 이슈의 타임라인에 기록됩니다 |
-| `/data-security-ai-proposal/<id>/undo` | OneUptime AI가 적용한 변경의 **실행 취소**: 변경을 되돌리고 저장소를 다시 검사합니다 |
-| `/security-case/<id>/exposure-assessment` | 보안 케이스의 노출 평가를 사용자가 읽을 수 있는 범위로 반환합니다. 케이스가 다루는 저장소에 대해 일반 코드가 계산한 내용과 OneUptime AI의 정리입니다 |
-| `/security-case/<id>/exposure-assessment/assess` | **이 노출 평가**: 케이스의 평가를 시작합니다. 케이스가 여러 저장소를 다루면 `{"dataStoreId": "..."}` 가 지정한 저장소를 평가합니다 |
-| `/security-case/<id>/exposure-assessment/draft` | **OneUptime AI로 초안 작성**: 사람이 편집하지 않은 모든 부분을 OneUptime AI가 정리합니다. 아무것도 보내지 않습니다 |
-| `/security-case/<id>/exposure-assessment/edit` | 사람이 직접 쓴 부분 하나(예: `{"part": "regulatorNotice", "markdown": "..."}`)이며, 다시 초안으로 작성되지 않습니다 |
-| `/security-case/<id>/exposure-assessment/people` | 데이터의 대상이 되는 사람들이 사는 곳(예: `{"places": ["EEA", "GB"]}`). 빈 목록은 답을 취소합니다 |
-| `/security-case/<id>/exposure-assessment/held-for` | 조직이 다른 조직을 위해 데이터를 보관하는지 여부(`{"forAnother": true}` 또는 `false`). `null`은 답을 취소합니다 |
+| 경로 | 하는 일 | 호출할 수 있는 주체 |
+| --- | --- | --- |
+| `/data-security/overview` | 개요의 수치: 민감도와 범주별 저장소, 심각도별 열린 이슈, 위험이 가장 큰 이슈, 최근 30일간의 이슈 | 사람 또는 API 키 |
+| `/data-security/compliance` | 모든 프레임워크의 점수와 요구 사항 | 사람 또는 API 키 |
+| `/data-security/resource-scope` | 리소스 하나(Kubernetes 클러스터, Docker 또는 Podman 호스트, 데이터베이스, 서비스 또는 클라우드 리소스)의 데이터 저장소와, 그 저장소들이 어느 리소스의 규정 준수 스위치를 따르는지 | 사람 또는 API 키 |
+| `/data-security/resource-compliance` | 리소스 하나의 프레임워크: 그 리소스의 저장소에 대한 점수와 그 리소스에서 꺼진 것 | 사람 또는 API 키 |
+| `/data-security/record-of-processing` | GDPR 처리 활동 기록. 개인 데이터가 있는 저장소마다 한 행. OneUptime이 보안을 위해 보관하는 저장소에는 `declared` 객체가 있으며, 자체 목적과 보존 기간, 읽을 수 있는 대상을 담습니다 | 사람 또는 API 키 |
+| `/data-store/<id>/declared` | OneUptime이 보안을 위해 보관하는 저장소에 대해 기록이 말하는 내용: 보관 내용, 이유, 보존 기간, 읽을 수 있는 대상 | 사람 또는 API 키 |
+| `/data-store/<id>/scan-now` | **지금 스캔**: 저장소의 콘텐츠를 지금 샘플링 | 사람 또는 API 키 |
+| `/data-store/<id>/check-now` | **지금 검사**: 저장소의 구성을 다시 읽고 검사를 실행 | 사람 또는 API 키 |
+| `/data-store-finding/<id>/scrub` | 텔레메트리 발견 사항의 **정리** | 사람 |
+| `/data-store-finding/<id>/drop-metric-impact` | 메트릭 이름에 있는 발견 사항에서 **이 메트릭 삭제** 가 삭제할 대상: 메트릭 수와, 그 메트릭을 읽는 모니터, 대시보드, SLO, 기록 규칙 | 사람 또는 API 키 |
+| `/data-store-finding/<id>/drop-metric` | **이 메트릭 삭제**: 서비스의 해당 메트릭의 새 데이터 포인트를 영구히 삭제하는 메트릭 파이프라인 규칙. `{"confirmDataLoss": true}` 를 받습니다 | 사람 |
+| `/data-security-issue/<id>/explain` | **AI로 설명**: **이슈 분석** 이 작성하는 것과 같은 OneUptime AI의 이슈 분석입니다. 근거가 바뀌지 않았으면 이슈에 저장된 분석을 반환하고, 아니면 새로 작성합니다. `{"force": true}` 는 **다시 분석** 처럼 새로 작성합니다 | 사람 |
+| `/data-security-issue/<id>/analysis` | 이슈에 저장된 분석을 회원님이 읽을 수 있는 범위로 반환합니다. OneUptime AI에 절대 묻지 않습니다 | 사람 또는 API 키 |
+| `/data-security-issue/<id>/fix-with-ai` | 이슈의 **AI로 수정** | 사람 |
+| `/data-store/<id>/response-actions` | 저장소가 지금 취할 수 있는 대응 작업과, 취할 수 없는 경우 그 이유 | 사람 또는 API 키 |
+| `/data-store/<id>/respond` | 실행한 이슈와 함께, 저장소에 대한 대응 작업 하나(예: **공개 액세스 차단** 또는 **버전 관리 켜기**) | 사람 |
+| `/data-security-ai-proposal/<id>/approve` | OneUptime AI가 제안한 변경의 **승인**. 사용자 본인의 권한으로 변경을 적용합니다. 표시된 제안의 `expectedPlanFingerprint` 를 받으며, 그 후 바뀐 제안은 거부합니다 | 사람 |
+| `/data-security-ai-proposal/<id>/dismiss` | **제안 무시**. `{"reason": "..."}` 를 받으며, 사유는 이슈의 타임라인에 기록됩니다 | 사람 |
+| `/data-security-ai-proposal/<id>/undo` | OneUptime AI가 적용한 변경의 **실행 취소**: 변경을 되돌리고 저장소를 다시 검사합니다 | 사람 |
+| `/security-case/<id>/exposure-assessment` | 보안 케이스의 노출 평가를 사용자가 읽을 수 있는 범위로 반환합니다. 케이스가 다루는 저장소에 대해 일반 코드가 계산한 내용과 OneUptime AI의 정리입니다 | 사람 또는 API 키 |
+| `/security-case/<id>/exposure-assessment/assess` | **이 노출 평가**: 케이스의 평가를 시작합니다. 케이스가 여러 저장소를 다루면 `{"dataStoreId": "..."}` 가 지정한 저장소를 평가합니다 | 사람 |
+| `/security-case/<id>/exposure-assessment/draft` | **OneUptime AI로 초안 작성**: 사람이 편집하지 않은 모든 부분을 OneUptime AI가 정리합니다. 아무것도 보내지 않습니다 | 사람 |
+| `/security-case/<id>/exposure-assessment/edit` | 사람이 직접 쓴 부분 하나(예: `{"part": "regulatorNotice", "markdown": "..."}`)이며, 다시 초안으로 작성되지 않습니다 | 사람 |
+| `/security-case/<id>/exposure-assessment/people` | 데이터의 대상이 되는 사람들이 사는 곳(예: `{"places": ["EEA", "GB"]}`). 빈 목록은 답을 취소합니다 | 사람 |
+| `/security-case/<id>/exposure-assessment/held-for` | 조직이 다른 조직을 위해 데이터를 보관하는지 여부(`{"forAnother": true}` 또는 `false`). `null`은 답을 취소합니다 | 사람 |
 
 [Terraform 프로바이더](/docs/terraform/index)에는 직접 만드는 레코드의 종류마다 리소스가 있으며(직접 추가하는 데이터 저장소, 사용자 지정 데이터 유형, 검사 설정, 규정 준수 설정, 데이터 상주 규칙, 소유자 규칙과 레이블 규칙), 리소스 이름은 `oneuptime_residency_rule` 처럼 레코드의 이름을 따릅니다.
 

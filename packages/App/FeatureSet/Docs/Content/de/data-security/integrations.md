@@ -180,35 +180,35 @@ Alles, was Datensicherheit aufbewahrt, ist ein Datensatz der OneUptime-API, gele
 | Eigentümer, Eigentümerregeln und Beschriftungsregeln | `/data-store-owner-user`, `/data-store-owner-team`, `/data-store-owner-rule`, `/data-store-label-rule` |
 | Was OneUptime AI für ein Problem vorschlägt, und warum sie bei einem gehandelt hat oder nicht | `/data-security-ai-proposal`, `/data-security-ai-decision` |
 
-Einige Antworten werden auf Anfrage berechnet, statt gespeichert zu werden. Jede ist ein `POST`:
+Einige Antworten werden auf Anfrage berechnet, statt gespeichert zu werden. Jede ist ein `POST`. Ein API-Schlüssel bekommt, was seine Berechtigungen und Beschriftungen ihn lesen lassen. Was eine Person erfordert, etwa eine von OneUptime AI vorgeschlagene Änderung zu genehmigen, lehnt einen API-Schlüssel ab und sagt das.
 
-| Pfad | Was er tut |
-| --- | --- |
-| `/data-security/overview` | Die Zahlen der Übersicht: Datenspeicher nach Sensibilität und Kategorie, offene Probleme nach Schweregrad, die riskantesten Probleme und die Probleme der letzten 30 Tage |
-| `/data-security/compliance` | Bewertung und Anforderungen jedes Rahmenwerks |
-| `/data-security/resource-scope` | Die Datenspeicher einer Ressource - eines Kubernetes-Clusters, eines Docker- oder Podman-Hosts, einer Datenbank, eines Dienstes oder einer Cloud-Ressource - und welcher Ressource sie bei den Compliance-Schaltern folgen |
-| `/data-security/resource-compliance` | Die Rahmenwerke einer Ressource: ihre Bewertungen für die Datenspeicher der Ressource und was für sie ausgeschaltet ist |
-| `/data-security/record-of-processing` | Das GDPR-Verzeichnis von Verarbeitungstätigkeiten, eine Zeile für jeden Datenspeicher, der personenbezogene Daten enthält. Ein Datenspeicher, den OneUptime für Ihre Sicherheit führt, hat ein Objekt `declared`: seinen eigenen Zweck und seine eigene Aufbewahrung, und wer ihn lesen darf |
-| `/data-store/<id>/declared` | Was das Verzeichnis über einen Datenspeicher sagt, den OneUptime für Ihre Sicherheit führt: was er enthält, warum, wie lange und wer ihn lesen darf |
-| `/data-store/<id>/scan-now` | **Jetzt scannen**: nimmt sofort Stichproben vom Inhalt des Datenspeichers |
-| `/data-store/<id>/check-now` | **Jetzt prüfen**: liest die Konfiguration des Datenspeichers erneut und führt seine Prüfungen aus |
-| `/data-store-finding/<id>/scrub` | **Bereinigen** an einem Telemetrie-Fund |
-| `/data-store-finding/<id>/drop-metric-impact` | Was **Diese Metrik verwerfen** an einem Fund im Namen einer Metrik verwerfen würde: wie viele Metriken, und die Monitore, Dashboards, SLOs und Aufzeichnungsregeln, die sie lesen |
-| `/data-store-finding/<id>/drop-metric` | **Diese Metrik verwerfen**: eine Metrik-Pipeline-Regel, die die neuen Datenpunkte dieser Metriken des Dienstes endgültig verwirft. Sie nimmt `{"confirmDataLoss": true}` entgegen |
-| `/data-security-issue/<id>/explain` | **Mit KI erklären**: die Analyse eines Problems durch OneUptime AI, wie **Problem analysieren** sie schreibt. Sie liefert die am Problem gespeicherte Analyse, wenn sich nichts geändert hat, worauf sie beruht, und schreibt sonst eine neue; `{"force": true}` schreibt eine neue, wie **Erneut analysieren** |
-| `/data-security-issue/<id>/analysis` | Die am Problem gespeicherte Analyse, so wie Sie sie lesen dürfen. Sie fragt OneUptime AI nie |
-| `/data-security-issue/<id>/fix-with-ai` | **Mit KI beheben** an einem Problem |
-| `/data-store/<id>/response-actions` | Welche Reaktionsaktionen am Datenspeicher jetzt möglich sind, und warum nicht |
-| `/data-store/<id>/respond` | Eine Reaktionsaktion am Datenspeicher, etwa **Öffentlichen Zugriff sperren** oder **Versionierung einschalten**, mit dem Problem, aus dem sie ausgeführt wurde |
-| `/data-security-ai-proposal/<id>/approve` | **Genehmigen** für eine Änderung, die OneUptime AI vorschlägt, und die damit mit Ihren eigenen Berechtigungen vorgenommen wird. Es nimmt den `expectedPlanFingerprint` des Vorschlags, der Ihnen gezeigt wurde, und lehnt einen ab, der sich seitdem geändert hat |
-| `/data-security-ai-proposal/<id>/dismiss` | **Vorschlag verwerfen**, mit `{"reason": "..."}`, das in die Zeitachse des Problems kommt |
-| `/data-security-ai-proposal/<id>/undo` | **Rückgängig** für eine Änderung, die OneUptime AI vorgenommen hat: Sie wird zurückgenommen, und der Datenspeicher wird erneut geprüft |
-| `/security-case/<id>/exposure-assessment` | Die Bewertung der Exponierung eines Sicherheitsfalls, so wie Sie sie lesen dürfen: was einfacher Code aus dem Datenspeicher ermittelt, um den es geht, und die Ausarbeitung von OneUptime AI |
-| `/security-case/<id>/exposure-assessment/assess` | **Diese Exponierung bewerten**: startet die Bewertung des Falls, für den Datenspeicher, den `{"dataStoreId": "..."}` nennt, wenn es im Fall um mehr als einen geht |
-| `/security-case/<id>/exposure-assessment/draft` | **Mit OneUptime AI entwerfen**: OneUptime AI formuliert jeden Teil aus, den keine Person bearbeitet hat. Es wird nichts gesendet |
-| `/security-case/<id>/exposure-assessment/edit` | Ein Teil in den eigenen Worten einer Person, etwa `{"part": "regulatorNotice", "markdown": "..."}`, der nie neu entworfen wird |
-| `/security-case/<id>/exposure-assessment/people` | Wo die Betroffenen leben, etwa `{"places": ["EEA", "GB"]}`; eine leere Liste nimmt die Antwort zurück |
-| `/security-case/<id>/exposure-assessment/held-for` | Ob Ihre Organisation die Daten für eine andere Organisation aufbewahrt, `{"forAnother": true}` oder `false`; `null` nimmt die Antwort zurück |
+| Pfad | Was er tut | Wer ihn aufrufen kann |
+| --- | --- | --- |
+| `/data-security/overview` | Die Zahlen der Übersicht: Datenspeicher nach Sensibilität und Kategorie, offene Probleme nach Schweregrad, die riskantesten Probleme und die Probleme der letzten 30 Tage | Eine Person oder ein API-Schlüssel |
+| `/data-security/compliance` | Bewertung und Anforderungen jedes Rahmenwerks | Eine Person oder ein API-Schlüssel |
+| `/data-security/resource-scope` | Die Datenspeicher einer Ressource - eines Kubernetes-Clusters, eines Docker- oder Podman-Hosts, einer Datenbank, eines Dienstes oder einer Cloud-Ressource - und welcher Ressource sie bei den Compliance-Schaltern folgen | Eine Person oder ein API-Schlüssel |
+| `/data-security/resource-compliance` | Die Rahmenwerke einer Ressource: ihre Bewertungen für die Datenspeicher der Ressource und was für sie ausgeschaltet ist | Eine Person oder ein API-Schlüssel |
+| `/data-security/record-of-processing` | Das GDPR-Verzeichnis von Verarbeitungstätigkeiten, eine Zeile für jeden Datenspeicher, der personenbezogene Daten enthält. Ein Datenspeicher, den OneUptime für Ihre Sicherheit führt, hat ein Objekt `declared`: seinen eigenen Zweck und seine eigene Aufbewahrung, und wer ihn lesen darf | Eine Person oder ein API-Schlüssel |
+| `/data-store/<id>/declared` | Was das Verzeichnis über einen Datenspeicher sagt, den OneUptime für Ihre Sicherheit führt: was er enthält, warum, wie lange und wer ihn lesen darf | Eine Person oder ein API-Schlüssel |
+| `/data-store/<id>/scan-now` | **Jetzt scannen**: nimmt sofort Stichproben vom Inhalt des Datenspeichers | Eine Person oder ein API-Schlüssel |
+| `/data-store/<id>/check-now` | **Jetzt prüfen**: liest die Konfiguration des Datenspeichers erneut und führt seine Prüfungen aus | Eine Person oder ein API-Schlüssel |
+| `/data-store-finding/<id>/scrub` | **Bereinigen** an einem Telemetrie-Fund | Eine Person |
+| `/data-store-finding/<id>/drop-metric-impact` | Was **Diese Metrik verwerfen** an einem Fund im Namen einer Metrik verwerfen würde: wie viele Metriken, und die Monitore, Dashboards, SLOs und Aufzeichnungsregeln, die sie lesen | Eine Person oder ein API-Schlüssel |
+| `/data-store-finding/<id>/drop-metric` | **Diese Metrik verwerfen**: eine Metrik-Pipeline-Regel, die die neuen Datenpunkte dieser Metriken des Dienstes endgültig verwirft. Sie nimmt `{"confirmDataLoss": true}` entgegen | Eine Person |
+| `/data-security-issue/<id>/explain` | **Mit KI erklären**: die Analyse eines Problems durch OneUptime AI, wie **Problem analysieren** sie schreibt. Sie liefert die am Problem gespeicherte Analyse, wenn sich nichts geändert hat, worauf sie beruht, und schreibt sonst eine neue; `{"force": true}` schreibt eine neue, wie **Erneut analysieren** | Eine Person |
+| `/data-security-issue/<id>/analysis` | Die am Problem gespeicherte Analyse, so wie Sie sie lesen dürfen. Sie fragt OneUptime AI nie | Eine Person oder ein API-Schlüssel |
+| `/data-security-issue/<id>/fix-with-ai` | **Mit KI beheben** an einem Problem | Eine Person |
+| `/data-store/<id>/response-actions` | Welche Reaktionsaktionen am Datenspeicher jetzt möglich sind, und warum nicht | Eine Person oder ein API-Schlüssel |
+| `/data-store/<id>/respond` | Eine Reaktionsaktion am Datenspeicher, etwa **Öffentlichen Zugriff sperren** oder **Versionierung einschalten**, mit dem Problem, aus dem sie ausgeführt wurde | Eine Person |
+| `/data-security-ai-proposal/<id>/approve` | **Genehmigen** für eine Änderung, die OneUptime AI vorschlägt, und die damit mit Ihren eigenen Berechtigungen vorgenommen wird. Es nimmt den `expectedPlanFingerprint` des Vorschlags, der Ihnen gezeigt wurde, und lehnt einen ab, der sich seitdem geändert hat | Eine Person |
+| `/data-security-ai-proposal/<id>/dismiss` | **Vorschlag verwerfen**, mit `{"reason": "..."}`, das in die Zeitachse des Problems kommt | Eine Person |
+| `/data-security-ai-proposal/<id>/undo` | **Rückgängig** für eine Änderung, die OneUptime AI vorgenommen hat: Sie wird zurückgenommen, und der Datenspeicher wird erneut geprüft | Eine Person |
+| `/security-case/<id>/exposure-assessment` | Die Bewertung der Exponierung eines Sicherheitsfalls, so wie Sie sie lesen dürfen: was einfacher Code aus dem Datenspeicher ermittelt, um den es geht, und die Ausarbeitung von OneUptime AI | Eine Person oder ein API-Schlüssel |
+| `/security-case/<id>/exposure-assessment/assess` | **Diese Exponierung bewerten**: startet die Bewertung des Falls, für den Datenspeicher, den `{"dataStoreId": "..."}` nennt, wenn es im Fall um mehr als einen geht | Eine Person |
+| `/security-case/<id>/exposure-assessment/draft` | **Mit OneUptime AI entwerfen**: OneUptime AI formuliert jeden Teil aus, den keine Person bearbeitet hat. Es wird nichts gesendet | Eine Person |
+| `/security-case/<id>/exposure-assessment/edit` | Ein Teil in den eigenen Worten einer Person, etwa `{"part": "regulatorNotice", "markdown": "..."}`, der nie neu entworfen wird | Eine Person |
+| `/security-case/<id>/exposure-assessment/people` | Wo die Betroffenen leben, etwa `{"places": ["EEA", "GB"]}`; eine leere Liste nimmt die Antwort zurück | Eine Person |
+| `/security-case/<id>/exposure-assessment/held-for` | Ob Ihre Organisation die Daten für eine andere Organisation aufbewahrt, `{"forAnother": true}` oder `false`; `null` nimmt die Antwort zurück | Eine Person |
 
 Der [Terraform-Provider](/docs/terraform/index) hat eine Ressource für jede Art von Datensatz, die Sie erstellen - Datenspeicher, die Sie selbst hinzufügen, benutzerdefinierte Datentypen, Prüfungseinstellungen, Compliance-Einstellungen, Residenzregeln, Eigentümer- und Beschriftungsregeln -, benannt nach dem Datensatz, etwa `oneuptime_residency_rule`.
 
