@@ -296,7 +296,7 @@ function compileRe2AsJs(pattern) {
   return new RegExp(source.replace(/\(\?P</g, "(?<"), flags);
 }
 
-/** The directives of a stanza time layout that the agents' configs use. */
+/** The directives of a stanza time layout that our configs and guides use. */
 const TIME_DIRECTIVES = {
   "%Y": "\\d{4}",
   "%m": "\\d{2}",
@@ -305,7 +305,9 @@ const TIME_DIRECTIVES = {
   "%M": "\\d{2}",
   "%S": "\\d{2}",
   "%L": "\\d{1,9}",
+  "%f": "\\d{1,9}",
   "%j": "[+-]\\d{2}:\\d{2}",
+  "%z": "(?:Z|[+-]\\d{4})",
 };
 
 /**
