@@ -468,8 +468,8 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
     .await?;
     assert_eq!(status, "Completed");
     assert_eq!(progress["changed"], 1);
-    assert_eq!(progress["skipped"], 2);
-    assert_eq!(progress["failed"], 1);
+    assert_eq!(progress["skipped"], 3);
+    assert_eq!(progress["failed"], 0);
     assert_eq!(progress["resolvedIncidents"], 1);
     assert_eq!(progress["resolvedAlerts"], 1);
 
@@ -736,6 +736,42 @@ async fn live_pg_a_persons_roll_out_goes_by_the_projects_subscriptions(
     Ok(())
 }
 
+/// Retry takes up the monitors that failed, so what would be refused again is left out. The
+/// database's own words are for the log.
+#[test]
+fn a_refused_monitor_is_left_out_and_no_words_of_the_database_are_given() {
+    let taken = DbError::ValueTaken {
+        message: "Its device has one already.".to_string(),
+        key_columns: Vec::new(),
+        constraint: None,
+        field: None,
+        taken_by: None,
+    };
+    let try_again = "The monitor could not be changed. Try again, or ask a Project Admin to check the server's logs.";
+    for (error, outcome, reason) in [
+        (taken, "skipped", "Its device has one already."),
+        (DbError::BadData("Not so.".into()), "skipped", "Not so."),
+        (
+            DbError::NotAuthorized("Not you.".into()),
+            "skipped",
+            "Not you.",
+        ),
+        (DbError::Failed("Not now.".into()), "failed", "Not now."),
+        (
+            DbError::Database("deadlock detected".into()),
+            "failed",
+            try_again,
+        ),
+        (
+            DbError::QueryTimeout("timed out".into()),
+            "failed",
+            try_again,
+        ),
+    ] {
+        assert_eq!(left_out_or_failed(&error), (outcome, reason.to_string()));
+    }
+}
+
 #[test]
 fn template_sync_remaining_paths_and_errors() {
     // Remaining worker_expand_sync_paths arms.
@@ -898,8 +934,8 @@ impl AutoImportRuleMonitors for NoMonitorsLeft {
     }
 }
 
-/// The change goes on later: it does not say that a template was kept or a rule left as it was
-/// for a reason it does not know.
+/// The change goes on later: it does not say that a template was kept, a rule left as it was or
+/// its person refused for a reason it does not know.
 #[tokio::test]
 async fn a_template_or_a_rule_that_cannot_be_read_does_not_end_a_change(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -916,6 +952,8 @@ async fn a_template_or_a_rule_that_cannot_be_read_does_not_end_a_change(
     let actor = TemplateChangeActor::load(&deps, project, None, Some(Uuid::new_v4())).await?;
     pool.close().await;
 
+    let person = TemplateChangeActor::load(&deps, project, Some(Uuid::new_v4()), None).await;
+    assert!(matches!(person, Err(CannotAct::NotRead(_))));
     let template_end = delete_unlinked_template(&deps, &actor, project, template).await;
     assert!(template_end.is_err(), "{template_end:?}");
     let rule_move = point_auto_import_rule(&deps, &actor, project, rule, template).await;
@@ -1018,7 +1056,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         monitoring_interval: None,
         minimum_probe_agreement: None,
     };
-    // 1. Link with template=None -> failed; already linked with apply=false -> unchanged; apply=true with no ND binding -> failed.
+    // 1. Link with template=None -> failed; already linked with apply=false -> unchanged; apply=true with no ND binding -> skipped.
     let (r_none, _, _) = process_single_monitor_in_template_change(
         &deps,
         &root_actor,
@@ -1069,7 +1107,7 @@ async fn live_pg_monitors_template_unchanged_different_tpl_delete_blocks_and_aut
         },
     )
     .await;
-    assert_eq!(r_nd_fail["outcome"], "failed");
+    assert_eq!(r_nd_fail["outcome"], "skipped");
 
     // 2. Unlink: different template -> skipped; not linked -> unchanged; empty template_name fallback lookup.
     let (r_diff, _, _) = process_single_monitor_in_template_change(

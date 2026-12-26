@@ -1380,9 +1380,18 @@ pub(crate) fn field_of_unique_columns<S: AsRef<str>>(columns: &[S]) -> Option<St
     field.map(str::to_string)
 }
 
+/// Why a monitor made for a network device is not linked to a template that the device has another
+/// monitor of (`DEVICE_HAS_HIDDEN_MONITOR_OF_TEMPLATE_REFUSAL`). The monitor's hooks look for the
+/// other one before the write, and name it; its index says this when two writes meet.
+pub const DEVICE_HAS_MONITOR_OF_TEMPLATE_REFUSAL: &str = "The device this monitor was made for already has a monitor linked to this template. Delete one of the two, or link this one to another template.";
+
 /// Why the unique index of `table_name` on `columns` refuses a second record, when they are
 /// columns its model holds unique together.
 pub(crate) fn taken_together_refusal(table_name: &str, columns: &[String]) -> Option<&'static str> {
+    if table_name == "Monitor" && columns == ["autoProvisionedNetworkDeviceId", "monitorTemplateId"]
+    {
+        return Some(DEVICE_HAS_MONITOR_OF_TEMPLATE_REFUSAL);
+    }
     unique_columns_together_specs(table_name)
         .find(|spec| spec.columns == columns)
         .map(|spec| spec.refusal)

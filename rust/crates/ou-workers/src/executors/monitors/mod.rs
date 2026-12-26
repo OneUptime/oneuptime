@@ -46,6 +46,7 @@ use criteria_not_judged::say_which_criteria_are_not_judged;
 use given_up::say_what_was_not_opened;
 use no_probe_can_check::say_whether_a_probe_can_check;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::DbError;
 use ou_jobs::lock::SharedLock;
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::monitor_template_change::{
@@ -61,8 +62,8 @@ use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::sync::Arc;
 use template_change_auth::{
-    actor_can_read_template, is_db_refusal, read_monitor_name_as_actor, TemplateChangeActor,
-    MONITOR_UNREACHABLE_MESSAGE,
+    actor_can_read_template, left_out_or_failed, read_monitor_name_as_actor, CannotAct,
+    TemplateChangeActor, MONITOR_UNREACHABLE_MESSAGE,
 };
 pub use template_end::DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE;
 use template_end::{delete_unlinked_template, TemplateEnd};
@@ -776,11 +777,12 @@ async fn run_claimed_template_change(
     .await
     {
         Ok(actor) => actor,
-        Err(reason) => {
-            run.fail(&deps.pool, MONITOR_NOT_REACHED_FAILED, &reason)
+        Err(CannotAct::Refused(reason)) => {
+            run.fail(&deps.pool, MONITOR_NOT_REACHED_FAILED, reason)
                 .await?;
             return Ok(true);
         }
+        Err(CannotAct::NotRead(error)) => return Err(error),
     };
 
     let loaded_template = if let Some(tid) = run.template_id {
@@ -867,10 +869,26 @@ async fn run_claimed_template_change(
             continue;
         }
 
-        if let Err(reason) = actor.refresh_if_due(deps).await {
-            run.fail(&deps.pool, MONITOR_NOT_REACHED_FAILED, &reason)
+        match actor.refresh_if_due(deps).await {
+            Ok(()) => {}
+            Err(CannotAct::Refused(reason)) => {
+                run.fail(&deps.pool, MONITOR_NOT_REACHED_FAILED, reason)
+                    .await?;
+                return Ok(true);
+            }
+            Err(CannotAct::NotRead(error)) => {
+                persist_template_change_progress(
+                    &deps.pool,
+                    change_id,
+                    "Running",
+                    &run.target_ids,
+                    &run.lines,
+                    run.resolved_incidents,
+                    run.resolved_alerts,
+                )
                 .await?;
-            return Ok(true);
+                return Err(error);
+            }
         }
 
         let (line, inc_res, alert_res) = process_single_monitor_in_template_change(
@@ -1094,12 +1112,8 @@ async fn write_monitor_of_change(
             (line, resolved.incidents, resolved.alerts)
         }
         Err(err) => {
-            let outcome = if is_db_refusal(&err) {
-                "skipped"
-            } else {
-                "failed"
-            };
-            unwritten(mon, outcome, &err.to_string())
+            let (outcome, reason) = left_out_or_failed(&err);
+            unwritten(mon, outcome, &reason)
         }
     }
 }
@@ -1126,7 +1140,7 @@ async fn apply_link_template_to_monitor(
             "This monitor's type is {}, and this template's type is {}. Only monitors of the template's type can be linked to it.",
             mon.monitor_type, tpl.monitor_type
         );
-        return unwritten(&mon, "failed", &reason);
+        return unwritten(&mon, "skipped", &reason);
     }
     let is_linked_already = mon.current_template_id == Some(tpl.id);
     if is_linked_already && !apply_template_settings {
@@ -1151,7 +1165,7 @@ async fn apply_link_template_to_monitor(
                 mon.auto_dev_id.as_deref(),
             ) {
                 Ok(merged) => patch.insert("monitorSteps".to_string(), merged),
-                Err(reason) => return unwritten(&mon, "failed", &reason),
+                Err(reason) => return unwritten(&mon, "skipped", &reason),
             };
         }
         if let Some(interval) = &tpl.monitoring_interval {
@@ -1327,11 +1341,7 @@ async fn process_single_monitor_in_template_change(
             }
             Err(err) => {
                 let visible_name = read_monitor_name_as_actor(deps, actor, monitor_id).await;
-                let outcome = if is_db_refusal(&err) {
-                    "skipped"
-                } else {
-                    "failed"
-                };
+                let (outcome, reason) = left_out_or_failed(&err);
                 let mut obj = Map::new();
                 obj.insert(
                     "monitorId".to_string(),
@@ -1341,7 +1351,7 @@ async fn process_single_monitor_in_template_change(
                     obj.insert("monitorName".to_string(), Value::String(name));
                 }
                 obj.insert("outcome".to_string(), Value::String(outcome.to_string()));
-                obj.insert("reason".to_string(), Value::String(err.to_string()));
+                obj.insert("reason".to_string(), Value::String(reason));
                 return (Value::Object(obj), 0, 0);
             }
         }
@@ -1367,11 +1377,12 @@ async fn process_single_monitor_in_template_change(
             );
         }
         Err(err) => {
+            let (outcome, reason) = left_out_or_failed(&DbError::Database(err.to_string()));
             return (
                 json!({
                     "monitorId": monitor_id_str,
-                    "outcome": "failed",
-                    "reason": err.to_string(),
+                    "outcome": outcome,
+                    "reason": reason,
                 }),
                 0,
                 0,

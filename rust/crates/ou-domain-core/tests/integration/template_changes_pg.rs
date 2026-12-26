@@ -288,6 +288,25 @@ impl Acme {
         Ok(())
     }
 
+    /// The monitor that the device at `address` has from `template`, called `name` from now on.
+    async fn calls_the_monitor(
+        &self,
+        name: &str,
+        (address, template): (&str, Uuid),
+    ) -> TestResult<Uuid> {
+        Ok(sqlx::query_scalar(
+            r#"UPDATE "Monitor" m SET "name" = $1 FROM "NetworkDevice" d
+               WHERE d."_id" = m."autoProvisionedNetworkDeviceId" AND d."hostname" = $2
+                 AND m."monitorTemplateId" = $3
+               RETURNING m."_id""#,
+        )
+        .bind(name)
+        .bind(address)
+        .bind(template)
+        .fetch_one(&self.scene.pool)
+        .await?)
+    }
+
     async fn is_there(&self, template: Uuid) -> TestResult<bool> {
         Ok(sqlx::query_scalar(
             r#"SELECT EXISTS (SELECT 1 FROM "MonitorTemplate" WHERE "_id" = $1)"#,
@@ -367,6 +386,23 @@ impl Acme {
         }
         Ok(self.scene.person(false, &teams).await?.0)
     }
+}
+
+/// The lines of a change about monitors that it did not move.
+fn not_moved(change: &Value) -> Vec<Value> {
+    let mut lines = change["lines"].as_array().cloned().unwrap_or_default();
+    lines.retain(|line| line["outcome"] != "changed");
+    lines
+}
+
+/// Why a monitor stays on its template when its device has another one of the new template, which
+/// is named to whoever may read it.
+fn device_has_one_already(name: Option<&str>) -> String {
+    let named = name.map(|name| format!(": {name}")).unwrap_or_default();
+    format!(
+        "The device this monitor was made for already has a monitor linked to this template{named}. \
+         Delete one of the two, or link this one to another template."
+    )
 }
 
 /// What a change says became of its rule.
@@ -640,5 +676,105 @@ async fn a_template_that_the_person_may_not_delete_any_more_is_kept_with_that_re
         })
     );
     assert!(acme.is_there(acme.device_health).await?);
+    Ok(())
+}
+
+/// The rule gets another template and its monitors are not moved, so the next scan gives a device a
+/// monitor of that template too. When the old monitors are moved later, that device's stays, and
+/// the change names the one in its way (#18712).
+#[tokio::test]
+async fn a_move_leaves_out_a_monitor_whose_device_has_one_of_the_new_template() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    let (gate, yard) = ("10.0.2.1", "10.0.2.2");
+    acme.finds(&[gate, yard]).await?;
+    let somebody = acme.somebody_for_the_monitor_of(gate).await?;
+    acme.gives_the_rule(Some(acme.camera_health)).await?;
+    acme.finds(&[gate]).await?;
+    let old = acme
+        .calls_the_monitor("Gate", (gate, acme.device_health))
+        .await?;
+    acme.calls_the_monitor("Gate Camera", (gate, acme.camera_health))
+        .await?;
+    let other = acme
+        .calls_the_monitor("Yard", (yard, acme.device_health))
+        .await?;
+    let left_out = |reason: String| json!({ "monitorId": old, "monitorName": "Gate", "outcome": "skipped", "reason": reason });
+    let move_of = |monitors: Vec<Uuid>| {
+        json!({
+            "monitorTemplateId": acme.camera_health,
+            "monitorIds": monitors,
+            "settings": { "kind": "link", "applyTemplateSettings": true },
+        })
+    };
+
+    let change = acme.starts(&acme.owner, move_of(vec![old, other])).await?;
+    let done = acme.runs(&acme.owner, &change).await?;
+    assert_eq!(done["progress"]["changed"], 1, "{done}");
+    let named = device_has_one_already(Some("Gate Camera"));
+    assert_eq!(not_moved(&done), [left_out(named.clone())]);
+    // It would be the same again, so there is nothing to retry.
+    let retry = format!("/api/monitor-template-change/change/{change}/retry");
+    let (status, answer) = acme
+        .scene
+        .ask(&acme.owner, Method::POST, &retry, None)
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(
+        answer["message"],
+        "Nothing in this change failed or was left out, so there is nothing to retry."
+    );
+
+    // Whoever may not read the one in the way is not told its name, in a move or on the
+    // monitor's page.
+    let unnamed = device_has_one_already(None);
+    let change = acme.starts(&somebody, move_of(vec![old])).await?;
+    let done = acme.runs(&somebody, &change).await?;
+    assert_eq!(not_moved(&done), [left_out(unnamed.clone())]);
+    let link = format!(
+        "/api/monitor-template/{}/link-monitor/{old}",
+        acme.camera_health
+    );
+    for (who, refusal) in [(&acme.owner, named), (&somebody, unnamed)] {
+        let (status, answer) = acme.scene.ask(who, Method::POST, &link, None).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer["message"], refusal);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn of_two_monitors_of_a_device_a_move_takes_the_first_and_names_it() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    let gate = "10.0.2.1";
+    acme.finds(&[gate]).await?;
+    acme.gives_the_rule(Some(acme.camera_health)).await?;
+    acme.finds(&[gate]).await?;
+    let first = acme
+        .calls_the_monitor("Gate", (gate, acme.device_health))
+        .await?;
+    let second = acme
+        .calls_the_monitor("Gate Camera", (gate, acme.camera_health))
+        .await?;
+    let everything = acme.template("Everything", "SNMP Device Is Online").await?;
+
+    let asked = json!({
+        "monitorTemplateId": everything,
+        "monitorIds": [first, second],
+        "settings": { "kind": "link", "applyTemplateSettings": true },
+    });
+    let change = acme.starts(&acme.owner, asked).await?;
+    let change = acme.runs(&acme.owner, &change).await?;
+    assert_eq!(change["progress"]["changed"], 1, "{change}");
+    assert_eq!(
+        not_moved(&change),
+        [json!({
+            "monitorId": second,
+            "monitorName": "Gate Camera",
+            "outcome": "skipped",
+            "reason": device_has_one_already(Some("Gate")),
+        })]
+    );
     Ok(())
 }

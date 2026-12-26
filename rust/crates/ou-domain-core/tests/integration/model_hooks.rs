@@ -818,6 +818,87 @@ async fn a_monitor_made_for_a_device_keeps_checking_it() -> TestResult {
     Ok(())
 }
 
+/// A device has one monitor from each template: another of its monitors is not linked to a template
+/// that it has a monitor of, and whoever may read that monitor is told which one it is (#18712).
+#[tokio::test]
+async fn a_device_has_one_monitor_from_each_template() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let id = |kind: u8| format!("d0000000-0000-4000-8000-0000000000{kind:02}");
+    let [device, status, health, cameras, label] = [1, 2, 3, 4, 5].map(id);
+    let [old, new, by_hand] = [10, 11, 12].map(id);
+    let sql = format!(
+        r#"INSERT INTO "NetworkDevice" ("_id", "version", "projectId", "name", "slug", "hostname")
+           VALUES ('{device}', 1, '{PROJECT}', 'Gate', 'gate', '10.0.0.1');
+           INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "isOfflineState", "priority")
+           VALUES ('{status}', 1, '{PROJECT}', 'Operational', 'operational', '#2ab57d', true, false, 1);
+           INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType")
+           VALUES ('{health}', 1, '{PROJECT}', 'Health', 'health', 'Ping'),
+                  ('{cameras}', 1, '{PROJECT}', 'Cameras', 'cameras', 'Ping');
+           INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+           VALUES ('{label}', 1, '{PROJECT}', 'Mine', 'mine', '#3b82f6');
+           INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "autoProvisionedNetworkDeviceId", "monitorTemplateId")
+           VALUES ('{old}', 1, '{PROJECT}', 'Gate Health', 'old', 'Ping', '{status}', '{device}', '{health}'),
+                  ('{new}', 1, '{PROJECT}', 'Gate Camera', 'new', 'Ping', '{status}', '{device}', '{cameras}'),
+                  ('{by_hand}', 1, '{PROJECT}', 'Gate by Hand', 'by-hand', 'Ping', '{status}', NULL, NULL);
+           INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ('{old}', '{label}');"#
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await?;
+    let service = service(&pool)?;
+    // Somebody who works with the monitors that have the label.
+    let mut somebody = person(ADA, &[]);
+    somebody.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: ["ReadProjectMonitor", "EditProjectMonitor"]
+                .map(|held| UserPermission::allow(held).with_labels([label.clone()]))
+                .to_vec(),
+            is_sso_sign_in_awaited: false,
+        },
+    );
+
+    let named = "The device this monitor was made for already has a monitor linked to this template: Gate Camera. Delete one of the two, or link this one to another template.";
+    let unnamed = "The device this monitor was made for already has a monitor linked to this template. Delete one of the two, or link this one to another template.";
+    let to_cameras = json!({ "monitorTemplateId": cameras });
+    for data in [
+        to_cameras.clone(),
+        json!({ "monitorTemplate": { "_id": cameras } }),
+    ] {
+        let answer = update(&service, "Monitor", &old, data, &owner(ADA)).await?;
+        assert_eq!(answer, Err(DbError::BadData(named.to_string())));
+    }
+    let answer = update(&service, "Monitor", &old, to_cameras.clone(), &somebody).await?;
+    assert_eq!(answer, Err(DbError::BadData(unnamed.to_string())));
+    // When two writes meet, the index says it.
+    let unchecked = InteractionProps::root_no_hooks();
+    let answer = update(&service, "Monitor", &old, to_cameras.clone(), &unchecked).await?;
+    assert_eq!(
+        answer.map_err(|refusal| refusal.to_string()),
+        Err(unnamed.to_string())
+    );
+
+    // The one that is linked to it stays so, and one that was made for no device is not held to it.
+    for monitor in [&new, &by_hand] {
+        let answer = update(
+            &service,
+            "Monitor",
+            monitor,
+            to_cameras.clone(),
+            &owner(ADA),
+        )
+        .await?;
+        assert_eq!(answer, Ok(1));
+    }
+    sqlx::query(r#"UPDATE "Monitor" SET "deletedAt" = NOW() WHERE "_id" = $1::uuid"#)
+        .bind(&new)
+        .execute(&pool)
+        .await?;
+    let answer = update(&service, "Monitor", &old, to_cameras, &somebody).await?;
+    assert_eq!(answer, Ok(1));
+    Ok(())
+}
+
 /// A project's admins divide what the server's admin gives it: no signal's share is more than
 /// that, as the save leaves it (#17538).
 #[tokio::test]
