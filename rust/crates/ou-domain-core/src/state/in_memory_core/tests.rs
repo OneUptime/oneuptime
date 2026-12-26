@@ -67,24 +67,13 @@ async fn in_memory_core_store_helpers_and_github_welcome_channel_paths_work(
     assert!(store.has_finished_tool_import(pid).await?);
     store.set_finished_tool_import(pid, false);
     assert!(!store.has_finished_tool_import(pid).await?);
-    store.set_policy_pages_someone(pid, true);
-    assert!(store.has_policy_that_pages_someone(pid, false).await?);
-    store.set_policy_pages_someone(pid, false);
-    assert!(!store.has_policy_that_pages_someone(pid, false).await?);
+    assert!(store.list_policies_that_run(pid).await?.is_empty());
+    let policy = Uuid::new_v4();
+    store.set_policies_that_run(pid, vec![policy]);
+    assert_eq!(store.list_policies_that_run(pid).await?, [policy]);
     assert!(store.has_pending_project_invitation(pid).await?);
 
-    // Phone / app reachability (non-member, explicit flag, verified SMS channel)
-    assert_eq!(
-        store
-            .can_user_be_paged_by_phone_or_app(pid, "stranger")
-            .await?,
-        None
-    );
-    store.set_user_phone_or_app_reachable(pid, uid, true);
-    assert_eq!(
-        store.can_user_be_paged_by_phone_or_app(pid, uid).await?,
-        Some(true)
-    );
+    // Somebody with a verified number for SMS
     let uid3 = "user-3";
     store.insert_team_member(TeamMemberRecord {
         id: "tm-3".to_string(),
@@ -113,10 +102,6 @@ async fn in_memory_core_store_helpers_and_github_welcome_channel_paths_work(
         last_send_error: None,
         referenced_by_rules_count: 0,
     });
-    assert_eq!(
-        store.can_user_be_paged_by_phone_or_app(pid, uid3).await?,
-        Some(true)
-    );
 
     // GitHub installation binding, repo import/reconnect/skip/find/remove, installation deleted webhook
     store

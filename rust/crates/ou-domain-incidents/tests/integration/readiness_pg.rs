@@ -139,7 +139,7 @@ fn deps(pool: &PgPool, mailbox: &Mailbox) -> ExecutorDeps {
 
 /// An Enterprise server whose license includes custom channels.
 #[derive(Debug)]
-struct CustomChannelsLicensed;
+pub(crate) struct CustomChannelsLicensed;
 
 impl EnterpriseFeatures for CustomChannelsLicensed {
     fn is_feature_active(&self, feature: &str) -> bool {
@@ -183,25 +183,25 @@ async fn run_digest(deps: &ExecutorDeps) -> TestResult {
 }
 
 /// A project, with one severity and one policy of one level.
-struct Project {
-    pool: PgPool,
-    id: Uuid,
-    policy: Uuid,
+pub(crate) struct Project {
+    pub(crate) pool: PgPool,
+    pub(crate) id: Uuid,
+    pub(crate) policy: Uuid,
     rule: Uuid,
-    severity: Uuid,
+    pub(crate) severity: Uuid,
     team: Uuid,
 }
 
 impl Project {
     /// A row of `table`, of the project.
-    async fn row(&self, table: &str, data: Value) -> TestResult<Uuid> {
+    pub(crate) async fn row(&self, table: &str, data: Value) -> TestResult<Uuid> {
         let mut data = data;
         data["projectId"] = json!(self.id);
         written(&self.pool, table, data).await
     }
 
     /// A member, or somebody only invited.
-    async fn person(&self, name: &str, has_joined: bool) -> TestResult<Uuid> {
+    pub(crate) async fn person(&self, name: &str, has_joined: bool) -> TestResult<Uuid> {
         let user = self.account(name).await?;
         let membership = json!({
             "teamId": self.team, "userId": user, "hasAcceptedInvitation": has_joined,
@@ -217,7 +217,7 @@ impl Project {
     }
 
     /// Names `user` on the policy's level.
-    async fn on_call(&self, user: Uuid) -> TestResult {
+    pub(crate) async fn on_call(&self, user: Uuid) -> TestResult {
         let named = json!({
             "onCallDutyPolicyId": self.policy,
             "onCallDutyPolicyEscalationRuleId": self.rule,
@@ -249,7 +249,7 @@ impl Project {
         Ok(())
     }
 
-    async fn email(&self, user: Uuid, address: &str) -> TestResult<Uuid> {
+    pub(crate) async fn email(&self, user: Uuid, address: &str) -> TestResult<Uuid> {
         let method = json!({
             "userId": user, "email": address, "isVerified": true, "verificationCode": "0",
         });
@@ -257,7 +257,7 @@ impl Project {
     }
 
     /// A phone number of `user`, in the table of its channel.
-    async fn number(&self, user: Uuid, table: &str) -> TestResult<Uuid> {
+    pub(crate) async fn number(&self, user: Uuid, table: &str) -> TestResult<Uuid> {
         let method = json!({
             "userId": user, "phone": "+14155554821", "isVerified": true, "verificationCode": "0",
         });
@@ -266,7 +266,7 @@ impl Project {
 
     /// Three pages to the method of `user` that `column` names, and what its provider reported
     /// of each.
-    async fn not_delivered(
+    pub(crate) async fn not_delivered(
         &self,
         user: Uuid,
         column: &str,
@@ -307,7 +307,7 @@ impl Project {
 }
 
 /// What the recipient's mail server answers for a mailbox that is gone.
-const BOUNCED: &str =
+pub(crate) const BOUNCED: &str =
     "Delivery status: Bounced. Provider error code: 5.1.1. Provider error: 550 5.1.1 No such user.";
 
 /// What Twilio reports of an SMS to a phone that is off.
@@ -315,7 +315,7 @@ const OUT_OF_REACH: &str =
     "Delivery status: Undelivered. Message ID: SM1. Provider error code: 30003.";
 
 /// A row of `table` written as it is, with the defaults of the columns it leaves out.
-async fn written(pool: &PgPool, table: &str, mut data: Value) -> TestResult<Uuid> {
+pub(crate) async fn written(pool: &PgPool, table: &str, mut data: Value) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     data["_id"] = json!(id);
     data["version"] = json!(1);
@@ -336,7 +336,7 @@ async fn written(pool: &PgPool, table: &str, mut data: Value) -> TestResult<Uuid
     Ok(id)
 }
 
-async fn project(pool: &PgPool) -> TestResult<Project> {
+pub(crate) async fn project(pool: &PgPool) -> TestResult<Project> {
     let acme = json!({
         "name": "Acme", "slug": "acme", "enableSmsNotifications": false,
         "enableCallNotifications": true,
@@ -816,7 +816,7 @@ async fn a_custom_channel_reaches_somebody_only_while_the_license_includes_custo
 }
 
 /// Who `user` is to the server's routes, with `permission` in the project, and their session.
-fn signed_in(
+pub(crate) fn signed_in(
     project: &Project,
     user: Uuid,
     permission: &str,
@@ -1069,11 +1069,16 @@ async fn what_a_removal_costs_is_what_readiness_says_after_it() -> TestResult {
     let olga = project.person("Olga", true).await?;
     let store = PgOnCallStore::new(pool.clone(), String::new(), None);
     let methods = DomainPagingMethods::new(Arc::new(store.clone()));
-    let office = Office::of(&project, olga, Some(Arc::new(methods)))?;
+    let office = Office::of(&project, olga, Some(Arc::new(methods.clone())))?;
     let readiness = async |user: Uuid| -> TestResult<Option<Status>> {
+        // What Home's checklist and OneUptime AI ask is answered the same.
+        let reach = methods.reach_of(project.id, user).await?;
         let user = user.to_string();
         let person = of_member(&store, &office.project_id, &user, Utc::now()).await?;
-        Ok(person.map(|person| person.status))
+        let status = person.map(|person| person.status);
+        let is_reached = status.map(|status| status != Status::NotReachable);
+        assert_eq!(reach.map(|reach| reach.is_reached()), is_reached);
+        Ok(status)
     };
 
     // Calls reach Fi and Hal, and their addresses bounce. Emails reach Gil and Ivy, and SMS to
@@ -1259,6 +1264,22 @@ impl PagingMethods for Unreadable {
         _user_id: Uuid,
         _method_id: Uuid,
     ) -> Result<Option<MethodsLeft>, DbError> {
+        Err(DbError::Database("the connection was closed".to_string()))
+    }
+
+    async fn reach_of(
+        &self,
+        _project_id: Uuid,
+        _user_id: Uuid,
+    ) -> Result<Option<ou_notifications::paging_methods::Reach>, DbError> {
+        Err(DbError::Database("the connection was closed".to_string()))
+    }
+
+    async fn reaches_somebody(
+        &self,
+        _project_id: Uuid,
+        _policies: &[Uuid],
+    ) -> Result<bool, DbError> {
         Err(DbError::Database("the connection was closed".to_string()))
     }
 }

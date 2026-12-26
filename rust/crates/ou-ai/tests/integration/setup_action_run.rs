@@ -530,6 +530,14 @@ impl IncidentsToolReader for StaticIncidentsReader {
             found_monitor: Some(self.monitor_id),
         })
     }
+
+    async fn reach_of(
+        &self,
+        _project_id: Uuid,
+        _user_id: Uuid,
+    ) -> Result<Option<ou_notifications::paging_methods::Reach>, String> {
+        Ok(None)
+    }
 }
 
 #[tokio::test]

@@ -62,8 +62,7 @@ pub(in super::super) struct InMemoryData {
     pub(in super::super) project_milestones: HashMap<String, Vec<String>>,
     pub(in super::super) legacy_checklist_counts: HashMap<String, LegacyChecklistCounts>,
     pub(in super::super) finished_tool_imports: HashSet<String>,
-    pub(in super::super) policies_paging_someone: HashSet<String>,
-    pub(in super::super) user_phone_or_app_reachable: HashMap<(String, String), bool>,
+    pub(in super::super) policies_that_run: HashMap<String, Vec<Uuid>>,
     pub(in super::super) packet_captures: HashMap<String, PacketCaptureRecord>,
     pub(in super::super) audit_logs: Vec<AuditLogEntry>,
     pub(in super::super) audit_seq: u64,
@@ -404,31 +403,12 @@ impl InMemoryCoreStore {
         }
     }
 
-    /// Marks whether `project_id` has an in-service policy paging someone synchronously.
-    pub fn set_policy_pages_someone(&self, project_id: &str, pages_someone: bool) {
-        let key = project_id.to_ascii_lowercase();
-        let mut inner = self.inner.write();
-        if pages_someone {
-            inner.policies_paging_someone.insert(key);
-        } else {
-            inner.policies_paging_someone.remove(&key);
-        }
-    }
-
-    /// Seeds whether `user_id` can be paged by phone or app in `project_id` synchronously.
-    pub fn set_user_phone_or_app_reachable(
-        &self,
-        project_id: &str,
-        user_id: &str,
-        reachable: bool,
-    ) {
-        self.inner.write().user_phone_or_app_reachable.insert(
-            (
-                project_id.to_ascii_lowercase(),
-                user_id.to_ascii_lowercase(),
-            ),
-            reachable,
-        );
+    /// Seeds the on-call policies of `project_id` that something runs synchronously.
+    pub fn set_policies_that_run(&self, project_id: &str, policies: Vec<Uuid>) {
+        self.inner
+            .write()
+            .policies_that_run
+            .insert(project_id.to_ascii_lowercase(), policies);
     }
 
     /// Seeds cloud endpoint suggestions for a monitor synchronously.
