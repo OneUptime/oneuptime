@@ -1,0 +1,52 @@
+//! `Monitor:SayWhichCriteriaAreNotJudged` run as the worker runs it: the owners of the monitor
+//! hear which of its criteria nobody can judge (#17765).
+
+use super::fixtures::{deps, mail_to, server_email, Mailbox, TestResult};
+use super::no_probe_can_check::{monitor, person, run};
+use chrono::Utc;
+use ou_workers::executors::monitors::criteria_not_judged_job;
+use std::sync::Arc;
+use uuid::Uuid;
+
+#[tokio::test]
+async fn owners_are_told_which_criteria_of_a_monitor_are_not_judged() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Acme', 'acme') RETURNING _id"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let ben = person(&pool, project, "ben@example.com").await?;
+    person(&pool, project, "cam@example.com").await?;
+    let checkout = monitor(&pool, project, ben, Utc::now()).await?;
+    let mailbox = Arc::new(Mailbox::default());
+    server_email(&pool).await?;
+    let deps = deps(&pool, Vec::new())
+        .0
+        .with_mail_service(mail_to(&pool, &mailbox));
+
+    let criteria = ["More errors than usual", "Load & <queue>"].map(str::to_string);
+    let job = criteria_not_judged_job(checkout, &criteria);
+    assert_eq!(run(&deps, job).await?, 1);
+    let sent = mailbox.sent.lock().clone();
+    let [email] = sent.as_slice() else {
+        return Err(format!("one email, to the owner: {sent:?}").into());
+    };
+    assert_eq!(email.to, "ben@example.com");
+    assert_eq!(email.subject, "[Monitor Criteria Not Judged] Checkout");
+    let link = format!("/dashboard/{project}/monitors/{checkout}");
+    for part in [
+        "&quot;More errors than usual&quot;, &quot;Load &amp; &lt;queue&gt;&quot;",
+        "could not read the earlier data",
+        "resolve none",
+        &link,
+    ] {
+        assert!(email.html.contains(part), "{part}: {email:?}");
+    }
+
+    // A monitor that was deleted since has no owners to tell.
+    let gone = criteria_not_judged_job(Uuid::new_v4(), &criteria);
+    run(&deps, gone).await?;
+    assert_eq!(mailbox.sent.lock().len(), 1);
+    Ok(())
+}

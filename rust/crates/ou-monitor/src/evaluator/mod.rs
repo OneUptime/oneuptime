@@ -697,8 +697,9 @@ pub struct PgMonitorEvaluator {
     /// Per-project generation-keyed cache of resources inside ongoing scheduled maintenance
     /// windows (`MonitorMaintenanceSuppression`, `#11746`).
     maintenance_suppression: MaintenanceSuppressionCache,
-    /// Remembers which incidents and alerts the replies to emails were added to.
-    email_replies: Option<Arc<dyn CacheBackend>>,
+    /// Remembers which incidents and alerts the replies to emails were added to, and which
+    /// criteria could not be judged.
+    cache: Option<Arc<dyn CacheBackend>>,
 }
 
 /// What reads the monitors' secrets for [`PgMonitorEvaluator`]: the keys they are encrypted
@@ -762,7 +763,7 @@ impl PgMonitorEvaluator {
             valkey_client: None,
             metric_list,
             maintenance_suppression: MaintenanceSuppressionCache::new(),
-            email_replies: None,
+            cache: None,
         }
     }
 
@@ -821,13 +822,14 @@ impl PgMonitorEvaluator {
 
     /// Attaches a shared [`CacheBackend`] for compact probe verdicts
     /// ([`CacheProbeVerdictStore`]), heartbeat fencing ([`MonitorHeartbeatState`]),
-    /// the order of each probe's results, and the replies to emails.
+    /// the order of each probe's results, the replies to emails, and the criteria that could not
+    /// be judged.
     pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
         self.verdict_store = Some(Arc::new(CacheProbeVerdictStore::new(Arc::clone(&cache))));
         self.heartbeat_state = Some(MonitorHeartbeatState::with_cache(Arc::clone(&cache)));
         self.maintenance_suppression = MaintenanceSuppressionCache::with_cache(Arc::clone(&cache));
         self.probe_result_order = ProbeResultOrder::with_cache(Arc::clone(&cache));
-        self.email_replies = Some(cache);
+        self.cache = Some(cache);
         self
     }
 
@@ -1379,6 +1381,7 @@ impl PgMonitorEvaluator {
 mod every_email;
 mod held;
 mod helpers;
+mod not_judged;
 mod opening;
 mod result_order;
 mod verdict;

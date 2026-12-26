@@ -67,6 +67,7 @@ mod snmp_trap_order;
 mod snmp_traps;
 mod split_probes;
 mod text_comparisons;
+mod unread_history;
 mod unread_windows;
 mod unreadable_answers;
 mod watched_resource;
