@@ -1,13 +1,17 @@
 //! A project's data stores, as Data Security evaluates them (the store columns of Node's
 //! `DataSecurityEvaluator.readStores`, at `9d77202ce4e`).
 
-use super::kinds::{environment, is_declared_kind};
+use super::checks::counted_since;
+use super::kinds::{environment, is_declared_kind, TELEMETRY_KINDS};
 use super::posture::Posture;
 use super::risk::Sensitivity;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
+
+/// Where a store's `contentScanState` keeps when the scan before its last one was.
+pub(super) const SCAN_BEFORE_KEY: &str = "scanBeforeAt";
 
 /// The most stores one evaluation reaches (`MAX_STORES_PER_EVALUATION`).
 pub const MAX_STORES_PER_EVALUATION: i64 = 10_000;
@@ -132,6 +136,29 @@ impl Store {
             .collect()
     }
 
+    /// Since when a scan must have seen what counts toward it at `now` ([`counted_since`]), where
+    /// the project's stores are scanned every `scan_interval`. Telemetry is scanned every hour.
+    pub(super) fn counted_since(
+        &self,
+        now: DateTime<Utc>,
+        scan_interval: Duration,
+    ) -> DateTime<Utc> {
+        let is_telemetry = TELEMETRY_KINDS.contains(&self.kind.as_str());
+        let interval = if is_telemetry {
+            Duration::hours(1)
+        } else {
+            scan_interval
+        };
+        let before = self
+            .content_scan_state
+            .as_ref()
+            .and_then(|state| state.get(SCAN_BEFORE_KEY)?.as_str())
+            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            .map(|at| at.with_timezone(&Utc))
+            .or(self.content_scanned_at);
+        counted_since(now, interval, before)
+    }
+
     /// Whether it serves production.
     pub fn is_production(&self) -> bool {
         self.environment == environment::PRODUCTION
@@ -155,4 +182,43 @@ pub async fn read_stores(pool: &PgPool, project_id: Uuid) -> Result<Vec<Store>, 
         .into_iter()
         .filter(|store| !is_declared_kind(&store.kind))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::kinds::kind;
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn what_the_last_two_scans_saw_counts_where_scans_are_further_apart() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap_or_default();
+        let ago = |days: i64| now - Duration::days(days);
+        let (bucket, logs) = (kind::AWS_S3_BUCKET, kind::TELEMETRY_LOGS);
+        for (kind, interval, before, last, since) in [
+            (bucket, 1, Some(2), Some(1), 30),
+            (bucket, 30, None, None, 30),
+            // The first scan, and the second one is late.
+            (bucket, 30, None, Some(31), 31),
+            (bucket, 30, Some(35), Some(5), 35),
+            // The third one is late: what the first one saw has had its time.
+            (bucket, 30, Some(61), Some(31), 60),
+            // They were a day apart until now: what they did not see for a month stays away.
+            (bucket, 30, Some(1), Some(0), 30),
+            (logs, 30, Some(35), Some(31), 30),
+        ] {
+            let store = Store {
+                kind: kind.to_string(),
+                content_scanned_at: last.map(ago),
+                content_scan_state: before
+                    .map(|days| json!({ SCAN_BEFORE_KEY: ago(days).to_rfc3339() })),
+                ..Store::default()
+            };
+            assert_eq!(
+                store.counted_since(now, Duration::days(interval)),
+                ago(since),
+                "{kind} {interval} {before:?} {last:?}"
+            );
+        }
+    }
 }

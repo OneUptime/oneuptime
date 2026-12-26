@@ -2,8 +2,7 @@
 //! scan that found it with High confidence, and when that was. One counts as long as a finding
 //! does, so a store that no longer holds a data type is no copy of another store for good.
 
-use super::checks::FINDING_FRESHNESS_IN_DAYS;
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -26,14 +25,13 @@ pub(super) fn kept(slots: &Value, found_at: DateTime<Utc>) -> Value {
     })
 }
 
-/// The fingerprints in `column` that count at `now`, by data type. One kept without its time was
-/// found by the store's last scan, at `scanned_at`, or by one before that.
+/// The fingerprints in `column` that a scan found at `since` or later, by data type. One kept
+/// without its time was found by the store's last scan, at `scanned_at`, or by one before that.
 pub(super) fn counted(
     column: Option<&Value>,
-    scanned_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    scanned_at: DateTime<Utc>,
+    since: DateTime<Utc>,
 ) -> BTreeMap<&str, Fingerprint<'_>> {
-    let since = now - Duration::days(FINDING_FRESHNESS_IN_DAYS);
     column
         .and_then(Value::as_object)
         .into_iter()
@@ -44,9 +42,7 @@ pub(super) fn counted(
                 .get(FOUND_AT)
                 .and_then(Value::as_str)
                 .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-                .map(|at| at.with_timezone(&Utc))
-                .or(scanned_at)
-                .unwrap_or(now);
+                .map_or(scanned_at, |at| at.with_timezone(&Utc));
             let found = Fingerprint { slots, found_at };
             (found_at >= since).then_some((data_type_id.as_str(), found))
         })
@@ -56,9 +52,10 @@ pub(super) fn counted(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
 
     #[test]
-    fn a_fingerprint_counts_for_thirty_days_after_a_scan_found_its_data_type() {
+    fn a_fingerprint_counts_for_as_long_as_what_a_scan_found_does() {
         let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap_or_default();
         let ago = |days: i64| now - Duration::days(days);
         let slots = json!([1, 2, 3]);
@@ -71,16 +68,15 @@ mod tests {
             "phone-number": "nothing",
         });
         let of = |scanned_at| -> Vec<(&str, DateTime<Utc>)> {
-            counted(Some(&column), scanned_at, now)
+            counted(Some(&column), scanned_at, ago(30))
                 .into_iter()
                 .inspect(|(_, found)| assert_eq!(found.slots, [json!(1), json!(2), json!(3)]))
                 .map(|(id, found)| (id, found.found_at))
                 .collect()
         };
         let (email, ssn) = (("email-address", ago(30)), ("us-ssn", ago(2)));
-        assert_eq!(of(Some(ago(5))), [email, ("iban", ago(5)), ssn]);
-        assert_eq!(of(Some(ago(31))), [email, ssn]);
-        assert_eq!(of(None), [email, ("iban", now), ssn]);
-        assert!(counted(None, None, now).is_empty());
+        assert_eq!(of(ago(5)), [email, ("iban", ago(5)), ssn]);
+        assert_eq!(of(ago(31)), [email, ssn]);
+        assert!(counted(None, now, ago(30)).is_empty());
     }
 }
