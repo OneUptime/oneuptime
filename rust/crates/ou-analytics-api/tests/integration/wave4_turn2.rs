@@ -2872,7 +2872,7 @@ async fn product_analytics_plan_gate_validation_and_segment_filter_branches() ->
         assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     }
 
-    // Segment filters exercising every supported field_ref_column_expr variant + unsupported -> 400.
+    // Segment filters by every field the events have, and by one they do not have.
     let (st_seg, body_seg) = send_json(
         &router,
         Method::POST,
@@ -2901,10 +2901,9 @@ async fn product_analytics_plan_gate_validation_and_segment_filter_branches() ->
         Some(json!({
             "rumApplicationId": RUM_APP_A,
             "event": { "kind": "custom", "name": "purchase" },
-            "field": "page",
+            "breakdown": { "field": "page" },
             "filters": [
                 { "field": "page", "value": "/home" },
-                { "field": "entryPage", "value": "/" },
                 { "field": "property", "key": "plan", "value": "pro" },
                 { "field": "userProperty", "key": "tier", "value": "gold" }
             ]
@@ -2920,6 +2919,7 @@ async fn product_analytics_plan_gate_validation_and_segment_filter_branches() ->
         &hdrs,
         Some(json!({
             "rumApplicationId": RUM_APP_A,
+            "event": { "kind": "custom", "name": "purchase" },
             "filters": [{ "field": "nonexistentField", "value": "x" }]
         })),
     )
@@ -2943,7 +2943,7 @@ async fn product_analytics_plan_gate_validation_and_segment_filter_branches() ->
         ),
         (
             "/telemetry/rum/product-analytics/event-breakdown",
-            json!({ "rumApplicationId": RUM_APP_A, "breakdown": { "field": "bogusField" } }),
+            json!({ "rumApplicationId": RUM_APP_A, "event": { "kind": "session" }, "breakdown": { "field": "bogusField" } }),
         ),
     ] {
         let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;

@@ -454,12 +454,12 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         ("/telemetry/rum/product-analytics/trend", pa_window.clone()),
         (
             "/telemetry/rum/product-analytics/breakdown",
-            json!({"rumApplicationId": pa_app_id, "groupBy": "browser", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "dimension": "browser", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
         ("/telemetry/rum/product-analytics/people", pa_window.clone()),
         (
             "/telemetry/rum/product-analytics/person",
-            json!({"rumApplicationId": pa_app_id, "personKey": "user-1", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "personKey": format!("u:{}", "ab".repeat(32)), "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
         (
             "/telemetry/rum/product-analytics/event-names",
@@ -467,23 +467,23 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         ),
         (
             "/telemetry/rum/product-analytics/event-trend",
-            json!({"rumApplicationId": pa_app_id, "eventName": "checkout_completed", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "event": {"kind": "custom", "name": "checkout_completed"}, "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
         (
             "/telemetry/rum/product-analytics/event-breakdown",
-            json!({"rumApplicationId": pa_app_id, "eventName": "checkout_completed", "property": "plan", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "event": {"kind": "custom", "name": "checkout_completed"}, "breakdown": {"field": "property", "key": "plan"}, "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
         (
             "/telemetry/rum/product-analytics/event-properties",
-            json!({"rumApplicationId": pa_app_id, "eventName": "checkout_completed", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "event": {"kind": "custom", "name": "checkout_completed"}, "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
         (
             "/telemetry/rum/product-analytics/funnel",
-            json!({"rumApplicationId": pa_app_id, "steps": ["visit", "add_to_cart", "checkout"], "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
+            json!({"rumApplicationId": pa_app_id, "steps": [{"kind": "session"}, {"kind": "page", "name": "/cart"}, {"kind": "custom", "name": "checkout_completed"}], "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
         (
             "/telemetry/rum/product-analytics/retention",
-            pa_window.clone(),
+            json!({"rumApplicationId": pa_app_id, "startEvent": {"kind": "session"}, "returnEvent": {"kind": "session"}, "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
         ),
     ] {
         let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
@@ -551,7 +551,7 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         .await?;
         assert_eq!(st, StatusCode::OK);
     }
-    for by in ["os", "country", "device", "url", "referrer"] {
+    for by in ["operatingSystem", "country", "deviceType", "appVersion"] {
         let (st, _) = send_json(
             &router,
             Method::POST,
@@ -559,7 +559,7 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
             &hdrs,
             Some(json!({
                 "rumApplicationId": pa_app_id,
-                "groupBy": by,
+                "dimension": by,
                 "startTime": "2026-05-01T10:00:00Z",
                 "endTime": "2026-05-01T11:00:00Z"
             })),
@@ -787,9 +787,9 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
     assert!(!sent().contains("ILIKE"), "{}", sent());
     let pa_app_id = "00000000-0000-0000-0000-000000000099";
     for (by, sql) in [
-        ("osName", "max(osName) AS paValue"),
-        ("browserName", "max(browserName) AS paValue"),
-        ("countryCode", "max(countryCode) AS paValue"),
+        ("operatingSystem", "max(osName) AS paValue"),
+        ("browser", "max(browserName) AS paValue"),
+        ("country", "max(countryCode) AS paValue"),
     ] {
         read(
             &router,
@@ -821,7 +821,8 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         "{csv}"
     );
 
-    // What a read needs, refused when missing.
+    // What a read needs, refused when missing, before anything is asked of ClickHouse.
+    let asked_before = mock.request_count();
     for (path, body, message) in [
         (
             "/telemetry/logs/context",
@@ -855,13 +856,59 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         ),
         (
             "/telemetry/rum/product-analytics/person",
-            json!({"rumApplicationId": pa_app_id}),
-            "personKey is required",
+            json!({"rumApplicationId": pa_app_id, "personKey": "user-1"}),
+            "personKey must be u: and a 64-character user key, or v: and a 32-character visitor id.",
         ),
         (
             "/telemetry/rum/product-analytics/funnel",
-            json!({"rumApplicationId": pa_app_id, "steps": []}),
-            "steps must contain between 1 and 6 items",
+            json!({"rumApplicationId": pa_app_id, "steps": [{"kind": "session"}]}),
+            "steps must be a list of 2 to 6 events.",
+        ),
+        // Figures about every event, or by something else, would look like the answer.
+        (
+            "/telemetry/rum/product-analytics/event-trend",
+            json!({"rumApplicationId": pa_app_id, "event": "checkout"}),
+            "event must be an event: a kind (session, page, custom) and, for a page or a custom event, its name.",
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-properties",
+            json!({"rumApplicationId": pa_app_id, "event": {"kind": "custom"}}),
+            "event must be an event: a kind (session, page, custom) and, for a page or a custom event, its name.",
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-breakdown",
+            json!({"rumApplicationId": pa_app_id, "event": {"kind": "session"}, "breakdown": "country"}),
+            "breakdown must name a field, and a key for a property or a user property.",
+        ),
+        (
+            "/telemetry/rum/product-analytics/event-names",
+            json!({"rumApplicationId": pa_app_id, "kind": "event"}),
+            "kind must be one of session, page, custom.",
+        ),
+        (
+            "/telemetry/rum/product-analytics/retention",
+            json!({"rumApplicationId": pa_app_id, "startEvent": {"kind": "session"}}),
+            "returnEvent must be an event: a kind (session, page, custom) and, for a page or a custom event, its name.",
+        ),
+        (
+            "/telemetry/rum/product-analytics/breakdown",
+            json!({"rumApplicationId": pa_app_id}),
+            "dimension must be one of deviceType, browser, operatingSystem, country, appVersion, entryPage, page.",
+        ),
+        (
+            "/telemetry/rum/product-analytics/people",
+            json!({"rumApplicationId": pa_app_id, "filter": "gone"}),
+            "filter must be one of active, new, returning, signed-in, anonymous, dormant, all.",
+        ),
+        (
+            "/telemetry/rum/product-analytics/summary",
+            json!({"rumApplicationId": pa_app_id, "dormantAfterDays": 10}),
+            "dormantAfterDays must be one of 7, 14, 30, 60, 90.",
+        ),
+        (
+            "/telemetry/rum/product-analytics/trend",
+            json!({"rumApplicationId": pa_app_id, "timeZone": "Mars/Base"}),
+            "timeZone must be an IANA time zone, such as Europe/Berlin.",
         ),
     ] {
         let (status, answer) = read(&router, path, body).await?;
@@ -874,6 +921,7 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
 
     // A read of nothing asks ClickHouse nothing; a stack trace resolves nothing.
     let asked = mock.request_count();
+    assert_eq!(asked, asked_before);
     assert_eq!(
         read(
             &router,
@@ -3075,7 +3123,7 @@ async fn logs_traces_metrics_profiles_replay_and_product_analytics_cover_all_bra
         assert_eq!(st, StatusCode::OK, "user-flow: {body}");
     }
 
-    // 6. Product Analytics funnel (mixed string & object & session steps, multi-person, empty steps 400)
+    // 6. Product Analytics funnel (session and custom steps, multi-person, empty steps 400)
     let (st_f, body_f) = send_json(
         &router,
         Method::POST,
@@ -3088,7 +3136,7 @@ async fn logs_traces_metrics_profiles_replay_and_product_analytics_cover_all_bra
             "windowMs": 86_400_000,
             "steps": [
                 { "kind": "session" },
-                "checkout",
+                { "kind": "custom", "name": "checkout" },
                 { "kind": "custom", "name": "purchase" }
             ]
         })),
@@ -3416,7 +3464,7 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
     assert_eq!(ret_json["cohorts"][0]["returning"], json!([0, 1, 1]));
     assert_eq!(ret_json["cohorts"][2]["returning"], json!([0, null, null]));
 
-    // Remaining field_ref_column_expr fields (page, entryPage, property, userProperty) + unsupported field 400
+    // The other fields of a segment (page, property, userProperty), and one the events do not have
     let (st_ret2, _) = send_json(
         &router,
         Method::POST,
@@ -3426,9 +3474,10 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
             "rumApplicationId": app_id,
             "startTime": start,
             "endTime": end,
+            "startEvent": { "kind": "session" },
+            "returnEvent": { "kind": "session" },
             "filters": [
                 { "field": "page", "value": "/home" },
-                { "field": "entryPage", "value": "/" },
                 { "field": "property", "key": "plan", "value": "pro" },
                 { "field": "userProperty", "key": "tier", "value": "enterprise" }
             ]
@@ -3445,6 +3494,8 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
             "rumApplicationId": app_id,
             "startTime": start,
             "endTime": end,
+            "startEvent": { "kind": "session" },
+            "returnEvent": { "kind": "session" },
             "filters": [{ "field": "bogusField", "value": "x" }]
         })),
     )
@@ -3479,7 +3530,7 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         ),
         (
             "/telemetry/rum/product-analytics/breakdown",
-            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "by": { "field": "browser" } }),
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "dimension": "browser" }),
         ),
         (
             "/telemetry/rum/product-analytics/event-names",
@@ -3491,7 +3542,7 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         ),
         (
             "/telemetry/rum/product-analytics/event-breakdown",
-            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "event": { "kind": "custom", "name": "signup" }, "by": { "field": "property", "key": "plan" } }),
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "event": { "kind": "custom", "name": "signup" }, "breakdown": { "field": "property", "key": "plan" } }),
         ),
         (
             "/telemetry/rum/product-analytics/event-properties",
@@ -3499,7 +3550,7 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
         ),
         (
             "/telemetry/rum/product-analytics/person",
-            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "personKey": "u:uk-1" }),
+            json!({ "rumApplicationId": app_id, "startTime": start, "endTime": end, "personKey": format!("v:{}", "0f".repeat(16)) }),
         ),
     ] {
         let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
@@ -6501,6 +6552,8 @@ async fn a4_t4_02_04_05_product_analytics_live_wire_contracts_and_session_stitch
         .format("%Y-%m-%d")
         .to_string();
 
+    let bob_key = "b0".repeat(32);
+
     // Seed RumProductAnalyticsSessionV1:
     // - s-fin-ret: returning user u:alice on day0 (finalized, 20_000ms, 4 pages, hash-routed URL & mixed spelling!)
     // - s-live-new: brand-new live (unfinalized!) user u:bob on day1 (durationMs=999_999, pageCount=99 -> MUST NOT affect finalized averages!)
@@ -6536,7 +6589,7 @@ async fn a4_t4_02_04_05_product_analytics_live_wire_contracts_and_session_stitch
             "rumApplicationId": app_id,
             "sessionId": "s-live-new",
             "visitorId": "vis-bob",
-            "identifiedUserKey": "bobkey",
+            "identifiedUserKey": bob_key,
             "startTime": fmt64(day1 + ChronoDuration::hours(3)),
             "endTime": fmt64(day1 + ChronoDuration::hours(3)),
             "durationMs": 999_999,
@@ -6564,7 +6617,7 @@ async fn a4_t4_02_04_05_product_analytics_live_wire_contracts_and_session_stitch
     // - u:ghostkey: historical visit 60 days ago AND 1 minute ago (outside [day0, day1+23h]!) ->
     //   MUST NOT be counted as active/returning in [day0, day1+23h], and IS counted in totalUsers (not dormant)!
     // - u:dormantkey: only visit 60 days ago -> IS dormant (> 30 days)!
-    // Notice u:bobkey has NO RumProductAnalyticsUserV1 row (live-only session!).
+    // Notice bob has NO RumProductAnalyticsUserV1 row (live-only session!).
     let old_ts = old_day.format("%Y-%m-%d %H:%M:%S").to_string();
     let old_month = old_day.format("%Y-%m-01").to_string();
     let now_ts = (now - ChronoDuration::minutes(1))
@@ -6937,7 +6990,7 @@ async fn a4_t4_02_04_05_product_analytics_live_wire_contracts_and_session_stitch
     assert_eq!(bd_rows[0]["users"], json!(2));
     assert_eq!(bd_rows[0]["sessions"], json!(2));
 
-    // 4. A4-T4-04 `person`: live-only user `u:bobkey` (absent from RumProductAnalyticsUserV1) returns non-null `person`!
+    // 4. A4-T4-04 `person`: the live-only user bob (absent from RumProductAnalyticsUserV1) returns non-null `person`!
     let (st_p, body_p) = send_json(
         &router,
         Method::POST,
@@ -6945,13 +6998,17 @@ async fn a4_t4_02_04_05_product_analytics_live_wire_contracts_and_session_stitch
         &hdrs,
         Some(json!({
             "rumApplicationId": app_id,
-            "personKey": "u:bobkey"
+            "personKey": format!("u:{bob_key}")
         })),
     )
     .await?;
     assert_eq!(st_p, StatusCode::OK, "pa person: {body_p}");
     let v_p: Value = serde_json::from_str(&body_p)?;
-    assert_eq!(v_p["person"]["personKey"], json!("u:bobkey"), "{body_p}");
+    assert_eq!(
+        v_p["person"]["personKey"],
+        json!(format!("u:{bob_key}")),
+        "{body_p}"
+    );
     assert_eq!(v_p["person"]["totalSessions"], json!(1));
     assert_eq!(v_p["sessions"].as_array().map(Vec::len), Some(1));
     assert_eq!(v_p["sessions"][0]["pages"], json!(["/caf%C3%A9"]));

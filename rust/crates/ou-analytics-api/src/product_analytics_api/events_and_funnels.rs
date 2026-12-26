@@ -49,9 +49,8 @@ fn append_with_session_users<F>(
     scan_end: DateTime<Utc>,
     columns: &[&str],
     build_sessions: F,
-) -> Result<(), AnalyticsApiError>
-where
-    F: FnOnce(&mut Statement) -> Result<(), AnalyticsApiError>,
+) where
+    F: FnOnce(&mut Statement),
 {
     stmt.push_sql("SELECT paSessionId, ifNull(paSessionUserKey, '') AS paUserKey");
     for col in columns {
@@ -59,40 +58,35 @@ where
         stmt.push_sql(col);
     }
     stmt.push_sql(" FROM (");
-    build_sessions(stmt)?;
+    build_sessions(stmt);
     stmt.push_sql(") AS paSessionRows ANY LEFT JOIN (");
     append_session_users(stmt, db, pa, scan_start, scan_end);
     stmt.push_sql(") AS paSessionUserRows ON paSessionId = paUserSessionId");
-    Ok(())
 }
 
 fn append_step_condition(
     stmt: &mut Statement,
-    event: Option<&PaEventRef>,
-    filters: &[PaSegmentFilter],
+    event: &EventRef,
+    filters: &[SegmentFilter],
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-) -> Result<(), AnalyticsApiError> {
+) {
     stmt.push_sql("(");
-    if let Some(ev) = event {
-        append_event_ref_condition(stmt, ev);
-        stmt.push_sql(" AND ");
-    }
-    stmt.push_sql("time >= ");
+    append_event_ref_condition(stmt, event);
+    stmt.push_sql(" AND time >= ");
     push_dt64(stmt, start);
     stmt.push_sql(" AND time <= ");
     push_dt64(stmt, end);
-    append_parsed_segment_filters(stmt, filters)?;
+    append_segment(stmt, filters);
     stmt.push_sql(")");
-    Ok(())
 }
 
 struct FoldSelector<'a> {
-    event: Option<&'a PaEventRef>,
-    filters: &'a [PaSegmentFilter],
+    event: &'a EventRef,
+    filters: &'a [SegmentFilter],
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-    collect: &'a (dyn Fn(&mut Statement) -> Result<(), AnalyticsApiError> + Send + Sync),
+    collect: &'a (dyn Fn(&mut Statement) + Send + Sync),
 }
 
 fn append_sessions_with_people(
@@ -102,7 +96,7 @@ fn append_sessions_with_people(
     scan_start: DateTime<Utc>,
     scan_end: DateTime<Utc>,
     selectors: &[FoldSelector<'_>],
-) -> Result<(), AnalyticsApiError> {
+) {
     stmt.push_sql(&format!(
         "SELECT paSessionId, {FOLDED_PERSON_KEY_SQL} AS paPersonKey"
     ));
@@ -122,9 +116,9 @@ fn append_sessions_with_people(
         matched.push_sql("SELECT sessionId AS paSessionId, max(visitorId) AS paVisitorId");
         for (idx, sel) in selectors.iter().enumerate() {
             matched.push_sql(", groupArrayIf(");
-            (sel.collect)(matched)?;
+            (sel.collect)(matched);
             matched.push_sql(", ");
-            append_step_condition(matched, sel.event, sel.filters, sel.start, sel.end)?;
+            append_step_condition(matched, sel.event, sel.filters, sel.start, sel.end);
             matched.push_sql(&format!(") AS paS{idx}"));
         }
         matched.push_sql(" FROM ");
@@ -138,14 +132,12 @@ fn append_sessions_with_people(
             if idx > 0 {
                 matched.push_sql(" OR ");
             }
-            append_step_condition(matched, sel.event, sel.filters, sel.start, sel.end)?;
+            append_step_condition(matched, sel.event, sel.filters, sel.start, sel.end);
         }
         matched.push_sql(") GROUP BY sessionId");
-        Ok(())
-    })?;
+    });
 
     stmt.push_sql(")");
-    Ok(())
 }
 
 fn period_start_fn(period: &str) -> &'static str {
@@ -276,13 +268,7 @@ pub async fn rum_pa_event_names(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let kind_filter = pa
-        .body
-        .get("kind")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| matches!(*s, "session" | "page" | "custom"))
-        .map(ToString::to_string);
+    let kind_filter = question::event_kind(&pa.body)?;
 
     let db = st.client.database();
     let (scan_start, scan_end) = padded_window(pa.start, pa.end);
@@ -326,16 +312,15 @@ pub async fn rum_pa_event_names(
             per_session.push_param(ChParamType::String, pa.project_id.clone());
             append_pa_app_filter(per_session, &pa);
             append_event_time_window(per_session, scan_start, scan_end);
-            if let Some(ref k) = kind_filter {
+            if let Some(k) = kind_filter {
                 per_session.push_sql(" AND kind = ");
                 per_session.push_text_param(k, ParamOptions::plain());
             }
             per_session.push_sql(
                 " GROUP BY sessionId, kind, paRowKey) GROUP BY paSessionId HAVING notEmpty(paItems)",
             );
-            Ok(())
         },
-    )?;
+    );
     stmt.push_sql(&format!(
         ") ARRAY JOIN paItems AS paItem) GROUP BY paKind, paKey \
          ORDER BY paEvents DESC, paKind ASC, paLabel ASC LIMIT {}",
@@ -393,18 +378,17 @@ pub async fn rum_pa_event_trend(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let time_zone = resolve_pa_timezone(&pa.body)?;
-    let event = parse_optional_body_event(&pa.body);
-    let filters = parse_segment_filters(pa.body.get("filters"))?;
+    let event = question::event(&pa.body, "event")?;
+    let filters = question::segment(&pa.body)?;
+    let time_zone = question::time_zone(&pa.body)?;
 
     let db = st.client.database();
     let (scan_start, scan_end) = padded_window(pa.start, pa.end);
-    let collect_time = |s: &mut Statement| -> Result<(), AnalyticsApiError> {
+    let collect_time = |s: &mut Statement| {
         s.push_sql("time");
-        Ok(())
     };
     let selector = FoldSelector {
-        event: event.as_ref(),
+        event: &event,
         filters: &filters,
         start: pa.start,
         end: pa.end,
@@ -418,7 +402,7 @@ pub async fn rum_pa_event_trend(
          toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, \
          toFloat64(countIf(paEventPosition = 1)) AS paSessions FROM (",
     );
-    append_sessions_with_people(&mut by_day, db, &pa, scan_start, scan_end, &[selector])?;
+    append_sessions_with_people(&mut by_day, db, &pa, scan_start, scan_end, &[selector]);
     by_day.push_sql(
         ") ARRAY JOIN paS0 AS paTime, arrayEnumerate(paS0) AS paEventPosition \
          GROUP BY paDayText WITH TOTALS",
@@ -478,50 +462,30 @@ pub async fn rum_pa_event_breakdown(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let breakdown = pa.body.get("breakdown").and_then(Value::as_object);
-    let field = breakdown
-        .and_then(|b| b.get("field"))
-        .and_then(Value::as_str)
-        .or_else(|| pa.body.get("by").and_then(Value::as_str))
-        .or_else(|| pa.body.get("field").and_then(Value::as_str))
-        .unwrap_or("page")
-        .to_string();
-    let key = breakdown
-        .and_then(|b| b.get("key"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let limit = pa
-        .body
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(50)
-        .clamp(1, 50) as usize;
-
-    // Validate breakdown field & key upfront.
-    let mut probe = Statement::from_sql("");
-    field_ref_column_expr(&field, &key, &mut probe)?;
-
-    let event = parse_optional_body_event(&pa.body);
-    let filters = parse_segment_filters(pa.body.get("filters"))?;
-    let is_page = field == "page";
+    let event = question::event(&pa.body, "event")?;
+    let field = question::breakdown(&pa.body)?;
+    let filters = question::segment(&pa.body)?;
+    let limit = read_limit(
+        &pa.body,
+        PRODUCT_ANALYTICS_BREAKDOWN_LIMIT,
+        PRODUCT_ANALYTICS_BREAKDOWN_LIMIT,
+    )? as usize;
+    let is_page = field == EventField::Page;
     let db = st.client.database();
     let (scan_start, scan_end) = padded_window(pa.start, pa.end);
     let page_key_sql = path_spelling_key_sql("page");
 
-    let collect_field = |s: &mut Statement| -> Result<(), AnalyticsApiError> {
+    let collect_field = |s: &mut Statement| {
         if is_page {
             s.push_sql("(");
             s.push_sql(&page_key_sql);
             s.push_sql(", page)");
-            Ok(())
         } else {
-            field_ref_column_expr(&field, &key, s)
+            push_event_field(s, &field);
         }
     };
     let selector = FoldSelector {
-        event: event.as_ref(),
+        event: &event,
         filters: &filters,
         start: pa.start,
         end: pa.end,
@@ -537,7 +501,7 @@ pub async fn rum_pa_event_breakdown(
         ", toFloat64(count()) AS paEvents, \
          toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers FROM (",
     );
-    append_sessions_with_people(&mut stmt, db, &pa, scan_start, scan_end, &[selector])?;
+    append_sessions_with_people(&mut stmt, db, &pa, scan_start, scan_end, &[selector]);
     stmt.push_sql(if is_page {
         ") ARRAY JOIN paS0 AS paItem GROUP BY tupleElement(paItem, 1)"
     } else {
@@ -576,8 +540,8 @@ pub async fn rum_pa_event_breakdown(
     Ok((
         StatusCode::OK,
         Json(json!({
-            "field": field,
-            "key": key,
+            "field": field.name(),
+            "key": field.key(),
             "rows": items,
             "hasMore": has_more,
             "totalEvents": json_to_u64(totals.as_ref().and_then(|t| t.get("paEvents"))),
@@ -594,7 +558,7 @@ pub async fn rum_pa_event_properties(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let event = parse_optional_body_event(&pa.body);
+    let event = question::event(&pa.body, "event")?;
     let db = st.client.database();
 
     let build_keys_stmt = |column: &str| {
@@ -605,11 +569,9 @@ pub async fn rum_pa_event_properties(
         ));
         stmt.push_param(ChParamType::String, pa.project_id.clone());
         append_pa_app_filter(&mut stmt, &pa);
-        if let Some(ref ev) = event {
-            stmt.push_sql(" AND (");
-            append_event_ref_condition(&mut stmt, ev);
-            stmt.push_sql(")");
-        }
+        stmt.push_sql(" AND (");
+        append_event_ref_condition(&mut stmt, &event);
+        stmt.push_sql(")");
         append_event_time_window(&mut stmt, pa.start, pa.end);
         stmt.push_sql(&format!(
             " GROUP BY paKey ORDER BY paCount DESC, paKey ASC LIMIT {PRODUCT_ANALYTICS_PROPERTY_KEYS_LIMIT}"
@@ -644,47 +606,6 @@ pub async fn rum_pa_event_properties(
         .into_response())
 }
 
-fn parse_funnel_steps(body: &Map<String, Value>) -> Result<Vec<PaEventRef>, AnalyticsApiError> {
-    let arr = body
-        .get("steps")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AnalyticsApiError::BadData("steps is required for funnel query".into()))?;
-    if arr.is_empty() || arr.len() > 6 {
-        return Err(AnalyticsApiError::BadData(
-            "steps must contain between 1 and 6 items".into(),
-        ));
-    }
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        if let Some(parsed) = parse_event_ref_value(item) {
-            out.push(parsed);
-        } else if let Some(obj) = item.as_object() {
-            let kind = obj
-                .get("kind")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("custom")
-                .to_string();
-            let raw_name = obj.get("name").and_then(Value::as_str).unwrap_or("");
-            let name = if kind == "session" {
-                String::new()
-            } else if kind == "page" {
-                normalize_pa_page(raw_name)
-            } else {
-                raw_name.trim().to_string()
-            };
-            out.push(PaEventRef { kind, name });
-        }
-    }
-    if out.is_empty() {
-        return Err(AnalyticsApiError::BadData(
-            "steps is required for funnel query".into(),
-        ));
-    }
-    Ok(out)
-}
-
 /// `POST /telemetry/rum/product-analytics/funnel`
 pub async fn rum_pa_funnel(
     State(st): State<Arc<AnalyticsApiState>>,
@@ -692,35 +613,23 @@ pub async fn rum_pa_funnel(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let steps = parse_funnel_steps(&pa.body)?;
-    let filters = parse_segment_filters(pa.body.get("filters"))?;
-    let window_ms: i64 = pa
-        .body
-        .get("windowMs")
-        .and_then(Value::as_i64)
-        .filter(|w| {
-            matches!(
-                w,
-                3_600_000 | 86_400_000 | 604_800_000 | 1_209_600_000 | 2_592_000_000
-            )
-        })
-        .unwrap_or(86_400_000);
-
+    let steps = question::funnel_steps(&pa.body)?;
+    let window_ms = question::funnel_window(&pa.body)?;
+    let filters = question::segment(&pa.body)?;
     let now = Utc::now();
     let extended = (pa.end + ChronoDuration::milliseconds(window_ms)).min(now);
     let later_end = pa.end.max(extended);
     let (scan_start, scan_end) = padded_window(pa.start, later_end);
     let db = st.client.database();
 
-    let collect_ts = |s: &mut Statement| -> Result<(), AnalyticsApiError> {
+    let collect_ts = |s: &mut Statement| {
         s.push_sql("toUnixTimestamp64Milli(time)");
-        Ok(())
     };
     let selectors: Vec<FoldSelector<'_>> = steps
         .iter()
         .enumerate()
         .map(|(idx, step)| FoldSelector {
-            event: Some(step),
+            event: step,
             filters: &filters,
             start: pa.start,
             end: if idx == 0 { pa.end } else { later_end },
@@ -738,103 +647,95 @@ pub async fn rum_pa_funnel(
         ));
     }
     per_person.push_sql(" FROM (");
-    append_sessions_with_people(&mut per_person, db, &pa, scan_start, scan_end, &selectors)?;
+    append_sessions_with_people(&mut per_person, db, &pa, scan_start, scan_end, &selectors);
     per_person.push_sql(") WHERE paPersonKey != '' GROUP BY paPersonKey HAVING notEmpty(paStarts)");
 
-    let stmt = if steps.len() == 1 {
-        let mut s = Statement::from_sql("SELECT toFloat64(count()) AS paPeople0 FROM (");
-        s.append(&per_person);
-        s.push_sql(")");
-        s
-    } else {
-        // Bound each later step to times >= first start, up to MAX_TIMES_PER_STEP.
-        let mut bounded = Statement::from_sql("SELECT paStarts");
-        for idx in 1..steps.len() {
-            bounded.push_sql(&format!(
-                ", arraySlice(arrayFilter(paX -> paX >= paStarts[1], paAll{idx}), 1, {PRODUCT_ANALYTICS_FUNNEL_MAX_TIMES_PER_STEP}) AS paT{idx}"
+    // Bound each later step to times >= first start, up to MAX_TIMES_PER_STEP.
+    let mut bounded = Statement::from_sql("SELECT paStarts");
+    for idx in 1..steps.len() {
+        bounded.push_sql(&format!(
+            ", arraySlice(arrayFilter(paX -> paX >= paStarts[1], paAll{idx}), 1, {PRODUCT_ANALYTICS_FUNNEL_MAX_TIMES_PER_STEP}) AS paT{idx}"
+        ));
+    }
+    bounded.push_sql(" FROM (");
+    bounded.append(&per_person);
+    bounded.push_sql(")");
+
+    // Evaluate chains from every step-0 start (up to 100), enforcing strict `>` for identical adjacent steps.
+    let mut chains = Statement::from_sql("SELECT paStarts");
+    for idx in 1..steps.len() {
+        let cmp = if steps[idx] == steps[idx - 1] {
+            ">"
+        } else {
+            ">="
+        };
+        if idx == 1 {
+            chains.push_sql(&format!(
+                ", arrayMap(paS -> arrayFirst(paX -> paX {cmp} paS AND paX <= paS + "
+            ));
+            chains.push_param(ChParamType::Int64, window_ms.to_string());
+            chains.push_sql(", paT1), paStarts) AS paC1");
+        } else {
+            chains.push_sql(&format!(
+                ", arrayMap((paS, paP) -> if(paP = 0, 0, arrayFirst(paX -> paX {cmp} paP AND paX <= paS + "
+            ));
+            chains.push_param(ChParamType::Int64, window_ms.to_string());
+            chains.push_sql(&format!(
+                ", paT{idx})), paStarts, paC{}) AS paC{idx}",
+                idx - 1
             ));
         }
-        bounded.push_sql(" FROM (");
-        bounded.append(&per_person);
-        bounded.push_sql(")");
+    }
+    chains.push_sql(" FROM (");
+    chains.append(&bounded);
+    chains.push_sql(")");
 
-        // Evaluate chains from every step-0 start (up to 100), enforcing strict `>` for identical adjacent steps.
-        let mut chains = Statement::from_sql("SELECT paStarts");
-        for idx in 1..steps.len() {
-            let cmp = if steps[idx] == steps[idx - 1] {
-                ">"
-            } else {
-                ">="
-            };
-            if idx == 1 {
-                chains.push_sql(&format!(
-                    ", arrayMap(paS -> arrayFirst(paX -> paX {cmp} paS AND paX <= paS + "
-                ));
-                chains.push_param(ChParamType::Int64, window_ms.to_string());
-                chains.push_sql(", paT1), paStarts) AS paC1");
-            } else {
-                chains.push_sql(&format!(
-                    ", arrayMap((paS, paP) -> if(paP = 0, 0, arrayFirst(paX -> paX {cmp} paP AND paX <= paS + "
-                ));
-                chains.push_param(ChParamType::Int64, window_ms.to_string());
-                chains.push_sql(&format!(
-                    ", paT{idx})), paStarts, paC{}) AS paC{idx}",
-                    idx - 1
-                ));
-            }
-        }
-        chains.push_sql(" FROM (");
-        chains.append(&bounded);
-        chains.push_sql(")");
+    let chain_args: Vec<String> = (1..steps.len()).map(|i| format!("paC{i}")).collect();
+    let lambda_args: Vec<String> = (1..steps.len()).map(|i| format!("paV{i}")).collect();
+    let chain_steps: Vec<String> = (1..steps.len()).map(|i| format!("(paV{i} != 0)")).collect();
+    let lambda_sig = if lambda_args.len() == 1 {
+        lambda_args[0].clone()
+    } else {
+        format!("({})", lambda_args.join(", "))
+    };
+    let levels = format!(
+        "arrayMap({lambda_sig} -> toUInt8(1 + {}), {})",
+        chain_steps.join(" + "),
+        chain_args.join(", ")
+    );
 
-        let chain_args: Vec<String> = (1..steps.len()).map(|i| format!("paC{i}")).collect();
-        let lambda_args: Vec<String> = (1..steps.len()).map(|i| format!("paV{i}")).collect();
-        let chain_steps: Vec<String> = (1..steps.len()).map(|i| format!("(paV{i} != 0)")).collect();
-        let lambda_sig = if lambda_args.len() == 1 {
-            lambda_args[0].clone()
+    let mut best = Statement::from_sql("SELECT paLevel");
+    for idx in 1..steps.len() {
+        let prev = if idx == 1 {
+            "paStarts[paBest]".to_string()
         } else {
-            format!("({})", lambda_args.join(", "))
+            format!("paC{}[paBest]", idx - 1)
         };
-        let levels = format!(
-            "arrayMap({lambda_sig} -> toUInt8(1 + {}), {})",
-            chain_steps.join(" + "),
-            chain_args.join(", ")
-        );
+        best.push_sql(&format!(", paC{idx}[paBest] - {prev} AS paD{idx}"));
+    }
+    best.push_sql(&format!(
+        " FROM (SELECT *, arrayMax(paLevels) AS paLevel, indexOf(paLevels, paLevel) AS paBest \
+         FROM (SELECT *, {levels} AS paLevels FROM ("
+    ));
+    best.append(&chains);
+    best.push_sql(")))");
 
-        let mut best = Statement::from_sql("SELECT paLevel");
-        for idx in 1..steps.len() {
-            let prev = if idx == 1 {
-                "paStarts[paBest]".to_string()
-            } else {
-                format!("paC{}[paBest]", idx - 1)
-            };
-            best.push_sql(&format!(", paC{idx}[paBest] - {prev} AS paD{idx}"));
-        }
-        best.push_sql(&format!(
-            " FROM (SELECT *, arrayMax(paLevels) AS paLevel, indexOf(paLevels, paLevel) AS paBest \
-             FROM (SELECT *, {levels} AS paLevels FROM ("
+    let mut outer_cols: Vec<String> = Vec::with_capacity(steps.len() * 2);
+    for idx in 0..steps.len() {
+        outer_cols.push(format!(
+            "toFloat64(countIf(paLevel >= {})) AS paPeople{idx}",
+            idx + 1
         ));
-        best.append(&chains);
-        best.push_sql(")))");
-
-        let mut outer_cols: Vec<String> = Vec::with_capacity(steps.len() * 2);
-        for idx in 0..steps.len() {
+        if idx > 0 {
             outer_cols.push(format!(
-                "toFloat64(countIf(paLevel >= {})) AS paPeople{idx}",
+                "toFloat64(ifNotFinite(quantileIf(0.5)(paD{idx}, paLevel >= {}), 0)) AS paMedian{idx}",
                 idx + 1
             ));
-            if idx > 0 {
-                outer_cols.push(format!(
-                    "toFloat64(ifNotFinite(quantileIf(0.5)(paD{idx}, paLevel >= {}), 0)) AS paMedian{idx}",
-                    idx + 1
-                ));
-            }
         }
-        let mut s = Statement::from_sql(format!("SELECT {} FROM (", outer_cols.join(", ")));
-        s.append(&best);
-        s.push_sql(")");
-        s
-    };
+    }
+    let mut stmt = Statement::from_sql(format!("SELECT {} FROM (", outer_cols.join(", ")));
+    stmt.append(&best);
+    stmt.push_sql(")");
 
     let rows = st
         .client
@@ -908,16 +809,11 @@ pub async fn rum_pa_retention(
     Json(raw_body): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let pa = prepare_pa(&st, &h, raw_body).await?;
-    let period = pa
-        .body
-        .get("period")
-        .and_then(Value::as_str)
-        .filter(|p| matches!(*p, "day" | "week" | "month"))
-        .unwrap_or("week");
-    let time_zone = resolve_pa_timezone(&pa.body)?;
-    let start_event = pa.body.get("startEvent").and_then(parse_event_ref_value);
-    let return_event = pa.body.get("returnEvent").and_then(parse_event_ref_value);
-    let filters = parse_segment_filters(pa.body.get("filters"))?;
+    let start_event = question::event(&pa.body, "startEvent")?;
+    let return_event = question::event(&pa.body, "returnEvent")?;
+    let period = question::retention_period(&pa.body)?;
+    let filters = question::segment(&pa.body)?;
+    let time_zone = question::time_zone(&pa.body)?;
 
     let periods = query_periods(&st, pa.start, pa.end, &time_zone, period).await?;
     let max_cohorts = retention_max_cohorts(period);
@@ -929,20 +825,19 @@ pub async fn rum_pa_retention(
 
     let db = st.client.database();
     let (scan_start, scan_end) = padded_window(pa.start, pa.end);
-    let collect_ts = |s: &mut Statement| -> Result<(), AnalyticsApiError> {
+    let collect_ts = |s: &mut Statement| {
         s.push_sql("toUnixTimestamp64Milli(time)");
-        Ok(())
     };
     let selectors = [
         FoldSelector {
-            event: start_event.as_ref(),
+            event: &start_event,
             filters: &filters,
             start: pa.start,
             end: pa.end,
             collect: &collect_ts,
         },
         FoldSelector {
-            event: return_event.as_ref(),
+            event: &return_event,
             filters: &filters,
             start: pa.start,
             end: pa.end,
@@ -954,7 +849,7 @@ pub async fn rum_pa_retention(
         "SELECT paPersonKey, arrayMin(groupArrayArray(paS0)) AS paFirstStart, \
          groupArrayArray(paS1) AS paReturns FROM (",
     );
-    append_sessions_with_people(&mut per_person, db, &pa, scan_start, scan_end, &selectors)?;
+    append_sessions_with_people(&mut per_person, db, &pa, scan_start, scan_end, &selectors);
     per_person.push_sql(
         ") WHERE paPersonKey != '' GROUP BY paPersonKey HAVING notEmpty(groupArrayArray(paS0))",
     );

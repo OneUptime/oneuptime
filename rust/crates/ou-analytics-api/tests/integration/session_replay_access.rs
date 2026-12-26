@@ -474,7 +474,7 @@ fn list_reads(session_id: &str, user_key: &str) -> Vec<(&'static str, Value)> {
         ("product-analytics/trend", json!({})),
         (
             "product-analytics/breakdown",
-            json!({ "dimension": "browserName" }),
+            json!({ "dimension": "browser" }),
         ),
         ("product-analytics/people", json!({})),
         (
@@ -484,21 +484,27 @@ fn list_reads(session_id: &str, user_key: &str) -> Vec<(&'static str, Value)> {
         ("product-analytics/event-names", json!({})),
         (
             "product-analytics/event-trend",
-            json!({ "eventName": "checkout" }),
+            json!({ "event": { "kind": "custom", "name": "checkout" } }),
         ),
         (
             "product-analytics/event-breakdown",
-            json!({ "eventName": "checkout", "property": "plan" }),
+            json!({
+                "event": { "kind": "custom", "name": "checkout" },
+                "breakdown": { "field": "property", "key": "plan" },
+            }),
         ),
         (
             "product-analytics/event-properties",
-            json!({ "eventName": "checkout" }),
+            json!({ "event": { "kind": "custom", "name": "checkout" } }),
         ),
         (
             "product-analytics/funnel",
-            json!({ "steps": ["visit", "checkout"] }),
+            json!({ "steps": [{ "kind": "session" }, { "kind": "custom", "name": "checkout" }] }),
         ),
-        ("product-analytics/retention", json!({})),
+        (
+            "product-analytics/retention",
+            json!({ "startEvent": { "kind": "session" }, "returnEvent": { "kind": "custom", "name": "checkout" } }),
+        ),
     ]
 }
 
