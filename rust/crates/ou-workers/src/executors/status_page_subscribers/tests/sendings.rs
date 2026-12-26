@@ -40,6 +40,8 @@ struct Taking {
     refuses: Mutex<Option<&'static str>>,
     /// The paths that were asked and answered, in that order.
     asked: Mutex<Vec<String>>,
+    /// What they were told.
+    told: Mutex<Vec<String>>,
 }
 
 impl Webhooks {
@@ -51,12 +53,13 @@ impl Webhooks {
         });
         let take = {
             let (answered, taking) = (answered.clone(), Arc::clone(&taking));
-            move |uri: Uri| async move {
+            move |uri: Uri, told: String| async move {
                 let number = taking.requests.fetch_add(1, Ordering::SeqCst);
                 let mut answered = answered.subscribe();
                 let _ = answered.wait_for(|answered| number < *answered).await;
                 tokio::time::sleep(taking.takes).await;
                 taking.asked.lock().push(uri.path().to_owned());
+                taking.told.lock().push(told);
                 if *taking.refuses.lock() == Some(uri.path()) {
                     return StatusCode::BAD_REQUEST;
                 }
@@ -831,5 +834,81 @@ async fn what_no_retry_goes_on_from_is_removed() -> TestResult {
                 .await?;
         assert_eq!(left, 0, "{kind:?}");
     }
+    Ok(())
+}
+
+/// Whether a statement waits for somebody else's transaction.
+async fn waits_for_another(shop: &Subscribed) -> TestResult<bool> {
+    let sql = r#"SELECT EXISTS (SELECT FROM pg_stat_activity
+                  WHERE datname = current_database() AND wait_event_type = 'Lock')"#;
+    Ok(sqlx::query_scalar(sql).fetch_one(&shop.pool).await?)
+}
+
+/// Somebody saves an announcement while its message is made ready. It goes out in the same run, and
+/// says what the announcement says then (#19171).
+#[tokio::test]
+async fn what_is_saved_while_its_message_is_made_ready_is_told_in_the_same_run() -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    let webhooks = Webhooks::new(Duration::ZERO).await?;
+    let shop = shop.with_webhooks(&webhooks.url, 4).await?;
+    let kind = Kind::AnnouncementCreated;
+    let id = shop.announcement(waiting(kind)).await?;
+    let mut saving = shop.pool.begin().await?;
+    let save = r#"UPDATE "StatusPageAnnouncement"
+                  SET "title" = 'We are open again', "version" = "version" + 1 WHERE "_id" = $1"#;
+    sqlx::query(save).bind(id).execute(&mut *saving).await?;
+
+    // The run has read what it was before, and waits for them to claim it.
+    let deadline = JobDeadline::none();
+    let run = run_subscriber_notification_job(&shop.deps, &deadline, kind);
+    let saved = async {
+        until(|| waits_for_another(&shop)).await?;
+        TestResult::Ok(saving.commit().await?)
+    };
+    let (ran, saved) = tokio::join!(run, saved);
+    saved?;
+    assert_eq!(ran?, 1);
+    assert_eq!(shop.ended(kind, id).await?.0, "Success");
+    assert_eq!(webhooks.asked_in_order(), paths(4));
+    let told = webhooks.taking.told.lock().clone();
+    assert!(
+        told.iter().all(|told| told.contains("We are open again")),
+        "{told:?}"
+    );
+    Ok(())
+}
+
+/// One that is saved again and again while its message is made ready holds up no other.
+#[tokio::test]
+async fn what_is_saved_again_and_again_holds_up_no_other() -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    let webhooks = Webhooks::new(Duration::ZERO).await?;
+    let shop = shop.with_webhooks(&webhooks.url, 4).await?;
+    let kind = Kind::AnnouncementCreated;
+    let first = shop.announcement(waiting(kind)).await?;
+    // It is never as it was read, when it is claimed.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"CREATE SEQUENCE claims;
+           CREATE FUNCTION was_saved() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN PERFORM nextval('claims'); RETURN NULL; END $$;
+           CREATE TRIGGER was_saved BEFORE UPDATE ON "StatusPageAnnouncement"
+           FOR EACH ROW WHEN (OLD."_id" = '{first}') EXECUTE FUNCTION was_saved()"#
+    )))
+    .execute(&shop.pool)
+    .await?;
+    let second = shop.announcement(waiting(kind)).await?;
+
+    let ran = run_subscriber_notification_job(&shop.deps, &JobDeadline::none(), kind).await?;
+    assert_eq!(ran, 1);
+    assert_eq!(shop.ended(kind, first).await?.0, "Pending");
+    assert_eq!(shop.ended(kind, second).await?.0, "Success");
+    let claims: i64 = sqlx::query_scalar("SELECT last_value FROM claims")
+        .fetch_one(&shop.pool)
+        .await?;
+    assert_eq!(claims, 6);
     Ok(())
 }
