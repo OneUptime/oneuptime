@@ -88,6 +88,34 @@ fn the_server_and_the_probe_say_that_they_check_no_certificate(
     Ok(())
 }
 
+/// A setting of the file `--env-file` names counts where the environment itself is read, too,
+/// as these two are. One that the environment has wins.
+#[test]
+fn a_setting_of_the_env_file_is_one_of_the_environment() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join("config.env");
+    std::fs::write(&file, "NODE_TLS_REJECT_UNAUTHORIZED=0\nLOG_LEVEL=loud\n")?;
+    for role in ["all", "probe"] {
+        for (given, checks_nothing) in [(None, true), (Some("1"), false)] {
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"));
+            command
+                .args(["--role", role, "--check-config", "--env-file"])
+                .arg(&file)
+                .env_remove("RUST_LOG")
+                .env_remove("LOG_LEVEL")
+                .env_remove("NODE_TLS_REJECT_UNAUTHORIZED")
+                .envs(given.map(|given| ("NODE_TLS_REJECT_UNAUTHORIZED", given)));
+            let checked = command.output()?;
+            let printed = String::from_utf8(checked.stderr)?;
+            assert!(checked.status.success(), "{printed}");
+            assert!(printed.contains("LOG_LEVEL=\"loud\""), "{role}: {printed}");
+            let said = printed.contains(ou_http_kit::CHECKS_NOTHING);
+            assert_eq!(said, checks_nothing, "{role}, {given:?}: {printed}");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn oneuptime_binary_home_role_stops_cleanly_on_sigterm() -> Result<(), Box<dyn std::error::Error>> {

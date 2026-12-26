@@ -101,7 +101,7 @@ fn every_program_begins_with_it() -> TestResult {
         assert!(named.iter().any(|name| name == known), "{known}: {named:?}");
     }
     let server = std::fs::read_to_string(repository.join("rust/bins/oneuptime/src/lib.rs"))?;
-    assert_eq!(first_statement(&server, "pub async fn run("), Some(START));
+    assert_eq!(first_statement(&server, "pub fn run("), Some(START));
     Ok(())
 }
 

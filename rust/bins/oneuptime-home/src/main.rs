@@ -365,16 +365,27 @@ async fn run_home_cli(
     serve_home_with_shutdown(&config, home_cfg, jobs_cfg, runtime, shutdown).await
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     ou_runtime::start_program();
-    let mut env = match EnvSource::from_process_env() {
-        Ok(env) => env,
+    let cli = HomeCli::try_parse_from(std::env::args_os()).ok();
+    // Before there is a thread that could read the environment while the file's settings are put
+    // into it.
+    let env = match cli.and_then(|cli| cli.env_file) {
+        Some(file) => EnvSource::from_process_env_and(&file),
+        None => EnvSource::from_process_env(),
+    };
+    match env {
+        Ok(env) => run(env),
         Err(err) => {
             print_last(LogStream::Stderr, &err.to_string());
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
         }
-    };
+    }
+}
+
+/// Runs the program with `env`, its environment.
+#[tokio::main]
+async fn run(mut env: EnvSource) -> ExitCode {
     let shutdown = Arc::new(ShutdownController::new());
     match run_home_cli_with_shutdown(
         std::env::args_os(),
