@@ -69315,6 +69315,7 @@
   "{{source}}: {{count}} events that happened from {{from}} to {{to}}_one": "{{source}}: {{count}} gebeurtenis van {{from}} tot {{to}}",
   "{{spare}} of memory to spare without the largest host": "Zonder de grootste host {{spare}} geheugen over",
   "{{spent}} of {{amount}}": "{{spent}} van {{amount}}",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{spent}} van {{amount}}, {{start}} tot en met {{end}}",
   "{{spent}} of {{amount}} in {{month}}": "{{spent}} van {{amount}} in {{month}}",
   "{{spent}} so far, on course for {{amount}}": "{{spent}} tot nu toe, op koers voor {{amount}}",
   "{{stage}} failed": "{{stage}} mislukt",

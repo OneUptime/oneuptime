@@ -69315,6 +69315,7 @@
   "{{source}}: {{count}} events that happened from {{from}} to {{to}}_one": "{{source}}: {{count}} event that happened from {{from}} to {{to}}",
   "{{spare}} of memory to spare without the largest host": "{{spare}} of memory to spare without the largest host",
   "{{spent}} of {{amount}}": "{{spent}} of {{amount}}",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{spent}} of {{amount}} from {{start}} to {{end}}",
   "{{spent}} of {{amount}} in {{month}}": "{{spent}} of {{amount}} in {{month}}",
   "{{spent}} so far, on course for {{amount}}": "{{spent}} so far, on course for {{amount}}",
   "{{stage}} failed": "{{stage}} failed",

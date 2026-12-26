@@ -1006,6 +1006,7 @@
   "{{record}} in {{project}}": "{{record}} in project {{project}}",
   "{{record}} in {{project}} is still not resolved": "{{record}} in project {{project}} is nog niet opgelost",
   "{{record}} is still not resolved": "{{record}} is nog niet opgelost",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{spent}} van {{amount}}, {{start}} tot en met {{end}}",
   "{{spent}} of {{amount}} in {{month}}": "{{spent}} van {{amount}} in {{month}}",
   "{{startDate}} - {{endDate}}": "{{startDate}} – {{endDate}}",
   "{{statusPageName}} - Manage Subscription": "{{statusPageName}} - Abonnement beheren",

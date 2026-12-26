@@ -69315,6 +69315,7 @@
   "{{source}}: {{count}} events that happened from {{from}} to {{to}}_one": "{{source}}: {{count}} evento que ocurrió entre {{from}} y {{to}}",
   "{{spare}} of memory to spare without the largest host": "Sobran {{spare}} de memoria sin el host más grande",
   "{{spent}} of {{amount}}": "{{spent}} de {{amount}}",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{spent}} de {{amount}}, de {{start}} a {{end}}",
   "{{spent}} of {{amount}} in {{month}}": "{{spent}} de {{amount}} en {{month}}",
   "{{spent}} so far, on course for {{amount}}": "{{spent}} hasta ahora, rumbo a {{amount}}",
   "{{stage}} failed": "{{stage}}: falló",

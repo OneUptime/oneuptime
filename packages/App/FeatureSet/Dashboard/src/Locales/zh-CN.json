@@ -69315,6 +69315,7 @@
   "{{source}}: {{count}} events that happened from {{from}} to {{to}}_one": "{{source}}：{{count}} 个事件，发生于 {{from}} 至 {{to}}",
   "{{spare}} of memory to spare without the largest host": "没有最大的主机时内存仍有 {{spare}} 富余",
   "{{spent}} of {{amount}}": "{{spent}} / {{amount}}",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{start}}至{{end}}：{{amount}} 中已用 {{spent}}",
   "{{spent}} of {{amount}} in {{month}}": "{{month}}：{{amount}} 中已用 {{spent}}",
   "{{spent}} so far, on course for {{amount}}": "截至目前 {{spent}}，预计 {{amount}}",
   "{{stage}} failed": "{{stage}} 失败",
