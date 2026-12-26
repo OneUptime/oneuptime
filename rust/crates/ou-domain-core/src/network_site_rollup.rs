@@ -681,7 +681,7 @@ pub async fn ancestor_ids(pool: &PgPool, site_id: Uuid) -> Result<Vec<Uuid>, DbE
 /// The project's scheduled maintenance states an event is in progress in
 /// (`ScheduledMaintenanceStartUtil.getInProgressStateIds`): the ongoing state, and each state
 /// of the project's own whose nearest built-in state before it is the ongoing one.
-async fn in_progress_maintenance_state_ids(
+pub(crate) async fn in_progress_maintenance_state_ids(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<Vec<Uuid>, DbError> {

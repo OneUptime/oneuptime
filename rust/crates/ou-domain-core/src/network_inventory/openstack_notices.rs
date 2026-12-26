@@ -746,48 +746,39 @@ async fn openstack_notice_who_would_be_told(
     Ok(Json(value))
 }
 
+/// What the page of a disabled host says of it: whether somebody planned this.
 async fn openstack_notice_maintenance_covering(
     ctx: &OpenStackNoticeActionCtx<'_>,
 ) -> Result<Json<Value>, DomainError> {
-    let pool = ctx.pool;
-    let pid = ctx.pid;
-    let payload = ctx.payload;
-    let host_name = body_opt_str(payload, "hostName")
+    let host_name = body_opt_str(ctx.payload, "hostName")
         .ok_or_else(|| DomainError::BadData("hostName is required.".to_string()))?;
-    let visible_maint = rbac::visible_ids_if_permitted(
+    let region_name = body_opt_str(ctx.payload, "regionName");
+    let events = events_covering_host(ctx.pool, ctx.pid, ctx.cid, host_name, region_name)
+        .await
+        .map_err(|e| {
+            DomainError::ServiceUnavailable(format!(
+                "Could not read the maintenance events in progress: {e}"
+            ))
+        })?;
+    // That the host is under maintenance is for whoever may read the cloud, what the event is
+    // called for whoever may read the event.
+    let ids: Vec<Uuid> = events.iter().map(|(id, _)| *id).collect();
+    let readable = rbac::filter_visible_ids_if_permitted(
         ctx.state,
         "ScheduledMaintenance",
         ctx.project_id,
         ctx.props,
-        None,
-        5_000,
+        &ids,
     )
-    .await?
-    .unwrap_or_default();
-    let rows: Vec<(Uuid, String)> = if visible_maint.is_empty() {
-        Vec::new()
-    } else {
-        let allowed_maint: Vec<Uuid> = visible_maint.into_iter().collect();
-        sqlx::query_as(
-            r#"SELECT "_id", "title"
-               FROM "ScheduledMaintenance"
-               WHERE "projectId" = $1
-                 AND "_id" = ANY($3)
-                 AND "deletedAt" IS NULL
-                 AND ("title" ILIKE $2 OR COALESCE("description", '') ILIKE $2)
-               ORDER BY "startsAt" DESC
-               LIMIT 20"#,
-        )
-        .bind(pid)
-        .bind(format!("%{host_name}%"))
-        .bind(&allowed_maint)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-    };
-    Ok(Json(json!({
-        "events": rows.into_iter().map(|(id, title)| json!({ "id": id.to_string(), "title": title })).collect::<Vec<_>>()
-    })))
+    .await?;
+    let events: Vec<Value> = events
+        .into_iter()
+        .map(|(id, title)| {
+            let title = readable.contains(&id).then_some(title);
+            json!({ "id": id.to_string(), "title": title.unwrap_or_default() })
+        })
+        .collect();
+    Ok(Json(json!({ "events": events })))
 }
 
 #[cfg(test)]

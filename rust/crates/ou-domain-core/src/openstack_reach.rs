@@ -5,12 +5,14 @@
 //! ClickHouse, check findings, region-wide reach, and Markdown rendering), and
 //! `OpenStackMaintenanceReach.read`, what the hosts and zones a maintenance event is on hold.
 
+use crate::network_site_rollup::in_progress_maintenance_state_ids;
 use crate::openstack_across_products::{get_reach_of_part, ReachOfPartInput};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
     Statement,
 };
+use ou_db_pg::DbError;
 /// What the rules on the projects and domains a record reaches add to it, for the crates that
 /// open records on a cloud's parts.
 pub use ou_model_hooks::openstack_scoped_rules;
@@ -34,7 +36,11 @@ use ou_openstack::instance_metrics::{
 };
 use ou_openstack::js::parse_int;
 use ou_openstack::links::stack_name_of_server;
-use ou_openstack::maintenance_part::{MaintenancePart, MaintenancePartKind};
+/// The machine a host's name means, for the crates that ask what an event is on.
+pub use ou_openstack::maintenance_part::machine_of_host;
+use ou_openstack::maintenance_part::{
+    read_maintenance_parts, MaintenancePart, MaintenancePartKind,
+};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -1378,6 +1384,74 @@ pub async fn hosts_of_zone(
     Ok(hosts)
 }
 
+/// The hosts a part of a cloud comes to: itself, or those that the inventory has in the zone now.
+async fn hosts_of_part(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_id: Uuid,
+    part: &MaintenancePart,
+) -> Result<Vec<String>, sqlx::Error> {
+    match part.kind {
+        MaintenancePartKind::AvailabilityZone => {
+            let region = part.region_name.as_deref();
+            hosts_of_zone(pool, project_id, cloud_id, &part.name, region).await
+        }
+        MaintenancePartKind::Hypervisor => Ok(vec![part.name.clone()]),
+    }
+}
+
+/// `OpenStackMaintenanceParts.readEventsCoveringHost`: the maintenance events in progress that a
+/// host is under, each with its title: on the host, on the zone it is in, or on the whole of its
+/// cloud. What the cloud's monitors are quiet by, seen from the host.
+pub(crate) async fn events_covering_host(
+    pool: &PgPool,
+    project_id: Uuid,
+    cloud_id: Uuid,
+    host_name: &str,
+    region_name: Option<&str>,
+) -> Result<Vec<(Uuid, String)>, DbError> {
+    let db = |error: sqlx::Error| DbError::Database(error.to_string());
+    let in_progress = in_progress_maintenance_state_ids(pool, project_id).await?;
+    let events: Vec<(Uuid, Option<String>, Option<Value>, bool)> = sqlx::query_as(
+        r#"SELECT m."_id", m."title", m."openStackParts",
+                  EXISTS (SELECT 1 FROM "ScheduledMaintenanceOpenStackCloud" j
+                          WHERE j."scheduledMaintenanceId" = m."_id" AND j."openStackCloudId" = $3)
+           FROM "ScheduledMaintenance" m
+           WHERE m."projectId" = $1 AND m."currentScheduledMaintenanceStateId" = ANY($2)
+             AND m."deletedAt" IS NULL
+           ORDER BY m."startsAt", m."_id"
+           LIMIT $4"#,
+    )
+    .bind(project_id)
+    .bind(&in_progress)
+    .bind(cloud_id)
+    .bind(ROWS_PER_PROJECT)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+
+    let (cloud, machine) = (cloud_id.to_string(), machine_of_host(host_name));
+    let mut covering = Vec::new();
+    for (id, title, parts, is_on_the_cloud) in events {
+        let mut parts = read_maintenance_parts(parts.as_ref());
+        parts.retain(|part| part.open_stack_cloud_id == cloud);
+        // An event that names no part of the cloud is on the whole of it.
+        let mut is_covered = parts.is_empty() && is_on_the_cloud;
+        // A host's name repeats between regions.
+        parts.retain(|part| part.region_name.as_deref() == region_name);
+        for part in &parts {
+            let hosts = hosts_of_part(pool, project_id, cloud_id, part)
+                .await
+                .map_err(db)?;
+            is_covered |= hosts.iter().any(|host| machine_of_host(host) == machine);
+        }
+        if is_covered {
+            covering.push((id, title.unwrap_or_default()));
+        }
+    }
+    Ok(covering)
+}
+
 /// `OpenStackMaintenanceReach.read`: one answer for all of a cloud's parts, a project on two of
 /// them one project. A zone comes to the hosts the inventory has in it now.
 pub async fn maintenance_reach(
@@ -1388,20 +1462,7 @@ pub async fn maintenance_reach(
 ) -> Result<BlastRadius, sqlx::Error> {
     let mut radii = Vec::new();
     for part in parts {
-        let hosts = match part.kind {
-            MaintenancePartKind::AvailabilityZone => {
-                hosts_of_zone(
-                    pool,
-                    project_id,
-                    cloud_id,
-                    &part.name,
-                    part.region_name.as_deref(),
-                )
-                .await?
-            }
-            MaintenancePartKind::Hypervisor => vec![part.name.clone()],
-        };
-        for host in hosts {
+        for host in hosts_of_part(pool, project_id, cloud_id, part).await? {
             let part = ReachPart {
                 kind: "Hypervisor".to_string(),
                 name: Some(host.clone()),

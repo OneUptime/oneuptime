@@ -1565,7 +1565,8 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(mc["events"].as_array().map(Vec::len), Some(1));
+    // The event that has the host's name in its title has not begun, and names no part.
+    assert_eq!(mc, json!({ "events": [] }));
 
     let (st, _) = req_json(
         &app,
