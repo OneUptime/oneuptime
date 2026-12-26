@@ -447,7 +447,10 @@ running, with the memory the overlay frees (#13069). With a faked Docker, the
 step stops, then removes, each container of this project whose service Compose
 no longer starts, and says so; with the full stack, or when Docker does not
 answer, nothing is stopped and nothing said, and a stop or removal Docker
-refuses is said with its reason. Where Compose is installed, it renders the
+refuses is said with its reason. The bundled Valkey's container goes last, once
+OneUptime has started without it and answers that it has taken over what that
+Valkey held; until then, or without an answer, it stays, and `npm start` says
+why (#18704). Where Compose is installed, it renders the
 compose files to show the overlay leaves out the `global-runner` service and
 its profile brings it back.
 

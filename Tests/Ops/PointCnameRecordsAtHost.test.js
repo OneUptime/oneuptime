@@ -388,7 +388,11 @@ describe("npm start", () => {
       expect(recorded).toContain(`compose was given ${DOMAIN} ${DOMAIN}`);
       expect(settings.get("STATUS_PAGE_CNAME_RECORD")).toBe(DOMAIN);
       expect(settings.get("DASHBOARD_CNAME_RECORD")).toBe(DOMAIN);
-      expect(recorded[recorded.length - 1]).toBe("status-check");
+      // After it only which services config.env turns off (StopTurnedOffServices.js --after-start).
+      expect(recorded.slice(-2)).toEqual([
+        "status-check",
+        "compose config --format json",
+      ]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

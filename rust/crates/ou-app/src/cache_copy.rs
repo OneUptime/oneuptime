@@ -3,6 +3,7 @@
 //! as the server stops (#17582): a restart and an update lose nothing. A server that is killed
 //! loses the last seconds of what is copied, and all the rest: after a while it would be wrong.
 
+use std::fmt::Display;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,6 +57,10 @@ impl CacheCopy {
                     "Could not read what this server held in its memory before its restart, so it starts without it"
                 ),
             }
+        }
+        // What a Valkey holds is older from here on.
+        if let Err(error) = self.copies.is_of_no_valkey().await {
+            tracing::error!(%error, "Could not note that this server has no Valkey");
         }
         tracing::debug!(
             taken,
@@ -121,7 +126,9 @@ impl CacheCopy {
 }
 
 /// `writing`, or why it did not end well and in time.
-async fn in_time(writing: impl Future<Output = Result<(), sqlx::Error>>) -> Result<(), String> {
+pub(crate) async fn in_time<E: Display>(
+    writing: impl Future<Output = Result<(), E>>,
+) -> Result<(), String> {
     match tokio::time::timeout(WRITTEN_WITHIN, writing).await {
         Ok(written) => written.map_err(|error| error.to_string()),
         Err(_) => Err(format!(

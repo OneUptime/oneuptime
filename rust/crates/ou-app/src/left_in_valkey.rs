@@ -7,6 +7,10 @@
 //! go by what Valkey holds, so that what one of them claims or says once the other knows. As soon
 //! as none does, a value is moved before it is asked for here. So nothing has to wait for the rest,
 //! which is moved behind that.
+//!
+//! A server whose settings name no Valkey does the same with the one that such a release left
+//! running beside it (#18704): Docker Compose does not stop the container of a service that a new
+//! file no longer starts.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,9 +19,10 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_admin::fleet_processes::{fleet_of, summarize, FLEET_PROCESSES_KEY, SOURCE_FLEET};
 use ou_cache::{
-    is_in_namespace, AtomicCacheBackend, CacheBackend, CacheError, KeptSets, KeptStore,
-    ValkeyCacheBackend, WholeValue,
+    is_in_namespace, AtomicCacheBackend, CacheBackend, CacheError, CacheMode, KeptSets, KeptStore,
+    ValkeyCacheBackend, ValkeyTimeouts, WholeValue, FOR_GOOD,
 };
+use ou_config::EnvSource;
 use ou_db_pg::kept_values::PgKeptValues;
 use ou_db_pg::node_takeover::{is_marked, taken_over_at, NODE_CACHE_MOVED};
 use ou_runtime::StartupGate;
@@ -54,9 +59,14 @@ const NONE_RUNS_KEY: &str = "oneuptime-kept-values-move";
 /// Long enough for each of them to have looked itself.
 const SAID_FOR: Duration = Duration::from_secs(60);
 
-/// How long a value is kept that would never have expired in Valkey: as long as the marks that an
-/// older release set for good.
-const FOR_GOOD: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
+/// What the server's container reaches Compose's own Valkey by: the name of its service, and the
+/// one that had before 13.0.0. With the dot at its end a name is looked up as it is, so never that
+/// of another Valkey in the network the machine is in.
+pub const BUNDLED_VALKEY_HOSTS: [&str; 2] = ["valkey.", "redis."];
+
+/// How long a server without a Valkey looks for one that was left running, at each start: it answers
+/// at once, and longer than this takes only a network that answers for no name.
+const LOOKED_FOR: Duration = Duration::from_secs(5);
 
 /// What Valkey goes on holding once PostgreSQL has it, for an older release that comes back in a
 /// rollback: without the first it would give a project OpenStack's log filters again that somebody
@@ -87,6 +97,9 @@ pub struct LeftInValkey {
     pool: PgPool,
     /// The release this server runs.
     release: String,
+    /// Whether the server's settings name this Valkey. If not, the server goes on by PostgreSQL
+    /// alone while it is away.
+    is_the_servers: bool,
     is_begun: OnceCell<()>,
     stage: Mutex<Stage>,
 }
@@ -105,13 +118,36 @@ impl LeftInValkey {
             approvals: PgApprovalStorage::new(pool.clone()),
             pool,
             release,
+            is_the_servers: true,
             is_begun: OnceCell::new(),
             stage: Mutex::new(Stage::Shared),
         }
     }
 
+    /// The same, for a Valkey that runs beside a server whose settings name none.
+    #[must_use]
+    pub fn beside_a_server(mut self) -> Self {
+        self.is_the_servers = false;
+        self
+    }
+
+    /// The Valkey, when the server's settings do not name it.
+    pub fn found_running(&self) -> Option<Arc<ValkeyCacheBackend>> {
+        (!self.is_the_servers).then(|| Arc::new(self.valkey.clone()))
+    }
+
     /// Whether the value of `key` is asked for and written in PostgreSQL now, and not in Valkey.
     async fn is_in_postgres(&self, key: &str) -> Result<bool, CacheError> {
+        match self.is_moved_now(key).await {
+            Err(error) if !self.is_the_servers => {
+                tracing::debug!(%error, "the Valkey of an earlier release does not answer");
+                Ok(true)
+            }
+            is_moved => is_moved,
+        }
+    }
+
+    async fn is_moved_now(&self, key: &str) -> Result<bool, CacheError> {
         let mut stage = self.stage().await?;
         if stage == Stage::Shared && self.valkey.get(NONE_RUNS_KEY).await?.is_some() {
             stage = self.is_at(Stage::Moving);
@@ -296,6 +332,39 @@ impl LeftInValkey {
         self.is_at(Stage::Moved);
         Ok(Some(moved))
     }
+}
+
+/// The Valkey that an earlier server left running on one of `hosts`, with the password and the
+/// other settings it was reached with.
+pub async fn valkey_left_running(env: &EnvSource, hosts: &[&str]) -> Option<ValkeyCacheBackend> {
+    let look = async {
+        for host in hosts {
+            let mut env = env.clone();
+            env.set("VALKEY_HOST", *host);
+            let Ok(CacheMode::Valkey { url, tls }) = CacheMode::from_env(&env) else {
+                continue;
+            };
+            let timeouts = ValkeyTimeouts::from_env(&env, &mut Vec::new());
+            match ValkeyCacheBackend::connect_with(&url, &tls, timeouts).await {
+                Ok(valkey) => {
+                    tracing::info!(
+                        host,
+                        "The Valkey of an earlier OneUptime server still runs: what it holds is taken over"
+                    );
+                    return Some(valkey);
+                }
+                // There is none: that is how it should be.
+                Err(error) if error.is_away() => {}
+                Err(error) => tracing::warn!(
+                    host,
+                    %error,
+                    "The Valkey of an earlier OneUptime server still runs and refuses the connection, so what it holds is not taken over"
+                ),
+            }
+        }
+        None
+    };
+    tokio::time::timeout(LOOKED_FOR, look).await.ok().flatten()
 }
 
 /// Whether `key` is one that is moved.

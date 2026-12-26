@@ -1152,10 +1152,10 @@ describe("how npm runs it", () => {
     expect(ROOT_PACKAGE.scripts["status-check"]).toBe(
       "bash ./Tests/Scripts/status-check.sh",
     );
-    // The doctor's quiet run follows it, and only it (#6826); the doctor's full run when it fails (#12806).
+    // The containers of services turned off are removed after it, then the doctor's quiet run ends it (#6826); the doctor's full run when it fails (#12806).
     expect(
       ROOT_PACKAGE.scripts.start.endsWith(
-        "&& sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check && node ./Scripts/Install/Doctor.js --after-start",
+        "&& sh ./Scripts/Install/DoctorOnFailure.sh npm run status-check && node ./Scripts/Install/StopTurnedOffServices.js --after-start && node ./Scripts/Install/Doctor.js --after-start",
       ),
     ).toBe(true);
   });

@@ -12,6 +12,7 @@ use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{SecondsFormat, Utc};
+use ou_db_pg::node_takeover::left_in_valkey;
 use ou_db_pg::server_products::{
     parse_server_products_settings, parse_server_products_starting_value, preset_of,
     server_products_off, switchable_products, ProductKey, ServerProductOffReason,
@@ -88,6 +89,9 @@ pub struct AdminHealthSummary {
     pub host_checks: Option<Value>,
     /// Whether the Enterprise Edition's scheduled backups are on.
     pub are_scheduled_backups_on: bool,
+    /// What only the Valkey of the release before this server may still hold, `values` and
+    /// `queues`: an update turns it off once that is nothing. Null when it cannot be read.
+    pub left_in_valkey: Option<Vec<&'static str>>,
     /// What `POST /api/admin/health/doctor` answers the doctor with, so it can
     /// tell it reached this server; null elsewhere.
     pub address_proof: Option<String>,
@@ -339,6 +343,10 @@ pub async fn answer_of_report(
         )
     });
     let are_scheduled_backups_on = are_scheduled_backups_on(facts.pool, settings).await;
+    let left_in_valkey = match facts.pool {
+        Some(pool) if report.postgres.reachable => left_in_valkey(pool).await.ok(),
+        _ => None,
+    };
 
     AdminHealthSummary {
         findings: report.findings,
@@ -356,6 +364,7 @@ pub async fn answer_of_report(
         self_heartbeat: report.self_heartbeat,
         host_checks: report.host_checks,
         are_scheduled_backups_on,
+        left_in_valkey,
         address_proof,
         checked_at: report
             .checked_at
@@ -723,6 +732,7 @@ mod tests {
             self_heartbeat: None,
             host_checks: Some(crate::host_checks::host_checks_lines(&host_facts)),
             are_scheduled_backups_on: false,
+            left_in_valkey: Some(Vec::new()),
             address_proof: None,
             checked_at: at.to_rfc3339_opts(SecondsFormat::Millis, true),
             install_kind: "docker-compose",

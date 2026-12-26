@@ -1,11 +1,11 @@
-//! The copy in PostgreSQL of what a server without Valkey counts in its own memory, and what it
-//! leaves there as it stops (`ou_db_pg::copied_values`, #17579, #17582).
+//! The copy in PostgreSQL of what a server counts in its cache, and what one without Valkey leaves
+//! there as it stops (`ou_db_pg::copied_values`, #17579, #17582, #18704).
 
 use std::time::Duration;
 
 use ou_cache::testing::each_server_cache;
-use ou_cache::{CacheBackend, CopiedKey, CopiedValue};
-use ou_db_pg::copied_values::PgCopiedValues;
+use ou_cache::{AtomicCacheBackend, CacheBackend, CopiedKey, CopiedValue};
+use ou_db_pg::copied_values::{PgCopiedValues, COPIED_FROM_KEY};
 use ou_db_pg::seal::Seal;
 use ou_db_pg::testing::fresh_pool;
 use uuid::Uuid;
@@ -158,7 +158,8 @@ async fn what_a_server_leaves_is_taken_once() -> TestResult {
     Ok(())
 }
 
-/// A server that is given a Valkey goes on there with the copy, and with what was left.
+/// A server that is given a Valkey goes on there with the copy, and with what was left. From then
+/// on the copy is that Valkey's, until a server without one goes on with it.
 #[tokio::test]
 async fn a_valkey_takes_the_copy_over() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
@@ -177,13 +178,45 @@ async fn a_valkey_takes_the_copy_over() -> TestResult {
     copies.write(&copied).await?;
     let left = vec![copy(&key("left"), &text("2"))];
     copies.leave(0, left, &seal).await?;
-    assert_eq!(copies.hand_over_to(valkey, &seal).await?, 2);
+    // Other tests mark this Valkey too, and none marks it anew.
+    let mark = of_this_test.to_string();
+    valkey.set_if_absent(COPIED_FROM_KEY, mark, HOUR).await?;
+    // What it holds from an earlier time is older.
+    valkey.set(&key("copied"), "0".to_string(), HOUR).await?;
+    assert_eq!(copies.copied_from().await?, None);
+    let (mark, handed_over) = copies.go_on_in(valkey, &seal).await?;
+    assert_eq!(handed_over, 2);
     for (name, value) in [("copied", "1"), ("left", "2")] {
-        let key = key(name);
-        assert_eq!(valkey.get(&key).await?.as_deref(), Some(value), "{name}");
-        valkey.delete(&key).await?;
+        let found = valkey.get(&key(name)).await?;
+        assert_eq!(found.as_deref(), Some(value), "{name}");
     }
-    assert!(copies.read().await?.is_empty());
-    assert_eq!(copies.hand_over_to(valkey, &seal).await?, 0);
+
+    // It counts there from now on, so nothing is handed over again.
+    assert_eq!(copies.copied_from().await?.as_ref(), Some(&mark));
+    valkey.set(&key("copied"), "5".to_string(), HOUR).await?;
+    assert_eq!(copies.go_on_in(valkey, &seal).await?, (mark, 0));
+    assert_eq!(valkey.get(&key("copied")).await?.as_deref(), Some("5"));
+    let there = copies.read().await?;
+    assert_eq!(texts(there), [(key("copied"), text("1"))]);
+
+    // What the copy says of a key need not be written again while it is about the same.
+    let state = copies.state().await?;
+    let state = state.get(&key("copied")).ok_or("it is copied")?;
+    let value = |text: &str, left: Duration| CopiedValue {
+        text: text.to_string(),
+        left,
+    };
+    let left = copied[0].value.as_ref().ok_or("it has a value")?.left;
+    assert!(state.says(&value(&text("1"), left)));
+    assert!(!state.says(&value(&text("5"), left)));
+    assert!(!state.says(&value(&text("1"), left + HOUR)));
+
+    copies.is_of_no_valkey().await?;
+    assert_eq!(copies.copied_from().await?, None);
+    assert_eq!(copies.go_on_in(valkey, &seal).await?.1, 1);
+    assert_eq!(valkey.get(&key("copied")).await?.as_deref(), Some("1"));
+    for name in ["copied", "left"] {
+        valkey.delete(&key(name)).await?;
+    }
     Ok(())
 }

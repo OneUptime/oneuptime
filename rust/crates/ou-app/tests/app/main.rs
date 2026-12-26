@@ -84,6 +84,7 @@ mod telemetry_wal;
 mod tool_import;
 mod trailing_slashes;
 mod uploaded_certificates;
+mod valkey_turned_off;
 mod wiring;
 mod without_valkey;
 mod worker_telemetry;

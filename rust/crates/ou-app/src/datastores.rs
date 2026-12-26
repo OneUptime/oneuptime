@@ -21,16 +21,15 @@ use async_trait::async_trait;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{
     AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, CacheMode, CacheScript,
-    DistributedLock, FailedSignInBound, FailedSignInCount, KeptSets, LocalCacheBackend, LockLease,
-    LockWhileAwayToo, PacedAttempt, PubSubBackend, PubSubEvent, ScriptAnswer, ServerCache,
-    ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
+    DistributedLock, FailedSignInBound, FailedSignInCount, KeptSets, KeptStore, LocalCacheBackend,
+    LockLease, LockWhileAwayToo, PacedAttempt, PubSubBackend, PubSubEvent, ScriptAnswer,
+    ServerCache, ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
 };
 use ou_config::{
-    ClickHouseSettings, ConnectionShares, DatastoreConfig, EnvSource, PostgresSessionSettings,
-    PostgresSettings,
+    ClickHouseSettings, ConnectionShares, DatastoreConfig, EnvSource, InstallKind,
+    PostgresSessionSettings, PostgresSettings,
 };
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseInsertSettings};
-use ou_db_pg::copied_values::PgCopiedValues;
 use ou_db_pg::kept_values::PgKeptValues;
 use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
 use ou_db_pg::seal::Seal;
@@ -44,7 +43,8 @@ use tokio::sync::mpsc;
 use crate::cache_copy::CacheCopy;
 use crate::datastore_wait::{until_it_is_there, Datastore, DatastoreFailure, HintOptions};
 use crate::kept_keys::{copied_keys_start, KEPT_IN_POSTGRES, KEPT_SEALED};
-use crate::left_in_valkey::LeftInValkey;
+use crate::left_in_valkey::{valkey_left_running, LeftInValkey, BUNDLED_VALKEY_HOSTS};
+use crate::valkey_copy::ValkeyCopy;
 use crate::AppError;
 
 /// How many connections the app's PostgreSQL pool opens at most when
@@ -378,7 +378,8 @@ pub struct Datastores {
     /// when `None`, [`Self::local_cache`] backs single-node in-process mode.
     /// What may not be lost with it is in PostgreSQL ([`KEPT_IN_POSTGRES`]).
     pub cache: Option<Arc<ValkeyCacheBackend>>,
-    /// What an older release kept in that Valkey alone.
+    /// What an older release kept in Valkey alone: in that one, or in one it left running beside a
+    /// server whose settings name none.
     pub left_in_valkey: Option<Arc<LeftInValkey>>,
     /// Blob storage (`ou-blob`), built from `BLOB_STORE_*` settings.
     pub blob: BlobStore,
@@ -392,6 +393,26 @@ impl Datastores {
     /// when configured, or initializing single-node in-process [`LocalCacheBackend`]
     /// when `VALKEY_HOST` and `REDIS_HOST` are unset.
     pub async fn connect(env: &EnvSource, valkey_wait: Duration) -> Result<Self, AppError> {
+        let is_compose = matches!(
+            InstallKind::from_env(env),
+            InstallKind::DockerCompose | InstallKind::DockerComposeQuickstart
+        );
+        // The names are this installation's own only on Compose's network.
+        let hosts: &[&str] = if is_compose {
+            &BUNDLED_VALKEY_HOSTS
+        } else {
+            &[]
+        };
+        Self::connect_beside(env, valkey_wait, hosts).await
+    }
+
+    /// As [`connect`](Self::connect), and where the settings name no Valkey, the one that a release
+    /// before this one left running on one of `hosts` is looked for.
+    pub async fn connect_beside(
+        env: &EnvSource,
+        valkey_wait: Duration,
+        hosts: &[&str],
+    ) -> Result<Self, AppError> {
         // Tell outbound HTTP client metrics which hosts belong to this OneUptime deployment
         // (`http.client.target = internal` vs `external`, matching Node's `TraceContextPropagation`).
         let mut internal_pairs: Vec<(&str, String)> = Vec::new();
@@ -466,6 +487,9 @@ impl Datastores {
         // waits for ClickHouse to be judged (#17211). `drain_background_tasks` writes the last.
         let clickhouse = clickhouse_client_with_env(&settings.clickhouse, env)?.writing_behind();
         let kept = PgKeptValues::new(postgres.clone()).sealing(seal(env), KEPT_SEALED);
+        let left_in = |valkey: &ValkeyCacheBackend, kept: PgKeptValues| {
+            LeftInValkey::new(valkey.clone(), kept, postgres.clone(), env.app_version())
+        };
         let (cache, left_in_valkey, local_cache) = match CacheMode::from_env(env)
             .map_err(|error| AppError::Datastore(format!("Valkey: {error}")))?
         {
@@ -474,24 +498,21 @@ impl Datastores {
                     max_capacity,
                     "OneUptime runs without a Valkey, as neither VALKEY_HOST nor REDIS_HOST is set: this replica keeps its cache, counts, locks and live updates to itself. One replica needs no more. For two or more, set VALKEY_HOST, so that they share them."
                 );
-                (
-                    None,
-                    None,
-                    Arc::new(
-                        LocalCacheBackend::in_place_of_valkey(max_capacity)
-                            .keeping_in(Arc::new(kept), KEPT_IN_POSTGRES)
-                            .with_a_copy_of(copied_keys_start()),
-                    ),
-                )
+                let running = valkey_left_running(env, hosts).await;
+                let left = running
+                    .map(|valkey| Arc::new(left_in(&valkey, kept.clone()).beside_a_server()));
+                let store: Arc<dyn KeptStore> = match &left {
+                    Some(left) => Arc::clone(left) as Arc<dyn KeptStore>,
+                    None => Arc::new(kept),
+                };
+                let own = LocalCacheBackend::in_place_of_valkey(max_capacity)
+                    .keeping_in(store, KEPT_IN_POSTGRES)
+                    .with_a_copy_of(copied_keys_start());
+                (None, left, Arc::new(own))
             }
             CacheMode::Valkey { url, tls } => {
                 let valkey = connect_valkey(&url, &tls, valkey_timeouts, valkey_wait).await?;
-                let left = Arc::new(LeftInValkey::new(
-                    valkey.clone(),
-                    kept,
-                    postgres.clone(),
-                    env.app_version(),
-                ));
+                let left = Arc::new(left_in(&valkey, kept));
                 let valkey = valkey.keeping_in(left.clone(), KEPT_IN_POSTGRES);
                 (
                     Some(Arc::new(valkey)),
@@ -513,26 +534,6 @@ impl Datastores {
         })
     }
 
-    /// Goes on in a Valkey with what the server counted before it was given one (#17579). What
-    /// cannot be handed over is tried again at the next start.
-    pub async fn take_over_copied_values(&self, env: &EnvSource) {
-        let Some(valkey) = &self.cache else {
-            return;
-        };
-        let copied = PgCopiedValues::new(self.postgres.clone());
-        match copied.hand_over_to(valkey, &seal(env)).await {
-            Ok(0) => {}
-            Ok(copied) => tracing::info!(
-                copied,
-                "Valkey has what this server counted while it had none"
-            ),
-            Err(error) => tracing::error!(
-                %error,
-                "Could not hand over to Valkey what this server counted while it had none"
-            ),
-        }
-    }
-
     /// The copy in PostgreSQL of what a server without Valkey holds; none beside a Valkey.
     pub fn cache_copy(&self, env: &EnvSource) -> Option<CacheCopy> {
         let own = self
@@ -540,6 +541,14 @@ impl Datastores {
             .is_none()
             .then(|| Arc::clone(&self.local_cache))?;
         Some(CacheCopy::new(own, self.postgres.clone(), seal(env)))
+    }
+
+    /// The copy in PostgreSQL of what is counted in the server's Valkey, or was in one that an
+    /// earlier server left running.
+    pub fn valkey_copy(&self, env: &EnvSource) -> Option<ValkeyCopy> {
+        let left_running = || self.left_in_valkey.as_ref()?.found_running();
+        let valkey = self.cache.clone().or_else(left_running)?;
+        Some(ValkeyCopy::new(valkey, self.postgres.clone(), seal(env)))
     }
 
     /// How this process shares its PostgreSQL pool between its queue jobs, the
