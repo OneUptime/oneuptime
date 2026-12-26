@@ -714,6 +714,30 @@ impl TwilioClient {
         .await
     }
 
+    /// Has the call `call_id`, which voicemail answered, say `message` and end
+    /// (`leaveVoicemailMessage`). Twilio refuses it for a call that is over.
+    pub async fn leave_message(
+        &self,
+        call_id: &str,
+        message: &VoicemailMessage,
+    ) -> Result<(), TelephonyError> {
+        let steps = [
+            TwimlStep::Say {
+                message: message.text.clone(),
+            },
+            TwimlStep::Hangup,
+        ];
+        let speech = CallSpeechOptions {
+            voice: message.voice.clone(),
+            ..CallSpeechOptions::default()
+        };
+        let twiml = build_twiml_for_call_with_speech(&steps, &speech);
+        let url = self.account_url(&format!("Calls/{}.json", path_segment(call_id)));
+        let form = [("Twiml", twiml)];
+        self.send(&|client| client.post(&url).form(&form)).await?;
+        Ok(())
+    }
+
     /// Searches the numbers of a country that take calls (`TwilioCallProvider
     /// .searchAvailableNumbers`).
     pub async fn search_available_numbers(

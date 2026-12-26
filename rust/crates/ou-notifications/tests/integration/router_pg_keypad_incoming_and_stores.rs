@@ -32,8 +32,8 @@ use ou_notifications::email_store::{EmailStore, PgEmailStore};
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::{
-    sign_on_call_keypad_token, CallKeypadPrompt, NotificationRouterState, TwilioStatusCallback,
-    TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
+    sign_on_call_keypad_token, CallKeypadPrompt, NotificationRouterState, TwilioSigner,
+    TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
 };
 use ou_notifications::voice_sms::{compute_twilio_signature, TwilioClient};
 use serde_json::{json, Map};
@@ -1505,7 +1505,10 @@ impl RecordingChecks {
 
 #[async_trait]
 impl TwilioStatusCallbackChecks for RecordingChecks {
-    async fn is_signed(&self, request: TwilioStatusCallbackRequest<'_>) -> Result<bool, String> {
+    async fn signed_by(
+        &self,
+        request: TwilioStatusCallbackRequest<'_>,
+    ) -> Result<Option<TwilioSigner>, String> {
         self.checked
             .lock()
             .map_err(|err| err.to_string())?
@@ -1526,7 +1529,11 @@ impl TwilioStatusCallbackChecks for RecordingChecks {
                     .and_then(|value| value.to_str().ok())
                     .map(str::to_owned),
             });
-        self.answer.lock().map_err(|err| err.to_string())?.clone()
+        let is_signed = self.answer.lock().map_err(|err| err.to_string())?.clone()?;
+        Ok(is_signed.then(|| TwilioSigner {
+            account_sid: "AC-signer".to_owned(),
+            auth_token: "token-signer".to_owned(),
+        }))
     }
 }
 

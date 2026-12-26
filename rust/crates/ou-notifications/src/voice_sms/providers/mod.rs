@@ -215,6 +215,12 @@ impl<'a> Message<'a> {
         filled(self.config.status_callback_url.as_deref())
     }
 
+    /// Where the provider says whether voicemail answered the call, when it is asked to find out.
+    fn voicemail_callback_url(&self) -> Option<&str> {
+        let is_asked = self.config.detects_voicemail;
+        self.callback_url().filter(|_| is_asked)
+    }
+
     fn language(&self) -> &str {
         filled(self.config.locale.as_deref()).unwrap_or(DEFAULT_LANGUAGE)
     }

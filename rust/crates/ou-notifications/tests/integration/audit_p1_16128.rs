@@ -989,13 +989,17 @@ async fn twilio_dispatch_persists_sids_keeps_calling_status_builds_amd_url_and_d
     );
 
     let call_row = sqlx::query(
-        r#"SELECT "_id", "providerCallId", "status", "statusCallbackToken", "version"
+        r#"SELECT "_id", "providerCallId", "status", "statusCallbackToken", "version",
+                  "callData"->>'voicemailMessage' AS "forVoicemail"
            FROM "CallLog"
            WHERE "projectId" = $1"#,
     )
     .bind(project_id)
     .fetch_one(&pool)
     .await?;
+    let for_voicemail: Option<String> = call_row.get("forVoicemail");
+    let expected = "Production incident alert. Open OneUptime to respond. Good bye.";
+    assert_eq!(for_voicemail.as_deref(), Some(expected));
     let call_log_id: Uuid = call_row.get("_id");
     let cb_token: String = call_row
         .get::<Option<String>, _>("statusCallbackToken")

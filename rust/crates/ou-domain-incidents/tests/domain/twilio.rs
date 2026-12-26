@@ -510,41 +510,39 @@ async fn a_status_callback_refused_is_counted_for_oneuptime_health_without_its_t
 
     // Signed with a token that is not the account's: refused, and counted with why.
     let (forged, posted) = status_signed_by("not-the-token", &sid)?;
-    assert!(
-        !checks
-            .is_signed(status_callback(
-                TwilioStatusCallback::SmsStatus,
-                &url,
-                &forged,
-                &posted
-            ))
-            .await?
-    );
+    let signer = checks.signed_by(status_callback(
+        TwilioStatusCallback::SmsStatus,
+        &url,
+        &forged,
+        &posted,
+    ));
+    assert_eq!(signer.await?, None);
     // A call's status with no signature at all, refused on its own count.
     let mut unsigned = forged.clone();
     unsigned.remove(TWILIO_SIGNATURE_HEADER);
-    assert!(
-        !checks
-            .is_signed(status_callback(
-                TwilioStatusCallback::CallStatus,
-                &url,
-                &unsigned,
-                &posted
-            ))
-            .await?
-    );
-    // Signed by the project's account: accepted, and counted as arriving.
+    let signer = checks.signed_by(status_callback(
+        TwilioStatusCallback::CallStatus,
+        &url,
+        &unsigned,
+        &posted,
+    ));
+    assert_eq!(signer.await?, None);
+    // Signed by the project's account: accepted, and counted as arriving. Whoever asks Twilio for
+    // something of the message asks with that account.
     let (signed, posted) = status_signed_by("project-token", &sid)?;
-    assert!(
-        checks
-            .is_signed(status_callback(
-                TwilioStatusCallback::SmsStatus,
-                &url,
-                &signed,
-                &posted
-            ))
-            .await?
+    let signer = checks.signed_by(status_callback(
+        TwilioStatusCallback::SmsStatus,
+        &url,
+        &signed,
+        &posted,
+    ));
+    let signer = signer.await?.ok_or("refused")?;
+    assert_eq!(
+        (signer.account_sid.as_str(), signer.auth_token.as_str()),
+        (sid.as_str(), "project-token")
     );
+    let shown = format!("{signer:?}");
+    assert!(!shown.contains(&sid) && !shown.contains("project-token"));
 
     // Read back from the cache, where OneUptime Health reads every App server's counts.
     let readings = TwilioCallbackHealth::new()
@@ -593,7 +591,7 @@ async fn a_status_callback_refused_is_counted_for_oneuptime_health_without_its_t
     // refused: the route asks Twilio to send it again.
     let unreadable = TwilioStatusCallbackSignatures::new(Arc::new(Unreadable), None);
     assert!(unreadable
-        .is_signed(status_callback(
+        .signed_by(status_callback(
             TwilioStatusCallback::CallAnsweringMachine,
             &url,
             &signed,
