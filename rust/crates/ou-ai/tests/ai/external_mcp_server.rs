@@ -8,6 +8,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
+use futures::future::join_all;
 use http_body_util::BodyExt;
 use ou_ai::external_mcp::access::{
     external_mcp_server_test_refusal_message, EXTERNAL_MCP_SERVER_ID_REQUIRED_MESSAGE,
@@ -15,8 +16,8 @@ use ou_ai::external_mcp::access::{
 };
 use ou_ai::external_mcp::store::PgExternalMcpServerStore;
 use ou_ai::hooks::external_mcp_server::{
-    external_mcp_server_limit_message, EXTERNAL_MCP_SERVER_AUTH_TYPE_MESSAGE,
-    EXTERNAL_MCP_SERVER_HEADERS_NOT_JSON_MESSAGE,
+    EXTERNAL_MCP_SERVER_AUTH_TYPE_MESSAGE, EXTERNAL_MCP_SERVER_HEADERS_NOT_JSON_MESSAGE,
+    EXTERNAL_MCP_SERVER_LIMIT_MESSAGE,
 };
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
 use ou_ai::store::memory::InMemoryProject;
@@ -185,12 +186,39 @@ async fn a_server_is_saved_only_with_settings_oneuptime_can_use() -> TestResult 
     }
     assert_eq!(
         save(service, json!({"url": url}), &admin).await,
-        Err(DbError::BadData(external_mcp_server_limit_message()))
+        Err(DbError::BadData(
+            "A project can have at most 20 MCP servers. Remove one you no longer use first."
+                .to_string()
+        ))
     );
-    assert_eq!(
-        external_mcp_server_limit_message(),
-        "A project can have at most 20 MCP servers. Remove one you no longer use first."
-    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn servers_added_together_stay_within_a_projects_limit() -> TestResult {
+    let stores = ou_testkit::or_skip!(Stores::postgres_with(registry()?).await?);
+    for project in [PROJECT, OTHER_PROJECT] {
+        stores
+            .add_project(project, &InMemoryProject::default())
+            .await?;
+    }
+    let service = service(&stores)?;
+    let root = InteractionProps::root();
+    let server = |project: Uuid| json!({"projectId": project.to_string(), "url": "https://mcp.example.com/mcp"});
+
+    let mut added = 0;
+    for answer in join_all((0..25).map(|_| save(service, server(PROJECT), &root))).await {
+        match answer {
+            Ok(_) => added += 1,
+            Err(refused) => assert_eq!(
+                refused,
+                DbError::BadData(EXTERNAL_MCP_SERVER_LIMIT_MESSAGE.to_string())
+            ),
+        }
+    }
+    assert_eq!(added, 20);
+    // Another project has a limit of its own.
+    save(service, server(OTHER_PROJECT), &root).await?;
     Ok(())
 }
 
