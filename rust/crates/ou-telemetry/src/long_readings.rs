@@ -181,9 +181,10 @@ async fn place_among(readings: &Arc<KeyedLimiter>, project_id: &str) -> KeyedSlo
     }
 }
 
-/// The turn of a project's rules at one of its records.
+/// The turn of a project's rules at one of its records, which they have for as long as this is
+/// held.
 #[derive(Debug)]
-pub(crate) struct RulesTurn {
+pub struct RulesTurn {
     /// A long reading's place among those that go on.
     long: Option<KeyedSlot>,
 }
@@ -232,6 +233,23 @@ impl RulesTurn {
             part()
         }
     }
+}
+
+/// How many times as much as its length a piece of a session replay is to read: it is made of
+/// short texts, and a rule begins anew with each.
+const TIMES_ITS_LENGTH: usize = 12;
+
+/// Waits until a project's rules may read a piece of a session replay that is `bytes` long.
+///
+/// # Errors
+/// When too many wait already, or the turn did not come in time: the piece is to be sent again.
+pub async fn turn_at_a_replay(
+    project_id: &str,
+    rules: &[CompiledScrubRule],
+    bytes: usize,
+) -> Result<RulesTurn, ScrubRulesUnreadableError> {
+    let bytes = bytes.saturating_mul(TIMES_ITS_LENGTH);
+    RulesTurn::at(project_id, "session replay", times_read_by(rules), bytes).await
 }
 
 #[cfg(test)]
@@ -316,6 +334,27 @@ mod tests {
         }
         for times in times_of_twenty("b(?:a?){900}")? {
             assert!(is_long(times, 1_000), "{times}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_piece_of_a_recording_that_is_read_for_long_has_its_turn() -> TestResult {
+        let rule = ScrubRule {
+            id: "email".to_string(),
+            name: "Email".to_string(),
+            pattern_type: ScrubPatternType::Email,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: Vec::new(),
+            sort_order: 0,
+        };
+        for (count, is_long) in [(5, false), (5_000, true)] {
+            let rules = compile_scrub_rules(vec![rule.clone(); count]);
+            let turn = turn_at_a_replay("project", &rules, 50_000).await?;
+            assert_eq!(turn.long.is_some(), is_long, "{count}");
         }
         Ok(())
     }

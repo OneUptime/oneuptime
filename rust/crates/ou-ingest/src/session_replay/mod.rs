@@ -49,7 +49,7 @@ pub(super) use crate::rum_metrics::{
     SIGNAL_NAME_ATTRIBUTE, SIGNAL_SESSIONS,
 };
 pub(super) use crate::session_replay_scrub::{
-    scrub_replay_events, scrub_replay_tags, NodeValue, ReplayFormFields, ReplayScrubRules,
+    scrub_replay_events, NodeValue, ReplayFormFields, ReplayScrubRules,
 };
 pub(super) use crate::wire::{
     capture_request_id, count_json, gunzip_bounded, header_str, hold_share,

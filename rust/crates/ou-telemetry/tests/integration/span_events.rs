@@ -7,8 +7,8 @@ use http::StatusCode;
 use ou_telemetry::auth::{TelemetryIngestionKeyType, HEADER_ONEUPTIME_TOKEN};
 use ou_telemetry::otlp_grpc::{encode_grpc_frame, spawn_otlp_grpc_server, GRPC_PATH_TRACES};
 use ou_telemetry::pipelines::{
-    compile_scrub_rules, scrub_replay_number, ScrubActionType, ScrubFieldsTarget, ScrubPatternType,
-    ScrubRule, SCRUB_REDACTED_TEXT,
+    compile_scrub_rules, scrub_replay_number, ReplayReader, ScrubActionType, ScrubFieldsTarget,
+    ScrubPatternType, ScrubRule, SCRUB_REDACTED_TEXT,
 };
 use ou_telemetry::scrub_pattern_of_data_type::build_scrub_pattern_for_data_type;
 use serde_json::{json, Value};
@@ -354,7 +354,8 @@ async fn scrub_its_rule_for_a_national_id_hides_a_number_that_is_one_and_keeps_a
 
     let in_a_replay = |rule: ScrubRule, value: i64| {
         let rules = compile_scrub_rules(vec![rule]);
-        scrub_replay_number("ref", &value.into(), &rules, "proj-1", "secret")
+        let mut reader = ReplayReader::new(&rules, "proj-1", "secret");
+        scrub_replay_number("ref", &value.into(), &mut reader)
     };
     assert_eq!(
         in_a_replay(rule.clone(), NATIONAL_ID),

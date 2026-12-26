@@ -9,7 +9,7 @@ use crate::pipelines::{make_log, make_span};
 use chrono::Utc;
 use ou_model_hooks::linear_pattern::linear_regexp;
 use ou_telemetry::pipelines::{
-    compile_scrub_rules, scrub_replay_text, CompiledScrubRule, LogScrubRuleService,
+    compile_scrub_rules, scrub_replay_text, CompiledScrubRule, LogScrubRuleService, ReplayReader,
     ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule, ScrubSidecars,
     TraceScrubRuleService, SCRUB_REDACTED_TEXT,
 };
@@ -64,7 +64,8 @@ fn left_of(line: &str, rules: &[CompiledScrubRule]) -> [(&'static str, String); 
     let mut span = make_span(line, "SPAN_KIND_SERVER", &[]);
     span.status_message = Some(line.to_string());
     TraceScrubRuleService::scrub_span(&mut span, rules, "secret", Utc::now(), &mut sidecars);
-    let replayed = scrub_replay_text(line, None, &[], rules, "proj-1", "secret");
+    let mut reader = ReplayReader::new(rules, "proj-1", "secret");
+    let replayed = scrub_replay_text(line, None, &[], &mut reader);
     [
         ("a body", log.body.unwrap_or_default()),
         (

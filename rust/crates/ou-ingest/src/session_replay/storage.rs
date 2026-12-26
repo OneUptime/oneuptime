@@ -9,6 +9,7 @@ use super::session_span::SessionSpan;
 use super::*;
 use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_config::EnvSource;
+use ou_telemetry::long_readings::turn_at_a_replay;
 use std::borrow::Cow;
 
 // ============================================================================
@@ -120,35 +121,36 @@ pub(super) struct ProvisionalHeaderInput<'a> {
     pub(super) version: u64,
 }
 
-/// Runs the project's rules over `events` off the request's thread, with the form fields of the
-/// page (#11563): whether the walk read the whole chunk.
+/// Runs the project's rules over the `events` of a chunk that is `bytes` long, and over the
+/// session's `tags`, off the request's thread, with the form fields of the page (#11563). What
+/// they left of both, unless they could not read the whole chunk.
 async fn scrub_with_rules(
-    events: &mut Vec<Value>,
+    (mut events, mut tags): (Vec<Value>, BTreeMap<String, String>),
+    bytes: usize,
     rules: &Arc<Vec<CompiledScrubRule>>,
     scrub: ReplayScrubRules<'_>,
     form_fields: ReplayFormFields,
-) -> bool {
+) -> Result<Option<(Vec<Value>, BTreeMap<String, String>)>, String> {
+    let turn = turn_at_a_replay(scrub.project_id, rules, bytes).await;
+    let turn = turn.map_err(|refused| refused.to_string())?;
     let rules = Arc::clone(rules);
     let project_id = scrub.project_id.to_string();
     let rum_application_id = scrub.rum_application_id.to_string();
     let secret = scrub.secret.to_string();
-    let mut owned = std::mem::take(events);
     let walked = tokio::task::spawn_blocking(move || {
+        // Held until the walk is done, also when nobody waits for it any more.
+        let _turn = turn;
         let rules = ReplayScrubRules {
             rules: &rules,
             project_id: &project_id,
             rum_application_id: &rum_application_id,
             secret: &secret,
         };
-        let result = scrub_replay_events(&mut owned, rules, &form_fields);
-        (owned, result)
+        let result = scrub_replay_events(&mut events, &mut tags, rules, &form_fields);
+        result.is_complete.then_some((events, tags))
     })
     .await;
-    let Ok((walked_events, result)) = walked else {
-        return false;
-    };
-    *events = walked_events;
-    result.is_complete
+    Ok(walked.unwrap_or_default())
 }
 
 /// Charge parameters for [`SessionReplayChunkStorage::consume_chunk_limits`].
@@ -421,8 +423,17 @@ impl SessionReplayChunkStorage {
                 known.merge(form_fields.clone());
             })
             .await;
-        if !rules.is_empty() && !scrub_with_rules(&mut events, rules, scrub, form_fields).await {
-            return dropped("scrub-incomplete");
+        // The session's tags as the project's rules leave them, before they reach the carry,
+        // the cache or a row (#11458).
+        let mut tags = env.meta.as_ref().map(|meta| meta.tags.clone());
+        if !rules.is_empty() {
+            let sent = (events, tags.clone().unwrap_or_default());
+            let left = scrub_with_rules(sent, raw_bytes.len(), rules, scrub, form_fields).await?;
+            let Some((left_events, left_tags)) = left else {
+                return dropped("scrub-incomplete");
+            };
+            events = left_events;
+            tags = tags.map(|_| left_tags);
         }
         let scrubbed_payload_text = serde_json::to_string(&events)
             .map_err(|e| format!("chunk payload serialization failed: {e}"))?;
@@ -574,16 +585,10 @@ impl SessionReplayChunkStorage {
         .map_err(|e| format!("chunk metadata write failed: {e}"))?;
 
         // 5. Update monotonic SessionHeaderCarry and write provisional RumSessionV1 header row.
-        // The session's tags as the project's rules leave them, before they reach the carry,
-        // the cache or a row (#11458).
-        let scrubbed_tags = env
-            .meta
-            .as_ref()
-            .map(|meta| scrub_replay_tags(&meta.tags, scrub));
         let input = ProvisionalHeaderInput {
             project_id,
             rum_application_id,
-            scrubbed_tags: scrubbed_tags.as_ref(),
+            scrubbed_tags: tags.as_ref(),
             capture_user_identity,
             sample_percentage,
             encryption_secret,
