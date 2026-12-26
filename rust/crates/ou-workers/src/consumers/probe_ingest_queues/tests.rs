@@ -23,6 +23,7 @@ use crate::queues::QueueName;
 use crate::runtime::{WorkerConfig, WorkerRuntime};
 use crate::test_helpers::{seed_row, test_deps};
 use ou_model_hooks::xcp_ng_events::XcpNgProbeEventsQueue;
+use ou_telemetry::otlp_codec::OtlpMetricsRequest;
 
 #[test]
 fn probe_ingest_raw_queues_has_all_16_entries() {
@@ -125,6 +126,17 @@ impl TelemetryImporter for RecordingTelemetryImporter {
             guard.push((project_id, source_id.to_string(), payload.clone()));
         }
         Ok(1)
+    }
+
+    async fn import_decoded_metrics(
+        &self,
+        project_id: Uuid,
+        source_id: &str,
+        request: &OtlpMetricsRequest,
+        _bytes: u64,
+    ) -> Result<usize, String> {
+        self.import_metrics(project_id, source_id, &json!(request))
+            .await
     }
 
     async fn import_logs(

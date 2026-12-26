@@ -8,6 +8,7 @@ use crate::executors::support::{ExecutorDeps, TelemetryImporter};
 use crate::test_helpers::{seed_row, test_deps};
 use async_trait::async_trait;
 use ou_config::EnvSource;
+use ou_telemetry::decode_budget;
 use ou_telemetry::otlp_codec::{OtlpLogsRequest, OtlpMetricsRequest, OtlpResource};
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -15,6 +16,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 pub(super) type TestResult = Result<(), Box<dyn Error>>;
@@ -208,18 +210,16 @@ impl Site {
         record: Uuid,
         with: Value,
     ) -> TestResult {
-        let id_field = match kind {
-            HostCollection => "hostId",
-            VmwareCollection => "vmwareVCenterId",
-            StorageArrayCollection => "storageArrayConnectionId",
-            _ => "openStackCloudId",
-        };
-        let report = json!({
-            (id_field): record, "settingsVersion": SETTINGS,
-            "status": "Succeeded", "succeeded": true,
-            "resourceMetrics": [reading_of(&[("dell.powermax.symmetrix_id", "000197900123")])],
-        });
-        let report = merged(vec![report, with]);
+        let mut report = report_of(kind, record, with);
+        for field in ["resourceMetrics", "resourceLogs"] {
+            if let Some(list) = report.get_mut(field).filter(|sent| sent.is_array()) {
+                *list = Value::String(list.to_string());
+            }
+        }
+        self.take(probe, kind, report).await
+    }
+
+    async fn take(&self, probe: Uuid, kind: ProbeIngestQueueKind, report: Value) -> TestResult {
         ProbeIngestQueueConsumer::new(self.deps.clone(), kind)
             .process_payload(&json!({ "probeId": probe, "collection": report }))
             .await?;
@@ -244,6 +244,22 @@ impl Site {
     pub(super) fn metrics(&self) -> Vec<(Uuid, String, Value)> {
         std::mem::take(&mut *self.imports.metrics.lock())
     }
+}
+
+/// A report of `record`, with the settings it has and one reading but for what `with` says.
+fn report_of(kind: ProbeIngestQueueKind, record: Uuid, with: Value) -> Value {
+    let id_field = match kind {
+        HostCollection => "hostId",
+        VmwareCollection => "vmwareVCenterId",
+        StorageArrayCollection => "storageArrayConnectionId",
+        _ => "openStackCloudId",
+    };
+    let report = json!({
+        (id_field): record, "settingsVersion": SETTINGS,
+        "status": "Succeeded", "succeeded": true,
+        "resourceMetrics": [reading_of(&[("dell.powermax.symmetrix_id", "000197900123")])],
+    });
+    merged(vec![report, with])
 }
 
 fn table_of(kind: ProbeIngestQueueKind) -> &'static str {
@@ -364,6 +380,55 @@ async fn what_a_probe_read_is_stored_under_the_name_it_has_in_oneuptime() -> Tes
         );
         assert_eq!(site.imports(), [expected], "{kind:?}");
     }
+    Ok(())
+}
+
+/// The job that an earlier build queued has the readings as values.
+#[tokio::test]
+async fn a_report_that_waited_while_the_server_was_updated_is_stored_alike() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let array = [("dell.powermax.symmetrix_id", "000197900123")];
+    let with = json!({
+        "resourceMetrics": [reading_of(&array), reading_of(&array)],
+        "resourceLogs": [log_of(&array)],
+    });
+    for kind in KINDS {
+        let record = site.record(kind, json!({})).await?;
+        site.report(site.probe, kind, record, with.clone()).await?;
+        let stored = site.imports();
+        let resources: Vec<usize> = stored.iter().map(|import| import.3.len()).collect();
+        assert_eq!(resources, [2, 1], "{kind:?}");
+        let former = report_of(kind, record, with.clone());
+        site.take(site.probe, kind, former).await?;
+        assert_eq!(site.imports(), stored, "{kind:?}");
+    }
+    Ok(())
+}
+
+/// Nothing else that the probes report waits with it.
+#[tokio::test]
+async fn the_readings_of_a_large_report_are_decoded_once_there_is_memory_for_them() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let vcenter = site.record(VmwareCollection, json!({})).await?;
+    let budget = decode_budget::global();
+    let others = budget.acquire(budget.max_bytes(), None).await?;
+    let note = "a".repeat(1024 * 1024);
+    let large = json!({ "resourceMetrics": [reading_of(&[("note", &note)])] });
+    let mut job = Box::pin(site.report(site.probe, VmwareCollection, vcenter, large));
+    let waits = tokio::time::timeout(Duration::from_millis(300), &mut job).await;
+    assert!(waits.is_err());
+    assert_eq!(site.imports(), []);
+    site.report(site.probe, VmwareCollection, vcenter, json!({}))
+        .await?;
+    assert_eq!(site.imports().len(), 1);
+    drop(others);
+    job.await?;
+    assert_eq!(site.imports().len(), 1);
+    assert_eq!(budget.in_flight_bytes(), 0);
     Ok(())
 }
 
