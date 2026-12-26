@@ -65,7 +65,7 @@ async fn monitors_mod_covers_device_ping_icmp_fallback_and_status_code_range_par
     assert_eq!(extract_port(Some(&json!({"value": "8080"}))), Some(8080));
     assert_eq!(extract_port(Some(&json!({"value": 8443}))), Some(8443));
 
-    // 2. MonitorExecutor ping_host_for_device & check_device_reachability with ICMP TCP fallback!
+    // 2. MonitorExecutor check_device_reachability with ICMP TCP fallback!
     let tcp_l = TcpListener::bind("127.0.0.1:0").await?;
     let tcp_port = tcp_l.local_addr()?.port();
     let accept_task = tokio::spawn(async move {
@@ -98,28 +98,13 @@ async fn monitors_mod_covers_device_ping_icmp_fallback_and_status_code_range_par
     executor.icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(tcp_port);
     executor.icmp.decide_at_start(&executor.online_check).await;
 
-    // Invalid host on both helpers
-    let bad_p = executor
-        .ping_host_for_device("", Duration::from_millis(500))
-        .await;
-    assert_eq!(bad_p.is_reachable, Some(false));
+    // Invalid host
     let (bad_r, bad_pr) = executor
         .check_device_reachability("", Duration::from_millis(500))
         .await;
     assert!(!bad_r.is_online && bad_pr.is_none());
 
-    // Native ping_host_for_device on healthy IcmpCapability (exercises native PingCheck path!)
-    let native_exec = MonitorExecutor::from_config(&cfg);
-    let native_ping = native_exec
-        .ping_host_for_device("127.0.0.1", Duration::from_secs(1))
-        .await;
-    assert!(native_ping.packets_sent > 0 || native_ping.is_reachable.is_some());
-
     // TCP fallback against listening port (IP literal & DNS localhost)
-    let ok_p = executor
-        .ping_host_for_device("127.0.0.1", Duration::from_secs(1))
-        .await;
-    assert_eq!(ok_p.is_reachable, Some(true));
     let (ok_r_ip, _) = executor
         .check_device_reachability("127.0.0.1", Duration::from_secs(1))
         .await;
@@ -137,14 +122,16 @@ async fn monitors_mod_covers_device_ping_icmp_fallback_and_status_code_range_par
     for (port, is_there) in [(closed.port(), true), (silent.local_addr()?.port(), false)] {
         executor.icmp = IcmpCapability::looking_at(Vec::new()).with_fallback_port(port);
         executor.icmp.decide_at_start(&executor.online_check).await;
-        let pinged = executor
-            .ping_host_for_device("127.0.0.1", Duration::from_millis(500))
-            .await;
-        assert_eq!(pinged.is_reachable, Some(is_there));
-        let (reached, _) = executor
+        let (reached, packets) = executor
             .check_device_reachability("127.0.0.1", Duration::from_millis(500))
             .await;
         assert_eq!(reached.is_online, is_there);
+        // A connection measures no round trip of a ping, and no loss (#18715).
+        let measured = (reached.avg_rtt_ms, reached.packet_loss_percent);
+        assert_eq!(measured, (None, None), "{reached:?}");
+        let counted = (reached.packets_sent, reached.packets_received);
+        assert_eq!(counted, (None, None), "{reached:?}");
+        assert_eq!(packets, None);
         // The server hears that this was no ping, and so does who asks for one.
         let reached = json!(reached);
         assert_eq!(reached["pingFallback"]["port"], port, "{reached}");

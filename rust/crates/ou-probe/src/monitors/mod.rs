@@ -310,88 +310,6 @@ impl MonitorExecutor {
         self.icmp.status()
     }
 
-    /// Runs a ping reachability check against `host` using the executor's configured ping program
-    /// (or TCP port-80 fallback if ICMP is unavailable). Used by network-device polling & diagnostics.
-    pub async fn ping_host_for_device(
-        &self,
-        host: &str,
-        timeout: Duration,
-    ) -> crate::wire::PingMonitorResponse {
-        let Some(target) = PingTarget::new(host) else {
-            return crate::wire::PingMonitorResponse {
-                packets_sent: 0,
-                packets_received: 0,
-                packet_loss_percent: 100.0,
-                min_round_trip_time_in_ms: None,
-                avg_round_trip_time_in_ms: None,
-                max_round_trip_time_in_ms: None,
-                jitter_in_ms: None,
-                is_reachable: Some(false),
-                failure_cause: Some(format!("\"{host}\" is not a valid hostname or IP address.")),
-            };
-        };
-        let resolver = self.target_resolver(None);
-        if self.icmp.is_fallback_active() {
-            let port = self.icmp.fallback_port();
-            let out = check_port_with_resolver(
-                resolver.as_ref(),
-                target.address(),
-                port,
-                timeout,
-                0,
-                AlsoAnswers::Refusal,
-            )
-            .await;
-            return crate::wire::PingMonitorResponse {
-                packets_sent: 1,
-                packets_received: u32::from(out.is_online),
-                packet_loss_percent: if out.is_online { 0.0 } else { 100.0 },
-                min_round_trip_time_in_ms: out.response_time_in_ms,
-                avg_round_trip_time_in_ms: out.response_time_in_ms,
-                max_round_trip_time_in_ms: out.response_time_in_ms,
-                jitter_in_ms: Some(0.0),
-                is_reachable: Some(out.is_online),
-                failure_cause: (!out.is_online && !out.failure_cause.is_empty())
-                    .then_some(out.failure_cause),
-            };
-        }
-        let check = PingCheck {
-            program: &self.ping_program,
-            resolver: Some(resolver.as_ref()),
-            timeout,
-            retries: 0,
-            monitor_id: None,
-            online_check: None,
-        };
-        match ping(&target, check).await {
-            Some(out) => out
-                .ping_response
-                .unwrap_or(crate::wire::PingMonitorResponse {
-                    packets_sent: 5,
-                    packets_received: if out.is_online { 5 } else { 0 },
-                    packet_loss_percent: if out.is_online { 0.0 } else { 100.0 },
-                    min_round_trip_time_in_ms: out.response_time_in_ms,
-                    avg_round_trip_time_in_ms: out.response_time_in_ms,
-                    max_round_trip_time_in_ms: out.response_time_in_ms,
-                    jitter_in_ms: None,
-                    is_reachable: Some(out.is_online),
-                    failure_cause: (!out.is_online && !out.failure_cause.is_empty())
-                        .then_some(out.failure_cause),
-                }),
-            None => crate::wire::PingMonitorResponse {
-                packets_sent: 0,
-                packets_received: 0,
-                packet_loss_percent: 100.0,
-                min_round_trip_time_in_ms: None,
-                avg_round_trip_time_in_ms: None,
-                max_round_trip_time_in_ms: None,
-                jitter_in_ms: None,
-                is_reachable: Some(false),
-                failure_cause: Some("Ping could not be executed".to_string()),
-            },
-        }
-    }
-
     /// Returns whether ICMP fallback (TCP port probe) is currently active.
     pub(crate) fn is_icmp_fallback_active(&self) -> bool {
         self.icmp.is_fallback_active()
@@ -505,33 +423,20 @@ impl MonitorExecutor {
             let resolved_host = resolved_address
                 .as_ref()
                 .map(|_| target.address().to_string());
-            let packets_sent = 1u32;
-            let packets_received = u32::from(out.is_online);
-            let packet_loss_percent = if out.is_online { 0.0 } else { 100.0 };
-            let ping_resp = PingMonitorResponse {
-                packets_sent,
-                packets_received,
-                packet_loss_percent,
-                min_round_trip_time_in_ms: out.response_time_in_ms,
-                avg_round_trip_time_in_ms: out.response_time_in_ms,
-                max_round_trip_time_in_ms: out.response_time_in_ms,
-                jitter_in_ms: Some(0.0),
-                is_reachable: Some(out.is_online),
-                failure_cause: failure.clone(),
-            };
+            // A connection measures nothing of a ping.
             return (
                 DeviceReachabilityCheck {
                     is_online: out.is_online,
-                    avg_rtt_ms: out.response_time_in_ms,
-                    packet_loss_percent: Some(packet_loss_percent),
+                    avg_rtt_ms: None,
+                    packet_loss_percent: None,
                     failure_cause: failure,
                     resolved_host,
                     resolved_address,
-                    packets_sent: Some(packets_sent),
-                    packets_received: Some(packets_received),
+                    packets_sent: None,
+                    packets_received: None,
                     ping_fallback: Some(self.icmp.ping_fallback()),
                 },
-                Some(ping_resp),
+                None,
             );
         }
         let resolver = PinnedHostResolver(permitted_ips);
