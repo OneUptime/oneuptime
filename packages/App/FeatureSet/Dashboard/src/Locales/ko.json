@@ -10929,6 +10929,7 @@
   "Containers Paused": "Containers Paused",
   "Containers Running": "Containers Running",
   "Containers Stopped": "Containers Stopped",
+  "Containers left to the next scan, which starts with them: {{count}} of {{total}}.": "다음 스캔으로 넘긴 컨테이너: {{total}}개 중 {{count}}개. 다음 스캔은 이 컨테이너부터 시작합니다.",
   "Containers may add only the capabilities the Baseline policy lists, such as NET_BIND_SERVICE or CHOWN.": "컨테이너는 NET_BIND_SERVICE나 CHOWN처럼 Baseline 정책에 나열된 케이퍼빌리티만 추가할 수 있습니다.",
   "Containers must be required to run as a user other than root.": "컨테이너는 반드시 root가 아닌 사용자로 실행되도록 설정해야 합니다.",
   "Containers must drop ALL capabilities, and may add back only NET_BIND_SERVICE.": "컨테이너는 모든 케이퍼빌리티(ALL)를 제거해야 하며, 다시 추가할 수 있는 케이퍼빌리티는 NET_BIND_SERVICE뿐입니다.",
