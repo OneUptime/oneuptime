@@ -176,6 +176,14 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     ) -> Result<Option<IncidentVideoCallRecord>, DomainError>;
     /// Upserts a video call.
     async fn upsert_video_call(&self, call: IncidentVideoCallRecord) -> Result<(), DomainError>;
+    /// Keeps what was decided about the root cause that OneUptime AI suggests from a call, and by
+    /// whom and when, unless it is undone. `false` when the call suggests none any more.
+    async fn review_suggested_root_cause(
+        &self,
+        call_id: &str,
+        decision: RootCauseSuggestionStatus,
+        reviewed: Option<(DateTime<Utc>, Option<String>)>,
+    ) -> Result<bool, DomainError>;
 
     /// Lists affected resources in a project.
     async fn list_affected_resources(
@@ -788,6 +796,26 @@ impl IncidentsStore for InMemoryIncidentsStore {
         call.incident_id = call.incident_id.to_lowercase();
         self.video_calls.write().insert(call.id.clone(), call);
         Ok(())
+    }
+
+    async fn review_suggested_root_cause(
+        &self,
+        call_id: &str,
+        decision: RootCauseSuggestionStatus,
+        reviewed: Option<(DateTime<Utc>, Option<String>)>,
+    ) -> Result<bool, DomainError> {
+        let mut calls = self.video_calls.write();
+        let Some(call) = calls
+            .get_mut(&call_id.to_lowercase())
+            .filter(|call| call.root_cause_suggestion_status.is_some())
+        else {
+            return Ok(false);
+        };
+        let (at, by) = reviewed.unzip();
+        call.root_cause_suggestion_status = Some(decision);
+        call.root_cause_suggestion_reviewed_at = at;
+        call.root_cause_suggestion_reviewed_by_user_id = by.flatten();
+        Ok(true)
     }
 
     async fn list_affected_resources(

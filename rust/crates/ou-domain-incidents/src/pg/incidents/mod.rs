@@ -591,6 +591,16 @@ impl IncidentsStore for PgIncidentsStore {
         self.upsert_video_call_impl(call).await
     }
 
+    async fn review_suggested_root_cause(
+        &self,
+        call_id: &str,
+        decision: RootCauseSuggestionStatus,
+        reviewed: Option<(DateTime<Utc>, Option<String>)>,
+    ) -> Result<bool, DomainError> {
+        self.review_suggested_root_cause_impl(call_id, decision, reviewed)
+            .await
+    }
+
     async fn list_affected_resources(
         &self,
         project_id: &str,
