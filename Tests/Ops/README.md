@@ -1805,6 +1805,15 @@ template, finds the ones with an `enterprise` stage (using the same line test
 as `build_docker_images.sh`, cross-checked against the stage parser) and
 asserts that set equals `ENTERPRISE_IMAGES`, which bash reads from the script.
 
+### `BundledOpenSsl.test.js`
+
+OneUptime's own programs make their TLS connections with an OpenSSL compiled
+into them, which is no package of an image: syft does not see it, and no scan
+would know of a vulnerability in it. `Scripts/Security/AddBundledOpenSsl.js`
+adds it to the SBOMs of the Vulnerability gate and of a release. The suite holds
+it to the version `rust/Cargo.lock` has, and to every image that has a program
+of `rust/`.
+
 ### `KubernetesAgentOpenShiftAdmission.test.js`
 
 KinD has no SCCs, and `helm install` on OpenShift succeeds whatever the chart

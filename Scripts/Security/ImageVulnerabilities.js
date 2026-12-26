@@ -75,6 +75,7 @@ const childProcess = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { LOCKFILE, bundledOpenSsl } = require("./AddBundledOpenSsl");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const DEFAULT_REPOSITORY = "OneUptime/oneuptime";
@@ -194,6 +195,7 @@ const BUILD_TARGETS = Object.freeze({
 
 const ID_PATTERN = /^[A-Za-z][A-Za-z0-9._:-]{2,80}$/;
 const OS_PACKAGE_TYPES = ["apk", "deb", "rpm"];
+const BUNDLED_OPENSSL = "bundled:openssl";
 const INSTALL_COMMAND =
   /\b(apk add|apt-get install|apt install|dnf install|yum install|microdnf install)\b/;
 
@@ -746,8 +748,9 @@ function classify(findings, exceptions, today) {
  * (its binary is /oneuptime-infrastructure-agent, and .exe on Windows: one
  * upgrade either way), the binary that holds a Go module (all of
  * /otelcol-contrib's modules are fixed by one newer collector), the source
- * package of an OS package (libssl3 and libcrypto3 by one openssl), or the
- * package itself.
+ * package of an OS package (libssl3 and libcrypto3 by one openssl), the
+ * OpenSSL compiled into OneUptime's own programs, for which Grype has no type
+ * of package, or the package itself.
  */
 function groupKey(finding) {
   if (finding.image === INFRASTRUCTURE_AGENT) {
@@ -761,6 +764,9 @@ function groupKey(finding) {
   }
   if (OS_PACKAGE_TYPES.includes(finding.type)) {
     return `${finding.type}:${finding.upstream || finding.package}`;
+  }
+  if (finding.type === "UnknownPackage" && finding.package === "openssl") {
+    return BUNDLED_OPENSSL;
   }
   return `${finding.type || "package"}:${finding.package}`;
 }
@@ -914,6 +920,9 @@ function groupTitle(group) {
   if (group.kind === "agent") {
     return "Security: upgrade the infrastructure agent's Go dependencies";
   }
+  if (group.key === BUNDLED_OPENSSL) {
+    return "Security: upgrade the OpenSSL compiled into OneUptime's own programs";
+  }
   const name = group.name.replace(/[^A-Za-z0-9._/:+~-]/g, "").slice(0, 80);
   return `Security: upgrade ${name || "a package"} in the ${listOf(group.images)} image${group.images.length === 1 ? "" : "s"}`;
 }
@@ -921,6 +930,9 @@ function groupTitle(group) {
 function groupHeading(group) {
   if (group.kind === "agent") {
     return `the infrastructure agent's Go dependencies (${code(SOURCES[INFRASTRUCTURE_AGENT])})`;
+  }
+  if (group.key === BUNDLED_OPENSSL) {
+    return `the OpenSSL compiled into OneUptime's own programs, in ${listOf(group.images)}`;
   }
   const what =
     group.kind === "binary"
@@ -1062,6 +1074,12 @@ function hintLines(text, group) {
 }
 
 function sourceHints(group, { root = REPO_ROOT } = {}) {
+  if (group.key === BUNDLED_OPENSSL) {
+    const lock = fs.readFileSync(path.join(root, LOCKFILE), "utf8");
+    const { line } = bundledOpenSsl(lock);
+    const text = `openssl-src, ${lock.split(/\r?\n/)[line - 1]}`;
+    return [{ file: LOCKFILE, named: [{ line, text }], bases: [] }];
+  }
   return unique(
     group.images
       .map((image) => {
@@ -1134,7 +1152,8 @@ function vulnerabilityTable(group) {
 /*
  * How to check an upgrade on one's own machine, for one image of a group.
  */
-function checkCommands(image) {
+function checkCommands(group) {
+  const image = group.images[0];
   if (image === INFRASTRUCTURE_AGENT) {
     return [
       "cd agents/InfrastructureAgent",
@@ -1150,7 +1169,13 @@ function checkCommands(image) {
   return [
     "npm run prerun   # renders each Dockerfile from its Dockerfile.tpl",
     `docker build${target} -t oneuptime-check:${image} -f ${dockerfile} .`,
-    `grype oneuptime-check:${image} --only-fixed --fail-on high`,
+    ...(group.key === BUNDLED_OPENSSL
+      ? [
+          `syft oneuptime-check:${image} --output cyclonedx-json=${image}.cdx.json`,
+          `node Scripts/Security/AddBundledOpenSsl.js ${image} ${image}.cdx.json`,
+          `grype sbom:${image}.cdx.json --only-fixed --fail-on high`,
+        ]
+      : [`grype oneuptime-check:${image} --only-fixed --fail-on high`]),
   ];
 }
 
@@ -1188,6 +1213,9 @@ function exceptionTemplate(group, { issueUrl, expires }) {
   });
 }
 
+const UPDATE_OPENSSL =
+  "`cargo update -p openssl-src` in `rust/`, then the same version in `ee/Rust/Cargo.lock` (`Scripts/GHA/check_ee_rust_lock.sh` says how)";
+
 function fixSteps(group) {
   const images = group.images.filter((image) => {
     return image !== INFRASTRUCTURE_AGENT;
@@ -1205,13 +1233,22 @@ function fixSteps(group) {
             : ""
         } fixes them.`
       : "";
+  const upgrade =
+    group.key === BUNDLED_OPENSSL
+      ? [
+          `1. Take an \`openssl-src\` with a fixed version of the table, which is the number after its \`+\`: ${UPDATE_OPENSSL}.`,
+          "2. Raise the lowest version that the test in `rust/crates/ou-tls/src/level.rs` takes, and run `cargo test -p ou-tls`: it connects to servers of every kind.",
+        ]
+      : [
+          `1. Upgrade what the lines above pin to a version that has the fixed versions in the table: a newer base image, binary or package.${goBinary}`,
+          "2. Change what the Ops tests keep in step with it (`IronBank/`, `.oss-scanner/`): `cd Tests/Ops && npx jest IronBank OssScannerImage` names what you missed.",
+        ];
   return [
-    `1. Upgrade what the lines above pin to a version that has the fixed versions in the table: a newer base image, binary or package.${goBinary}`,
-    "2. Change what the Ops tests keep in step with it (`IronBank/`, `.oss-scanner/`): `cd Tests/Ops && npx jest IronBank OssScannerImage` names what you missed.",
+    ...upgrade,
     `3. Check it on your machine${images.length > 1 ? ` (here for ${images[0]}; the same for ${listOf(images.slice(1))})` : ""}:`,
     "",
     "   ```bash",
-    ...checkCommands(group.images[0]).map((line) => {
+    ...checkCommands(group).map((line) => {
       return `   ${line}`;
     }),
     "   ```",
@@ -1361,7 +1398,7 @@ function renderGate(result, options) {
       "",
       "Fix it in the release branch like any red check (RELEASING.md, step 5):",
       "",
-      `1. Upgrade what the lines above pin to a version that has the fixed versions (a newer base image, binary or package), and what the Ops tests keep in step with it (\`IronBank/\`, \`.oss-scanner/\`).`,
+      `1. Upgrade what the lines above pin to a version that has the fixed versions (a newer base image, binary or package), and what the Ops tests keep in step with it (\`IronBank/\`, \`.oss-scanner/\`). For the OpenSSL compiled into OneUptime's own programs: ${UPDATE_OPENSSL}.`,
       `2. Or, when no release of it has the fix yet, accept it until a date at most ${MAX_EXCEPTION_DAYS} days ahead in ${code(EXCEPTIONS_FILE)}, with the reason and, if there is one, the issue that tracks it. That file's header (Scripts/Security/ImageVulnerabilities.js) says how.`,
       "",
     );
@@ -2290,6 +2327,7 @@ module.exports = {
   renderGate,
   renderIssue,
   reportTarget,
+  sourceHints,
   syncIssues,
   versionCore,
 };
