@@ -155,5 +155,18 @@
   "Unable to play video.": "Kan video niet afspelen.",
   "Open video": "Video openen",
   "[video: {{alt}}]": "[video: {{alt}}]",
-  "[video]": "[video]"
+  "[video]": "[video]",
+  "All": "Alle",
+  "All arrays": "Alle arrays",
+  "All clouds": "Alle clouds",
+  "All clusters": "Alle clusters",
+  "All hosts": "Alle hosts",
+  "All pools": "Alle pools",
+  "All vCenters": "Alle vCenters",
+  "Loading…": "Laden…",
+  "No matches found": "Geen overeenkomsten gevonden",
+  "No options available": "Geen opties beschikbaar",
+  "Search values": "Waarden zoeken",
+  "{{count}} selected": "{{count}} geselecteerd",
+  "{{count}} selected_one": "{{count}} geselecteerd"
 }

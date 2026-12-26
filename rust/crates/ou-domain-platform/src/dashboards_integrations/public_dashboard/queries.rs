@@ -12,7 +12,7 @@ use ou_model_hooks::metric_name::stored_metric_name;
 /// What the picker of one of the dashboard's Telemetry Attribute variables offers
 /// (`/attribute-values`): the values its team is offered. The dashboard's own variables name the
 /// attributes and the kinds of resource that are answered, and nothing else a visitor sends
-/// changes what is read.
+/// changes what is read: what they type (`searchText`) is looked up in what was read.
 pub(in super::super) async fn dashboard_attribute_values(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -48,6 +48,9 @@ pub(in super::super) async fn dashboard_attribute_values(
         req_body.get("resourceScope"),
     )?;
 
+    let search = req_body.get("searchText").and_then(Value::as_str);
+    let search = search.map(str::trim).unwrap_or_default();
+
     let mut values: Vec<String> = Vec::new();
     if let Some(ch) = state.store.clickhouse_client() {
         values = state
@@ -57,6 +60,7 @@ pub(in super::super) async fn dashboard_attribute_values(
                 &dash.project_id,
                 attribute_key,
                 resource_scope.as_deref(),
+                search,
                 state.config.now(),
             )
             .await

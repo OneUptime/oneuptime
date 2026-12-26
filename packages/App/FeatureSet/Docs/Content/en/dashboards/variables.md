@@ -57,7 +57,7 @@ The **Source** decides where a variable's values come from, and which widgets fo
 
 ### Telemetry Attribute
 
-Set the **Attribute Key**, such as `service.name`, `host.name` or `k8s.namespace.name`; the field suggests the keys your telemetry carries. The picker offers up to 100 values of that key, read from your metrics of the past day, so a new service shows up in it without you editing the dashboard.
+Set the **Attribute Key**, such as `service.name`, `host.name` or `k8s.namespace.name`; the field suggests the keys your telemetry carries. The picker offers the values of that key, read from your metrics of the past day, so a new service shows up in it without you editing the dashboard. It lists the first 100 by name; type a part of a name to find the others.
 
 This is the most common source, because it needs no list of its own: the values are the ones you already send.
 

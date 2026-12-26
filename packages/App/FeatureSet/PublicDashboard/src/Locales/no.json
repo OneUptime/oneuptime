@@ -155,5 +155,18 @@
   "Unable to play video.": "Kan ikke spille av videoen.",
   "Open video": "Åpne video",
   "[video: {{alt}}]": "[video: {{alt}}]",
-  "[video]": "[video]"
+  "[video]": "[video]",
+  "All": "Alle",
+  "All arrays": "Alle arrayer",
+  "All clouds": "Alle skyer",
+  "All clusters": "Alle klynger",
+  "All hosts": "Alle verter",
+  "All pools": "Alle pooler",
+  "All vCenters": "Alle vCenter",
+  "Loading…": "Laster inn…",
+  "No matches found": "Ingen treff",
+  "No options available": "Ingen tilgjengelige alternativer",
+  "Search values": "Søk i verdier",
+  "{{count}} selected": "{{count}} valgt",
+  "{{count}} selected_one": "{{count}} valgt"
 }

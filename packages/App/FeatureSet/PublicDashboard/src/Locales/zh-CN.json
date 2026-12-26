@@ -155,5 +155,18 @@
   "Unable to play video.": "无法播放视频。",
   "Open video": "打开视频",
   "[video: {{alt}}]": "[视频：{{alt}}]",
-  "[video]": "[视频]"
+  "[video]": "[视频]",
+  "All": "全部",
+  "All arrays": "全部阵列",
+  "All clouds": "全部云",
+  "All clusters": "全部集群",
+  "All hosts": "所有主机",
+  "All pools": "全部资源池",
+  "All vCenters": "所有 vCenter",
+  "Loading…": "加载中…",
+  "No matches found": "未找到匹配项",
+  "No options available": "没有可用选项",
+  "Search values": "搜索值",
+  "{{count}} selected": "已选择 {{count}} 项",
+  "{{count}} selected_one": "已选择 {{count}} 项"
 }

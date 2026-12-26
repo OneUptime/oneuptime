@@ -434,6 +434,19 @@ describe("Public Dashboard localized toolbar and LanguageSwitcher", () => {
       "Exit Full Screen",
       "Untitled Dashboard",
       "Switch language",
+      // The picker of a variable.
+      "All",
+      "All arrays",
+      "All clouds",
+      "All clusters",
+      "All hosts",
+      "All pools",
+      "All vCenters",
+      "Loading…",
+      "No matches found",
+      "No options available",
+      "Search values",
+      "{{count}} selected",
     ];
 
     for (const file of files) {

@@ -57,7 +57,7 @@ For å endre eller fjerne en variabel senere åpner du dialogen igjen: endre fel
 
 ### Telemetry Attribute
 
-Angi **Attributtnøkkel**, for eksempel `service.name`, `host.name` eller `k8s.namespace.name`; feltet foreslår nøklene telemetrien din har. Velgeren tilbyr opptil 100 verdier for den nøkkelen, lest fra målingene dine fra det siste døgnet, så en ny tjeneste dukker opp i den uten at du redigerer dashbordet.
+Angi **Attributtnøkkel**, for eksempel `service.name`, `host.name` eller `k8s.namespace.name`; feltet foreslår nøklene telemetrien din har. Velgeren tilbyr verdiene for den nøkkelen, lest fra målingene dine fra det siste døgnet, så en ny tjeneste dukker opp i den uten at du redigerer dashbordet. Den viser de første 100 etter navn; skriv en del av et navn for å finne de andre.
 
 Dette er den vanligste kilden, fordi den ikke trenger en egen liste: verdiene er de du allerede sender.
 

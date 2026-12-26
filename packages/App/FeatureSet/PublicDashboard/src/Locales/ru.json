@@ -155,5 +155,18 @@
   "Unable to play video.": "Не удалось воспроизвести видео.",
   "Open video": "Открыть видео",
   "[video: {{alt}}]": "[видео: {{alt}}]",
-  "[video]": "[видео]"
+  "[video]": "[видео]",
+  "All": "Все",
+  "All arrays": "Все массивы",
+  "All clouds": "Все облака",
+  "All clusters": "Все кластеры",
+  "All hosts": "Все хосты",
+  "All pools": "Все пулы",
+  "All vCenters": "Все vCenter",
+  "Loading…": "Загрузка…",
+  "No matches found": "Совпадений не найдено",
+  "No options available": "Нет доступных вариантов",
+  "Search values": "Поиск значений",
+  "{{count}} selected": "Выбрано: {{count}}",
+  "{{count}} selected_one": "Выбрано: {{count}}"
 }

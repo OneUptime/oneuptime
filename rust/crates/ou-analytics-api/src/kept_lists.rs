@@ -94,16 +94,30 @@ impl ReadWindow {
             SortedBy::Time => newest.saturating_sub(HOUR_MS),
             SortedBy::MetricName => newest.saturating_sub(1).div_euclid(DAY_MS) * DAY_MS,
         };
-        if newest_from <= self.start_ms {
+        self.newest_from(newest_from)
+    }
+
+    /// Its newest quarter of an hour at least, then the rest, for two reads of metric points side
+    /// by side. Points are sorted by metric, so a budget reaches those of the first metrics alone,
+    /// but a quarter of an hour of all of them: whoever reports all the time is in the first part.
+    pub(crate) fn newest_minutes_first(self, now_ms: i64) -> Vec<Self> {
+        let quarter_ago = self.end_ms.min(now_ms).saturating_sub(HOUR_MS / 4);
+        let step = Keep::Values.step_ms();
+        self.newest_from(quarter_ago.div_euclid(step) * step)
+    }
+
+    /// The part from `at_ms` on, then the one before it.
+    fn newest_from(self, at_ms: i64) -> Vec<Self> {
+        if at_ms <= self.start_ms {
             return vec![self];
         }
         vec![
             Self {
-                start_ms: newest_from,
+                start_ms: at_ms,
                 ..self
             },
             Self {
-                end_ms: newest_from,
+                end_ms: at_ms,
                 ..self
             },
         ]
@@ -190,6 +204,30 @@ impl<T> FoundList<T> {
         self.entries.extend(more.entries);
         self.is_complete &= more.is_complete;
         self
+    }
+}
+
+impl FoundList<String> {
+    /// The first of `texts` by name: `limit` at most, and no more than are kept, as everybody who
+    /// asks would read a list again that is not. It is complete where that leaves none out.
+    pub(crate) fn first_of(mut texts: Vec<String>, limit: usize) -> Self {
+        texts.sort_unstable();
+        texts.dedup();
+        // Around its entries a list has a few words of JSON.
+        let mut left = MAX_KEPT_BYTES - 100;
+        let fitting = texts.iter().take(limit).take_while(|text| {
+            let bytes = serde_json::to_string(text).map_or(usize::MAX, |json| json.len() + 1);
+            let is_fitting = bytes <= left;
+            left = left.saturating_sub(bytes);
+            is_fitting
+        });
+        let fitting = fitting.count();
+        let is_complete = fitting == texts.len();
+        texts.truncate(fitting);
+        Self {
+            entries: texts,
+            is_complete,
+        }
     }
 }
 
@@ -319,6 +357,60 @@ mod tests {
         ] {
             assert_eq!(asked.newest_first(sorted, NOW), parts, "{asked:?}");
         }
+    }
+
+    #[test]
+    fn metric_points_are_read_from_the_newest_minutes_and_from_the_rest() {
+        const MINUTE: i64 = 60_000;
+        // Two minutes after a step of five.
+        const NOW: i64 = 20_000 * DAY_MS + 62 * MINUTE;
+        let window = |start_ms: i64, end_ms: i64| ReadWindow { start_ms, end_ms };
+        let newest = 20_000 * DAY_MS + 45 * MINUTE;
+        for (asked, parts) in [
+            (
+                window(NOW - DAY_MS, NOW + 3 * MINUTE),
+                vec![
+                    window(newest, NOW + 3 * MINUTE),
+                    window(NOW - DAY_MS, newest),
+                ],
+            ),
+            // A range that ended before: its own last minutes.
+            (
+                window(0, 60 * MINUTE),
+                vec![window(45 * MINUTE, 60 * MINUTE), window(0, 45 * MINUTE)],
+            ),
+            (window(newest, NOW), vec![window(newest, NOW)]),
+            (window(NOW, NOW + DAY_MS), vec![window(NOW, NOW + DAY_MS)]),
+        ] {
+            assert_eq!(asked.newest_minutes_first(NOW), parts, "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_is_cut_to_what_is_kept_of_it() {
+        let first = |texts: &[&str], limit: usize| {
+            let texts = texts.iter().map(ToString::to_string).collect();
+            let list = FoundList::first_of(texts, limit);
+            (list.entries, list.is_complete)
+        };
+        let all = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(first(&["b", "a", "b"], 2), (all, true));
+        assert_eq!(first(&["b", "a"], 1), (vec!["a".to_string()], false));
+
+        // Quotes take two bytes each as JSON.
+        let long = (0..1_000).map(|n| format!("{n:04}{}", "\"".repeat(600)));
+        let list = FoundList::first_of(long.collect(), 1_000);
+        assert!(!list.is_complete);
+        assert_eq!(
+            list.entries.first().and_then(|text| text.get(..4)),
+            Some("0000")
+        );
+        let kept = serde_json::to_string(&Kept::Found(list)).map(|text| text.len());
+        let bytes = MAX_KEPT_BYTES - 2_000..=MAX_KEPT_BYTES;
+        assert!(
+            kept.as_ref().is_ok_and(|kept| bytes.contains(kept)),
+            "{kept:?}"
+        );
     }
 
     #[test]

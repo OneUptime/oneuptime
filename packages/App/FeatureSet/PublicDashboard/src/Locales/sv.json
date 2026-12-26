@@ -155,5 +155,18 @@
   "Unable to play video.": "Det går inte att spela upp videon.",
   "Open video": "Öppna video",
   "[video: {{alt}}]": "[video: {{alt}}]",
-  "[video]": "[video]"
+  "[video]": "[video]",
+  "All": "Alla",
+  "All arrays": "Alla arrayer",
+  "All clouds": "Alla moln",
+  "All clusters": "Alla kluster",
+  "All hosts": "Alla värdar",
+  "All pools": "Alla pooler",
+  "All vCenters": "Alla vCenter",
+  "Loading…": "Laddar…",
+  "No matches found": "Inga träffar hittades",
+  "No options available": "Inga tillgängliga alternativ",
+  "Search values": "Sök bland värden",
+  "{{count}} selected": "{{count}} valda",
+  "{{count}} selected_one": "{{count}} vald"
 }
