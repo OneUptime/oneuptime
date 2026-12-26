@@ -403,20 +403,10 @@ pub(in super::super) async fn template_change_start(
         status: "Queued".to_string(),
         settings,
         target_monitor_ids,
-        progress: None,
-        results: Vec::new(),
-        error: None,
-        stop_requested_at_ms: None,
-        is_template_deleted: false,
         auto_import_rule_id,
         auto_import_rule_name,
-        network_alert_policy_id: None,
-        network_alert_policy_name: None,
-        retry_of_change_id: None,
         created_at_ms: Some(now_ms),
-        started_at_ms: None,
-        completed_at_ms: None,
-        retry_count: 0,
+        ..MonitorTemplateChangeRecord::default()
     };
     state
         .store
@@ -753,20 +743,14 @@ pub(in super::super) async fn template_change_retry(
         status: "Queued".to_string(),
         settings: earlier.settings,
         target_monitor_ids: retry_ids,
-        progress: None,
-        results: Vec::new(),
-        error: None,
-        stop_requested_at_ms: None,
-        is_template_deleted: false,
         auto_import_rule_id: earlier.auto_import_rule_id,
         auto_import_rule_name: earlier.auto_import_rule_name,
         network_alert_policy_id: earlier.network_alert_policy_id,
         network_alert_policy_name: earlier.network_alert_policy_name,
         retry_of_change_id: Some(earlier.id),
         created_at_ms: Some(now_ms),
-        started_at_ms: None,
-        completed_at_ms: None,
         retry_count: earlier.retry_count.saturating_add(1),
+        ..MonitorTemplateChangeRecord::default()
     };
     state
         .store

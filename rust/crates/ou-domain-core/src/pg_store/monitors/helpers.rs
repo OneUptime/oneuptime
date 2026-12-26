@@ -12,7 +12,7 @@ use crate::state::{
 };
 use crate::DomainError;
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
 use std::collections::{HashMap, HashSet};
@@ -362,23 +362,12 @@ pub(super) fn change_from(row: &PgRow) -> Result<MonitorTemplateChangeRecord, sq
             .and_then(Value::as_bool)
             .unwrap_or(false),
     };
-    let results_val: Option<Value> = row.try_get("results")?;
-    let (results, is_template_deleted) = match results_val {
-        Some(Value::Object(map)) => {
-            let lines = map
-                .get("lines")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let deleted = map
-                .get("isTemplateDeleted")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            (lines, deleted)
-        }
-        Some(Value::Array(arr)) => (arr, false),
-        _ => (Vec::new(), false),
+    let results: Map<String, Value> = match row.try_get("results")? {
+        Some(Value::Object(results)) => results,
+        Some(lines @ Value::Array(_)) => Map::from_iter([("lines".to_string(), lines)]),
+        _ => Map::new(),
     };
+    let is_true = |key: &str| results.get(key) == Some(&Value::Bool(true));
     Ok(MonitorTemplateChangeRecord {
         id: row.try_get::<Uuid, _>("_id")?.to_string(),
         project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
@@ -394,14 +383,28 @@ pub(super) fn change_from(row: &PgRow) -> Result<MonitorTemplateChangeRecord, sq
             .map(str::to_string)
             .collect(),
         progress: row.try_get("progress")?,
-        results,
+        results: results
+            .get("lines")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
         error: row.try_get("error")?,
         stop_requested_at_ms: ms_of(row, "stopRequestedAt")?,
-        is_template_deleted,
+        is_template_deleted: is_true("isTemplateDeleted"),
         auto_import_rule_id: uuid_text(row, "networkDeviceAutoImportRuleId")?,
         auto_import_rule_name: row.try_get("networkDeviceAutoImportRuleName")?,
         network_alert_policy_id: uuid_text(row, "networkAlertPolicyId")?,
         network_alert_policy_name: row.try_get("networkAlertPolicyName")?,
+        is_auto_import_rule_pointed: is_true("isAutoImportRulePointed"),
+        auto_import_rule_monitors_left_count: results
+            .get("autoImportRuleMonitorsLeftCount")
+            .and_then(Value::as_u64)
+            .filter(|left| *left > 0),
+        auto_import_rule_error: results
+            .get("autoImportRuleError")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_string),
         retry_of_change_id: uuid_text(row, "retryOfChangeId")?,
         created_at_ms: ms_of(row, "createdAt")?,
         started_at_ms: ms_of(row, "startedAt")?,
