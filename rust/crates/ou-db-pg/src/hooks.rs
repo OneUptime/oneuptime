@@ -14,6 +14,7 @@ use crate::metadata::find_table;
 use crate::project_references::ProjectReferenceWrite;
 use crate::props::{DbError, InteractionProps};
 use crate::query::{extract_uuid, ScopePredicate};
+use crate::record_rows::RowWithRecord;
 use crate::service::{ListChanges, MovedRow, PgHooks, PgRow, PgService};
 use crate::writes_with_record::WritesWithRecord;
 use crate::written_rows::WrittenRowsListener;
@@ -25,6 +26,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Display;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -321,6 +324,59 @@ pub(crate) fn id_query(id: Uuid) -> Map<String, Value> {
     query
 }
 
+/// Why a step of a create failed.
+pub trait StepFailure: Display {
+    /// Whether what the step asked for was refused, as it would be at another try. Anything else
+    /// may pass.
+    fn is_refusal(&self) -> bool {
+        false
+    }
+}
+
+impl StepFailure for DbError {
+    fn is_refusal(&self) -> bool {
+        DbError::is_refusal(self)
+    }
+}
+
+impl StepFailure for sqlx::Error {}
+
+impl StepFailure for String {}
+
+/// Whether a step of a create failed and is left to do, once everything else is done.
+#[derive(Debug, Default)]
+pub struct StepsLeft(AtomicBool);
+
+impl StepsLeft {
+    /// Says that a step is left to do.
+    pub fn leave(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a step is left to do.
+    pub fn are_any(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Leaves a step that failed with `error`, unless what it asked for was refused: it would be
+    /// again.
+    pub fn leave_unless_refused(&self, error: &impl StepFailure) {
+        if !error.is_refusal() {
+            self.leave();
+        }
+    }
+
+    /// What a step gave, or `fallback` when it failed: its failure is logged as `message` says,
+    /// and the step is left to do, unless what it asked for was refused.
+    pub fn or_left<T>(&self, step: Result<T, impl StepFailure>, fallback: T, message: &str) -> T {
+        step.unwrap_or_else(|error| {
+            tracing::error!("{message}: {error}");
+            self.leave_unless_refused(&error);
+            fallback
+        })
+    }
+}
+
 /// A create as `on_before_create` leaves it, and what it carries forward (Node's `OnCreate`).
 #[derive(Debug)]
 #[non_exhaustive]
@@ -329,6 +385,10 @@ pub struct OnCreate {
     pub create_by: CreateBy,
     /// What the hook hands on to the create's later hooks.
     pub carry_forward: CarryForward,
+    /// Rows of other tables to write in the transaction that writes the record, which
+    /// `on_create_permitted` sets: the record is never there without them. `on_create_success`
+    /// has each announced ([`PgService::announce_create`]).
+    pub rows: Vec<RowWithRecord>,
     /// Whether the record starts the workflows that listen for a new one of its kind, once
     /// `on_create_success` returns: true unless that hook says otherwise (a Node service's
     /// `onTriggerWorkflow` that leaves a record out).
@@ -336,10 +396,13 @@ pub struct OnCreate {
     /// A job to queue in the transaction that writes the record, which `on_create_permitted`
     /// sets: the one that goes on with the create should its server stop.
     pub job: Option<JobWithRecord>,
-    /// Set on a create that goes on after its server stopped
+    /// Set on a create that goes on after its server stopped, or after a step of it failed
     /// ([`PgService::go_on_with_create`]), to what the hooks had handed on then: a step of
     /// `on_create_success` that is done already is not done again.
     pub resumed: Option<Value>,
+    /// Whether a step of the create failed and is left to do. A record whose `job` goes on with
+    /// its create has it done then.
+    pub steps_left: StepsLeft,
 }
 
 impl OnCreate {
@@ -353,9 +416,11 @@ impl OnCreate {
         Self {
             create_by,
             carry_forward,
+            rows: Vec::new(),
             starts_workflows: true,
             job: None,
             resumed: None,
+            steps_left: StepsLeft::default(),
         }
     }
 

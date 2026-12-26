@@ -1076,8 +1076,12 @@ pub fn kinds_ruled_on_create() -> impl Iterator<Item = &'static RuledResource> {
 /// its owner twin, run by `<Resource>Service.onCreateSuccess`, and by what ingest and discovery
 /// create): as OneUptime itself, the owners they add told when their rule says so. The labels
 /// come first, and the owner rules read the resource again, so an owner rule matches the labels
-/// a label rule added. Never fails the create: what goes wrong is logged, and what was added
-/// before it stays.
+/// a label rule added. They add what the resource does not have yet, so they can be applied again.
+///
+/// # Errors
+///
+/// The first thing that goes wrong, which is logged too: what was added before it stays, and the
+/// other rules are applied all the same.
 pub async fn apply_rules_to_new_resource(
     pool: &PgPool,
     service: &PgService,
@@ -1085,7 +1089,7 @@ pub async fn apply_rules_to_new_resource(
     kind: &'static RuledResource,
     project_id: Uuid,
     id: Uuid,
-) {
+) -> Result<(), DbError> {
     let scope = Scope {
         kind,
         project_id,
@@ -1093,6 +1097,7 @@ pub async fn apply_rules_to_new_resource(
         notify_owners: true,
         dashboard_url,
     };
+    let mut all_applied = Ok(());
     for action in [ResourceRuleAction::AddLabels, ResourceRuleAction::AddOwners] {
         if action == ResourceRuleAction::AddLabels && !kind.has_label_rules {
             continue;
@@ -1119,8 +1124,10 @@ pub async fn apply_rules_to_new_resource(
                 "Error applying {} {rules} rules: {error}",
                 kind.noun,
             );
+            all_applied = all_applied.and(Err(error));
         }
     }
+    all_applied
 }
 
 /// The rules of a kind of resource, applied as one is created through its table
@@ -1138,7 +1145,7 @@ impl ModelHooks for NewResourceRuleHooks {
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
+        on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         let read = |column: &str| {
@@ -1156,7 +1163,7 @@ impl ModelHooks for NewResourceRuleHooks {
             .or_else(|| ctx.service.primary_pool())
         {
             Some(pool) => {
-                apply_rules_to_new_resource(
+                let applied = apply_rules_to_new_resource(
                     pool,
                     ctx.service,
                     &self.dashboard_url,
@@ -1165,6 +1172,9 @@ impl ModelHooks for NewResourceRuleHooks {
                     id,
                 )
                 .await;
+                if let Err(error) = applied {
+                    on_create.steps_left.leave_unless_refused(&error);
+                }
             }
             None => tracing::error!(
                 %project_id,
@@ -1245,15 +1255,16 @@ impl NewResourceRules {
         };
         match self.service.primary_pool() {
             Some(pool) => {
-                apply_rules_to_new_resource(
+                let applied = apply_rules_to_new_resource(
                     pool,
                     &self.service,
                     &self.dashboard_url,
                     kind,
                     project_id,
                     id,
-                )
-                .await;
+                );
+                // What goes wrong is logged there.
+                let _ = applied.await;
             }
             None => tracing::error!(
                 %project_id,

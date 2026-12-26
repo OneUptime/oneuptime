@@ -15,6 +15,7 @@ mod calls_to_schedules_pg;
 mod chat_not_connected_pg;
 mod concurrency_locks_pg;
 mod cut_creates_pg;
+mod cut_monitors_pg;
 mod dashboard_feeds_notes_deletes_pg;
 mod data_alerts_pg;
 mod declared_from_alerts_pg;

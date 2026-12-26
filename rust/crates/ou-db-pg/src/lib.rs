@@ -63,6 +63,7 @@ pub mod read_replica;
 mod record_actor;
 mod record_memory;
 pub mod record_privacy;
+pub mod record_rows;
 pub mod rehash_on_use;
 mod related_columns;
 pub mod relation_id;
@@ -100,8 +101,8 @@ pub use bridge_custom::{backfill_incident_custom_field_variable_keys_on_pool, Br
 pub use create_scope::PendingRecord;
 pub use hooks::{
     CarryForward, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext,
-    HookRegistryError, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy,
-    WriteStep,
+    HookRegistryError, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry,
+    StepFailure, StepsLeft, UpdateBy, WriteStep,
 };
 pub use labelled_references::LabelJoin;
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};

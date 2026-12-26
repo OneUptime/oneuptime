@@ -190,7 +190,11 @@ fn text<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
 
 /// Whether the job of a kind of record is queued with the record and goes on with its create.
 const fn goes_on_with_create(record: WorkspaceEventType) -> bool {
-    timeline_of(record).is_some() || matches!(record, WorkspaceEventType::ScheduledMaintenance)
+    timeline_of(record).is_some()
+        || matches!(
+            record,
+            WorkspaceEventType::ScheduledMaintenance | WorkspaceEventType::Monitor
+        )
 }
 
 /// Who created a record whose job does not say, as its row has it: OneUptime itself, an API key or

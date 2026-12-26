@@ -322,7 +322,8 @@ impl SloMonitors {
     }
 
     /// Settles whether each SLO of its project has the monitor `monitor_id` by its rules
-    /// (`syncSlosForMonitor`): only this monitor's place is in question.
+    /// (`syncSlosForMonitor`): only this monitor's place is in question. One SLO that fails does
+    /// not stop the others, and is the answer once they are done.
     pub async fn sync_monitor(
         &self,
         service: &PgService,
@@ -365,6 +366,7 @@ impl SloMonitors {
             .collect();
 
         let mut changes = Vec::new();
+        let mut all_synced = Ok(());
         let mut asked: BTreeSet<String> = rules_of.keys().cloned().collect();
         // An older server may have attached them by the SLO's older list of labels: that list
         // becomes the rule it would be, before its monitors are let go.
@@ -378,19 +380,25 @@ impl SloMonitors {
                     match self.sync_slo(service, &slo, &by).await {
                         Ok(changed) if changed.is_empty() => {}
                         Ok(changed) => changes.push(changed),
-                        Err(error) => tracing::error!(
-                            "the monitors of SLO {slo} could not be synced: {error}"
-                        ),
+                        Err(error) => {
+                            tracing::error!(
+                                "the monitors of SLO {slo} could not be synced: {error}"
+                            );
+                            all_synced = all_synced.and(Err(error));
+                        }
                     }
                 }
             }
             // Whether its labels attached the monitor is not known: it is not let go this time.
-            Err(error) => tracing::error!(
-                "the older label lists of SLOs could not become rules; monitor {monitor_id} is not let go of them this time: {error}"
-            ),
+            Err(error) => {
+                tracing::error!(
+                    "the older label lists of SLOs could not become rules; monitor {monitor_id} is not let go of them this time: {error}"
+                );
+                all_synced = all_synced.and(Err(error));
+            }
         }
         if asked.is_empty() {
-            return Ok(changes);
+            return all_synced.map(|()| changes);
         }
 
         let query = json!({
@@ -415,13 +423,15 @@ impl SloMonitors {
             match self.write(service, &slo, matched, known, &by).await {
                 Ok(changed) if changed.is_empty() => {}
                 Ok(changed) => changes.push(changed),
-                // One SLO failing does not stop the others.
-                Err(error) => tracing::error!(
-                    "SLO {slo_id} could not be synced for monitor {monitor_id}: {error}"
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        "SLO {slo_id} could not be synced for monitor {monitor_id}: {error}"
+                    );
+                    all_synced = all_synced.and(Err(error));
+                }
             }
         }
-        Ok(changes)
+        all_synced.map(|()| changes)
     }
 
     /// [`Self::sync_slo`] after a save, which it never fails.

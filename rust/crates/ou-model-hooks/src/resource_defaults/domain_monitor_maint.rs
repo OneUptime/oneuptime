@@ -8,6 +8,10 @@ use super::monitor_lifecycle_helpers::{
     validate_and_normalize_monitoring_interval, validate_incoming_email_custom_local_part_create,
     validate_incoming_email_custom_local_part_update, NextCheck, MONITOR_TEMPLATE_RELATION_KEYS,
 };
+use super::written_with_monitor::{
+    announce_probes, first_status_starts_at, first_status_to_write, misses_its_probes,
+    write_with_monitor,
+};
 use super::*;
 use crate::monitor_rules::slos::check_monitor_type;
 use crate::monitor_steps::{
@@ -201,10 +205,12 @@ impl ModelHooks for DomainHooks {
 /// - Assigns and preserves stable UUIDs and `defaultMonitorStatusId` inside `monitorSteps`.
 /// - Links a new monitor that is one of an OpenStack cloud's recommended alerts to the ones it
 ///   waits for, and those that wait for it.
-/// - Writes a new monitor's "Monitor Created" entry, and holds its follow-up job while its create
-///   runs (`WorkspaceCreatedMessageFirst`): the job opens its Slack, Microsoft Teams, Mattermost
-///   and Matrix channels, posts "Monitor Created" there, and then what the create said meanwhile
+/// - Has a new monitor's probes and its follow-up job written with it, in one transaction, and
+///   the job held back while its create runs (`WorkspaceCreatedMessageFirst`): it does what the
+///   create could not, opens the monitor's Slack, Microsoft Teams, Mattermost and Matrix channels,
+///   posts "Monitor Created" there, and then what the create said meanwhile
 ///   (`MonitorService.handleWorkspaceOperationsAsync`).
+/// - Writes a new monitor's "Monitor Created" entry.
 /// - Writes what an edit changed of a monitor's name, description and labels in its feed, posted
 ///   in its channels (`MonitorService.onUpdateSuccess`'s "Monitor Updated").
 /// - Has a new Probe Status monitor judged at once, and one whose steps were written.
@@ -248,10 +254,12 @@ impl MonitorHooks {
 
     /// Its project's enabled label rules, then its owner rules, applied to the monitor just
     /// created (`MonitorLabelRuleEngineService.applyRulesToMonitor` and its owner twin, run by
-    /// `MonitorService.onCreateSuccess`). Never fails the create: what goes wrong is logged.
+    /// `MonitorService.onCreateSuccess`). Never fails the create: what goes wrong is logged, and
+    /// left to do.
     pub(super) async fn apply_label_and_owner_rules(
         &self,
         ctx: HookContext<'_>,
+        on_create: &OnCreate,
         project_id: &str,
         monitor_id: &str,
     ) {
@@ -268,7 +276,7 @@ impl MonitorHooks {
             .or_else(|| ctx.service.primary_pool())
         {
             Some(pool) => {
-                apply_rules_to_new_resource(
+                let applied = apply_rules_to_new_resource(
                     pool,
                     ctx.service,
                     &self.feeds.dashboard_url,
@@ -277,6 +285,9 @@ impl MonitorHooks {
                     monitor,
                 )
                 .await;
+                if let Err(error) = applied {
+                    on_create.steps_left.leave_unless_refused(&error);
+                }
             }
             None => tracing::error!(
                 project_id,
@@ -286,9 +297,9 @@ impl MonitorHooks {
         }
     }
 
-    /// What a new monitor's create does once the monitor is written, but for its feed and its
-    /// follow-up job: its probes, the monitors of its cloud that it waits for, its first status,
-    /// and the owners picked on its create form.
+    /// What a new monitor's create does once the monitor and its probes are written, but for its
+    /// feed and its follow-up job: the monitors of its cloud that it waits for, its first status,
+    /// and the owners picked on its create form. A create that goes on does what is left of it.
     pub(super) async fn after_create(
         &self,
         ctx: HookContext<'_>,
@@ -297,9 +308,12 @@ impl MonitorHooks {
         (project_id, monitor_id): (&str, &str),
     ) {
         let (project_id, monitor_id) = (project_id.to_string(), monitor_id.to_string());
-        // 1. Attach picked or default auto-enabled probes for probable monitors.
+        // 1. Attach the default auto-enabled probes where a server that wrote a monitor's probes
+        // after the monitor stopped before it had.
         if let Some(monitor_type) = extract_str(created.get("monitorType")) {
-            if is_probable_monitor(&monitor_type) {
+            if is_probable_monitor(&monitor_type)
+                && misses_its_probes(ctx, on_create, created, &monitor_id).await
+            {
                 if let Some(monitor_probe_table) = find_table("MonitorProbe") {
                     let selected =
                         selected_probe_ids_from_misc_data(&on_create.create_by.misc_data_props);
@@ -336,6 +350,7 @@ impl MonitorHooks {
                                         error = %err,
                                         "Failed to attach probe in MonitorHooks::on_create_success"
                                     );
+                                    on_create.steps_left.leave_unless_refused(&err);
                                 }
                             }
                         }
@@ -346,8 +361,13 @@ impl MonitorHooks {
                                 error = %err,
                                 "Add probes failed in MonitorHooks::on_create_success"
                             );
+                            on_create.steps_left.leave_unless_refused(&err);
                         }
                     }
+                }
+                // Its first status says that they are in.
+                if on_create.steps_left.are_any() {
+                    return;
                 }
             }
         }
@@ -365,18 +385,18 @@ impl MonitorHooks {
             Uuid::try_parse(&monitor_id),
         ) {
             let made = (monitor_type.as_str(), steps);
-            link_new_monitor(pool, ctx.service, (project, monitor), made).await;
+            let linked = link_new_monitor(pool, ctx.service, (project, monitor), made).await;
+            if let Err(error) = linked {
+                on_create.steps_left.leave_unless_refused(&error);
+            }
         }
 
         // 3. Write the initial MonitorStatusTimeline row matching Node's MonitorService.onCreateSuccess.
-        if let Some(status_id) = created
-            .get("currentMonitorStatusId")
-            .and_then(ou_db_pg::relation_id::read)
-        {
+        let first_status = first_status_to_write(ctx, on_create, created, &monitor_id).await;
+        if let Some(status_id) = first_status {
             if let Some(timeline_table) = find_table("MonitorStatusTimeline") {
-                let starts_at = parse_timestamp(created.get("createdAt"))
-                    .unwrap_or_else(Utc::now)
-                    .to_rfc3339_opts(SecondsFormat::Millis, true);
+                let starts_at = first_status_starts_at(created)
+                    .unwrap_or_else(|| Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
                 let mut tl_data = PgRow::new();
                 tl_data.insert("projectId".to_string(), Value::String(project_id.clone()));
                 tl_data.insert("monitorId".to_string(), Value::String(monitor_id.clone()));
@@ -415,6 +435,7 @@ impl MonitorHooks {
                         error = %err,
                         "Initial MonitorStatusTimeline insert failed in MonitorHooks::on_create_success"
                     );
+                    on_create.steps_left.leave_unless_refused(&err);
                 }
             }
         }
@@ -426,9 +447,18 @@ impl MonitorHooks {
             &monitor_id,
             MONITOR_OWNER_PICKS,
             &on_create.create_by.misc_data_props,
+            &on_create.steps_left,
         )
         .await;
     }
+}
+
+/// The project of a new monitor, and its id.
+fn project_and_id(on_create: &OnCreate, created: &PgRow) -> Option<(String, String)> {
+    Some((
+        project_id_of(created, &on_create.create_by.props)?,
+        created.get("_id").and_then(relation_id::read)?,
+    ))
 }
 
 /// The template a write links a monitor to; none when it links it to none, or says nothing.
@@ -863,29 +893,26 @@ impl ModelHooks for MonitorHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    /// The monitor's probes and its follow-up job go with it, in one transaction.
     async fn on_create_permitted(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
         let is_root = on_create.create_by.props.is_root;
-        stamp_create_provenance_and_tie_source(&mut on_create.create_by.data, is_root)
+        stamp_create_provenance_and_tie_source(&mut on_create.create_by.data, is_root)?;
+        write_with_monitor(ctx, on_create).await
     }
 
+    /// The rest of the create. In one that goes on after its server stopped, or after a step of it
+    /// failed, each step does what is left of it.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let Some(project_id) = created
-            .get("projectId")
-            .and_then(ou_db_pg::relation_id::read)
-            .or_else(|| on_create.create_by.props.normalized_tenant_id())
-        else {
-            return Ok(created);
-        };
-        let Some(monitor_id) = created.get("_id").and_then(ou_db_pg::relation_id::read) else {
+        let Some((project_id, monitor_id)) = project_and_id(on_create, &created) else {
             return Ok(created);
         };
 
@@ -893,20 +920,35 @@ impl ModelHooks for MonitorHooks {
         // message in its channels, which its follow-up job opens once the create is done
         // (`WorkspaceCreatedMessageFirst.hold`, `handleWorkspaceOperationsAsync`).
         let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &monitor_id);
-        record_follow_up::hold(self.postgres.as_ref(), &record).await;
+        on_create.carry_forward = CarryForward::new(record_follow_up::StepsDone {
+            kept: record_follow_up::keep(self.postgres.as_ref(), &record),
+            is_quiet: false,
+        });
+        announce_probes(ctx, on_create).await;
         self.after_create(ctx, on_create, &created, (&project_id, &monitor_id))
             .await;
         // Its project's label rules, then its owner rules, once the owners its form picked are
         // in and before it is announced: "Monitor Created" names the labels they add, its
         // notification rules match on them, and the owners they add wait for it.
-        self.apply_label_and_owner_rules(ctx, &project_id, &monitor_id)
+        self.apply_label_and_owner_rules(ctx, on_create, &project_id, &monitor_id)
             .await;
         // Its "Monitor Created" entry, filed when it was created, in Node's words: its name,
         // description, status, type and labels. Its channels hear it from the follow-up job.
-        self.feeds
-            .write_created(ctx.service, &record, &on_create.create_by.props)
-            .await;
-        record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
+        let is_written = match &on_create.resumed {
+            // With a step left to do, the job writes it: the labels its rules add are in then.
+            None => Ok(on_create.steps_left.are_any()),
+            Some(_) => self.feeds.has_created_entry(ctx.service, &record).await,
+        };
+        let is_written = on_create.steps_left.or_left(
+            is_written,
+            true,
+            "Whether a new monitor's feed says that it was created could not be read",
+        );
+        if !is_written {
+            self.feeds
+                .write_created(ctx.service, &record, &on_create.create_by.props)
+                .await;
+        }
         // Last, with its first status, labels and owners in: a probe that is disconnected takes
         // it offline, and may open an incident.
         let pool = self
@@ -917,6 +959,18 @@ impl ModelHooks for MonitorHooks {
             judge_now(pool, &[monitor]).await;
         }
         Ok(created)
+    }
+
+    async fn after_create_owners(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: &PgRow,
+    ) {
+        if let Some((project_id, monitor_id)) = project_and_id(on_create, created) {
+            let record = WorkspaceRecord::new(project_id, WorkspaceEventType::Monitor, monitor_id);
+            record_follow_up::let_go_when_done(self.postgres.as_ref(), &record, on_create).await;
+        }
     }
 
     async fn on_before_update(

@@ -15,6 +15,7 @@ use crate::query::{compile_insert, extract_uuid, ScopedQueryBranch};
 use crate::rbac::{effective_column_permissions, RbacEngine};
 use crate::record_actor::stamp_creator;
 use crate::record_privacy::{narrows_writes, private_parent_write_reason, PrivateRecordColumn};
+use crate::record_rows::{RowInsert, RowWithRecord};
 use crate::relation_id;
 use crate::stored_boolean::{make_switches_booleans, refuse_values_no_switch_stores};
 use crate::typed_columns::{read_typed_values, store_typed_values};
@@ -176,12 +177,16 @@ impl PgService {
         Ok(Some(announced))
     }
 
-    /// Goes on with a create whose server stopped once its record was written: its creator is made
-    /// its owner, and the table's `on_create_success` hooks run with `create_by`, as that server
-    /// would have run them, on the record as it is now, and leave out what is done already
-    /// ([`OnCreate::resumed`], given `handed_on`); then open pages hear of it. The audit log and
-    /// the workflows that start on a create are not told, as Node's follow-up job told neither.
-    /// `Ok(None)` when the record is gone.
+    /// Goes on with a create whose server stopped, or that a step failed of, once its record was
+    /// written: its creator is made its owner, and the table's `on_create_success` hooks run with
+    /// `create_by`, as they would have run then, on the record as it is now, and leave out what is
+    /// done already ([`OnCreate::resumed`], given `handed_on`); then open pages hear of it. The
+    /// audit log and the workflows that start on a create are not told, as Node's follow-up job
+    /// told neither. `Ok(None)` when the record is gone.
+    ///
+    /// # Errors
+    ///
+    /// When a step fails ([`OnCreate::steps_left`]); every other step is done all the same.
     pub async fn go_on_with_create(
         &self,
         table: &'static PgTableDescriptor,
@@ -209,16 +214,18 @@ impl PgService {
         let creating_guard = CreateInProgressGuard::start(table.table_name, &record_id_text);
         let is_owned_by_creator_first = is_owned_by_creator_first(table, &props);
         let mut created = persisted;
+        let left = &on_create.steps_left;
         if is_owned_by_creator_first {
-            boxed(|| self.auto_owner_on_create(table, record_id, &created, &props)).await;
+            boxed(|| self.auto_owner_on_create(table, record_id, &created, &props, left)).await;
         }
         if let Some(hooks) = self.hooks_for(table.table_name) {
             created = hooks
                 .on_create_success(ctx, &mut on_create, created)
                 .await?;
         }
+        let left = &on_create.steps_left;
         if !is_owned_by_creator_first {
-            boxed(|| self.auto_owner_on_create(table, record_id, &created, &props)).await;
+            boxed(|| self.auto_owner_on_create(table, record_id, &created, &props, left)).await;
         }
         if let Some(hooks) = self.hooks_for(table.table_name) {
             boxed(|| hooks.after_create_owners(ctx, &mut on_create, &created)).await;
@@ -233,6 +240,12 @@ impl PgService {
             )
         })
         .await;
+        if on_create.steps_left.are_any() {
+            return Err(DbError::Database(format!(
+                "Not every step of the create of this {} could be done.",
+                table.singular_name.to_lowercase()
+            )));
+        }
         Ok(Some(created))
     }
 
@@ -436,6 +449,7 @@ impl PgService {
             check_required_fields(table, &mut stored_row, &props)?;
             check_required_lists(table, &on_create.create_by.data, &props)?;
         }
+        let rows = self.rows_to_insert(&mut on_create.rows)?;
 
         let compiled = compile_insert(table, &stored_row)?;
         // Marked for the read replica's routing as it starts, and once it is done, in the
@@ -454,6 +468,7 @@ impl PgService {
                 table,
                 compiled,
                 row: stored_row,
+                rows,
                 m2m_writes,
                 job: on_create.job.take(),
                 limits: std::mem::take(&mut on_create.create_by.limits),
@@ -494,6 +509,31 @@ impl PgService {
             props: &props,
         })
         .await
+    }
+
+    /// The inserts of the rows that go with a record ([`OnCreate::rows`]), each given its id and
+    /// what else a create of OneUptime's own fills in.
+    fn rows_to_insert(&self, rows: &mut [RowWithRecord]) -> Result<Vec<RowInsert>, DbError> {
+        let root = InteractionProps::root();
+        let mut inserts = Vec::with_capacity(rows.len());
+        for with_record in rows {
+            let (table, data) = (with_record.table, &mut with_record.data);
+            stamp_create_defaults(table, data);
+            stamp_creator(table, data, &root);
+            let mut row = data.clone();
+            store_typed_values(table, &mut row, false)?;
+            self.protect_write_columns(table, &mut row, false)?;
+            normalize_bytea_for_wire(table, &mut row);
+            if self.executor.enforces_required_fields() {
+                check_required_fields(table, &mut row, &root)?;
+            }
+            inserts.push(RowInsert {
+                table,
+                compiled: compile_insert(table, &row)?,
+                row,
+            });
+        }
+        Ok(inserts)
     }
 
     async fn plan_create_list_order(
@@ -653,7 +693,9 @@ impl PgService {
         // Node's `autoOwnerOnCreate`: its creator one of its owners, once its hooks are done,
         // best effort (a create its owning relied on made them one already, above).
         if !props.ignore_hooks && !is_owned_by_creator_first {
-            boxed(|| self.auto_owner_on_create(table, record_id_uuid, &persisted, props)).await;
+            let left = &on_create.steps_left;
+            boxed(|| self.auto_owner_on_create(table, record_id_uuid, &persisted, props, left))
+                .await;
         }
         if let Some(hooks) = hooks {
             boxed(|| hooks.after_create_owners(ctx, on_create, &persisted)).await;
