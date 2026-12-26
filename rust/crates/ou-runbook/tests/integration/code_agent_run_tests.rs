@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use ou_runbook::{
     CodeAgentError, CodeAgentServer, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
     LlmCallOptions, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
-    OpenPullRequestRequest, RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor,
+    OpenPullRequestRequest, RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor, WorkingCopy,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -116,12 +116,13 @@ async fn build_verification_runs_with_the_runners_environment() -> TestResult {
     // a process of its own, so this stays here.
     std::env::set_var("CODE_AGENT_PROBE", "visible");
     let workspace = TempDir::new()?;
+    let copy = WorkingCopy::open(workspace.path()).await?;
     let ctx = CodeFixTaskContext {
         test_command: Some("test \"$CODE_AGENT_PROBE\" = visible".to_string()),
         ..context(CodeFixTaskType::FixException)
     };
     let verification = agent(ScriptedServer::replying([]))
-        .verify_with_repairs(&ctx, workspace.path(), "Fix it")
+        .verify_with_repairs(&ctx, &copy, "Fix it")
         .await;
     assert_eq!(
         verification.status.as_str(),
@@ -152,13 +153,14 @@ async fn a_telemetry_tool_answers_through_the_server() -> TestResult {
         ],
     }]);
     let workspace = TempDir::new()?;
+    let copy = WorkingCopy::open(workspace.path()).await?;
     // A blank setup command is no step to run.
     let ctx = CodeFixTaskContext {
         setup_command: Some("  ".to_string()),
         ..context(CodeFixTaskType::FixException)
     };
     let outcome = agent(server.clone())
-        .run(&ctx, workspace.path(), "oneuptime/fix", false)
+        .run(&ctx, &copy, "oneuptime/fix", false)
         .await?;
     let answers: Vec<String> = server
         .sent
@@ -182,7 +184,7 @@ async fn a_telemetry_tool_answers_through_the_server() -> TestResult {
     // skipped and says why.
     assert!(outcome.build_verification.is_none());
     let verification = agent(ScriptedServer::replying([]))
-        .verify_with_repairs(&ctx, workspace.path(), "Fix it")
+        .verify_with_repairs(&ctx, &copy, "Fix it")
         .await;
     assert_eq!(verification.status.as_str(), "Skipped");
     assert_eq!(
@@ -218,7 +220,7 @@ async fn a_model_with_a_small_window_is_asked_for_an_answer_that_fits_beside_the
         agent(server.clone())
             .run(
                 &context(CodeFixTaskType::FixException),
-                workspace.path(),
+                &WorkingCopy::open(workspace.path()).await?,
                 "oneuptime/fix",
                 false,
             )
@@ -245,7 +247,7 @@ async fn the_conversation_is_kept_under_what_the_models_window_holds() -> TestRe
         agent(server.clone())
             .run(
                 &context(CodeFixTaskType::FixException),
-                workspace.path(),
+                &WorkingCopy::open(workspace.path()).await?,
                 "oneuptime/fix",
                 false,
             )

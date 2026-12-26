@@ -291,7 +291,7 @@ pub(super) fn is_within(root: &Path, candidate: &Path) -> bool {
     candidate == root || candidate.starts_with(root)
 }
 
-pub(super) fn is_in_git_metadata(rel: &Path) -> bool {
+pub(crate) fn is_in_git_metadata(rel: &Path) -> bool {
     rel.iter()
         .any(|part| part.to_string_lossy().eq_ignore_ascii_case(".git"))
 }
@@ -1158,7 +1158,7 @@ pub(super) fn format_cpus(cpus: f64) -> String {
 /// `AGENT_COMMAND_OUTPUT_DRAIN_GRACE_MS`). The end of a test run can still be in the pipe
 /// when the command exits; a program the command left running holds the pipe open, so
 /// past this the command is done with what has arrived.
-pub(super) const COMMAND_OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(2);
+pub(crate) const COMMAND_OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 /// How long removing the container of a command out of time may take (Node's
 /// `CONTAINER_REMOVE_TIMEOUT_MS`).
@@ -1336,7 +1336,7 @@ pub(super) async fn forward_output(
 
 /// Kills a command and everything it started, as Node does: they share its process
 /// group, whose id is the command's own, signalled directly via safe `rustix`.
-pub(super) async fn kill_process_group(child: &mut tokio::process::Child) {
+pub(crate) async fn kill_process_group(child: &mut tokio::process::Child) {
     // A command not yet reaped has an id; were it gone, signaling finds no group.
     if let Some(pgid) = child
         .id()
