@@ -2870,7 +2870,7 @@ async fn live_user_notification_service_all_channels_settings_and_records(
     assert_eq!(all_res.succeeded, 11);
     assert_eq!(all_res.failed, 0);
 
-    // Send at_once with Alert, IncidentEpisode, AlertEpisode to cover all load_personal_webhook_record branches
+    // Alert, IncidentEpisode and AlertEpisode, to cover all load_personal_webhook_record branches
     for about_case in [
         NotificationAbout {
             alert_id: Some(alrt_id),
@@ -2888,7 +2888,7 @@ async fn live_user_notification_service_all_channels_settings_and_records(
         let mut r = base_req.clone();
         r.channels = NotificationChannelsScope::AllButChat;
         r.about = about_case;
-        let out = svc.send_user_notification_at_once(&r).await?;
+        let out = svc.send_user_notification(&r).await?;
         assert!(out.setting_found);
         assert_eq!(out.succeeded, 8);
     }

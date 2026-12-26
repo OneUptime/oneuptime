@@ -1,12 +1,14 @@
 //! Which burst and which section of the rollup email each email is counted
 //! in: Node's `NotificationEmailRollupCategory` (`ROLLUP_CATEGORY_BY_EVENT_TYPE`,
 //! `ROLLUP_CATEGORY_LABEL`, `ROLLUP_CATEGORY_ORDER` in
-//! `packages/Common/Types/NotificationSetting/NotificationEmailRollupCategory.ts`).
+//! `packages/Common/Types/NotificationSetting/NotificationEmailRollupCategory.ts`),
+//! and which emails are in none, as they cannot wait: Node's
+//! `NEVER_ROLLED_UP_EVENT_TYPES` (`NotificationEmailRollupPolicy.ts` beside it).
 //!
 //! Every event type is filed by the table, not by words in its name: an
 //! incoming call policy's owner notices are on-call emails, so they never hold
 //! back a missed customer call, and a cloud budget's alert is a services and
-//! infrastructure email. A test reads Node's file and holds this one to it.
+//! infrastructure email. A test reads Node's files and holds this one to them.
 
 /// The category an email of an event type not in the table is filed in.
 pub const OTHER: &str = "other";
@@ -376,6 +378,32 @@ pub const ROLLUP_CATEGORY_ORDER: &[&str] = &[
     "on-call",
     "other",
 ];
+
+/// Whose emails cannot wait (`NEVER_ROLLED_UP_EVENT_TYPES`): somebody is on call now, a deadline
+/// passes, an attacker is let through again, or somebody waits for the person who is emailed. The
+/// cloud cost reports are here as each carries a file, which a line of a rollup has no room for.
+pub const NEVER_ROLLED_UP_EVENT_TYPES: &[&str] = &[
+    "When user is on-call roster",
+    "When user is next on-call roster",
+    "When user is no longer active on on-call roster",
+    "Before user's on-call shift starts",
+    "User's upcoming on-call shift is reassigned",
+    "Send notification when an incident I own misses an SLA deadline",
+    "Send notification when a security case is about to miss, or misses, a response target",
+    "Send notification when a step of a security case I am on stops holding",
+    "Send notification when OneUptime AI hands a security case to people",
+    "Send notification when a public note is waiting for my approval",
+    "Send the cloud cost reports sent to me or to a team I am on",
+];
+
+/// Whether an email of `event_type` may be held back for a rollup and counts towards one
+/// (`isRollupEligible`). One that the table does not know may not: it may be urgent.
+pub fn may_roll_up(event_type: &str) -> bool {
+    let is_known = ROLLUP_CATEGORY_BY_EVENT_TYPE
+        .iter()
+        .any(|(event, _)| *event == event_type);
+    is_known && !NEVER_ROLLED_UP_EVENT_TYPES.contains(&event_type)
+}
 
 /// The category an email of `event_type` rolls up in (`getRollupCategory`):
 /// the table's, else [`OTHER`].
