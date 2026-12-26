@@ -194,7 +194,7 @@ pub struct MonitorClaim {
     pub monitor_probe_ids: Vec<String>,
     /// How many of them are synthetic monitors.
     pub synthetic_claimed: usize,
-    /// Those that said no probe can check them (`Monitor.noProbeCanCheckReason`).
+    /// The synthetic monitors that said no probe can check them (`Monitor.noProbeCanCheckReason`).
     pub checked_again: Vec<Uuid>,
     /// Synthetic failure reports for steps withheld by `ProbeStepGate` (when
     /// claimed through [`PgProbeStore::claim_monitors_for_request`]).
@@ -1370,9 +1370,10 @@ impl PgProbeStore {
             };
             if row.monitor_type.as_deref() == Some(SYNTHETIC_MONITOR) {
                 claim.synthetic_claimed += 1;
-            }
-            if row.was_unchecked {
-                claim.checked_again.push(row.monitor_id);
+                // One that is pinged is checked again when its probe has an answer to it.
+                if row.was_unchecked {
+                    claim.checked_again.push(row.monitor_id);
+                }
             }
             claim.monitors.push(monitor_for_probe(&monitor));
             claim.monitor_probe_ids.push(row.id.to_string());

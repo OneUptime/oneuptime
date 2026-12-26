@@ -78,3 +78,4 @@ mod wave3_monitor_turn1;
 mod wave3_monitor_turn2;
 mod wave3_network_device_snmp_parity;
 mod wave3_telemetry_monitors_parity;
+mod without_ping;

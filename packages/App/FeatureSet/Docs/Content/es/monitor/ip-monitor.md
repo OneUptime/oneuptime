@@ -33,7 +33,7 @@ Cuál usar:
 | [Ping](/docs/monitor/ping-monitor) | Un nombre de host o una dirección IP | Conoce el host por su nombre; el nombre se resuelve en cada comprobación, así que el monitor sigue los cambios de DNS. |
 
 > [!NOTE]
-> Algunos proveedores de hosting bloquean ICMP en las máquinas donde se ejecuta una sonda. Una sonda que no puede enviar pings en absoluto comprueba en su lugar el puerto TCP `80` de la dirección, para que el monitor siga diciendo si es accesible. La pérdida de paquetes y el jitter no se miden entonces.
+> Algunos proveedores de hosting bloquean ICMP en las máquinas donde se ejecuta una sonda. Una sonda que no puede enviar pings en absoluto se conecta en su lugar al puerto TCP `80` de la dirección. Una dirección que acepta o rechaza la conexión está en línea, y una que deja de responder ahí está sin conexión. La pérdida de paquetes y el jitter no se miden entonces.
 
 Una sonda que ha perdido su propia conexión de red no informa de ningún resultado, así que no puede marcar su dirección como sin conexión.
 
@@ -142,6 +142,10 @@ Elija una ventana más larga que el intervalo de supervisión, para que contenga
 
 :::details La dirección funciona, pero el monitor dice que está sin conexión
 La dirección, o un cortafuegos delante de ella, no responde a las solicitudes de eco ICMP de la sonda. Permita las solicitudes de eco ICMP desde las sondas, o vigile en su lugar un servicio en esa dirección con un [monitor de puerto](/docs/monitor/port-monitor). **Ruta de red en el momento del fallo**, en la comprobación fallida, muestra hasta dónde llegó la ruta.
+:::
+
+:::details Ninguna sonda puede comprobar este monitor
+Ninguna de sus sondas puede enviar pings, y la dirección tampoco responde en el puerto TCP `80`, así que nada dice si está en línea. El estado del monitor sigue siendo el último registrado, y a los 15 minutos se avisa a sus propietarios. La página de la sonda dice, en **Autocomprobaciones**, por qué no puede enviar pings. Ejecute el monitor en una sonda que pueda, o devuélvale a esta sus pings: vea [qué necesita una sonda para enviar pings](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details Una dirección IPv6 siempre falla

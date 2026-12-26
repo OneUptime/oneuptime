@@ -33,7 +33,7 @@ Qual usar:
 | [Ping](/docs/monitor/ping-monitor) | Um nome de host ou um endereço IP | Você conhece o host pelo nome; o nome é resolvido a cada verificação, então o monitor acompanha as mudanças de DNS. |
 
 > [!NOTE]
-> Alguns provedores de hospedagem bloqueiam ICMP nas máquinas em que uma sonda roda. Uma sonda que não consegue enviar pings de forma alguma verifica a porta TCP `80` do endereço, para que o monitor ainda diga se ele está acessível. A perda de pacotes e o jitter não são medidos nesse caso.
+> Alguns provedores de hospedagem bloqueiam ICMP nas máquinas em que uma sonda roda. Uma sonda que não consegue enviar pings de forma alguma se conecta à porta TCP `80` do endereço. Um endereço que aceita ou recusa a conexão está online, e um que deixa de responder ali está offline. A perda de pacotes e o jitter não são medidos nesse caso.
 
 Uma sonda que perdeu a própria conexão de rede não informa nenhum resultado, então não pode marcar o seu endereço como offline.
 
@@ -142,6 +142,10 @@ Escolha uma janela mais longa que o intervalo de monitoramento, para que ela con
 
 :::details O endereço está no ar, mas o monitor diz que está offline
 O endereço, ou um firewall na frente dele, não responde às requisições de eco ICMP da sonda. Libere as requisições de eco ICMP das sondas, ou vigie um serviço nesse endereço com um [monitor de porta](/docs/monitor/port-monitor). **Caminho de rede no momento da falha**, na verificação que falhou, mostra até onde a rota chegou.
+:::
+
+:::details Nenhuma sonda pode verificar este monitor
+Nenhuma das sondas dele consegue enviar pings, e o endereço também não responde na porta TCP `80`, então nada diz se ele está no ar. O status do monitor continua sendo o último registrado, e após 15 minutos os proprietários são avisados. A página da sonda diz, em **Autoverificações**, por que ela não consegue enviar pings. Execute o monitor em uma sonda que consiga, ou devolva a esta os seus pings: veja [o que uma sonda precisa para enviar pings](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details Um endereço IPv6 sempre falha

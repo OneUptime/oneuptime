@@ -914,7 +914,7 @@ pub fn stored_id(value: Option<&Value>) -> Option<String> {
 
 /// A typed value as stored in a step (`URL`, `Hostname`, `IP`, `Port`), as
 /// Node's `toString` writes it.
-fn typed_text(value: Option<&Value>) -> Option<String> {
+pub(crate) fn typed_text(value: Option<&Value>) -> Option<String> {
     let value = value?;
     let inner = value.get("value").unwrap_or(value);
     match inner {

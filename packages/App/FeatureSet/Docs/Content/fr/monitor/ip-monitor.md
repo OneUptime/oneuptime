@@ -33,7 +33,7 @@ Lequel utiliser :
 | [Ping](/docs/monitor/ping-monitor) | Un nom d'hôte ou une adresse IP | Vous connaissez l'hôte par son nom ; le nom est résolu à chaque vérification, donc le moniteur suit les changements DNS. |
 
 > [!NOTE]
-> Certains hébergeurs bloquent l'ICMP sur les machines où tourne une sonde. Une sonde qui ne peut pas du tout envoyer de pings vérifie à la place le port TCP `80` de l'adresse, pour que le moniteur dise quand même si elle est joignable. La perte de paquets et la gigue ne sont alors pas mesurées.
+> Certains hébergeurs bloquent l'ICMP sur les machines où tourne une sonde. Une sonde qui ne peut pas du tout envoyer de pings se connecte à la place au port TCP `80` de l'adresse. Une adresse qui accepte ou refuse la connexion est en ligne, et celle qui cesse d'y répondre est hors ligne. La perte de paquets et la gigue ne sont alors pas mesurées.
 
 Une sonde qui a perdu sa propre connexion réseau ne rapporte aucun résultat, elle ne peut donc pas marquer votre adresse hors ligne.
 
@@ -142,6 +142,10 @@ Choisissez une fenêtre plus longue que l'intervalle de surveillance, pour qu'el
 
 :::details L'adresse répond, mais le moniteur la dit hors ligne
 L'adresse, ou un pare-feu devant elle, ne répond pas aux requêtes d'écho ICMP de la sonde. Autorisez les requêtes d'écho ICMP depuis les sondes, ou surveillez plutôt un service sur cette adresse avec un [moniteur de port](/docs/monitor/port-monitor). **Chemin réseau au moment de l'échec**, sur la vérification échouée, montre jusqu'où la route est allée.
+:::
+
+:::details Aucune sonde ne peut vérifier ce moniteur
+Aucune de ses sondes ne peut envoyer de pings, et l'adresse ne répond pas non plus sur le port TCP `80` : rien ne dit donc si elle est joignable. Le statut du moniteur reste le dernier enregistré, et ses propriétaires sont prévenus au bout de 15 minutes. La page de la sonde dit, sous **Auto-vérifications**, pourquoi elle ne peut pas envoyer de pings. Exécutez le moniteur sur une sonde qui le peut, ou rendez à celle-ci ses pings : voir [ce qu'il faut à une sonde pour envoyer des pings](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
 :::
 
 :::details Une adresse IPv6 échoue toujours
