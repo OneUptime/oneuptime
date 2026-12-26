@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::support::{composition, on_a_stack_of_its_own, post_json, Services, TestResult, LIMIT};
 
 mod probe_work;
+mod sites;
 mod templates;
 
 /// `polls`: what the probe of release 18.8.0 reports of a device, recorded from its own code.
@@ -198,6 +199,19 @@ impl Network {
     async fn site(&self, name: &str, more: Value) -> TestResult<Uuid> {
         self.create("NetworkSite", with(json!({ "name": name }), more))
             .await
+    }
+
+    /// One of the site types that a project starts with.
+    async fn site_type(&self, name: &str) -> TestResult<Uuid> {
+        let of_that_name = format!(r#""name" = '{name}'"#);
+        self.first("NetworkSiteType", &of_that_name).await
+    }
+
+    /// A site of one of the types that a project starts with.
+    async fn site_of_type(&self, site_type: &str, name: &str, more: Value) -> TestResult<Uuid> {
+        let site_type = self.site_type(site_type).await?;
+        let site = with(json!({ "networkSiteTypeId": site_type }), more);
+        self.site(name, site).await
     }
 
     /// A site whose alerts are on, and at it a device, both named as the monitor that the device
@@ -564,11 +578,12 @@ fn a_site_follows_its_devices_down_and_back() -> TestResult {
             return Ok(());
         };
         let severity = network.first("AlertSeverity", "TRUE").await?;
-        let region = network.site("Germany", json!({})).await?;
+        let region = network.site_of_type("Region", "Germany", json!({}));
+        let region = region.await?;
         let berlin = json!({
             "parentSiteId": region, "shouldAlertWhenUnhealthy": true, "alertSeverityId": severity,
         });
-        let berlin = network.site("Berlin", berlin).await?;
+        let berlin = network.site_of_type("Unit", "Berlin", berlin).await?;
         let owner = json!({ "networkSiteId": berlin, "userId": network.owner.user_id });
         network.create("NetworkSiteOwnerUser", owner).await?;
         let policy = json!({ "name": "Network team" });
