@@ -158,7 +158,7 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Kubernetes の Deployment では `enableServiceLinks: false` も設定します。設定しないと、Kubernetes は namespace 内のすべての Service について変数をプローブに渡し、`redis`、`database`、`clickhouse` という名前の Service があると、`REDIS_PORT=tcp://10.96.12.7:6379` のような値が OneUptime の設定の名前で渡されます。プローブはそれを無視し、ログにそう記録します。Kubernetes は、`/status/live` が応答しなくなるとプローブを再起動し、`/status/ready` が OneUptime に接続したと答えた時点で準備完了と見なします。
 
-This runs every kind of monitor but synthetic ones. For those the probe needs a browser runner beside it, which the install script starts too: see [Run synthetic monitors](#run-synthetic-monitors).
+この方法では、合成モニター以外のすべての種類のモニターが動きます。合成モニターには、プローブの隣で動く `browser-runner` が必要です。インストールスクリプトはこれも起動します。[合成モニターを実行する](#run-synthetic-monitors) を参照してください。
 
 ### 接続を確認する
 
@@ -178,13 +178,13 @@ This runs every kind of monitor but synthetic ones. For those the probe needs a 
 > [!TIP]
 > `http://10.0.0.5/health` のようなプライベートアドレスをチェックするプローブには `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` が必要です。許可するまで、プローブはプライベートアドレスを拒否します。 [プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。 ホストポートでのパッシブな Syslog やフロー収集が不要な場合は、`PROBE_SYSLOG_RECEIVER_ENABLED=false` と `PROBE_NETFLOW_RECEIVER_ENABLED=false` を設定してください（または、これらをデフォルトで無効にするサーバーの `/install/probe` スクリプトを使用してください）。
 
-## Run synthetic monitors
+## 合成モニターを実行する
 
-The probe has no browsers of its own. [Synthetic monitors](/docs/monitor/synthetic-monitor) run in a second container beside it, the browser runner (`oneuptime/browser-runner`), which holds Chromium and Firefox. Without one, the probe checks every other kind of monitor, but a synthetic monitor that no other probe checks is not checked at all: its page says so, and its owners are told once. The install script starts a browser runner beside the probe. Set the probe up the other ways like this:
+プローブは自分のブラウザーを持ちません。[合成モニター](/docs/monitor/synthetic-monitor) は、プローブの隣にある 2 つ目のコンテナー `browser-runner`（`oneuptime/browser-runner`）で動きます。その中に Chromium と Firefox が入っています。これがなくても、プローブはほかのすべての種類のモニターをチェックしますが、ほかのどのプローブもチェックしない合成モニターはまったくチェックされません。そのモニターのページにそう表示され、所有者には一度だけ知らされます。インストールスクリプトは、プローブの隣に `browser-runner` を起動します。ほかの方法では、プローブを次のように構成します。
 
 :::tabs
 @tab Docker
-Start the browser runner:
+`browser-runner` を起動します。
 
 ```bash
 docker run --name oneuptime-browser-runner --network host --restart unless-stopped \
@@ -193,7 +193,7 @@ docker run --name oneuptime-browser-runner --network host --restart unless-stopp
   -d oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
 ```
 
-Then remove the probe with `docker rm -f oneuptime-probe`, and run it again with three more lines:
+次に `docker rm -f oneuptime-probe` でプローブを削除し、3 行を加えてもう一度実行します。
 
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
@@ -236,9 +236,9 @@ volumes:
   browser-runner-key:
 ```
 
-Then start both with `docker compose up -d`.
+次に `docker compose up -d` で両方を起動します。
 @tab Kubernetes
-Add the browser runner to the probe's pod in `oneuptime-probe.yaml`, and these lines to the probe's own container:
+`oneuptime-probe.yaml` で、プローブの Pod に `browser-runner` を、プローブ自身のコンテナーに次の行を追加します。
 
 ```yaml title="oneuptime-probe.yaml"
 spec:
@@ -279,12 +279,12 @@ spec:
 インストールスクリプトは両方を起動します。OneUptime 18.8 より前にインストールしたプローブでは、同じ ID とキーで `install.sh` をもう一度実行してください。`browser-runner` が追加され、プローブの `.env` の設定はそのまま残ります。
 :::
 
-The browser runner listens on `127.0.0.1` only, and takes a check only with the key it writes to the shared folder each time it starts, so nothing but the probe uses it. It runs as the probe's user, `65532`, so that the probe can read the key.
+`browser-runner` は `127.0.0.1` だけで待ち受け、起動するたびに共有フォルダーへ書き込むキーが付いたチェックだけを受け付けるので、プローブ以外からは使われません。プローブがキーを読めるように、プローブと同じユーザー `65532` で動きます。
 
 OneUptime 自体を動かしているサーバーのように、ほかのプログラムがポート 4100 を使っている場合は、`browser-runner` の `PORT` を空いているポートに設定し、同じポートを `PROBE_BROWSER_RUNNER_URL` に指定します。インストールスクリプトは `PROBE_BROWSER_RUNNER_PORT` を受け取ります。プローブが [プロキシ経由](#プロキシ経由で接続する) の場合は、同じ `HTTP_PROXY_URL`、`HTTPS_PROXY_URL`、`NO_PROXY` を `browser-runner` にも渡します。そのブラウザーもプロキシを経由します。
 
-:::details A second global probe on Docker Compose
-Docker Compose starts one browser runner, for `probe-1`. If you run `probe-2` of `docker-compose.base.yml` too, give it one of its own in `docker-compose.override.yml`, then run `npm start`:
+:::details Docker Compose で 2 つ目のグローバルプローブを使う
+Docker Compose が起動する `browser-runner` は、`probe-1` 用の 1 つだけです。`docker-compose.base.yml` の `probe-2` も動かす場合は、`docker-compose.override.yml` で専用のものを用意してから、`npm start` を実行します。
 
 ```yaml title="docker-compose.override.yml"
 services:
@@ -331,7 +331,7 @@ SNMP トラップの UDP 162 のような 1024 未満のポートで受信する
 
 stable チャネルに従うサーバーのプローブは、代わりに最新の stable リリースである `oneuptime/probe:stable` を実行できます: [リリースチャネル](/docs/installation/upgrading#リリースチャネル) を参照してください。
 
-The [browser runner](#run-synthetic-monitors) beside a probe comes from the same release: update `oneuptime/browser-runner` with the probe, in the same way. `update.sh` updates both.
+プローブの隣で動く [`browser-runner`](#run-synthetic-monitors) は、同じリリースのものです。`oneuptime/browser-runner` をプローブと一緒に、同じ方法で更新してください。`update.sh` は両方を更新します。
 
 :::tabs
 @tab Docker
@@ -573,9 +573,9 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | 失敗したモニターチェックの最初の試行の後の再試行回数。ステップが独自の回数を設定していないときに使われ、最大 4 回の試行になります。 `0` で再試行をオフにします。 |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 1 つのモニターをチェックする期限。それまでに終わらなかったチェックは失敗になり、モニターは次のサイクルで再びチェックされます。合成スクリプトのタイムアウトを上げるとデフォルトも伸びるので、スクリプトが途中で切られることはありません。 |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 合成モニターのスクリプトのタイムアウト (ミリ秒)。 |
-| `PROBE_BROWSER_RUNNER_URL` | none | Where the probe's browser runner answers, such as `http://127.0.0.1:4100`. Without it, the probe runs no synthetic monitors. See [Run synthetic monitors](#run-synthetic-monitors). |
-| `PROBE_BROWSER_RUNNER_KEY_FILE` | none | The file the browser runner writes its key to. The probe sends the key with each check. |
-| `PROBE_BROWSER_RUNNER_KEY` | none | The key itself, for a probe and a browser runner that share no folder: set the same one on both. |
+| `PROBE_BROWSER_RUNNER_URL` | なし | プローブの `browser-runner` が応答する場所。例: `http://127.0.0.1:4100`。これがないと、プローブは合成モニターを実行しません。[合成モニターを実行する](#run-synthetic-monitors) を参照してください。 |
+| `PROBE_BROWSER_RUNNER_KEY_FILE` | なし | `browser-runner` がキーを書き込むファイル。プローブはチェックのたびにこのキーを送ります。 |
+| `PROBE_BROWSER_RUNNER_KEY` | なし | キーそのもの。フォルダーを共有しないプローブと `browser-runner` で使います。両方に同じキーを設定してください。 |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | `browser-runner` の設定です。そちらで `true` にすると、合成モニターの Chromium を専用のサンドボックス内で実行します。そのコンテナーが、Playwright のものなど、サンドボックスを許可する seccomp プロファイルで動いている場合にだけオンにしてください。そのようなプロファイルがないと Chromium は起動できません。オフの間は、`browser-runner` が起動時に警告をログに出します。 |
 | `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | このプローブが新しい取得を止めるまでにブラウザー枠を待機できる合成モニター実行の最大数。最小値は 1。デフォルトはプローブの合成モニター同時実行数の 4 倍（最小 4）です。 |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Custom Code モニターのスクリプトのタイムアウト (ミリ秒)。 |
@@ -604,7 +604,7 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信ネットワーク機器ポーリング結果の最大件数（1〜20000）。 |
 | `PROBE_SEND_RECENT_LOGS` | `true` | `false` にすると、プローブがログに記録した警告とエラー、OneUptime に接続できなかった時点、起動時の設定を、チェックインで一切送りません。それらはプローブ自身のログに残ります。 [チェックイン時にプローブが送るもの](#チェックイン時にプローブが送るもの) を参照してください。 |
 
-For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL_PROBE_1_SEND_RECENT_LOGS` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_SEND_RECENT_LOGS` for the probe named by `GLOBAL_PROBE_2_NAME`), or `probes.<name>.sendRecentLogs` in the Helm chart's values.
+セルフホストの OneUptime が動かすプローブでは、`PROBE_SEND_RECENT_LOGS` は、Docker Compose なら `config.env` の `GLOBAL_PROBE_1_SEND_RECENT_LOGS`（`GLOBAL_PROBE_2_NAME` で名前を付けたプローブでは `GLOBAL_PROBE_2_SEND_RECENT_LOGS`）、Helm チャートなら値の `probes.<name>.sendRecentLogs` です。
 
 ### ネットワーク検出
 
@@ -721,7 +721,7 @@ OneUptime がプローブに作業を渡していないために、プローブ�
 
 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` を設定すると、失敗したチェックをすべてそのまま報告します。エアギャップのネットワークにあるプローブのように、起動してからこれらのサイトに一度も接続できていないプローブは、結果を保留しません。これまでどおりすべてのチェックを報告します。
 
-For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
+セルフホストの OneUptime が動かすプローブでは、Docker Compose なら `config.env` に `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（`GLOBAL_PROBE_2_NAME` で名前を付けたプローブでは `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）を設定して `npm start` を実行し、Helm チャートなら値に `probes.<name>.holdResultsWhenOffline: false` を設定して `helm upgrade` を実行します。
 
 複数のプローブが同じモニターをチェックしている場合、OneUptime は、ほかのプローブが成功するチェックに失敗するプローブも示します。過去 10 分間にほかのプローブが稼働中と確認したモニターのうち 10 個以上について、そのチェックの 80% を超えて失敗している場合です。OneUptime のヘルスと、カスタムプローブのページの **ほかのプローブ** にそう表示されます。
 

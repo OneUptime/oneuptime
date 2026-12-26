@@ -289,7 +289,7 @@ return {
 
 브라우저는 `oneuptime/browser-runner` Docker 이미지에 포함되어 있으므로, 자체 호스팅 프로브는 이 이미지를 업데이트하면 더 새로운 브라우저를 받습니다.
 
-Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
+Docker Compose, Helm 차트, 프로브의 설치 스크립트는 프로브 옆에 `browser-runner`를 시작합니다. 다른 방법으로 실행하는 프로브에는 전용 `browser-runner`가 필요합니다. [합성 모니터 실행](/docs/probe/custom-probe#run-synthetic-monitors)을 참고하세요. 직접 실행하는 프로브에서는 위의 제한을 두 컨테이너 모두에 설정하세요.
 
 ## 문제 해결
 
@@ -306,7 +306,7 @@ Docker Compose, the Helm chart and the probe's install script start a browser ru
 :::
 
 :::details 이 모니터를 점검할 수 있는 프로브가 없습니다
-이 모니터의 어느 프로브에도 응답하는 `browser-runner`가 없어서 검사가 실행되지 않습니다. 이유는 프로브 페이지의 **자체 검사**에 나옵니다. Docker Compose에서는 `npm start`가 `probe-1`의 것을 시작합니다. 직접 실행하는 프로브에는 전용 `browser-runner`가 필요합니다. [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors)를 참고하세요.
+이 모니터의 어느 프로브에도 응답하는 `browser-runner`가 없어서 검사가 실행되지 않습니다. 이유는 프로브 페이지의 **자체 검사**에 나옵니다. Docker Compose에서는 `npm start`가 `probe-1`의 것을 시작합니다. 직접 실행하는 프로브에는 전용 `browser-runner`가 필요합니다. [합성 모니터 실행](/docs/probe/custom-probe#run-synthetic-monitors)를 참고하세요.
 :::
 
 ## 다음 단계
