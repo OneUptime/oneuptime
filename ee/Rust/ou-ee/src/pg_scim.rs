@@ -55,6 +55,9 @@ use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// The 404 for somebody who is no user of the connection's status page.
+const READER_NOT_FOUND: &str = "User not found or not part of this status page";
+
 /// Table name for Project SCIM connections.
 pub const PROJECT_SCIM_TABLE: &str = "ProjectSCIM";
 
@@ -256,17 +259,19 @@ impl ModelHooks for ScimBearerTokenHooks {
         _ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if let Some(raw) = update_by
-            .data
-            .get("bearerToken")
+        let sent = update_by.data.get("bearerToken");
+        if let Some(raw) = sent
             .and_then(extract_bearer_token_input)
-            .filter(|s| !s.is_empty() && !is_stored_bearer_hash(s))
+            .filter(|token| !is_stored_bearer_hash(token))
         {
-            let secret = self.current_secret()?;
-            let hashed = hash_scim_bearer_token(&raw, &secret);
+            // One of nothing but spaces is taken as an empty one, which leaves the token there is.
+            let written = match raw.is_empty() {
+                true => raw,
+                false => hash_scim_bearer_token(&raw, &self.current_secret()?),
+            };
             update_by
                 .data
-                .insert("bearerToken".to_string(), Value::String(hashed));
+                .insert("bearerToken".to_string(), Value::String(written));
         }
         Ok(OnUpdate::new(update_by))
     }
@@ -738,7 +743,7 @@ impl PgScimStore {
         let rows: Vec<StatusPageUserRow> = sqlx::query_as(
             r#"SELECT _id, email, "createdAt", "updatedAt" FROM "StatusPagePrivateUser"
                WHERE "projectId" = $1 AND "statusPageId" = $2 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC"#,
+               ORDER BY "createdAt", _id"#,
         )
         .bind(conn.project_id)
         .bind(status_page_id)
@@ -751,12 +756,8 @@ impl PgScimStore {
             .filter_map(|(id, email, created_at, updated_at)| {
                 let email = email?;
                 let matches = terms.iter().all(|term| {
-                    let expected = term
-                        .value
-                        .as_str()
-                        .map_or_else(|| term.value.to_string(), ToString::to_string)
-                        .to_lowercase();
-                    email.to_lowercase() == expected
+                    let text = term.text().map(|text| text.to_lowercase());
+                    text == Some(email.to_lowercase())
                 });
                 matches.then(|| PgScimUserView {
                     record: ScimUserRecord {
@@ -781,7 +782,7 @@ impl PgScimStore {
         user_id_raw: &str,
     ) -> Result<PgScimUserView, ScimFailure> {
         let status_page_id = conn.status_page_id.unwrap_or_default();
-        let user_id = parse_uuid_or_not_found(user_id_raw, "User not found")?;
+        let user_id = parse_uuid_or_not_found(user_id_raw, READER_NOT_FOUND)?;
         let row: Option<(Option<String>, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
             r#"SELECT email, "createdAt", "updatedAt" FROM "StatusPagePrivateUser"
                WHERE _id = $1 AND "projectId" = $2 AND "statusPageId" = $3 AND "deletedAt" IS NULL
@@ -794,7 +795,7 @@ impl PgScimStore {
         .await
         .map_err(db_fail)?;
         let Some((Some(email), created_at, updated_at)) = row else {
-            return Err(ScimFailure::not_found("User not found"));
+            return Err(ScimFailure::not_found(READER_NOT_FOUND));
         };
         Ok(PgScimUserView {
             record: ScimUserRecord {
@@ -808,6 +809,25 @@ impl PgScimStore {
             created_at,
             updated_at,
         })
+    }
+
+    /// The status page's user with the address `email`, which is in lower case.
+    async fn reader_at(
+        &self,
+        conn: &PgScimConnection,
+        email: &str,
+    ) -> Result<Option<Uuid>, ScimFailure> {
+        sqlx::query_scalar(
+            r#"SELECT _id FROM "StatusPagePrivateUser"
+               WHERE "projectId" = $1 AND "statusPageId" = $2 AND lower(email) = $3 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(conn.project_id)
+        .bind(conn.status_page_id.unwrap_or_default())
+        .bind(email)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_fail)
     }
 
     /// The status page's reader at the address the identity provider sends, whom it adds when there
@@ -830,18 +850,7 @@ impl PgScimStore {
             return Err(ScimFailure::bad_request("Email is not in valid format"));
         }
         let email = address.to_ascii_lowercase();
-        let reader: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT _id FROM "StatusPagePrivateUser"
-               WHERE "projectId" = $1 AND "statusPageId" = $2 AND lower(email) = $3 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(conn.project_id)
-        .bind(status_page_id)
-        .bind(&email)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_fail)?;
-        let reader = match reader {
+        let reader = match self.reader_at(conn, &email).await? {
             Some(reader) => {
                 conn.note(format!("{email} is a user of the status page already."));
                 reader
@@ -877,7 +886,7 @@ impl PgScimStore {
         base_url: &str,
     ) -> Result<serde_json::Value, ScimFailure> {
         let mut user = self.get_status_page_user(conn, user_id_raw).await?;
-        let user_id = parse_uuid_or_not_found(&user.record.id, "User not found")?;
+        let user_id = parse_uuid_or_not_found(&user.record.id, READER_NOT_FOUND)?;
         let deactivates = requested_user_active(body, is_put) == Some(false);
         let is_taken_off = deactivates && conn.auto_deprovision_users;
         // Of a reader, only the address they sign in with is kept. A change of another one, such as
@@ -905,6 +914,11 @@ impl PgScimStore {
                 return Err(ScimFailure::bad_request("Email is not in valid format"));
             }
             let address = address.to_ascii_lowercase();
+            if self.reader_at(conn, &address).await?.is_some() {
+                return Err(ScimFailure::conflict(&format!(
+                    "Another user of this status page has the userName \"{address}\"."
+                )));
+            }
             // With the hooks of every write of it: a link already mailed to the old address works
             // no more, and the old address is told (`StatusPagePrivateUserService`).
             let update = scim_email_update_by(user_id, &address);
@@ -924,7 +938,8 @@ impl PgScimStore {
                 "The request changes nothing: of a status page's user, only the address is kept.",
             );
         }
-        user.record.active = !deactivates;
+        // Somebody who stays, because the connection removes nobody, is active as before.
+        user.record.active = !is_taken_off;
         Ok(Self::render_user_view(base_url, &user))
     }
 
@@ -941,7 +956,7 @@ impl PgScimStore {
             ));
         }
         let status_page_id = conn.status_page_id.unwrap_or_default();
-        let user_id = parse_uuid_or_not_found(user_id_raw, "User not found")?;
+        let user_id = parse_uuid_or_not_found(user_id_raw, READER_NOT_FOUND)?;
         let deleted: Option<Option<String>> = sqlx::query_scalar(
             r#"DELETE FROM "StatusPagePrivateUser"
                WHERE _id = $1 AND "projectId" = $2 AND "statusPageId" = $3 AND "deletedAt" IS NULL
@@ -953,7 +968,7 @@ impl PgScimStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db_fail)?;
-        let email = deleted.ok_or_else(|| ScimFailure::not_found("User not found"))?;
+        let email = deleted.ok_or_else(|| ScimFailure::not_found(READER_NOT_FOUND))?;
         (self.service)
             .announce_delete("StatusPagePrivateUser", &[user_id], conn.project_id)
             .await;
