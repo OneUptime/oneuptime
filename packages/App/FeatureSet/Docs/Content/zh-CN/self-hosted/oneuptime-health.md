@@ -845,13 +845,13 @@ npm run ps
 npm run logs -- browser-runner
 ```
 
-`npm start` 会在 `probe-1` 旁边启动 `browser-runner`：列表中没有它时，请运行该命令。如果日志显示端口 4100 已被占用，请把 `config.env` 中的 `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` 设为空闲端口，然后运行 `npm start`。你自己运行的探测器或 `probe-2` 需要自己的：参见 [运行合成监视器](/docs/probe/custom-probe#run-synthetic-monitors)。
+`npm start` 会在 `probe-1` 旁边启动 `browser-runner`：列表中没有它时，请运行该命令。如果日志显示端口 4100 已被占用，请把 `config.env` 中的 `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` 设为空闲端口，然后运行 `npm start`。你自己运行的探测器或 `probe-2` 需要自己的：参见 [运行合成监视器](/docs/probe/custom-probe#运行合成监视器)。
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-chart 会在每个探测器的 pod 中运行 `browser-runner`。如果 pod 中没有这个容器，说明你的 Helm values 中 `probes.<name>.browserRunner.enabled` 为 `false`：请将其设为 `true`，然后运行 `helm upgrade`。你自己运行的探测器需要自己的：参见 [运行合成监视器](/docs/probe/custom-probe#run-synthetic-monitors)。
+chart 会在每个探测器的 pod 中运行 `browser-runner`。如果 pod 中没有这个容器，说明你的 Helm values 中 `probes.<name>.browserRunner.enabled` 为 `false`：请将其设为 `true`，然后运行 `helm upgrade`。你自己运行的探测器需要自己的：参见 [运行合成监视器](/docs/probe/custom-probe#运行合成监视器)。
 :::
 
 A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.

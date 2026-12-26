@@ -47,7 +47,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | पोर्ट 80 और 443 पर सारा ट्रैफ़िक लेती है और उसे ऐप तक भेजती है। जब OneUptime सर्टिफ़िकेट संभालता है, तब HTTPS देती है। |
 | `app` | `oneuptime/app` | डैशबोर्ड, API, स्थिति पृष्ठ, टेलीमेट्री इनजेस्ट और बैकग्राउंड वर्कर। |
 | `probe-1` | `oneuptime/probe` | एक ग्लोबल प्रोब जो आपके मॉनिटरों की जाँच चलाता है। यह होस्ट का नेटवर्क इस्तेमाल करता है। |
-| `browser-runner` | `oneuptime/browser-runner` | वे ब्राउज़र जिनमें `probe-1` सिंथेटिक मॉनिटर चलाता है: Chromium और Firefox। इस तक सिर्फ़ `probe-1` पहुँचता है। जो प्रोब आप खुद चलाते हैं, उसे अपना अलग `browser-runner` चाहिए: [सिंथेटिक मॉनिटर चलाएँ](/docs/probe/custom-probe#run-synthetic-monitors) देखें। |
+| `browser-runner` | `oneuptime/browser-runner` | वे ब्राउज़र जिनमें `probe-1` सिंथेटिक मॉनिटर चलाता है: Chromium और Firefox। इस तक सिर्फ़ `probe-1` पहुँचता है। जो प्रोब आप खुद चलाते हैं, उसे अपना अलग `browser-runner` चाहिए: [सिंथेटिक मॉनिटर चलाएँ](/docs/probe/custom-probe#सिंथेटिक-मॉनिटर-चलाएँ) देखें। |
 | `global-runner` | `oneuptime/runner` | साथ आने वाला ग्लोबल Runner, जो हर प्रोजेक्ट के लिए रनबुक के JavaScript चरण और OneUptime AI के कोड सुधार चलाता है। |
 | `postgres` | `postgres:17` | कॉन्फ़िगरेशन और स्थिति: मॉनिटर, घटनाएं, उपयोगकर्ता। `postgres` वॉल्यूम में रखा जाता है। |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | टेलीमेट्री: लॉग, मेट्रिक्स, ट्रेस और एक्सेप्शन। `clickhouse` वॉल्यूम में रखी जाती है। |

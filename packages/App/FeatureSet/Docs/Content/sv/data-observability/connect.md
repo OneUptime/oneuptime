@@ -173,7 +173,7 @@ Anslutningssträngen säger om OneUptime använder TLS och vad som kontrolleras.
 | `sslmode=disable` | `ssl-mode=DISABLED` | Ansluter utan TLS. |
 | Inget av dessa | Inget av dessa | Använder TLS där databasen erbjuder det, med vilket certifikat som helst, och ansluter annars utan TLS. |
 
-Ett certifikat är betrott när en offentlig certifikatutfärdare har signerat det. För ett som din egen utfärdare har signerat ansluter du via en sond och anger filen med utfärdarens certifikat, med dess sökväg på sonden: lägg till `sslrootcert=/path/to/ca.pem` i en PostgreSQL- eller Redshift-sträng, eller `ssl-ca=/path/to/ca.pem` i en MySQL-sträng. Om du driver OneUptime själv kan du i stället [lita på din egen certifikatutfärdare](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) för alla anslutningar på en gång.
+Ett certifikat är betrott när en offentlig certifikatutfärdare har signerat det. För ett som din egen utfärdare har signerat ansluter du via en sond och anger filen med utfärdarens certifikat, med dess sökväg på sonden: lägg till `sslrootcert=/path/to/ca.pem` i en PostgreSQL- eller Redshift-sträng, eller `ssl-ca=/path/to/ca.pem` i en MySQL-sträng. Om du driver OneUptime själv kan du i stället [lita på din egen certifikatutfärdare](/docs/self-hosted/private-network-access#lita-på-din-egen-certifikatutfärdare) för alla anslutningar på en gång.
 
 ## Vad som läses, och hur ofta
 

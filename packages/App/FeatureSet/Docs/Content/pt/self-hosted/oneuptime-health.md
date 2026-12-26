@@ -845,13 +845,13 @@ npm run ps
 npm run logs -- browser-runner
 ```
 
-`npm start` inicia o `browser-runner` ao lado de `probe-1`: execute-o quando a lista não tiver nenhum. Quando o log disser que a porta 4100 está em uso, defina `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` no `config.env` como uma porta livre, depois execute `npm start`. Uma sonda que você mesmo executa, ou `probe-2`, precisa de um próprio: veja [Executar monitores sintéticos](/docs/probe/custom-probe#run-synthetic-monitors).
+`npm start` inicia o `browser-runner` ao lado de `probe-1`: execute-o quando a lista não tiver nenhum. Quando o log disser que a porta 4100 está em uso, defina `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` no `config.env` como uma porta livre, depois execute `npm start`. Uma sonda que você mesmo executa, ou `probe-2`, precisa de um próprio: veja [Executar monitores sintéticos](/docs/probe/custom-probe#executar-monitores-sintéticos).
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-O chart executa o `browser-runner` no pod de cada sonda. Quando o pod não tem esse contêiner, `probes.<name>.browserRunner.enabled` está `false` nos seus valores do Helm: defina-o como `true`, depois execute `helm upgrade`. Uma sonda que você mesmo executa precisa de um próprio: veja [Executar monitores sintéticos](/docs/probe/custom-probe#run-synthetic-monitors).
+O chart executa o `browser-runner` no pod de cada sonda. Quando o pod não tem esse contêiner, `probes.<name>.browserRunner.enabled` está `false` nos seus valores do Helm: defina-o como `true`, depois execute `helm upgrade`. Uma sonda que você mesmo executa precisa de um próprio: veja [Executar monitores sintéticos](/docs/probe/custom-probe#executar-monitores-sintéticos).
 :::
 
 A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.

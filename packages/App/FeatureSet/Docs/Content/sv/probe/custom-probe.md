@@ -375,7 +375,7 @@ När en sond hamnar en huvudversion eller mer efter OneUptime meddelas dess äga
 
 Varje förfrågan som sonden skickar innehåller dess ID och nyckel, versionen den kör och vad den kan göra, och en gång i minuten hör den av sig med de adresser den känner sig själv under och vad som har gått fel på den sedan den senast hörde av sig. Ingenting annat om ditt nätverk skickas, utöver resultaten av dess kontroller och vad dess varningar och fel säger.
 
-Varje förfrågan anger också sonden och dess utgåva i rubriken `User-Agent`, till exempel `OneUptime-Probe/19.0.0`. En brandvägg framför en egenhostad OneUptime kan släppa igenom sonder på det namnet: se [Släpp sonder, agenter och CLI:n genom en brandvägg](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+Varje förfrågan anger också sonden och dess utgåva i rubriken `User-Agent`, till exempel `OneUptime-Probe/19.0.0`. En brandvägg framför en egenhostad OneUptime kan släppa igenom sonder på det namnet: se [Släpp sonder, agenter och CLI:n genom en brandvägg](/docs/installation/docker-compose#släpp-sonder-agenter-och-clin-genom-en-brandvägg).
 
 | Fält | Skickas | Vad OneUptime gör med det |
 | --- | --- | --- |

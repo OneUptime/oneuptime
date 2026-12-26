@@ -145,7 +145,7 @@ Adressen, eller en firewall foran den, svarer ikke på ICMP-ekkoanmodninger fra 
 :::
 
 :::details Ingen sonde kan tjekke denne monitor
-Ingen af dens sonder kan sende ping, og adressen svarer heller ikke på TCP-port `80`, så intet siger, om den er oppe. Monitorens status forbliver den senest registrerede, og efter 15 minutter får dens ejere besked. Sondens side siger under **Selvtjek**, hvorfor den ikke kan sende ping. Kør monitoren på en sonde, der kan, eller giv denne dens ping tilbage: se [hvad en sonde skal bruge for at sende ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Ingen af dens sonder kan sende ping, og adressen svarer heller ikke på TCP-port `80`, så intet siger, om den er oppe. Monitorens status forbliver den senest registrerede, og efter 15 minutter får dens ejere besked. Sondens side siger under **Selvtjek**, hvorfor den ikke kan sende ping. Kør monitoren på en sonde, der kan, eller giv denne dens ping tilbage: se [hvad en sonde skal bruge for at sende ping](/docs/probe/custom-probe#hvad-en-sonde-skal-bruge-for-at-pinge).
 :::
 
 :::details En IPv6-adresse fejler altid
