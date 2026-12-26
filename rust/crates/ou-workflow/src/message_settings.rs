@@ -5,6 +5,7 @@
 //! and stops the run; what becomes of a message takes the step's Error output. An error names the
 //! setting as the form does and never quotes it: a webhook's URL and a bot's token are credentials.
 
+use ou_model_hooks::TEAMS_WEBHOOK_DOMAINS;
 use ou_notifications::messaging_push::{is_valid_discord_webhook_url, TelegramMessage};
 use ou_notifications::slack::is_valid_slack_incoming_webhook_url;
 use ou_notifications::teams::is_valid_teams_incoming_webhook_url;
@@ -133,31 +134,36 @@ struct Webhooks {
     setting: &'static str,
     is_own: fn(&str) -> bool,
     /// What the URL of one has to be.
-    rule: &'static str,
+    rule: fn() -> String,
 }
 
 const SLACK_WEBHOOKS: Webhooks = Webhooks {
     setting: "Slack Incoming Webhook URL",
     is_own: is_valid_slack_incoming_webhook_url,
-    rule: "must start with https://hooks.slack.com/services/",
+    rule: || "must start with https://hooks.slack.com/services/".to_owned(),
 };
 const TEAMS_WEBHOOKS: Webhooks = Webhooks {
     setting: "Teams Incoming Webhook URL",
     is_own: is_valid_teams_incoming_webhook_url,
-    rule: "must be an https URL on office.com, office365.com, logic.azure.com or environment.api.powerplatform.com",
+    rule: || {
+        let [hosts @ .., last] = TEAMS_WEBHOOK_DOMAINS;
+        format!("must be an https URL on {} or {last}", hosts.join(", "))
+    },
 };
 const DISCORD_WEBHOOKS: Webhooks = Webhooks {
     setting: "Discord Incoming Webhook URL",
     is_own: is_valid_discord_webhook_url,
-    rule:
-        "must start with https://discord.com/api/webhooks/ or https://discordapp.com/api/webhooks/",
+    rule: || {
+        "must start with https://discord.com/api/webhooks/ or https://discordapp.com/api/webhooks/"
+            .to_owned()
+    },
 };
 
 impl Webhooks {
     /// The URL of one, or what is wrong with it.
     fn checked(&self, url: String, rules: &Rules) -> Result<String, WorkflowError> {
         if rules.only_own_webhooks && !(self.is_own)(&url) {
-            let Self { setting, rule, .. } = self;
+            let (setting, rule) = (self.setting, (self.rule)());
             return Err(WorkflowError::BadData(format!("{setting} {rule}")));
         }
         Ok(url)
