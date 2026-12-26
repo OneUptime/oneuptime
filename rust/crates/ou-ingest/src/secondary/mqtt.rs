@@ -2,6 +2,7 @@
 
 mod client_sessions;
 mod last_will;
+mod places;
 mod readings;
 
 use super::*;
@@ -10,6 +11,7 @@ use client_sessions::{turns_true, ClientKey, ClientSession, ClientSessions};
 use last_will::{LastWill, SignIn};
 use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_runtime::listen::listen;
+use places::{Place, Places};
 use readings::{read_publish, Device};
 use socket2::SockRef;
 use std::future::{pending, Future};
@@ -30,8 +32,8 @@ pub const MQTT_SUBACK_FAILURE: u8 = 0x80;
 
 /// Default TCP port for the MQTT v3.1.1 broker (`MQTT_INGEST_PORT`).
 pub const DEFAULT_MQTT_INGEST_PORT: u16 = 1883;
-/// Default timeout for a client to complete its initial MQTT `CONNECT` handshake (15s).
-pub const DEFAULT_MQTT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a client has to sign in, in all.
+pub const DEFAULT_MQTT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long an MQTT session over WebSocket with `keep_alive == 0` may be quiet (5m), as the
 /// ingress in front of it closes a quiet WebSocket.
 pub const DEFAULT_MQTT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -48,7 +50,7 @@ pub struct MqttTcpConfig {
     pub bind_host: String,
     /// TCP port (`MQTT_INGEST_PORT`, default `1883`).
     pub port: u16,
-    /// Maximum concurrent MQTT connections (`MQTT_MAX_CONNECTIONS`, default `10_000`).
+    /// How many clients can be connected over TCP, and over WebSocket (`MQTT_MAX_CONNECTIONS`).
     pub max_connections: usize,
 }
 
@@ -78,7 +80,7 @@ impl MqttTcpConfig {
         let port = u16::try_from(port_i64).unwrap_or(DEFAULT_MQTT_INGEST_PORT);
         let max_conn_i64 = env.parse_int(
             "MQTT_MAX_CONNECTIONS",
-            i64::try_from(DEFAULT_MQTT_MAX_CONNECTIONS).unwrap_or(10_000),
+            i64::try_from(DEFAULT_MQTT_MAX_CONNECTIONS).unwrap_or(5_000),
             Some(1),
             None,
             &mut warnings,
@@ -723,8 +725,8 @@ pub struct MqttBroker {
     pub(super) otlp_service: Option<Arc<OtlpIngestService>>,
     // `DISABLE_TELEMETRY_INGESTION`, when the broker is told it.
     pub(super) ingestion_switch: Option<Arc<TelemetryIngestionSwitch>>,
-    pub(super) max_connections: usize,
-    pub(super) active_connections: AtomicUsize,
+    over_tcp: Places,
+    over_websocket: Places,
     pub(super) connect_timeout: Duration,
     pub(super) idle_timeout: Duration,
     client_sessions: Arc<ClientSessions>,
@@ -734,49 +736,13 @@ pub struct MqttBroker {
     stopping: watch::Sender<bool>,
 }
 
-struct ActiveConnectionGuard<'a> {
-    counter: &'a AtomicUsize,
-}
-
-impl Drop for ActiveConnectionGuard<'_> {
-    fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
 impl std::fmt::Debug for MqttBroker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MqttBroker")
-            .field("max_connections", &self.max_connections)
-            .field(
-                "active_connections",
-                &self.active_connections.load(Ordering::SeqCst),
-            )
+            .field("over_tcp", &self.over_tcp)
+            .field("over_websocket", &self.over_websocket)
             .field("buffered_bytes", &self.ingest_buffer.buffered_bytes())
             .finish()
-    }
-}
-
-/// A client counted in `oneuptime.telemetry.mqtt.active_connections` from its accepted CONNECT
-/// until its connection ends, as Node counted it (aedes' `clientReady` and `clientDisconnect`).
-#[derive(Debug, Default)]
-pub(super) struct ReadyClient(bool);
-
-impl ReadyClient {
-    /// The client's CONNECT was accepted, if `auth` says so: counted once.
-    pub(super) fn note(&mut self, auth: &Option<MqttSessionAuth>) {
-        if auth.is_some() && !self.0 {
-            self.0 = true;
-            telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(1.0, &[]);
-        }
-    }
-}
-
-impl Drop for ReadyClient {
-    fn drop(&mut self) {
-        if self.0 {
-            telemetry_ingest::MQTT_ACTIVE_CONNECTIONS.add(-1.0, &[]);
-        }
     }
 }
 
@@ -839,7 +805,8 @@ pub(super) fn count_mqtt_rejected(reason: &str) {
 }
 
 impl MqttBroker {
-    /// Creates a new `MqttBroker` capped at `max_connections` concurrent sessions.
+    /// A broker that `max_connections` clients can be connected to over TCP, and as many over
+    /// WebSocket.
     pub fn new(
         key_store: Arc<dyn TelemetryKeyStore>,
         ingest_buffer: Arc<dyn IngestBuffer>,
@@ -850,8 +817,8 @@ impl MqttBroker {
             ingest_buffer,
             otlp_service: None,
             ingestion_switch: None,
-            max_connections: max_connections.max(1),
-            active_connections: AtomicUsize::new(0),
+            over_tcp: Places::new("TCP", max_connections),
+            over_websocket: Places::new("WebSocket", max_connections),
             connect_timeout: DEFAULT_MQTT_CONNECT_TIMEOUT,
             idle_timeout: DEFAULT_MQTT_IDLE_TIMEOUT,
             client_sessions: Arc::default(),
@@ -880,27 +847,16 @@ impl MqttBroker {
         self
     }
 
-    fn claim_connection_slot(&self) -> Option<ActiveConnectionGuard<'_>> {
-        self.active_connections
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
-                (current < self.max_connections).then_some(current + 1)
-            })
-            .ok()
-            .map(|_| ActiveConnectionGuard {
-                counter: &self.active_connections,
-            })
-    }
-
-    /// How long to wait for what `session` sends next: its CONNECT; then a packet within one and
-    /// a half times its keep-alive (MQTT v3.1.1 §3.1.2.10), or `quiet_limit` when it asked for no
-    /// keep-alive. `None` for no limit.
+    /// How long to wait for what `session` sends next: until `sign_in_by` for its CONNECT; then
+    /// one and a half times its keep-alive (MQTT v3.1.1 §3.1.2.10), or `quiet_limit` when it asked
+    /// for no keep-alive. `None` for no limit.
     fn read_timeout(
-        &self,
         session: &MqttSessionState,
+        sign_in_by: Instant,
         quiet_limit: Option<Duration>,
     ) -> Option<Duration> {
         if session.auth.is_none() {
-            Some(self.connect_timeout)
+            Some(sign_in_by.saturating_duration_since(Instant::now()))
         } else if session.keep_alive_secs > 0 {
             Some(Duration::from_millis(
                 u64::from(session.keep_alive_secs) * 1500,
@@ -963,9 +919,9 @@ impl MqttBroker {
         self.stopping.closed().await;
     }
 
-    /// Returns current active MQTT client connections.
+    /// How many clients have signed in and are connected.
     pub fn active_connections(&self) -> usize {
-        self.active_connections.load(Ordering::SeqCst)
+        self.over_tcp.count_signed_in() + self.over_websocket.count_signed_in()
     }
 
     /// The session a CONNECT opens, as Node's `resolveAuthContext` finds it:
@@ -1216,6 +1172,8 @@ impl MqttBroker {
 #[derive(Default)]
 pub(super) struct MqttSessionState {
     auth: Option<MqttSessionAuth>,
+    /// The place it takes of the server's. Given back before `client` tells that it has ended.
+    place: Option<Place>,
     /// Its place among the open sessions, for a client that named itself.
     client: Option<ClientSession>,
     will: Option<LastWill>,
@@ -1294,22 +1252,34 @@ async fn is_replaced(client: &mut Option<ClientSession>) {
 }
 
 impl MqttBroker {
-    /// Handles a raw TCP (or any `AsyncRead + AsyncWrite`) MQTT v3.1.1 connection.
+    /// Handles a raw TCP (or any `AsyncRead + AsyncWrite`) MQTT v3.1.1 connection. It is closed at
+    /// once when too many clients are signing in.
     pub async fn handle_stream<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         stream: S,
     ) -> std::io::Result<()> {
-        let link = StreamLink {
-            stream,
-            chunk: [0; 4096],
-        };
-        self.run_session(link, None).await;
+        if let Some(place) = self.over_tcp.to_sign_in() {
+            let link = StreamLink {
+                stream,
+                chunk: [0; 4096],
+            };
+            self.run_session(link, &self.over_tcp, place, None).await;
+        }
         Ok(())
     }
 
     /// Handles an upgraded Axum WebSocket MQTT session (`/mqtt`).
-    pub async fn handle_websocket(&self, socket: WebSocket) {
-        self.run_session(socket, Some(self.idle_timeout)).await;
+    async fn handle_websocket(&self, socket: WebSocket, place: Place) {
+        let quiet_limit = Some(self.idle_timeout);
+        self.run_session(socket, &self.over_websocket, place, quiet_limit)
+            .await;
+    }
+
+    /// Whether a client that signs in with `auth` ends an older session of `client_id`.
+    fn has_older_session(&self, auth: &MqttSessionAuth, client_id: &str) -> bool {
+        let (project_id, credential_id) = auth.project_and_credential();
+        let key = ClientKey::new(project_id, client_id);
+        !client_id.is_empty() && self.client_sessions.has_older(&key, credential_id)
     }
 
     /// Makes `opened` the one session of `client_id` that `auth` may speak for: its older ones end
@@ -1337,14 +1307,15 @@ impl MqttBroker {
         session.older_ones_ended().await
     }
 
-    pub(super) async fn process_session_packet(
+    async fn process_session_packet(
         &self,
         pkt: MqttPacket,
-        over_limit: bool,
+        places: &Places,
         session: &mut MqttSessionState,
     ) -> (Option<MqttPacket>, bool) {
         let MqttSessionState {
             auth,
+            place,
             client,
             will,
             sign_in,
@@ -1364,20 +1335,22 @@ impl MqttBroker {
                 if auth.is_some() {
                     return (None, true);
                 }
-                if over_limit {
-                    return (
-                        Some(MqttPacket::ConnAck {
-                            session_present: false,
-                            return_code: MQTT_CONNACK_UNAVAILABLE,
-                        }),
-                        true,
-                    );
-                }
                 match self
                     .authenticate_connect(username.as_deref(), password.as_deref())
                     .await
                 {
                     Ok(Some(ctx)) => {
+                        let replaces = self.has_older_session(&ctx, &client_id);
+                        let Some(signed_in) = places.signed_in(replaces) else {
+                            return (
+                                Some(MqttPacket::ConnAck {
+                                    session_present: false,
+                                    return_code: MQTT_CONNACK_UNAVAILABLE,
+                                }),
+                                true,
+                            );
+                        };
+                        *place = Some(signed_in);
                         // Before the older sessions end, so that none says that the device is gone.
                         *sign_in = self.note_sign_in(&ctx, w.as_ref(), *last_heard).await;
                         if !self.replace_older_sessions(&ctx, &client_id, client).await {
@@ -1491,20 +1464,32 @@ impl MqttBroker {
         }
     }
 
-    /// Serves one client over `link` until its connection ends, a newer session of the client
-    /// replaces this one, or the client does what the protocol does not allow. One that asked for
-    /// no keep-alive may be quiet for `quiet_limit`, or for ever when there is none.
-    async fn run_session(&self, mut link: impl MqttLink, quiet_limit: Option<Duration>) {
+    /// Serves one client over `link`, which has a `place` of `places` until it has signed in. It
+    /// ends when its connection does, when a newer session of the client replaces it, or when the
+    /// client does what the protocol does not allow. One that asked for no keep-alive may be quiet
+    /// for `quiet_limit`, or for ever when there is none.
+    async fn run_session(
+        &self,
+        mut link: impl MqttLink,
+        places: &Places,
+        place: Place,
+        quiet_limit: Option<Duration>,
+    ) {
         let mut stopping = self.stopping.subscribe();
-        let slot = self.claim_connection_slot();
+        let sign_in_by = Instant::now() + self.connect_timeout;
         let mut buf = Vec::with_capacity(4096);
-        let mut session = MqttSessionState::default();
-        let mut ready = ReadyClient::default();
+        let mut session = MqttSessionState {
+            place: Some(place),
+            ..MqttSessionState::default()
+        };
         // What was read of a client that can no longer be answered still counts, a DISCONNECT too.
         let mut can_answer = true;
 
         'session: loop {
-            let limit = self.read_timeout(&session, quiet_limit);
+            let limit = Self::read_timeout(&session, sign_in_by, quiet_limit);
+            if limit == Some(Duration::ZERO) {
+                break;
+            }
             let received = tokio::select! {
                 biased;
                 () = is_replaced(&mut session.client) => false,
@@ -1522,10 +1507,8 @@ impl MqttBroker {
                 match MqttPacket::decode(&buf) {
                     Ok((pkt, used)) => {
                         buf.drain(..used);
-                        let (reply, should_close) = self
-                            .process_session_packet(pkt, slot.is_none(), &mut session)
-                            .await;
-                        ready.note(&session.auth);
+                        let (reply, should_close) =
+                            self.process_session_packet(pkt, places, &mut session).await;
                         if let Some(out) = reply.filter(|_| can_answer) {
                             let sent = tokio::select! {
                                 biased;
@@ -1585,8 +1568,14 @@ pub(super) async fn mqtt_ws_upgrade(
     State(broker): State<Arc<MqttBroker>>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let Some(place) = broker.over_websocket.to_sign_in() else {
+        let why = "Too many clients are signing in. Please try again later.";
+        return json_refusal_with_retry_after(StatusCode::SERVICE_UNAVAILABLE, why, 5);
+    };
     ws.protocols(["mqtt"])
-        .on_upgrade(move |socket| async move { broker.handle_websocket(socket).await })
+        .max_message_size(MQTT_MAX_PACKET_BYTES)
+        .max_frame_size(MQTT_MAX_PACKET_BYTES)
+        .on_upgrade(move |socket| async move { broker.handle_websocket(socket, place).await })
 }
 
 #[cfg(test)]
@@ -1598,6 +1587,7 @@ mod tests {
         let def = MqttTcpConfig::default();
         assert!(def.enabled);
         assert_eq!(def.port, DEFAULT_MQTT_INGEST_PORT);
+        assert_eq!(def.max_connections, 5_000, "as the settings reference says");
 
         let env = EnvSource::from_pairs([
             ("MQTT_INGEST_ENABLED", "false"),

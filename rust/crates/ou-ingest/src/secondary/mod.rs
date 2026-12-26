@@ -132,7 +132,6 @@ pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::PgPool;
 pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
 pub(super) use std::net::SocketAddr;
-pub(super) use std::sync::atomic::{AtomicUsize, Ordering};
 pub(super) use std::sync::Arc;
 pub(super) use std::time::{Duration, Instant};
 pub(super) use tokio::io::{
@@ -164,8 +163,9 @@ pub const OPAMP_MAX_BYTES: usize = 1024 * 1024;
 pub const MAX_K8S_COST_ALLOCATIONS: usize = 5_000;
 /// Maximum single MQTT packet size (256 KiB payload + 8 KiB header headroom).
 pub const MQTT_MAX_PACKET_BYTES: usize = 256 * 1024 + 8 * 1024;
-/// Default MQTT maximum concurrent connections (`MQTT_MAX_CONNECTIONS`).
-pub const DEFAULT_MQTT_MAX_CONNECTIONS: usize = 10_000;
+/// How many clients can be connected over TCP, and over WebSocket, without a setting
+/// (`MQTT_MAX_CONNECTIONS`).
+pub const DEFAULT_MQTT_MAX_CONNECTIONS: usize = 5_000;
 
 /// Builds the Axum router mounting all secondary telemetry protocols under
 /// `["/telemetry", "/"]` and internal telemetry-writer endpoints at root.
