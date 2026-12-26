@@ -103,6 +103,8 @@ Un monitor de IP nuevo empieza con dos criterios:
 
 Los criterios se comprueban de arriba abajo, y el primero que coincide decide qué ocurre. Cuando ninguno coincide, el monitor muestra su estado predeterminado: **Operativo**, salvo que elija otro en **Más campos**, debajo de los criterios.
 
+Una dirección que no responde a ninguna de las solicitudes de eco tiene una pérdida de paquetes del 100 %, así que un criterio sobre **Pérdida de paquetes (en %)** también coincide. Póngalo debajo del criterio sobre **En línea**, para que la dirección se marque como sin conexión y no solo como degradada. Si está encima, OneUptime comprueba igualmente primero el criterio sobre **En línea** cuando no vuelve ninguna respuesta.
+
 ### Evaluar durante un periodo de tiempo
 
 **Evaluar estos criterios durante un periodo de tiempo** es una casilla debajo de un filtro, disponible para **En línea**, **Tiempo de respuesta (en ms)**, **Pérdida de paquetes (en %)**, **Jitter (en ms)** y **Tiempo de espera de la solicitud agotado**. Actívela para juzgar una ventana de comprobaciones anteriores en lugar de la última: elija una agregación en **Evaluar** y una ventana, de 2 minutos a 24 horas, en **En el último período de**.
@@ -153,7 +155,9 @@ La sonda que ejecutó la comprobación no tiene conectividad IPv6; el fallo lo i
 :::
 
 :::details La pérdida de paquetes y el jitter están vacíos
-La sonda que ejecutó la comprobación no puede enviar pings, así que comprobó en su lugar el puerto TCP `80`, que no mide ninguno de los dos. Ejecute el monitor en una sonda que tenga permiso para enviar ICMP.
+Si solo está vacío el jitter, la dirección no respondió a ninguna de las solicitudes de eco: la pérdida de paquetes es del 100 %, y sin respuestas no hay jitter.
+
+Si ambos están vacíos, la sonda no envió ningún ping. Una sonda que no puede enviar pings comprueba en su lugar el puerto TCP `80`, que no mide ninguno de los dos. Ejecute el monitor en una sonda que tenga permiso para enviar ICMP.
 :::
 
 ## Próximos pasos

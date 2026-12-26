@@ -103,6 +103,8 @@ Een nieuwe IP-monitor begint met twee criteria:
 
 Criteria worden van boven naar beneden gecontroleerd, en het eerste dat overeenkomt bepaalt wat er gebeurt. Komt er geen overeen, dan toont de monitor zijn standaardstatus: **Operationeel**, tenzij u onder **Meer velden** onder de criteria een andere kiest.
 
+Een adres dat geen van de echoverzoeken beantwoordt, heeft een pakketverlies van 100%, dus een criterium op **Pakketverlies (in %)** komt er ook mee overeen. Zet dat onder het criterium op **Is online**, zodat het adres als offline en niet alleen als verminderd wordt gemarkeerd. Staat het erboven, dan controleert OneUptime toch eerst het criterium op **Is online** als er geen antwoord terugkomt.
+
 ### Over een periode evalueren
 
 **Evalueer deze criteria over een bepaalde periode** is een selectievakje onder een filter, aangeboden voor **Is online**, **Reactietijd (in ms)**, **Pakketverlies (in %)**, **Jitter (in ms)** en **Time-out van aanvraag**. Zet het aan om een venster van eerdere controles te beoordelen in plaats van alleen de laatste: kies een aggregatie onder **Evalueren** en een venster, van 2 minuten tot 24 uur, onder **Voor de laatste**.
@@ -153,7 +155,9 @@ De sonde die de controle uitvoerde heeft geen IPv6-connectiviteit; de foutmeldin
 :::
 
 :::details Pakketverlies en jitter zijn leeg
-De sonde die de controle uitvoerde kan geen pings versturen, dus ze controleerde in plaats daarvan TCP-poort `80`, die geen van beide meet. Draai de monitor op een sonde die ICMP mag versturen.
+Is alleen de jitter leeg, dan heeft het adres geen van de echoverzoeken beantwoord: het pakketverlies is 100%, en zonder antwoorden is er geen jitter.
+
+Zijn beide leeg, dan heeft de sonde geen pings verstuurd. Een sonde die geen pings kan versturen, controleert in plaats daarvan TCP-poort `80`, die geen van beide meet. Draai de monitor op een sonde die ICMP mag versturen.
 :::
 
 ## Volgende stappen
