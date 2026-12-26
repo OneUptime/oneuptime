@@ -646,6 +646,20 @@ pub(in super::super) async fn template_change_stop(
         .await?
         .filter(|c| c.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::BadData(TEMPLATE_CHANGE_NOT_FOUND_MESSAGE.to_string()))?;
+    // A policy's change is OneUptime's, whoever stops it: the person need not read its template.
+    if change.network_alert_policy_id.is_none()
+        && !template_is_readable_or_deleted(
+            &state,
+            &props,
+            &project_id,
+            &change.monitor_template_id,
+        )
+        .await?
+    {
+        return Err(DomainError::BadData(
+            TEMPLATE_CHANGE_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
     if let (Some(pool), Ok(id)) = (state.store.pg_pool(), Uuid::parse_str(&cid)) {
         stop_template_change(pool, id)
             .await
@@ -678,6 +692,7 @@ pub(in super::super) async fn template_change_stop(
                 .await?;
         }
     }
+    filter_change_results_for_caller(&state, &props, &project_id, &mut change).await?;
     Ok(Json(json!({
         "change": serialize_template_change_view(&change, false),
     })))
