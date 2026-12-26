@@ -29,7 +29,7 @@ impl PgClickHouseToolExecutor {
             text: read.text,
             row_count: Some(read.row_count),
             error_message: None,
-            details: None,
+            details: Some(read.details),
         })
     }
 }

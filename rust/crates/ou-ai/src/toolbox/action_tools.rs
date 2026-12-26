@@ -2,11 +2,12 @@
 
 use super::*;
 use crate::agent_command::{NoEvidence, Place, ReadCommand};
-use crate::agentic::ToolExecutionOutcome;
+use crate::agentic::{ReadDetails, ToolExecutionOutcome};
 use crate::auto_remediation::cluster_executor;
 use crate::command_switches;
 use crate::evidence_for_viewer::resource_table;
 use crate::judged_command::JudgedCommand;
+use crate::setup_actions::words::Sentence;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::{find_table, DbError};
 use ou_schema_ir::PgTableDescriptor;
@@ -54,11 +55,23 @@ pub(super) fn format_db_error(action: &str, err: DbError) -> String {
     }
 }
 
+/// What the list of what a command may run on is cited as (`commandTargets`).
+pub(crate) const COMMAND_TARGETS_CITATION: &str = "Available command targets";
+
+/// The `count` targets a run may send commands to, as they are cited.
+fn listed_targets(targets: Value, count: usize) -> ToolExecutionOutcome {
+    let source = Sentence::plain(COMMAND_TARGETS_CITATION);
+    ToolExecutionOutcome {
+        details: Some(ReadDetails::of(source, None)),
+        ..json_outcome(targets, count)
+    }
+}
+
 impl PgClickHouseToolExecutor {
     pub(super) async fn tool_list_command_targets(&self) -> Result<ToolExecutionOutcome, String> {
         if let Some(reach) = &self.command_reach {
             let (targets, count) = reach.targets(&self.run_shared);
-            return Ok(json_outcome(targets, count));
+            return Ok(listed_targets(targets, count));
         }
         let clusters = cluster_executor::ready_in_project(&self.pool, self.caller.project_id)
             .await
@@ -231,7 +244,7 @@ impl PgClickHouseToolExecutor {
             })
             .collect();
         let total = k8s.len() + infra.len() + runner_list.len();
-        Ok(json_outcome(
+        Ok(listed_targets(
             json!({
                 "kubernetesClusters": k8s,
                 "infrastructureResources": infra,

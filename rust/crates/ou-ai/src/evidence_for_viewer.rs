@@ -858,7 +858,8 @@ async fn read_incidents_for_viewer(
         Ok(read) => read,
         Err(error) => return Some(Err(error)),
     };
-    if let Some(monitor) = read.found_monitor.filter(|_| !sees_everything(viewer)) {
+    let found = read.found_monitor.as_ref().map(|monitor| monitor.id);
+    if let Some(monitor) = found.filter(|_| !sees_everything(viewer)) {
         match readable(service, viewer, "Monitor", &[monitor.to_string()]).await {
             Ok(kept) if kept.contains(&monitor) => {}
             Ok(_) => {

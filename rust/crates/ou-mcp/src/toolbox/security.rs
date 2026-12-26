@@ -4,16 +4,20 @@
 
 use std::collections::BTreeMap;
 
+use ou_ai::read_widgets::{Column, ReadWidget};
+use ou_ai::setup_actions::words::Sentence;
+use ou_sandbox::js::utf16::utf16_slice;
 use serde_json::{json, Map, Value};
 
 use super::args::Args;
 use super::attributes::Interval;
-use super::citation::{window_words, CitationTarget};
+use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{
     between, contains, moment_text, number, plain, rows_of, text, wire_date, Page, Reader,
 };
 use super::serialize::{serialize_rows, Row, KEEP_OBSERVABLES};
+use super::shown::{cells_of, field, figure, window as window_of, window_line};
 use super::ToolOutput;
 use crate::caller::js_trim;
 
@@ -100,6 +104,67 @@ fn event_row(event: &Map<String, Value>) -> Row {
     row
 }
 
+/// How much of an event's words is searched for its process: both come from outside, at any
+/// length.
+const SEARCHED_FOR_PROCESS: usize = 1000;
+
+/// An event in one cell of the table under an answer (`securityEventTableText`): what happened,
+/// then the process it is about, when the words do not name it.
+fn event_shown(row: &Row) -> String {
+    let said = |key: &str| {
+        let value = field(row, key);
+        value.as_str().unwrap_or_default().trim().to_owned()
+    };
+    let is_same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+
+    let (message, class) = (said("message"), said("class"));
+    // A message that is only the event's class says nothing: an event stored without one.
+    let mut happened = match message.is_empty() || is_same(&message, &class) {
+        false => message,
+        true => match (class, said("activity")) {
+            (class, activity) if activity.is_empty() => class,
+            (class, activity) if class.is_empty() => activity,
+            (class, activity) => format!("{class}: {activity}"),
+        },
+    };
+    // Some sources write one message for a sign-in that worked and for one that did not.
+    let status = said("status");
+    if !happened.is_empty() && is_same(&status, "failure") {
+        happened = format!("{happened} ({status})");
+    }
+
+    let process = ["commandLine", "process", "principalProcess"]
+        .into_iter()
+        .map(said)
+        .find(|process| !process.is_empty())
+        .unwrap_or_default();
+    match (happened.is_empty(), process.is_empty()) {
+        (_, true) => happened,
+        (true, false) => process,
+        (false, false) if names(&happened, &process) => happened,
+        (false, false) => format!("{happened} · {process}"),
+    }
+}
+
+/// Whether `words` name `process` as a word of its own: "Process injection into lsass.exe" names
+/// lsass.exe, "SSH brute force" does not name sh.
+fn names(words: &str, process: &str) -> bool {
+    let words = utf16_slice(words, 0, SEARCHED_FOR_PROCESS).to_lowercase();
+    let process = process.to_lowercase();
+    let is_word = |character: Option<char>| {
+        character.is_some_and(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+        })
+    };
+    words.char_indices().any(|(at, _)| {
+        words[at..]
+            .strip_prefix(process.as_str())
+            .is_some_and(|rest| {
+                !is_word(words[..at].chars().next_back()) && !is_word(rest.chars().next())
+            })
+    })
+}
+
 /// `search_security_events`: the newest events that match.
 pub(super) async fn search_security_events(
     read: Reader<'_>,
@@ -151,16 +216,36 @@ pub(super) async fn search_security_events(
             Page::first(limit),
         )
         .await?;
-    let rows: Vec<Row> = events.iter().map(event_row).collect();
+    let mut rows: Vec<Row> = events.iter().map(event_row).collect();
+    let result = serialize_rows(&rows, KEEP_OBSERVABLES);
+    // The table's own column, which the model is not shown.
+    for row in &mut rows {
+        let event = event_shown(row);
+        row.push(("eventShown", json!((!event.is_empty()).then_some(event))));
+    }
+    let count = ("count", figure(rows.len()));
+    let table = (!rows.is_empty()).then(|| {
+        let columns = [
+            Column::date("time", "Time"),
+            Column::text("severity", "Severity"),
+            Column::text("eventShown", "Event"),
+            Column::text("principalHost", "Host"),
+        ];
+        let title = Sentence::of("Security Events ({{count}})", vec![count.clone()]);
+        ReadWidget::table(&title, &columns, cells_of(&rows, &columns))
+            .saying(&window_line(window.start, window.end))
+    });
+    let mut values = window_of(window.start, window.end);
+    values.push(count);
     Ok(ToolOutput::of(
-        serialize_rows(&rows, KEEP_OBSERVABLES),
-        format!(
-            "Security events {} ({} shown)",
-            window_words(window.start, window.end),
-            rows.len()
+        result,
+        Sentence::of(
+            "Security events {{start}} – {{end}} ({{count}} shown)",
+            values,
         ),
         CitationTarget::page("SecurityEvents"),
-    ))
+    )
+    .showing(table))
 }
 
 /// `security_event_summary`: how many events there were of each class and severity, all of those
@@ -228,14 +313,26 @@ pub(super) async fn security_event_summary(
         result.is_truncated = true;
         events.push_str(&format!(" of {MAX_KINDS} kinds, and there are more kinds"));
     }
+    result.text = format!("({events})\n{}", result.text);
+    let table = (!rows.is_empty()).then(|| {
+        let columns = [
+            Column::text("class", "Event Class"),
+            Column::text("severity", "Severity"),
+            Column::number("count", "Count"),
+        ];
+        let title = Sentence::plain("Security events by class and severity");
+        ReadWidget::table(&title, &columns, cells_of(&rows, &columns))
+            .saying(&window_line(window.start, window.end))
+    });
     Ok(ToolOutput::of(
         result,
-        format!(
-            "Security event summary {} ({events})",
-            window_words(window.start, window.end)
+        Sentence::of(
+            "Security event summary {{start}} – {{end}}",
+            window_of(window.start, window.end),
         ),
         CitationTarget::page("SecurityEvents"),
-    ))
+    )
+    .showing(table))
 }
 
 #[cfg(test)]
@@ -272,5 +369,38 @@ mod tests {
             "principalProcess": "evil.exe", "processName": "lsass.exe",
         }));
         assert!(event_row(&injected).contains(&("principalProcess", json!("evil.exe"))));
+    }
+
+    #[test]
+    fn an_event_is_said_in_one_cell() {
+        for (event, wanted) in [
+            (
+                json!({ "className": "Process Activity", "activityName": "Launch",
+                    "message": "process activity", "processName": "powershell.exe",
+                    "processCommandLine": "powershell.exe -nop" }),
+                "Process Activity: Launch · powershell.exe -nop",
+            ),
+            (
+                json!({ "message": "User login to Okta", "statusName": "Failure" }),
+                "User login to Okta (Failure)",
+            ),
+            (
+                json!({ "message": "User login to Okta", "statusName": "Success" }),
+                "User login to Okta",
+            ),
+            (
+                json!({ "message": "Process injection into lsass.exe", "processName": "LSASS.exe" }),
+                "Process injection into lsass.exe",
+            ),
+            (
+                json!({ "message": "SSH brute force", "processName": "sh" }),
+                "SSH brute force · sh",
+            ),
+            (json!({ "processName": "cron" }), "cron"),
+            (json!({ "className": "Base Event" }), "Base Event"),
+            (json!({}), ""),
+        ] {
+            assert_eq!(event_shown(&event_row(&object(event))), wanted);
+        }
     }
 }

@@ -52,10 +52,8 @@ impl SharedToolReader for Tools {
             row_count: Some(1),
             error_message: None,
             details: Some(ReadDetails {
-                label: "Logs of an hour".to_owned(),
-                target: None,
-                redaction_count: 0,
                 is_truncated: true,
+                ..ReadDetails::of("Logs of an hour", None)
             }),
         })
     }

@@ -3,13 +3,16 @@
 
 use std::collections::HashMap;
 
+use ou_ai::read_widgets::{Column, ReadWidget};
+use ou_ai::setup_actions::words::{number_json, text as said, Sentence, SentenceValue};
 use serde_json::{json, Map, Value};
 
 use super::args::Args;
-use super::citation::{window_words, CitationTarget};
+use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{number, plain, round2, rows_of, text, Page, Reader};
 use super::serialize::{serialize_rows, serialize_text, Row, HIDE_ALL};
+use super::shown::{cells_of, figure, window};
 use super::ToolOutput;
 use crate::toolbox::args::iso;
 
@@ -44,7 +47,7 @@ pub(super) async fn query_traces(
     read: Reader<'_>,
     args: Args<'_>,
 ) -> Result<ToolOutput, ToolError> {
-    let window = args.time_range(24, 30)?;
+    let read_in = args.time_range(24, 30)?;
     let metric = args.string("metric").unwrap_or("p95Duration");
     let Some((_, column)) = METRICS.into_iter().find(|(name, _)| *name == metric) else {
         return Err(ToolError::bad_data(format!("Invalid metric: {metric}")));
@@ -56,8 +59,8 @@ pub(super) async fn query_traces(
     let limit = args.number("limit", 10, 1, 25);
 
     let mut body = Map::from_iter([
-        ("startTime".to_owned(), json!(iso(window.start))),
-        ("endTime".to_owned(), json!(iso(window.end))),
+        ("startTime".to_owned(), json!(iso(read_in.start))),
+        ("endTime".to_owned(), json!(iso(read_in.end))),
         ("chartType".to_owned(), json!("table")),
         ("metric".to_owned(), json!(metric)),
         // The slowest first when the latency is asked, however seldom they run: without an order
@@ -70,7 +73,7 @@ pub(super) async fn query_traces(
         ("limit".to_owned(), json!(limit)),
         (
             "bucketSizeInMinutes".to_owned(),
-            json!(((window.minutes() / 60.0).round() as i64).max(1)),
+            json!(((read_in.minutes() / 60.0).round() as i64).max(1)),
         ),
     ]);
     if let Some(search) = args.string("nameSearchText") {
@@ -112,14 +115,41 @@ pub(super) async fn query_traces(
             ]
         })
         .collect();
+    let grouped = ("groupBy", said(group_by));
+    let mut ranked = window(read_in.start, read_in.end);
+    ranked.push(("metric", said(metric)));
+    let table = (!rows.is_empty()).then(|| {
+        let columns = [
+            // Its dimension, as it was asked for.
+            Column::text(group_key, group_by),
+            Column::number("count", "Count"),
+            Column::number("errorCount", "Errors"),
+            Column::number("avgMs", "Avg (ms)"),
+            Column::number("p90Ms", "p90 (ms)"),
+            Column::number("p95Ms", "p95 (ms)"),
+            Column::number("p99Ms", "p99 (ms)"),
+        ];
+        ReadWidget::table(
+            &Sentence::of("Trace analytics by {{groupBy}}", vec![grouped.clone()]),
+            &columns,
+            cells_of(&rows, &columns),
+        )
+        .saying(&Sentence::of(
+            "Ranked by {{metric}} · {{start}} – {{end}}",
+            ranked.clone(),
+        ))
+    });
+    let mut values = ranked;
+    values.push(grouped);
     Ok(ToolOutput::of(
         serialize_rows(&rows, HIDE_ALL),
-        format!(
-            "Trace analytics by {group_by} ({metric}), {}",
-            window_words(window.start, window.end)
+        Sentence::of(
+            "Trace analytics by {{groupBy}} ({{metric}}), {{start}} – {{end}}",
+            values,
         ),
         CitationTarget::page("Traces"),
-    ))
+    )
+    .showing(table))
 }
 
 /// A span, as the tree of its trace shows it.
@@ -127,6 +157,8 @@ struct Span {
     id: String,
     parent_id: String,
     name: String,
+    /// When it started, in nanoseconds.
+    started: f64,
     duration_ms: f64,
     is_error: bool,
 }
@@ -162,6 +194,7 @@ pub(super) async fn get_trace(read: Reader<'_>, args: Args<'_>) -> Result<ToolOu
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            started: number(row, "startTimeUnixNano").unwrap_or(0.0),
             duration_ms: round2(number(row, "durationUnixNano").unwrap_or(0.0) / 1_000_000.0),
             is_error: number(row, "statusCode") == Some(2.0),
         })
@@ -176,15 +209,59 @@ pub(super) async fn get_trace(read: Reader<'_>, args: Args<'_>) -> Result<ToolOu
     }
     let mut output = ToolOutput::of(
         serialize_text(&lines.join("\n"), spans.len()),
-        format!(
-            "Trace {trace_id} ({}{} spans)",
-            spans.len(),
-            if is_cut_off { "+" } else { "" }
+        Sentence::of(
+            match is_cut_off {
+                true => "Trace {{traceId}} ({{count}}+ spans)",
+                false => "Trace {{traceId}} ({{count}} spans)",
+            },
+            vec![("traceId", said(trace_id)), ("count", figure(spans.len()))],
         ),
         CitationTarget::page("TraceView").with("traceId", trace_id),
-    );
+    )
+    .showing(waterfall(&spans, is_cut_off));
     output.result.is_truncated |= is_cut_off;
     Ok(output)
+}
+
+/// The spans as the Dashboard draws a trace: each from the trace's own start on, in milliseconds.
+fn waterfall(spans: &[Span], is_cut_off: bool) -> Option<ReadWidget> {
+    let start = spans.iter().map(|span| span.started).reduce(f64::min)?;
+    let from_start = |span: &Span| round2((span.started - start) / 1_000_000.0);
+    let total = spans
+        .iter()
+        .map(|span| from_start(span) + span.duration_ms)
+        .fold(0.0, f64::max);
+    let total = round2(total);
+    let drawn = spans
+        .iter()
+        .map(|span| {
+            let name = match span.name.as_str() {
+                "" => "(unnamed span)",
+                name => name,
+            };
+            let mut drawn = json!({
+                "spanId": span.id,
+                "name": name,
+                "startOffsetMs": number_json(from_start(span)),
+                "durationMs": number_json(span.duration_ms),
+                "isError": span.is_error,
+            });
+            if !span.parent_id.is_empty() {
+                drawn["parentSpanId"] = json!(span.parent_id);
+            }
+            drawn
+        })
+        .collect();
+    let title = match is_cut_off {
+        true => "Trace waterfall ({{count}}+ spans)",
+        false => "Trace waterfall ({{count}} spans)",
+    };
+    let title = Sentence::of(title, vec![("count", figure(spans.len()))]);
+    let lasted = Sentence::of(
+        "{{duration}} ms total",
+        vec![("duration", SentenceValue::Decimal(total))],
+    );
+    Some(ReadWidget::trace(&title, drawn, total).saying(&lasted))
 }
 
 /// The spans as an indented tree, a line each (`renderSpanTree`): a span whose parent is not
@@ -235,6 +312,7 @@ mod tests {
             id: id.to_owned(),
             parent_id: parent.to_owned(),
             name: name.to_owned(),
+            started: 0.0,
             duration_ms: ms,
             is_error,
         }

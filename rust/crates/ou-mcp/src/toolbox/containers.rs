@@ -9,6 +9,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::read_widgets::{Column, ReadWidget, Shown};
+use ou_ai::setup_actions::words::{term, text as said, Sentence};
 use serde_json::{json, Map, Value};
 
 use super::args::{iso, Args, TimeRange};
@@ -19,6 +21,7 @@ use super::metrics::aggregate;
 use super::read::{moment, number, rows_of, text, Reader};
 use super::resources::{read_scoped, Kind, Scoped, Signal};
 use super::serialize::{serialize_rows, Row, HIDE_ALL};
+use super::shown::{window as window_of, window_line};
 use super::{Gate, ToolOutput};
 use crate::caller::parse_node_uuid;
 
@@ -159,14 +162,34 @@ pub(super) async fn query_containers(
     result.is_truncated |= is_cut || listed.len() < activity.containers.len();
     let notes = activity.notes(&host_label, window, sort_by, listed.len(), is_cut);
     result.text = format!("{}\n{}", result.text, notes.join(" "));
+    let host = ("host", said(&host_label));
+    let mut values = window_of(window.start, window.end);
+    values.push(host.clone());
+    // What a responder reads first comes first; the image, often the longest value, comes last.
+    let columns = [
+        Column::text("container", "Container"),
+        Column::text("status", "Status"),
+        Column::number("cpuAvg", "CPU avg %"),
+        Column::number("cpuPeak", "CPU peak %"),
+        Column::number("memoryPeak", "Memory peak %"),
+        Column::number("restarts", "Restarts"),
+        Column::date("lastSeen", "Last seen"),
+        Column::text("image", "Image"),
+    ];
+    let table = (!listed.is_empty()).then(|| {
+        ReadWidget::table(
+            &Sentence::of("Containers of {{host}}", vec![host]),
+            &columns,
+            listed.iter().map(Container::cells).collect(),
+        )
+        .saying(&window_line(window.start, window.end))
+    });
     Ok(ToolOutput::of(
         result,
-        format!(
-            "Containers of {host_label}, {}",
-            window_words(window.start, window.end)
-        ),
+        Sentence::of("Containers of {{host}}, {{start}} – {{end}}", values),
         kind.page(Some(id)),
-    ))
+    )
+    .showing(table))
 }
 
 /// The shortest buckets that keep the lookback and the window to [`MAX_BUCKETS`]
@@ -283,7 +306,7 @@ impl Container {
     /// A line of the answer.
     fn row(&self) -> Row {
         let percent = |value: Option<f64>| match value {
-            Some(value) => json!((value * 10.0).round() / 10.0),
+            Some(value) => json!(round1(value)),
             None => json!("no data"),
         };
         let mut row: Row = vec![
@@ -325,6 +348,29 @@ impl Container {
         ]);
         row
     }
+
+    /// A line of the table under an answer.
+    fn cells(&self) -> Vec<Shown> {
+        let status = match self.status {
+            Status::Stopped => "Stopped reporting",
+            Status::Started => "Started in this window",
+            Status::Reporting => "Reporting",
+        };
+        vec![
+            json!(self.name).into(),
+            term(status).into(),
+            json!(self.cpu_average.map(round1)).into(),
+            json!(self.cpu_peak.map(round1)).into(),
+            json!(self.memory_peak.map(round1)).into(),
+            json!(self.restarts).into(),
+            json!(iso(self.last_seen)).into(),
+            json!(self.image).into(),
+        ]
+    }
+}
+
+fn round1(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
 }
 
 /// What a host's containers did (`ContainerActivitySummary`).

@@ -14,12 +14,11 @@ use crate::{PlatformError, RequestHeaders};
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::ask_ai::tools::{all_tools, offered_tool_names};
+use ou_ai::investigation_card::evidence::evidence_rows;
 use ou_ai::investigation_report::{
     build_investigation_evidence, citation_number, collect_investigation_tool_calls,
-    is_rerunnable_evidence_tool, iso_date, pin_evidence_arguments_to_investigation_time,
-    InvestigationEvent,
+    is_rerunnable_evidence_tool, pin_evidence_arguments_to_investigation_time, InvestigationEvent,
 };
-use ou_ai::redaction::{RedactionOptions, ToolResultSerializer};
 use ou_ai::telemetry_read_scope::reads_company_ai_chats;
 use ou_ai::toolbox::{
     ClickHouseQueryClient, HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext,
@@ -35,7 +34,6 @@ use uuid::Uuid;
 const MAX_TRIAGE_EVENTS: i64 = 500;
 const ANALYSIS_SETTLEMENT_TIMEOUT_MINS: i64 = 10;
 const REPORT_CLOCK_SKEW_SECS: i64 = 60;
-const MAX_EVIDENCE_TEXT_LENGTH: usize = 12_000;
 const AI_ACTION_LOG_LIMIT: i64 = 100;
 
 /// Checks whether the caller represented by `props` may read `case_uuid` in `project_id`.
@@ -500,63 +498,9 @@ pub(super) async fn rerun_case_ai_triage_evidence_pg(
 
     let outcome = executor
         .execute_observability_tool(&project_uuid.to_string(), &tool_call.tool_name, &args)
-        .await
-        .map_err(|msg| {
-            PlatformError::BadData(if msg.is_empty() {
-                "This evidence could not be loaded.".to_string()
-            } else {
-                msg
-            })
-        })?;
-    if !outcome.success {
-        return Err(PlatformError::BadData(
-            outcome
-                .error_message
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| "This evidence could not be loaded.".to_string()),
-        ));
-    }
-
-    let mut text = ToolResultSerializer::redact_and_omit_embedded_data(
-        &outcome.text,
-        RedactionOptions::default(),
-    )
-    .text;
-    let mut is_truncated = false;
-    if text.encode_utf16().count() > MAX_EVIDENCE_TEXT_LENGTH {
-        let units: Vec<u16> = text.encode_utf16().take(MAX_EVIDENCE_TEXT_LENGTH).collect();
-        text = String::from_utf16_lossy(&units);
-        is_truncated = true;
-    }
-
-    let mut answer = Map::new();
-    answer.insert("citationId".to_string(), Value::String(citation_id));
-    answer.insert(
-        "toolName".to_string(),
-        Value::String(tool_call.tool_name.clone()),
-    );
-    answer.insert("label".to_string(), Value::String(tool_call.label.clone()));
-    answer.insert(
-        "rowCount".to_string(),
-        Value::from(u64::try_from(outcome.row_count.unwrap_or(0)).unwrap_or(u64::MAX)),
-    );
-    answer.insert("isTruncated".to_string(), Value::Bool(is_truncated));
-    answer.insert(
-        "executedAt".to_string(),
-        Value::String(iso_date(state.config.now())),
-    );
-    answer.insert(
-        "isPinnedToInvestigationTime".to_string(),
-        Value::Bool(is_pinned),
-    );
-    answer.insert("text".to_string(), Value::String(text));
-    if let Some(executed_at) = tool_call.executed_at {
-        answer.insert(
-            "investigatedAt".to_string(),
-            Value::String(iso_date(executed_at)),
-        );
-    }
-    Ok(Value::Object(answer))
+        .await;
+    evidence_rows(&tool_call, outcome, is_pinned, state.config.now())
+        .map_err(PlatformError::BadData)
 }
 
 async fn load_user_display_names(pool: &PgPool, ids: &[Uuid]) -> HashMap<Uuid, String> {

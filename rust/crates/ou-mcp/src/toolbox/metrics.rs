@@ -5,16 +5,19 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use ou_ai::read_widgets::{self, ReadWidget};
+use ou_ai::setup_actions::words::{text as said, Sentence};
 use ou_sandbox::js::value::number_to_js_string;
 use serde_json::{json, Map, Value};
 
 use super::args::{iso, Args, TimeRange};
 use super::attributes::{attribute_filter, group_by, plan_read, Interval};
 use super::azure_metrics::choose_aggregation;
-use super::citation::{window_words, CitationTarget};
+use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::read::{between, moment, number, rows_of, wire_date, Reader};
 use super::serialize::{serialize_first_rows, serialize_rows, Row, HIDE_ALL};
+use super::shown::{window as window_of, window_line};
 use super::ToolOutput;
 
 /// How a metric may be aggregated (`AggregationType`).
@@ -33,6 +36,9 @@ const MAX_SERIES: usize = 10;
 /// The most buckets of a metric read as one number: more than any window is cut in, so that all
 /// of it is told.
 const MAX_BUCKETS: usize = 200;
+
+/// What a series with no value of its attribute is named.
+const NO_VALUE: &str = "(no value)";
 
 /// How a bucket with no data reads in a trend.
 const TREND_GAP: &str = "\u{b7}";
@@ -102,6 +108,19 @@ pub(super) async fn query_metrics(
         .into_iter()
         .filter(|note| !note.is_empty())
         .collect();
+    let mut named = vec![
+        ("aggregation", said(&chosen.aggregation)),
+        ("metric", said(metric)),
+    ];
+    let mut values = window_of(window.start, window.end);
+    let chart = |title: &'static str, values, lines: &[read_widgets::Series]| {
+        (!lines.is_empty()).then(|| {
+            ReadWidget::lines_over_time(&Sentence::of(title, values), lines)
+                .saying(&window_line(window.start, window.end))
+                .with("valueLabel", json!(chosen.aggregation))
+                .with("bucketTimezone", json!(interval.calendar_time_zone()))
+        })
+    };
 
     if !plan.group_by.is_empty() {
         let grouped = read_grouped(
@@ -121,30 +140,29 @@ pub(super) async fn query_metrics(
             .collect();
         result.text = format!("{}\n{}", result.text, notes.join("\n"));
         result.is_truncated |= grouped.is_cut;
+        named.push(("groupBy", said(grouped.by())));
+        values.extend(named.clone());
+        let shown = chart(
+            "{{aggregation}} of {{metric}} by {{groupBy}}",
+            named,
+            &grouped.lines(),
+        );
         return Ok(ToolOutput::of(
             result,
-            format!(
-                "{}({metric}) by {}, {}",
-                chosen.aggregation,
-                grouped.by(),
-                window_words(window.start, window.end)
+            Sentence::of(
+                "{{aggregation}}({{metric}}) by {{groupBy}}, {{start}} – {{end}}",
+                values,
             ),
             CitationTarget::page("Metrics"),
-        ));
+        )
+        .showing(shown));
     }
 
     let answer = aggregate(read, &chosen.aggregation, &query, window, Value::Null).await?;
-    let rows: Vec<Row> = rows_of(&answer, "data")
+    let points = points_of(&answer);
+    let rows: Vec<Row> = points
         .iter()
-        .map(|bucket| {
-            vec![
-                (
-                    "timestamp",
-                    json!(bucket.get("timestamp").and_then(moment).map(iso)),
-                ),
-                ("value", json!(number(bucket, "value"))),
-            ]
-        })
+        .map(|(at, value)| vec![("timestamp", json!(at)), ("value", json!(value))])
         .collect();
     let mut result = serialize_first_rows(&rows, MAX_BUCKETS, HIDE_ALL);
     let notes: Vec<String> = plan_note
@@ -154,15 +172,33 @@ pub(super) async fn query_metrics(
     if !notes.is_empty() {
         result.text = format!("{}\n{}", result.text, notes.join("\n"));
     }
+    let of = match args.string("entityId") {
+        Some(entity) => format!("{}({metric}) \u{b7} {entity}", chosen.aggregation),
+        None => format!("{}({metric})", chosen.aggregation),
+    };
+    let line = match points.is_empty() {
+        true => Vec::new(),
+        false => vec![read_widgets::Series { name: of, points }],
+    };
+    values.extend(named.clone());
+    let shown = chart("{{aggregation}} of {{metric}}", named, &line);
     Ok(ToolOutput::of(
         result,
-        format!(
-            "{}({metric}), {}",
-            chosen.aggregation,
-            window_words(window.start, window.end)
-        ),
+        Sentence::of("{{aggregation}}({{metric}}), {{start}} – {{end}}", values),
         CitationTarget::page("Metrics"),
-    ))
+    )
+    .showing(shown))
+}
+
+/// The buckets of an aggregate as a chart's points: when each starts, and its value.
+pub(super) fn points_of(answer: &Value) -> Vec<(String, Option<f64>)> {
+    rows_of(answer, "data")
+        .iter()
+        .filter_map(|bucket| {
+            let at = bucket.get("timestamp").and_then(moment)?;
+            Some((iso(at), number(bucket, "value")))
+        })
+        .collect()
 }
 
 /// One series of a grouped read: the attributes it is of, and its value in each bucket; none in a
@@ -290,7 +326,7 @@ fn series_of(
                     .collect();
                 all.push(Series {
                     label: match named.is_empty() {
-                        true => "(no value)".to_owned(),
+                        true => NO_VALUE.to_owned(),
                         false => named.join(", "),
                     },
                     attributes: of,
@@ -385,23 +421,52 @@ impl GroupedRead {
         self.series.iter().map(Series::row).collect()
     }
 
-    /// The attributes the series differ in (`getShownGroupBy`): "state", not "state, cpu.mode".
-    pub(super) fn by(&self) -> String {
-        let differs: Vec<&str> = self
-            .group_by
-            .iter()
-            .enumerate()
-            .filter(|(at, _)| {
+    /// The attributes the series differ in, by their place among those it was grouped by.
+    fn differs_in(&self) -> Vec<usize> {
+        (0..self.group_by.len())
+            .filter(|at| {
                 self.series
                     .iter()
                     .any(|series| !series.attributes[*at].is_empty())
             })
-            .map(|(_, key)| key.as_str())
+            .collect()
+    }
+
+    /// The attributes the series differ in (`getShownGroupBy`): "state", not "state, cpu.mode".
+    pub(super) fn by(&self) -> String {
+        let differs: Vec<&str> = self
+            .differs_in()
+            .into_iter()
+            .map(|at| self.group_by[at].as_str())
             .collect();
         match differs.is_empty() {
             true => self.group_by.join(", "),
             false => differs.join(", "),
         }
+    }
+
+    /// The chart's lines (`toWidgetSeries`). One that differs from the others in one attribute
+    /// is named by its value alone: the chart's title names the attribute.
+    pub(super) fn lines(&self) -> Vec<read_widgets::Series> {
+        let only = match self.differs_in().as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+        self.series
+            .iter()
+            .map(|series| read_widgets::Series {
+                name: match only.map(|at| series.attributes[at].as_str()) {
+                    None => series.label.clone(),
+                    Some("") => NO_VALUE.to_owned(),
+                    Some(value) => value.to_owned(),
+                },
+                points: series
+                    .points
+                    .iter()
+                    .map(|(at, value)| (iso(*at), *value))
+                    .collect(),
+            })
+            .collect()
     }
 
     /// What an agent is told of them (`describeRead`): which series these are, and what each

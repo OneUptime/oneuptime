@@ -146,6 +146,12 @@ impl Interval {
             .collect()
     }
 
+    /// The time zone a chart draws its buckets in when they are whole days, weeks or longer
+    /// (`getCalendarBucketTimezone`): the one they were cut in.
+    pub(super) fn calendar_time_zone(self) -> Option<&'static str> {
+        self.calendar_note().map(|_| "UTC")
+    }
+
     /// What an agent is told of buckets of whole days, weeks or longer (`describeBucketCalendar`):
     /// where each starts. Nobody's time zone is asked for over MCP, so they are UTC's.
     pub(super) fn calendar_note(self) -> Option<String> {

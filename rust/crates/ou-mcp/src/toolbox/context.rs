@@ -2,12 +2,14 @@
 //! its metrics, and the attributes its telemetry carries
 //! (`Common/Server/Utils/AI/Toolbox/ContextTools.ts`).
 
+use ou_ai::setup_actions::words::{text as said, Sentence};
 use serde_json::{json, Map, Value};
 
 use super::args::Args;
 use super::error::ToolError;
 use super::read::{plain, Page, Reader};
 use super::serialize::{serialize_rows, serialize_text, Row, Serialized, HIDE_ALL};
+use super::shown::figure;
 use super::ToolOutput;
 
 /// The most attribute keys shown.
@@ -19,42 +21,39 @@ const ATTRIBUTE_ROUTES: [(&str, &str, &str); 6] = [
     (
         "Metric",
         "/api/telemetry/metrics/get-attributes",
-        "Metric attribute keys",
+        "Metric attribute keys ({{count}} found)",
     ),
     (
         "Trace",
         "/api/telemetry/traces/get-attributes",
-        "Trace attribute keys",
+        "Trace attribute keys ({{count}} found)",
     ),
     (
         "Log",
         "/api/telemetry/logs/get-attributes",
-        "Log attribute keys",
+        "Log attribute keys ({{count}} found)",
     ),
     (
         "Exception",
         "/api/telemetry/exceptions/get-attributes",
-        "Exception attribute keys",
+        "Exception attribute keys ({{count}} found)",
     ),
     (
         "Profile",
         "/api/telemetry/profiles/get-attributes",
-        "Profile attribute keys",
+        "Profile attribute keys ({{count}} found)",
     ),
     (
         "SecurityEvent",
         "/api/telemetry/security-events/get-attributes",
-        "SecurityEvent attribute keys",
+        "SecurityEvent attribute keys ({{count}} found)",
     ),
 ];
 
-fn found(result: Serialized, what: &str) -> ToolOutput {
-    let label = format!("{what} ({} found)", result.row_count);
-    ToolOutput {
-        result,
-        label,
-        target: None,
-    }
+/// What was found, and how much: `label` counts it.
+fn found(result: Serialized, label: &'static str) -> ToolOutput {
+    let count = figure(result.row_count);
+    ToolOutput::of(result, Sentence::of(label, vec![("count", count)]), None)
 }
 
 /// A search for `text` in a record's name, or every record without one.
@@ -95,7 +94,10 @@ pub(super) async fn lookup_context(
                     ]
                 })
                 .collect();
-            Ok(found(serialize_rows(&rows, HIDE_ALL), "Telemetry services"))
+            Ok(found(
+                serialize_rows(&rows, HIDE_ALL),
+                "Telemetry services ({{count}} found)",
+            ))
         }
         Some("metricNames") => {
             let metrics = read
@@ -116,7 +118,10 @@ pub(super) async fn lookup_context(
                     )]
                 })
                 .collect();
-            Ok(found(serialize_rows(&rows, HIDE_ALL), "Metric names"))
+            Ok(found(
+                serialize_rows(&rows, HIDE_ALL),
+                "Metric names ({{count}} found)",
+            ))
         }
         Some("attributeKeys") => attribute_keys(read, args, search).await,
         other => Err(ToolError::bad_data(format!(
@@ -132,7 +137,7 @@ async fn attribute_keys(
     search: Option<&str>,
 ) -> Result<ToolOutput, ToolError> {
     let kind = args.string("telemetryType").unwrap_or("Log");
-    let Some((_, path, what)) = ATTRIBUTE_ROUTES.iter().find(|(name, ..)| *name == kind) else {
+    let Some((_, path, label)) = ATTRIBUTE_ROUTES.iter().find(|(name, ..)| *name == kind) else {
         return Err(ToolError::bad_data(format!(
             "Invalid telemetryType: {kind}"
         )));
@@ -158,8 +163,13 @@ async fn attribute_keys(
         .collect();
     let shown = &keys[..keys.len().min(MAX_ATTRIBUTE_KEYS)];
     let result = serialize_text(&shown.join("\n"), keys.len());
-    Ok(match metric {
-        Some(name) => found(result, &format!("{name} {what}")),
-        None => found(result, what),
-    })
+    let Some(name) = metric else {
+        return Ok(found(result, label));
+    };
+    let count = figure(result.row_count);
+    let label = Sentence::of(
+        "{{metric}} Metric attribute keys ({{count}} found)",
+        vec![("metric", said(name)), ("count", count)],
+    );
+    Ok(ToolOutput::of(result, label, None))
 }

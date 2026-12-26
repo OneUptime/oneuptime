@@ -713,7 +713,12 @@ async fn whoever_reads_is_told_of_what_they_may_see_alone() -> TestResult {
             .collect();
         assert_eq!(found(told, "detail"), named, "{who}: changes");
         let told = read("lookup_context", json!({ "type": "attributeKeys" })).await?;
-        assert_eq!(told, wanted.join("\n"), "{who}: attributes");
+        let keys = format!(
+            "Log attribute keys ({} found)\n{}",
+            wanted.len(),
+            wanted.join("\n")
+        );
+        assert_eq!(told, keys, "{who}: attributes");
         let told = read("query_feature_flag_impact", json!({})).await?;
         assert_eq!(found(told, "flagKey"), wanted, "{who}: feature flags");
         // A metric is judged by all that is measured of it: who does not read all of that names a

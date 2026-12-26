@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use ou_ai::read_widgets::{ReadWidget, Series};
+use ou_ai::setup_actions::words::{term, text as said, Sentence};
 use ou_analytics_api::query_rewrites::{
     resolve_resource_entity_scopes, RESOURCE_ENTITY_SCOPES_KEY, RESOURCE_FILTERS_KEY,
 };
@@ -20,6 +22,7 @@ use super::read::{
     between, contains, moment_text, number, object, plain, round2, rows_of, text, Page, Reader,
 };
 use super::serialize::{serialize_rows, Row, HIDE_ALL};
+use super::shown::{field, window as window_of, window_line};
 use super::{
     Gate, ToolOutput, RESOURCE_LOG_READERS, RESOURCE_METRIC_READERS, RESOURCE_TRACE_READERS,
 };
@@ -395,14 +398,6 @@ impl Signal {
         }
     }
 
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Metrics => "metrics",
-            Self::Logs => "logs",
-            Self::Traces => "traces",
-        }
-    }
-
     /// Who reads it of a resource.
     pub(super) const fn gate(self) -> Gate {
         Gate::AnyOf(match self {
@@ -514,7 +509,7 @@ pub(super) async fn query_telemetry_resources(
     );
     Ok(ToolOutput::of(
         result,
-        kind.plural,
+        Sentence::of("{{name}}", vec![("name", term(kind.plural))]),
         kind.page(id.as_deref()),
     ))
 }
@@ -763,19 +758,21 @@ impl Scoped {
             window_words(read.window.start, read.window.end),
             read.note
         );
-        let what = match read.by {
-            Some(by) => format!("{} by {by}", read.signal.name()),
-            None => read.signal.name().to_owned(),
+        let label = match (read.signal, read.by) {
+            (Signal::Logs, _) => "{{kind}} logs, {{start}} – {{end}}",
+            (Signal::Traces, _) => "{{kind}} traces, {{start}} – {{end}}",
+            (Signal::Metrics, None) => "{{kind}} metrics, {{start}} – {{end}}",
+            (Signal::Metrics, Some(_)) => "{{kind}} metrics by {{groupBy}}, {{start}} – {{end}}",
         };
+        let mut values = window_of(read.window.start, read.window.end);
+        values.push(("kind", term(self.kind.label)));
+        values.extend(read.by.map(|by| ("groupBy", said(by))));
         ToolOutput::of(
             result,
-            format!(
-                "{} {what}, {}",
-                self.kind.label,
-                window_words(read.window.start, read.window.end)
-            ),
+            Sentence::of(label, values),
             self.kind.page(Some(&self.id)),
         )
+        .showing(read.chart)
     }
 }
 
@@ -787,6 +784,8 @@ struct Telemetry<'a> {
     by: Option<&'a str>,
     note: String,
     is_cut: bool,
+    /// A metric over time.
+    chart: Option<ReadWidget>,
 }
 
 /// `query_resource_telemetry`: the metrics, the log volume or the operations of one resource.
@@ -855,6 +854,15 @@ async fn metrics_of(
         interval,
     );
     const COUNTERS: &str = "Counter Sum is a sum of exported samples, not a rate or increase.";
+    let chart = |title: &'static str, by: Option<&str>, lines: &[Series]| {
+        (mode == "trend" && !lines.is_empty()).then(|| {
+            let mut values = vec![("aggregation", said(&aggregation)), ("metric", said(name))];
+            values.extend(by.map(|by| ("groupBy", said(by))));
+            ReadWidget::lines_over_time(&Sentence::of(title, values), lines)
+                .saying(&window_line(window.start, window.end))
+                .with("bucketTimezone", json!(interval.calendar_time_zone()))
+        })
+    };
 
     if !plan.group_by.is_empty() {
         let grouped =
@@ -875,6 +883,11 @@ async fn metrics_of(
                 by: Some(&by),
                 note,
                 is_cut: grouped.is_cut,
+                chart: chart(
+                    "{{aggregation}} of {{metric}} by {{groupBy}}",
+                    Some(&by),
+                    &grouped.lines(),
+                ),
             },
             &grouped.rows(),
         ));
@@ -894,6 +907,20 @@ async fn metrics_of(
     };
     let is_cut = [&values, &counts].into_iter().any(was_cut);
     let rows = points(&rows_of(&values, "data"), &rows_of(&counts, "data"));
+    let points: Vec<(String, Option<f64>)> = rows
+        .iter()
+        .filter_map(|row| {
+            let at = field(row, "timestamp").as_str()?.to_owned();
+            Some((at, field(row, "value").as_f64()))
+        })
+        .collect();
+    let line = match points.is_empty() {
+        true => Vec::new(),
+        false => vec![Series {
+            name: name.to_owned(),
+            points,
+        }],
+    };
     let note = sentences([
         format!(
             "Metric {aggregation}; {mode}; interval {}.",
@@ -912,6 +939,7 @@ async fn metrics_of(
             by: None,
             note,
             is_cut,
+            chart: chart("{{aggregation}} of {{metric}}", None, &line),
         },
         &rows,
     ))
@@ -958,6 +986,7 @@ async fn metric_names(
                 cut_note(is_cut),
             ]),
             is_cut,
+            chart: None,
         },
         &rows,
     ))
@@ -1039,6 +1068,7 @@ async fn logs_of(
             note: "Counts are log records by severity, not raw messages or unique failures."
                 .to_owned(),
             is_cut: false,
+            chart: None,
         },
         &rows,
     ))
@@ -1129,6 +1159,7 @@ async fn traces_of(
             by: None,
             note,
             is_cut,
+            chart: None,
         },
         &rows,
     ))

@@ -20,16 +20,16 @@ fn map_error(error: CodeReadError) -> ToolError {
 }
 
 fn map_output(output: CodeReadOutput) -> ToolOutput {
-    ToolOutput {
-        result: Serialized {
+    ToolOutput::of(
+        Serialized {
             text: output.result.text,
             row_count: output.result.row_count,
             redaction_count: output.result.redaction_count,
             is_truncated: output.result.is_truncated,
         },
-        label: output.label,
-        target: output.citation_page.map(CitationTarget::page),
-    }
+        output.label,
+        output.citation_page.map(CitationTarget::page),
+    )
 }
 
 fn project_uuid(read: &Reader<'_>) -> Result<Uuid, ToolError> {

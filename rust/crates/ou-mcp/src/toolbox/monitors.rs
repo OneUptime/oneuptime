@@ -5,6 +5,8 @@
 use std::cmp::Ordering;
 
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::read_widgets::{Column, ReadCard, ReadWidget, Shown};
+use ou_ai::setup_actions::words::{term, text as said, Sentence};
 use ou_db_pg::PgRow;
 use ou_monitor::schedule::{next_execution, normalize_interval};
 use serde_json::{json, Map, Value};
@@ -17,6 +19,7 @@ use super::read::{
     saying_what_is_hidden, text, value_of, Page, Reader,
 };
 use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
+use super::shown::{field, figure, named};
 use super::ToolOutput;
 
 const ARCHIVED_NOTE: &str = "This monitor is archived: it is not being monitored, so its status is the one it had when it was archived. Unarchive it to monitor it again.";
@@ -28,6 +31,66 @@ const NOT_CHECKED_YET_NOTE: &str = "Nothing has checked this monitor yet: its st
 const MONITORING_OFF_LIST_NOTE: &str = "Rows with monitoringOff=true are monitors whose monitoring is turned off: nothing checks them, so their currentStatus is only what their last check saw before monitoring was turned off. Do not report them as down or as up now; say their monitoring is off. They are listed after the monitors that are checked.";
 
 const NOT_CHECKED_YET_LIST_NOTE: &str = "Rows with notCheckedYet are monitors nothing has checked yet: their currentStatus is only the operational status every monitor is created in, not the result of a check. Do not report them as up or as down; say they have not been checked yet, and why, as notCheckedYet says (Waiting for data: the first result has not come back yet; No results yet: the first result is overdue; Paused: an incident or scheduled maintenance holds its checks; No Probe Enabled or Probes Disconnected: no probe can check it).";
+
+/// The colour of a status that is not a live one (`MONITOR_ROW_STATUS_COLORS`).
+const NOT_LIVE: &str = "#6b7280";
+
+/// Each type of monitor, by the type picker's name for it (`getMonitorTypeTitle`).
+const TYPE_NAMES: [(&str, &str); 40] = [
+    ("API", "API"),
+    ("Manual", "Manual"),
+    ("Website", "Website"),
+    ("Ping", "Ping"),
+    ("Kubernetes", "Kubernetes"),
+    ("Docker", "Docker Container"),
+    ("Host", "Host"),
+    ("Podman", "Podman Container"),
+    ("Docker Swarm", "Docker Swarm"),
+    ("Proxmox", "Proxmox"),
+    ("OpenStack", "OpenStack"),
+    ("VMware", "VMware"),
+    ("XCP-ng", "XCP-ng"),
+    ("Ceph", "Ceph"),
+    ("Storage Array", "Storage Array"),
+    ("IoT Device", "IoT Device"),
+    ("IP", "IP"),
+    ("Incoming Request", "Incoming Request"),
+    ("Incoming Email", "Incoming Email"),
+    ("Port", "Port"),
+    ("Server", "Server / VM"),
+    ("Probe Status", "Probe Status"),
+    ("SSL Certificate", "SSL Certificate"),
+    ("SQL Query", "SQL Query"),
+    ("Database", "Database Health"),
+    ("Synthetic Monitor", "Synthetic Monitor"),
+    ("Custom JavaScript Code", "Custom JavaScript Code"),
+    ("Logs", "Logs"),
+    ("Security Events", "Security Events"),
+    ("AI / LLM", "AI / LLM"),
+    ("Exceptions", "Exceptions"),
+    ("Traces", "Traces"),
+    ("Metrics", "Metrics"),
+    ("Profiles", "Profiles"),
+    ("Network Device", "Network Device"),
+    ("DNS", "DNS"),
+    ("NTP", "NTP"),
+    ("DNSSEC", "DNSSEC"),
+    ("Domain", "Domain"),
+    ("External Status Page", "External Status Page"),
+];
+
+/// Why nothing has checked a monitor yet, as its row and its card say it, and its colour.
+fn waiting(why: &str) -> Option<(Sentence, &'static str)> {
+    let (said, color) = match why {
+        "Waiting for data" => ("Waiting for data", NOT_LIVE),
+        "No results yet" => ("No results yet", "#d97706"),
+        "Paused" => ("Paused", NOT_LIVE),
+        "No Probe Enabled" => ("No Probe Enabled", "#ef4444"),
+        "Probes Disconnected" => ("Probes Disconnected", "#ef4444"),
+        _ => return None,
+    };
+    Some((Sentence::plain(said), color))
+}
 
 /// The types whose first result is due by a time: what probes check, and what a worker evaluates
 /// over telemetry or infrastructure (`MonitorTypeFamily`). A heartbeat, an agent, a network device
@@ -182,6 +245,93 @@ fn problems_first(a: &PgRow, b: &PgRow) -> Ordering {
     }
 }
 
+/// A monitor's card (`getMonitorCardWords`), of its row: under its name what the Monitors list
+/// says of it, which is Disabled when nothing checks it, and why when nothing has yet. The status
+/// it was left in is then its last one, or none a check saw.
+fn card(row: &Row) -> ReadCard {
+    let is = |key: &str| field(row, key) == json!(true);
+    let (is_archived, is_off) = (is("archived"), is("monitoringOff"));
+    let status = field(row, "currentStatus");
+    let waits = field(row, "notCheckedYet")
+        .as_str()
+        .filter(|_| !is_archived && !is_off)
+        .and_then(waiting);
+    let mut facts: Vec<(Shown, Shown)> = Vec::new();
+    let mut fact = |name: &'static str, value: Shown| {
+        if value != Shown::Data(Value::Null) {
+            facts.push((term(name).into(), value));
+        }
+    };
+    fact("Type", named(field(row, "type"), &TYPE_NAMES));
+    if waits.is_none() {
+        let name = if is_off { "Last status" } else { "Status" };
+        fact(name, status.clone().into());
+    }
+    if is_archived {
+        fact("Archived", term("Yes - not monitored").into());
+    }
+    if is_off {
+        fact("Monitoring", term("Off - not checked").into());
+    }
+    fact("Owner teams", field(row, "ownerTeams").into());
+    fact("Owner users", field(row, "ownerUsers").into());
+    let (line, color) = match waits {
+        _ if is_off => (vec![Sentence::plain("Disabled").into()], json!(NOT_LIVE)),
+        Some((why, color)) => (vec![why.into()], json!(color)),
+        None if status.is_null() => (Vec::new(), Value::Null),
+        None if is_archived => (vec![status.into()], json!(NOT_LIVE)),
+        None => (vec![status.into()], field(row, "statusColor")),
+    };
+    let name = field(row, "name").as_str().unwrap_or_default().to_owned();
+    ReadCard {
+        title: format!("Monitor {name}").trim().to_owned(),
+        heading: match name.is_empty() {
+            true => "Monitor".to_owned(),
+            false => name,
+        },
+        kind: "Monitor",
+        line,
+        facts,
+        status_color: color.as_str().map(str::to_owned),
+    }
+}
+
+/// The table of the monitors listed (`getMonitorsTable`), each by its name, its type and its
+/// status: Disabled when nothing checks it, and why when nothing has yet.
+fn table(title: &Sentence, problems_only: bool, rows: &[Row]) -> Option<ReadWidget> {
+    let is_off = |row: &Row| field(row, "monitoringOff") == json!(true);
+    let cells = rows
+        .iter()
+        .map(|row| {
+            let waits = field(row, "notCheckedYet").as_str().and_then(waiting);
+            let status = match waits {
+                _ if is_off(row) => term("Disabled").into(),
+                Some((why, _)) => why.into(),
+                None => field(row, "currentStatus").into(),
+            };
+            vec![
+                field(row, "name").into(),
+                named(field(row, "type"), &TYPE_NAMES),
+                status,
+            ]
+        })
+        .collect();
+    let columns = [
+        Column::text("name", "Monitor"),
+        Column::text("type", "Type"),
+        Column::text("currentStatus", "Status"),
+    ];
+    let order = if problems_only {
+        "Non-operational monitors only"
+    } else if rows.iter().any(is_off) {
+        "Non-operational first, Disabled last"
+    } else {
+        "Non-operational monitors first"
+    };
+    (!rows.is_empty())
+        .then(|| ReadWidget::table(title, &columns, cells).saying(&Sentence::plain(order)))
+}
+
 /// One monitor, with its owners and when its status last changed.
 async fn one_monitor(
     read: Reader<'_>,
@@ -259,6 +409,7 @@ async fn one_monitor(
             ("at", moment_text(change, "createdAt")),
         ]
     }));
+    let shown = monitor.as_ref().and(rows.first()).map(card);
     let mut result = serialize_rows(&rows, HIDE_ALL);
     notes.push(&result.text);
     result.text = saying_what_is_hidden(&hidden, notes.join("\n"));
@@ -268,9 +419,13 @@ async fn one_monitor(
         .unwrap_or_else(|| id.to_owned());
     Ok(ToolOutput::of(
         result,
-        format!("Monitor {name} + status timeline"),
+        Sentence::of(
+            "Monitor {{name}} + status timeline",
+            vec![("name", said(name))],
+        ),
         CitationTarget::page("MonitorView").with("monitorId", id),
-    ))
+    )
+    .showing(shown.map(ReadWidget::from)))
 }
 
 /// The project's statuses whose name is `wanted`, or else holds it: their ids. `Err` with every
@@ -356,7 +511,10 @@ pub(super) async fn query_monitors(
                         redaction_count: 0,
                         is_truncated: false,
                     },
-                    format!("Monitors in status \"{wanted}\" (0 found)"),
+                    Sentence::of(
+                        "Monitors in status \"{{status}}\" ({{count}} found)",
+                        vec![("status", said(wanted)), ("count", figure(0))],
+                    ),
                     CitationTarget::page("Monitors"),
                 ));
             }
@@ -422,17 +580,37 @@ pub(super) async fn query_monitors(
     .flatten()
     .collect();
     result.text = page.saying_which_rows(rows.len(), total, &lines.join("\n"));
-    let count = Page::count_words(rows.len(), total);
-    let label = match (status_name, problems_only) {
-        (Some(status), _) => format!("Monitors in status \"{status}\" ({count})"),
-        (None, true) => format!("Monitors with problems ({count})"),
-        (None, false) => format!("Monitors ({count})"),
+    let is_paged = total > rows.len() as u64;
+    let (title, label) = match (status_name.is_some(), problems_only, is_paged) {
+        (true, _, false) => (
+            "Monitors in status \"{{status}}\" ({{count}})",
+            "Monitors in status \"{{status}}\" ({{count}} found)",
+        ),
+        (true, _, true) => (
+            "Monitors in status \"{{status}}\" ({{count}})",
+            "Monitors in status \"{{status}}\" ({{count}} of {{total}})",
+        ),
+        (false, true, false) => (
+            "Monitors with problems ({{count}})",
+            "Monitors with problems ({{count}} found)",
+        ),
+        (false, true, true) => (
+            "Monitors with problems ({{count}})",
+            "Monitors with problems ({{count}} of {{total}})",
+        ),
+        (false, false, false) => ("Monitors ({{count}})", "Monitors ({{count}} found)"),
+        (false, false, true) => ("Monitors ({{count}})", "Monitors ({{count}} of {{total}})"),
     };
+    let mut values = vec![("count", figure(rows.len()))];
+    values.extend(status_name.map(|status| ("status", said(status))));
+    let listed = table(&Sentence::of(title, values.clone()), problems_only, &rows);
+    values.extend(is_paged.then(|| ("total", figure(total))));
     Ok(ToolOutput::of(
         result,
-        label,
+        Sentence::of(label, values),
         CitationTarget::page("Monitors"),
-    ))
+    )
+    .showing(listed))
 }
 
 #[cfg(test)]

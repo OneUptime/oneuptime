@@ -619,7 +619,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
         "{report}"
     );
     assert!(
-        report.contains("\n- **[C1]** Monitors query — "),
+        report.contains("\n- **[C1]** Monitors (1 found) — "),
         "{report}"
     );
 
