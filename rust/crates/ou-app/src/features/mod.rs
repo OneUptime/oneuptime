@@ -34,8 +34,6 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{attach_permission_hash_headers, AuthResolver, PgAuthResolver};
 use ou_cache::CacheBackend;
 use ou_config::{AppConfig, EnvSource, FeatureSet};
-use ou_db_ch::ClickHouseClient;
-use ou_domain_platform::security_data_arrivals::SecurityDataArrivals;
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{PgMcpAuditStore, RouterApiClient};
@@ -55,11 +53,12 @@ use tower::ServiceExt;
 
 use crate::assets::VendorAssets;
 use crate::boot::BootStep;
-use crate::database::{AppDatabase, MetricsBehind};
+use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::edition::Edition;
 use crate::enterprise::EnterpriseContext;
 use crate::frontend::FrontendHost;
+use crate::written_behind::{WrittenBehind, HANDED_ON_WITHIN};
 use crate::{auth, http, ingest, keys, realtime, workers, AppFiles};
 
 /// What the feature sets are built from.
@@ -176,40 +175,6 @@ struct BackgroundHandles {
     log_level_refresh: Option<JoinHandle<()>>,
     /// What is written to ClickHouse behind the requests and checks that made it.
     written_behind: Option<WrittenBehind>,
-}
-
-/// What this process writes to ClickHouse behind whoever made it, and finishes before it stops.
-#[derive(Debug, Clone)]
-struct WrittenBehind {
-    /// The rows of monitors' logs and metrics.
-    clickhouse: ClickHouseClient,
-    /// The metrics of incidents, alerts and scheduled maintenance.
-    metrics: Option<MetricsBehind>,
-    /// The projects whose data it stored, which Valkey is told of.
-    arrivals: Option<SecurityDataArrivals>,
-}
-
-impl WrittenBehind {
-    /// Writes what is left within `budget`, and says what ClickHouse did not take.
-    async fn finish(&self, budget: Duration) {
-        let finished = tokio::time::timeout(budget, async {
-            // What a last incident changed is still being written when the last check is judged.
-            if let Some(metrics) = &self.metrics {
-                metrics.finish().await;
-            }
-            self.clickhouse.finish_behind().await;
-            if let Some(arrivals) = &self.arrivals {
-                arrivals.write().await;
-            }
-        });
-        if finished.await.is_err() {
-            tracing::warn!(
-                bytes = self.clickhouse.bytes_behind(),
-                records = self.metrics.as_ref().map_or(0, MetricsBehind::waiting),
-                "graceful shutdown: ClickHouse did not take the last monitor logs and metrics within budget, and they are lost"
-            );
-        }
-    }
 }
 
 impl Drop for BackgroundHandles {
@@ -371,6 +336,7 @@ impl Composition {
                     clickhouse: self.datastores.clickhouse.clone(),
                     metrics: self.database.metrics_behind(),
                     arrivals: self.database.security_data_arrivals(),
+                    postgres: self.datastores.postgres.clone(),
                 });
                 controller
             })
@@ -963,7 +929,14 @@ async fn drain_handles(
             bg.written_behind.take(),
         )
     };
-    let shutdown_budget = GracefulShutdownBudget::start(budget);
+    // Handing on what ClickHouse does not take comes last, and needs its time even when the rest
+    // has used up its own.
+    let to_hand_on = if written_behind.is_some() {
+        HANDED_ON_WITHIN.min(budget / 4)
+    } else {
+        Duration::ZERO
+    };
+    let shutdown_budget = GracefulShutdownBudget::start(budget - to_hand_on);
 
     if let Some(mut driver) = worker_driver {
         report.workers_awaited = true;
@@ -1103,7 +1076,7 @@ async fn drain_handles(
     // The monitors' last logs and metrics (`MonitorLogUtil`, `MonitorMetricBuffer`), and the
     // incidents'. Last, since with ClickHouse away this takes all the time that is left.
     if let Some(behind) = written_behind {
-        behind.finish(shutdown_budget.remaining()).await;
+        behind.finish(shutdown_budget.remaining(), to_hand_on).await;
     }
 
     report
