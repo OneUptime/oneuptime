@@ -1,5 +1,7 @@
 //! The project's connected code, read for OneUptime AI and MCP (Node's `CodeTools.ts`,
 //! `#15686`, `#15634`):
+//! - `list_code_repositories`: lists the repositories whose code can be read, and names those
+//!   whose code cannot;
 //! - `find_code_for_exception`: finds the repository an exception's code is in and the files and
 //!   lines its stack trace names;
 //! - `search_code`: finds file paths by a part of their name, shortest first;
@@ -12,6 +14,7 @@
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
+use ou_code_host::allowance::{is_code_repository_allowed, CodeRepositoryAllowance};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_telemetry::source_maps::{max_bytes_per_resolve, ResolvedStackFrame};
 use serde_json::{json, Map, Value};
@@ -34,7 +37,7 @@ use crate::setup_actions::words::{text as said, Sentence, SentenceValue};
 use crate::stack_frame_enricher::{enrich, format_source_snippets, EnrichInput};
 use crate::suspect_commits::normalize_commit_sha;
 use crate::tool_serialize::{
-    arg_number, arg_string, js_trim, parse_node_uuid, serialize_rows, serialize_text, Row,
+    arg_number, arg_string, js_trim, parse_node_uuid, serialize_rows, serialize_text, Page, Row,
     Serialized, HIDE_ALL,
 };
 
@@ -57,6 +60,8 @@ const MAX_SEARCH_RESULTS: i64 = 40;
 /// The most bytes of numbered lines one read shows: under the serializer's own cap, so the range
 /// a read says it shows is the range it holds.
 const MAX_CODE_PAYLOAD_BYTES: usize = 12 * 1024;
+/// The most repositories one list shows.
+const MOST_REPOSITORIES: u32 = 50;
 /// The most stack frames an exception's answer names (`selectedFrames`), from its top.
 const MAX_FRAMES_NAMED: usize = 15;
 /// The most snippets of resolved source an exception's answer shows.
@@ -295,6 +300,69 @@ async fn repositories_to_name(
         .plain_git
         .retain(|repository| readers.may_read(repository.id));
     Ok(found)
+}
+
+/// `list_code_repositories`: the repositories `props` may read whose code can be read, by name,
+/// each with the id the other code tools take. Those on a plain Git server are named after them,
+/// as ones whose code none of the tools opens. A run whose AI rules name repositories is told of
+/// those alone.
+pub(crate) async fn list_code_repositories(
+    service: &PgService,
+    project_id: Uuid,
+    props: &InteractionProps,
+    allowance: &CodeRepositoryAllowance,
+    args: &Map<String, Value>,
+) -> Result<CodeReadOutput, CodeReadError> {
+    let mut found = code_tool_repositories(service, project_id, props, None).await?;
+    let is_allowed = |repository: &CodeToolRepository| {
+        is_code_repository_allowed(Some(allowance), Some(&json!(repository.id.to_string())))
+    };
+    found.readable.retain(is_allowed);
+    found.plain_git.retain(is_allowed);
+    found.readable.sort_by_cached_key(|repository| {
+        let name = repository.name.as_deref().unwrap_or_default();
+        name.to_lowercase()
+    });
+    let page = Page::asked(args, MOST_REPOSITORIES, MOST_REPOSITORIES);
+    let rows: Vec<Row> = found
+        .readable
+        .iter()
+        .skip(page.skip as usize)
+        .take(page.limit as usize)
+        .map(|repository| {
+            vec![
+                ("repositoryId", json!(repository.id.to_string())),
+                ("name", json!(repository.name)),
+                ("repository", json!(repository.full_name())),
+                ("branch", json!(repository.main_branch_name)),
+                ("description", json!(repository.description)),
+            ]
+        })
+        .collect();
+    let count = found.readable.len();
+    let mut result = serialize_rows(&rows, HIDE_ALL);
+    result.is_truncated |= count > rows.len();
+    result.text = match count {
+        0 => format!(
+            "(no code repository in this project whose source OneUptime can read — {READ_HOSTS})"
+        ),
+        _ => page.saying_which_rows(rows.len(), count as u64, &result.text),
+    };
+    if !found.plain_git.is_empty() {
+        let unread = serialize_text(&describe_plain_git_repositories(&found.plain_git), 0);
+        result.redaction_count += unread.redaction_count;
+        result.text = format!("{}\n\n{}", result.text, unread.text);
+    }
+    Ok(CodeReadOutput {
+        result,
+        label: Sentence::of(
+            "Connected code repositories ({{count}})",
+            vec![("count", figure(count))],
+        )
+        .into(),
+        citation_page: None,
+        file: None,
+    })
 }
 
 /// `resolveTargetRepository`: the one repository a call acts on - the one `repositoryId` names,
@@ -1049,6 +1117,7 @@ mod tests {
             hosted_at: crate::change_code::CodeRepositoryType::Git,
             repository_url: None,
             main_branch_name: None,
+            description: None,
             github_app_installation_id: None,
         };
         assert_eq!(

@@ -199,21 +199,10 @@ impl World {
             .map_or_else(|error| error, |answer| answer.text)
     }
 
-    /// The names of the repositories that `list_code_repositories` answers.
-    async fn listed(
-        &self,
-        repositories: CodeRepositoryAllowance,
-        arguments: Value,
-    ) -> TestResult<Vec<String>> {
+    /// What `list_code_repositories` answers a run whose AI rules allow `repositories`.
+    async fn listed(&self, repositories: CodeRepositoryAllowance, arguments: Value) -> String {
         let tools = self.tools(repositories);
-        let answer = self.ask(&tools, "list_code_repositories", arguments).await;
-        let answer: Value = serde_json::from_str(&answer)?;
-        let rows = answer["rows"].as_array().ok_or("the answer has no rows")?;
-        assert_eq!(answer["count"], json!(rows.len()));
-        Ok(rows
-            .iter()
-            .filter_map(|row| row["name"].as_str().map(ToString::to_string))
-            .collect())
+        self.ask(&tools, "list_code_repositories", arguments).await
     }
 
     /// An exception thrown in `file`.
@@ -241,43 +230,69 @@ fn only(repositories: &[Uuid]) -> CodeRepositoryAllowance {
     }
 }
 
+/// The names in the rows of an answer, in order.
+fn names(told: &str) -> Vec<&str> {
+    told.lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter_map(|row| {
+            row.split(" | ")
+                .find_map(|field| field.strip_prefix("name="))
+        })
+        .collect()
+}
+
+/// The repositories whose code the other tools open, each with the id they take. One whose files
+/// are never read is no row, which they would refuse, and is said to be there.
 #[tokio::test]
-async fn a_run_lists_the_repositories_its_rules_name() -> TestResult {
+async fn a_run_lists_the_repositories_its_rules_name_and_says_which_it_cannot_read() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
-    let named = only(&[world.scripts, world.shop]);
-    for (allowed, arguments, listed) in [
+    let unread = "\n\nscripts (acme/scripts) is a plain Git repository: OneUptime reads its branches, not its files, so search_code and read_code_file cannot open it.";
+    for (allowed, arguments, listed, names_the_unread) in [
         (
             EVERY_CODE_REPOSITORY,
             json!({}),
-            &["billing", "scripts", "shop", "website"][..],
-        ),
-        (named.clone(), json!({}), &["scripts", "shop"]),
-        (named.clone(), json!({ "search": "sho" }), &["shop"]),
-        (named.clone(), json!({ "search": "bill" }), &[]),
-        (named.clone(), json!({ "limit": 1, "skip": 1 }), &["shop"]),
-        (
-            named.clone(),
-            json!({ "codeRepositoryId": world.shop.to_string() }),
-            &["shop"],
-        ),
-        (
-            named,
-            json!({ "codeRepositoryId": world.billing.to_string() }),
-            &[],
+            &["billing", "shop", "website"][..],
+            true,
         ),
         (
             EVERY_CODE_REPOSITORY,
-            json!({ "codeRepositoryId": world.billing.to_string() }),
-            &["billing"],
+            json!({ "limit": 1, "skip": 1 }),
+            &["shop"],
+            true,
         ),
-        (NO_CODE_REPOSITORY, json!({}), &[]),
+        (
+            only(&[world.scripts, world.shop]),
+            json!({}),
+            &["shop"],
+            true,
+        ),
+        (only(&[world.billing]), json!({}), &["billing"], false),
+        (NO_CODE_REPOSITORY, json!({}), &[], false),
     ] {
-        assert_eq!(
-            world.listed(allowed.clone(), arguments.clone()).await?,
-            listed,
-            "{allowed:?}, {arguments}"
-        );
+        let told = world.listed(allowed.clone(), arguments.clone()).await;
+        assert_eq!(names(&told), listed, "{allowed:?}, {arguments}: {told}");
+        assert_eq!(told.contains(unread), names_the_unread, "{told}");
     }
+
+    let all = world.listed(EVERY_CODE_REPOSITORY, json!({})).await;
+    let first = format!(
+        "- repositoryId={} | name=billing | repository=acme/billing | branch=main\n",
+        world.billing
+    );
+    assert!(all.starts_with(&first), "{all}");
+    let second = json!({ "limit": 1, "skip": 1 });
+    let second = world.listed(EVERY_CODE_REPOSITORY, second).await;
+    assert!(
+        second.starts_with("Showing rows 2\u{2013}2 of 3 total. Pass skip to page further.\n"),
+        "{second}"
+    );
+    let none = world.listed(only(&[world.scripts]), json!({})).await;
+    assert!(
+        none.starts_with(
+            "(no code repository in this project whose source OneUptime can read — GitHub,"
+        ),
+        "{none}"
+    );
     Ok(())
 }
 

@@ -20,7 +20,7 @@ impl World {
             *id = sqlx::query_scalar(
                 r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug,
                        "repositoryHostedAt", "organizationName", "repositoryName")
-                   VALUES (1, $1, $2, $2, 'GitHub', 'acme', $2) RETURNING "_id""#,
+                   VALUES (1, $1, $2, $2, 'Git', 'acme', $2) RETURNING "_id""#,
             )
             .bind(self.project)
             .bind(name)

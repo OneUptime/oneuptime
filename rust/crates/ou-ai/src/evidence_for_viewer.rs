@@ -8,8 +8,8 @@
 //!   Node's words.
 //! - Its telemetry is read only from the resources whose telemetry the viewer may read, less
 //!   those a block takes away ([`TelemetryReadScopes`]), as Node's tools read it.
-//! - Each record it lists is kept only when the viewer may read it, as the model service reads
-//!   it for them. The record it was asked about is not found when they may not read it.
+//! - Its records are read under the viewer's own props: one they may not read is not listed, and
+//!   not found when it is the one asked about.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -109,22 +109,6 @@ enum Reads {
     ResourceType,
 }
 
-/// What of a tool's answer is the project's records, held to what the viewer may read.
-#[derive(Debug, Clone, Copy)]
-enum Records {
-    /// The list under the key: each a record of the table, named by its `id`.
-    List(&'static str, &'static str),
-    /// A list inside a nested JSON object (`answer[object][key]`), each item named by `field`
-    /// in `table`, optionally updating `answer[object][count_key]`.
-    InObject {
-        object: &'static str,
-        key: &'static str,
-        count_key: Option<&'static str>,
-        field: &'static str,
-        table: &'static str,
-    },
-}
-
 /// How one or more tools are held to what the viewer may read.
 #[derive(Debug)]
 struct Holding {
@@ -136,21 +120,10 @@ struct Holding {
     /// Whether the telemetry is read through the analytics routes, which hold it to the viewer
     /// themselves ([`crate::shared_tool_reads`]). Otherwise the tool's own query is.
     held_by_the_routes: bool,
-    records: &'static [Records],
 }
 
-const fn rows_of(
-    tools: &'static [&'static str],
-    reads: &'static [Reads],
-    records: &'static [Records],
-) -> Holding {
-    Holding {
-        tools,
-        reads,
-        telemetry: &[],
-        held_by_the_routes: false,
-        records,
-    }
+const fn rows_of(tools: &'static [&'static str], reads: &'static [Reads]) -> Holding {
+    telemetry(tools, reads, &[])
 }
 
 const fn telemetry(
@@ -163,7 +136,6 @@ const fn telemetry(
         reads,
         telemetry: tables,
         held_by_the_routes: false,
-        records: &[],
     }
 }
 
@@ -185,10 +157,7 @@ static HOLDINGS: &[Holding] = &[
         reads: &[Reads::AnyOf(PROJECT_READERS)],
         telemetry: &["LogItemV3", "MetricItemV3", "SpanItemV3", "ExceptionItemV3"],
         held_by_the_routes: true,
-        records: &[],
     },
-    // The MCP server's reads ask for each record as the viewer reads it, so nothing of their
-    // answers is left to hold back here.
     rows_of(
         &[
             "query_incidents",
@@ -196,18 +165,15 @@ static HOLDINGS: &[Holding] = &[
             "get_incident_timeline",
         ],
         &[Reads::Table("Incident")],
-        &[],
     ),
     rows_of(
         &["query_alerts", "search_alerts", "get_alert_timeline"],
         &[Reads::Table("Alert")],
-        &[],
     ),
-    rows_of(&["query_monitors"], &[Reads::Table("Monitor")], &[]),
+    rows_of(&["query_monitors"], &[Reads::Table("Monitor")]),
     rows_of(
         &["query_rum_applications"],
         &[Reads::Table("RumApplication")],
-        &[],
     ),
     shared_telemetry(
         &["query_rum_web_vitals"],
@@ -217,7 +183,6 @@ static HOLDINGS: &[Holding] = &[
     rows_of(
         &["query_telemetry_resources"],
         &[Reads::AnyTable(RESOURCE_TABLES)],
-        &[],
     ),
     shared_telemetry(
         &["query_resource_telemetry"],
@@ -235,27 +200,16 @@ static HOLDINGS: &[Holding] = &[
     rows_of(
         &["query_network_transceivers"],
         &[Reads::Table("NetworkDevice")],
-        &[],
     ),
-    rows_of(
-        &["query_cloud_resource"],
-        &[Reads::Table("CloudResource")],
-        &[],
-    ),
-    rows_of(
-        &["query_cloud_accounts"],
-        &[Reads::Table("CloudAccount")],
-        &[],
-    ),
+    rows_of(&["query_cloud_resource"], &[Reads::Table("CloudResource")]),
+    rows_of(&["query_cloud_accounts"], &[Reads::Table("CloudAccount")]),
     rows_of(
         &["query_scheduled_maintenance"],
         &[Reads::Table("ScheduledMaintenance")],
-        &[],
     ),
     rows_of(
         &["query_on_call_policies"],
         &[Reads::Table("OnCallDutyPolicy")],
-        &[],
     ),
     rows_of(
         &["get_on_call_status"],
@@ -263,92 +217,54 @@ static HOLDINGS: &[Holding] = &[
             "OnCallDutyPolicySchedule",
             "OnCallDutyPolicy",
         ])],
-        &[],
     ),
     rows_of(
         &["query_on_call_pages"],
         &[Reads::Table("OnCallDutyPolicyExecutionLog")],
-        &[],
     ),
-    rows_of(&["query_status_pages"], &[Reads::Table("StatusPage")], &[]),
+    rows_of(&["query_status_pages"], &[Reads::Table("StatusPage")]),
     rows_of(
         &["query_status_page_announcements"],
         &[Reads::Table("StatusPageAnnouncement")],
-        &[],
     ),
-    rows_of(
-        &["query_slos"],
-        &[Reads::Table("ServiceLevelObjective")],
-        &[],
-    ),
-    rows_of(&["query_runbooks"], &[Reads::Table("Runbook")], &[]),
+    rows_of(&["query_slos"], &[Reads::Table("ServiceLevelObjective")]),
+    rows_of(&["query_runbooks"], &[Reads::Table("Runbook")]),
     // Reads as the viewer themselves and answers in words ([`crate::workflow_reads`]).
-    rows_of(&["query_workflows"], &[Reads::Table("Workflow")], &[]),
-    rows_of(&["query_probes"], &[Reads::Table("Probe")], &[]),
-    rows_of(&["query_teams"], &[Reads::Table("Team")], &[]),
+    rows_of(&["query_workflows"], &[Reads::Table("Workflow")]),
+    rows_of(&["query_probes"], &[Reads::Table("Probe")]),
+    rows_of(&["query_teams"], &[Reads::Table("Team")]),
     // Read by the incidents domain as the viewer ([`read_incidents_for_viewer`]).
-    rows_of(&["who_is_told"], &[Reads::Table("Monitor")], &[]),
-    rows_of(
-        &["get_setup_health"],
-        &[Reads::AnyOf(SETUP_HEALTH_READERS)],
-        &[],
-    ),
+    rows_of(&["who_is_told"], &[Reads::Table("Monitor")]),
+    rows_of(&["get_setup_health"], &[Reads::AnyOf(SETUP_HEALTH_READERS)]),
     // OneUptime's own docs and Dashboard pages: nothing of the project's.
     rows_of(
         &["search_docs", "read_docs", "find_dashboard_page"],
         &[Reads::AnyOf(PROJECT_READERS)],
-        &[],
     ),
-    rows_of(&["query_ai_insights"], &[Reads::Table("AIInsight")], &[]),
-    rows_of(&["query_data_stores"], &[Reads::Table("DataStore")], &[]),
+    rows_of(&["query_ai_insights"], &[Reads::Table("AIInsight")]),
+    rows_of(&["query_data_stores"], &[Reads::Table("DataStore")]),
     rows_of(
         &["query_data_security_issues"],
         &[Reads::Table("DataSecurityIssue")],
-        &[],
     ),
     rows_of(
         &["query_data_store_access"],
         &[Reads::Table("DataStoreAccess")],
-        &[],
     ),
     rows_of(
         &["query_data_security_proposals"],
         &[Reads::Table("DataSecurityAiProposal")],
-        &[Records::List("rows", "DataSecurityAiProposal")],
     ),
-    // Preview reads DataStore/Label/Team/TeamMember under viewer_resource_access, and nested
-    // preview store arrays are also post-filtered here for defense in depth.
     rows_of(
         &["draft_data_security_rule"],
         &[Reads::AnyOf(DATA_SECURITY_READERS)],
-        &[
-            Records::InObject {
-                object: "preview",
-                key: "matched",
-                count_key: Some("matchedCount"),
-                field: "id",
-                table: "DataStore",
-            },
-            Records::InObject {
-                object: "preview",
-                key: "breaking",
-                count_key: Some("breakingCount"),
-                field: "id",
-                table: "DataStore",
-            },
-        ],
     ),
     // The platform answers these with the tables and pipelines the viewer may read alone.
     rows_of(
         &["get_data_table_freshness", "get_data_table_lineage"],
         &[Reads::Table("DataAsset")],
-        &[],
     ),
-    rows_of(
-        &["top_exceptions"],
-        &[Reads::Table("TelemetryException")],
-        &[],
-    ),
+    rows_of(&["top_exceptions"], &[Reads::Table("TelemetryException")]),
     shared_telemetry(
         &["search_logs", "log_histogram"],
         &[Reads::Table("LogItemV3")],
@@ -387,15 +303,10 @@ static HOLDINGS: &[Holding] = &[
         &[Reads::Table("ThreatIntelIndicatorItemV1")],
         &["ThreatIntelIndicatorItemV1"],
     ),
-    rows_of(
-        &["query_security_cases"],
-        &[Reads::Table("SecurityCase")],
-        &[],
-    ),
+    rows_of(&["query_security_cases"], &[Reads::Table("SecurityCase")]),
     rows_of(
         &["query_security_playbooks"],
         &[Reads::Table("SecurityPlaybook")],
-        &[],
     ),
     shared_telemetry(
         &["recent_changes"],
@@ -408,25 +319,17 @@ static HOLDINGS: &[Holding] = &[
         &["ChangeEventV1"],
     ),
     rows_of(
-        &["list_code_repositories"],
-        &[Reads::Table("CodeRepository")],
-        &[Records::List("rows", "CodeRepository")],
-    ),
-    rows_of(
         &["find_code_for_exception"],
         &[Reads::AnyTable(&["TelemetryException", "CodeRepository"])],
-        &[],
     ),
     rows_of(
-        &["search_code", "read_code_file"],
+        &["list_code_repositories", "search_code", "read_code_file"],
         &[Reads::Table("CodeRepository")],
-        &[],
     ),
     // The Builder's components and a draft's check: nothing of the project's here.
     rows_of(
         &["find_workflow_components", "check_workflow_draft"],
         &[Reads::Table("Workflow")],
-        &[],
     ),
 ];
 
@@ -515,13 +418,8 @@ fn sees_everything(props: &InteractionProps) -> bool {
 
 /// Holding for `get_ai_investigation`, which Ask AI offers to signed-in viewers (though it is
 /// excluded from investigation-evidence re-runs).
-static AI_INVESTIGATION_HOLDING: Holding = Holding {
-    tools: &["get_ai_investigation"],
-    reads: &[Reads::Table("AIRun")],
-    telemetry: &[],
-    held_by_the_routes: false,
-    records: &[],
-};
+static AI_INVESTIGATION_HOLDING: Holding =
+    rows_of(&["get_ai_investigation"], &[Reads::Table("AIRun")]);
 
 /// Viewer-scoped [`ObservabilityToolExecutor`] used by Ask AI turns (`ask_ai/routes.rs`) so
 /// every PG read tool runs through `PgService` under the caller's `InteractionProps` and every
@@ -774,13 +672,9 @@ async fn execute_held_for_viewer(
     if crate::telemetry_read_scope::reads_company_ai_chats(viewer, project) {
         executor = executor.reading_company_ai_chats();
     }
-    let outcome = executor
+    executor
         .execute_observability_tool(&project.to_string(), tool_name, args)
-        .await?;
-    if !outcome.success || holding.records.is_empty() {
-        return Ok(outcome);
-    }
-    hold_records(rt.service, viewer, holding.records, outcome).await
+        .await
 }
 
 /// The incident or alert the subject of a run is or names itself, which its readers may read
@@ -931,91 +825,6 @@ async fn readable(
     Ok(kept)
 }
 
-/// The id a record of an answer is named by.
-fn id_of(item: &Value, field: &str) -> Option<Uuid> {
-    item.get(field)
-        .and_then(Value::as_str)
-        .and_then(|id| Uuid::parse_str(id.trim()).ok())
-}
-
-/// The items under `key` of `answer` the viewer may read: the records of `table` (named by
-/// `field`) the model service reads for them; how many were left out.
-async fn keep_readable(
-    service: &PgService,
-    viewer: &InteractionProps,
-    answer: &mut Map<String, Value>,
-    key: &str,
-    field: &str,
-    table: &'static str,
-) -> Result<usize, String> {
-    let Some(Value::Array(items)) = answer.get_mut(key) else {
-        return Ok(0);
-    };
-    let named = items.iter().filter_map(|item| id_of(item, field));
-    let ids: Vec<String> = named.map(|id| id.to_string()).collect();
-    let kept = match ids.is_empty() {
-        true => HashSet::new(),
-        false => readable(service, viewer, table, &ids).await?,
-    };
-    let before = items.len();
-    // A record not named is not shown.
-    items.retain(|item| id_of(item, field).is_some_and(|id| kept.contains(&id)));
-    Ok(before - items.len())
-}
-
-/// `outcome`, the tool's answer, with only the records of `records` the viewer may read.
-async fn hold_records(
-    service: &PgService,
-    viewer: &InteractionProps,
-    records: &[Records],
-    outcome: ToolExecutionOutcome,
-) -> Result<ToolExecutionOutcome, String> {
-    let Ok(Value::Object(mut answer)) = serde_json::from_str::<Value>(&outcome.text) else {
-        // An answer the records cannot be found in is not shown.
-        return Err(EVIDENCE_NOT_LOADED_MESSAGE.to_string());
-    };
-    let mut left_out = 0usize;
-    for held in records {
-        match *held {
-            Records::List(key, table) => {
-                left_out += keep_readable(service, viewer, &mut answer, key, "id", table).await?;
-            }
-            Records::InObject {
-                object,
-                key,
-                count_key,
-                field,
-                table,
-            } => {
-                if let Some(Value::Object(sub)) = answer.get_mut(object) {
-                    let removed = keep_readable(service, viewer, sub, key, field, table).await?;
-                    if removed > 0 {
-                        if let Some(ck) = count_key {
-                            if let Some(count) = sub.get(ck).and_then(Value::as_u64) {
-                                let removed = u64::try_from(removed).unwrap_or(u64::MAX);
-                                sub.insert(ck.to_string(), json!(count.saturating_sub(removed)));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let Some(count) = answer.get("count").and_then(Value::as_u64) {
-        let left_out = u64::try_from(left_out).unwrap_or(u64::MAX);
-        answer.insert("count".to_string(), json!(count.saturating_sub(left_out)));
-    }
-    Ok(ToolExecutionOutcome {
-        success: true,
-        text: Value::Object(answer).to_string(),
-        row_count: outcome
-            .row_count
-            .map(|count| count.saturating_sub(left_out)),
-        error_message: None,
-        details: None,
-    })
-}
-
 /// Whether the model service refused the read itself: the viewer may not read the table.
 fn is_refusal(error: &DbError) -> bool {
     matches!(
@@ -1037,7 +846,7 @@ mod tests {
     use super::*;
     use crate::investigation_report::is_rerunnable_evidence_tool;
     use crate::toolbox::build_all_tool_metadata;
-    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission};
+    use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 
     const PROJECT: &str = "a1111111-1111-4111-8111-111111111111";
 
@@ -1089,10 +898,6 @@ mod tests {
             for table in holding.telemetry {
                 assert!(ou_schema_ir::find_ch_table(table).is_some(), "{table}");
             }
-            for records in holding.records {
-                let (Records::List(_, table) | Records::InObject { table, .. }) = *records;
-                assert!(find_table(table).is_some(), "{table}");
-            }
         }
     }
 
@@ -1133,134 +938,5 @@ mod tests {
         assert!(!Reads::Signal.admits(&log_reader, &none));
         assert!(Reads::AnyOf(SETUP_HEALTH_READERS)
             .admits(&held(vec![UserPermission::allow("Viewer")]), &none));
-    }
-
-    #[test]
-    fn a_rule_s_preview_is_held_by_the_keys_it_is_answered_under() {
-        let draft = holding("draft_data_security_rule");
-        assert!(draft.is_some());
-        if let Some(h) = draft {
-            assert!(h.records.iter().any(|r| matches!(
-                r,
-                Records::InObject {
-                    object: "preview",
-                    key: "matched",
-                    count_key: Some("matchedCount"),
-                    field: "id",
-                    table: "DataStore",
-                }
-            )));
-            assert!(h.records.iter().any(|r| matches!(
-                r,
-                Records::InObject {
-                    object: "preview",
-                    key: "breaking",
-                    count_key: Some("breakingCount"),
-                    field: "id",
-                    table: "DataStore",
-                }
-            )));
-        }
-    }
-
-    #[tokio::test]
-    async fn a_rule_s_preview_names_only_the_stores_its_viewer_may_read(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
-        let project = Uuid::new_v4();
-        let label_ok = Uuid::new_v4();
-        let label_no = Uuid::new_v4();
-        let store_ok = Uuid::new_v4();
-        let store_no = Uuid::new_v4();
-
-        sqlx::query(
-            r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ($1, 1, 'HoldRec', $2)"#,
-        )
-        .bind(project)
-        .bind(format!("hold-rec-{}", project.simple()))
-        .execute(&pool)
-        .await?;
-        for (lid, name) in [(label_ok, "Ok"), (label_no, "No")] {
-            sqlx::query(
-                r#"INSERT INTO "Label" ("_id", version, "projectId", name, slug, color)
-                   VALUES ($1, 1, $2, $3, $4, '#00ff00')"#,
-            )
-            .bind(lid)
-            .bind(project)
-            .bind(name)
-            .bind(format!("lbl-{}", lid.simple()))
-            .execute(&pool)
-            .await?;
-        }
-        sqlx::query(
-            r#"INSERT INTO "DataStore" ("_id", version, "projectId", name, "storeKey", kind)
-               VALUES ($1, 1, $3, 'store-ok', 's-ok', 'Postgres'),
-                      ($2, 1, $3, 'store-no', 's-no', 'Postgres')"#,
-        )
-        .bind(store_ok)
-        .bind(store_no)
-        .bind(project)
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId") VALUES ($1, $2), ($3, $4)"#,
-        )
-        .bind(store_ok)
-        .bind(label_ok)
-        .bind(store_no)
-        .bind(label_no)
-        .execute(&pool)
-        .await?;
-        let service = PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool, None)),
-            PgServiceConfig::default(),
-        );
-        let mut viewer =
-            InteractionProps::for_user(Uuid::new_v4().to_string(), Some(project.to_string()));
-        viewer.user_tenant_access_permission.insert(
-            project.to_string(),
-            UserTenantAccessPermission {
-                permissions: vec![
-                    UserPermission::allow("ReadDataStore").with_labels(vec![label_ok.to_string()])
-                ],
-                is_sso_sign_in_awaited: false,
-            },
-        );
-
-        let draft_holding = holding("draft_data_security_rule").ok_or("draft holding")?;
-        let draft_out = hold_records(
-            &service,
-            &viewer,
-            draft_holding.records,
-            ToolExecutionOutcome {
-                success: true,
-                text: json!({
-                    "draft": { "kind": "residency" },
-                    "preview": {
-                        "matchedCount": 2,
-                        "matched": [
-                            { "id": store_ok.to_string(), "name": "store-ok" },
-                            { "id": store_no.to_string(), "name": "store-no" },
-                        ],
-                        "breakingCount": 1,
-                        "breaking": [
-                            { "id": store_no.to_string(), "name": "store-no" },
-                        ],
-                    },
-                })
-                .to_string(),
-                row_count: Some(2),
-                error_message: None,
-                details: None,
-            },
-        )
-        .await?;
-        let draft_val: Value = serde_json::from_str(&draft_out.text)?;
-        assert_eq!(draft_val["preview"]["matchedCount"], json!(1));
-        assert_eq!(draft_val["preview"]["breakingCount"], json!(0));
-        assert!(!draft_out.text.contains(&store_no.to_string()));
-        Ok(())
     }
 }
