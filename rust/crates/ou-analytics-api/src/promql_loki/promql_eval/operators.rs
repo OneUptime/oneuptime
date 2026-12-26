@@ -16,6 +16,11 @@ pub(super) struct Operator<'q> {
     pub(super) room: &'q TextRoom,
 }
 
+/// Whether an operator picks series by their labels, and compares no values.
+pub(super) const fn is_set_operator(op: BinaryOp) -> bool {
+    matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Unless)
+}
+
 impl Operator<'_> {
     /// What it makes of two values at each of `steps`.
     pub(super) fn answer(
@@ -25,7 +30,7 @@ impl Operator<'_> {
         steps: &[i64],
     ) -> Result<EvalValue, PromEvalError> {
         use EvalValue::{Scalar, Vector};
-        let is_set_operator = matches!(self.op, BinaryOp::And | BinaryOp::Or | BinaryOp::Unless);
+        let is_set_operator = is_set_operator(self.op);
         match (left, right) {
             (Vector(left), Vector(right)) if is_set_operator => {
                 Ok(Vector(self.picked(left, right, steps)))
@@ -81,7 +86,7 @@ impl Operator<'_> {
     }
 
     /// Whether the results are values of the metric still, and keep its name.
-    fn keeps_name(self) -> bool {
+    pub(super) fn keeps_name(self) -> bool {
         self.op.is_comparison() && !self.return_bool
     }
 
@@ -110,7 +115,7 @@ impl Operator<'_> {
 
     /// The labels that series of both sides are compared by: those of `on (...)`, or all but the
     /// name and those of `ignoring (...)`. A label without a value is none.
-    fn compared_labels(self, labels: &LabelMap) -> LabelMap {
+    pub(super) fn compared_labels(self, labels: &LabelMap) -> LabelMap {
         let is_compared = |name: &String| match self.matching {
             Some(matching) if matching.on => matching.labels.contains(name),
             Some(matching) => name != METRIC_NAME_LABEL && !matching.labels.contains(name),
@@ -125,7 +130,7 @@ impl Operator<'_> {
 
     /// `and`, `or` and `unless`: at each step, the series that have a like one on the other side,
     /// or have none there.
-    fn picked(
+    pub(super) fn picked(
         self,
         left: Vec<EvalSeries>,
         right: Vec<EvalSeries>,
@@ -258,7 +263,11 @@ impl Operator<'_> {
     /// The labels of what a series of the "many" side makes with the `one` it matches: its own, no
     /// more than those they are matched by where each side has one, and of the other side those
     /// that `group_left (...)` or `group_right (...)` names.
-    fn result_labels(self, many: &LabelMap, one: &LabelMap) -> Result<LabelMap, TextTooLong> {
+    pub(super) fn result_labels(
+        self,
+        many: &LabelMap,
+        one: &LabelMap,
+    ) -> Result<LabelMap, TextTooLong> {
         let mut labels = many.clone();
         if !self.keeps_name() {
             labels.remove(METRIC_NAME_LABEL);
