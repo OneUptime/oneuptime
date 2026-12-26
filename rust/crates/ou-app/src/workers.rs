@@ -1094,7 +1094,8 @@ fn executor_deps_of(
             ),
             composition.database.on_call_run_feed(),
         )
-        .with_run_starter(composition.database.run_starter()),
+        .with_run_starter(composition.database.run_starter())
+        .with_first_responder(composition.database.first_responder()),
     ))
     .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
     .with_trial_gate(composition.database.trial_gate())

@@ -9,14 +9,16 @@ use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::{AiLogRequest, AiLogResponse, FirstResponder, ProjectLlm, ProjectLlmRelay};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{
-    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
+    find_table, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    UserType,
 };
 use ou_domain_incidents::escalation::{
     EscalationEngine, TriggeredRecordKind, PAGING_LEVEL_MESSAGE_START,
@@ -534,6 +536,60 @@ pub(crate) struct OnCallWorld {
     schedule_change_teller: OnceLock<Arc<ScheduleChangeTeller>>,
 }
 
+/// A project's AI service that nothing holds back. No test here has it write anything.
+#[derive(Debug)]
+struct WillingAi;
+
+#[async_trait]
+impl ProjectLlm for WillingAi {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, _request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        Err(DbError::Database("there is no model".to_string()))
+    }
+}
+
+/// OneUptime AI on a server where only the project and the record can keep it from responding
+/// first.
+pub(crate) fn first_responder() -> FirstResponder {
+    let ai = ProjectLlmRelay::new();
+    ai.set(Arc::new(WillingAi));
+    FirstResponder::new(ai, None)
+}
+
+/// Lets OneUptime AI investigate and fix the new incidents and alerts of `project` on its own,
+/// and answers a cluster it can fix things on.
+pub(crate) async fn let_ai_fix(pool: &PgPool, project: Uuid) -> TestResult<Uuid> {
+    let cluster = Uuid::new_v4();
+    run_sql(
+        pool,
+        format!(
+            r#"UPDATE "Project" SET "enableAi" = true,
+                   "enableAutomaticIncidentInvestigation" = true, "enableAutomaticIncidentRemediation" = true,
+                   "enableAutomaticAlertInvestigation" = true, "enableAutomaticAlertRemediation" = true
+               WHERE "_id" = '{project}';
+               INSERT INTO "LlmProvider" ("version", "projectId", "name", "slug", "llmType")
+               VALUES (1, '{project}', 'Model', 'model', 'OpenAI');
+               INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier", "aiRemediationMode")
+               VALUES ('{cluster}', 1, '{project}', 'production', 'production', 'production', 'Automatic');
+               INSERT INTO "KubernetesAiAgent" ("version", "projectId", "kubernetesClusterId", "connectionStatus", "lastAliveAt")
+               VALUES (1, '{project}', '{cluster}', 'connected', now());"#
+        ),
+    )
+    .await?;
+    Ok(cluster)
+}
+
+/// What OneUptime AI looks after: a monitor that tells whether a fix worked, and the cluster it
+/// runs on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Site {
+    pub(crate) monitor: Uuid,
+    pub(crate) cluster: Uuid,
+}
+
 /// Whom a level of a policy names, and how many minutes it waits for one of them.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Level<'a> {
@@ -712,6 +768,7 @@ impl OnCallWorld {
                 .with_schedule_change_teller(schedule_changes.clone())
                 .with_workspace_messaging(chats.clone())
                 .with_run_starter(starter_relay.clone())
+                .with_first_responder(first_responder())
                 .with_measurement_and_analytics_sink(
                     Arc::clone(&measured) as Arc<dyn MeasurementAndAnalyticsSink>
                 )
@@ -1301,6 +1358,70 @@ impl OnCallWorld {
             }),
         )
         .await
+    }
+
+    /// Opens an incident or an alert of `severity` about `site`.
+    pub(crate) async fn open_at(
+        &self,
+        kind: Kind,
+        severity: Severity,
+        site: Site,
+    ) -> TestResult<Uuid> {
+        let mut record = json!({
+            "projectId": PROJECT,
+            "title": "Checkout down",
+            kind.severity_column(): kind.severity(severity),
+            "kubernetesClusters": [{ "_id": site.cluster }],
+        });
+        if kind.is_of_alerts() {
+            record["monitorId"] = json!(site.monitor);
+        } else {
+            record["monitors"] = json!([{ "_id": site.monitor }]);
+        }
+        self.create_row(kind.table(), record).await
+    }
+
+    /// A monitor of the project.
+    pub(crate) async fn monitor(&self) -> TestResult<Uuid> {
+        let (monitor, status) = (Uuid::new_v4(), Uuid::new_v4());
+        run_sql(
+            &self.pool,
+            format!(
+                r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState")
+                   VALUES ('{status}', 1, '{PROJECT}', 'Offline', 'offline', '#dc2626', 2, false, true);
+                   INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+                   VALUES ('{monitor}', 1, '{PROJECT}', 'Checkout API', 'checkout-api', 'Website', '{status}');"#
+            ),
+        )
+        .await?;
+        Ok(monitor)
+    }
+
+    /// Lets OneUptime AI fix what breaks in the project, and answers where it can.
+    pub(crate) async fn site(&self) -> TestResult<Site> {
+        Ok(Site {
+            monitor: self.monitor().await?,
+            cluster: let_ai_fix(&self.pool, PROJECT).await?,
+        })
+    }
+
+    /// A run of `policy` about the record that OneUptime AI holds for ten minutes.
+    pub(crate) async fn hold(&self, kind: Kind, record: Uuid, policy: Uuid) -> TestResult {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("version", "projectId", "onCallDutyPolicyId",
+                   "{}", "status", "statusMessage", "userNotificationEventType", "pagingStartsAt",
+                   "aiHoldOutcome", "lastExecutedEscalationRuleOrder", "onCallPolicyExecutionRepeatCount")
+               VALUES (1, $1, $2, $3, 'Waiting', 'Waiting for OneUptime AI.', $4,
+                   now() + interval '10 minutes', 'Holding', 0, 1)"#,
+            kind.triggered_by()
+        )))
+        .bind(PROJECT)
+        .bind(policy)
+        .bind(record)
+        .bind(kind.event_type())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Opens an episode of `records`, incidents or alerts, that names `policies`.

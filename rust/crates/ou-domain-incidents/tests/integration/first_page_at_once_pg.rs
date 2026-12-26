@@ -321,7 +321,7 @@ async fn a_start_after_a_wait_is_in_the_feed_when_it_was() -> TestResult {
     };
     for kind in [Kind::Incident, Kind::Alert] {
         let waited = w.open(kind, Severity::Low, &[]).await?;
-        hold(&w, kind, waited, policy).await?;
+        w.hold(kind, waited, policy).await?;
         let its_moment_came = Utc::now() + Duration::minutes(11);
         w.run_job_until(its_moment_came, &|| false).await?;
         let at = started(kind, waited).await?;
@@ -430,7 +430,7 @@ async fn a_rule_that_comes_to_match_an_alert_s_owner_pages_at_once() -> TestResu
 async fn a_record_a_monitor_opens_pages_at_once() -> TestResult {
     let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
     let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
-    let monitor = a_monitor(&w).await?;
+    let monitor = w.monitor().await?;
     let records = MonitorRecords::new(w.pool.clone(), Arc::clone(&w.service), &EnvSource::new())
         .with_run_feed(w.run_feed.clone());
     let identity = MonitorIdentity {
@@ -498,7 +498,7 @@ async fn page_now_pages_at_once_and_once() -> TestResult {
     for kind in [Kind::Incident, Kind::Alert] {
         let record = w.open(kind, Severity::Low, &[]).await?;
         for policy in [payments, database] {
-            hold(&w, kind, record, policy).await?;
+            w.hold(kind, record, policy).await?;
         }
         // Nothing starts what is held.
         w.run_job(0).await?;
@@ -550,7 +550,7 @@ async fn a_held_record_raised_to_the_highest_severity_pages_at_once() -> TestRes
     let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
     for kind in [Kind::Incident, Kind::Alert] {
         let record = w.open(kind, Severity::Low, &[]).await?;
-        hold(&w, kind, record, policy).await?;
+        w.hold(kind, record, policy).await?;
         raise(&w, kind, record).await?;
         assert_eq!(w.wait_for_people(kind, record, 1).await?, ["Ada"]);
         w.settle().await;
@@ -583,7 +583,7 @@ async fn a_rule_that_stops_holding_pages_at_once() -> TestResult {
                 .await?;
             // Written past the hooks, so that the rule is not asked about it.
             let record = w.open(kind, Severity::Critical, &[]).await?;
-            hold(&w, kind, record, policy).await?;
+            w.hold(kind, record, policy).await?;
             match &change {
                 Some(change) => w.change(&rules, rule, change.clone()).await?,
                 None => w.delete(&rules, rule).await?,
@@ -671,25 +671,6 @@ async fn raise(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult {
     .await
 }
 
-/// A run of `policy` about the record that OneUptime AI holds for ten minutes.
-async fn hold(w: &OnCallWorld, kind: Kind, record: Uuid, policy: Uuid) -> TestResult {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("version", "projectId", "onCallDutyPolicyId",
-               "{}", "status", "statusMessage", "userNotificationEventType", "pagingStartsAt",
-               "aiHoldOutcome", "lastExecutedEscalationRuleOrder", "onCallPolicyExecutionRepeatCount")
-           VALUES (1, $1, $2, $3, 'Waiting', 'Waiting for OneUptime AI.', $4,
-               now() + interval '10 minutes', 'Holding', 0, 1)"#,
-        kind.triggered_by()
-    )))
-    .bind(PROJECT)
-    .bind(policy)
-    .bind(record)
-    .bind(format!("{} Created", kind.table()))
-    .execute(&w.pool)
-    .await?;
-    Ok(())
-}
-
 /// A run held since an hour ago that somebody lets go now, which nobody tells the feed of yet.
 async fn hold_and_let_go(
     w: &OnCallWorld,
@@ -697,7 +678,7 @@ async fn hold_and_let_go(
     record: Uuid,
     policy: Uuid,
 ) -> TestResult<DateTime<Utc>> {
-    hold(w, kind, record, policy).await?;
+    w.hold(kind, record, policy).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "OnCallDutyPolicyExecutionLog" SET "createdAt" = now() - interval '1 hour'
            WHERE "{}" = $1"#,
@@ -718,26 +699,4 @@ async fn hold_and_let_go(
     )
     .await?;
     Ok(let_go_at)
-}
-
-async fn a_monitor(w: &OnCallWorld) -> TestResult<Uuid> {
-    let (monitor, status) = (Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query(
-        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState")
-           VALUES ($1, 1, $2, 'Offline', 'offline', '#dc2626', 2, false, true)"#,
-    )
-    .bind(status)
-    .bind(PROJECT)
-    .execute(&w.pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
-           VALUES ($1, 1, $2, 'Checkout API', 'checkout-api', 'Website', $3)"#,
-    )
-    .bind(monitor)
-    .bind(PROJECT)
-    .bind(status)
-    .execute(&w.pool)
-    .await?;
-    Ok(monitor)
 }

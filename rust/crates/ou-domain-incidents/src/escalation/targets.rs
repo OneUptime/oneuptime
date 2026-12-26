@@ -169,8 +169,9 @@ pub(super) struct ResolvedTargets {
     targets: Vec<Target>,
     /// Which of the people they name are members of the project; none when it could not be read.
     members: Option<HashSet<String>>,
-    /// When the first of the page's schedules that are in their off hours is on call again.
-    pub(super) on_call_hours_begin_at: Option<DateTime<Utc>>,
+    /// Until when the first of the page's schedules that are in their off hours is on call
+    /// again.
+    pub(super) off_hours: Option<PagingHold>,
 }
 
 impl ResolvedTargets {
@@ -344,13 +345,18 @@ impl EscalationEngine {
             let target = person_of_schedule(read, through, policy_id, overrides, now);
             if let (Target::Nobody { reason, .. }, Some(read)) = (&target, read) {
                 if *reason == SkipReason::NobodyOnCall {
-                    let begins_at =
-                        off_hours_until(read.schedule.covers_only_active_hours, &read.layers, now);
-                    resolved.on_call_hours_begin_at = resolved
-                        .on_call_hours_begin_at
+                    let off_hours =
+                        off_hours_until(read.schedule.covers_only_active_hours, &read.layers, now)
+                            .map(|until| PagingHold {
+                                until,
+                                waits_for: WaitsFor::OnCallHours,
+                                timezone: read.schedule.timezone.clone(),
+                            });
+                    resolved.off_hours = resolved
+                        .off_hours
                         .into_iter()
-                        .chain(begins_at)
-                        .min();
+                        .chain(off_hours)
+                        .reduce(PagingHold::earlier);
                 }
             }
             resolved.targets.push(target);
@@ -605,7 +611,7 @@ mod tests {
         ResolvedTargets {
             targets,
             members: Some(ids(members)),
-            on_call_hours_begin_at: None,
+            off_hours: None,
         }
         .into_steps(&ids(passed_on))
     }

@@ -87,7 +87,7 @@ impl EscalationEngine {
         let targets = self
             .resolve_targets(&policy.project_id, Some(&policy.id), named, overrides, now)
             .await?;
-        let on_call_hours_begin_at = targets.on_call_hours_begin_at;
+        let on_call_hours_begin_at = targets.off_hours.as_ref().map(|hold| hold.until);
         let paged = targets
             .into_steps(passed_on_users)
             .into_iter()
@@ -101,15 +101,15 @@ impl EscalationEngine {
 
     /// Evaluates one on-call rule's working-hours hold at `now` (`OnCallRulePagingHoldUtil.getHold`).
     ///
-    /// Returns `Ok(Some(paging_starts_at))` when `rule.when_to_page == WorkingHours` and `now` is
-    /// outside the rule's working hours (or on a holiday in its `working_hours_holiday_calendar_id`),
-    /// and `Ok(None)` when the rule pages right away (inside working hours, `RightAway`, or hours
-    /// that never open).
-    pub async fn compute_rule_paging_hold(
+    /// Returns the hold when `rule.when_to_page == WorkingHours` and `now` is outside the rule's
+    /// working hours (or on a holiday in its `working_hours_holiday_calendar_id`), and `Ok(None)`
+    /// when the rule pages right away (inside working hours, `RightAway`, or hours that never
+    /// open).
+    pub(crate) async fn compute_rule_paging_hold(
         &self,
         rule: &OnCallRuleRecord,
         now: DateTime<Utc>,
-    ) -> Result<Option<DateTime<Utc>>, DomainError> {
+    ) -> Result<Option<PagingHold>, DomainError> {
         if rule.when_to_page != OnCallRuleWhenToPage::WorkingHours {
             return Ok(None);
         }
@@ -141,20 +141,24 @@ impl EscalationEngine {
         if next_start <= now {
             return Ok(None);
         }
-        Ok(Some(next_start))
+        Ok(Some(PagingHold {
+            until: next_start,
+            waits_for: WaitsFor::WorkingHours,
+            timezone: rule.working_hours_timezone.clone(),
+        }))
     }
 
     /// Combines holds across all enabled on-call rules of `record_kind` in `project_id` that
     /// target `policy_id` (`OnCallRulePagingHoldUtil`): `Right Away` wins over any hold, and
-    /// among held rules the earliest `paging_starts_at` wins. Returns `Ok(None)` if no enabled
-    /// rule targets the policy or if any targeting rule pages right away.
-    pub async fn compute_policy_rule_paging_hold(
+    /// among held rules the one whose hold is over first. Returns `Ok(None)` if no enabled rule
+    /// targets the policy or if any targeting rule pages right away.
+    pub(crate) async fn compute_policy_rule_paging_hold(
         &self,
         project_id: &str,
         record_kind: TriggeredRecordKind,
         policy_id: &str,
         now: DateTime<Utc>,
-    ) -> Result<Option<DateTime<Utc>>, DomainError> {
+    ) -> Result<Option<PagingHold>, DomainError> {
         let Some(rule_kind) = OnCallRuleKind::from_record_kind(record_kind) else {
             return Ok(None);
         };
@@ -162,22 +166,17 @@ impl EscalationEngine {
             .oncall_store
             .list_on_call_rules_for_policy(project_id, rule_kind, policy_id)
             .await?;
-        if rules.is_empty() {
-            return Ok(None);
-        }
-        let mut earliest_hold: Option<DateTime<Utc>> = None;
+        let mut earliest: Option<PagingHold> = None;
         for rule in &rules {
-            match self.compute_rule_paging_hold(rule, now).await? {
-                None => return Ok(None),
-                Some(hold_until) => {
-                    earliest_hold = Some(match earliest_hold {
-                        Some(prev) => prev.min(hold_until),
-                        None => hold_until,
-                    });
-                }
-            }
+            let Some(hold) = self.compute_rule_paging_hold(rule, now).await? else {
+                return Ok(None);
+            };
+            earliest = earliest
+                .into_iter()
+                .chain([hold])
+                .reduce(PagingHold::earlier);
         }
-        Ok(earliest_hold)
+        Ok(earliest)
     }
 
     /// Builds and persists the initial `ExecutionLogRecord` (`Waiting` when held until working
@@ -205,8 +204,8 @@ impl EscalationEngine {
             .await?
             .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
 
-        // Check on-call rule working hours restriction (never holds test pages).
-        let hold_until = if req.is_test_page {
+        // A test page is never held.
+        let hold = if req.is_test_page {
             None
         } else {
             match hold_mode {
@@ -219,24 +218,27 @@ impl EscalationEngine {
                     )
                     .await?
                 }
-                RuleHoldMode::Explicit(until) => until.filter(|at| *at > now),
+                RuleHoldMode::Explicit(hold) => hold.filter(|hold| hold.until > now),
             }
         };
+        let hold_until = hold.as_ref().map(|hold| hold.until);
 
-        let (status, status_message, wait_until) = match (hold_until, first_status) {
-            (Some(until), _) => (
+        let (status, status_message, wait_until) = match (&hold, first_status) {
+            (Some(hold), _) => (
                 OnCallDutyPolicyStatus::Waiting,
-                "Held until working hours start.",
-                Some(until),
+                hold.message(now),
+                hold_until,
             ),
             (None, FirstStatus::Scheduled) => (
                 OnCallDutyPolicyStatus::Scheduled,
-                "Scheduled for execution.",
+                "Scheduled for execution.".to_string(),
                 Some(now),
             ),
-            (None, FirstStatus::Started) => {
-                (OnCallDutyPolicyStatus::Started, "Execution started.", None)
-            }
+            (None, FirstStatus::Started) => (
+                OnCallDutyPolicyStatus::Started,
+                "Execution started.".to_string(),
+                None,
+            ),
         };
 
         // Its first messages tell what it tests and who sent it.
@@ -257,7 +259,7 @@ impl EscalationEngine {
             record_id: req.record_id.to_lowercase(),
             trigger_title: req.trigger_title,
             status,
-            status_message: status_message.to_string(),
+            status_message,
             last_executed_escalation_rule_order: 0,
             last_executed_escalation_rule_id: None,
             last_escalation_rule_executed_at: None,
@@ -317,14 +319,14 @@ impl EscalationEngine {
         Ok(log)
     }
 
-    /// Schedules a policy execution with an explicit `hold_until` already computed from the
-    /// specific on-call rules that matched the record (`None` pages immediately, `Some(until)`
-    /// holds in `Waiting` until `until`).
-    pub async fn schedule_execution_with_hold(
+    /// Schedules a policy execution with the hold computed from the specific on-call rules that
+    /// matched the record: `None` pages immediately, any other waits in `Waiting` until it is
+    /// over, and says why.
+    pub(crate) async fn schedule_execution_with_hold(
         &self,
         req: StartExecutionRequest,
         is_observer_page: bool,
-        hold_until: Option<DateTime<Utc>>,
+        hold: Option<PagingHold>,
     ) -> Result<ExecutionLogRecord, DomainError> {
         let (log, _) = self
             .prepare_execution_log(
@@ -332,7 +334,7 @@ impl EscalationEngine {
                 PrepareExecutionLogOptions {
                     walks_escalation: false,
                     is_observer_page,
-                    hold_mode: RuleHoldMode::Explicit(hold_until),
+                    hold_mode: RuleHoldMode::Explicit(hold),
                     first_status: FirstStatus::Scheduled,
                     test: None,
                 },

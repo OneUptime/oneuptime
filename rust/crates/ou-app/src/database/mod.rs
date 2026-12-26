@@ -37,7 +37,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_ai::code_fix::fix_production::verifier::FixProductionVerifier;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
-use ou_ai::{ProjectLlm, ProjectLlmRelay};
+use ou_ai::{FirstResponder, ProjectLlm, ProjectLlmRelay};
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
@@ -486,6 +486,9 @@ pub fn register_model_hooks(
 pub(super) struct HookRelays {
     /// The project's AI service.
     pub(super) project_llm: ProjectLlmRelay,
+    /// What says whether OneUptime AI may respond to a new incident or alert before its on-call
+    /// policies page.
+    pub(super) first_responder: FirstResponder,
     /// What tells a change of who is on call at once.
     pub(super) schedule_change_teller: ScheduleChangeTellerRelay,
     /// What works out who is on call again in a schedule whose layers changed, or somebody of
@@ -652,6 +655,7 @@ pub(super) fn register_model_hooks_inner(
         .with_previous_encryption_secret(previous_encryption_secret.clone())
         .with_dashboard_url(deps.dashboard_url.clone())
         .with_project_llm(relays.project_llm.clone())
+        .with_first_responder(relays.first_responder.clone())
         .with_schedule_change_teller(relays.schedule_change_teller.clone())
         .with_undelivered_levels(relays.undelivered_levels.clone())
         .with_run_starter(relays.run_starter.clone())
@@ -1105,7 +1109,7 @@ impl AppDatabase {
         let private_user_invitations = PrivateUserInvitationsRelay::new();
         let status_page_subscriber_messages = StatusPageSubscriberMessagesRelay::new();
         let bus = RealtimeBus::with_pubsub(datastores.pubsub_backend());
-        let relays = build_hook_relays(env, datastores, &bus);
+        let mut relays = build_hook_relays(env, datastores, &bus);
         let billing_enabled = crate::billing_enabled(env);
         let enterprise_features =
             crate::licensing::server_features(module.is_some(), billing_enabled, licensing.clone());
@@ -1126,6 +1130,10 @@ impl AppDatabase {
             env.get("WATCHED_TABLE_STRIPE_PRICE_ID").unwrap_or_default(),
         );
         let subscription_plans = subscription_plans_from_env(env, env_names);
+        relays.first_responder = FirstResponder::new(
+            relays.project_llm.clone(),
+            billing_enabled.then(|| subscription_plans.clone()),
+        );
         let billing_provider: Arc<dyn BillingProvider> = Arc::new(billing_relay.clone());
         let balance_recharges = BalanceRechargesRelay::default();
         let saas_analytics = Arc::new(SaasAnalytics::from_env(env, module.is_some()));
@@ -1553,6 +1561,12 @@ impl AppDatabase {
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
     pub fn set_project_llm(&self, llm: Arc<dyn ProjectLlm>) {
         self.relays.project_llm.set(llm);
+    }
+
+    /// What says whether OneUptime AI may respond to a new incident or alert before its on-call
+    /// policies page, for the job that goes on with a creation its server did not finish.
+    pub(crate) fn first_responder(&self) -> FirstResponder {
+        self.relays.first_responder.clone()
     }
 
     /// Hands what tells a change of who is on call to the model hooks: a user override's write
