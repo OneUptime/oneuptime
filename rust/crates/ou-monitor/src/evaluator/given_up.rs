@@ -2,8 +2,9 @@
 //! that was sent to a monitor, once, or write an incident or an alert that a check decided to open
 //! (#17754). Nobody was paged for it, so the monitor's owners are told, and its log says so.
 
-use super::opening::{not_opened, record_not_opened};
+use super::opening::not_opened;
 use super::*;
+use crate::evaluation_events::{NotOpened, RecordEvent};
 use crate::records::WaitingRecord;
 use ou_jobs::JobError;
 use ou_workers::executors::monitors::{not_judged_job, not_opened_job};
@@ -48,8 +49,14 @@ impl PgMonitorEvaluator {
         };
         let now = Utc::now();
         let mut summary = MonitorEvaluationSummary::new(now);
-        let series = record.series();
-        summary.push_event(record_not_opened(kind, series.as_deref(), error, now));
+        let (series, error) = (record.series(), error.in_words());
+        let event = RecordEvent {
+            kind,
+            criteria_id: None,
+            series: series.as_deref(),
+            at: now,
+        };
+        summary.push_event(event.not_opened(NotOpened::Failed(&error)));
         let entry = MonitorLogRecord {
             project_id: record.project_id,
             monitor_id,

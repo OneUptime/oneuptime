@@ -608,6 +608,80 @@ async fn a_server_is_judged_on_each_of_its_disks_once() -> TestResult {
     Ok(())
 }
 
+/// The log's row of a criteria that no single part of a server or device met speaks of all of
+/// them, not of the first one that was judged.
+#[tokio::test]
+async fn the_log_tells_of_every_disk_when_none_met_the_criteria() -> TestResult {
+    let every_disk = |limit: u32| {
+        json!({
+            "checkOn": "Disk Usage (in %)", "filterType": "Greater Than", "value": limit,
+            "serverMonitorOptions": { "diskPath": "*" }
+        })
+    };
+    let memory = json!({
+        "checkOn": "Memory Usage (in %)", "filterType": "Greater Than", "value": 90
+    });
+    let mut step = step_with(&[
+        ("nearly full", "offline", json!([every_disk(97), memory])),
+        ("two at once", "offline", json!([every_disk(90), memory])),
+        (
+            "each on another disk",
+            "offline",
+            json!([every_disk(90), {
+                "checkOn": "Disk Usage (in %)", "filterType": "Less Than", "value": 30,
+                "serverMonitorOptions": { "diskPath": "*" }
+            }]),
+        ),
+        ("full", "offline", json!([every_disk(90)])),
+    ]);
+    for criteria in step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"]
+        .as_array_mut()
+        .ok_or("the criteria")?
+    {
+        criteria["value"]["filterCondition"] = json!("All");
+    }
+    let disk = |path: &str, used: f64| json!({ "diskPath": path, "percentUsed": used });
+    let response = json!({ "basicInfrastructureMetrics": {
+        "memoryMetrics": { "percentUsed": 50, "used": 4_294_967_296_u64, "total": 8_589_934_592_u64 },
+        "diskMetrics": [disk("/", 20.0), disk("/data", 95.0), disk("/backup", 91.0)]
+    } });
+    let (verdict, summary) = judge("Server", &step, &response).await?;
+    let told: Vec<(&str, Vec<(bool, &str)>)> = summary
+        .criteria_results
+        .iter()
+        .map(|criteria| {
+            let filters = criteria.filters.iter();
+            let filters = filters.map(|filter| (filter.met, filter.message.as_str()));
+            (criteria.message.as_str(), filters.collect())
+        })
+        .collect();
+    let not_enough = "One or more filters did not meet the configured conditions.";
+    let memory = (
+        false,
+        "Memory Usage (in %) was 50.0% (4.00 GB used of 8.00 GB). (expected to be greater than \
+         90).",
+    );
+    let data_is_full = (
+        true,
+        "Disk Usage (in %) on disk /data was 95, above the 90 threshold.",
+    );
+    let fullest = "Disk Usage (in %) of the fullest of the 3 disk(s) the agent reported, /data, \
+                   was 95.0%. (expected to be greater than 97).";
+    let root_is_empty = (
+        true,
+        "Disk Usage (in %) on disk / was 20, below the 30 threshold.",
+    );
+    assert_eq!(told[0], (not_enough, vec![(false, fullest), memory]));
+    assert_eq!(told[1], (not_enough, vec![data_is_full, memory]));
+    assert_eq!(
+        told[2],
+        (NO_SERIES_MET_IT, vec![data_is_full, root_is_empty])
+    );
+    assert_eq!(told[3].1, [data_is_full]);
+    assert_eq!(parts_met(&verdict, "full").len(), 2);
+    Ok(())
+}
+
 /// The criteria of a case of `node_series_gone.json`, as a step stores them.
 fn step_of_case(case: &Value) -> Value {
     let criteria = case["criteria"].as_array().into_iter().flatten();

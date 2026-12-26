@@ -186,7 +186,7 @@ async fn a_port_that_the_device_no_longer_lists_is_not_shown_as_up() -> TestResu
         assert_eq!(open, opened, "after {minute} minutes");
     }
     let opened = network.opened(uplink).await?;
-    let said = "Interface Gi1/0/2: SNMP Interface Is Down is true. The device no longer lists it.";
+    let said = "1 interface(s) down: Gi1/0/2. The device no longer lists it.";
     assert!(
         opened.iter().all(|(_, cause)| cause.contains(said)),
         "{opened:?}"

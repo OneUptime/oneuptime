@@ -5,19 +5,24 @@ use super::checks::{CheckComparison, CheckCondition, CheckQuery, CheckSummary, J
 use super::window_options::{
     check_on_of, filter_type_of, FilterWindow, NoDataPolicy, OverTimeType,
 };
-use super::{is_boolean_series, metric_name_for_filter, WindowAggregate};
+use super::{is_boolean_series, metric_name_for_filter, WindowAggregate, DISK_PATH_ATTRIBUTE};
+use crate::criteria::words::compared::{
+    boolean_found, label_of, number_found, percentile_of_filter, readings_found, reduced,
+    Condition, NumberStyle, Readings,
+};
 use crate::criteria::{check_on, convert_to_number, filter_type, js_number};
-use crate::criteria_types::{extra_check_on, option_number, DEFAULT_PERCENTILE};
+use crate::criteria_types::extra_check_on;
+use ou_monitor_text::evaluation_sentence::{EvaluationText, SentenceValue};
 use serde_json::{Map, Value};
 
 /// What a window says of a filter.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum OverTimeOutcome {
     /// The window was judged: the finding when it meets the filter.
-    Data(Option<String>),
+    Data(Option<EvaluationText>),
     /// The window has too few checks to be judged, so the filter's If No Data setting is: the
     /// finding when it matches on that.
-    NoData(Option<String>),
+    NoData(Option<EvaluationText>),
     /// The checks could not be read.
     Unread,
 }
@@ -121,15 +126,8 @@ impl SeriesWindow<'_> {
     }
 
     async fn judge_aggregate(&self) -> Result<OverTimeOutcome, String> {
-        let percentile = (self.kind == OverTimeType::Percentile).then(|| {
-            option_number(
-                self.filter
-                    .get("evaluateOverTimeOptions")
-                    .and_then(|options| options.get("percentile")),
-            )
-            .filter(|percentile| *percentile > 0.0 && *percentile < 100.0)
-            .unwrap_or(DEFAULT_PERCENTILE)
-        });
+        let is_percentile = self.kind == OverTimeType::Percentile;
+        let percentile = is_percentile.then(|| percentile_of_filter(self.filter));
         let query = &self.query;
         let checks = self
             .check
@@ -158,27 +156,47 @@ impl SeriesWindow<'_> {
     }
 
     /// The finding when the whole window's `value` meets the filter.
-    fn compare(&self, value: f64) -> Option<String> {
-        let comparison = CheckComparison::of_filter_type(filter_type_of(self.filter))?;
-        let threshold = self.threshold()?;
-        let relation = match comparison {
-            CheckComparison::GreaterThan => "above",
-            CheckComparison::GreaterThanOrEqualTo => "at or above",
-            CheckComparison::LessThan => "below",
-            CheckComparison::LessThanOrEqualTo => "at or below",
-            CheckComparison::EqualTo => "equal to",
-            CheckComparison::NotEqualTo => "different from",
-        };
-        comparison.is_met(value, threshold).then(|| {
-            format!(
-                "{} of {} over the last {} minutes was {}, {relation} the {} threshold.",
-                self.kind.name(),
-                self.check_on(),
-                self.minutes(),
-                format_value(value),
-                format_value(threshold)
-            )
+    fn compare(&self, value: f64) -> Option<EvaluationText> {
+        let condition = self.condition_in_words()?;
+        if !condition.is_met_by(value) {
+            return None;
+        }
+        let percentile = percentile_of_filter(self.filter);
+        let subject = reduced(self.label(), Some(self.kind), percentile);
+        number_found(subject, NumberStyle::default(), value, condition).map(EvaluationText::from)
+    }
+
+    /// What the filter checks: of a server's disks, each is judged by itself.
+    fn label(&self) -> SentenceValue {
+        let mut attributes = self.query.attributes.iter();
+        let disk_path = attributes.find(|(name, _)| name == DISK_PATH_ATTRIBUTE);
+        label_of(self.filter, disk_path.map(|(_, path)| path.as_str()))
+    }
+
+    fn condition_in_words(&self) -> Option<Condition<'_>> {
+        Some(Condition {
+            filter_type: filter_type_of(self.filter),
+            threshold: self.threshold()?,
         })
+    }
+
+    /// What the checks that met the filter read, and how many of them there are.
+    fn matched(&self, checks: &CheckSummary) -> Option<EvaluationText> {
+        let label = self.label();
+        if is_boolean_series(self.check_on()) {
+            let is_true = filter_type_of(self.filter) == filter_type::TRUE;
+            return Some(boolean_found(label, Some(self.kind), is_true).into());
+        }
+        // A value that cannot be read is said to be no number: the filter is met all the same.
+        let read = |value: Option<f64>| value.map_or(f64::NAN, |value| value * self.units());
+        let readings = Readings {
+            lowest: read(checks.lowest),
+            highest: read(checks.highest),
+            count: checks.match_count,
+            total: checks.check_count,
+        };
+        let condition = self.condition_in_words()?;
+        readings_found(label, NumberStyle::default(), readings, condition).map(EvaluationText::from)
     }
 
     fn value_of(&self, checks: &WindowAggregate) -> Option<f64> {
@@ -211,28 +229,21 @@ impl SeriesWindow<'_> {
         if checks.check_count == 0 {
             return Ok(self.no_data(&self.nothing_recorded()));
         }
-        let (check_on, minutes) = (self.check_on(), self.minutes());
-        if self.kind == OverTimeType::AnyValue {
-            return Ok(OverTimeOutcome::Data((checks.match_count > 0).then(|| {
-                format!(
-                    "At least one {check_on} check met the condition over the last {minutes} minutes."
-                )
-            })));
-        }
-        if !self.is_covered(&checks) {
+        let is_any_value = self.kind == OverTimeType::AnyValue;
+        if !is_any_value && !self.is_covered(&checks) {
             return Ok(self.no_data(&format!(
-                "Only {} data point(s) recorded so far - not enough to cover the last {minutes} minutes.",
-                checks.check_count
+                "Only {} data point(s) recorded so far - not enough to cover the last {} minutes.",
+                checks.check_count,
+                self.minutes()
             )));
         }
-        let count = checks.check_count;
-        Ok(OverTimeOutcome::Data((checks.match_count == count).then(
-            || {
-                format!(
-                    "All {check_on} checks ({count} checks) met the condition over the last {minutes} minutes."
-                )
-            },
-        )))
+        let is_met = if is_any_value {
+            checks.match_count > 0
+        } else {
+            checks.match_count == checks.check_count
+        };
+        let finding = is_met.then(|| self.matched(&checks)).flatten();
+        Ok(OverTimeOutcome::Data(finding))
     }
 
     /// Whether the checks reach from one end of the window to the other, as far as a monitor
@@ -283,7 +294,7 @@ impl SeriesWindow<'_> {
                     }
                 }),
         };
-        OverTimeOutcome::NoData(finding)
+        OverTimeOutcome::NoData(finding.map(EvaluationText::from))
     }
 }
 

@@ -101,7 +101,7 @@ pub(super) fn judge_server_filter(
     response: &Value,
     filter: &Map<String, Value>,
     now: DateTime<Utc>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -217,25 +217,20 @@ pub(super) fn judge_server_filter(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("/");
-            if wanted_path == "*" {
-                for disk in disks {
-                    let dpath = disk.get("diskPath").and_then(Value::as_str).unwrap_or("");
-                    let pct = compute_disk_usage_percent(disk);
-                    if let Some(res) = cmp_num(check_on, pct, parse_float(threshold), ft) {
-                        return Some(format!("Disk {dpath}: {res}"));
-                    }
-                }
-                return None;
+            let judge = |disk: &Value| {
+                let path = disk.get("diskPath").and_then(Value::as_str);
+                let path = path.filter(|path| !path.is_empty()).unwrap_or(wanted_path);
+                let named = (
+                    on_disk(SentenceValue::term(check_on), path),
+                    NumberStyle::default(),
+                );
+                let used = compute_disk_usage_percent(disk);
+                cmp_named_num(named, used, parse_float(threshold), ft)
+            };
+            if wanted_path == EVERY_ENTITY {
+                return disks.iter().find_map(judge);
             }
-            let disk = find_disk_metric(disks, Some(wanted_path))?;
-            let dpath = disk
-                .get("diskPath")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(wanted_path);
-            let pct = compute_disk_usage_percent(disk);
-            cmp_num(check_on, pct, parse_float(threshold), ft)
-                .map(|res| format!("Disk {dpath}: {res}"))
+            judge(find_disk_metric(disks, Some(wanted_path))?)
         }
         extra_check_on::SERVER_PROCESS_NAME
         | extra_check_on::SERVER_PROCESS_COMMAND
@@ -266,10 +261,10 @@ pub(super) fn judge_server_filter(
             };
             match (ft, presence) {
                 (extra_filter_type::IS_EXECUTING, ProcessPresence::Running) => {
-                    Some(format!("{subject} is executing."))
+                    Some(format!("{subject} is executing.").into())
                 }
                 (extra_filter_type::IS_NOT_EXECUTING, ProcessPresence::NotRunning) => {
-                    Some(format!("{subject} is not executing."))
+                    Some(format!("{subject} is not executing.").into())
                 }
                 _ => None,
             }
@@ -293,23 +288,38 @@ pub(super) fn judge_server_filter(
 /// A text of an email against a filter. Capitals do not count here, nor do blanks for Is Empty
 /// (`IncomingEmailCriteria.evaluateStringCriteria`).
 fn cmp_email_text(
-    label: &str,
+    text: &str,
     actual: &str,
     threshold: Option<&Value>,
     ft: &str,
-) -> Option<String> {
-    cmp_empty(label, !actual.trim().is_empty(), ft).or_else(|| {
-        let expected = val_to_string(written_value(threshold)?);
-        text_relation(&actual.to_lowercase(), &expected.to_lowercase(), ft)
-            .map(|relation| format!("{label} {relation} {expected}."))
-    })
+) -> Option<EvaluationText> {
+    let is_there = !actual.trim().is_empty();
+    let relation = match ft {
+        extra_filter_type::IS_EMPTY => {
+            return (!is_there).then(|| format!("{text} is empty.").into());
+        }
+        extra_filter_type::IS_NOT_EMPTY => {
+            let value = || quoted(&Value::from(actual));
+            return is_there.then(|| format!("{text} is not empty. Value: {}", value()).into());
+        }
+        filter_type::CONTAINS => "contains",
+        filter_type::NOT_CONTAINS => "does not contain",
+        filter_type::EQUAL_TO => "equals",
+        filter_type::NOT_EQUAL_TO => "does not equal",
+        extra_filter_type::STARTS_WITH => "starts with",
+        extra_filter_type::ENDS_WITH => "ends with",
+        _ => return None,
+    };
+    let expected = val_to_string(written_value(threshold)?);
+    is_text_met(&actual.to_lowercase(), &expected.to_lowercase(), ft)
+        .then(|| format!("{text} {relation} \"{expected}\".").into())
 }
 
 pub(super) fn judge_incoming_email_filter(
     response: &Value,
     filter: &Map<String, Value>,
     now: DateTime<Utc>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -333,45 +343,45 @@ pub(super) fn judge_incoming_email_filter(
             let minutes = heartbeat_minutes(threshold)?;
             let silence = minutes_between(received_at, checked_at) as f64;
             let window = js_number(minutes);
-            match ft {
-                filter_type::RECEIVED_IN_MINUTES if silence <= minutes => Some(format!(
-                    "Incoming email received in {window} minutes. It was received {} minutes ago.",
-                    silence as i64
-                )),
-                filter_type::NOT_RECEIVED_IN_MINUTES if silence > minutes => Some(format!(
-                    "Incoming email not received in {window} minutes. It was received {} minutes ago.",
-                    silence as i64
-                )),
-                _ => None,
-            }
+            let received = match ft {
+                filter_type::RECEIVED_IN_MINUTES if silence <= minutes => "received",
+                filter_type::NOT_RECEIVED_IN_MINUTES if silence > minutes => "not received",
+                _ => return None,
+            };
+            Some(
+                format!(
+                    "Email {received} in {window} minutes. It was received {silence} minutes ago."
+                )
+                .into(),
+            )
         }
         extra_check_on::EMAIL_SUBJECT => {
             let s = response
                 .get("emailSubject")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            cmp_email_text(check_on, s, threshold, ft)
+            cmp_email_text("Email subject", s, threshold, ft)
         }
         extra_check_on::EMAIL_FROM => {
             let s = response
                 .get("emailFrom")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            cmp_email_text(check_on, s, threshold, ft)
+            cmp_email_text("Email from", s, threshold, ft)
         }
         extra_check_on::EMAIL_TO => {
             let s = response
                 .get("emailTo")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            cmp_email_text(check_on, s, threshold, ft)
+            cmp_email_text("Email to", s, threshold, ft)
         }
         extra_check_on::EMAIL_BODY => {
             let s = response
                 .get("emailBody")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            cmp_email_text(check_on, s, threshold, ft)
+            cmp_email_text("Email body", s, threshold, ft)
         }
         _ => None,
     }
@@ -412,7 +422,7 @@ pub(crate) fn names_of_interface(iface: &Value) -> impl Iterator<Item = String> 
     })
 }
 
-pub(super) fn interface_is_down(iface: &Value) -> Option<bool> {
+pub(crate) fn interface_is_down(iface: &Value) -> Option<bool> {
     let admin_up = iface.get("isAdministrativelyUp").and_then(Value::as_bool);
     let oper_up = iface.get("isOperationallyUp").and_then(Value::as_bool);
     if admin_up.is_some() || oper_up.is_some() {
@@ -469,7 +479,7 @@ pub(crate) fn names_of_table_row(row: &Value) -> Vec<NameOfRow> {
     ]
 }
 
-pub(super) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {
+pub(crate) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {
     let wanted = scope.and_then(NameOfRow::of_scope);
     wanted.is_none_or(|wanted| names_of_table_row(row).contains(&wanted))
 }
@@ -529,7 +539,7 @@ pub(crate) fn device_says_nothing_of(response: &Value, check_on: &str) -> bool {
 pub(super) fn judge_network_device_filter(
     response: &Value,
     filter: &Map<String, Value>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -623,7 +633,7 @@ pub(super) fn judge_network_device_filter(
         | extra_check_on::SNMP_TRANSCEIVER_WARNING
         | extra_check_on::SNMP_TRANSCEIVER_READING
         | extra_check_on::SNMP_TRANSCEIVER_RX_DROP => {
-            judge_optics(snmp, filter, check_on, ft, threshold)
+            judge_optics(snmp, filter, check_on, ft, threshold).map(EvaluationText::from)
         }
         extra_check_on::SNMP_TRAP_RECEIVED => {
             let trap = trap?;
@@ -633,7 +643,7 @@ pub(super) fn judge_network_device_filter(
             let wanted = threshold.map(|v| normalize_snmp_oid(&val_to_string(v)));
             let wanted = wanted.filter(|wanted| !wanted.is_empty())?;
             let wanted = Value::String(wanted);
-            cmp_str(check_on, &oid, Some(&wanted), ft).map(|_| reason_of_trap(trap, &oid))
+            cmp_str(check_on, &oid, Some(&wanted), ft).map(|_| reason_of_trap(trap, &oid).into())
         }
         extra_check_on::SNMP_TRAP_VARBIND => {
             judge_snmp_trap_varbind_filter(trap, filter, ft, threshold)
@@ -665,50 +675,50 @@ fn reason_of_trap(trap: &Value, oid: &str) -> String {
     format!("Alarm: {alarm}. {received}")
 }
 
+/// A filter on one OID. What is found names the OID as the filter does, and as the device's list
+/// does.
 fn judge_snmp_oid_filter(
     snmp: Option<&Value>,
     filter: &Map<String, Value>,
     check_on: &str,
     ft: &str,
     threshold: Option<&Value>,
-) -> Option<String> {
-    let target_oid = filter
-        .get("snmpMonitorOptions")
-        .and_then(|o| o.get("oid"))
-        .and_then(Value::as_str)
-        .map(normalize_snmp_oid)
-        .filter(|s| !s.is_empty())?;
-    let oids = snmp
-        .and_then(|s| s.get("oidResponses"))
-        .and_then(Value::as_array)?;
-    let found = oids.iter().find(|o| {
-        o.get("oid")
-            .and_then(Value::as_str)
-            .is_some_and(|oid| normalize_snmp_oid(oid) == target_oid)
+) -> Option<EvaluationText> {
+    let asked = filter.get("snmpMonitorOptions")?.get("oid")?.as_str()?;
+    let wanted = Some(normalize_snmp_oid(asked)).filter(|oid| !oid.is_empty())?;
+    let answers = snmp?.get("oidResponses")?.as_array()?;
+    let answer = answers.iter().find(|answer| {
+        let oid = answer.get("oid").and_then(Value::as_str);
+        oid.is_some_and(|oid| normalize_snmp_oid(oid) == wanted)
     });
+    let value = answer
+        .and_then(|answer| answer.get("value"))
+        .filter(|value| !value.is_null());
+    let name = answer.and_then(|answer| text_at(answer, "name"));
+    let of_oid = |found: EvaluationText| {
+        let name = name.unwrap_or(asked);
+        format!("SNMP OID {asked} ({name}): {found}").into()
+    };
     match check_on {
+        // An OID without a value does not exist.
         extra_check_on::SNMP_OID_EXISTS => {
-            // An OID with `value: null` does NOT exist (`SnmpMonitorCriteria.ts`).
-            let exists = found
-                .and_then(|o| o.get("value"))
-                .is_some_and(|v| !v.is_null());
-            cmp_bool(check_on, Some(exists), ft)
+            cmp_bool(check_on, Some(value.is_some()), ft)?;
+            Some(if value.is_some() {
+                format!("SNMP OID {asked} exists and returned a value.").into()
+            } else {
+                format!("SNMP OID {asked} does not exist or returned no value.").into()
+            })
         }
         extra_check_on::SNMP_OID_RATE => {
-            let rate = found
-                .and_then(|o| o.get("ratePerSecond"))
-                .and_then(Value::as_f64);
-            cmp_num(check_on, rate, parse_float(threshold), ft)
+            let rate = answer.and_then(|answer| answer.get("ratePerSecond"));
+            let rate = rate.and_then(Value::as_f64);
+            cmp_num(check_on, rate, parse_float(threshold), ft).map(of_oid)
         }
         _ => {
-            let val = found
-                .and_then(|o| o.get("value"))
-                .filter(|v| !v.is_null())?;
-            if let (Some(n), Some(t)) = (genuine_number(val), parse_float(threshold)) {
-                if let Some(res) = cmp_num(check_on, Some(n), Some(t), ft) {
-                    return Some(res);
-                }
-                if matches!(
+            let value = value?;
+            if let (Some(number), Some(limit)) = (genuine_number(value), parse_float(threshold)) {
+                let found = cmp_num(check_on, Some(number), Some(limit), ft);
+                let is_of_numbers = matches!(
                     ft,
                     filter_type::GREATER_THAN
                         | filter_type::GREATER_THAN_OR_EQUAL_TO
@@ -716,114 +726,71 @@ fn judge_snmp_oid_filter(
                         | filter_type::LESS_THAN_OR_EQUAL_TO
                         | filter_type::EQUAL_TO
                         | filter_type::NOT_EQUAL_TO
-                ) {
-                    return None;
+                );
+                if found.is_some() || is_of_numbers {
+                    return found.map(of_oid);
                 }
             }
-            cmp_str(check_on, &val_to_string(val), threshold, ft)
+            cmp_str(check_on, &val_to_string(value), threshold, ft).map(of_oid)
         }
     }
 }
 
+/// A filter on the interfaces in its scope. Of a number it judges the interface that reads the
+/// most, and what is found names it.
 fn judge_snmp_interface_filter(
     snmp: Option<&Value>,
     filter: &Map<String, Value>,
     check_on: &str,
     ft: &str,
     threshold: Option<&Value>,
-) -> Option<String> {
-    if check_on == extra_check_on::SNMP_FIBRE_CHANNEL_COUNTER {
-        let opts = filter.get("snmpMonitorOptions")?;
-        let iface_scope = opts.get("interfaceName").and_then(Value::as_str);
-        let counter = opts
-            .get("fibreChannelCounter")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        let ifaces = snmp
-            .and_then(|s| s.get("interfaces"))
-            .and_then(Value::as_array)?;
-        let worst = ifaces
-            .iter()
-            .filter(|i| interface_matches_scope(i, iface_scope))
-            .filter_map(|i| {
-                let val = i
-                    .get("fibreChannel")
-                    .and_then(|fc| fc.get("ratesPerSecond"))
-                    .and_then(|r| r.get(counter))
-                    .and_then(Value::as_f64)?;
-                let name = i.get("name").and_then(Value::as_str).unwrap_or("interface");
-                Some((name, val))
-            })
-            .max_by(|a, b| a.1.total_cmp(&b.1))?;
-        return cmp_num(check_on, Some(worst.1), parse_float(threshold), ft)
-            .map(|res| format!("Interface {} ({counter}): {res}", worst.0));
-    }
-
-    let iface_scope = filter
-        .get("snmpMonitorOptions")
-        .and_then(|o| o.get("interfaceName"))
-        .and_then(Value::as_str);
-    let ifaces = snmp
-        .and_then(|s| s.get("interfaces"))
-        .and_then(Value::as_array)?;
-    let in_scope: Vec<&Value> = ifaces
+) -> Option<EvaluationText> {
+    let options = filter.get("snmpMonitorOptions");
+    let option = |name: &str| options?.get(name)?.as_str();
+    let scope = option("interfaceName");
+    let interfaces = snmp?.get("interfaces")?.as_array()?;
+    let in_scope: Vec<&Value> = interfaces
         .iter()
-        .filter(|iface| interface_matches_scope(iface, iface_scope))
+        .filter(|interface| interface_matches_scope(interface, scope))
         .collect();
     if in_scope.is_empty() {
         // A port that the criteria asks for by its name, and that the device no longer has, is
         // down: the module it was on is gone, for instance.
-        let name = iface_scope.map(str::trim)?;
-        let gone = unlisted_port(snmp?, name).filter(|port| {
+        let gone = unlisted_port(snmp?, scope?).filter(|port| {
             check_on == extra_check_on::SNMP_INTERFACE_IS_DOWN
                 && port.get("isGone") == Some(&Value::Bool(true))
         })?;
-        let name = gone.get("name").and_then(Value::as_str).unwrap_or(name);
-        return cmp_bool(check_on, Some(true), ft)
-            .map(|msg| format!("Interface {name}: {msg} The device no longer lists it."));
+        cmp_bool(check_on, Some(true), ft)?;
+        let down = device::which_are_down(&[device::port(gone)]);
+        return Some(format!("{down} The device no longer lists it.").into());
     }
-    match check_on {
+    let field = match check_on {
         extra_check_on::SNMP_INTERFACE_IS_DOWN => {
-            let down_names: Vec<&str> = in_scope
-                .iter()
-                .filter(|i| interface_is_down(i) == Some(true))
-                .map(|i| i.get("name").and_then(Value::as_str).unwrap_or("interface"))
-                .collect();
-            let any_down = !down_names.is_empty();
-            let msg = cmp_bool(check_on, Some(any_down), ft)?;
-            if any_down {
-                Some(format!("Interface {}: {msg}", down_names.join(", ")))
-            } else {
-                Some(msg)
-            }
+            let down = device::down(&in_scope);
+            cmp_bool(check_on, Some(!down.is_empty()), ft)?;
+            return Some(device::which_are_down(&down).into());
         }
-        extra_check_on::SNMP_INTERFACE_UTILIZATION => {
-            let worst = in_scope
-                .iter()
-                .filter_map(|i| {
-                    let val = i.get("utilizationPercent").and_then(Value::as_f64)?;
-                    let name = i.get("name").and_then(Value::as_str).unwrap_or("interface");
-                    Some((name, val))
-                })
-                .max_by(|a, b| a.1.total_cmp(&b.1))?;
-            cmp_num(check_on, Some(worst.1), parse_float(threshold), ft)
-                .map(|res| format!("Interface {}: {res}", worst.0))
+        extra_check_on::SNMP_FIBRE_CHANNEL_COUNTER => {
+            let (counter, title) = device::counter(option("fibreChannelCounter")?.trim())?;
+            let (port, rate) = device::highest(in_scope, |port| device::rate_of(port, counter))?;
+            let limit = parse_float(threshold);
+            cmp_num(check_on, Some(rate), limit, ft)?;
+            let (rate, limit) = (device::rate_in_words(rate), device::rate_in_words(limit?));
+            let (port, relation) = (device::port(port), ft.to_lowercase());
+            return Some(
+                format!(
+                    "Fibre Channel {title} on {port} is {rate} per second, {relation} {limit}."
+                )
+                .into(),
+            );
         }
-        extra_check_on::SNMP_INTERFACE_ERRORS => {
-            let worst = in_scope
-                .iter()
-                .filter_map(|i| {
-                    let val = i.get("errorsPerSecond").and_then(Value::as_f64)?;
-                    let name = i.get("name").and_then(Value::as_str).unwrap_or("interface");
-                    Some((name, val))
-                })
-                .max_by(|a, b| a.1.total_cmp(&b.1))?;
-            cmp_num(check_on, Some(worst.1), parse_float(threshold), ft)
-                .map(|res| format!("Interface {}: {res}", worst.0))
-        }
-        _ => None,
-    }
+        extra_check_on::SNMP_INTERFACE_UTILIZATION => "utilizationPercent",
+        extra_check_on::SNMP_INTERFACE_ERRORS => "errorsPerSecond",
+        _ => return None,
+    };
+    let (busiest, value) = device::highest(in_scope, |interface| interface.get(field)?.as_f64())?;
+    let found = cmp_num(check_on, Some(value), parse_float(threshold), ft)?;
+    Some(about_series(&device::port(busiest), found))
 }
 
 /// The most of a varbind's value an incident's text repeats, in UTF-16 code units.
@@ -838,7 +805,7 @@ fn judge_snmp_trap_varbind_filter(
     filter: &Map<String, Value>,
     ft: &str,
     threshold: Option<&Value>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let trap = trap?;
     let positive = match ft {
         filter_type::NOT_EQUAL_TO => filter_type::EQUAL_TO,
@@ -899,11 +866,8 @@ fn judge_snmp_trap_varbind_filter(
         }
         _ => return None,
     };
-    Some(format!(
-        "SNMP trap {} from {}: {finding}.",
-        text_at(trap, "trapOid"),
-        text_at(trap, "sourceIpAddress"),
-    ))
+    let (trap_oid, source) = (text_at(trap, "trapOid"), text_at(trap, "sourceIpAddress"));
+    Some(format!("SNMP trap {trap_oid} from {source}: {finding}.").into())
 }
 
 // ============================================================================
@@ -929,7 +893,7 @@ pub(crate) fn behind_probe_count(response: &Value) -> Option<f64> {
 pub(super) fn judge_probe_status_filter(
     response: &Value,
     filter: &Map<String, Value>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = parse_float(filter.get("value"));
@@ -948,7 +912,11 @@ pub(super) fn judge_probe_status_filter(
         extra_check_on::PROBES_BEHIND => behind_probe_count(response),
         _ => None,
     };
-    cmp_num(check_on, val, threshold, ft)
+    let found = cmp_num(check_on, val, threshold, ft)?;
+    Some(match probes::described(response) {
+        Some(probes) => format!("{found} {probes}").into(),
+        None => found,
+    })
 }
 
 #[cfg(test)]

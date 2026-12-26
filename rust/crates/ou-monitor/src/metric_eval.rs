@@ -241,104 +241,131 @@ pub struct MetricForecast {
     pub(crate) is_above: bool,
 }
 
+/// What a forecast makes of the data points of a series.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ForecastOutcome {
+    /// The trend is past the threshold at the end of the horizon.
+    Met(MetricForecast),
+    NotMet(MetricForecast),
+    /// There is too little data to read a trend from.
+    Learning {
+        data_points: usize,
+        /// How far apart the oldest and the newest of them are.
+        history_ms: f64,
+    },
+    /// The data stopped coming: how old its newest data point is.
+    Stale {
+        age_ms: f64,
+    },
+}
+
 impl MetricForecast {
     /// The trend of the points, followed to the end of the horizon. `None` when their data is too
     /// short or too old to say.
     pub(crate) fn of(input: &MetricForecastInput<'_>) -> Option<Self> {
-        let MetricForecastInput {
-            window_start_ms,
-            window_end_ms,
-            horizon_hours,
-            threshold,
-            ..
-        } = *input;
-        if !threshold.is_finite() || !horizon_hours.is_finite() || horizon_hours <= 0.0 {
+        if !input.threshold.is_finite() {
             return None;
         }
-        let mut pts: Vec<(i64, f64)> = input
-            .points
-            .iter()
-            .copied()
-            .filter(|(_, v)| v.is_finite())
-            .collect();
-        if pts.len() < 3 {
-            return None;
+        match evaluate_metric_forecast(input) {
+            ForecastOutcome::Met(forecast) | ForecastOutcome::NotMet(forecast) => Some(forecast),
+            ForecastOutcome::Learning { .. } | ForecastOutcome::Stale { .. } => None,
         }
-        pts.sort_by_key(|(t, _)| *t);
-
-        let oldest_ms = pts[0].0;
-        let newest_ms = pts[pts.len() - 1].0;
-        let window_ms = (window_end_ms - window_start_ms).max(1) as f64;
-        let history_ms = (newest_ms - oldest_ms) as f64;
-        if history_ms < MINIMUM_HISTORY_SHARE * window_ms {
-            return None;
-        }
-
-        // Stale, its data stopped coming: older than 5% of the window, or than three data points.
-        let stale_after_ms = (0.05 * window_ms).max((3 * input.data_point_ms.max(1_000)) as f64);
-        let is_stale = match input.arrival {
-            // Data that comes in batches may also go one and a half batches without a new one.
-            Some(arrival) => {
-                let interval = arrival.arrival_interval_ms.unwrap_or(0.0);
-                arrival.since_newest_arrival_ms > stale_after_ms.max(interval * REPORTING_TOLERANCE)
-            }
-            None => {
-                let reference = input.monitor_newest_data_point_ms.unwrap_or(window_end_ms);
-                (reference - newest_ms) as f64 > stale_after_ms
-            }
-        };
-        if is_stale {
-            return None;
-        }
-
-        let n = pts.len() as f64;
-        let mean_t = pts.iter().map(|(t, _)| *t as f64).sum::<f64>() / n;
-        let mean_v = pts.iter().map(|(_, v)| *v).sum::<f64>() / n;
-        let mut cov = 0.0;
-        let mut var = 0.0;
-        for (t, v) in &pts {
-            let dt = *t as f64 - mean_t;
-            cov += dt * (*v - mean_v);
-            var += dt * dt;
-        }
-        if var <= 0.0 {
-            return None;
-        }
-        let slope = cov / var;
-        let value_at = |ms: f64| mean_v + slope * (ms - mean_t);
-        let now = value_at(window_end_ms as f64);
-        let projected = value_at(window_end_ms as f64 + horizon_hours * HOUR_IN_MS);
-        let is_above = input.filter_type == "Forecast Above";
-        let is_past = (is_above && now > threshold) || (!is_above && now < threshold);
-        let is_heading_there = (is_above && slope > 0.0) || (!is_above && slope < 0.0);
-        let reaches_threshold_in_ms = match (is_past, is_heading_there) {
-            (true, _) => Some(0.0),
-            (false, true) => Some((threshold - now) / slope),
-            (false, false) => None,
-        };
-        projected.is_finite().then_some(Self {
-            now,
-            projected,
-            change_per_day: slope * (24.0 * HOUR_IN_MS),
-            reaches_threshold_in_ms,
-            samples: pts.len(),
-            window_ms: (window_end_ms - window_start_ms).max(0),
-            horizon_hours,
-            is_above,
-        })
     }
 }
 
-/// Evaluates `Forecast Above` / `Forecast Below`: the trend of the points when it is past the
-/// threshold at the end of the horizon.
-pub fn evaluate_metric_forecast(input: &MetricForecastInput<'_>) -> Option<MetricForecast> {
-    let forecast = MetricForecast::of(input)?;
-    let is_met = match input.filter_type {
-        "Forecast Above" => forecast.projected > input.threshold,
-        "Forecast Below" => forecast.projected < input.threshold,
-        _ => false,
+/// Evaluates `Forecast Above` / `Forecast Below`: where the trend of the points is at the end of
+/// the horizon.
+pub fn evaluate_metric_forecast(input: &MetricForecastInput<'_>) -> ForecastOutcome {
+    let MetricForecastInput {
+        window_start_ms,
+        window_end_ms,
+        horizon_hours,
+        threshold,
+        ..
+    } = *input;
+    let mut pts: Vec<(i64, f64)> = input
+        .points
+        .iter()
+        .copied()
+        .filter(|(_, v)| v.is_finite())
+        .collect();
+    pts.sort_by_key(|(t, _)| *t);
+    let oldest_ms = pts.first().map_or(0, |(t, _)| *t);
+    let newest_ms = pts.last().map_or(0, |(t, _)| *t);
+    let window_ms = (window_end_ms - window_start_ms).max(1) as f64;
+    let history_ms = (newest_ms - oldest_ms) as f64;
+    let learning = ForecastOutcome::Learning {
+        data_points: pts.len(),
+        history_ms,
     };
-    is_met.then_some(forecast)
+    if pts.len() < 3 || history_ms < MINIMUM_HISTORY_SHARE * window_ms {
+        return learning;
+    }
+
+    // Stale, its data stopped coming: older than 5% of the window, or than three data points.
+    let stale_after_ms = (0.05 * window_ms).max((3 * input.data_point_ms.max(1_000)) as f64);
+    let (is_stale, reference) = match input.arrival {
+        // Data that comes in batches may also go one and a half batches without a new one.
+        Some(arrival) => {
+            let interval = arrival.arrival_interval_ms.unwrap_or(0.0);
+            let stale_after_ms = stale_after_ms.max(interval * REPORTING_TOLERANCE);
+            let is_stale = arrival.since_newest_arrival_ms > stale_after_ms;
+            (is_stale, window_end_ms)
+        }
+        None => {
+            let reference = input.monitor_newest_data_point_ms.unwrap_or(window_end_ms);
+            ((reference - newest_ms) as f64 > stale_after_ms, reference)
+        }
+    };
+    if is_stale {
+        return ForecastOutcome::Stale {
+            age_ms: (reference - newest_ms).max(0) as f64,
+        };
+    }
+
+    let n = pts.len() as f64;
+    let mean_t = pts.iter().map(|(t, _)| *t as f64).sum::<f64>() / n;
+    let mean_v = pts.iter().map(|(_, v)| *v).sum::<f64>() / n;
+    let mut cov = 0.0;
+    let mut var = 0.0;
+    for (t, v) in &pts {
+        let dt = *t as f64 - mean_t;
+        cov += dt * (*v - mean_v);
+        var += dt * dt;
+    }
+    if var <= 0.0 {
+        return learning;
+    }
+    let slope = cov / var;
+    let value_at = |ms: f64| mean_v + slope * (ms - mean_t);
+    let now = value_at(window_end_ms as f64);
+    let projected = value_at(window_end_ms as f64 + horizon_hours * HOUR_IN_MS);
+    if !projected.is_finite() {
+        return learning;
+    }
+    let is_above = input.filter_type == "Forecast Above";
+    let is_past = |value: f64| (is_above && value > threshold) || (!is_above && value < threshold);
+    let is_heading_there = (is_above && slope > 0.0) || (!is_above && slope < 0.0);
+    let reaches_threshold_in_ms = match (is_past(now), is_heading_there) {
+        (true, _) => Some(0.0),
+        (false, true) => Some((threshold - now) / slope),
+        (false, false) => None,
+    };
+    let forecast = MetricForecast {
+        now,
+        projected,
+        change_per_day: slope * 24.0 * HOUR_IN_MS,
+        reaches_threshold_in_ms,
+        samples: pts.len(),
+        window_ms: (window_end_ms - window_start_ms).max(0),
+        horizon_hours,
+        is_above,
+    };
+    if is_past(projected) {
+        ForecastOutcome::Met(forecast)
+    } else {
+        ForecastOutcome::NotMet(forecast)
+    }
 }
 
 // ============================================================================
@@ -419,6 +446,19 @@ pub enum WindowShortfall {
     StartsLate,
 }
 
+/// What a series waits for before the window it is judged over can be judged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowWait {
+    pub shortfall: WindowShortfall,
+    /// How much of the window the newest data points cover without a hole.
+    pub covered_ms: i64,
+    /// How long the hole before them is, when there is one.
+    pub hole_ms: Option<i64>,
+    /// How long nothing new has come: no data, when it is known when that arrived, or else no
+    /// data point.
+    pub silent_ms: f64,
+}
+
 /// One series, and what its monitor's other series say of it.
 #[derive(Debug, Clone, Copy)]
 pub struct MetricWindowCoverageInput<'a> {
@@ -439,16 +479,22 @@ pub struct MetricWindowCoverageInput<'a> {
     pub arrival: Option<MetricSeriesArrival>,
 }
 
-/// Why the data points of a series do not cover the window, or `None` when they do: what "All
-/// Values" needs, and "Average" as far as the data is not stale, before the window can be judged.
+/// What the data points of a series need to cover the window, or `None` when they do: "All
+/// Values" waits for it, and "Average" for data that has not stopped, before the window can be
+/// judged.
 ///
 /// `Array.every()` is true of a single reading, so without this a series that only just appeared
 /// would match "all values over the last 15 minutes" off its first bad reading.
-pub fn metric_window_shortfall(input: &MetricWindowCoverageInput<'_>) -> Option<WindowShortfall> {
+pub fn metric_window_wait(input: &MetricWindowCoverageInput<'_>) -> Option<WindowWait> {
     let mut times = input.times_ms.to_vec();
     times.sort_unstable();
     let (Some(&oldest), Some(&newest)) = (times.first(), times.last()) else {
-        return Some(WindowShortfall::Stale);
+        return Some(WindowWait {
+            shortfall: WindowShortfall::Stale,
+            covered_ms: 0,
+            hole_ms: None,
+            silent_ms: (input.window_end_ms - input.window_start_ms) as f64,
+        });
     };
     let own = EverySeriesTimes::of_one(&times);
     let own_gaps: u64 = own.gaps.values().sum();
@@ -466,13 +512,14 @@ pub fn metric_window_shortfall(input: &MetricWindowCoverageInput<'_>) -> Option<
     // Followed back from the newest data point until a hole, or the start of the window: a hole
     // before the window says nothing about it.
     let mut run_start = newest;
-    let mut has_hole = false;
+    let mut hole_ms = None;
     for time in times.iter().rev().skip(1) {
         if run_start <= input.window_start_ms {
             break;
         }
-        if (run_start - (time + data_point)) as f64 > allowed_gap {
-            has_hole = true;
+        let gap = run_start - (time + data_point);
+        if gap as f64 > allowed_gap {
+            hole_ms = Some(gap);
             break;
         }
         run_start = *time;
@@ -495,7 +542,7 @@ pub fn metric_window_shortfall(input: &MetricWindowCoverageInput<'_>) -> Option<
     };
     let shortfall = if is_stale {
         WindowShortfall::Stale
-    } else if has_hole {
+    } else if hole_ms.is_some() {
         WindowShortfall::Hole
     } else if (oldest - input.window_start_ms) as f64 > allowed_gap {
         WindowShortfall::StartsLate
@@ -511,11 +558,20 @@ pub fn metric_window_shortfall(input: &MetricWindowCoverageInput<'_>) -> Option<
     // by the clock, as measured against the monitor's newest data point the only one is never old.
     let is_old_by_the_clock = (input.window_end_ms - newest_ends) as f64 > allowed_gap;
     let is_lone = input.monitor_interval_ms.is_none() && own_gaps == 0;
-    let run_start = run_start.clamp(input.window_start_ms, input.window_end_ms);
+    let in_window = |time: i64| time.clamp(input.window_start_ms, input.window_end_ms);
+    let run_start = in_window(run_start);
     if is_lone && is_old_by_the_clock && run_start - input.window_start_ms >= data_point {
         return None;
     }
-    Some(shortfall)
+    let since_newest = (input.window_end_ms - newest_ends).max(0) as f64;
+    Some(WindowWait {
+        shortfall,
+        covered_ms: in_window(newest_ends) - run_start,
+        hole_ms,
+        silent_ms: input
+            .arrival
+            .map_or(since_newest, |arrival| arrival.since_newest_arrival_ms),
+    })
 }
 
 #[cfg(test)]
@@ -523,6 +579,10 @@ mod tests {
     use super::*;
 
     const MINUTE_MS: i64 = 60_000;
+
+    fn metric_window_shortfall(input: &MetricWindowCoverageInput<'_>) -> Option<WindowShortfall> {
+        metric_window_wait(input).map(|wait| wait.shortfall)
+    }
 
     /// Why data points in the minutes `at` do not cover the 15 minutes from 0, by the window's
     /// end. The minutes are of the only series, unless the monitor's series report every
@@ -794,7 +854,9 @@ mod tests {
             monitor_newest_data_point_ms: None,
             arrival: None,
         };
-        let is_met = |input: MetricForecastInput<'_>| evaluate_metric_forecast(&input).is_some();
+        let is_met = |input: MetricForecastInput<'_>| {
+            matches!(evaluate_metric_forecast(&input), ForecastOutcome::Met(_))
+        };
         assert!(is_met(input));
         assert!(!is_met(MetricForecastInput {
             threshold: 121.0,

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt;
 
 /// An English template with its `{{placeholders}}` and what goes in them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,6 +77,27 @@ impl EvaluationSentence {
         self
     }
 
+    /// Several sentences in a row, "A, B": no words of its own, so it is the same in every
+    /// language. One is itself.
+    pub fn list(mut parts: Vec<Self>) -> Self {
+        if parts.len() == 1 {
+            return parts.remove(0);
+        }
+        let names = (0..parts.len()).map(|index| format!("part{index}"));
+        let values: BTreeMap<Cow<'static, str>, SentenceValue> = names
+            .zip(parts)
+            .map(|(name, part)| (Cow::Owned(name), part.into()))
+            .collect();
+        let template: Vec<String> = (0..values.len())
+            .map(|index| format!("{{{{part{index}}}}}"))
+            .collect();
+        Self {
+            template: Cow::Owned(template.join(", ")),
+            values,
+            ..Self::new("")
+        }
+    }
+
     /// The sentence in English.
     pub fn english(&self) -> String {
         let count = self.count.as_ref().and_then(Number::as_f64);
@@ -127,7 +149,8 @@ impl SentenceValue {
         }
     }
 
-    fn english(&self) -> String {
+    /// The value as the English text of its sentence has it.
+    pub fn english(&self) -> String {
         match self {
             Self::Text(text) => text.clone(),
             Self::Term {
@@ -162,5 +185,52 @@ impl From<&str> for SentenceValue {
 impl From<EvaluationSentence> for SentenceValue {
     fn from(sentence: EvaluationSentence) -> Self {
         Self::Part(Box::new(sentence))
+    }
+}
+
+/// What an evaluation says of a filter, a criteria or what it did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EvaluationText {
+    /// Each reader has it in their own language.
+    Sentence(EvaluationSentence),
+    /// It is mostly what a server, a device or a script said, and stays in English.
+    English(String),
+}
+
+impl EvaluationText {
+    /// The text in English, and the sentence it was filled from when it was.
+    pub fn into_parts(self) -> (String, Option<EvaluationSentence>) {
+        match self {
+            Self::Sentence(sentence) => (sentence.english(), Some(sentence)),
+            Self::English(text) => (text, None),
+        }
+    }
+}
+
+/// In English, for a text that quotes it.
+impl fmt::Display for EvaluationText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sentence(sentence) => f.write_str(&sentence.english()),
+            Self::English(text) => f.write_str(text),
+        }
+    }
+}
+
+impl From<EvaluationSentence> for EvaluationText {
+    fn from(sentence: EvaluationSentence) -> Self {
+        Self::Sentence(sentence)
+    }
+}
+
+impl From<String> for EvaluationText {
+    fn from(text: String) -> Self {
+        Self::English(text)
+    }
+}
+
+impl From<&str> for EvaluationText {
+    fn from(text: &str) -> Self {
+        Self::English(text.to_string())
     }
 }

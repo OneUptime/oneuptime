@@ -33,8 +33,8 @@ pub(super) const REQUESTS: Awaited = Awaited {
     came_at: "incomingRequestReceivedAt",
 };
 pub(super) const EMAILS: Awaited = Awaited {
-    one: "Incoming email",
-    many: "emails",
+    one: "Email",
+    many: "email",
     came_at: "emailReceivedAt",
 };
 
@@ -77,7 +77,7 @@ impl Awaited {
             )),
             _ => None,
         };
-        finding.into()
+        finding.map(EvaluationText::from).into()
     }
 }
 

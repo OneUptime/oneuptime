@@ -164,7 +164,7 @@ async fn a_filter_about_no_part_counts_for_each_of_them() -> TestResult {
         for met in &verdict.series_matches {
             let why = &met.root_cause;
             assert!(
-                why.contains("Packet Loss") && why.contains("Is Down"),
+                why.contains("ICMP Packet Loss") && why.contains("interface(s) down"),
                 "{why}"
             );
         }
@@ -257,7 +257,7 @@ fn part_or_machine() -> [(&'static str, Value, Value, &'static str, [&'static st
             json!([is_down, packet_loss_above(50)]),
             json!([is_up, loses_little]),
             "Gi1/2",
-            ["Is Down", "Packet Loss"],
+            ["interface(s) down", "Packet Loss"],
         ),
         (
             monitor_type::SERVER,

@@ -30,8 +30,8 @@ use ou_monitor::evaluator::{
 use ou_monitor::record_text::MonitorIdentity;
 use ou_monitor::records::{
     criteria_of_steps, should_close, AutoResolveTemplates, DependencySuppression,
-    MonitorRecordResources, MonitorRecords, OpenRecord, Opening, ProjectStates, RecordKind,
-    RecordsError, Resolving, StateRow,
+    MonitorRecordResources, MonitorRecords, NamedRecord, OpenRecord, Opening, ProjectStates,
+    RecordKind, RecordsError, Resolving, StateRow,
 };
 use ou_runtime::app_metrics::notification::ON_CALL_POLICY_START_FAILURE_COUNT;
 use ou_workers::monitor_resources::{resolve_many_series, series_resources, ResourceKind};
@@ -732,7 +732,7 @@ fn a_series_resolves_only_when_its_check_says_so_as_node_resolves_it() -> TestRe
     let templates = AutoResolveTemplates::of_steps(node.steps());
     let (offline, online) = (node.id("cOff")?.to_string(), node.id("cOn")?.to_string());
     let record = OpenRecord {
-        id: Uuid::nil(),
+        named: NamedRecord::default(),
         created_criteria_id: Some(offline),
         created_template_id: Some(node.id("t1")?.to_string()),
         series_fingerprint: Some("abc".to_string()),
@@ -843,7 +843,8 @@ async fn opens_and_resolves_records_as_node_does() -> TestResult {
             let resolution = records.resolve_open(kind, resolving).await;
             match resolution {
                 Ok(resolution) => {
-                    resolved.extend(resolution.resolved);
+                    let ids = resolution.resolved.iter().map(|record| record.named.id);
+                    resolved.extend(ids);
                     open.push(resolution.open);
                 }
                 Err(error) => {
@@ -2717,7 +2718,10 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
 
     // Verify `would_open_for_criteria` skips an already-open series so no unneeded batch read runs.
     let existing_alert = OpenRecord {
-        id: Uuid::new_v4(),
+        named: NamedRecord {
+            id: Uuid::new_v4(),
+            ..NamedRecord::default()
+        },
         created_criteria_id: criteria
             .get("id")
             .and_then(Value::as_str)

@@ -8,10 +8,16 @@
 //!   `Docker`, `Host`, `Podman`, `Docker Swarm`, `Proxmox`, `OpenStack`, `VMware`,
 //!   `XCP-ng`, `Ceph`, `Storage Array`, `IoT Device`).
 
+use crate::criteria::nearness::Nearness;
 use crate::criteria::words::compared::{
-    number_found, percentile_of_filter, reduced, window_found, Condition, NumberStyle,
+    boolean_found, number_found, on_disk, percentile_of_filter, presence_found, reduced,
+    text_found, window_found, Condition, NumberStyle,
 };
-use crate::criteria::words::forecast::forecast_found;
+use crate::criteria::words::explained::about_series;
+use crate::criteria::words::forecast::forecast_told;
+use crate::criteria::words::observed::{database, device, probes};
+use crate::criteria::words::quoted::quoted;
+use crate::criteria::words::waiting::{waiting, AwaitedWindow};
 use crate::criteria::{
     convert_to_number, filter_type, heartbeat_minutes, js_number, judged_on_the_check,
     minutes_between, text_at, time_server, JudgedMonitor, NotJudged,
@@ -20,15 +26,16 @@ use crate::history::CheckJudgement;
 use crate::infra_scoping::aggregation_bucket_seconds;
 use crate::json::{items, truthy};
 use crate::metric_eval::{
-    convert_metric_unit, evaluate_metric_forecast, metric_window_shortfall, EverySeriesTimes,
-    MetricForecastInput, MetricSeriesArrival, MetricWindowCoverageInput, WindowShortfall,
+    convert_metric_unit, evaluate_metric_forecast, metric_window_wait, EverySeriesTimes,
+    ForecastOutcome, MetricForecastInput, MetricSeriesArrival, MetricWindowCoverageInput,
+    WindowShortfall, WindowWait,
 };
 use crate::server_process_watch::{
     find_process, normalize as normalize_process_value, reported_processes, ProcessFilterKind,
     ProcessPresence,
 };
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
-use ou_monitor_text::evaluation_sentence::SentenceValue;
+use ou_monitor_text::evaluation_sentence::{EvaluationText, SentenceValue};
 pub use ou_monitor_text::monitor_types::{
     is_metric_backed_monitor_type, METRIC_BACKED_MONITOR_TYPES,
 };
@@ -123,6 +130,7 @@ pub fn is_telemetry_monitor_type(mt: &str) -> bool {
 
 /// Additional `FilterType` constants beyond those in `criteria::filter_type`.
 pub mod extra_filter_type {
+    pub const EVALUATES_TO_TRUE: &str = "Evaluates To True";
     pub const STARTS_WITH: &str = "Starts With";
     pub const ENDS_WITH: &str = "Ends With";
     pub const IS_EMPTY: &str = "Is Empty";
@@ -135,6 +143,9 @@ pub mod extra_filter_type {
     pub const FORECAST_ABOVE: &str = "Forecast Above";
     pub const FORECAST_BELOW: &str = "Forecast Below";
 }
+
+/// What a filter names to be judged on every disk, port, row or optic there is.
+pub(crate) const EVERY_ENTITY: &str = "*";
 
 /// Additional `CheckOn` constants for all remaining monitor types.
 pub mod extra_check_on {
@@ -270,7 +281,7 @@ pub fn judge_extended_filter(
     monitor: JudgedMonitor<'_>,
     response: &Value,
     filter: &Map<String, Value>,
-) -> Result<Option<String>, NotJudged> {
+) -> Result<Option<EvaluationText>, NotJudged> {
     judge_extended_filter_with_in_effect(monitor, response, filter, false)
         .map(CheckJudgement::finding)
 }
@@ -371,94 +382,91 @@ fn number_of(value: &Value) -> f64 {
     }
 }
 
-fn format_num(value: f64) -> String {
-    if value.fract() == 0.0 {
-        return js_number(value);
-    }
-    format!("{value:.2}")
-        .parse::<f64>()
-        .map(js_number)
-        .unwrap_or_default()
+fn cmp_num(
+    check_on: &str,
+    value: Option<f64>,
+    threshold: Option<f64>,
+    ft: &str,
+) -> Option<EvaluationText> {
+    let named = (SentenceValue::term(check_on), NumberStyle::default());
+    cmp_named_num(named, value, threshold, ft)
 }
 
-fn cmp_num(label: &str, value: Option<f64>, threshold: Option<f64>, ft: &str) -> Option<String> {
+/// [`cmp_num`] of a number that has more of a name than its check, or a unit.
+fn cmp_named_num(
+    (name, style): (SentenceValue, NumberStyle<'_>),
+    value: Option<f64>,
+    threshold: Option<f64>,
+    ft: &str,
+) -> Option<EvaluationText> {
     // An infinite value is one to compare, a ratio over nothing is; "not a number" is none.
-    let value = value.filter(|v| !v.is_nan())?;
-    let threshold = threshold.filter(|v| v.is_finite())?;
-    let (met, phrase) = match ft {
-        filter_type::GREATER_THAN => (value > threshold, "above the"),
-        filter_type::GREATER_THAN_OR_EQUAL_TO => (value >= threshold, "at or above the"),
-        filter_type::LESS_THAN => (value < threshold, "below the"),
-        filter_type::LESS_THAN_OR_EQUAL_TO => (value <= threshold, "at or below the"),
-        filter_type::EQUAL_TO => ((value - threshold).abs() < f64::EPSILON, "equal to the"),
-        filter_type::NOT_EQUAL_TO => (
-            (value - threshold).abs() >= f64::EPSILON,
-            "different from the",
-        ),
-        _ => return None,
+    let value = value.filter(|value| !value.is_nan())?;
+    let condition = Condition {
+        filter_type: ft,
+        threshold: threshold.filter(|threshold| threshold.is_finite())?,
     };
-    met.then(|| {
-        format!(
-            "{label} was {}, {phrase} {} threshold.",
-            format_num(value),
-            format_num(threshold)
-        )
-    })
+    if !condition.is_met_by(value) {
+        return None;
+    }
+    number_found(name, style, value, condition).map(EvaluationText::from)
 }
 
-fn cmp_bool(label: &str, value: Option<bool>, ft: &str) -> Option<String> {
-    let value = value?;
+fn cmp_bool(check_on: &str, value: Option<bool>, ft: &str) -> Option<EvaluationText> {
     let wanted = match ft {
         filter_type::TRUE => true,
         filter_type::FALSE => false,
         _ => return None,
     };
-    (value == wanted).then(|| format!("{label} is {wanted}."))
+    let is_met = value? == wanted;
+    is_met.then(|| boolean_found(SentenceValue::term(check_on), None, wanted).into())
 }
 
 /// Is Empty and Is Not Empty: only what is not there at all is empty, a text of no letters or of
 /// blanks is there (`CompareCriteria.compareEmptyAndNotEmpty`).
-fn cmp_empty(label: &str, is_there: bool, ft: &str) -> Option<String> {
-    match (ft, is_there) {
-        (extra_filter_type::IS_EMPTY, false) => Some(format!("{label} is empty.")),
-        (extra_filter_type::IS_NOT_EMPTY, true) => Some(format!("{label} is not empty.")),
-        _ => None,
-    }
+fn cmp_empty(check_on: &str, value: Option<&Value>, ft: &str) -> Option<EvaluationText> {
+    let is_met = match ft {
+        extra_filter_type::IS_EMPTY => value.is_none(),
+        extra_filter_type::IS_NOT_EMPTY => value.is_some(),
+        _ => false,
+    };
+    is_met.then(|| presence_found(check_on, value).into())
 }
 
 /// A text against the value of a filter, both as they are written: capitals count
 /// (`CompareCriteria.compareCriteriaStrings`).
-fn cmp_str(label: &str, actual: &str, threshold: Option<&Value>, ft: &str) -> Option<String> {
-    let Some(expected) = threshold
+fn cmp_str(
+    check_on: &str,
+    actual: &str,
+    threshold: Option<&Value>,
+    ft: &str,
+) -> Option<EvaluationText> {
+    let expected = threshold
         .filter(|value| !value.is_null())
-        .map(val_to_string)
-    else {
+        .map(val_to_string);
+    let is_met = match &expected {
+        Some(expected) => is_text_met(actual, expected, ft),
         // A filter without a value: all that can be said is that the text is another one.
-        return (ft == filter_type::NOT_EQUAL_TO).then(|| format!("{label} is not equal to ."));
+        None => ft == filter_type::NOT_EQUAL_TO,
     };
-    text_relation(actual, &expected, ft).map(|relation| format!("{label} {relation} {expected}."))
+    if !is_met {
+        return None;
+    }
+    let expected = expected.unwrap_or_default();
+    text_found(check_on, actual, ft, &expected).map(EvaluationText::from)
 }
 
-/// What a text is to the one it is compared with, when that is what a filter of the type `ft`
-/// asks for.
-fn text_relation(actual: &str, expected: &str, ft: &str) -> Option<&'static str> {
-    let (is_met, relation) = match ft {
-        filter_type::EQUAL_TO => (actual == expected, "is equal to"),
-        filter_type::NOT_EQUAL_TO => (actual != expected, "is not equal to"),
+/// Whether a text is to `expected` what a filter of the type `ft` asks for.
+fn is_text_met(actual: &str, expected: &str, ft: &str) -> bool {
+    match ft {
+        filter_type::EQUAL_TO => actual == expected,
+        filter_type::NOT_EQUAL_TO => actual != expected,
         // Every text contains the empty one: a filter with nothing to look for finds nothing.
-        filter_type::CONTAINS => (
-            !expected.is_empty() && actual.contains(expected),
-            "contains",
-        ),
-        filter_type::NOT_CONTAINS => (
-            !expected.is_empty() && !actual.contains(expected),
-            "does not contain",
-        ),
-        extra_filter_type::STARTS_WITH => (actual.starts_with(expected), "starts with"),
-        extra_filter_type::ENDS_WITH => (actual.ends_with(expected), "ends with"),
-        _ => return None,
-    };
-    is_met.then_some(relation)
+        filter_type::CONTAINS => !expected.is_empty() && actual.contains(expected),
+        filter_type::NOT_CONTAINS => !expected.is_empty() && !actual.contains(expected),
+        extra_filter_type::STARTS_WITH => actual.starts_with(expected),
+        extra_filter_type::ENDS_WITH => actual.ends_with(expected),
+        _ => false,
+    }
 }
 
 /// The value of a filter, unless there is none or it was left blank.
@@ -507,7 +515,7 @@ fn date_at(value: Option<&Value>) -> Option<DateTime<Utc>> {
 
 /// Resolves a dotted/bracketed path (`"status"`, `"data.items[0].value"`, `"matrix[1][2]"`)
 /// inside a Custom JS / Synthetic monitor result (`CustomCodeMonitorCriteria.resolveValueAtPath`).
-fn resolve_result_value_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value> {
+pub(crate) fn resolve_result_value_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value> {
     let mut current = val;
     for piece in path.split('.') {
         let (key, mut brackets) = match piece.find('[') {
@@ -535,10 +543,10 @@ fn resolve_result_value_path<'a>(val: &'a Value, path: &str) -> Option<&'a Value
     Some(current)
 }
 
-fn with_result_path_context(message: String, path: Option<&str>) -> String {
+fn with_result_path_context(found: EvaluationText, path: Option<&str>) -> EvaluationText {
     match path {
-        Some(p) => format!("Result value at \"{p}\": {message}"),
-        None => message,
+        Some(path) => format!("Result value at \"{path}\": {found}").into(),
+        None => found,
     }
 }
 
@@ -546,11 +554,11 @@ fn with_result_path_context(message: String, path: Option<&str>) -> String {
 // 1. Custom JavaScript Code & Synthetic Monitor
 // ============================================================================
 
-fn judge_single_custom_code(
+pub(crate) fn judge_single_custom_code(
     resp: &Value,
     outer: Option<&Value>,
     filter: &Map<String, Value>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -620,9 +628,9 @@ fn judge_script_result(
     result: Option<&Value>,
     threshold: Option<&Value>,
     ft: &str,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let result = result.filter(|value| !value.is_null());
-    if let Some(met) = cmp_empty(check_on, result.is_some(), ft) {
+    if let Some(met) = cmp_empty(check_on, result, ft) {
         return Some(met);
     }
     let result = result?;
@@ -649,15 +657,18 @@ fn cmp_error(
     error: Option<&Value>,
     expected: Option<&Value>,
     ft: &str,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let error = error.filter(|error| !error.is_null());
-    cmp_empty(check_on, error.is_some(), ft).or_else(|| {
+    cmp_empty(check_on, error, ft).or_else(|| {
         let expected = expected.filter(|expected| !expected.is_null())?;
         cmp_str(check_on, error?.as_str()?, Some(expected), ft)
     })
 }
 
-fn judge_custom_code_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+fn judge_custom_code_filter(
+    response: &Value,
+    filter: &Map<String, Value>,
+) -> Option<EvaluationText> {
     if let Some(inner) = response
         .get("customCodeMonitorResponse")
         .filter(|v| v.is_object())
@@ -685,7 +696,7 @@ fn judge_custom_code_filter(response: &Value, filter: &Map<String, Value>) -> Op
     }
 }
 
-fn judge_synthetic_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+fn judge_synthetic_filter(response: &Value, filter: &Map<String, Value>) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -731,7 +742,7 @@ fn judge_synthetic_filter(response: &Value, filter: &Map<String, Value>) -> Opti
 // 2. DNS & DNSSEC
 // ============================================================================
 
-fn judge_dns_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+fn judge_dns_filter(response: &Value, filter: &Map<String, Value>) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -762,13 +773,23 @@ fn judge_dns_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
                 .and_then(|d| d.get("records"))
                 .and_then(Value::as_array)
                 .is_some_and(|r| !r.is_empty());
-            cmp_bool(check_on, Some(exists), ft)
+            let found = match (exists, ft) {
+                (true, filter_type::TRUE) => "DNS records exist for the query.",
+                (false, filter_type::FALSE) => "No DNS records found for the query.",
+                _ => return None,
+            };
+            Some(found.into())
         }
         extra_check_on::DNSSEC_IS_VALID => {
             let valid = dns
                 .and_then(|d| d.get("isDnssecValid"))
-                .and_then(Value::as_bool);
-            cmp_bool(check_on, valid, ft)
+                .and_then(Value::as_bool)?;
+            let found = match (valid, ft) {
+                (true, filter_type::TRUE) => "DNSSEC is valid.",
+                (false, filter_type::FALSE) => "DNSSEC is not valid.",
+                _ => return None,
+            };
+            Some(found.into())
         }
         extra_check_on::DNS_RECORD_VALUE => {
             let records = dns
@@ -793,7 +814,7 @@ fn judge_dns_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
                     .or_else(|| cmp_str(check_on, &val_to_string(value), threshold, ft));
                 if let Some(res) = met {
                     return Some(match record.get("type").and_then(Value::as_str) {
-                        Some(kind) => format!("DNS record ({kind}): {res}"),
+                        Some(kind) => format!("DNS record ({kind}): {res}").into(),
                         None => res,
                     });
                 }
@@ -804,7 +825,7 @@ fn judge_dns_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
     }
 }
 
-fn judge_dnssec_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+fn judge_dnssec_filter(response: &Value, filter: &Map<String, Value>) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -823,9 +844,11 @@ fn judge_dnssec_filter(response: &Value, filter: &Map<String, Value>) -> Option<
         extra_check_on::DNSSEC_CHAIN_VALID => {
             let valid = dnssec.get("isChainValid").and_then(Value::as_bool)?;
             match (valid, ft) {
-                (true, filter_type::TRUE) => Some(format!("DNSSEC chain is valid for {domain}.")),
+                (true, filter_type::TRUE) => {
+                    Some(format!("DNSSEC chain is valid for {domain}.").into())
+                }
                 (false, filter_type::FALSE) => {
-                    Some(format!("DNSSEC chain validation failed for {domain}."))
+                    Some(format!("DNSSEC chain validation failed for {domain}.").into())
                 }
                 _ => None,
             }
@@ -836,9 +859,11 @@ fn judge_dnssec_filter(response: &Value, filter: &Map<String, Value>) -> Option<
                 .and_then(Value::as_array)
                 .is_some_and(|a| !a.is_empty());
             match (exists, ft) {
-                (true, filter_type::TRUE) => Some(format!("DNSKEY records present for {domain}.")),
+                (true, filter_type::TRUE) => {
+                    Some(format!("DNSKEY records present for {domain}.").into())
+                }
                 (false, filter_type::FALSE) => {
-                    Some(format!("No DNSKEY records found for {domain}."))
+                    Some(format!("No DNSKEY records found for {domain}.").into())
                 }
                 _ => None,
             }
@@ -847,23 +872,23 @@ fn judge_dnssec_filter(response: &Value, filter: &Map<String, Value>) -> Option<
             let present = dnssec.get("isParentDsPresent").and_then(Value::as_bool)?;
             match (present, ft) {
                 (true, filter_type::TRUE) => {
-                    Some(format!("DS records present at parent zone for {domain}."))
+                    Some(format!("DS records present at parent zone for {domain}.").into())
                 }
-                (false, filter_type::FALSE) => Some(format!(
-                    "No DS records found at the parent zone for {domain}."
-                )),
+                (false, filter_type::FALSE) => {
+                    Some(format!("No DS records found at the parent zone for {domain}.").into())
+                }
                 _ => None,
             }
         }
         extra_check_on::DNSSEC_RESOLVER_CONSENSUS => {
             let consensus = dnssec.get("resolverConsensusAd").and_then(Value::as_bool)?;
             match (consensus, ft) {
-                (true, filter_type::TRUE) => Some(format!(
-                    "All resolvers report DNSSEC-valid (AD flag) for {domain}."
-                )),
-                (false, filter_type::FALSE) => Some(format!(
-                    "Resolvers do not agree on DNSSEC validity for {domain}."
-                )),
+                (true, filter_type::TRUE) => Some(
+                    format!("All resolvers report DNSSEC-valid (AD flag) for {domain}.").into(),
+                ),
+                (false, filter_type::FALSE) => {
+                    Some(format!("Resolvers do not agree on DNSSEC validity for {domain}.").into())
+                }
                 _ => None,
             }
         }
@@ -872,12 +897,12 @@ fn judge_dnssec_filter(response: &Value, filter: &Map<String, Value>) -> Option<
                 .get("isNameserverConsistent")
                 .and_then(Value::as_bool)?;
             match (consistent, ft) {
-                (true, filter_type::TRUE) => Some(format!(
-                    "Authoritative nameservers are consistent for {domain}."
-                )),
-                (false, filter_type::FALSE) => Some(format!(
-                    "Authoritative nameservers are inconsistent for {domain}."
-                )),
+                (true, filter_type::TRUE) => {
+                    Some(format!("Authoritative nameservers are consistent for {domain}.").into())
+                }
+                (false, filter_type::FALSE) => {
+                    Some(format!("Authoritative nameservers are inconsistent for {domain}.").into())
+                }
                 _ => None,
             }
         }
@@ -898,14 +923,14 @@ fn judge_dnssec_filter(response: &Value, filter: &Map<String, Value>) -> Option<
 // ============================================================================
 
 /// What was found, and what the check says of it (`NtpMonitorCriteria.withDetail`).
-fn with_detail(found: Option<String>, said: Option<&str>) -> Option<String> {
+fn with_detail(found: Option<EvaluationText>, said: Option<&str>) -> Option<EvaluationText> {
     found.map(|found| match said {
-        Some(said) => format!("{found} {said}"),
+        Some(said) => format!("{found} {said}").into(),
         None => found,
     })
 }
 
-fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -991,7 +1016,7 @@ fn judge_domain_filter(
     response: &Value,
     filter: &Map<String, Value>,
     now: DateTime<Utc>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -1031,12 +1056,12 @@ fn judge_domain_filter(
                 })?;
             match (expired, ft) {
                 (true, filter_type::TRUE) => Some(match exp_text {
-                    Some(t) => format!("Domain is expired (expired on {t})."),
-                    None => "Domain is expired.".to_string(),
+                    Some(t) => format!("Domain is expired (expired on {t}).").into(),
+                    None => "Domain is expired.".into(),
                 }),
                 (false, filter_type::FALSE) => Some(match exp_text {
-                    Some(t) => format!("Domain is not expired (expires on {t})."),
-                    None => "Domain is not expired.".to_string(),
+                    Some(t) => format!("Domain is not expired (expires on {t}).").into(),
+                    None => "Domain is not expired.".into(),
                 }),
                 _ => None,
             }
@@ -1052,27 +1077,19 @@ fn judge_domain_filter(
             let list = domain
                 .and_then(|d| d.get("nameServers"))
                 .and_then(Value::as_array)?;
-            for ns in list {
-                if let Some(s) = ns.as_str() {
-                    if let Some(res) = cmp_str(check_on, s, threshold, ft) {
-                        return Some(res);
-                    }
-                }
-            }
-            None
+            let mut names = list.iter().filter_map(Value::as_str);
+            names
+                .find_map(|name| cmp_str(check_on, name, threshold, ft))
+                .map(|found| format!("Domain name server: {found}").into())
         }
         extra_check_on::DOMAIN_STATUS_CODE => {
             let list = domain
                 .and_then(|d| d.get("domainStatus"))
                 .and_then(Value::as_array)?;
-            for st in list {
-                if let Some(s) = st.as_str() {
-                    if let Some(res) = cmp_str(check_on, s, threshold, ft) {
-                        return Some(res);
-                    }
-                }
-            }
-            None
+            let mut statuses = list.iter().filter_map(Value::as_str);
+            statuses
+                .find_map(|status| cmp_str(check_on, status, threshold, ft))
+                .map(|found| format!("Domain status: {found}").into())
         }
         _ => None,
     }
@@ -1082,7 +1099,7 @@ fn judge_domain_filter(
 // 5. SQL Query & Database Health
 // ============================================================================
 
-fn judge_sql_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+fn judge_sql_filter(response: &Value, filter: &Map<String, Value>) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -1132,7 +1149,7 @@ fn judge_sql_filter(response: &Value, filter: &Map<String, Value>) -> Option<Str
     }
 }
 
-fn judge_database_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+fn judge_database_filter(response: &Value, filter: &Map<String, Value>) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -1158,7 +1175,10 @@ fn judge_database_filter(response: &Value, filter: &Map<String, Value>) -> Optio
                 .and_then(|d| d.get("metrics"))
                 .and_then(|m| m.get(metric_type))
                 .and_then(Value::as_f64);
-            cmp_num(metric_type, val, parse_float(threshold), ft)
+            let named = (SentenceValue::term(check_on), database::style_of(filter));
+            let found = cmp_named_num(named, val, parse_float(threshold), ft)?;
+            let name = database::name_of(filter).unwrap_or(metric_type);
+            Some(about_series(name, found))
         }
         extra_check_on::DATABASE_COLLECTION_ERROR => {
             // The groups of metrics that could not be read. That the database cannot be reached
@@ -1194,7 +1214,7 @@ fn judge_database_filter(response: &Value, filter: &Map<String, Value>) -> Optio
 fn judge_external_status_page_filter(
     response: &Value,
     filter: &Map<String, Value>,
-) -> Option<String> {
+) -> Option<EvaluationText> {
     let check_on = text_of(filter, "checkOn");
     let ft = text_of(filter, "filterType");
     let threshold = filter.get("value");
@@ -1234,7 +1254,7 @@ fn judge_external_status_page_filter(
                         .get("name")
                         .and_then(Value::as_str)
                         .unwrap_or("Component");
-                    return Some(format!("Component \"{name}\": {res}"));
+                    return Some(format!("Component \"{name}\": {res}").into());
                 }
             }
             None
@@ -1259,15 +1279,33 @@ fn judge_external_status_page_filter(
             if names.is_empty() || count <= 0.0 {
                 return Some(msg);
             }
-            let shown: Vec<String> = names.iter().take(3).map(|n| format!("\"{n}\"")).collect();
-            let label = if (count as usize).max(names.len()) == 1 {
-                "Incident"
-            } else {
-                "Incidents"
-            };
-            Some(format!("{msg} {label}: {}.", shown.join(", ")))
+            Some(format!("{msg} {}.", incidents_named(&names, count as usize)).into())
         }
         _ => None,
+    }
+}
+
+/// The incidents that a status page counts, by the names it gives them: 'Incidents: "API is down"
+/// and "Slow logins"', or the first few and how many more of the `count` there are
+/// (`ExternalStatusPageMonitorCriteria.withIncidentNames`).
+fn incidents_named(names: &[&str], count: usize) -> String {
+    const MAX_NAMED: usize = 3;
+    let total = count.max(names.len());
+    let mut shown: Vec<String> = names
+        .iter()
+        .take(MAX_NAMED)
+        .map(|name| format!("\"{name}\""))
+        .collect();
+    let what = if total == 1 { "Incident" } else { "Incidents" };
+    let last = match total - shown.len() {
+        0 if shown.len() > 1 => shown.pop(),
+        0 => None,
+        more => Some(format!("{more} more")),
+    };
+    let shown = shown.join(", ");
+    match last {
+        Some(last) => format!("{what}: {shown} and {last}"),
+        None => format!("{what}: {shown}"),
     }
 }
 
@@ -1284,8 +1322,8 @@ pub(crate) use anomalies::{interfaces_with_utilization, judge_interface_anomaly,
 use anomalies::{judge_count_anomaly, judge_exception_anomaly, judge_metric_anomaly, Counted};
 use infra_and_network::*;
 pub(crate) use infra_and_network::{
-    behind_probe_count, device_says_nothing_of, interface_matches_scope, is_check_of_trap,
-    is_only_missed,
+    behind_probe_count, device_says_nothing_of, interface_is_down, interface_matches_scope,
+    is_check_of_trap, is_only_missed, snmp_table_row_matches,
 };
 pub use infra_and_network::{
     compute_disk_usage_percent, find_disk_metric, normalize_disk_path, normalize_snmp_oid,
@@ -1300,9 +1338,11 @@ use snmp_table_rows::judge_snmp_table_filter;
 pub(crate) use snmp_table_rows::walked_table;
 use telemetry::*;
 pub(crate) use telemetry::{
-    compared, compared_result, every_series_times, is_anomaly_filter_type, is_met_without_spans,
+    compared, compared_as, compared_result, every_series_times, forecast_horizon_in_hours,
+    is_anomaly_filter_type, is_forecast_filter_type, is_met_without_spans, judge_metric_value,
     judges_freshness, option_number, percentile_of, query_of_condition, waits_for_window,
-    ComparedResult, NotReturned, DEFAULT_PERCENTILE, EVERY_SERIES_TIMES, NOT_RETURNED,
+    ComparedResult, MetricOutcome, MetricReadings, NotReturned, DEFAULT_PERCENTILE,
+    EVERY_SERIES_TIMES, NOT_RETURNED,
 };
 
 #[cfg(test)]
@@ -1407,9 +1447,8 @@ mod tests {
         )
         .ok()
         .flatten();
-        assert!(bool_met
-            .as_deref()
-            .is_some_and(|s| s.starts_with(r#"Result value at "items[0].healthy": "#)));
+        let bool_met = bool_met.map(|found| found.to_string()).unwrap_or_default();
+        assert!(bool_met.starts_with(r#"Result value at "items[0].healthy": "#));
 
         let num_met = judge_extended_filter(
             monitor(monitor_type::CUSTOM_JS_CODE, now),
@@ -1482,9 +1521,8 @@ mod tests {
         )
         .ok()
         .flatten();
-        assert!(neq
-            .as_deref()
-            .is_some_and(|s| s.starts_with("DNS record (A): ")));
+        let neq = neq.map(|found| found.to_string()).unwrap_or_default();
+        assert!(neq.starts_with("DNS record (A): "));
     }
 
     #[test]

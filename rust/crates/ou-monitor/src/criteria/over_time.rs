@@ -5,9 +5,6 @@
 use super::*;
 use std::collections::btree_map::Entry;
 
-/// The path of a filter that is on every disk.
-const EVERY_DISK: &str = "*";
-
 /// The check a step is judged on, and what the filters that keep a history of their matches
 /// made of it.
 #[derive(Debug)]
@@ -135,6 +132,16 @@ pub(super) async fn judge_filter_async(
     criteria: &AsyncCriteriaEvalInput<'_>,
     filter: &Map<String, Value>,
 ) -> Result<CheckJudgement, NotJudged> {
+    let is_of_metric = is_metric_backed_monitor_type(ctx.monitor.monitor_type)
+        && text_of(filter, "checkOn") == extra_check_on::METRIC_VALUE;
+    if is_of_metric {
+        return Ok(judge_metric_value(
+            ctx.monitor.monitor_type,
+            criteria.response,
+            filter,
+            criteria.criteria_already_in_effect,
+        ));
+    }
     if !is_judged_over_time(filter) {
         return judge_filter_alone(
             ctx,
@@ -271,7 +278,7 @@ impl OverTimeJudge<'_> {
                 not_met = Some(judgement);
             }
         }
-        Ok(not_met.unwrap_or_else(|| None.into()))
+        Ok(not_met.unwrap_or_else(CheckJudgement::not_found))
     }
 
     /// Judges the filter by what the checks of its window measured.
@@ -281,7 +288,7 @@ impl OverTimeJudge<'_> {
         if monitor_type == monitor_type::NETWORK_DEVICE
             && device_says_nothing_of(response, self.check_on)
         {
-            return Ok(None.into());
+            return Ok(CheckJudgement::not_found());
         }
         let attributes = match disk_path {
             Some(path) => Some(vec![(DISK_PATH_ATTRIBUTE.to_string(), path.to_string())]),
@@ -305,11 +312,11 @@ impl OverTimeJudge<'_> {
             && self.check_on != check_on::IS_ONLINE
             && is_only_missed(response);
         match judge_window(&self.check, self.filter, self.window, &attributes).await {
-            OverTimeOutcome::Data(_) if is_of_the_past => Ok(None.into()),
+            OverTimeOutcome::Data(_) if is_of_the_past => Ok(CheckJudgement::not_found()),
             OverTimeOutcome::NoData(_)
                 if is_of_the_past && self.window.no_data == NoDataPolicy::TreatAsZero =>
             {
-                Ok(None.into())
+                Ok(CheckJudgement::not_found())
             }
             OverTimeOutcome::Data(finding) => Ok(finding.into()),
             OverTimeOutcome::NoData(finding)
@@ -433,7 +440,7 @@ fn agent_disk_paths(response: &Value, filter: &Map<String, Value>) -> Vec<String
         let path = disk.get("diskPath").and_then(Value::as_str)?;
         (!path.is_empty()).then(|| path.to_string())
     };
-    if typed_path.is_some_and(|path| path.trim() == EVERY_DISK) {
+    if typed_path.is_some_and(|path| path.trim() == EVERY_ENTITY) {
         return disks.iter().filter_map(path_of).collect();
     }
     let found = find_disk_metric(disks, typed_path).and_then(path_of);

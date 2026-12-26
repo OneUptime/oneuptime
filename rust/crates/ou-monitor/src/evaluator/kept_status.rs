@@ -3,7 +3,8 @@
 //! series behind the status are kept between two checks (`SeriesBehindStatus.ts`).
 
 use super::*;
-use crate::criteria::recovery::{names_of_series, role_of, waits_for_criteria, CriteriaRole};
+use crate::criteria::recovery::{first_names, role_of, waits_for_criteria, CriteriaRole};
+use crate::evaluation_events::{status_kept, StatusKeptFor};
 use crate::retry_hints::judged_criteria;
 
 /// Where they are kept, as Node keeps them: a key for each step of a monitor, with their
@@ -18,11 +19,11 @@ const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// What a monitor keeps its status for.
 #[derive(Debug)]
 pub(super) enum KeptFor {
-    /// Series that have not met a criteria that brings the monitor back yet, by name; `None` when
-    /// the check read none of them.
-    Series(Option<String>),
-    /// Series that have gone silent, by name, when no criteria brings the monitor back.
-    Silent(String),
+    /// Series that have not met a criteria that brings the monitor back yet: the names of the
+    /// first, and how many more there are. `None` when the check read none of them.
+    Series(Option<(String, usize)>),
+    /// Series that have gone silent, named the same way, when no criteria brings the monitor back.
+    Silent(String, usize),
     /// The criteria that only bring it back, by name.
     Criteria(Vec<String>),
 }
@@ -31,7 +32,7 @@ impl KeptFor {
     /// Why the records resolve that no criteria holds any more.
     pub(super) const fn root_cause(&self) -> &'static str {
         match self {
-            Self::Series(_) | Self::Silent(_) => no_criteria_root_causes::KEPT_FOR_SERIES,
+            Self::Series(_) | Self::Silent(..) => no_criteria_root_causes::KEPT_FOR_SERIES,
             Self::Criteria(_) => no_criteria_root_causes::KEPT_FOR_CRITERIA,
         }
     }
@@ -44,54 +45,22 @@ impl KeptFor {
         is_met: bool,
         now: DateTime<Utc>,
     ) {
-        let message = match self {
-            Self::Series(Some(series)) => format!(
-                "The monitor keeps its status: it waits for {series} to meet a criteria that brings it back."
-            ),
-            Self::Series(None) => {
-                "The monitor keeps its status: this check read none of the series it waits for."
-                    .to_string()
-            }
-            Self::Silent(series) => format!(
-                "The monitor keeps its status: nothing is heard of {series}, so nobody knows whether it has recovered."
-            ),
+        let named: Vec<&str>;
+        let kept_for = match self {
+            Self::Series(Some((names, more))) => StatusKeptFor::Series { names, more: *more },
+            Self::Series(None) => StatusKeptFor::UnreadSeries,
+            Self::Silent(names, more) => StatusKeptFor::SilentSeries { names, more: *more },
             Self::Criteria(names) => {
-                let what = if is_met {
-                    "no criteria that changes the status matched"
-                } else {
-                    "no criteria matched"
-                };
-                let named = names.iter().filter(|name| !name.is_empty());
-                let named: Vec<&str> = named.map(String::as_str).collect();
-                let awaited = if named.is_empty() {
-                    "a criteria that brings it back".to_string()
-                } else {
-                    format!("\"{}\"", named.join("\", \""))
-                };
-                format!("The monitor keeps its status: {what}, and it comes back only when {awaited} is met.")
+                let names = names.iter().map(String::as_str);
+                named = names.filter(|name| !name.is_empty()).collect();
+                StatusKeptFor::Criteria {
+                    names: &named,
+                    is_met,
+                }
             }
         };
-        record_status_kept(summary, message, now);
+        summary.push_event(status_kept(kept_for, now));
     }
-}
-
-/// Says in the evaluation that the monitor keeps its status.
-pub(super) fn record_status_kept(
-    summary: &mut MonitorEvaluationSummary,
-    message: String,
-    now: DateTime<Utc>,
-) {
-    summary.push_event(MonitorEvaluationEvent {
-        event_type: "monitor-status-kept".to_string(),
-        title: "Monitor status kept".to_string(),
-        message: Some(message),
-        at: Some(now),
-        related_status_id: None,
-        related_incident_id: None,
-        related_alert_id: None,
-        series_fingerprint: None,
-        not_evaluated_reason: None,
-    });
 }
 
 impl Judged<'_> {
@@ -109,7 +78,7 @@ impl Judged<'_> {
             Some(series) => {
                 let named = series.iter().filter(|one| one.has_name()).cloned();
                 let named: Vec<SeriesOfCheck> = named.collect();
-                let names = (!named.is_empty()).then(|| names_of_series(&named));
+                let names = (!named.is_empty()).then(|| first_names(&named));
                 Some(KeptFor::Series(names))
             }
             None => {
@@ -121,8 +90,8 @@ impl Judged<'_> {
             judged.any(|criteria| role_of(criteria, Some(default)) == CriteriaRole::Recovery)
         };
         match kept_for {
-            Some(KeptFor::Series(Some(names))) if !is_brought_back() => {
-                Some(KeptFor::Silent(names))
+            Some(KeptFor::Series(Some((names, more)))) if !is_brought_back() => {
+                Some(KeptFor::Silent(names, more))
             }
             kept_for => kept_for,
         }

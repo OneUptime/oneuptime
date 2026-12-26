@@ -204,6 +204,7 @@ impl MonitorSeriesReader for WithThisCheck<'_> {
         let mut checks = self.kept.summarize_checks(&before, condition).await?;
         for point in measured {
             checks.add(point.time, condition.is_met(point.value));
+            checks.read([point.value], condition);
         }
         Ok(checks)
     }
@@ -244,6 +245,7 @@ impl MonitorSeriesReader for WithThisCheck<'_> {
         for point in measured {
             let checks = summaries.entry(part_of(point, apart_by)).or_default();
             checks.add(point.time, condition.is_met(point.value));
+            checks.read([point.value], condition);
         }
         Ok(Some(summaries))
     }

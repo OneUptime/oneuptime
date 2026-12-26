@@ -249,6 +249,7 @@ fn judges_certificate_filters_as_node_does() -> TestResult {
     for case in &cases {
         let filter = case["filter"].as_object().ok_or("a filter")?;
         let found = judge_certificate_filter(&case["probeResponse"], filter, node_ran_at()?)?;
+        let found = found.map(|found| found.to_string());
         assert_eq!(
             found.as_deref(),
             case["found"].as_str(),
@@ -276,7 +277,7 @@ fn judges_certificate_filters_as_node_does() -> TestResult {
         node_ran_at()?,
     )?;
     assert_eq!(
-        invalid_finding.as_deref(),
+        invalid_finding.map(|found| found.to_string()).as_deref(),
         Some("SSL certificate is not valid: the certificate has been revoked by its issuer (reason: keyCompromise).")
     );
 
@@ -287,7 +288,7 @@ fn judges_certificate_filters_as_node_does() -> TestResult {
         node_ran_at()?,
     )?;
     assert_eq!(
-        revoked_finding.as_deref(),
+        revoked_finding.map(|found| found.to_string()).as_deref(),
         Some("SSL certificate has been revoked by its issuer (reason: keyCompromise).")
     );
 
@@ -298,7 +299,7 @@ fn judges_certificate_filters_as_node_does() -> TestResult {
         node_ran_at()?,
     )?;
     assert_eq!(
-        pqc_finding.as_deref(),
+        pqc_finding.map(|found| found.to_string()).as_deref(),
         Some("Endpoint supports post-quantum hybrid TLS key exchange (X25519MLKEM768).")
     );
 
@@ -387,11 +388,9 @@ fn writes_request_details_as_node_does() -> TestResult {
 fn judges_edge_values_as_node_does() -> TestResult {
     use ou_monitor::criteria::judge_request_filter;
     let judge = |response: Value, filter: Value| -> Result<Option<String>, Box<dyn Error>> {
-        Ok(judge_request_filter(
-            "API",
-            &response,
-            filter.as_object().ok_or("a filter")?,
-        )?)
+        let filter = filter.as_object().ok_or("a filter")?;
+        let found = judge_request_filter("API", &response, filter)?;
+        Ok(found.map(|found| found.to_string()))
     };
     let headers = json!({"responseHeaders": {"X-List": ["A", "b"], "Flag": true}});
     // A threshold that is not truthy finds nothing; a number is read as its text.
@@ -1878,7 +1877,8 @@ async fn audit5_metric_coverage_anomaly_forecast_percentile_and_snmp_utilization
             now,
         };
         let condition = condition.as_object().cloned().unwrap_or_default();
-        judge_filter(metrics, &queue_of(size), &condition)
+        let found = judge_filter(metrics, &queue_of(size), &condition)?;
+        Ok::<_, NotJudged>(found.map(|found| found.to_string()))
     };
     let of_four_weeks = |more: Value| {
         let mut options = json!({ "windowDays": 28, "minSamples": 6 });
@@ -2046,8 +2046,8 @@ async fn audit5_metric_coverage_anomaly_forecast_percentile_and_snmp_utilization
     )?;
     assert!(
         default_forecast_hit
-            .as_deref()
-            .is_some_and(|m| m.contains("in 7 days")),
+            .as_ref()
+            .is_some_and(|found| found.to_string().contains("in 7 days")),
         "default forecast horizon must be 168h (7 days), got: {default_forecast_hit:?}"
     );
     let custom_horizon_filter = json!({

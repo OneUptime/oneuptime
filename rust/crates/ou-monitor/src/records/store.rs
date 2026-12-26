@@ -25,6 +25,7 @@ pub(super) struct OpenOneInput<'a> {
     /// What opens it ([`RecordToOpen::source`]).
     pub(super) source: String,
     pub(super) evidence: Option<&'a RecordEvidence<'a>>,
+    pub(super) summary: Option<&'a MonitorEvaluationSummary>,
 }
 
 /// One pass over the open records of a kind: what it resolves them with, and what it has made of
@@ -182,6 +183,7 @@ impl MonitorRecords {
         Ok(self.service.create_with(table, create).await?.record)
     }
 
+    /// Whether this server opens none of the kind on its own.
     pub(crate) fn is_disabled(&self, kind: RecordKind) -> bool {
         match kind {
             RecordKind::Incident => self.incidents_disabled,
@@ -218,7 +220,7 @@ impl MonitorRecords {
             RecordKind::Alert => (r#"NULL::varchar"#, r#"r."monitorId" = $1"#),
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT r."_id", r."createdCriteriaId", {template} AS "createdTemplateId",
+            r#"SELECT {name}, r."createdCriteriaId", {template} AS "createdTemplateId",
                       r."seriesFingerprint", r."seriesLabels", r."rolledUpSeriesFingerprints",
                       {IS_OF_NETWORK_DEVICE}
                FROM "{table}" r
@@ -226,6 +228,7 @@ impl MonitorRecords {
                ORDER BY r."createdAt" DESC LIMIT $3"#,
             table = kind.table(),
             state = kind.current_state_column(),
+            name = kind.name_columns(),
         )))
         .bind(monitor_id)
         .bind(unresolved)
@@ -308,7 +311,7 @@ impl MonitorRecords {
                 resolving.criteria_id,
                 resolving.series_resolved_explicitly,
             ) {
-                self.resolve_one(&mut pass, &record, resolving.root_cause)
+                self.resolve_one(&mut pass, record, resolving.root_cause)
                     .await?;
             } else {
                 pass.resolution.open.push(record);
@@ -331,7 +334,7 @@ impl MonitorRecords {
         // One that waits to be written is as good as open, unless it was written already.
         let mut waiting = self.waiting_records(resolving.monitor_id).await?;
         waiting.retain(|one| {
-            one.record.kind == kind && open.iter().all(|open| open.id != one.record.id)
+            one.record.kind == kind && open.iter().all(|open| open.named.id != one.record.id)
         });
         open.extend(waiting.iter().map(|one| one.record.as_open()));
         let pass = ResolvingPass {
@@ -359,12 +362,13 @@ impl MonitorRecords {
     ) -> Result<(), RecordsError> {
         let resolves = is_auto_resolve_enabled(pass.kind, &record, pass.resolving.templates);
         match recoveries {
+            AfterRecoveries::Unchanged => {}
             AfterRecoveries::Recovered if resolves => {
                 let root_cause = pass.resolving.root_cause;
-                return self.resolve_one(pass, &record, root_cause).await;
+                return self.resolve_one(pass, record, root_cause).await;
             }
             AfterRecoveries::StandsFor(left) if resolves => {
-                if let Some(waiting) = pass.waiting.get_mut(&record.id) {
+                if let Some(waiting) = pass.waiting.get_mut(&record.named.id) {
                     self.stand_for(waiting, &left).await?;
                 } else {
                     // OneUptime's own note of what the record stands for: nobody is told of it.
@@ -374,14 +378,16 @@ impl MonitorRecords {
                     self.service
                         .update_columns_by_id_without_hooks(
                             table,
-                            record.id,
+                            record.named.id,
                             Map::from_iter([stands_for]),
                         )
                         .await?;
                 }
                 record.rolled_up_fingerprints = left;
             }
-            _ => {}
+            AfterRecoveries::Recovered | AfterRecoveries::StandsFor(_) => {
+                pass.resolution.left_open.push(record.clone());
+            }
         }
         pass.resolution.open.push(record);
         Ok(())
@@ -481,7 +487,7 @@ impl MonitorRecords {
             let criteria_id = record.created_criteria_id.as_deref().unwrap_or_default();
             let name = resolving.templates.criteria_names.get(criteria_id);
             let root_cause = resolved_root_cause(&record, name.map(String::as_str));
-            self.resolve_one(&mut pass, &record, &root_cause).await?;
+            self.resolve_one(&mut pass, record, &root_cause).await?;
         }
         Ok(pass.resolution)
     }
@@ -491,14 +497,14 @@ impl MonitorRecords {
     async fn resolve_one(
         &self,
         pass: &mut ResolvingPass<'_>,
-        record: &OpenRecord,
+        record: OpenRecord,
         root_cause: &str,
     ) -> Result<(), RecordsError> {
-        if let Some(waiting) = pass.waiting.get(&record.id) {
+        if let Some(waiting) = pass.waiting.get(&record.named.id) {
             return self.take_back(waiting).await;
         }
         let kind = pass.kind;
-        let record_id = record.id;
+        let record_id = record.named.id;
         let resolving = pass.resolving;
         let resolved_state = pass
             .resolved_state
@@ -540,7 +546,7 @@ impl MonitorRecords {
             }
             Err(error) => return Err(error.into()),
         }
-        pass.resolution.resolved.push(record_id);
+        pass.resolution.resolved.push(record);
         Ok(())
     }
 
@@ -671,9 +677,9 @@ impl MonitorRecords {
     ) -> bool {
         let series = SeriesToOpen::new(series_fingerprint, None, None, "");
         let own_records = OwnRecords::OfTheFirst;
-        !self
-            .records_to_open(kind, criteria, open, suppression, &[series], own_records)
-            .is_empty()
+        let planned =
+            self.records_to_open(kind, criteria, open, suppression, &[series], own_records);
+        !planned.to_open.is_empty()
     }
 
     /// Opens a record of `kind` for each template of `opening.criteria`, attaching
@@ -694,14 +700,15 @@ impl MonitorRecords {
         let series = SeriesToOpen::new(series_fingerprint, series_labels, series_context, "");
         let mut opened = Vec::new();
         let (criteria, own_records) = (opening.criteria, OwnRecords::OfTheFirst);
-        for record in
-            self.records_to_open(kind, criteria, open, suppression, &[series], own_records)
-        {
+        let planned =
+            self.records_to_open(kind, criteria, open, suppression, &[series], own_records);
+        for record in planned.to_open {
             match self
-                .open_planned_record(kind, &opening, &record, evidence)
+                .open_planned_record(kind, &opening, &record, evidence, None)
                 .await
             {
-                Ok(id) => opened.extend(id),
+                Ok(Opened::Record(record)) => opened.push(record.id),
+                Ok(Opened::NoTitle | Opened::NoSeverity | Opened::Waits) => {}
                 Err(error) => tracing::error!(
                     "{} - Failed to create {}: {error}",
                     opening.monitor_id,
@@ -712,12 +719,8 @@ impl MonitorRecords {
         opened
     }
 
-    /// One template's record: its id, or `None` when Node skips it, or when it waits to be
-    /// written.
-    pub(super) async fn open_one(
-        &self,
-        input: OpenOneInput<'_>,
-    ) -> Result<Option<Uuid>, RecordsError> {
+    /// One template's record.
+    pub(super) async fn open_one(&self, input: OpenOneInput<'_>) -> Result<Opened, RecordsError> {
         let OpenOneInput {
             kind,
             opening,
@@ -728,15 +731,16 @@ impl MonitorRecords {
             id,
             source,
             evidence,
+            summary,
         } = input;
         let monitor_id = opening.monitor_id;
         let project_id = opening.project_id;
         let Some(words) = words_of_record(kind, opening, template, about) else {
-            return Ok(None);
+            return Ok(Opened::NoTitle);
         };
         let words = words.explained(about, evidence);
         let Some(severity) = self.severity(kind, opening, template).await? else {
-            return Ok(None);
+            return Ok(Opened::NoSeverity);
         };
         let (series_fingerprint, series_labels, series_identity) = match about {
             About::One(series) => (series.fingerprint, series.labels, series.identity),
@@ -788,6 +792,7 @@ impl MonitorRecords {
                 monitor_type: &opening.monitor.monitor_type,
                 configured_destination: ev.configured_destination,
                 keeps_response_content: ev.keep_response_content,
+                summary,
             };
             let first = match about {
                 About::One(_) => HashSet::new(),

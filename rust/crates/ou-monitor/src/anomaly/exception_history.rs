@@ -115,6 +115,12 @@ impl ExceptionBaseline {
         self.reliable_counts(settings).is_some()
     }
 
+    /// How far `count` is from what is normal, once there is enough history to say.
+    fn distance(&self, count: f64, settings: &AnomalySettings) -> Option<Distance> {
+        let counts = self.reliable_counts(settings)?;
+        counts.distance(count, settings.method, settings.sigmas_of_exceptions())
+    }
+
     /// What `count` is out of its range by, the way the condition asks. An unusually high count
     /// takes the least count too: the first few of a quiet service are not a spike.
     pub(crate) fn find_breach(
@@ -123,8 +129,7 @@ impl ExceptionBaseline {
         settings: &AnomalySettings,
         filter_type: &str,
     ) -> Option<Distance> {
-        let counts = self.reliable_counts(settings)?;
-        let distance = counts.distance(count, settings.method, settings.sigmas_of_exceptions())?;
+        let distance = self.distance(count, settings)?;
         let is_out = (asks_for_more(filter_type)
             && count > distance.highest
             && count >= settings.minimum_count)
@@ -140,9 +145,7 @@ impl ExceptionBaseline {
         distance: &Distance,
         settings: &AnomalySettings,
     ) -> String {
-        // As whole exceptions: a count in the range is normal.
-        let highest = distance.highest.floor();
-        let lowest = distance.lowest.ceil().max(0.0).min(highest);
+        let (lowest, highest) = whole_range(distance);
         let (side, by) = if count > highest {
             ("above", count - highest)
         } else {
@@ -170,6 +173,47 @@ impl ExceptionBaseline {
             self.weeks,
         )
     }
+}
+
+/// The range as whole exceptions: a count in it is normal.
+fn whole_range(distance: &Distance) -> (f64, f64) {
+    let highest = distance.highest.floor();
+    (distance.lowest.ceil().max(0.0).min(highest), highest)
+}
+
+/// How many exceptions there were beside what is normal, for a check that is no breach
+/// (`ExceptionLearnedBaseline.describeObservation`).
+pub(crate) fn describe_count(
+    baseline: Option<&ExceptionBaseline>,
+    count: f64,
+    settings: &AnomalySettings,
+) -> String {
+    let distance = baseline.and_then(|baseline| baseline.distance(count, settings));
+    let Some(distance) = distance else {
+        let weeks = baseline.map_or(0, |baseline| baseline.weeks);
+        return format!(
+            "Exception count was {count}. Still learning what is normal for this hour of the week: \
+             {weeks} of the {MINIMUM_WEEKS} weeks of history it needs."
+        );
+    };
+    let (lowest, highest) = whole_range(&distance);
+    let place = if count > highest {
+        "above"
+    } else if count < lowest {
+        "below"
+    } else {
+        "within"
+    };
+    let least = settings.minimum_count;
+    let but = if count > highest && count < least {
+        format!(", but under the {least} it takes to alert")
+    } else {
+        String::new()
+    };
+    format!(
+        "Exception count was {count}, {place} the {lowest} to {highest} expected for this hour of \
+         the week{but}."
+    )
 }
 
 /// `15 minutes`, `1 hour`: a window in the largest unit that is whole.

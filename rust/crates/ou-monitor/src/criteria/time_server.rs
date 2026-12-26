@@ -77,7 +77,7 @@ pub(super) fn clock_offset(offset: f64) -> String {
 }
 
 /// At most three digits below a second and none after it: 0.042, 12.3, 1,532.
-fn milliseconds(value: f64) -> String {
+pub(super) fn milliseconds(value: f64) -> String {
     let places = match value.abs() {
         size if size >= 100.0 => 0,
         size if size >= 10.0 => 1,
