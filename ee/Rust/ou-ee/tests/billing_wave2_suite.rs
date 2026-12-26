@@ -617,11 +617,11 @@ async fn stripe_provider_payment_intent_invoice_email_and_pay_failover() -> Test
             Utc::now(),
         )
         .await,
-        1
+        Ok(())
     );
     assert_eq!(
         send_invoice_email(&mailer, &details, &[], None, "", Utc::now()).await,
-        1
+        Ok(())
     );
     let sent = mailer.take();
     assert_eq!(sent.len(), 2);
@@ -639,12 +639,13 @@ async fn stripe_provider_payment_intent_invoice_email_and_pay_failover() -> Test
     };
     assert_eq!(
         send_invoice_email(&mailer, &empty_details, &[], None, "", Utc::now()).await,
-        0
+        Ok(())
     );
+    assert!(mailer.take().is_empty());
     *mailer.fail.lock() = true;
     assert_eq!(
         send_invoice_email(&mailer, &details, &["a@b.com".into()], None, "", Utc::now()).await,
-        0
+        Err("smtp down".to_string())
     );
 
     assert!(matches!(
@@ -4545,7 +4546,8 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(wh_send(&err_app, json!({"id":"e","type":"payment_method.attached","data":{"object":{"id":"pm_e","customer":"cus_telerr"}}})).await?.0, StatusCode::OK);
-    assert_eq!(wh_send(&err_app, json!({"id":"e","type":"invoice.finalized","data":{"object":{"id":"in_e","customer":"cus_telerr"}}})).await?.0, StatusCode::OK);
+    // Whether that customer's invoices are emailed is not known, so Stripe is to send it again.
+    assert_eq!(wh_send(&err_app, json!({"id":"e","type":"invoice.finalized","data":{"object":{"id":"in_e","customer":"cus_telerr"}}})).await?.0, StatusCode::INTERNAL_SERVER_ERROR);
 
     let err500_app = build_pg_billing_router(
         Arc::new(PgBillingApiState::new(
@@ -4836,8 +4838,9 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     };
     assert_eq!(
         send_invoice_email(&rec_m, &det_empty_dash, &[], Some(p_tel), "", now).await,
-        1
+        Ok(())
     );
+    assert_eq!(rec_m.take().len(), 1);
 
     // 7d. PgPayAsYouGoService: corrupt/wrong-gen/bad-verdict cache entries, mid-flight invalidation,
     //     reseller without PromoCode, stale paymentProviderPaymentMethodReadAt!
