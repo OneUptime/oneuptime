@@ -6,6 +6,7 @@ use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, Deli
 use ou_notifications::email_log::clip_text;
 use ou_notifications::messaging_push::{
     send_signed_webhook, telegram_failure_reason, whatsapp_failure_reason, ExpoPushTarget,
+    TelegramMessage,
 };
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
@@ -395,7 +396,7 @@ impl ChannelDispatcher {
         {
             Ok(msg_id) => {
                 let charged = if should_charge { cost_cents } else { 0 };
-                let msg = format!("WhatsApp message sent ({msg_id}).");
+                let msg = message_id_line(&msg_id);
                 if let Some(lid) = log_id {
                     if !lid.is_nil() {
                         let _ = sqlx::query(
@@ -639,16 +640,23 @@ impl ChannelDispatcher {
         };
 
         delivery.set_provider(DeliveryProvider::TelegramBotApi);
+        let message = TelegramMessage {
+            to: chat_id.to_owned(),
+            body: message_text.to_owned(),
+            parse_mode: parse_mode.map(str::to_owned),
+            // Its links open OneUptime for one person: a preview would fetch them.
+            disable_web_page_preview: Some(true),
+        };
         match self
             .telegram_client
-            .send_message(&bot_token, chat_id, message_text, parse_mode)
+            .send(&bot_token, &message)
             .outside()
             .await
         {
             Ok(msg_id) => {
                 let msg_id_str = msg_id.to_string();
                 let charged = if should_charge { cost_cents } else { 0 };
-                let msg = format!("Telegram message sent ({msg_id_str}).");
+                let msg = message_id_line(&msg_id_str);
                 let _ = self
                     .insert_telegram_log(
                         &TelegramLogEntry {

@@ -494,30 +494,15 @@ impl LiveNotificationDispatcher {
             if let Some(row) = row {
                 apply_record_content_row(&row, content);
             }
-            let monitors: Vec<String> = sqlx::query_scalar(
-                r#"SELECT m."name"
-                   FROM "IncidentMonitor" im
-                   JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
-                   WHERE im."incidentId" = $1
-                   ORDER BY m."name" ASC"#,
-            )
-            .bind(inc_id)
-            .fetch_all(&self.pool)
-            .await?;
-            if !monitors.is_empty() {
-                content.resources_affected = monitors.join(", ");
-            }
         } else if let Some(alert_id) = page.alert_id {
             let row = sqlx::query(
                 r#"SELECT a."title", a."description", a."rootCause",
                           COALESCE(NULLIF(BTRIM(a."alertNumberWithPrefix"), ''), '#' || a."alertNumber"::text) AS "num",
                           s."name" AS "sevName", s."color" AS "sevColor",
-                          st."name" AS "stName", st."color" AS "stColor",
-                          m."name" AS "monName"
+                          st."name" AS "stName", st."color" AS "stColor"
                    FROM "Alert" a
                    LEFT JOIN "AlertSeverity" s ON s."_id" = a."alertSeverityId" AND s."deletedAt" IS NULL
                    LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
-                   LEFT JOIN "Monitor" m ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
                    WHERE a."_id" = $1 AND a."deletedAt" IS NULL"#,
             )
             .bind(alert_id)
@@ -525,11 +510,6 @@ impl LiveNotificationDispatcher {
             .await?;
             if let Some(row) = row {
                 apply_record_content_row(&row, content);
-                content.resources_affected = row
-                    .try_get::<Option<String>, _>("monName")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
             }
         } else if let Some(ep_id) = page.incident_episode_id {
             let row = sqlx::query(
@@ -664,7 +644,6 @@ impl LiveNotificationDispatcher {
             severity_color: "#6b7280".to_string(),
             state_name: String::new(),
             state_color: "#6b7280".to_string(),
-            resources_affected: String::new(),
             page_again_number,
             page_message: page_message.filter(|s| !s.trim().is_empty()),
             is_observer_page,
