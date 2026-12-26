@@ -7,9 +7,10 @@ mod mqtt;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_config::{should_block_private_addresses, ConfigWarning, EnvSource};
 use ou_http_kit::{SsrfPolicy, WebhookAllowlist};
+use ou_markdown::fit::{fit_texts_to_budget, utf16_len, TRUNCATED_TEXT_NOTE};
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -168,23 +169,24 @@ impl CustomChannelPerson {
     }
 }
 
-/// Record summary embedded in v1 custom channel page payloads.
+/// Record summary embedded in v1 custom channel page payloads. What a record does not have is an
+/// empty text there: the docs promise services a text in each of its fields.
 #[derive(Debug, Clone)]
 pub struct CustomChannelRecord {
     /// Record UUID.
     pub id: String,
-    /// Human-readable record number (`"INC-42"`, `"42"`, etc.).
-    pub number: Option<String>,
+    /// Human-readable record number (`"INC-42"`, or `"#42"` where the project has no prefix).
+    pub number: String,
     /// Record title.
     pub title: String,
     /// Record description.
     pub description: String,
-    /// Severity name (if applicable).
-    pub severity: Option<String>,
-    /// Current state name (if applicable).
-    pub state: Option<String>,
+    /// Severity name.
+    pub severity: String,
+    /// Current state name.
+    pub state: String,
     /// Dashboard link to the record.
-    pub url: Option<String>,
+    pub url: String,
 }
 
 /// Signed per-recipient page action links (`acknowledge`, `escalate`, `resolve`).
@@ -269,62 +271,36 @@ pub struct CustomChannelNotificationInput {
     pub url: Option<String>,
 }
 
-/// Fits a list of strings to a combined UTF-16/char character budget, trimming
-/// the longest string first so titles remain intact (matches Node `fitTextsToBudget`).
-fn fit_texts_to_budget(mut texts: Vec<String>, max_total: usize) -> Vec<String> {
-    const ELLIPSIS: &str = "...";
-    loop {
-        let total: usize = texts.iter().map(|t| t.chars().count()).sum();
-        if total <= max_total {
-            return texts;
-        }
-        let excess = total - max_total;
-        let Some((idx, longest_len)) = texts
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (i, s.chars().count()))
-            .max_by_key(|&(_, len)| len)
-        else {
-            return texts;
-        };
-        if longest_len == 0 {
-            return texts;
-        }
-        let target_len = longest_len.saturating_sub(excess);
-        let truncated: String = if target_len > ELLIPSIS.len() {
-            let mut s: String = texts[idx]
-                .chars()
-                .take(target_len - ELLIPSIS.len())
-                .collect();
-            s.push_str(ELLIPSIS);
-            s
-        } else {
-            texts[idx].chars().take(target_len).collect()
-        };
-        texts[idx] = truncated;
-    }
+/// `texts`, together no longer than a request carries ([`MAX_CUSTOM_CHANNEL_TEXT_LENGTH`]): the
+/// longest are cut, and end with where to read the rest.
+fn fitted(texts: &[&str]) -> impl Iterator<Item = String> {
+    let texts: Vec<String> = texts.iter().map(|text| (*text).to_string()).collect();
+    fit_texts_to_budget(
+        &texts,
+        MAX_CUSTOM_CHANNEL_TEXT_LENGTH,
+        |text, _| utf16_len(text),
+        |_| TRUNCATED_TEXT_NOTE,
+    )
+    .into_iter()
+}
+
+/// A moment as a payload has it: "2026-10-27T03:14:15.000Z".
+fn moment(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// Builds the canonical v1 custom channel on-call page payload
 /// (`CustomNotificationChannelPayload.buildCustomChannelPagePayload`).
 pub fn build_custom_channel_page_payload(input: &CustomChannelPageInput) -> Value {
-    let fitted = fit_texts_to_budget(
-        vec![
-            input.title.clone(),
-            input.message.clone(),
-            input.record.description.clone(),
-        ],
-        MAX_CUSTOM_CHANNEL_TEXT_LENGTH,
-    );
-    let title = fitted.first().cloned().unwrap_or_default();
-    let message = fitted.get(1).cloned().unwrap_or_default();
-    let description = fitted.get(2).cloned().unwrap_or_default();
+    let mut texts = fitted(&[&input.title, &input.message, &input.record.description]);
+    let mut next = || texts.next().unwrap_or_default();
+    let (title, message, description) = (next(), next(), next());
 
     json!({
         "version": CUSTOM_CHANNEL_PAYLOAD_VERSION,
         "event": input.event,
         "notificationId": input.notification_id,
-        "sentAt": input.sent_at.to_rfc3339(),
+        "sentAt": moment(input.sent_at),
         "channel": input.channel.to_json(),
         "title": title,
         "message": message,
@@ -367,7 +343,7 @@ pub fn build_custom_channel_test_payload(input: &CustomChannelTestInput) -> Valu
         "version": CUSTOM_CHANNEL_PAYLOAD_VERSION,
         "event": "test",
         "notificationId": Value::Null,
-        "sentAt": input.sent_at.to_rfc3339(),
+        "sentAt": moment(input.sent_at),
         "channel": input.channel.to_json(),
         "title": format!("Test from OneUptime: {}", input.channel.name),
         "message": format!(
@@ -390,18 +366,15 @@ pub fn build_custom_channel_test_payload(input: &CustomChannelTestInput) -> Valu
 /// Builds the canonical v1 custom channel non-page notification payload
 /// (`CustomNotificationChannelPayload.buildCustomChannelNotificationPayload`).
 pub fn build_custom_channel_notification_payload(input: &CustomChannelNotificationInput) -> Value {
-    let fitted = fit_texts_to_budget(
-        vec![input.title.clone(), input.message.clone()],
-        MAX_CUSTOM_CHANNEL_TEXT_LENGTH,
-    );
-    let title = fitted.first().cloned().unwrap_or_default();
-    let message = fitted.get(1).cloned().unwrap_or_default();
+    let mut texts = fitted(&[&input.title, &input.message]);
+    let mut next = || texts.next().unwrap_or_default();
+    let (title, message) = (next(), next());
 
     json!({
         "version": CUSTOM_CHANNEL_PAYLOAD_VERSION,
         "event": "notification",
         "notificationId": Value::Null,
-        "sentAt": input.sent_at.to_rfc3339(),
+        "sentAt": moment(input.sent_at),
         "channel": input.channel.to_json(),
         "title": title,
         "message": message,
@@ -1112,59 +1085,190 @@ mod tests {
         ]));
     }
 
-    #[test]
-    fn a_custom_channel_page_matches_the_docs() {
-        let now = Utc::now();
-        let page_payload = build_custom_channel_page_payload(&CustomChannelPageInput {
-            event: "on-call.incident.created".to_string(),
-            notification_id: "notif-1".to_string(),
-            sent_at: now,
-            channel: CustomChannelReference {
-                id: "ch-1".to_string(),
-                name: "Company Pager".to_string(),
-            },
-            title: "DB Down".to_string(),
-            message: "Primary unreachable".to_string(),
-            project: CustomChannelReference {
-                id: "proj-1".to_string(),
-                name: "Acme".to_string(),
-            },
-            team: None,
-            user: CustomChannelPerson {
-                id: "user-1".to_string(),
-                name: "Alice".to_string(),
-                email: "alice@example.com".to_string(),
-            },
-            record_type: "incident".to_string(),
+    const DOCS: &str = include_str!(
+        "../../../../packages/App/FeatureSet/Docs/Content/en/self-hosted/custom-notification-channels.md"
+    );
+
+    /// The request that the docs show under `title`, and when it was sent.
+    fn documented(title: &str) -> Result<(Value, DateTime<Utc>), Box<dyn std::error::Error>> {
+        let (shown, _) = DOCS
+            .split_once(&format!("```json title=\"{title}\"\n"))
+            .and_then(|(_, rest)| rest.split_once("```"))
+            .ok_or("the docs do not show it")?;
+        let shown: Value = serde_json::from_str(shown)?;
+        let sent_at = shown["sentAt"].as_str().ok_or("no time")?.parse()?;
+        Ok((shown, sent_at))
+    }
+
+    fn text(shown: &Value, field: &str) -> String {
+        shown[field].as_str().unwrap_or_default().to_string()
+    }
+
+    fn named(shown: &Value) -> CustomChannelReference {
+        CustomChannelReference {
+            id: text(shown, "id"),
+            name: text(shown, "name"),
+        }
+    }
+
+    fn person(shown: &Value) -> CustomChannelPerson {
+        CustomChannelPerson {
+            id: text(shown, "id"),
+            name: text(shown, "name"),
+            email: text(shown, "email"),
+        }
+    }
+
+    /// The page that the docs show.
+    fn page_of(shown: &Value, sent_at: DateTime<Utc>) -> CustomChannelPageInput {
+        let (record, actions) = (&shown["record"], &shown["actions"]);
+        CustomChannelPageInput {
+            event: text(shown, "event"),
+            notification_id: text(shown, "notificationId"),
+            sent_at,
+            channel: named(&shown["channel"]),
+            title: text(shown, "title"),
+            message: text(shown, "message"),
+            project: named(&shown["project"]),
+            team: Some(named(&shown["team"])),
+            user: person(&shown["user"]),
+            record_type: text(shown, "recordType"),
             record: CustomChannelRecord {
-                id: "inc-1".to_string(),
-                number: Some("INC-42".to_string()),
-                title: "DB Down".to_string(),
-                description: "Primary unreachable".to_string(),
-                severity: Some("Critical".to_string()),
-                state: Some("Investigating".to_string()),
-                url: Some("https://status.example.com/inc/42".to_string()),
+                id: text(record, "id"),
+                number: text(record, "number"),
+                title: text(record, "title"),
+                description: text(record, "description"),
+                severity: text(record, "severity"),
+                state: text(record, "state"),
+                url: text(record, "url"),
             },
-            on_call_policy: Some(CustomChannelReference {
-                id: "pol-1".to_string(),
-                name: "Primary On-Call".to_string(),
-            }),
-            escalation_rule: None,
+            on_call_policy: Some(named(&shown["onCallPolicy"])),
+            escalation_rule: Some(named(&shown["escalationRule"])),
             is_page_again: false,
             is_observer_page: false,
             actions: CustomChannelActionLinks {
-                acknowledge: "https://oneuptime.test/ack".to_string(),
-                escalate: "https://oneuptime.test/esc".to_string(),
-                resolve: "https://oneuptime.test/res".to_string(),
+                acknowledge: text(actions, "acknowledge"),
+                escalate: text(actions, "escalate"),
+                resolve: text(actions, "resolve"),
             },
+        }
+    }
+
+    #[test]
+    fn a_service_is_sent_what_the_docs_show() -> Result<(), Box<dyn std::error::Error>> {
+        let (page, sent_at) = documented("An incident page")?;
+        let input = page_of(&page, sent_at);
+        assert_eq!(build_custom_channel_page_payload(&input), page);
+
+        let (notification, sent_at) = documented("A notification")?;
+        let sent = build_custom_channel_notification_payload(&CustomChannelNotificationInput {
+            sent_at,
+            channel: named(&notification["channel"]),
+            title: text(&notification, "title"),
+            message: text(&notification, "message"),
+            project: Some(named(&notification["project"])),
+            user: person(&notification["user"]),
+            notification_type: text(&notification, "notificationType"),
+            url: Some(text(&notification, "url")),
         });
-        assert_eq!(page_payload["version"], json!(1));
-        assert_eq!(page_payload["event"], json!("on-call.incident.created"));
-        assert_eq!(page_payload["record"]["severity"], json!("Critical"));
-        assert_eq!(
-            page_payload["actions"]["resolve"],
-            json!("https://oneuptime.test/res")
-        );
+        assert_eq!(sent, notification);
+
+        // A test has the fields of a page, and no record to act on.
+        let mut test = page.clone();
+        for field in [
+            "notificationId",
+            "team",
+            "recordType",
+            "record",
+            "onCallPolicy",
+            "escalationRule",
+            "actions",
+        ] {
+            test[field] = Value::Null;
+        }
+        test["event"] = json!("test");
+        test["title"] = json!("Test from OneUptime: CorpoApp");
+        test["message"] = json!("This is a test of the CorpoApp custom channel for Jane Tan. On-call pages to this person will arrive like this.");
+        let sent = build_custom_channel_test_payload(&CustomChannelTestInput {
+            sent_at: input.sent_at,
+            channel: input.channel,
+            project: Some(input.project),
+            user: input.user,
+        });
+        assert_eq!(sent, test);
+        Ok(())
+    }
+
+    #[test]
+    fn what_a_page_does_not_have_is_empty() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut page, sent_at) = documented("An incident page")?;
+        let input = page_of(&page, sent_at);
+        let sent = build_custom_channel_page_payload(&CustomChannelPageInput {
+            team: None,
+            on_call_policy: None,
+            escalation_rule: None,
+            record: CustomChannelRecord {
+                number: String::new(),
+                description: String::new(),
+                severity: String::new(),
+                state: String::new(),
+                ..input.record.clone()
+            },
+            is_page_again: true,
+            is_observer_page: true,
+            ..input
+        });
+        for nobody in ["team", "onCallPolicy", "escalationRule"] {
+            page[nobody] = Value::Null;
+        }
+        for no_text in ["number", "description", "severity", "state"] {
+            page["record"][no_text] = json!("");
+        }
+        page["isPageAgain"] = json!(true);
+        page["isObserverPage"] = json!(true);
+        assert_eq!(sent, page);
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_description_is_cut_and_says_so() -> Result<(), Box<dyn std::error::Error>> {
+        let (page, sent_at) = documented("An incident page")?;
+        let sent = |title: &str, message: &str, description: &str| {
+            let input = page_of(&page, sent_at);
+            let payload = build_custom_channel_page_payload(&CustomChannelPageInput {
+                title: title.to_string(),
+                message: message.to_string(),
+                record: CustomChannelRecord {
+                    description: description.to_string(),
+                    ..input.record.clone()
+                },
+                ..input
+            });
+            let description = text(&payload["record"], "description");
+            [
+                text(&payload, "title"),
+                text(&payload, "message"),
+                description,
+            ]
+        };
+        let length = |texts: &[String; 3]| texts.iter().map(|text| utf16_len(text)).sum::<usize>();
+        let (title, message) = (text(&page, "title"), text(&page, "message"));
+        let note = "… (truncated — see OneUptime for the full text)";
+        assert!(DOCS.contains(&format!("is cut and ends with \"{note}\"")));
+
+        let whole = "x".repeat(1_000);
+        assert_eq!(sent(&title, &message, &whole)[2], whole);
+        for one in ["log line\n", "🚨"] {
+            let long = one.repeat(200_000);
+            let texts = sent(&title, &message, &long);
+            assert_eq!(texts[..2], [title.clone(), message.clone()]);
+            assert!(length(&texts) <= MAX_CUSTOM_CHANNEL_TEXT_LENGTH);
+            let kept = texts[2].strip_suffix(note).ok_or("it does not say so")?;
+            assert!(kept.len() > 1_000 && long.starts_with(kept), "{one}");
+        }
+        let long = ["t", "m", "d"].map(|letter| letter.repeat(40_000));
+        assert!(length(&sent(&long[0], &long[1], &long[2])) <= MAX_CUSTOM_CHANNEL_TEXT_LENGTH);
+        Ok(())
     }
 
     /// An app that waits for them at the broker knows them by this topic (#17988).
@@ -1269,11 +1373,6 @@ mod tests {
         assert!(resolve_host_ips("nonexistent.invalid.oneuptime.test", 1883)
             .await
             .is_err_and(|(f, _)| f == CustomChannelFailure::HostNotFound));
-
-        // fit_texts_to_budget edge cases (empty list, tiny budget <= ELLIPSIS)
-        assert!(fit_texts_to_budget(vec![], 10).is_empty());
-        let tiny = fit_texts_to_budget(vec!["abcdef".to_owned(), "ghijkl".to_owned()], 2);
-        assert!(tiny.iter().map(|s| s.chars().count()).sum::<usize>() <= 2);
 
         // Webhook URL with no host & unresolvable DNS host -> send_custom_channel
         let payload = json!({ "version": CUSTOM_CHANNEL_PAYLOAD_VERSION, "event": "test" });
