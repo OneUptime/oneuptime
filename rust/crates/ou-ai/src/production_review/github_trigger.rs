@@ -11,14 +11,19 @@
 //! API is asked. Anyone else's pull request is reviewed only when someone who can write asks.
 //! Nothing is said in the thread when a pull request is not reviewed.
 
+use chrono::Utc;
 use ou_code_host::github::app::conversation::{is_bot_login, ConversationRepository};
+use ou_code_host::github::app::replies::ReplyError;
 use ou_code_host::github::app::GitHubApp;
+use ou_code_host::github::write_failure::judge;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::queue::{ProductionReviewQueue, ProductionReviewRequest, ReviewedHost};
 use super::report::ProductionReviewTrigger;
+use crate::code_webhooks::github::database_error;
+use crate::AiError;
 
 /// The `pull_request` actions that ask for a review (`REVIEWED_ACTIONS`).
 pub const REVIEWED_ACTIONS: [&str; 4] = ["opened", "reopened", "synchronize", "ready_for_review"];
@@ -122,29 +127,42 @@ impl ProductionReviewGitHubTrigger {
         repository_name: &str,
         login: &str,
     ) -> bool {
-        match self
-            .app
-            .conversation_writer(ConversationRepository {
-                installation_id,
-                organization_name,
-                repository_name,
-            })
-            .await
-        {
-            Ok(writer) => writer.user_permission(login).await.can_command_app(),
-            Err(error) => {
-                tracing::debug!("Production review: could not ask GitHub who may write: {error}");
-                false
-            }
+        let repository = ConversationRepository {
+            installation_id,
+            organization_name,
+            repository_name,
+        };
+        self.may_write(repository, login).await.unwrap_or(false)
+    }
+
+    /// As [`Self::can_write`], but a failure that may pass is an error.
+    async fn may_write(
+        &self,
+        repository: ConversationRepository<'_>,
+        login: &str,
+    ) -> Result<bool, AiError> {
+        let asked: Result<bool, ReplyError> = async {
+            let writer = self.app.conversation_writer(repository).await?;
+            Ok(writer.user_permission(login).await?.can_command_app())
         }
+        .await;
+        asked.or_else(|error| {
+            tracing::debug!("Production review: could not ask GitHub who may write: {error}");
+            if judge(&error, Utc::now()).is_permanent {
+                Ok(false)
+            } else {
+                Err(AiError::Internal(error.to_string()))
+            }
+        })
     }
 
     /// `onPullRequestChanged`: a `pull_request` delivery - a review queued when everything above
-    /// holds. Says nothing in the thread.
+    /// holds. Says nothing in the thread. An error says the delivery was not dealt with, and may
+    /// be again.
     pub async fn on_pull_request_changed(
         &self,
         payload: &Value,
-    ) -> Result<TriggerOutcome, sqlx::Error> {
+    ) -> Result<TriggerOutcome, AiError> {
         let action = payload
             .get("action")
             .and_then(Value::as_str)
@@ -213,33 +231,24 @@ impl ProductionReviewGitHubTrigger {
         }
         let Some(repository) = self
             .connected_repository(&installation_id, organization_name, repository_name)
-            .await?
+            .await
+            .map_err(database_error)?
         else {
             return Ok(not_handled("repository-not-connected"));
         };
         if !repository.is_production_review_enabled {
             return Ok(not_handled("production-review-off"));
         }
-        if !self
-            .can_write(
-                &installation_id,
-                organization_name,
-                repository_name,
-                author_login,
-            )
-            .await
-        {
+        let asked_of = ConversationRepository {
+            installation_id: &installation_id,
+            organization_name,
+            repository_name,
+        };
+        if !self.may_write(asked_of, author_login).await? {
             return Ok(not_handled("author-cannot-write"));
         }
         if sender_login.to_lowercase() != author_login.to_lowercase()
-            && !self
-                .can_write(
-                    &installation_id,
-                    organization_name,
-                    repository_name,
-                    sender_login,
-                )
-                .await
+            && !self.may_write(asked_of, sender_login).await?
         {
             return Ok(not_handled("sender-cannot-write"));
         }
@@ -279,7 +288,8 @@ impl ProductionReviewGitHubTrigger {
                     repository_name: repository_name.to_string(),
                 },
             })
-            .await?;
+            .await
+            .map_err(database_error)?;
         tracing::debug!("Production review of {full_name}#{number} asked for ({action}).");
         Ok(TriggerOutcome {
             handled: true,

@@ -8,13 +8,13 @@
 //! - [`code_host`]: GitLab's, Forgejo's and Gitea's events (`CodeHostWebhookHandler`).
 //! - [`code_host_runs`]: the runs those start, and cancel.
 //!
-//! Kept out of the route on purpose. The route's job is the signature and a 200; this is the
-//! decision tree, and one that can only be exercised through an HTTP request does not get
+//! Kept out of the route on purpose. The route's job is the signature and the answer; this is
+//! the decision tree, and one that can only be exercised through an HTTP request does not get
 //! tested properly. Two rules hold throughout:
 //!
-//! - An unexpected failure is answered as an error the route releases the delivery's fence
-//!   for, so the host's redelivery of the same delivery is read again rather than swallowed as
-//!   a duplicate - and never escapes as a failed request, which the host would retry for ever.
+//! - An unexpected failure is answered as an error, and the route tells the host that the
+//!   delivery failed. No host sends one again by itself: it shows the delivery as failed, and
+//!   the same one is read again, not swallowed as a duplicate, when a person sends it again.
 //! - A command that was understood always gets a visible response - a reaction, a comment, or
 //!   both. The one exception is a command from someone who cannot write to the repository,
 //!   which gets a reaction and no comment: a reply would make the App a comment-poster any

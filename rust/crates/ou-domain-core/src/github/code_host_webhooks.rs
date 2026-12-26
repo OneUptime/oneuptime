@@ -1,7 +1,7 @@
 //! GitLab, Forgejo, and Gitea webhook verification and delivery dispatch.
 
 use super::github_webhooks::VerifiedCodeHostDelivery;
-use super::once::once;
+use super::once::{failed_just_now, once};
 use super::*;
 use crate::state::CoreDomainState;
 use crate::DomainError;
@@ -415,7 +415,7 @@ pub async fn handle_code_host_webhook(
             payload: &payload,
         },
     )
-    .await;
+    .await?;
     Ok(Json(json!({
         "success": true,
         "message": "Webhook received",
@@ -427,11 +427,11 @@ pub async fn handle_code_host_webhook(
 }
 
 /// What a verified delivery comes to, read once (`CodeHostWebhookHandler.handleEvent`): a
-/// redelivery is not read again, but for one that failed. Never fails.
+/// redelivery is not read again, but for one that failed, which is an error for the host to show.
 async fn handle_verified_code_host_event(
     state: &CoreDomainState,
     delivery: VerifiedCodeHostDelivery<'_>,
-) -> GitHubWebhookHandlingResult {
+) -> Result<GitHubWebhookHandlingResult, DomainError> {
     let event = delivery.delivery_id.map(|id| {
         format!(
             "{}:{}:{id}",
@@ -458,8 +458,10 @@ async fn handle_verified_code_host_event(
         },
     );
     match handled.await {
-        Ok(Some(outcome)) => outcome,
-        Ok(None) => GitHubWebhookHandlingResult::not_handled("duplicate-delivery"),
+        Ok(Some(outcome)) => Ok(outcome),
+        Ok(None) => Ok(GitHubWebhookHandlingResult::not_handled(
+            "duplicate-delivery",
+        )),
         Err(error) => {
             tracing::error!(
                 code_repository_id = %delivery.code_repository_id,
@@ -467,7 +469,7 @@ async fn handle_verified_code_host_event(
                 delivery.provider.label(),
                 delivery.delivery_id.unwrap_or("no-delivery-id")
             );
-            GitHubWebhookHandlingResult::not_handled("error")
+            Err(failed_just_now())
         }
     }
 }

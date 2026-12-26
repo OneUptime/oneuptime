@@ -68,6 +68,8 @@ struct FakeCodeHost {
     pull_requests: Arc<Mutex<HashMap<String, Value>>>,
     /// Whether Forgejo says what a user may do (it does to administrators only).
     hides_permissions: Arc<Mutex<bool>>,
+    /// Whether what a user may do is answered with a failure just now.
+    fails_permissions: Arc<Mutex<bool>>,
     /// Whether the acknowledgements are gone: editing one answers 404.
     lost_comments: Arc<Mutex<bool>>,
 }
@@ -102,6 +104,12 @@ impl FakeCodeHost {
             .iter()
             .filter(|seen| seen.method == "POST")
             .count();
+        let asks_permission = ["members", "collaborators"]
+            .iter()
+            .any(|asked| segments.contains(asked));
+        if asks_permission && *self.fails_permissions.lock() {
+            return answer(502, json!({ "message": "Bad Gateway" }));
+        }
         match (method.as_str(), segments.as_slice()) {
             ("GET", ["api", "v4", "projects", "101", "members", "all", id]) => match *id {
                 "4" => answer(
@@ -627,6 +635,73 @@ async fn only_people_who_can_write_are_heard() -> TestResult {
     );
     assert!(h.host.seen().is_empty(), "nothing is asked for one");
     assert!(h.runs().await?.is_empty());
+    Ok(())
+}
+
+/// A server that does not say just now who may write fails the event: nobody is taken for
+/// somebody who may not, and it is handled when it is sent again.
+#[tokio::test]
+async fn an_event_is_handled_once_its_server_says_who_may_write() -> TestResult {
+    let Some(mut h) = harness().await? else {
+        return Ok(());
+    };
+    h.webhooks = h
+        .webhooks
+        .clone()
+        .with_production_reviews(ProductionReviewQueue::new(
+            h.pool.clone(),
+            Semaphore::in_process(),
+        ));
+    sqlx::query(
+        r#"UPDATE "CodeRepository" SET "isProductionReviewEnabled" = true WHERE "_id" = $1"#,
+    )
+    .bind(h.gitlab)
+    .execute(&h.pool)
+    .await?;
+    let words = "@oneuptime implement this";
+    let on_forgejo = json!({
+        "action": "created",
+        "sender": { "id": 4, "login": "octo" },
+        "issue": { "number": 8, "title": "Fix the race" },
+        "comment": { "id": 55, "body": words, "user": { "login": "octo" } },
+    });
+    let events = [
+        (
+            CodeHostProvider::GitLab,
+            "Note Hook",
+            note(4, "octo", "issues", 3, words),
+            "queued",
+        ),
+        (
+            CodeHostProvider::GitLab,
+            "Merge Request Hook",
+            merge_request_event("open", 14, (4, "octo")),
+            "production-review-queued",
+        ),
+        (
+            CodeHostProvider::Forgejo,
+            "issue_comment",
+            on_forgejo,
+            "queued",
+        ),
+    ];
+
+    *h.host.fails_permissions.lock() = true;
+    for (provider, event, payload, _) in &events {
+        let failed = h.event(*provider, event, payload).await;
+        assert!(
+            matches!(failed, Err(ou_ai::AiError::ServiceUnavailable(_))),
+            "{event}: {failed:?}"
+        );
+    }
+    assert!(h.host.written().is_empty());
+    assert!(h.runs().await?.is_empty());
+
+    *h.host.fails_permissions.lock() = false;
+    for (provider, event, payload, outcome) in &events {
+        let handled = h.event(*provider, event, payload).await?;
+        assert_eq!(handled.outcome, *outcome, "{event}");
+    }
     Ok(())
 }
 

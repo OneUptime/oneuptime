@@ -1,7 +1,7 @@
 //! GitHub App webhook signature verification, delivery deduplication, and event dispatch.
 
 use super::installation_repositories::RepositoriesChange;
-use super::once::once;
+use super::once::{failed_just_now, once};
 use super::*;
 use crate::state::{CoreDomainState, GitHubInstallationRepository};
 use crate::DomainError;
@@ -175,16 +175,18 @@ pub trait CodeWebhookHandler: Send + Sync {
 
 /// Interactive decision tree matching Node's `GitHubWebhookHandler.handleEvent`: a deployment
 /// or a release is recorded as a change here, and every other interactive event is Code's
-/// ([`CodeWebhookHandler`]). Never throws: internal failures return
-/// `{ handled: false, outcome: "error" }`, and the delivery is read when it is sent again.
+/// ([`CodeWebhookHandler`]). A delivery that failed is an error for GitHub to show, and is read
+/// when it is sent again.
 pub async fn handle_interactive_webhook_event(
     state: &CoreDomainState,
     event: &str,
     delivery_id: Option<&str>,
     payload: &Value,
-) -> GitHubWebhookHandlingResult {
+) -> Result<GitHubWebhookHandlingResult, DomainError> {
     if !is_interactive_event(event) {
-        return GitHubWebhookHandlingResult::not_handled("event-not-interactive");
+        return Ok(GitHubWebhookHandlingResult::not_handled(
+            "event-not-interactive",
+        ));
     }
 
     let delivery = delivery_id.filter(|id| !id.trim().is_empty());
@@ -199,14 +201,16 @@ pub async fn handle_interactive_webhook_event(
         }
     });
     match handled.await {
-        Ok(Some(result)) => result,
-        Ok(None) => GitHubWebhookHandlingResult::not_handled("duplicate-delivery"),
+        Ok(Some(result)) => Ok(result),
+        Ok(None) => Ok(GitHubWebhookHandlingResult::not_handled(
+            "duplicate-delivery",
+        )),
         Err(error) => {
             tracing::error!(
                 "Failed to handle GitHub webhook event \"{event}\" ({}): {error}",
                 delivery_id.unwrap_or("no delivery id")
             );
-            GitHubWebhookHandlingResult::not_handled("error")
+            Err(failed_just_now())
         }
     }
 }
@@ -377,9 +381,8 @@ pub async fn handle_github_webhook(
         change.make(state).await?;
     }
 
-    // Interactive surface (never throws).
     let interactive =
-        handle_interactive_webhook_event(state, event_name, delivery_id, &payload).await;
+        handle_interactive_webhook_event(state, event_name, delivery_id, &payload).await?;
 
     Ok(Json(json!({
         "success": true,
