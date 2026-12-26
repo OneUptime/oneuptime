@@ -38,6 +38,7 @@ import {
   monitorStepsSyncFieldsGoFile,
 } from "./MonitorStepsApiKeys";
 import { PHONE_CASES_FILE, phoneCasesFile } from "./PhoneCases";
+import { KEPT_SPELLINGS_FILE, getSpellingKind } from "./KeptSpellings";
 import {
   HANDWRITTEN_RESOURCES,
   HandwrittenResource,
@@ -329,6 +330,60 @@ export class ResourceGenerator {
     }
 
     return null;
+  }
+
+  /*
+   * The plan modifier that keeps the state's text where OneUptime keeps the
+   * configuration's as the same value (StaticFiles/spelling.go), for each
+   * text a configuration writes. The steps after a create, an update and a
+   * read find the texts they keep by it. Null for every other attribute.
+   */
+  public static getKeepSpellingModifier(
+    name: string,
+    attr: TerraformAttribute,
+  ): string | null {
+    const kind: string | null = getSpellingKind(name, attr);
+
+    return kind ? `KeepSpelling("${kind}")` : null;
+  }
+
+  // Whether a resource has a text whose spelling the state keeps.
+  private static keepsSpellings(resource: TerraformResource): boolean {
+    return Object.entries(resource.schema).some(
+      ([name, attr]: [string, TerraformAttribute]): boolean => {
+        return ResourceGenerator.getKeepSpellingModifier(name, attr) !== null;
+      },
+    );
+  }
+
+  /*
+   * After the state of a create, an update or a read is set: each text
+   * OneUptime answers in another spelling is put back as it was written
+   * (StaticFiles/spelling.go).
+   */
+  private static generateKeepSpellingCall(
+    resource: TerraformResource,
+    after: "create" | "update" | "read",
+  ): string {
+    if (!ResourceGenerator.keepsSpellings(resource)) {
+      return "";
+    }
+
+    const callByStep: Record<string, string> = {
+      create:
+        "KeepSpellingAfterWrite(ctx, req.Plan, nil, &resp.State, nil, resp.Private)",
+      update:
+        "KeepSpellingAfterWrite(ctx, req.Plan, &req.State, &resp.State, req.Private, resp.Private)",
+      read: "KeepSpellingAfterRead(ctx, req.State, &resp.State, req.Private, resp.Private)",
+    };
+
+    return `
+    if resp.Diagnostics.HasError() {
+        return
+    }
+
+    // A text OneUptime keeps in another spelling stays as the configuration writes it (see spelling.go).
+    resp.Diagnostics.Append(${callByStep[after]}...)`;
   }
 
   /*
@@ -822,6 +877,23 @@ func (r *${resourceTypeName}Resource) MoveState(ctx context.Context) []resource.
     await this.copyStaticFile("importsettle.go", "internal/provider");
     await this.copyStaticFile("importsettle_test.go", "internal/provider");
     await this.copyStaticFile("import_plan_test.go", "internal/provider");
+
+    /*
+     * Texts OneUptime keeps in another spelling (#18815): the state holds
+     * each as the configuration writes it. Their tests take every text of
+     * every resource through an apply and a second plan, and check what the
+     * provider knows OneUptime to keep against the file the server's own
+     * tests read too (Core/KeptSpellings.ts).
+     */
+    await this.copyStaticFile("spelling.go", "internal/provider");
+    await this.copyStaticFile("spelling_test.go", "internal/provider");
+    await this.fileGenerator.writeFileInDir(
+      "internal/provider/testdata",
+      KEPT_SPELLINGS_FILE,
+      this.fileGenerator.readTemplateFile(
+        path.join(STATIC_FILES_DIR, "testdata", KEPT_SPELLINGS_FILE),
+      ),
+    );
 
     /*
      * What changes only together with a new value of another attribute (a
@@ -1860,6 +1932,13 @@ ${this.generateValidObjectTypesMap()}
       modifiers.push(settleModifier);
     }
 
+    // Before a replacement too: the same text in another spelling is no change.
+    const spellingModifier: string | null =
+      ResourceGenerator.getKeepSpellingModifier(name, attr);
+    if (spellingModifier) {
+      modifiers.push(spellingModifier);
+    }
+
     if (
       name === "id" ||
       (attr.optional && attr.computed && modifierPackage) ||
@@ -2743,7 +2822,7 @@ ${
     : ""
 }
     // Save data into Terraform state
-    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)${ResourceGenerator.generateKeepSpellingCall(resource, "create")}
 }
 `;
   }
@@ -2859,7 +2938,7 @@ ${this.generateResponseMapping(resource, resourceVarName + "Response", false)}${
     }
 
     // Save updated data into Terraform state
-    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)${ResourceGenerator.generateKeepSpellingCall(resource, "read")}
 }
 `;
   }
@@ -2974,7 +3053,7 @@ ${readBackCode}${
     }
 
     // Save updated data into Terraform state
-    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+    resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)${hasRead ? ResourceGenerator.generateKeepSpellingCall(resource, "update") : ""}
 }
 `;
   }
@@ -3147,6 +3226,13 @@ ${deleteChoicesCode}
     }
     if httpResp.Body != nil {
         httpResp.Body.Close()
+    }${
+      ResourceGenerator.keepsSpellings(resource)
+        ? `
+
+    // Nothing is remembered of a record that is gone (see spelling.go).
+    ForgetSpellings(data.Id.ValueString())`
+        : ""
     }
 }
 `;

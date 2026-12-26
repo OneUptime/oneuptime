@@ -27,7 +27,7 @@ Zoek in de tabel hieronder de melding op die Terraform toonde, of wat je zag geb
 | `with the same name already exists` | Geef het een naam die geen ander record van die soort heeft, of importeer het record dat hem heeft: zie [Namen die een ander record al heeft](#namen-die-een-ander-record-al-heeft) |
 | `already exists` voor een domein of een hostnaam | Geef het een waarde die geen ander record heeft, of importeer het record dat hem heeft: zie [Domeinen en identificaties die een ander record al heeft](#domeinen-en-identificaties-die-een-ander-record-al-heeft) |
 | `Cannot import non-existent remote object` | Controleer het ID en de machtigingen van de sleutel: zie [Resources importeren](/docs/terraform/importing-resources#probleemoplossing) |
-| `Provider produced inconsistent result after apply` | Upgrade de provider: zie [Inconsistent resultaat na apply](#inconsistent-resultaat-na-apply) |
+| `Provider produced inconsistent result after apply` | Upgrade de provider, of schrijf de waarde zoals OneUptime haar bewaart: zie [Inconsistent resultaat na apply](#inconsistent-resultaat-na-apply) |
 | Een plan maakt een resource aan die je niet hebt toegevoegd | De sleutel kan hem niet meer lezen, en OneUptime antwoordde `404`: geef de sleutel zijn leestoegang terug, en importeer de resource daarna met `terraform import`: zie [Een resource verlaat de state, en de volgende apply maakt hem opnieuw aan](#een-resource-verlaat-de-state-en-de-volgende-apply-maakt-hem-opnieuw-aan) |
 | Een `priority` of `order` verandert na apply | Geef elk een nummer dat niemand anders heeft: zie [Een prioriteit of volgorde die verschuift](#een-prioriteit-of-volgorde-die-verschuift) |
 | `Invalid Configuration for Read-Only Attribute` | Haal het attribuut uit de configuratie: zie [Alleen-lezen attributen](#alleen-lezen-attributen) |
@@ -134,10 +134,27 @@ Een waarde die alleen een gearchiveerd record heeft, zoals de hostnaam van een g
 
 `Provider produced inconsistent result after apply` betekent dat de provider andere waarden teruggaf dan hij had gepland. Oudere providers deden dat met waarden die de server berekent: standaardwaarden die de server toevoegt binnen `monitor_steps`, tijdstempels die de server anders schreef, ingepakte waarden zoals `probe_version`, en attributen die de server bijwerkt, zoals wanneer een monitor voor inkomende verzoeken zijn laatste heartbeat ontving. Ze lazen ook een decimaal getal als null wanneer de API het als tekst stuurde, waardoor elke apply van een kleurregel voor statuspaginabalken mislukte op `uptime_percent_greater_than_or_equal_to`. Huidige providers handelen dit allemaal af: tijdstempels worden vergeleken als tijdstippen, lijsten van labels zijn sets, getallen worden teruggelezen zoals je ze schreef, en een attribuut dat je niet hebt ingesteld, houdt zijn geplande waarde tot de volgende refresh die van de server leest.
 
+OneUptime bewaart sommige waarden ook in een eigen schrijfwijze, zoals een link met een `/` achter de host. Ook dat zagen oudere providers aan voor een andere waarde. Een huidige provider houdt zo'n waarde in de state zoals je configuratie haar schrijft, en plant pas een wijziging als OneUptime een andere heeft.
+
 :::steps
 1. Upgrade de provider: houd `version = "{{TERRAFORM_PROVIDER_VERSION}}"` in de providervereiste, en voer `terraform init -upgrade` uit.
 2. Pas opnieuw toe. Een resource die de mislukte apply als tainted achterliet, wordt één keer vervangen, en daarna zijn de plannen leeg. Om de resource in plaats daarvan te houden zoals hij is, haal je eerst de markering weg via zijn adres: `terraform untaint oneuptime_status_page_history_chart_bar_color.operational`.
 :::
+
+Kun je nog niet upgraden, schrijf de waarde dan zoals OneUptime haar bewaart. De fout toont haar na `but now`:
+
+| Resource | Attribuut | In plaats van | Schrijf |
+| --- | --- | --- | --- |
+| `oneuptime_openstack_cloud` | `auth_url` | `"https://keystone.example.com:5000/v3"` | `"https://keystone.example.com:5000"` |
+| `oneuptime_vcenter` | `vcenter_url` | `"https://vcsa.example.com/ui"` | `"https://vcsa.example.com"` |
+| `oneuptime_status_page_domain`, `oneuptime_dashboard_domain`, `oneuptime_form_domain` | `subdomain` | `"@"` | `""` |
+| `oneuptime_status_page_header_link`, `oneuptime_status_page_footer_link` | `link` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_service` | `runbook_url`, `repository_url` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_status_page_subscriber` | `subscriber_email` | `"Jane@Example.com"` | `"jane@example.com"` |
+| `oneuptime_status_page_subscriber` | `subscriber_phone` | `"0044 20 7946 0958"` | `"+442079460958"` |
+| `oneuptime_service_ai_note` | `note` | `<<-EOT ... EOT` | `chomp(<<-EOT ... EOT)` |
+
+Elke andere link en elk ander e-mailadres wordt op dezelfde manier bewaard.
 
 Als een huidige provider nog steeds zo mislukt, meld het dan op [github.com/OneUptime/oneuptime/issues](https://github.com/OneUptime/oneuptime/issues), met de providerversie, het resourcetype, het kleinste `resource`-blok dat mislukt, en de volledige fout. De fout noemt het attribuut waarvan de waarde veranderde, en dat is het nuttigste om mee te sturen.
 
