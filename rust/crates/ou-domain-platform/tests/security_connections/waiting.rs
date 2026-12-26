@@ -96,7 +96,7 @@ pub(super) fn opened(cases: u64, sources: usize) -> Vec<Ended> {
 }
 
 /// Each case, by what it is about, with its detections: how many of which severity.
-async fn cases(server: &Server) -> TestResult<Vec<Value>> {
+pub(super) async fn cases(server: &Server) -> TestResult<Vec<Value>> {
     server
         .rows(
             r#"SELECT jsonb_build_array("groupValue", "severity", COUNT(*))
