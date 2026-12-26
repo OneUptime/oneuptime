@@ -35,6 +35,8 @@ use sqlx::PgPool;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
+mod deleted_roles;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 

@@ -368,58 +368,6 @@ fn telemetry_ingestion_key_validators_match_node_rules() {
 }
 
 #[test]
-fn custom_role_delete_workflows_message_matches_node_grammar() {
-    let single = custom_role_delete_workflows_message(
-        &["Deployer".to_string()],
-        &["Nightly Release".to_string()],
-        1,
-    );
-    assert!(
-        single.starts_with(
-            "The workflow \"Nightly Release\" runs as the custom role \"Deployer\". Deleting the role would stop it until someone changes what it runs as,"
-        ),
-        "unexpected single message: {single}"
-    );
-
-    let pair = custom_role_delete_workflows_message(
-        &["Deployer".to_string()],
-        &["First".to_string(), "Second".to_string()],
-        2,
-    );
-    assert!(
-        pair.starts_with(
-            "The workflows \"First\" and \"Second\" run as the custom role \"Deployer\". Deleting the role would stop them"
-        ),
-        "unexpected pair message: {pair}"
-    );
-
-    let truncated = custom_role_delete_workflows_message(
-        &["Role A".to_string(), "Role B".to_string()],
-        &[
-            "W1".to_string(),
-            "W2".to_string(),
-            "W3".to_string(),
-            "W4".to_string(),
-            "W5".to_string(),
-            "W6".to_string(),
-        ],
-        6,
-    );
-    assert!(
-        truncated.starts_with(
-            "The workflows \"W1\", \"W2\", \"W3\", \"W4\", \"W5\" and 1 more run as the custom roles being deleted. Deleting them would stop them"
-        ),
-        "unexpected truncated message: {truncated}"
-    );
-
-    let unnamed_one = custom_role_delete_workflows_message(&[], &[], 1);
-    assert!(unnamed_one.starts_with("A workflow runs as this custom role."));
-
-    let unnamed_many = custom_role_delete_workflows_message(&[], &[], 3);
-    assert!(unnamed_many.starts_with("3 workflows run as this custom role."));
-}
-
-#[test]
 fn status_page_write_validation_checks_session_theme_visual_and_domains() {
     let mut ok_row = PgRow::new();
     ok_row.insert("privateUserSessionLengthInHours".to_string(), json!(24));
@@ -1218,7 +1166,6 @@ fn resource_defaults_unit_helpers_cover_validation_dates_origins_passwords_and_w
     );
     assert!(normalize_subscriber_hook_language(Some(&json!(42))).is_err());
     assert!(!is_valid_subscriber_teams_webhook("mailto:ops@example.com"));
-    assert_eq!(name_workflows(&[], 0), "0 workflows");
 }
 
 #[tokio::test]
