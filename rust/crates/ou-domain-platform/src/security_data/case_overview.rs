@@ -1,27 +1,37 @@
-//! Security Events > Overview aggregation (`POST /security-case/overview`, `#16398`).
-//!
-//! Computes overview metrics, timezone-aware calendar day buckets, caller-scoped
-//! `PgService` counts (enforcing label/team RBAC across `SecurityCase`, `SecurityDetection`,
-//! `SecurityPlaybookRun`, `SecurityCaseAiAction`, and `SecurityEntityRisk`), exact
-//! `riskiestEntities`, and exact `aiMeasures` matching Node's `SecurityCaseAPI.getOverview`,
-//! `SecurityRiskiestEntitiesReader`, and `SecurityAiOverviewMeasures`.
+//! Security Events > Overview (`POST /security-case/overview`, `#16398`), as Node's
+//! `SecurityCaseAPI.getOverview` answers it: the figures of the cases and detections the person
+//! asking may read, in their days (`computeSecurityOverviewMetrics`), how OneUptime AI works the
+//! cases (`computeSecurityAiOverviewMeasures`), and the riskiest entities
+//! (`SecurityRiskiestEntitiesReader`).
 
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::security_case_ingest::SOURCE_DETECTION_RULE;
+use crate::security_case_values::{
+    sorted, CaseValues, StateRow, CRITICAL_PRIORITY, HIGH_PRIORITY, PRIORITY_FLAGS, STATUS_FLAGS,
+};
+use crate::security_data_hooks::security_case::VERDICTS;
+use crate::security_entity_risk::score::DETECTION_SOURCES;
 use crate::state::PlatformDomainState;
 use crate::{PlatformError, RequestHeaders};
-use chrono::{DateTime, Days, Duration, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Days, Duration, NaiveTime, SecondsFormat, TimeZone, Utc};
+use ou_database_agent::js::{js_trim, locale_compare};
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use ou_domain_core::cloud_shared::js_number;
 use ou_tz::Tz;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashSet};
+use sqlx::PgPool;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
 pub(super) const OVERVIEW_CASE_WINDOW_DAYS: i64 = 30;
 pub(super) const OVERVIEW_DETECTION_WINDOW_DAYS: i64 = 14;
 const OVERVIEW_ROW_LIMIT: u32 = 5_000;
+/// How many rules and tactics stand at the top of their lists.
+const TOP_LIMIT: usize = 8;
+/// The verdict of a case that was closed without one (`SecurityCaseVerdict.Undetermined`).
+const UNDETERMINED: &str = "Undetermined";
 const RISKIEST_ENTITY_LIMIT: u32 = 8;
 const DEFAULT_RISK_CASE_THRESHOLD: i64 = 100;
 const MIN_RISK_CASE_THRESHOLD: i64 = 10;
@@ -40,7 +50,8 @@ const VALID_SECURITY_ENTITY_TYPES: [&str; 10] = [
     "Other",
 ];
 
-/// Normalizes stored `SecurityDetection.source` for overview charts (`SecurityCaseAPI.ts`).
+/// What raised a detection. Every detection says it; one that says nothing is drawn with those
+/// of the rules, so that the bars of a day add up to its number, where Node left it out of them.
 pub(super) fn normalize_overview_detection_source(source: Option<String>) -> String {
     match source.as_deref().map(str::trim) {
         Some(s) if !s.is_empty() => s.to_string(),
@@ -139,115 +150,6 @@ fn select_map(cols: &[&str]) -> Map<String, Value> {
     cols.iter()
         .map(|c| ((*c).to_string(), Value::Bool(true)))
         .collect()
-}
-
-struct OverviewTaxonomy {
-    open_status_ids: HashSet<String>,
-    critical_priority_ids: HashSet<String>,
-    high_priority_ids: HashSet<String>,
-    open_by_status: BTreeMap<String, u64>,
-    open_by_priority: BTreeMap<String, u64>,
-    statuses_json: Vec<Value>,
-    priorities_json: Vec<Value>,
-}
-
-async fn load_overview_taxonomy(
-    pool: &PgPool,
-    project_uuid: Uuid,
-) -> Result<OverviewTaxonomy, PlatformError> {
-    let status_rows = sqlx::query(
-        r#"SELECT "_id", "name", "slug", "color", "order",
-                  "isNewStatus", "isAcknowledgedStatus", "isContainedStatus", "isClosedStatus"
-           FROM "SecurityCaseStatus"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isArchived" = FALSE
-           ORDER BY "order" ASC, "_id" ASC"#,
-    )
-    .bind(project_uuid)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-    let priority_rows = sqlx::query(
-        r#"SELECT "_id", "name", "slug", "color", "order",
-                  "isCriticalPriority", "isHighPriority", "isMediumPriority",
-                  "isLowPriority", "isInformationalPriority"
-           FROM "SecurityCasePriority"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isArchived" = FALSE
-           ORDER BY "order" ASC, "_id" ASC"#,
-    )
-    .bind(project_uuid)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| PlatformError::Internal(e.to_string()))?;
-
-    let mut open_status_ids = HashSet::new();
-    let mut critical_priority_ids = HashSet::new();
-    let mut high_priority_ids = HashSet::new();
-    let mut open_by_status: BTreeMap<String, u64> = BTreeMap::new();
-    let mut open_by_priority: BTreeMap<String, u64> = BTreeMap::new();
-    let mut statuses_json = Vec::with_capacity(status_rows.len());
-    let mut priorities_json = Vec::with_capacity(priority_rows.len());
-
-    for r in &status_rows {
-        let sid: Uuid = r
-            .try_get("_id")
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
-        let sid_str = sid.to_string();
-        let is_closed: bool = r.try_get("isClosedStatus").unwrap_or(false);
-        if !is_closed {
-            open_status_ids.insert(sid_str.clone());
-            open_by_status.insert(sid_str.clone(), 0);
-        }
-        statuses_json.push(json!({
-            "_id": sid_str,
-            "name": r.try_get::<String, _>("name").unwrap_or_default(),
-            "slug": r.try_get::<String, _>("slug").unwrap_or_default(),
-            "color": r.try_get::<String, _>("color").unwrap_or_else(|_| "#3b82f6".to_string()),
-            "order": r.try_get::<i16, _>("order").unwrap_or(0),
-            "isNewStatus": r.try_get::<bool, _>("isNewStatus").unwrap_or(false),
-            "isAcknowledgedStatus": r.try_get::<bool, _>("isAcknowledgedStatus").unwrap_or(false),
-            "isContainedStatus": r.try_get::<bool, _>("isContainedStatus").unwrap_or(false),
-            "isClosedStatus": is_closed,
-        }));
-    }
-
-    for r in &priority_rows {
-        let pid: Uuid = r
-            .try_get("_id")
-            .map_err(|e| PlatformError::Internal(e.to_string()))?;
-        let pid_str = pid.to_string();
-        let is_crit: bool = r.try_get("isCriticalPriority").unwrap_or(false);
-        let is_high: bool = r.try_get("isHighPriority").unwrap_or(false);
-        if is_crit {
-            critical_priority_ids.insert(pid_str.clone());
-        }
-        if is_high {
-            high_priority_ids.insert(pid_str.clone());
-        }
-        open_by_priority.insert(pid_str.clone(), 0);
-        priorities_json.push(json!({
-            "_id": pid_str,
-            "name": r.try_get::<String, _>("name").unwrap_or_default(),
-            "slug": r.try_get::<String, _>("slug").unwrap_or_default(),
-            "color": r.try_get::<String, _>("color").unwrap_or_else(|_| "#f59e0b".to_string()),
-            "order": r.try_get::<i16, _>("order").unwrap_or(0),
-            "isCriticalPriority": is_crit,
-            "isHighPriority": is_high,
-            "isMediumPriority": r.try_get::<bool, _>("isMediumPriority").unwrap_or(false),
-            "isLowPriority": r.try_get::<bool, _>("isLowPriority").unwrap_or(false),
-            "isInformationalPriority": r.try_get::<bool, _>("isInformationalPriority").unwrap_or(false),
-        }));
-    }
-
-    Ok(OverviewTaxonomy {
-        open_status_ids,
-        critical_priority_ids,
-        high_priority_ids,
-        open_by_status,
-        open_by_priority,
-        statuses_json,
-        priorities_json,
-    })
 }
 
 fn mean_rounded_minutes(spans_ms: &[f64]) -> Option<i64> {
@@ -405,7 +307,7 @@ async fn read_riskiest_entities_pg(
         }
     };
 
-    let raw_threshold: Option<f64> = sqlx::query_scalar(
+    let raw_threshold: Option<Option<f64>> = match sqlx::query_scalar(
         r#"SELECT "securityRiskCaseThreshold"::float8
            FROM "Project"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -413,10 +315,14 @@ async fn read_riskiest_entities_pg(
     .bind(project_uuid)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten()
-    .flatten();
-    let threshold = read_risk_case_threshold(raw_threshold);
+    {
+        Ok(read) => read,
+        Err(error) => {
+            tracing::warn!(%project_uuid, %error, "SecurityRiskiestEntities: could not read the threshold");
+            return Value::Null;
+        }
+    };
+    let threshold = read_risk_case_threshold(raw_threshold.flatten());
 
     let entities: Vec<Value> = rows
         .iter()
@@ -463,111 +369,22 @@ pub(super) struct PgOverviewRequest<'a> {
     pub(super) tz: Tz,
 }
 
-struct OverviewMetricsContext<'a> {
-    caller_user_id: Option<&'a str>,
-    now: DateTime<Utc>,
-    tz: Tz,
-    case_day_keys: &'a [String],
-    detection_day_keys: &'a [String],
-}
-
-/// Loads caller-scoped Security > Overview payload from PostgreSQL.
-pub(super) async fn load_pg_security_case_overview(
-    req: &PgOverviewRequest<'_>,
-) -> Result<Value, PlatformError> {
-    let state = req.state;
-    let pool = req.pool;
-    let headers = req.headers;
-    let project_id = req.project_id;
-    let project_uuid = req.project_uuid;
-    let caller_user_id = req.caller_user_id;
-    let now = req.now;
-    let tz = req.tz;
-    let service = state
-        .hooked_service
-        .clone()
-        .unwrap_or_else(|| Arc::new(dashboard_pg_service(pool, state)));
-    let props = headers.props()?;
-    let (case_day_keys, case_window_start) =
-        build_calendar_window(now, OVERVIEW_CASE_WINDOW_DAYS, tz);
-    let (detection_day_keys, detection_window_start) =
-        build_calendar_window(now, OVERVIEW_DETECTION_WINDOW_DAYS, tz);
-
-    let mut taxonomy = load_overview_taxonomy(pool, project_uuid).await?;
-    let case_table = find_table("SecurityCase").ok_or_else(|| {
-        PlatformError::Internal("SecurityCase table descriptor unavailable.".into())
-    })?;
-    let case_select = select_map(&[
-        "_id",
-        "createdAt",
-        "securityCasePriorityId",
-        "securityCaseStatusId",
-        "verdict",
-        "assignedToUserId",
-        "assignedToTeamId",
-        "acknowledgedAt",
-        "containedAt",
-        "closedAt",
-        "mitreTactics",
-        "aiTookCaseAt",
-        "aiClosedAt",
-    ]);
-
-    let open_cases: Vec<PgRow> = if taxonomy.open_status_ids.is_empty() {
-        let mut q = Map::new();
-        q.insert("projectId".to_string(), json!(project_id));
-        service
-            .find_by(
-                case_table,
-                q,
-                Some(&case_select),
-                None,
-                0,
-                OVERVIEW_ROW_LIMIT,
-                props,
-                false,
-            )
-            .await
-            .map_err(map_db_error)?
-            .rows
-            .into_iter()
-            .filter(|r| row_datetime(r, "closedAt").is_none())
-            .collect()
-    } else {
-        let mut q = Map::new();
-        q.insert("projectId".to_string(), json!(project_id));
-        let open_ids: Vec<String> = taxonomy.open_status_ids.iter().cloned().collect();
-        q.insert(
-            "securityCaseStatusId".to_string(),
-            json!({ "_type": "Includes", "value": open_ids }),
-        );
-        service
-            .find_by(
-                case_table,
-                q,
-                Some(&case_select),
-                None,
-                0,
-                OVERVIEW_ROW_LIMIT,
-                props,
-                false,
-            )
-            .await
-            .map_err(map_db_error)?
-            .rows
-    };
-
-    let mut window_case_query = Map::new();
-    window_case_query.insert("projectId".to_string(), json!(project_id));
-    window_case_query.insert(
-        "createdAt".to_string(),
-        json!({ "_type": "GreaterThanOrEqual", "value": case_window_start.to_rfc3339() }),
-    );
-    let cases_in_window = service
+/// The newest rows of `table_name` that `query` finds, as the person asking may read them.
+async fn rows_as_caller(
+    service: &PgService,
+    table_name: &str,
+    query: Value,
+    columns: &[&str],
+    props: &InteractionProps,
+) -> Result<Vec<PgRow>, PlatformError> {
+    let table = find_table(table_name)
+        .ok_or_else(|| PlatformError::Internal(format!("There is no table {table_name}.")))?;
+    let query = query.as_object().cloned().unwrap_or_default();
+    let found = service
         .find_by(
-            case_table,
-            window_case_query,
-            Some(&case_select),
+            table,
+            query,
+            Some(&select_map(columns)),
             None,
             0,
             OVERVIEW_ROW_LIMIT,
@@ -575,311 +392,388 @@ pub(super) async fn load_pg_security_case_overview(
             false,
         )
         .await
+        .map_err(map_db_error)?;
+    Ok(found.rows)
+}
+
+/// Loads caller-scoped Security > Overview payload from PostgreSQL. A read that fails, or that
+/// the person asking may not make, fails the whole: a figure of 0 would say that there is none.
+pub(super) async fn load_pg_security_case_overview(
+    req: &PgOverviewRequest<'_>,
+) -> Result<Value, PlatformError> {
+    let project_id = req.project_id;
+    let now = req.now;
+    let service = req
+        .state
+        .hooked_service
+        .clone()
+        .unwrap_or_else(|| Arc::new(dashboard_pg_service(req.pool, req.state)));
+    let props = req.headers.props()?;
+    let (case_days, case_window_start) =
+        build_calendar_window(now, OVERVIEW_CASE_WINDOW_DAYS, req.tz);
+    let (detection_days, detection_window_start) =
+        build_calendar_window(now, OVERVIEW_DETECTION_WINDOW_DAYS, req.tz);
+    let since = |start: DateTime<Utc>| json!({ "_type": "GreaterThanOrEqual", "value": start.to_rfc3339() });
+
+    let values = CaseValues::read(req.pool, req.project_uuid)
+        .await
+        .map_err(PlatformError::Internal)?;
+    let case_columns = [
+        "_id",
+        "createdAt",
+        "securityCasePriorityId",
+        "securityCaseStatusId",
+        "verdict",
+        "assignedToUserId",
+        "acknowledgedAt",
+        "containedAt",
+        "closedAt",
+        "mitreTactics",
+        "aiTookCaseAt",
+        "aiClosedAt",
+    ];
+    let open_statuses = values.open_status_ids();
+    let open_cases = if open_statuses.is_empty() {
+        Vec::new()
+    } else {
+        let query = json!({
+            "projectId": project_id,
+            "securityCaseStatusId": { "_type": "Includes", "value": open_statuses },
+        });
+        rows_as_caller(&service, "SecurityCase", query, &case_columns, props).await?
+    };
+    let cases_in_window = rows_as_caller(
+        &service,
+        "SecurityCase",
+        json!({ "projectId": project_id, "createdAt": since(case_window_start) }),
+        &case_columns,
+        props,
+    )
+    .await?;
+    let detections = rows_as_caller(
+        &service,
+        "SecurityDetection",
+        json!({ "projectId": project_id, "firstSeenAt": since(detection_window_start) }),
+        &[
+            "_id",
+            "firstSeenAt",
+            "createdAt",
+            "source",
+            "ruleName",
+            "detectionRuleId",
+        ],
+        props,
+    )
+    .await?;
+    let run_table = find_table("SecurityPlaybookRun")
+        .ok_or_else(|| PlatformError::Internal("There is no table SecurityPlaybookRun.".into()))?;
+    let waiting_runs = service
+        .count_by(
+            run_table,
+            Map::from_iter([
+                ("projectId".to_string(), json!(project_id)),
+                ("status".to_string(), json!("Waiting for Approval")),
+            ]),
+            None,
+            props,
+            false,
+        )
+        .await
         .map_err(map_db_error)?
-        .rows;
-
-    let detections = match find_table("SecurityDetection") {
-        Some(det_table) => {
-            let mut q = Map::new();
-            q.insert("projectId".to_string(), json!(project_id));
-            q.insert(
-                "firstSeenAt".to_string(),
-                json!({ "_type": "GreaterThanOrEqual", "value": detection_window_start.to_rfc3339() }),
-            );
-            let sel = select_map(&[
-                "_id",
-                "firstSeenAt",
-                "createdAt",
-                "source",
-                "ruleName",
-                "detectionRuleId",
-            ]);
-            service
-                .find_by(
-                    det_table,
-                    q,
-                    Some(&sel),
-                    None,
-                    0,
-                    OVERVIEW_ROW_LIMIT,
-                    props,
-                    false,
-                )
-                .await
-                .map(|found| found.rows)
-                .unwrap_or_default()
-        }
-        None => Vec::new(),
-    };
-
-    let waiting_runs: u64 = match find_table("SecurityPlaybookRun") {
-        Some(run_table) => {
-            let mut q = Map::new();
-            q.insert("projectId".to_string(), json!(project_id));
-            q.insert("status".to_string(), json!("Waiting for Approval"));
-            service
-                .count_by(run_table, q, None, props, false)
-                .await
-                .map(|c| c.count)
-                .unwrap_or(0)
-        }
-        None => 0,
-    };
-
-    let ai_actions: Vec<PgRow> = match find_table("SecurityCaseAiAction") {
-        Some(action_table) => {
-            let mut q = Map::new();
-            q.insert("projectId".to_string(), json!(project_id));
-            q.insert(
-                "createdAt".to_string(),
-                json!({ "_type": "GreaterThanOrEqual", "value": case_window_start.to_rfc3339() }),
-            );
-            let sel = select_map(&["_id", "status", "askedAt", "decidedAt", "undoneAt"]);
-            service
-                .find_by(
-                    action_table,
-                    q,
-                    Some(&sel),
-                    None,
-                    0,
-                    OVERVIEW_ROW_LIMIT,
-                    props,
-                    false,
-                )
-                .await
-                .map(|found| found.rows)
-                .unwrap_or_default()
-        }
-        None => Vec::new(),
-    };
-
+        .count;
+    // Without them the bar of OneUptime AI has less to say, and the page stands.
+    let ai_actions = rows_as_caller(
+        &service,
+        "SecurityCaseAiAction",
+        json!({ "projectId": project_id, "createdAt": since(case_window_start) }),
+        &["_id", "status", "askedAt", "decidedAt", "undoneAt"],
+        props,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(project_id, %error, "Security overview: OneUptime AI's actions could not be read");
+        Vec::new()
+    });
     let riskiest_entities =
-        read_riskiest_entities_pg(&service, pool, project_id, project_uuid, props).await;
+        read_riskiest_entities_pg(&service, req.pool, project_id, req.project_uuid, props).await;
 
-    let metrics_ctx = OverviewMetricsContext {
-        caller_user_id,
-        now,
-        tz,
-        case_day_keys: &case_day_keys,
-        detection_day_keys: &detection_day_keys,
-    };
-    let (metrics, my_open_cases) = compute_overview_metrics(
-        &open_cases,
-        &cases_in_window,
-        &detections,
-        &metrics_ctx,
-        &mut taxonomy,
-    );
-    let ai_measures = compute_ai_measures(&cases_in_window, &ai_actions, now);
-    let is_truncated = open_cases.len() >= OVERVIEW_ROW_LIMIT as usize
-        || cases_in_window.len() >= OVERVIEW_ROW_LIMIT as usize
-        || detections.len() >= OVERVIEW_ROW_LIMIT as usize;
+    let metrics = overview_metrics(&OverviewRows {
+        values: &values,
+        open_cases: &open_cases,
+        cases_in_window: &cases_in_window,
+        detections: &detections,
+        case_days: &case_days,
+        detection_days: &detection_days,
+        tz: req.tz,
+    });
+    let my_open_cases = req.caller_user_id.map_or(0, |caller| {
+        open_cases
+            .iter()
+            .filter_map(|row| row_str(row, "assignedToUserId"))
+            .filter(|assigned| assigned.eq_ignore_ascii_case(caller))
+            .count()
+    });
+    let is_truncated = [&open_cases, &cases_in_window, &detections]
+        .iter()
+        .any(|rows| rows.len() >= OVERVIEW_ROW_LIMIT as usize);
 
     Ok(json!({
-        "projectId": project_id,
-        "generatedAt": now.to_rfc3339(),
+        "generatedAt": now.to_rfc3339_opts(SecondsFormat::Millis, true),
         "caseWindowInDays": OVERVIEW_CASE_WINDOW_DAYS,
         "detectionWindowInDays": OVERVIEW_DETECTION_WINDOW_DAYS,
         "myOpenCases": my_open_cases,
         "runsWaitingForApproval": waiting_runs,
         "isTruncated": is_truncated,
-        "totalCases": cases_in_window.len().max(open_cases.len()),
         "metrics": metrics,
-        "aiMeasures": ai_measures,
+        "aiMeasures": compute_ai_measures(&cases_in_window, &ai_actions, now),
         "riskiestEntities": riskiest_entities,
-        "priorities": taxonomy.priorities_json,
-        "statuses": taxonomy.statuses_json,
+        "priorities": listed_values(&values.priorities, &PRIORITY_FLAGS),
+        "statuses": listed_values(&values.statuses, &STATUS_FLAGS),
     }))
 }
 
-fn compute_overview_metrics(
-    open_cases: &[PgRow],
-    cases_in_window: &[PgRow],
-    detections: &[PgRow],
-    ctx: &OverviewMetricsContext<'_>,
-    taxonomy: &mut OverviewTaxonomy,
-) -> (Value, u64) {
-    let caller_user_id = ctx.caller_user_id;
-    let now = ctx.now;
-    let tz = ctx.tz;
-    let case_day_keys = ctx.case_day_keys;
-    let detection_day_keys = ctx.detection_day_keys;
-    let mut open_cases_count: u64 = 0;
-    let mut unassigned_open: u64 = 0;
-    let mut my_open: u64 = 0;
-    let mut critical_open: u64 = 0;
-    let mut high_open: u64 = 0;
-
-    for row in open_cases {
-        open_cases_count += 1;
-        let st_id = row_str(row, "securityCaseStatusId")
-            .unwrap_or("")
-            .to_string();
-        let pr_id = row_str(row, "securityCasePriorityId")
-            .unwrap_or("")
-            .to_string();
-        let assigned_user = row_str(row, "assignedToUserId");
-        let assigned_team = row_str(row, "assignedToTeamId");
-        if assigned_user.is_none() && assigned_team.is_none() {
-            unassigned_open += 1;
-        }
-        if let (Some(caller), Some(assigned)) = (caller_user_id, assigned_user) {
-            if caller.eq_ignore_ascii_case(assigned) {
-                my_open += 1;
-            }
-        }
-        *taxonomy.open_by_status.entry(st_id).or_insert(0) += 1;
-        *taxonomy.open_by_priority.entry(pr_id.clone()).or_insert(0) += 1;
-        if taxonomy.critical_priority_ids.contains(&pr_id) {
-            critical_open += 1;
-        } else if taxonomy.high_priority_ids.contains(&pr_id) {
-            high_open += 1;
-        }
-    }
-
-    let mut cases_opened_in_window: u64 = 0;
-    let mut cases_closed_in_window: u64 = 0;
-    let mut verdicts_in_window: BTreeMap<String, u64> = BTreeMap::new();
-    let mut ack_mins: Vec<f64> = Vec::new();
-    let mut contain_mins: Vec<f64> = Vec::new();
-    let mut close_mins: Vec<f64> = Vec::new();
-    let mut tactic_counts: BTreeMap<String, u64> = BTreeMap::new();
-    let mut cases_per_day: BTreeMap<String, (u64, BTreeMap<String, u64>)> = case_day_keys
+/// The project's priorities or statuses as the page reads them (`toSecurityCaseValueJson`), top
+/// first: each with its built-in flags, and whether it is archived. The page draws an archived
+/// one only while a case still has it.
+fn listed_values(rows: &[StateRow], flags: &[&'static str]) -> Vec<Value> {
+    sorted(rows)
         .iter()
-        .map(|d| (d.clone(), (0u64, BTreeMap::new())))
-        .collect();
-
-    for row in cases_in_window {
-        let created_at = row_datetime(row, "createdAt").unwrap_or(now);
-        let pr_id = row_str(row, "securityCasePriorityId")
-            .unwrap_or("")
-            .to_string();
-        let ack_at = row_datetime(row, "acknowledgedAt");
-        let contain_at = row_datetime(row, "containedAt");
-        let closed_at = row_datetime(row, "closedAt");
-        let verdict = row_str(row, "verdict")
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        cases_opened_in_window += 1;
-        if closed_at.is_some() {
-            cases_closed_in_window += 1;
-        }
-        if let Some(v) = verdict {
-            *verdicts_in_window.entry(v.to_string()).or_insert(0) += 1;
-        }
-        if let Some(ms) = positive_span_ms(created_at, ack_at) {
-            ack_mins.push(ms / 60_000.0);
-        }
-        if let Some(ms) = positive_span_ms(created_at, contain_at) {
-            contain_mins.push(ms / 60_000.0);
-        }
-        if let Some(ms) = positive_span_ms(created_at, closed_at) {
-            close_mins.push(ms / 60_000.0);
-        }
-        let day = day_in_timezone(created_at, tz);
-        if let Some(entry) = cases_per_day.get_mut(&day) {
-            entry.0 += 1;
-            *entry.1.entry(pr_id).or_insert(0) += 1;
-        }
-        if let Some(Value::Array(tactics)) = row.get("mitreTactics") {
-            for tactic in tactics.iter().filter_map(Value::as_str) {
-                *tactic_counts.entry(tactic.to_string()).or_insert(0) += 1;
+        .map(|row| {
+            let mut value = Map::from_iter([
+                ("_id".to_string(), json!(row.id.to_string())),
+                ("name".to_string(), json!(row.name)),
+                (
+                    "color".to_string(),
+                    json!(row.color.as_deref().unwrap_or_default()),
+                ),
+                (
+                    "order".to_string(),
+                    row.order.map_or(Value::Null, js_number),
+                ),
+                ("isArchived".to_string(), json!(row.is_archived)),
+            ]);
+            for flag in flags {
+                value.insert((*flag).to_string(), json!(row.flags.contains(flag)));
             }
-        }
-    }
+            Value::Object(value)
+        })
+        .collect()
+}
 
-    let mut det_per_day: BTreeMap<String, (u64, BTreeMap<String, u64>)> = detection_day_keys
-        .iter()
-        .map(|d| (d.clone(), (0u64, BTreeMap::new())))
-        .collect();
-    let mut rule_counts: BTreeMap<String, (String, Option<String>, u64)> = BTreeMap::new();
-    for det in detections {
-        let ts = row_datetime(det, "firstSeenAt")
-            .or_else(|| row_datetime(det, "createdAt"))
-            .unwrap_or(now);
-        let src = normalize_overview_detection_source(row_str(det, "source").map(String::from));
-        let day = day_in_timezone(ts, tz);
-        if let Some(bucket) = det_per_day.get_mut(&day) {
-            bucket.0 += 1;
-            *bucket.1.entry(src).or_insert(0) += 1;
-        }
-        if let Some(rname) = row_str(det, "ruleName")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let rid = row_str(det, "detectionRuleId").map(String::from);
-            let key = rid.clone().unwrap_or_else(|| format!("name:{rname}"));
-            let entry = rule_counts
-                .entry(key)
-                .or_insert_with(|| (rname.to_string(), rid, 0));
-            entry.2 += 1;
-        }
-    }
+/// What the figures are worked out of: the project's priorities and statuses, and the rows the
+/// person asking may read.
+struct OverviewRows<'a> {
+    values: &'a CaseValues,
+    /// Every open case, whenever it opened.
+    open_cases: &'a [PgRow],
+    /// Every case opened in the window.
+    cases_in_window: &'a [PgRow],
+    /// Every detection first seen in the detections' window.
+    detections: &'a [PgRow],
+    case_days: &'a [String],
+    detection_days: &'a [String],
+    tz: Tz,
+}
 
-    let mean = |vals: &[f64]| -> Option<f64> {
-        (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
+/// Each of `keys` with nothing counted yet.
+fn nothing_yet(keys: impl IntoIterator<Item = impl ToString>) -> BTreeMap<String, u64> {
+    keys.into_iter().map(|key| (key.to_string(), 0)).collect()
+}
+
+/// One more of `key`, where it is one of those counted.
+fn add_one(counts: &mut BTreeMap<String, u64>, key: Option<&str>) {
+    if let Some(count) = key.and_then(|key| counts.get_mut(key)) {
+        *count += 1;
+    }
+}
+
+/// The ids as the rows hold them.
+fn texts(ids: Vec<Uuid>) -> HashSet<String> {
+    ids.into_iter().map(|id| id.to_string()).collect()
+}
+
+/// A day of a chart: how much came on it, and how much of each kind.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DayCount<'a> {
+    day: &'a str,
+    total: u64,
+    by_key: BTreeMap<String, u64>,
+}
+
+/// `days` with nothing on them yet, of the kinds `kinds`.
+fn empty_days<'a>(days: &'a [String], kinds: &BTreeMap<String, u64>) -> Vec<DayCount<'a>> {
+    days.iter()
+        .map(|day| DayCount {
+            day,
+            total: 0,
+            by_key: kinds.clone(),
+        })
+        .collect()
+}
+
+/// One more on the day `at` falls on, where it is one of `days`. A kind the chart does not draw
+/// is in the day's number alone.
+fn add_to_day(days: &mut [DayCount<'_>], at: Option<DateTime<Utc>>, tz: Tz, kind: Option<&str>) {
+    let Some(day) = at.map(|at| day_in_timezone(at, tz)) else {
+        return;
     };
+    if let Some(counted) = days.iter_mut().find(|counted| counted.day == day) {
+        counted.total += 1;
+        add_one(&mut counted.by_key, kind);
+    }
+}
 
-    let mut top_rules: Vec<Value> = rule_counts
-        .into_values()
-        .map(|(rule_name, rid, count)| {
-            json!({ "ruleName": rule_name, "detectionRuleId": rid, "count": count })
-        })
-        .collect();
-    top_rules.sort_by(|a, b| {
-        let cb = b.get("count").and_then(Value::as_u64).unwrap_or(0);
-        let ca = a.get("count").and_then(Value::as_u64).unwrap_or(0);
-        cb.cmp(&ca)
-    });
-    top_rules.truncate(10);
-
-    let mut top_tactics: Vec<Value> = tactic_counts
-        .into_iter()
-        .map(|(tactic_id, count)| json!({ "tacticId": tactic_id, "count": count }))
-        .collect();
-    top_tactics.sort_by(|a, b| {
-        let cb = b.get("count").and_then(Value::as_u64).unwrap_or(0);
-        let ca = a.get("count").and_then(Value::as_u64).unwrap_or(0);
-        cb.cmp(&ca)
-    });
-    top_tactics.truncate(10);
-
-    let cases_opened_per_day: Vec<Value> = case_day_keys
+/// The mean minutes from the opening of the cases to what `column` says, over those that got
+/// there; none where no case did.
+fn mean_minutes_to(cases: &[PgRow], column: &str) -> Option<i64> {
+    let spans: Vec<f64> = cases
         .iter()
-        .map(|d| {
-            let (total, by_key) = cases_per_day.get(d).cloned().unwrap_or_default();
-            json!({ "day": d, "total": total, "byKey": by_key })
+        .filter_map(|row| {
+            positive_span_ms(row_datetime(row, "createdAt")?, row_datetime(row, column))
         })
         .collect();
-    let detections_per_day: Vec<Value> = detection_day_keys
-        .iter()
-        .map(|d| {
-            let (total, by_key) = det_per_day.get(d).cloned().unwrap_or_default();
-            json!({ "day": d, "total": total, "byKey": by_key })
-        })
-        .collect();
+    mean_rounded_minutes(&spans)
+}
 
-    let metrics = json!({
-        "openCases": open_cases_count,
-        "unassignedOpenCases": unassigned_open,
-        "openByPriority": taxonomy.open_by_priority,
-        "openByStatus": taxonomy.open_by_status,
-        "criticalOpenCases": critical_open,
-        "highOpenCases": high_open,
-        "casesOpenedInWindow": cases_opened_in_window,
+/// The figures of the page, worked out of rows (`computeSecurityOverviewMetrics`). A case counts
+/// by where its priority and its status sit in the project's lists, never by their names, and
+/// whether or not the project still offers them: a case keeps one that was archived.
+fn overview_metrics(rows: &OverviewRows<'_>) -> Value {
+    let values = rows.values;
+    let priorities = nothing_yet(values.priorities.iter().map(|row| row.id));
+    let critical = texts(values.priorities_from_the_top(CRITICAL_PRIORITY));
+    let urgent = texts(values.priorities_from_the_top(HIGH_PRIORITY));
+
+    let mut open_by_priority = priorities.clone();
+    let mut open_by_status = nothing_yet(values.open_status_ids());
+    let mut unassigned_open_cases = 0_u64;
+    let mut critical_open_cases = 0_u64;
+    let mut high_open_cases = 0_u64;
+    for row in rows.open_cases {
+        let priority = row_str(row, "securityCasePriorityId");
+        add_one(&mut open_by_priority, priority);
+        add_one(&mut open_by_status, row_str(row, "securityCaseStatusId"));
+        if priority.is_some_and(|id| critical.contains(id)) {
+            critical_open_cases += 1;
+        } else if priority.is_some_and(|id| urgent.contains(id)) {
+            high_open_cases += 1;
+        }
+        // A case a team has is still nobody's until a person takes it, as in the list
+        // Unassigned, which this figure opens.
+        if row_str(row, "assignedToUserId").is_none() {
+            unassigned_open_cases += 1;
+        }
+    }
+
+    let closed = texts(values.closed_status_ids());
+    let mut verdicts_in_window = nothing_yet(VERDICTS);
+    let mut cases_closed_in_window = 0_u64;
+    let mut cases_opened_per_day = empty_days(rows.case_days, &priorities);
+    let mut tactics: BTreeMap<String, u64> = BTreeMap::new();
+    for row in rows.cases_in_window {
+        if row_str(row, "securityCaseStatusId").is_some_and(|id| closed.contains(id)) {
+            cases_closed_in_window += 1;
+            let verdict = row_str(row, "verdict").filter(|verdict| !verdict.is_empty());
+            add_one(&mut verdicts_in_window, verdict.or(Some(UNDETERMINED)));
+        }
+        add_to_day(
+            &mut cases_opened_per_day,
+            row_datetime(row, "createdAt"),
+            rows.tz,
+            row_str(row, "securityCasePriorityId"),
+        );
+        let named = row.get("mitreTactics").and_then(Value::as_array);
+        for tactic in named.into_iter().flatten().filter_map(Value::as_str) {
+            *tactics.entry(tactic.to_string()).or_insert(0) += 1;
+        }
+    }
+
+    let mut detections_per_day = empty_days(rows.detection_days, &nothing_yet(DETECTION_SOURCES));
+    for row in rows.detections {
+        let source =
+            normalize_overview_detection_source(row_str(row, "source").map(str::to_string));
+        add_to_day(
+            &mut detections_per_day,
+            row_datetime(row, "firstSeenAt").or_else(|| row_datetime(row, "createdAt")),
+            rows.tz,
+            Some(&source),
+        );
+    }
+
+    json!({
+        "openCases": rows.open_cases.len(),
+        "unassignedOpenCases": unassigned_open_cases,
+        "openByPriority": open_by_priority,
+        "openByStatus": open_by_status,
+        "criticalOpenCases": critical_open_cases,
+        "highOpenCases": high_open_cases,
+        "casesOpenedInWindow": rows.cases_in_window.len(),
         "casesClosedInWindow": cases_closed_in_window,
         "verdictsInWindow": verdicts_in_window,
-        "meanTimeToAcknowledgeInMinutes": mean(&ack_mins),
-        "meanTimeToContainInMinutes": mean(&contain_mins),
-        "meanTimeToCloseInMinutes": mean(&close_mins),
+        "meanTimeToAcknowledgeInMinutes": mean_minutes_to(rows.cases_in_window, "acknowledgedAt"),
+        "meanTimeToContainInMinutes": mean_minutes_to(rows.cases_in_window, "containedAt"),
+        "meanTimeToCloseInMinutes": mean_minutes_to(rows.cases_in_window, "closedAt"),
         "casesOpenedPerDay": cases_opened_per_day,
         "detectionsPerDay": detections_per_day,
-        "detectionsInWindow": detections.len(),
-        "topRules": top_rules,
-        "topTactics": top_tactics,
+        "detectionsInWindow": rows.detections.len(),
+        "topRules": top_rules(rows.detections),
+        "topTactics": top_tactics(tactics),
+    })
+}
+
+/// A rule at the top, with how many detections it raised.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuleCount {
+    rule_name: String,
+    detection_rule_id: Option<String>,
+    count: u64,
+}
+
+/// The rules and sources that raised the most detections, by name where they raised as many. A
+/// rule is counted by its id, under the name its newest detection gives it; what has no rule, by
+/// its name.
+fn top_rules(detections: &[PgRow]) -> Vec<RuleCount> {
+    let mut rules: Vec<RuleCount> = Vec::new();
+    let mut places: HashMap<String, usize> = HashMap::new();
+    for row in detections {
+        let name = js_trim(row_str(row, "ruleName").unwrap_or_default());
+        if name.is_empty() {
+            continue;
+        }
+        let rule_id = row_str(row, "detectionRuleId").filter(|id| !id.is_empty());
+        let key = rule_id.map_or_else(|| format!("name:{name}"), str::to_string);
+        let place = *places.entry(key).or_insert_with(|| {
+            rules.push(RuleCount {
+                rule_name: name.to_string(),
+                detection_rule_id: rule_id.map(str::to_string),
+                count: 0,
+            });
+            rules.len() - 1
+        });
+        if let Some(rule) = rules.get_mut(place) {
+            rule.count += 1;
+        }
+    }
+    rules.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| locale_compare(&a.rule_name, &b.rule_name))
     });
-    (metrics, my_open)
+    rules.truncate(TOP_LIMIT);
+    rules
+}
+
+/// The attackers' goals most cases are mapped to, by id where as many are.
+fn top_tactics(counts: BTreeMap<String, u64>) -> Vec<Value> {
+    let mut tactics: Vec<(String, u64)> = counts.into_iter().collect();
+    tactics.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| locale_compare(&a.0, &b.0)));
+    tactics
+        .into_iter()
+        .take(TOP_LIMIT)
+        .map(|(tactic_id, count)| json!({ "tacticId": tactic_id, "count": count }))
+        .collect()
 }
 
 /// Empty `aiMeasures` payload matching `parseSecurityAiOverviewMeasures` (used by in-memory fallback).
@@ -907,3 +801,7 @@ pub(super) fn empty_riskiest_entities_json() -> Value {
         "entities": [],
     })
 }
+
+#[cfg(test)]
+#[path = "case_overview_tests.rs"]
+mod tests;
