@@ -415,7 +415,7 @@ impl<'a> Values<'a> {
     /// for a value there is no room for.
     fn named(&self, inner: &str) -> Option<Cow<'a, Json>> {
         is_placeholder_reference(inner)
-            .then(|| value_named(self.storage, inner))
+            .then(|| value_named(self.storage, inner, &self.room))
             .flatten()
             .filter(|found| found.fits(&self.room))
     }
@@ -811,7 +811,8 @@ pub fn describe_met_expression(
 }
 
 fn read_reference(path: &str, storage: &Json, max_chars: usize) -> ExpressionFieldValue {
-    let Some(found) = value_named(storage, path) else {
+    let room = TextRoom::of_megabytes(MAX_FILLED_MB);
+    let Some(found) = value_named(storage, path, &room) else {
         return ExpressionFieldValue {
             path: path.to_string(),
             value: None,
@@ -962,7 +963,8 @@ mod tests {
     /// An expression is not evaluated when its values are more text than there is room for.
     #[tokio::test]
     async fn an_expression_with_too_much_text_in_it_is_not_evaluated() {
-        let body = "x".repeat(1024 * 1024);
+        // With a little room for looking its name up.
+        let body = "x".repeat(1024 * 1024 - 100);
         let check = json!({"responseCode": 200, "responseBody": body});
         let of = |times: usize| vec!["\"{{responseBody}}\" !== \"\""; times].join(" && ");
         let rendered = |expression: &str| {
@@ -974,6 +976,11 @@ mod tests {
         assert_eq!(rendered(&of(16)), Ok(true));
         assert_eq!(
             rendered(&of(17)),
+            Err("more than 16 MB of text".to_string())
+        );
+        // So is one whose names take that long to look up.
+        assert_eq!(
+            rendered(&vec!["\"{{responseBody.length}}\" !== \"\""; 200].join(" && ")),
             Err("more than 16 MB of text".to_string())
         );
         // A value that is not written into the script counts once, however often it is named.

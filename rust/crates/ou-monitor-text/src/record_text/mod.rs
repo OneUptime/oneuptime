@@ -19,7 +19,7 @@ pub use storage_map::*;
 
 use crate::json::{js_number_text, parse_int};
 use ou_config::js::is_line_terminator;
-use ou_config::placeholders::{closing_braces, placeholders, Placeholder};
+use ou_config::placeholders::{closing_braces, find_dotted_key, placeholders, Placeholder};
 use ou_config::{each_key_once, TextRoom, MAX_FILLED_MB};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
@@ -241,6 +241,15 @@ impl Json {
             _ => None,
         }
     }
+
+    /// How many keys and letters [`Self::own`] reads for `key`.
+    fn steps_to(&self, key: &str) -> usize {
+        match self {
+            Json::Object(entries) => entries.len() * (1 + key.len() / 64),
+            Json::String(text) if key == "length" || is_index_key(key) => text.len(),
+            _ => 0,
+        }
+    }
 }
 
 /// What one round of a loop counts as beside its body.
@@ -315,44 +324,16 @@ pub fn js_trim(text: &str) -> &str {
     ou_config::js::trim(text)
 }
 
-/// `VMUtil.findDottedKey`: an object's key holding dots that spells the
-/// path's next segments, the shortest first.
-pub(super) fn dotted_key<'a>(
-    current: &'a Json,
-    paths: &[&str],
-    start: usize,
-) -> Option<(&'a Json, usize)> {
-    let Json::Object(entries) = current else {
-        return None;
-    };
-    let mut found: Option<(&Json, usize)> = None;
-    for (key, value) in entries.iter().filter(|(key, _)| key.contains('.')) {
-        let segments: Vec<&str> = key.split('.').collect();
-        let last = start + segments.len() - 1;
-        let shorter = found
-            .as_ref()
-            .is_none_or(|(_, found_last)| last < *found_last);
-        if last < paths.len()
-            && shorter
-            && segments
-                .iter()
-                .enumerate()
-                .all(|(offset, segment)| paths[start + offset] == *segment)
-        {
-            found = Some((value, last));
-        }
-    }
-    found
-}
-
 /// A copy of what `path` names in the values of a check ([`value_named`]).
 pub fn deep_find(map: &Json, path: &str) -> Option<Json> {
-    value_named(map, path).map(Cow::into_owned)
+    let room = TextRoom::of_megabytes(MAX_FILLED_MB);
+    value_named(map, path, &room).map(Cow::into_owned)
 }
 
-/// What `path` names in the values of a check; `None` where it names nothing.
-pub fn value_named<'a>(map: &'a Json, path: &str) -> Option<Cow<'a, Json>> {
-    value_at(&[map], path).or_else(|| text_an_api_answered(map, path))
+/// What `path` names in the values of a check; `None` where it names nothing, and where there is
+/// no `room` for what is read to find it.
+pub fn value_named<'a>(map: &'a Json, path: &str, room: &TextRoom) -> Option<Cow<'a, Json>> {
+    value_at(&[map], path, room).or_else(|| text_an_api_answered(map, path))
 }
 
 /// The Node.js probe reported the text an API answers with as `{"data": "the text"}`, so
@@ -384,33 +365,31 @@ impl<'a> Within<'_, 'a> {
         }
     }
 
-    fn dotted_key(&self, paths: &[&str], start: usize) -> Option<(&'a Json, usize)> {
-        match self {
-            Within::Layers(layers) => layers
-                .iter()
-                .filter_map(|layer| dotted_key(layer, paths, start))
-                .min_by_key(|(_, last)| *last),
-            Within::Value(Cow::Borrowed(value)) => dotted_key(value, paths, start),
-            // A number or a character, which has no keys.
-            Within::Value(Cow::Owned(_)) => None,
-        }
+    /// [`Self::own`], if there is `room` for what is read to find it.
+    fn look_up(&self, key: &str, room: &TextRoom) -> Option<Cow<'a, Json>> {
+        let steps = match self {
+            Within::Layers(layers) => layers.iter().map(|layer| layer.steps_to(key)).sum(),
+            Within::Value(value) => value.steps_to(key),
+        };
+        room.look_through(steps).ok()?;
+        self.own(key)
     }
 }
 
 /// `VMUtil.deepFind`: what `path` names (`a.b`, `list[0]`, `list[last]`, a key holding dots) in
 /// `layers`, read as one object in which the keys of a layer hide those of the layers after it;
-/// `None` where Node finds `undefined`.
-fn value_at<'a>(layers: &[&'a Json], path: &str) -> Option<Cow<'a, Json>> {
+/// `None` where Node finds `undefined`, and where there is no `room` to look on.
+fn value_at<'a>(layers: &[&'a Json], path: &str, room: &TextRoom) -> Option<Cow<'a, Json>> {
+    room.look_through(path.len()).ok()?;
     let paths: Vec<&str> = path.split('.').collect();
     let mut within = Within::Layers(layers);
-    let mut i = 0;
-    while i < paths.len() {
-        let key = paths[i];
+    let mut next = 0;
+    while let Some(key) = paths.get(next).copied() {
         if key.is_empty() {
             return None;
         }
         if let (Some(open), Some(close)) = (key.find('['), key.find(']')) {
-            let Some(Cow::Borrowed(Json::Array(items))) = within.own(&key[..open]) else {
+            let Some(Cow::Borrowed(Json::Array(items))) = within.look_up(&key[..open], room) else {
                 return None;
             };
             // Nothing between the brackets when `]` comes first.
@@ -420,14 +399,16 @@ fn value_at<'a>(layers: &[&'a Json], path: &str) -> Option<Cow<'a, Json>> {
             };
             let element = items.get(index?).filter(|item| item.is_truthy())?;
             within = Within::Value(Cow::Borrowed(element));
-        } else if let Some(value) = within.own(key) {
+            next += 1;
+        } else if let Some(value) = within.look_up(key, room) {
             within = Within::Value(value);
+            next += 1;
         } else {
-            let (value, last) = within.dotted_key(&paths, i)?;
-            within = Within::Value(Cow::Borrowed(value));
-            i = last;
+            let look_up = |key: &str| within.look_up(key, room);
+            let (value, after) = find_dotted_key(&paths, next, look_up)?;
+            within = Within::Value(value);
+            next = after;
         }
-        i += 1;
     }
     match within {
         Within::Value(value) => Some(value),
@@ -451,14 +432,14 @@ struct EachLoopScope<'a> {
 }
 
 impl<'a> EachLoopScope<'a> {
-    fn value_named(&self, path: &str) -> Option<Cow<'a, Json>> {
+    fn value_named(&self, path: &str, room: &TextRoom) -> Option<Cow<'a, Json>> {
         self.lookup_chain
             .iter()
-            .find_map(|scope| value_named(scope, path))
+            .find_map(|scope| value_named(scope, path, room))
     }
 
     /// The list a loop goes over. The elements and the values are read as one object.
-    fn list_named(&self, path: &str) -> Option<&'a [Json]> {
+    fn list_named(&self, path: &str, room: &TextRoom) -> Option<&'a [Json]> {
         let is_object = |scope: &&Json| matches!(scope, Json::Object(_));
         let objects: Vec<&Json> = self
             .lookup_chain
@@ -466,7 +447,7 @@ impl<'a> EachLoopScope<'a> {
             .copied()
             .filter(is_object)
             .collect();
-        match value_at(&objects, path)? {
+        match value_at(&objects, path, room)? {
             Cow::Borrowed(Json::Array(items)) => Some(items),
             _ => None,
         }
@@ -573,7 +554,7 @@ pub(super) fn replace_placeholders_in_text<'a>(
 fn replace_loop_variables(scope: &EachLoopScope<'_>, body: &str, room: &TextRoom) -> String {
     const THIS: &str = "{{this}}";
     let replace_vars = |chunk: &str| {
-        replace_placeholders_in_text(chunk, true, room, &|path| scope.value_named(path))
+        replace_placeholders_in_text(chunk, true, room, &|path| scope.value_named(path, room))
     };
     let Some(this_element) = scope.this_element else {
         return replace_vars(body);
@@ -648,7 +629,7 @@ fn render_each_loops(
         };
         position = block_end;
 
-        let Some(items) = scope.list_named(array_path) else {
+        let Some(items) = scope.list_named(array_path, room) else {
             continue;
         };
 
@@ -699,7 +680,7 @@ pub(super) fn replace_in_place<'a>(template: &str, map: &'a Json, room: &TextRoo
     }
     let first = placeholders(template).next();
     if let Some(first) = first.filter(|first| first.text == js_trim(template)) {
-        let value = value_named(map, js_trim(first.inner));
+        let value = value_named(map, js_trim(first.inner), room);
         if let Some(value) = value.filter(|value| value.fits(room)) {
             return Replaced::Whole(value);
         }
@@ -710,7 +691,7 @@ pub(super) fn replace_in_place<'a>(template: &str, map: &'a Json, room: &TextRoo
     };
     let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
     let rendered = render_each_loops(template, &scope, &mut budget, 0, room, &|chunk| {
-        replace_placeholders_in_text(chunk, false, room, &|path| value_named(map, path))
+        replace_placeholders_in_text(chunk, false, room, &|path| value_named(map, path, room))
     });
     Replaced::Text(rendered)
 }
@@ -731,7 +712,9 @@ pub(super) fn process(template: Option<&str>, map: &Json) -> String {
     match room.check() {
         Ok(()) => text,
         Err(too_long) => {
-            format!("{text}\n\nSome values are left out here: with them this would be {too_long}.")
+            format!(
+                "{text}\n\nSome values are left out here: to fill in all of them takes {too_long}."
+            )
         }
     }
 }

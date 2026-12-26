@@ -350,12 +350,13 @@ fn finds_paths_as_node_finds_them() {
         "list": [{"n": "first"}, 0, {"n": "last"}],
         "none": null,
     }));
-    // A key holding dots: the shortest that spells the path.
+    // A key holding dots: the shortest that spells the path, and nothing is in what it names.
     assert_eq!(
-        dotted_key(&map, &["a", "b", "c"], 0),
-        Some((&Json::String("short".to_string()), 1))
+        deep_find(&map, "a.b"),
+        Some(Json::String("short".to_string()))
     );
-    assert_eq!(dotted_key(&Json::Null, &["a"], 0), None);
+    assert_eq!(deep_find(&map, "a.b.c"), None);
+    assert_eq!(deep_find(&Json::Null, "a.b"), None);
     assert_eq!(
         deep_find(&map, "x.y.z"),
         Some(Json::String("dotted".to_string()))
@@ -378,6 +379,41 @@ fn finds_paths_as_node_finds_them() {
     assert_eq!(deep_find(&map, ".a"), None);
 }
 
+/// What is read to find the names counts like the text, whether they name something or not.
+#[test]
+fn the_names_of_a_text_are_looked_up_within_its_room() {
+    let many: serde_json::Map<String, Value> =
+        (0..20_000).map(|n| (format!("k{n}"), json!(n))).collect();
+    let map = Json::from(&json!({
+        "many": many,
+        "body": "x".repeat(200_000),
+        "rows": vec![json!({"name": "disk"}); 1_000],
+    }));
+    let filled = |named: &str| {
+        let template = format!("{{{{#each rows}}}}{{{{{named}}}}} {{{{/each}}}}");
+        let room = TextRoom::of_megabytes(1);
+        let text = match replace_in_place(&template, &map, &room) {
+            Replaced::Whole(value) => write_text(&value),
+            Replaced::Text(text) => text,
+        };
+        (text, room.check().is_ok())
+    };
+    assert_eq!(filled("name"), ("disk ".repeat(1_000), true));
+    for named in ["many.k19999", "many.k", "many.a.b", "body.length", "body.5"] {
+        let (text, has_room) = filled(named);
+        assert!(!has_room, "{named}: {} bytes", text.len());
+    }
+    // Named once, each of them is there.
+    for (named, value) in [
+        ("many.k19999", "19999"),
+        ("body.length", "200000"),
+        ("body.5", "x"),
+    ] {
+        let text = process(Some(&format!("{{{{{named}}}}}.")), &map);
+        assert_eq!(text, format!("{value}."));
+    }
+}
+
 /// A loop in a loop reads what the element has before what the check has.
 #[test]
 fn a_loop_in_a_loop_reads_its_element_first() {
@@ -397,8 +433,9 @@ fn a_loop_in_a_loop_reads_its_element_first() {
 #[test]
 fn what_a_text_takes_of_its_values_has_a_limit() {
     const NOTE: &str =
-        "\n\nSome values are left out here: with them this would be more than 16 MB of text.";
-    let long = "x".repeat(1024 * 1024);
+        "\n\nSome values are left out here: to fill in all of them takes more than 16 MB of text.";
+    // With a little room for looking its name up.
+    let long = "x".repeat(1024 * 1024 - 100);
     let map = Json::from(&json!({
         "responseBody": long,
         "rows": vec![json!({"name": "disk", "sizes": [1, 2]}); 100],

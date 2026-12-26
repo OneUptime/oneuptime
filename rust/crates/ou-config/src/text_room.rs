@@ -12,6 +12,9 @@ const MEGABYTE: usize = 1024 * 1024;
 /// longest body a monitor reads, which is the longest value there is.
 pub const MAX_FILLED_MB: usize = 16;
 
+/// How many steps count as one byte of text ([`TextRoom::look_through`]).
+const STEPS_OF_A_BYTE: usize = 8;
+
 /// The room there is for text that is made. Everything one request makes counts into the same one,
 /// so it is shared by reference.
 #[derive(Debug)]
@@ -55,10 +58,21 @@ impl TextRoom {
             .map_err(|_| self.too_long())
     }
 
+    /// Takes the room for `steps`, the keys and the letters that are read to find what a template
+    /// names. When there is not that much left, nothing is left afterwards: a name that is looked
+    /// for in a part of its places only would find the wrong value.
+    ///
+    /// # Errors
+    /// When there is not that much left.
+    pub fn look_through(&self, steps: usize) -> Result<(), TextTooLong> {
+        self.take(steps / STEPS_OF_A_BYTE + 1)
+            .inspect_err(|_| self.left.store(0, Ordering::Relaxed))
+    }
+
     /// [`Self::take`] of what `value` is as indented JSON.
     ///
     /// # Errors
-    /// As [`Self::take`]'s.
+    /// When there is not that much left. An eighth of it is taken, as `value` was counted up to it.
     pub fn take_json(&self, value: &impl Serialize) -> Result<(), TextTooLong> {
         let mut counted = Counted::up_to(self.left(), None);
         let is_counted = serde_json::to_writer_pretty(&mut counted, value).is_ok();
@@ -68,7 +82,7 @@ impl TextRoom {
     /// [`Self::take`] of what a copy of `value` is in memory.
     ///
     /// # Errors
-    /// As [`Self::take`]'s.
+    /// As [`Self::take_json`]'s.
     pub fn take_value(&self, value: &impl Serialize) -> Result<(), TextTooLong> {
         let mut counted = Counted::up_to(self.left(), Some(JsonMemory::default()));
         let is_counted = serde_json::to_writer(&mut counted, value).is_ok();
@@ -79,7 +93,7 @@ impl TextRoom {
     /// times its length where its values are nearly empty.
     ///
     /// # Errors
-    /// As [`Self::take`]'s.
+    /// As [`Self::take_json`]'s.
     pub fn take_value_of(&self, json: impl AsRef<[u8]>) -> Result<(), TextTooLong> {
         let mut counted = Counted::up_to(self.left(), Some(JsonMemory::default()));
         let is_counted = io::Write::write_all(&mut counted, json.as_ref()).is_ok();
@@ -104,10 +118,10 @@ impl TextRoom {
 
     fn take_counted(&self, is_counted: bool, counted: &Counted) -> Result<(), TextTooLong> {
         if is_counted {
-            self.take(counted.bytes)
-        } else {
-            Err(self.too_long())
+            return self.take(counted.bytes);
         }
+        let _ = self.take(self.left() / STEPS_OF_A_BYTE);
+        Err(self.too_long())
     }
 
     fn left(&self) -> usize {
@@ -277,17 +291,34 @@ mod tests {
     }
 
     #[test]
+    fn what_is_read_to_find_a_name_takes_room_too() {
+        let room = TextRoom::of_megabytes(1);
+        assert_eq!(room.look_through(8_000), Ok(()));
+        assert_eq!(room.taken(), 1_001);
+        assert_eq!(room.look_through(0), Ok(()));
+        assert_eq!(room.taken(), 1_002);
+        assert_eq!(room.check(), Ok(()));
+
+        // Where it does not suffice, no other name is looked up either.
+        let too_long = Err(TextTooLong { megabytes: 1 });
+        assert_eq!(room.look_through(8 * MEGABYTE), too_long);
+        assert_eq!(room.look_through(0), too_long);
+        assert_eq!((room.left(), room.check()), (0, too_long));
+    }
+
+    #[test]
     fn a_value_takes_the_room_of_its_json_with_its_indentation() {
         let nested = (0..100).fold(json!([1, 2]), |value, _| json!([value]));
         let written = serde_json::to_string_pretty(&nested).unwrap_or_default();
         let room = TextRoom::of_megabytes(1);
         assert_eq!(room.take_json(&nested), Ok(()));
-        assert_eq!(room.left(), MEGABYTE - written.len());
+        let left = MEGABYTE - written.len();
+        assert_eq!(room.left(), left);
 
-        // Too long, it takes nothing.
+        // Too long, it takes what it was to count it.
         let long = json!(["a", "b".repeat(2 * MEGABYTE)]);
         assert!(room.take_json(&long).is_err());
-        assert_eq!(room.left(), MEGABYTE - written.len());
+        assert_eq!(room.left(), left - left / 8);
     }
 
     /// What each value takes in memory was measured in an optimized build, five megabytes of them
