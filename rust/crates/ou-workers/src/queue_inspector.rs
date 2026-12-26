@@ -773,7 +773,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
-    use ou_admin::queue_health::queue_of;
+    use ou_jobs::queue_of;
     use tower::ServiceExt;
 
     /// OneUptime Health and Capacity judge a part's jobs as those of the queue

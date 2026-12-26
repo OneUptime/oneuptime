@@ -7,7 +7,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::setup::InstallKind;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::node_takeover::queues_unread_since;
-use ou_jobs::{PgJobQueue, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_WORKER_HEARTBEAT_PREFIX};
+use ou_jobs::{
+    queue_of, PgJobQueue, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_OF_SQL, QUEUE_WORKER_HEARTBEAT_PREFIX,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -49,9 +51,7 @@ use crate::probe_behind::BEHIND_ON_DEVICE_POLLS;
 use crate::probe_fleet::{probe_fleet_findings, FleetProbe, ReplicaDiagnostics, PROBE_FLEET_CHECK};
 use crate::probe_work_refusals::{probe_work_findings, read_work_refusals};
 use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK};
-use crate::queue_health::{
-    queue_of, read_waiting_jobs, JobsWaitFor, QueueFindings, QueueLoad, WaitingJobs,
-};
+use crate::queue_health::{read_waiting_jobs, JobsWaitFor, QueueFindings, QueueLoad, WaitingJobs};
 use crate::realtime_connections::{
     realtime_connection_findings_behind, RealtimeConnections, REALTIME_CONNECTIONS_CHECK,
 };
@@ -1414,18 +1414,21 @@ impl PgInstallationHealthFindings {
     ) -> Option<HealthFinding> {
         let recent_ms = i64::try_from(catalogue().limits.queue_job_failures_recent_ms)
             .unwrap_or(15 * 60 * 1000);
-        let rows = match sqlx::query(
+        // A job without a name is called what it is kept under, which for a report of
+        // MonitorIngest is its kind.
+        let rows = match sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"
-            SELECT "queue",
+            SELECT {QUEUE_OF_SQL} AS "of_queue",
                    COUNT(*) FILTER (WHERE "failed_at" >= NOW() - INTERVAL '1 hour') AS last_hour,
                    COUNT(*) FILTER (WHERE "failed_at" >= NOW() - ($1::bigint * INTERVAL '1 millisecond')) AS recent,
-                   (ARRAY_AGG(COALESCE("payload"->>'jobName', "payload"->>'type') ORDER BY "failed_at" DESC))[1] AS job,
+                   (ARRAY_AGG(COALESCE("payload"->>'jobName', "payload"->>'type', "queue")
+                              ORDER BY "failed_at" DESC))[1] AS job,
                    (ARRAY_AGG("last_error" ORDER BY "failed_at" DESC))[1] AS reason
             FROM "ou_job_dead_letters"
             WHERE "failed_at" >= NOW() - INTERVAL '1 hour'
-            GROUP BY "queue"
-            "#,
-        )
+            GROUP BY 1
+            "#
+        )))
         .bind(recent_ms)
         .fetch_all(&self.pool)
         .await
@@ -1439,7 +1442,7 @@ impl PgInstallationHealthFindings {
 
         let mut failing: Vec<(String, u64, String, String)> = Vec::new();
         for row in rows {
-            let queue: String = row.try_get("queue").unwrap_or_default();
+            let queue: String = row.try_get("of_queue").unwrap_or_default();
             let last_hour =
                 u64::try_from(row.try_get::<i64, _>("last_hour").unwrap_or(0).max(0)).unwrap_or(0);
             let recent =

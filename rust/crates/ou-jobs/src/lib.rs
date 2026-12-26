@@ -19,6 +19,10 @@ pub use lists::{list_job, list_of_job, FirstInList, ListItem, ListItems};
 
 pub mod lock;
 
+mod queue_parts;
+
+pub use queue_parts::{queue_of, QUEUE_OF_SQL};
+
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_runtime::own_telemetry::with_queueing_trace;
@@ -593,14 +597,18 @@ pub fn schema_sql() -> String {
     statements.join(";\n") + ";\n"
 }
 
-/// The newest `$2` dead letters of queue `$1`, with what each kept.
-const LATEST_DEAD_LETTERS_SQL: &str = r#"SELECT "id", "original_job_id", "queue", "payload"::text AS "payload",
-          "attempts", "last_error", "failed_at", "created_at", "processed_at", "processed_by",
-          "stack_trace", "logs", "options"
-   FROM "ou_job_dead_letters"
-   WHERE "queue" = $1
-   ORDER BY "failed_at" DESC, "id" DESC
-   LIMIT $2"#;
+/// The newest `$2` dead letters of queue `$1` and its parts, with what each kept.
+fn latest_dead_letters_sql() -> String {
+    format!(
+        r#"SELECT "id", "original_job_id", "queue", "payload"::text AS "payload",
+              "attempts", "last_error", "failed_at", "created_at", "processed_at", "processed_by",
+              "stack_trace", "logs", "options"
+       FROM "ou_job_dead_letters"
+       WHERE $1 IN ("queue", {QUEUE_OF_SQL})
+       ORDER BY "failed_at" DESC, "id" DESC
+       LIMIT $2"#
+    )
+}
 
 /// Retires queue `$1`'s expired running `waiting_dedup_key` jobs when a newer
 /// waiting job with the same key is already queued or when multiple expired
@@ -1277,14 +1285,14 @@ impl PgJobQueue {
         Ok(NackOutcome::ScheduledRetry { retry_delay })
     }
 
-    /// The newest `limit` jobs of `queue` that ran out of attempts, newest
-    /// first, with what each kept of its attempts.
+    /// The newest `limit` jobs of `queue` and its parts that ran out of
+    /// attempts, newest first, with what each kept of its attempts.
     pub async fn latest_dead_letters(
         &self,
         queue: &str,
         limit: i64,
     ) -> Result<Vec<DeadLetter>, JobError> {
-        let rows = sqlx::query(LATEST_DEAD_LETTERS_SQL)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(latest_dead_letters_sql()))
             .bind(queue)
             .bind(limit)
             .fetch_all(&self.pool)
