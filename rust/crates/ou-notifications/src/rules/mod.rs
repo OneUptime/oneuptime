@@ -11,6 +11,9 @@ pub(super) use thiserror::Error;
 
 mod restrictions_workspace;
 
+pub use ou_wire::{
+    LEGACY_RESTRICTION_TYPE_KEY, RESTRICTION_TYPE_KEY, RESTRICTION_TYPE_KEYS_IN_ANSWERS,
+};
 pub use restrictions_workspace::*;
 
 pub const NO_NOTIFICATION_REPEAT: u32 = 0;
@@ -21,8 +24,6 @@ pub const ON_CALL_RULE_CLAIM_CACHE_NAMESPACE: &str = "on-call-rule-claims-in-fli
 pub const ON_CALL_RULE_CLAIM_CACHE_TTL_SECS: u64 = 6 * 60 * 60;
 pub const ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS: i64 = 2 * 60;
 
-pub const RESTRICTION_TYPE_KEY: &str = "restrictionType";
-pub const LEGACY_RESTRICTION_TYPE_KEY: &str = "restictionType";
 pub const ON_CALL_PAGE_MERGE_UNNAMED_POLICY: &str = "another on-call policy";
 
 #[derive(Debug, Error)]
