@@ -34,7 +34,7 @@ use ou_workflow::oauth2_token::{
 use ou_workflow::{
     build_router, BaseModelStore, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore,
     WorkflowEngine, WorkflowLogRecord, WorkflowQueue, WorkflowRunAs, WorkflowState, WorkflowStatus,
-    WorkflowStore, WORKFLOW_QUEUE_NAME,
+    WorkflowStepTrace, WorkflowStore, WORKFLOW_QUEUE_NAME,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -335,7 +335,7 @@ async fn start(starting_value: &str) -> Fallible<Option<Server>> {
             workflow_id: manual_workflow.clone(),
             workflow_status: WorkflowStatus::Success,
             logs: String::new(),
-            step_trace: Vec::new(),
+            step_trace: WorkflowStepTrace::default(),
             trigger_values: json!({ "note": "the first run" }).into(),
             resume_data: None,
             resume_at: None,

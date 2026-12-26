@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::base_model::{link_affected_resources_setting, model_of};
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::json_tolerant::parse_tolerant_json;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
 /// Default custom field key used to store the external tool's problem ID.
@@ -329,19 +330,20 @@ fn finish(
     port: &str,
     summary: String,
     record: Option<Value>,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> ComponentRunOutcome {
     logs.push(summary.clone());
-    ComponentRunOutcome::ok(
-        port,
-        json!({
-            "record": record.unwrap_or(Value::Null),
-            "summary": summary,
-        }),
-    )
+    let returned = json!({
+        "record": record.unwrap_or(Value::Null),
+        "summary": summary,
+    });
+    ComponentRunOutcome {
+        execute_port_reason: Some(summary),
+        ..ComponentRunOutcome::ok(port, returned)
+    }
 }
 
-fn fail(reason: String, logs: &mut Vec<String>) -> ComponentRunOutcome {
+fn fail(reason: String, logs: &mut StepLog) -> ComponentRunOutcome {
     finish("error", reason, None, logs)
 }
 

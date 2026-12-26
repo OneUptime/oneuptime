@@ -10,6 +10,7 @@ use ou_config::js_json::{self, JsObject, JsValue};
 
 use crate::components::ComponentRunOutcome;
 use crate::js;
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
 fn bad_data(message: String) -> WorkflowError {
@@ -63,7 +64,7 @@ pub(crate) fn run_json_to_text(args: &JsObject) -> Result<ComponentRunOutcome, W
 /// object takes the error port.
 pub(crate) fn run_text_to_json(
     args: &JsObject,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let text = match args.get("text").filter(js::is_truthy) {
         None => return Err(bad_data("text is undefined.".to_string())),
@@ -94,7 +95,7 @@ pub(crate) fn run_merge_json(args: &JsObject) -> Result<ComponentRunOutcome, Wor
 
 /// Log: writes the value to the run's log, as Node's workflow log writes a
 /// value: text as it is, anything else as JSON.
-pub(crate) fn run_log(args: &JsObject, logs: &mut Vec<String>) -> ComponentRunOutcome {
+pub(crate) fn run_log(args: &JsObject, logs: &mut StepLog) -> ComponentRunOutcome {
     logs.push("Value: ".to_string());
     logs.push(match args.get("value") {
         None => "undefined".to_string(),
@@ -233,7 +234,7 @@ mod tests {
 
     #[test]
     fn text_to_json_reads_an_object_or_takes_the_error_port() {
-        let mut logs = Vec::new();
+        let mut logs = StepLog::default();
         let read = run_text_to_json(&args(json!({ "text": "{\"a\": {\"b\": 1}}" })), &mut logs);
         assert_eq!(
             outcome(read),
@@ -241,7 +242,7 @@ mod tests {
         );
         assert!(logs.is_empty());
         for not_an_object in ["[1]", "null", "5", "{not json"] {
-            let mut logs = Vec::new();
+            let mut logs = StepLog::default();
             let read = run_text_to_json(&args(json!({ "text": not_an_object })), &mut logs);
             assert_eq!(outcome(read), Ok(("error".to_string(), json!({}))));
             assert_eq!(logs, ["text is not in the correct format."]);
@@ -317,7 +318,7 @@ mod tests {
             (json!({ "message": "ignored" }), "undefined"),
         ];
         for (value, line) in values {
-            let mut logs = Vec::new();
+            let mut logs = StepLog::default();
             let outcome = run_log(&args(value), &mut logs);
             assert_eq!(
                 (outcome.execute_port.as_str(), outcome.return_values),

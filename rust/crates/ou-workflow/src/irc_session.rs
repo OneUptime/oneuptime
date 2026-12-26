@@ -26,6 +26,7 @@ use tokio::time::{timeout_at, Instant};
 use uuid::Uuid;
 
 use crate::irc::{nickname_problem, IrcAsyncStream, IrcSettings, IrcTlsConnector};
+use crate::step_log::StepLog;
 
 /// The longest line a server may send: IRCv3 allows 8,191 bytes of tags in front of 512.
 const MAX_LINE_BYTES: usize = 8_191 + 512;
@@ -74,7 +75,7 @@ pub(crate) async fn deliver(
     tls: Option<&dyn IrcTlsConnector>,
     timeout: Duration,
     pace: Pace,
-    logs: &mut Vec<String>,
+    logs: &mut StepLog,
 ) -> Result<(), String> {
     let server = Server::of(settings, timeout);
     let over = if settings.use_tls { "over" } else { "without" };
@@ -263,7 +264,7 @@ struct Session<'a> {
     unread: Vec<u8>,
     bytes_read: usize,
     has_heard_irc: bool,
-    logs: &'a mut Vec<String>,
+    logs: &'a mut StepLog,
 }
 
 impl Session<'_> {

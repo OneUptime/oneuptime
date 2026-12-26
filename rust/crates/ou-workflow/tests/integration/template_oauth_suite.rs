@@ -97,7 +97,7 @@ async fn run(
             ],
             edges: vec![WorkflowEdge {
                 source_node_id: "t1".to_string(),
-                source_port_id: "out".to_string(),
+                source_port_id: "success".to_string(),
                 target_node_id: "call".to_string(),
             }],
         },
@@ -125,7 +125,10 @@ async fn run(
 fn token_seen(run: &WorkflowLogRecord) -> Option<(Value, Value)> {
     let step = run.step_trace.iter().find(|step| step.node_id == "call")?;
     let seen = &step.return_values["returnValue"];
-    Some((seen["isCached"].clone(), seen["isFresh"].clone()))
+    Some((
+        seen["isCached"].clone().into(),
+        seen["isFresh"].clone().into(),
+    ))
 }
 
 #[tokio::test]
@@ -170,9 +173,18 @@ async fn the_step_fails_when_no_token_will_do() -> Result<(), Box<dyn std::error
     )
     .await?;
     assert_eq!(run.workflow_status, WorkflowStatus::Error);
-    assert!(run.logs.contains(&format!(
+    let why = format!(
         "Could not get an OAuth 2.0 access token for {{{{local.variables.tok}}}}: {REFUSAL}"
-    )));
-    assert_eq!(token_seen(&run), None);
+    );
+    // The step is in the run's trace as the one that failed, although it never started.
+    let step = run.step_trace.last().ok_or("no step")?;
+    assert_eq!(
+        (step.node_id.as_str(), step.status.as_str()),
+        ("call", "Error")
+    );
+    assert_eq!(step.error_message.as_deref(), Some(why.as_str()));
+    assert_eq!(step.arguments, json!({}));
+    assert_eq!(run.step_trace.run_error_message, None);
+    assert!(run.logs.ends_with(&why), "{}", run.logs);
     Ok(())
 }

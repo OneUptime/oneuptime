@@ -17,6 +17,7 @@ use serde_json::{json, Map, Value};
 use crate::approval_cards::fit_text_to_length;
 use crate::egress_target::allowed_server_addresses;
 use crate::live_integration::{optional_str, required_str};
+use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
 /// How long the mail server may take to connect, to greet, and to answer.
@@ -38,7 +39,7 @@ impl EmailSender<'_> {
     pub(crate) async fn send(
         &self,
         args: &Map<String, Value>,
-        logs: &mut Vec<String>,
+        logs: &mut StepLog,
     ) -> Result<Value, WorkflowError> {
         let to = required_str(args, &["to", "toEmail"])?;
         let from = required_str(args, &["from", "fromEmail"])?;

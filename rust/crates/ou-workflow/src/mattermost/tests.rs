@@ -15,6 +15,7 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
 use super::*;
+use crate::step_log::StepLog;
 use crate::test_step_context::{StaticDns, StepHarness, TEST_HOST};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -465,7 +466,7 @@ async fn a_message_is_posted_as_mattermost_takes_it() -> TestResult {
         ),
     ];
     for (args, _, line) in &messages {
-        harness.logs.clear();
+        harness.logs = StepLog::default();
         let ran = run(&mut harness, args.clone()).await?;
         assert_eq!(ran, ("success".to_string(), json!({})));
         assert_eq!(harness.logs, vec![line.to_string()]);
@@ -907,7 +908,7 @@ async fn nothing_the_step_says_gives_the_webhook_away() -> TestResult {
     assert!(returned
         .iter()
         .any(|said| said.contains("Cannot POST [webhook URL]")));
-    for said in returned.iter().chain(&harness.logs) {
+    for said in returned.iter().chain(harness.logs.iter()) {
         assert!(!said.contains(HOOK_ID), "{said}");
     }
     Ok(())

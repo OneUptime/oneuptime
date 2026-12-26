@@ -55,6 +55,12 @@ export interface ServerCatalogArgument {
   notRequiredWhen?: ArgumentNotRequiredWhen | undefined;
 }
 
+export interface ServerCatalogPort {
+  id: string;
+  title: string;
+  description: string;
+}
+
 export interface ServerCatalogComponent {
   id: string;
   title: string;
@@ -64,7 +70,7 @@ export interface ServerCatalogComponent {
   tableName?: string | undefined;
   arguments: Array<ServerCatalogArgument>;
   returnValues: Array<{ id: string; name: string; type: string }>;
-  outPorts: Array<{ id: string; title: string }>;
+  outPorts: Array<ServerCatalogPort>;
 }
 
 export interface ComponentCatalogForServer {
@@ -128,8 +134,12 @@ const toServerComponent: ToServerComponentFunction = (
       },
     ),
     outPorts: (component.outPorts || []).map(
-      (port: Port): { id: string; title: string } => {
-        return { id: port.id, title: port.title };
+      (port: Port): ServerCatalogPort => {
+        return {
+          id: port.id,
+          title: port.title,
+          description: port.description,
+        };
       },
     ),
   };
