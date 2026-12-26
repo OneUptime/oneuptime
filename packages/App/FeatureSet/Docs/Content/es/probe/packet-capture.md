@@ -51,7 +51,7 @@ Quien ejecuta la sonda activa las capturas donde la sonda se ejecuta: el panel n
 | Red del host | Permite a la sonda ver las propias interfaces del host y un puerto replicado. Sin ella, la sonda solo ve la red de su contenedor. |
 | La capacidad `NET_RAW` | Permite capturar a tcpdump. Docker la concede por defecto. El estándar Pod Security «restricted» de Kubernetes la quita, así que añádela. |
 
-The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
+La imagen oficial de la sonda se ejecuta como un usuario distinto de root (`65532`) y pasa `NET_RAW` a `tcpdump`, así que el contenedor no necesita root. Con una versión de Docker anterior a la 26, omite `no-new-privileges`: priva de la capacidad a cualquier usuario que no sea root.
 
 :::tabs
 @tab Docker
@@ -212,7 +212,7 @@ La sonda se ejecuta sin `PROBE_PACKET_CAPTURE_ENABLED=true`. Reiníciala con los
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump no pudo abrir la interfaz. Da al contenedor de la sonda la capacidad `NET_RAW`: `--cap-add NET_RAW` con Docker, `cap_add` con Docker Compose, `securityContext.capabilities.add` con Kubernetes.
 
-If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
+Si el contenedor tiene la capacidad y la captura sigue fallando, la capacidad no llega a la sonda: su imagen es anterior a la versión 18.8, o `no-new-privileges` la retiene con una versión de Docker anterior a la 26. Actualiza la imagen y omite `no-new-privileges`, o ejecuta también el contenedor como root (`--user root` con Docker, `user: root` con Docker Compose, `securityContext.runAsUser: 0` con Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

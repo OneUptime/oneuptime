@@ -314,16 +314,16 @@ volumes:
 ```
 :::
 
-## What a probe needs to ping
+## 프로브가 핑을 보내는 데 필요한 것
 
-The probe's image runs as user `65532`, not as root. Docker, and Kubernetes with most container runtimes, give a container the `NET_RAW` capability, and the image hands it on to `ping`, network discovery and packet captures. A probe started with one of the commands above needs nothing more.
+프로브 이미지는 root가 아니라 사용자 `65532`로 실행됩니다. Docker와, 대부분의 컨테이너 런타임을 쓰는 Kubernetes는 컨테이너에 `NET_RAW` 권한을 주고, 이미지는 이를 `ping`, 네트워크 검색, 패킷 캡처에 넘겨줍니다. 위의 명령 중 하나로 시작한 프로브에는 더 필요한 것이 없습니다.
 
-A probe that cannot ping says so on its page, under **Self-Checks**, with the reason. It needs one of these:
+핑을 보낼 수 없는 프로브는 자기 페이지의 **자체 검사**에 이유와 함께 그 사실을 표시합니다. 다음 중 하나가 필요합니다.
 
-- **The `NET_RAW` capability.** Add it with `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose or `securityContext.capabilities.add` in Kubernetes. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
-- **A `net.ipv4.ping_group_range` that includes its user.** With host networking the host's value counts: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes, set it under `securityContext.sysctls` of the probe's pod. This is enough for Ping and IP monitors and for discovery, not for packet captures.
+- **`NET_RAW` 권한.** Docker에서는 `--cap-add NET_RAW`, Docker Compose에서는 `cap_add`, Kubernetes에서는 `securityContext.capabilities.add`로 추가하세요. 26 이전의 Docker 릴리스에서는 `no-new-privileges`를 빼세요. 이 옵션은 root가 아닌 모든 사용자에게서 이 권한을 막습니다.
+- **프로브의 사용자를 포함하는 `net.ipv4.ping_group_range`.** 호스트 네트워킹에서는 호스트의 값이 적용됩니다: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. Kubernetes에서는 프로브 포드의 `securityContext.sysctls`에서 설정하세요. Ping 및 IP 모니터와 검색에는 이것으로 충분하지만 패킷 캡처에는 충분하지 않습니다.
 
-A receiver on a port below 1024, such as UDP 162 for SNMP traps, needs the `NET_BIND_SERVICE` capability in the same way, or a `net.ipv4.ip_unprivileged_port_start` no higher than the port.
+SNMP 트랩용 UDP 162처럼 1024보다 낮은 포트의 수신기에는 같은 방식으로 `NET_BIND_SERVICE` 권한이 필요하거나, 그 포트보다 높지 않은 `net.ipv4.ip_unprivileged_port_start`가 필요합니다.
 
 ## 프로브 업데이트
 
