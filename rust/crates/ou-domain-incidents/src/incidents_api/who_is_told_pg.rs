@@ -9,7 +9,7 @@
 //! `MonitorGroup` existence/name/counts.
 
 use super::who_is_told_serialize::{
-    collect_readable_ids, find_readable_ids_via_pg, serialize_break, serialize_channels,
+    collect_readable_ids, find_readable_ids_via_pg, serialize_breaks, serialize_channels,
     serialize_criteria, CardSerializationAcc, ReadableIdInputs, ReadableIdSets, SerializeCtx,
 };
 use super::*;
@@ -165,7 +165,7 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
         dependencies: &dependencies,
         maintenance_windows: &maintenance_windows,
     })
-    .await;
+    .await?;
 
     let mut acc = CardSerializationAcc::default();
     let mut criteria_json = Vec::with_capacity(card.criteria.len());
@@ -195,7 +195,8 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
     let deps_json: Vec<Value> = dependencies
         .iter()
         .map(|dep| {
-            let name = if readable.can_read("Monitor", &dep.monitor_id) {
+            let may_read = readable.can_read("Monitor", &dep.monitor_id);
+            let name = if may_read {
                 dep.monitor_name.as_str()
             } else {
                 ""
@@ -203,8 +204,8 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
             let mut obj = Map::new();
             obj.insert("monitorId".to_string(), json!(dep.monitor_id));
             obj.insert("monitorName".to_string(), json!(name));
-            if let Some(ref st) = dep.current_status_name {
-                obj.insert("currentStatusName".to_string(), json!(st));
+            if let Some(status) = dep.current_status_name.as_deref().filter(|_| may_read) {
+                obj.insert("currentStatusName".to_string(), json!(status));
             }
             obj.insert(
                 "isCurrentlySuppressing".to_string(),
@@ -239,12 +240,7 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
         .collect();
     let has_ongoing_maintenance = maintenance_windows.iter().any(|m| m.is_ongoing);
 
-    let breaks_json: Vec<Value> = card
-        .chain
-        .breaks
-        .iter()
-        .map(|b| serialize_break(b, &readable))
-        .collect();
+    let breaks_json = serialize_breaks(&card, &hidden, &readable);
 
     let mut status_page_ids: Vec<String> = status_pages.iter().map(|p| p.id.clone()).collect();
     if status_page_ids.is_empty() {
@@ -331,7 +327,7 @@ pub(super) async fn resolve_monitor_group_who_is_told_pg(
     .map_err(|e| DomainError::Internal(format!("Could not read monitor group resources: {e}")))?;
 
     let readable_monitor_ids = if MONITOR_READ.is_held(props, project_id) {
-        find_readable_ids_via_pg(state, props, project_id, "Monitor", &all_monitor_ids).await
+        find_readable_ids_via_pg(state, props, project_id, "Monitor", &all_monitor_ids).await?
     } else {
         HashSet::new()
     };

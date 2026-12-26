@@ -531,6 +531,7 @@ async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() ->
     w.policy(0).await?;
     w.schedule(&[ADMIN]).await?;
     w.readiness(MEMBER).await?;
+    w.drill_monitor(&[POLICY]).await?;
     let range = json!({ "startsAt": t0() - Duration::days(1), "endsAt": t0() });
     let (status, body) = w
         .post(
