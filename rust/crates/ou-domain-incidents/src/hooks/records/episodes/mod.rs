@@ -677,7 +677,7 @@ impl EpisodeHooks {
         };
         let is_incident = self.episode == EpisodeRecord::Incident;
         let count =
-            sync_episode_count_and_templates(pool, is_incident, project_id, episode_id, true).await;
+            sync_episode_count_and_templates(pool, is_incident, project_id, episode_id).await;
         let count = left.or_left(
             count.map(Some),
             None,

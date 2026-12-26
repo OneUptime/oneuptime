@@ -1,7 +1,7 @@
-//! The updates that a create writes in its own transaction ([`OnCreate::updates`]): the record and
-//! all of them are written, or nothing is. The checks and the hooks of each run where they run in
-//! an update of its own: those before the write before the record is written, those after it once
-//! both are.
+//! The updates that a create or a delete writes in its own transaction (`OnCreate::updates`,
+//! `OnDelete::updates`): all of it is written, or nothing is. The checks and the hooks of each run
+//! where they run in an update of its own: those before the write before the record is written or
+//! deleted, those after it once both are.
 
 use super::write::UpdateToWrite;
 use super::*;
@@ -11,8 +11,8 @@ use crate::props::DbError;
 use ou_schema_ir::PgTableDescriptor;
 use std::borrow::Cow;
 
-/// One of the updates that go with a create, checked and ready to write.
-pub(super) struct UpdateWithCreate<'a> {
+/// One of the updates that go with a create or a delete, checked and ready to write.
+pub(super) struct UpdateWithWrite<'a> {
     ctx: HookContext<'a>,
     /// The hooks of its table, which hear of a failure whatever its props say.
     hooks: Option<&'a dyn ModelHooks>,
@@ -23,12 +23,12 @@ pub(super) struct UpdateWithCreate<'a> {
 }
 
 impl PgService {
-    /// Runs what comes before the write of each of the updates that go with a create. One that is
-    /// refused refuses the create; one without a row to write is left out.
-    pub(super) async fn begin_updates_with_create(
+    /// Runs what comes before the write of each of the updates that go with a create or a delete.
+    /// One that is refused refuses that too; one without a row to write is left out.
+    pub(super) async fn begin_updates_with_write(
         &self,
         updates: Vec<(&'static PgTableDescriptor, UpdateBy)>,
-    ) -> Result<Vec<UpdateWithCreate<'_>>, DbError> {
+    ) -> Result<Vec<UpdateWithWrite<'_>>, DbError> {
         let mut begun = Vec::with_capacity(updates.len());
         for (table, update_by) in updates {
             let ctx = HookContext {
@@ -38,10 +38,10 @@ impl PgService {
             let hooks = self.hooks_for(table.table_name);
             let mut handed_back = None;
             let ready =
-                boxed(|| self.begin_update_with_create(ctx, hooks, update_by, &mut handed_back));
+                boxed(|| self.begin_update_with_write(ctx, hooks, update_by, &mut handed_back));
             match (ready.await, handed_back) {
                 (Ok(Some((to_write, statements))), Some(on_update)) => {
-                    begun.push(UpdateWithCreate {
+                    begun.push(UpdateWithWrite {
                         ctx,
                         hooks,
                         on_update,
@@ -65,7 +65,7 @@ impl PgService {
         Ok(begun)
     }
 
-    async fn begin_update_with_create(
+    async fn begin_update_with_write(
         &self,
         ctx: HookContext<'_>,
         hooks: Option<&dyn ModelHooks>,
@@ -90,9 +90,10 @@ impl PgService {
         Ok(Some((to_write, statements)))
     }
 
-    /// Tells the hooks of the updates of a create that failed that nothing of them is written.
+    /// Tells the hooks of the updates of a create or a delete that failed that nothing of them is
+    /// written.
     pub(super) async fn tell_updates_failed(
-        updates: Vec<UpdateWithCreate<'_>>,
+        updates: Vec<UpdateWithWrite<'_>>,
         error: &DbError,
         statement: FailedStatement,
     ) {
@@ -105,17 +106,17 @@ impl PgService {
         }
     }
 
-    /// Does what follows the updates of a create once they are written: `written` holds how many
-    /// rows each of their statements wrote. What fails is logged: the record and the updates are
-    /// saved, and what else follows on them is not kept from it.
-    pub(super) async fn finish_updates_with_create(
+    /// Does what follows the updates of a create or a delete once they are written: `written` holds
+    /// how many rows each of their statements wrote. What fails is logged: all of it is written, and
+    /// what else follows on it is not kept from it.
+    pub(super) async fn finish_updates_with_write(
         &self,
-        updates: Vec<UpdateWithCreate<'_>>,
+        updates: Vec<UpdateWithWrite<'_>>,
         written: Vec<u64>,
     ) {
         let mut written = written.into_iter();
         for update in updates {
-            let UpdateWithCreate {
+            let UpdateWithWrite {
                 ctx,
                 hooks,
                 mut on_update,
@@ -138,7 +139,7 @@ impl PgService {
                 tracing::error!(
                     table = ctx.table.table_name,
                     %error,
-                    "what follows on an update that was written with a new record failed"
+                    "what follows on an update that went with a create or a delete failed"
                 );
                 let step = FailedStatement::AROUND_WRITE;
                 hooks

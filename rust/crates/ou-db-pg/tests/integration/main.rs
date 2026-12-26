@@ -66,7 +66,7 @@ mod switches_as_stored;
 mod tls;
 mod typed_columns;
 mod unique_names;
-mod updates_with_create_live;
+mod updates_with_write_live;
 mod values_in_filters;
 mod who_made_it;
 mod workflow_changes;

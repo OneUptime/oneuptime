@@ -523,10 +523,8 @@ impl ModelHooks for RecordHooks {
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
         let mut select = match self.record {
-            Record::Incident => {
-                columns(&["_id", "projectId", "incidentEpisodeId", "holdsMonitors"])
-            }
-            Record::Alert => columns(&["_id", "projectId", "alertEpisodeId"]),
+            Record::Incident => columns(&["_id", "projectId", "holdsMonitors"]),
+            Record::Alert => columns(&["_id", "projectId"]),
         };
         if self.record == Record::Incident {
             select.insert("monitors".to_string(), json!({"_id": true}));
@@ -536,53 +534,33 @@ impl ModelHooks for RecordHooks {
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
 
-        let mut episodes: HashSet<(Uuid, Uuid)> = HashSet::new();
-        let episode_of = |row: &PgRow, column: &str| {
-            let project_id = Uuid::parse_str(&id_of(row, "projectId")).ok()?;
-            Some((project_id, Uuid::parse_str(&id_of(row, column)).ok()?))
-        };
-        let (ep_col, member_table, member_rec_col, member_ep_col) = match self.record {
-            Record::Incident => (
-                "incidentEpisodeId",
-                "IncidentEpisodeMember",
-                "incidentId",
-                "incidentEpisodeId",
-            ),
-            Record::Alert => (
-                "alertEpisodeId",
-                "AlertEpisodeMember",
-                "alertId",
-                "alertEpisodeId",
-            ),
-        };
-        let mut rec_ids: Vec<String> = Vec::new();
-        for row in &rows {
-            let rid = id_of(row, "_id");
-            if !rid.is_empty() {
-                rec_ids.push(rid);
-            }
-            episodes.extend(episode_of(row, ep_col));
-        }
-        if !rec_ids.is_empty() {
-            let member_rows = find_rows(
-                ctx,
-                member_table,
-                object([(
-                    member_rec_col,
-                    json!({"_type": "Includes", "value": rec_ids}),
-                )]),
-                columns(&["projectId", member_ep_col]),
-                None,
-                super::super::LIMIT_PER_PROJECT,
-            )
-            .await?;
-            episodes.extend((member_rows.iter()).filter_map(|m| episode_of(m, member_ep_col)));
+        let ids = rows.iter().map(|row| Uuid::parse_str(&id_of(row, "_id")));
+        let ids: Vec<Uuid> = ids.filter_map(Result::ok).collect();
+        let is_incident = self.record == Record::Incident;
+        let counted =
+            (self.postgres.as_ref()).map(|_| Arc::new(CountedWithout::deleted(is_incident, ids)));
+        if let Some(counted) = &counted {
+            delete_by.reads.push(counted.clone());
         }
 
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(RecordDeleteCarry { rows, episodes }),
+            CarryForward::new(RecordDeleteCarry { rows, counted }),
         ))
+    }
+
+    /// The workflows of the episodes that count one less hear of a delete for good, too.
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let carried = on_delete.carry_forward.take::<RecordDeleteCarry>();
+        if let Some(counted) = carried.and_then(|carry| carry.counted) {
+            counted.tell().await;
+        }
+        Ok(())
     }
 
     async fn on_delete_success(
@@ -668,8 +646,8 @@ impl ModelHooks for RecordHooks {
             }
         }
 
-        // 2. Soft-delete orphaned episode members, recount affected episodes, and cancel active
-        //    on-call runs triggered by the deleted incidents/alerts.
+        // 2. Soft-delete orphaned episode members, tell of the episodes counted again without them,
+        //    and cancel active on-call runs triggered by the deleted incidents/alerts.
         if let Some(ref pool) = self.postgres {
             let (member_table, member_rec_col, run_col, noun) = match self.record {
                 Record::Incident => (
@@ -703,34 +681,15 @@ impl ModelHooks for RecordHooks {
             }
 
             // Their episodes, counted again without them (`findEpisodesOfIncidents`).
-            let is_incident = self.record == Record::Incident;
-            for &(project_id, episode_id) in carried.iter().flat_map(|carry| &carry.episodes) {
-                let counted = sync_episode_count_and_templates(
-                    pool,
-                    is_incident,
-                    project_id,
-                    episode_id,
-                    false,
-                );
-                if let Err(err) = counted.await {
-                    tracing::error!(
-                        episode_id = %episode_id,
-                        error = %err,
-                        "Failed to recount episode after member record deletion"
-                    );
+            let counted = carried.as_ref().and_then(|carry| carry.counted.as_ref());
+            if let Some(counted) = counted {
+                for episode in counted.tell().await {
+                    // Its title may say how many it has.
+                    self.feeds
+                        .workspace_messaging
+                        .refresh_channel_topic(&episode)
+                        .await;
                 }
-                let kind = if is_incident {
-                    WorkspaceEventType::IncidentEpisode
-                } else {
-                    WorkspaceEventType::AlertEpisode
-                };
-                let episode =
-                    WorkspaceRecord::new(project_id.to_string(), kind, episode_id.to_string());
-                // Its title may say how many it has.
-                self.feeds
-                    .workspace_messaging
-                    .refresh_channel_topic(&episode)
-                    .await;
             }
 
             cancel_active_on_call_runs_for_records(pool, run_col, deleted_ids, noun).await;

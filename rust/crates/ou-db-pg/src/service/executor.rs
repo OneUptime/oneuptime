@@ -215,11 +215,24 @@ pub struct DeleteExecRequest {
     pub props: InteractionProps,
     /// The jobs that go with the delete, queued in the same transaction once a row is deleted.
     pub jobs: Vec<JobWithRecord>,
-    /// What is found out about other rows in the same transaction.
+    /// What is found out about other rows, or written of them, in the same transaction. The
+    /// in-memory executor has no transaction, and leaves it.
     pub reads: Vec<Arc<dyn ReadsWithDelete>>,
+    /// The updates that go with the delete, written in the same transaction once a row is deleted.
+    pub updates: Vec<UpdateExecRequest>,
     /// The entries of the audit log that tell of it, queued in the same transaction once a row is
     /// deleted. The in-memory executor leaves them.
     pub entries: Vec<JobWithRecord>,
+}
+
+/// What a delete did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteExecResult {
+    /// How many rows it deleted.
+    pub deleted: u64,
+    /// How many rows each of the updates that went with it wrote, in their order: nothing where no
+    /// row was deleted.
+    pub updated: Vec<u64>,
 }
 
 /// The list [`PgExecutor::lock_list`] holds for a move: the rows of `table`, not deleted, that hold
@@ -371,8 +384,8 @@ pub trait PgExecutor: Send + Sync {
     async fn insert(&self, req: &InsertExecRequest) -> Result<InsertExecResult, DbError>;
     /// Executes an `UPDATE` (plus optional M2M replacements / `ListChanges` diffs), returning affected count.
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError>;
-    /// Executes a `DELETE`, returning affected count.
-    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError>;
+    /// Executes a `DELETE`, with the updates that go with it: all of it is written, or none.
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<DeleteExecResult, DbError>;
     /// Holds every row of one list for a move (Node's `ContiguousOrder.moveWithinTransaction`): in
     /// one transaction, the rows locked in id order and read as they are once the lock is had,
     /// until the move is written ([`LockedList::write`]) or the guard is dropped. Two moves of one
@@ -974,10 +987,13 @@ async fn stored_columns(
     }
 }
 
-/// Deletes on `tx`, and answers how many rows it deleted: with what is found out about other rows
-/// before and after, and with the jobs that go with it once a row is deleted.
-async fn delete_in(tx: &mut TimedTransaction, req: &DeleteExecRequest) -> Result<u64, DbError> {
-    let (table, reads, jobs) = (req.table, req.reads.clone(), req.jobs.clone());
+/// Deletes on `tx`: with what is found out about other rows before and after, and with the updates
+/// and the jobs that go with it once a row is deleted.
+async fn delete_in(
+    tx: &mut TimedTransaction,
+    req: &DeleteExecRequest,
+) -> Result<DeleteExecResult, DbError> {
+    let (table, reads) = (req.table, req.reads.clone());
     let (sql, params) = (req.compiled.sql.clone(), req.compiled.params.clone());
     let refused =
         move |e: sqlx::Error| PostgresErrorTranslator::translate_sqlx(&e, Some(table.table_name));
@@ -990,8 +1006,24 @@ async fn delete_in(tx: &mut TimedTransaction, req: &DeleteExecRequest) -> Result
                 let deleted = bind_sqlx_params(sqlx::query(compiled_sql(&sql)), &params)
                     .execute(&mut *conn)
                     .await
-                    .map_err(refused)?
-                    .rows_affected();
+                    .map_err(refused)?;
+                Ok(deleted.rows_affected())
+            }
+            .await;
+            Ok(deleted)
+        })
+    });
+    let deleted = deleted.await.map_err(database_error)??;
+    let mut updated = Vec::new();
+    if deleted > 0 {
+        for update in &req.updates {
+            updated.push(update_in(tx, update).await?);
+        }
+    }
+    let (reads, jobs) = (req.reads.clone(), req.jobs.clone());
+    let followed = tx.run(move |conn| {
+        Box::pin(async move {
+            let followed: Result<(), DbError> = async {
                 for read in &reads {
                     read.after(conn).await?;
                 }
@@ -1000,13 +1032,14 @@ async fn delete_in(tx: &mut TimedTransaction, req: &DeleteExecRequest) -> Result
                         job.queue_on(conn).await.map_err(refused)?;
                     }
                 }
-                Ok(deleted)
+                Ok(())
             }
             .await;
-            Ok(deleted)
+            Ok(followed)
         })
     });
-    deleted.await.map_err(database_error)?
+    followed.await.map_err(database_error)??;
+    Ok(DeleteExecResult { deleted, updated })
 }
 
 /// Queues the entries of the audit log that tell of a change, in the transaction that writes it.
@@ -1381,11 +1414,15 @@ impl PgExecutor for SqlxPgExecutor {
         Ok(written)
     }
 
-    async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
+    async fn delete(&self, req: &DeleteExecRequest) -> Result<DeleteExecResult, DbError> {
         let refused = |e: sqlx::Error| {
             PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
         };
-        if req.jobs.is_empty() && req.reads.is_empty() && req.entries.is_empty() {
+        let goes_alone = req.jobs.is_empty()
+            && req.reads.is_empty()
+            && req.updates.is_empty()
+            && req.entries.is_empty();
+        if goes_alone {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
             let deleted = self.primary.execute_with(move |conn| {
@@ -1395,16 +1432,19 @@ impl PgExecutor for SqlxPgExecutor {
                         .await
                 })
             });
-            return Ok(deleted.await.map_err(refused)?.rows_affected());
+            return Ok(DeleteExecResult {
+                deleted: deleted.await.map_err(refused)?.rows_affected(),
+                updated: Vec::new(),
+            });
         }
         // Dropped on an error, which ends it at once: none of its locks outlives a failed delete.
         let mut tx = self.primary.begin().await.map_err(database_error)?;
-        let deleted = delete_in(&mut tx, req).await?;
-        if deleted > 0 {
+        let written = delete_in(&mut tx, req).await?;
+        if written.deleted > 0 {
             queue_entries(&mut tx, &req.entries).await?;
         }
         tx.commit().await.map_err(refused)?;
-        Ok(deleted)
+        Ok(written)
     }
 
     async fn lock_list<'a>(

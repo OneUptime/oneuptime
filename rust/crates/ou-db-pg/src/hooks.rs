@@ -308,7 +308,8 @@ pub struct DeleteBy {
     /// Jobs that go with the delete: queued in the transaction that deletes the rows, where it
     /// finds any. Only server code / hooks set them.
     pub jobs: Vec<JobWithRecord>,
-    /// What a hook finds out about other rows in the transaction that deletes the rows.
+    /// What a hook finds out about other rows, or writes of them, in the transaction that deletes
+    /// the rows.
     pub reads: Vec<Arc<dyn ReadsWithDelete>>,
 }
 
@@ -539,6 +540,11 @@ pub struct OnDelete {
     pub delete_by: DeleteBy,
     /// What the hook hands on to the delete's later hooks.
     pub carry_forward: CarryForward,
+    /// Updates to write in the transaction that deletes the rows, once one is deleted, which
+    /// `on_before_delete` sets: the rows go and all of them are written, or nothing is. The checks
+    /// and hooks of each run as [`PgService::update_by`] runs them, those after its write before
+    /// `on_delete_success`.
+    pub updates: Vec<(&'static PgTableDescriptor, UpdateBy)>,
 }
 
 impl OnDelete {
@@ -552,6 +558,7 @@ impl OnDelete {
         Self {
             delete_by,
             carry_forward,
+            updates: Vec::new(),
         }
     }
 }
@@ -1458,13 +1465,17 @@ impl ModelHooks for Layered {
         delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
         let base = self.base.on_before_delete(ctx, delete_by).await?;
-        let mut on_delete = self.own.on_before_delete(ctx, base.delete_by).await?;
-        let own = std::mem::take(&mut on_delete.carry_forward);
-        on_delete.carry_forward = CarryForward::new(Carried {
-            base: base.carry_forward,
-            own,
-        });
-        Ok(on_delete)
+        let own = self.own.on_before_delete(ctx, base.delete_by).await?;
+        let mut updates = base.updates;
+        updates.extend(own.updates);
+        Ok(OnDelete {
+            delete_by: own.delete_by,
+            carry_forward: CarryForward::new(Carried {
+                base: base.carry_forward,
+                own: own.carry_forward,
+            }),
+            updates,
+        })
     }
 
     async fn on_delete_success(

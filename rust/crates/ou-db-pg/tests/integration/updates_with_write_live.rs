@@ -1,13 +1,13 @@
-//! Updates that go with a create ([`OnCreate::updates`]), and the server's own writes that do
-//! ([`CreateBy::writes`]), over a real PostgreSQL (`OU_TEST_PG_URL`): the record and all of them are
-//! written, or nothing is.
+//! Updates that go with a create or a delete ([`OnCreate::updates`], [`OnDelete::updates`]), and
+//! the server's own writes that go with a create ([`CreateBy::writes`]), over a real PostgreSQL
+//! (`OU_TEST_PG_URL`): all of it is written, or nothing is.
 
 use async_trait::async_trait;
 use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{
-    CreateBy, DbError, FailedStatement, HookContext, InteractionProps, ModelHooks, OnCreate,
-    OnUpdate, PgHookRegistry, PgRow, PgService, PgServiceConfig, RecordingAuditEmitter,
-    SqlxPgExecutor, UpdateBy,
+    CreateBy, DbError, DeleteBy, FailedStatement, HookContext, InteractionProps, ModelHooks,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    RecordingAuditEmitter, SqlxPgExecutor, UpdateBy,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
@@ -32,27 +32,32 @@ fn row(value: Value) -> PgRow {
     value.as_object().cloned().unwrap_or_default()
 }
 
-/// A team's hooks: a new team says in the last one, and in its project, that it came after it.
+/// A team's hooks: the last team, and the project, say which team came after it, and that one is
+/// gone.
 struct TeamHooks(Log);
+
+/// The last team and the project say `name`.
+fn say(name: &Value) -> Result<Vec<(&'static PgTableDescriptor, UpdateBy)>, DbError> {
+    let root = InteractionProps::root();
+    let followed = row(json!({ "description": name }));
+    let renamed = row(json!({ "name": name }));
+    Ok(vec![
+        (
+            table("Team")?,
+            UpdateBy::by_id(LAST_TEAM, followed, root.clone()),
+        ),
+        (table("Project")?, UpdateBy::by_id(PROJECT, renamed, root)),
+    ])
+}
 
 #[async_trait]
 impl ModelHooks for TeamHooks {
     async fn on_create_permitted(
         &self,
-        ctx: HookContext<'_>,
+        _ctx: HookContext<'_>,
         on_create: &mut OnCreate,
     ) -> Result<(), DbError> {
-        let name = on_create.create_by.data.get("name").cloned();
-        let root = InteractionProps::root();
-        let followed = row(json!({ "description": name }));
-        let renamed = row(json!({ "name": name }));
-        on_create.updates = vec![
-            (
-                ctx.table,
-                UpdateBy::by_id(LAST_TEAM, followed, root.clone()),
-            ),
-            (table("Project")?, UpdateBy::by_id(PROJECT, renamed, root)),
-        ];
+        on_create.updates = say(&on_create.create_by.data["name"])?;
         Ok(())
     }
 
@@ -74,6 +79,38 @@ impl ModelHooks for TeamHooks {
         statement: FailedStatement,
     ) {
         let log = format!("team failed: {:?}", statement.failed_step);
+        self.0.lock().push(log);
+    }
+
+    async fn on_before_delete(
+        &self,
+        _ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let mut on_delete = OnDelete::new(delete_by);
+        on_delete.updates = say(&json!("One is gone"))?;
+        Ok(on_delete)
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let log = format!("teams deleted: {}", deleted_ids.len());
+        self.0.lock().push(log);
+        Ok(())
+    }
+
+    async fn on_delete_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        _on_delete: Option<&mut OnDelete>,
+        statement: FailedStatement,
+    ) {
+        let log = format!("team stays: {:?}", statement.failed_step);
         self.0.lock().push(log);
     }
 }
@@ -202,6 +239,20 @@ impl World {
         created.await.map(|created| created.record)
     }
 
+    async fn delete_team(&self, team: Uuid) -> Result<u64, DbError> {
+        let delete_by = DeleteBy::by_id(team, InteractionProps::root());
+        self.service.delete_by(table("Team")?, delete_by).await
+    }
+
+    /// Lets go of what [`Self::fail_next`] set.
+    async fn let_go(&self, table: &str) -> Result<(), sqlx::Error> {
+        let sql = format!(r#"DROP TRIGGER fail_once ON "{table}""#);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+    }
+
     /// The names of the teams, what the last one's description says, and the project's name.
     async fn stands(&self) -> Result<(Vec<String>, Option<String>, String), sqlx::Error> {
         let teams = sqlx::query_scalar(r#"SELECT name FROM "Team" ORDER BY name"#);
@@ -264,11 +315,7 @@ async fn a_record_and_the_updates_that_go_with_it_are_written_together_or_not_at
         let project_failed = "project failed: Write, handed back: true";
         assert_eq!(heard, [project_failed, "team failed: Write"]);
         assert!(world.audit.events().is_empty() && world.audit.updates().is_empty());
-        // The trigger is let go of before the next one is set.
-        let drop = format!(r#"DROP TRIGGER fail_once ON "{table}""#);
-        sqlx::raw_sql(sqlx::AssertSqlSafe(drop))
-            .execute(&world.pool)
-            .await?;
+        world.let_go(table).await?;
     }
 
     // The same create goes through at the next try, and what follows on each write runs once, the
@@ -362,5 +409,57 @@ async fn an_update_that_is_refused_refuses_the_create_and_one_that_fails_later_d
             "team created"
         ]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_delete_and_the_updates_that_go_with_it_are_written_together_or_not_at_all() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool).await?;
+    let team = world.create_team("SRE").await?;
+    let team = Uuid::parse_str(team["_id"].as_str().unwrap_or_default())?;
+    let as_before = after(&["Last", "SRE"], "SRE");
+    world.log.lock().clear();
+    let told = || (world.audit.events().len(), world.audit.updates().len());
+    let told_before = told();
+
+    // The delete itself fails, then each update: the team stays, and nothing is written.
+    for (table, operation) in [
+        ("Team", "DELETE"),
+        ("Team", "UPDATE"),
+        ("Project", "UPDATE"),
+    ] {
+        world.fail_next(table, operation).await?;
+        let failed = world.delete_team(team).await;
+        assert!(
+            matches!(&failed, Err(error) if error.to_string().contains("the write failed")),
+            "{table} {operation}: {failed:?}"
+        );
+        assert_eq!(world.stands().await?, as_before, "{table} {operation}");
+        let heard = std::mem::take(&mut *world.log.lock());
+        let project_failed = "project failed: Write, handed back: true";
+        assert_eq!(heard, [project_failed, "team stays: Write"]);
+        assert_eq!(told(), told_before);
+        world.let_go(table).await?;
+    }
+
+    // The same delete goes through at the next try, and what follows on each write runs once, the
+    // updates' before the delete's own.
+    assert_eq!(world.delete_team(team).await?, 1);
+    assert_eq!(world.stands().await?, after(&["Last"], "One is gone"));
+    let heard = std::mem::take(&mut *world.log.lock());
+    assert_eq!(heard, ["project updated: true", "teams deleted: 1"]);
+    let (deleted, updated) = told_before;
+    assert_eq!(told(), (deleted + 1, updated + 2));
+
+    // One that finds nothing to delete writes none of its updates.
+    sqlx::query(r#"UPDATE "Project" SET name = 'Acme'"#)
+        .execute(&world.pool)
+        .await?;
+    assert_eq!(world.delete_team(team).await?, 0);
+    let (_, _, project) = world.stands().await?;
+    assert_eq!(project, "Acme");
+    assert_eq!(told(), (deleted + 1, updated + 2));
     Ok(())
 }
