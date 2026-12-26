@@ -8,6 +8,7 @@ use ou_domain_platform::security_event_rows::project_retention_days;
 use ou_model_hooks::rum_application::{put_page_paths_right, SETTINGS_WITH_PAGE_PATHS};
 use ou_model_hooks::DashboardUrl;
 use ou_monitor::snmp_trap_routing::SnmpTrapHistory;
+use ou_monitor::telemetry_monitor::repair_former_telemetry_queries;
 use ou_telemetry::named_logs::NamedLogFiler;
 use ou_workers::ExecutorDeps;
 use serde_json::{Map, Value};
@@ -39,6 +40,15 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
             Some(record_actors::say_who_made_records(deps).await)
         }
         "Repair:ReplayPagePathsThatMatchNoPage" => Some(put_replay_page_paths_right(deps).await),
+        "Repair:TelemetryOfIncidentsAndAlerts" => {
+            let repaired = repair_former_telemetry_queries(&deps.pool).await;
+            Some(repaired.map_err(|error| error.to_string()).map(|records| {
+                tracing::info!(
+                    records,
+                    "Incidents and alerts show the telemetry of their check."
+                );
+            }))
+        }
         _ => None,
     }
 }

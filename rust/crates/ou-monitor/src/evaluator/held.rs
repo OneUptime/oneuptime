@@ -994,7 +994,11 @@ impl PgMonitorEvaluator {
             criteria_in_effect: criteria_in_effect.as_ref(),
             receiving_coverage: self.receiving_coverage.as_ref(),
         };
-        let (verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
+        let (mut verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
+        let window = judged_window.as_ref();
+        if let Some(window) = window.and_then(MonitorEvaluationWindow::in_words) {
+            verdict.name_window(&window);
+        }
         summary.judged_window = judged_window;
         if let Some(note) = skipped {
             let mut skipped_events =

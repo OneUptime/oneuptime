@@ -61,6 +61,17 @@ fn unit_scale(raw: &str) -> Option<(UnitFamily, f64)> {
     }
 }
 
+/// The unit a value in `unit` is reckoned in: seconds of any length of time, bytes of any size.
+pub(crate) fn unit_family_base(unit: &str) -> Option<&'static str> {
+    let (family, _) = unit_scale(unit)?;
+    Some(match family {
+        UnitFamily::Bytes => "B",
+        UnitFamily::Time => "sec",
+        UnitFamily::Percent => "%",
+        UnitFamily::Bits => "bit",
+    })
+}
+
 /// Converts `value` from `from_unit` to `to_unit` when both belong to the same unit family.
 /// Unknown or cross-family unit pairs pass `value` through unchanged.
 pub fn convert_metric_unit(value: f64, from_unit: Option<&str>, to_unit: Option<&str>) -> f64 {
@@ -186,6 +197,7 @@ impl MetricSeriesArrival {
 
 /// Minimum share of window duration spanned by data points before forecasting.
 const MINIMUM_HISTORY_SHARE: f64 = 0.5;
+const HOUR_IN_MS: f64 = 3_600_000.0;
 
 /// What a forecast follows the trend of, and how far.
 #[derive(Debug, Clone, Copy)]
@@ -207,9 +219,26 @@ pub struct MetricForecastInput<'a> {
     pub arrival: Option<MetricSeriesArrival>,
 }
 
-/// Evaluates `Forecast Above` / `Forecast Below`: whether the trend of the points is past the
+impl MetricForecastInput<'_> {
+    pub(crate) fn is_above(&self) -> bool {
+        self.filter_type == "Forecast Above"
+    }
+}
+
+/// The line through the data points of a series.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MetricTrend {
+    /// Where it is at the end of the window.
+    pub current: f64,
+    /// Where it is at the end of the horizon.
+    pub projected: f64,
+    /// How much it rises in an hour: below 0 when it falls.
+    pub per_hour: f64,
+}
+
+/// Evaluates `Forecast Above` / `Forecast Below`: the trend of the points when it is past the
 /// threshold at the end of the horizon.
-pub fn evaluate_metric_forecast(subject: &str, input: &MetricForecastInput<'_>) -> Option<String> {
+pub fn evaluate_metric_forecast(input: &MetricForecastInput<'_>) -> Option<MetricTrend> {
     let MetricForecastInput {
         window_start_ms,
         window_end_ms,
@@ -270,29 +299,23 @@ pub fn evaluate_metric_forecast(subject: &str, input: &MetricForecastInput<'_>) 
     if var <= 0.0 {
         return None;
     }
-    let slope = cov / var;
-    let target_ms = window_end_ms as f64 + horizon_hours * 3_600_000.0;
-    let projected = mean_v + slope * (target_ms - mean_t);
-    if !projected.is_finite() {
+    let per_ms = cov / var;
+    let at = |time_ms: f64| mean_v + per_ms * (time_ms - mean_t);
+    let window_end_ms = window_end_ms as f64;
+    let trend = MetricTrend {
+        current: at(window_end_ms),
+        projected: at(window_end_ms + horizon_hours * HOUR_IN_MS),
+        per_hour: per_ms * HOUR_IN_MS,
+    };
+    if !trend.projected.is_finite() {
         return None;
     }
-
-    let matched = match filter_type {
-        "Forecast Above" => projected > threshold,
-        "Forecast Below" => projected < threshold,
+    let is_met = match filter_type {
+        "Forecast Above" => trend.projected > threshold,
+        "Forecast Below" => trend.projected < threshold,
         _ => false,
     };
-    matched.then(|| {
-        let dir = if filter_type == "Forecast Above" {
-            "above"
-        } else {
-            "below"
-        };
-        format!(
-            "{subject} is forecast to reach {:.4} in {:.2} hour(s), which is {dir} threshold {:.4}.",
-            projected, horizon_hours, threshold
-        )
-    })
+    is_met.then_some(trend)
 }
 
 // ============================================================================
@@ -748,8 +771,7 @@ mod tests {
             monitor_newest_data_point_ms: None,
             arrival: None,
         };
-        let is_met =
-            |input: MetricForecastInput<'_>| evaluate_metric_forecast("Disk", &input).is_some();
+        let is_met = |input: MetricForecastInput<'_>| evaluate_metric_forecast(&input).is_some();
         assert!(is_met(input));
         assert!(!is_met(MetricForecastInput {
             threshold: 121.0,

@@ -159,7 +159,14 @@ pub(super) fn build_record_evidence<'a>(
         configured_destination: judged.configured_destination.as_deref(),
         monitor_summary: build_monitor_summary_snapshot(judged, summary),
         evaluation_details: None,
-        telemetry_query: extract_telemetry_query(judged.step),
+        telemetry_query: telemetry_query(
+            (
+                judged.monitor.project_id,
+                &judged.monitor.identity.monitor_type,
+            ),
+            judged.step,
+            judged.check,
+        ),
         probe_name: judged.probe_name.as_deref(),
     }
 }
@@ -442,23 +449,6 @@ pub(super) fn build_evaluation_details(
     }
 
     Some(Value::Object(details))
-}
-
-pub(super) fn extract_telemetry_query(step: &Map<String, Value>) -> Option<Value> {
-    for key in [
-        "logMonitor",
-        "traceMonitor",
-        "metricMonitor",
-        "exceptionMonitor",
-        "profileMonitor",
-        "securityEventMonitor",
-        "llmMonitor",
-    ] {
-        if let Some(val) = step.get(key).filter(|v| v.is_object()) {
-            return Some(json!({ key: val }));
-        }
-    }
-    None
 }
 
 /// Returns `true` when any enabled criteria on `step` configures recovery filters
