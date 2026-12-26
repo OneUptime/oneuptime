@@ -798,8 +798,8 @@ async fn who_is_not_connected_is_asked_to_connect_by_a_card() -> TestResult {
 }
 
 /// Every button a card or a message in Slack ever had, of this server and of older ones, does
-/// something: it opens a form, or whoever presses it is told something. Those that open a page
-/// ask nothing of the server.
+/// something: it opens a form, or whoever presses it is told what came of it. Only one that nobody
+/// knows any more is said to work no longer. Those that open a page ask nothing of the server.
 #[tokio::test]
 async fn every_button_ever_posted_is_answered() -> TestResult {
     let chat = ou_testkit::or_skip!(Chat::new().await?);
@@ -856,15 +856,26 @@ async fn every_button_ever_posted_is_answered() -> TestResult {
         let shown = ["views.open", "/answers", "chat.postEphemeral"];
         shown.map(|method| chat.slack.sent(method).len())
     };
+    let told_it_is_unknown = || {
+        let told = ["/answers", "chat.postEphemeral"].map(|method| chat.slack.sent(method));
+        let told = told.iter().flatten();
+        told.filter(|told| said(told).contains("no longer works"))
+            .count()
+    };
+    let mut unknown = Vec::new();
     for (action_id, id) in &presses {
-        let before = shown();
+        let (before, told_before) = (shown(), told_it_is_unknown());
         let button = button(action_id, &id.to_string());
         chat.presses("U0ADA", OPS, &button, true).await?;
         until(&format!("an answer to {action_id}"), || async {
             Ok((shown() != before).then_some(()))
         })
         .await?;
+        if told_it_is_unknown() > told_before {
+            unknown.push(action_id.as_str());
+        }
     }
+    assert_eq!(unknown, ["DeclareWar"]);
 
     w.settle().await;
     let before = shown();
