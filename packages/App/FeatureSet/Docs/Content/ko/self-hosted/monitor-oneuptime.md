@@ -437,7 +437,7 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 | `status.live.failed` | 카운터 | `1` | — | 살아 있지 않음이라고 한 `/status/live` 응답 |
 | `status.dependency.check.count` | 카운터 | `1` | `dependency`, `outcome` | `/status/database`, `/status/analytics-database`, `/status/global-cache`에 대한 응답, `dependency`와 `outcome`별 |
 | `oneuptime.log.count` | 카운터 | `1` | `severity` | OneUptime이 남긴 로그 줄, `severity`별 |
-| `oneuptime.log.dropped.count` | Counter | `1` | — | Lines OneUptime did not print, because its output was read more slowly than it logged |
+| `oneuptime.log.dropped.count` | 카운터 | `1` | — | 출력을 읽는 속도가 로그를 남기는 속도보다 느려서 OneUptime이 출력하지 않은 줄 |
 | `oneuptime.fault.count` | 카운터 | `1` | `error.class`, `error.type` | OneUptime이 만난 오류, `error.class`와 `error.type`별. 이슈 목록에서 빠진 것도 포함 |
 | `otel.sdk.processor.log.processed` | 카운터 | `1` | `error.type` | OTLP로 보낸 로그 줄. 잃은 줄은 `error.type`이 `queue_full` 또는 `export_failed` |
 | `otel.sdk.processor.log.queue.size` | 게이지 | `1` | — | 보내기를 기다리는 로그 줄 |
