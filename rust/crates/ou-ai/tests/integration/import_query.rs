@@ -176,14 +176,13 @@ async fn a_draft_that_passes_is_the_answer_of_one_call() -> TestResult {
     Ok(())
 }
 
-/// Node's prompt, word for word, with the functions this server runs and
-/// without the subqueries its parser does not read.
+/// Node's prompt, word for word, with the functions this server runs.
 #[test]
 fn the_prompt_names_the_functions_the_engine_runs() -> TestResult {
     let prompt = import_query_system_prompt(&["avg_over_time", "rate"]);
     assert!(prompt.starts_with("You convert one query into PromQL that OneUptime runs over a project's own metrics. Answer with one JSON object and nothing else: {\"promql\": \"<the PromQL>\", \"explanation\": \"<one short sentence on what it reads>\"}. If it cannot be written in PromQL, answer {\"promql\": \"\", \"explanation\": \"<why, in one sentence>\"}.\n\nHow the project's metrics are named:\n- Metrics sent with Prometheus remote write keep their Prometheus names and labels (http_requests_total{job=\"api\", instance=\"10.0.0.1:9100\"}).\n"));
     assert!(prompt.contains("its \"by {tags}\" a \"by (labels)\""));
-    assert!(prompt.contains("\n\nWhat you may write:\n- PromQL functions: avg_over_time, rate; the aggregations sum, avg, min, max, count, group, stddev, stdvar, topk, bottomk, quantile, count_values; offset.\n- Grafana's $__interval, $__rate_interval and $__range, which the dashboard fills in.\n- A dashboard variable only as {{name}} inside a label matcher's quotes, as host=\"{{host}}\", and only the variables listed.\n"));
+    assert!(prompt.contains("\n\nWhat you may write:\n- PromQL functions: avg_over_time, rate; the aggregations sum, avg, min, max, count, group, stddev, stdvar, topk, bottomk, quantile, count_values; offset and subqueries.\n- Grafana's $__interval, $__rate_interval and $__range, which the dashboard fills in.\n- A dashboard variable only as {{name}} inside a label matcher's quotes, as host=\"{{host}}\", and only the variables listed.\n"));
     assert!(prompt.ends_with("\n\nWrite one PromQL expression that returns numbers per series, never a range vector. Do not invent metric names: use the ones the query names."));
     Ok(())
 }

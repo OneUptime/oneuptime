@@ -798,6 +798,7 @@ impl LogQLParser<'_> {
         Ok(lhs)
     }
 
+    /// Loki reads a sign as part of the number after it: `-2 ^ 2` is 4 there, and -4 in PromQL.
     fn parse_metric_unary(&mut self) -> Result<RichPromExpr, String> {
         let negs = self.p.parse_signs()?;
         let expr = self.parse_metric_primary()?;

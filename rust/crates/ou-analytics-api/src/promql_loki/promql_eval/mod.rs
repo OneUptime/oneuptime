@@ -886,6 +886,103 @@ mod tests {
         Ok(())
     }
 
+    /// An imported query is checked before it is used: what the check lets through is run, and
+    /// what it refuses is not.
+    #[test]
+    fn the_check_of_an_import_accepts_the_ranges_that_are_run(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let samples = [(0, 1.0), (60, 2.0), (120, 4.0)];
+        let series = vec![raw_series("m", "a", &samples)];
+        let series = SeriesBySelector::named([("m".to_string(), series)].into());
+        let time_ms = START_MS + 2 * MINUTE_MS;
+        let charted = |query: &str| {
+            evaluate(query, &series, (time_ms, time_ms), |all| {
+                all.over(&[time_ms])
+            })
+        };
+        for query in [
+            "m offset 1m",
+            "m offset -1m",
+            "m @ start()",
+            "m @ end() offset 1m",
+            "m offset 1m @ 1700000100",
+            "rate(m[5m])",
+            "rate(m[5m] offset 1m)",
+            "rate(m[5m] @ end())",
+            "rate(m[5m:1m])",
+            "max_over_time(rate(m[2m])[5m:1m])",
+            "max_over_time((m * 2)[5m:])",
+            "max_over_time(sum(m)[5m:1m] offset 1m)",
+            "max_over_time(m[5m:1m] @ end() offset -1m)",
+            "max_over_time(max_over_time(m[2m:1m])[5m:1m])",
+            "max_over_time(vector(1)[5m:1m])",
+            "-max_over_time(m[5m:1m]) ^ 2",
+        ] {
+            assert_eq!(find_promql_import_problem(query), None, "{query}");
+            charted(query)?;
+        }
+        for query in [
+            "m[5m]",
+            "m[5m] offset 1m",
+            "m[5m:1m]",
+            "m[5m:1m] @ end()",
+            "rate(m)",
+            "rate(sum(m)[5m])",
+            "rate(m offset 1m [5m])",
+            "abs(m[5m:1m])",
+            "sum(m[5m:1m])",
+            "-m[5m:1m]",
+            "m[5m:1m] + 1",
+            "max_over_time(-m[5m:1m])",
+            "max_over_time(m[5m][5m:1m])",
+            "max_over_time(m[5m:1m][5m:1m])",
+            "max_over_time(1[5m:1m])",
+            "max_over_time('m'[5m:1m])",
+            "sum(m) offset 1m",
+            "sum(m) @ end()",
+        ] {
+            assert!(find_promql_import_problem(query).is_some(), "{query}");
+            assert!(charted(query).is_err(), "{query}");
+        }
+        Ok(())
+    }
+
+    /// A sign binds as a multiplication does.
+    #[test]
+    fn a_power_is_worked_out_before_its_sign() -> Result<(), Box<dyn std::error::Error>> {
+        let three = raw_series("m", "three", &[(0, 3.0)]);
+        let two = raw_series("m", "two", &[(0, -2.0)]);
+        let series = SeriesBySelector::named([("m".to_string(), vec![three, two])].into());
+        let query_ms = (START_MS, START_MS);
+        for (query, expected) in [
+            ("-2 ^ 2", -4.0),
+            ("(-2) ^ 2", 4.0),
+            ("- -2 ^ 2", 4.0),
+            ("2 ^ -1", 0.5),
+            ("2 ^ -1 * 3", 1.5),
+            ("2 ^ -2 ^ 2", 0.0625),
+            ("-2 * 3", -6.0),
+            ("-2 + 3", 1.0),
+            ("1 - 2 ^ 2", -3.0),
+        ] {
+            let value = evaluate(query, &series, query_ms, |all| all.at(START_MS))?;
+            let EvalValue::Scalar(samples) = value else {
+                return Err(format!("{query} answers no number").into());
+            };
+            assert_eq!(samples[0].value, expected, "{query}");
+        }
+        for (query, of_three, of_two) in [
+            ("-m ^ 2", -9.0, -4.0),
+            ("(-m) ^ 2", 9.0, 4.0),
+            ("-m * 3", -9.0, 6.0),
+        ] {
+            let expected = [("three".to_string(), of_three), ("two".to_string(), of_two)];
+            let values = values_at(query, &series, query_ms, START_MS)?;
+            assert_eq!(values, expected, "{query}");
+        }
+        Ok(())
+    }
+
     /// The histograms of Prometheus' own tests.
     #[test]
     fn quantiles_of_histograms_are_those_of_prometheus() -> Result<(), Box<dyn std::error::Error>> {
