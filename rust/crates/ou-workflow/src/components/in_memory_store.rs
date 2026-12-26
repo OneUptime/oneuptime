@@ -102,6 +102,58 @@ impl InMemoryBaseModelStore {
     }
 }
 
+/// Moves the record that `row`, a new row of a state timeline, is about to the row's state,
+/// as the database's hooks do.
+fn move_record(
+    records: &mut BTreeMap<(String, String), Map<String, Value>>,
+    table_name: &str,
+    row: &Map<String, Value>,
+) {
+    let (table, record_id, state_id, current) = match table_name {
+        "IncidentStateTimeline" => (
+            "Incident",
+            "incidentId",
+            "incidentStateId",
+            "currentIncidentStateId",
+        ),
+        "AlertStateTimeline" => ("Alert", "alertId", "alertStateId", "currentAlertStateId"),
+        _ => return,
+    };
+    let id = row.get(record_id).and_then(Value::as_str);
+    let key = (table.to_string(), id.unwrap_or_default().to_string());
+    if let (Some(record), Some(state)) = (records.get_mut(&key), row.get(state_id)) {
+        record.insert(current.to_string(), state.clone());
+    }
+}
+
+/// `record` with the related records whose fields `select` names, as a database joins them.
+fn joined(
+    records: &BTreeMap<(String, String), Map<String, Value>>,
+    table_name: &str,
+    record: &Map<String, Value>,
+    select: Option<&Map<String, Value>>,
+) -> Map<String, Value> {
+    let mut joined = record.clone();
+    let relations = ou_db_pg::find_table(table_name).map(PgTableDescriptor::relations);
+    for relation in relations.unwrap_or_default() {
+        let name = relation.property_name;
+        if !select.is_some_and(|select| select.get(name).is_some_and(Value::is_object)) {
+            continue;
+        }
+        let id = relation
+            .join_column
+            .and_then(|column| record.get(column)?.as_str());
+        let related = id.and_then(|id| {
+            let key = (relation.target_table.to_string(), id.to_string());
+            records.get(&key)
+        });
+        if let Some(related) = related {
+            joined.insert(name.to_string(), Value::Object(related.clone()));
+        }
+    }
+    joined
+}
+
 #[async_trait]
 impl BaseModelStore for InMemoryBaseModelStore {
     async fn is_private_record(&self, table_name: &str, record_id: &str) -> bool {
@@ -144,9 +196,9 @@ impl BaseModelStore for InMemoryBaseModelStore {
             "projectId".to_string(),
             Value::String(project_id.to_string()),
         );
-        self.records
-            .lock()
-            .insert((table_name.to_string(), id), data.clone());
+        let mut records = self.records.lock();
+        records.insert((table_name.to_string(), id), data.clone());
+        move_record(&mut records, table_name, &data);
         Ok(Value::Object(data))
     }
 
@@ -155,7 +207,7 @@ impl BaseModelStore for InMemoryBaseModelStore {
         table_name: &str,
         principal: &RunPrincipal,
         query: &Map<String, Value>,
-        _select: Option<&Map<String, Value>>,
+        select: Option<&Map<String, Value>>,
         limit: usize,
     ) -> Result<Vec<Value>, WorkflowError> {
         let project_id = principal.project_id.as_str();
@@ -175,7 +227,8 @@ impl BaseModelStore for InMemoryBaseModelStore {
                 continue;
             }
             if Self::matches_query(rec, query) {
-                results.push(Value::Object(rec.clone()));
+                let joined = joined(&records, table_name, rec, select);
+                results.push(Value::Object(joined));
                 if results.len() >= limit {
                     break;
                 }
