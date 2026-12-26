@@ -1367,10 +1367,14 @@ pub fn secondary_router(context: &Context<'_>) -> Router {
     let forwards = TelemetryWriterSettings::from_env(context.env, &mut Vec::new()).is_some();
     state.shedding.set_writer_forwarding_enabled(forwards);
     let state = writer.hold(state);
-    match context.mqtt_broker {
-        Some(broker) => secondary::router_with_mqtt(state, Arc::clone(broker)),
-        None => secondary::router(state),
+    let is_mqtt_on = context
+        .env
+        .parse_bool("MQTT_INGEST_ENABLED", true, false, &mut Vec::new());
+    if !is_mqtt_on {
+        tracing::info!("MQTT_INGEST_ENABLED=false: no device can connect over MQTT");
     }
+    let broker = context.mqtt_broker.filter(|_| is_mqtt_on);
+    secondary::router_with_mqtt(state, broker.cloned())
 }
 
 /// The source map upload routes (`/source-maps/v1/upload` and
