@@ -2,6 +2,7 @@
 //! the ingest, on a live PostgreSQL: what each platform's series say lands in its tables as
 //! Node's ingest wrote it, on a server with Valkey and on one without.
 
+mod asset_details;
 mod ceph;
 mod cloud_apps;
 mod cloud_resources;

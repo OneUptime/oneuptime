@@ -30,7 +30,10 @@ use crate::database_servers::{
 use crate::discovery::{
     self, cloud_platform, Batch, DatabaseReport, DiscoveredResource, Heartbeat,
 };
-use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
+use crate::entity_registry::{
+    all_said, details_said, digest, extract_registry_entities, reconcile_entities_in_pg,
+    registry_signature, write_items, write_relationships, ExtractedRegistryEntity, Teller,
+};
 use crate::inventory::heartbeat as resource_heartbeat;
 use crate::inventory::openstack::links as openstack_links;
 use crate::inventory::snapshot_throttle::with_jitter;
@@ -42,7 +45,7 @@ use crate::telemetry_config::TelemetryConfigVersions;
 use crate::ttl_cache::TtlCache;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend, ServerCache, ValkeyCacheBackend};
 use ou_config::{each_once, EnvSource};
 use ou_databases::endpoint::Scope;
@@ -132,6 +135,9 @@ const RUM_CLIENT_RESIGHTING_WINDOW_MINUTES: i32 = 4;
 
 /// Maintenance fence TTL for per-entity `lastSeenAt` and label promotion (5 minutes).
 const MAINTENANCE_FENCE_TTL: Duration = Duration::from_secs(5 * 60);
+/// How long what a batch says of its resource's entities is not looked at again when another kind of
+/// telemetry says the same. Shorter than the fence of a kind, so that it is over when that opens.
+const SAID_WINDOW: Duration = Duration::from_secs(4 * 60 + 30);
 /// How often a service is marked as seen while its telemetry arrives (`LAST_SEEN_THROTTLE_SECONDS`).
 const SERVICE_SEEN_WINDOW: Duration = Duration::from_secs(60);
 const MAINTENANCE_FENCE_MAX_ENTRIES: u64 = 20_000;

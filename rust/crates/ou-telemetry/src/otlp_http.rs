@@ -36,9 +36,7 @@ pub(super) use crate::discovery::cloud_monitored::MonitoredResources;
 pub(super) use crate::discovery::probe_read::LeftOutData;
 pub(super) use crate::discovery::Batch;
 pub(super) use crate::drop_filter_drops::{self, DropFilterSignal};
-pub(super) use crate::entity_registry::{
-    extract_registry_entities, reconcile_entities_in_pg, registry_signature,
-};
+pub(super) use crate::entity_registry::extract_registry_entities;
 pub(super) use crate::exception::{
     extract_exceptions_with_fingerprints_from_span, finish_log_exception, log_crash_signature,
     mark_crash_repeat, read_log_exception_contents, scrub_changed_record,

@@ -97,8 +97,9 @@ impl OtlpIngestService {
 
         // Fenced EntityRegistry reconciliation (`#14440` Finding 3): registers promoted
         // OTel entities in `"InventoryItem"` (`source = 'discovered'`) and co-occurrence
-        // edges in `"InventoryItemRelationship"`, once per entity set per 5-minute window.
-        if let Some(pool) = self.service_resolver.pg_pool() {
+        // edges in `"InventoryItemRelationship"`, once a 5-minute window for each kind of
+        // telemetry that says something else of them.
+        if self.service_resolver.pg_pool().is_some() {
             let mut registry_entities = extract_registry_entities(
                 project_id,
                 &texts,
@@ -112,15 +113,15 @@ impl OtlpIngestService {
                 registry_entities.retain(|item| item.entity.entity_type != EntityType::Host);
             }
             if !registry_entities.is_empty() {
-                let sig = registry_signature(&registry_entities, attributes);
-                if self
-                    .service_resolver
-                    .claim_entity_registry_fence(project_id, &sig)
-                    .await
-                {
-                    reconcile_entities_in_pg(pool, project_id, &registry_entities, attributes, now)
-                        .await;
-                }
+                self.service_resolver
+                    .keep_items(
+                        project_id,
+                        &registry_entities,
+                        attributes,
+                        batch.signal,
+                        now,
+                    )
+                    .await;
             }
         }
         let retention_days = resolve_telemetry_retention_days(

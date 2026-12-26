@@ -1,8 +1,9 @@
 //! What every test here runs on: a project in a database of its own, and the ingest.
 
+use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::testing::each_server_cache;
-use ou_cache::{LocalCacheBackend, ServerCache};
+use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, ServerCache};
 use ou_db_ch::WalConfig;
 use ou_telemetry::auth::{
     AuthorizedIngest, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
@@ -82,7 +83,7 @@ async fn server_of(
     .await?;
     let wal = tempdir()?;
     let wal_path = wal.path().to_path_buf();
-    let service = ingest_process(&pool, &wal_path.join("first"))?;
+    let service = ingest_process(&pool, &wal_path.join("first"), a_cache_of_its_own())?;
     let auth = AuthorizedIngest {
         policy: TelemetryIngestionKeyPolicy {
             ingestion_key_id: Uuid::new_v4().to_string(),
@@ -109,10 +110,46 @@ async fn server_of(
     }))
 }
 
+fn a_cache_of_its_own() -> Arc<dyn CacheBackend> {
+    Arc::new(LocalCacheBackend::new(4096))
+}
+
+/// What an ingest process leaves for its next window: all but the fences of this one.
+struct WithoutFences(LocalCacheBackend);
+
+#[async_trait]
+impl CacheBackend for WithoutFences {
+    async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+        self.0.get(key).await
+    }
+
+    async fn set(
+        &self,
+        key: &str,
+        value: String,
+        ttl: std::time::Duration,
+    ) -> Result<(), CacheError> {
+        if key.starts_with("otel-maintenance-fence-") {
+            return Ok(());
+        }
+        self.0.set(key, value, ttl).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), CacheError> {
+        self.0.delete(key).await
+    }
+}
+
+/// The cache of an ingest process whose windows a test opens with [`Harness::next_window`].
+pub fn cache_between_windows() -> Arc<dyn CacheBackend> {
+    Arc::new(WithoutFences(LocalCacheBackend::new(4096)))
+}
+
 /// An ingest process of its own, whose fences have let nothing through yet.
 fn ingest_process(
     pool: &PgPool,
     wal: &std::path::Path,
+    shared: Arc<dyn CacheBackend>,
 ) -> Result<OtlpIngestService, Box<dyn std::error::Error>> {
     Ok(OtlpIngestService {
         switch: Arc::new(TelemetryIngestionSwitch::new(false)),
@@ -130,7 +167,7 @@ fn ingest_process(
         max_decompressed_bytes: 64 * 1024 * 1024,
         service_resolver: Arc::new(TelemetryServiceResolver::new(
             Arc::new(PgTelemetryServiceStore::new(pool.clone())),
-            Arc::new(LocalCacheBackend::new(4096)),
+            shared,
         )),
     })
 }
@@ -178,8 +215,14 @@ pub fn resource_metrics(
 impl Harness {
     /// Another ingest process, as another replica is: none of the first one's fences.
     pub fn restart(&mut self) -> TestResult {
+        self.next_window(&a_cache_of_its_own())
+    }
+
+    /// The ingest process five minutes later: its fences are open again, and what else it left in
+    /// `cache` ([`cache_between_windows`]) is there.
+    pub fn next_window(&mut self, cache: &Arc<dyn CacheBackend>) -> TestResult {
         let next = self.wal_path.join(Uuid::new_v4().to_string());
-        self.service = ingest_process(&self.pool, &next)?;
+        self.service = ingest_process(&self.pool, &next, Arc::clone(cache))?;
         Ok(())
     }
 
