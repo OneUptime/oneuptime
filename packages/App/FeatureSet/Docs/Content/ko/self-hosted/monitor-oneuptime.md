@@ -445,7 +445,7 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 
 ### 텔레메트리 수집
 
-OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이스 등입니다. `telemetry.signal`은 `logs`나 `traces` 같은 종류이고, `telemetry.surface`는 들어온 경로입니다. OTLP, 호환 엔드포인트, 업로드 같은 것입니다. This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and what it holds, and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size, the publishes MQTT drops, those answered while ingestion is switched off and the batches ClickHouse refuses once they were taken in. The rows waiting to be written are those still in memory: once in the write-ahead log on disk, they are counted in the bytes waiting until ClickHouse has them. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`. It refuses a write when its buffer is full rather than holding it, so it records no `oneuptime.telemetry.fanin.capacity_waiters`, and it keeps no address or user a scrub rule hid for Security Events, so it records neither `oneuptime.security.address_vault.write.count` nor `oneuptime.security.user_vault.write.count`.
+OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이스 등입니다. `telemetry.signal`은 `logs`나 `traces` 같은 종류이고, `telemetry.surface`는 들어온 경로입니다. OTLP, 호환 엔드포인트, 업로드 같은 것입니다. 디코딩된 크기는 HTTP와 gRPC로 들어온 OTLP 자체 페이로드의 크기입니다. 거부된 것 가운데 키, 예산, 텔레메트리 큐 때문에 돌려보낸 요청과 배치, OTLP의 크기를 넘은 것, MQTT가 버린 메시지, 수집이 꺼져 있는 동안 응답한 요청, 받아들인 뒤 ClickHouse가 거부한 배치를 셉니다. 쓰이기를 기다리는 행은 아직 메모리에 있는 행입니다. 디스크의 write-ahead log에 들어간 행은 ClickHouse에 쓰일 때까지 기다리는 바이트로 셉니다. `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`는 비어 있습니다. Rust 서버는 요청에 응답하면서 그 페이로드를 읽고, 큐에서 기다리게 하지 않습니다. `oneuptime.telemetry.fanin.capacity_waiters`도 비어 있습니다. 버퍼가 가득 차면 Rust 서버는 쓰기를 붙잡아 두지 않고 거부합니다.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -481,9 +481,9 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 | `oneuptime.telemetry.body_store.operation.count` | 카운터 | `1` | `operation`, `outcome` | 큐에서 기다리는 동안 저장, 읽기, 삭제된 페이로드, `operation`과 `outcome`별 |
 | `oneuptime.telemetry.body_store.operation.duration` | 히스토그램 | `ms` | `operation` | 각각에 걸린 시간 |
 | `oneuptime.telemetry.body_store.bytes` | 카운터 | `By` | `operation` | 저장하고 읽은 바이트, `operation`별 |
-| `oneuptime.telemetry.decode_budget.wait.duration` | 히스토그램 | `ms` | — | 작업이 페이로드를 디코딩할 메모리를 기다린 시간 |
+| `oneuptime.telemetry.decode_budget.wait.duration` | 히스토그램 | `ms` | — | 요청이 페이로드를 디코딩할 메모리를 기다린 시간 |
 | `oneuptime.telemetry.decode_budget.inflight_bytes` | 게이지 | `By` | — | 디코딩 중인 페이로드가 지금 차지한 메모리 |
-| `oneuptime.telemetry.decode_budget.waiting` | 게이지 | `1` | — | 지금 그 메모리를 기다리는 작업 |
+| `oneuptime.telemetry.decode_budget.waiting` | 게이지 | `1` | — | 지금 그 메모리를 기다리는 요청 |
 | `oneuptime.security.address_vault.write.count` | 카운터 | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.address_vault.outcome` | 스크럽 규칙이 숨겼지만 보안 이벤트를 위해 보관된 주소, 결과별 |
 | `oneuptime.security.user_vault.write.count` | 카운터 | `1` | `oneuptime.telemetry.signal`, `oneuptime.security.user_vault.outcome` | 스크럽 규칙이 숨겼지만 보안 이벤트를 위해 보관된 사용자, 결과별 |
 

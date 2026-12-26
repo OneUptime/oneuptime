@@ -29,6 +29,7 @@ use ou_data_classifier::js::JsString;
 use ou_data_classifier::percent_decoded_text::PercentDecodedText;
 use ou_data_classifier::plus_as_space_text::PlusAsSpaceText;
 use ou_db_ch::ClickHouseClient;
+use ou_runtime::app_metrics::telemetry_ingest;
 use ou_security::log_parsers::scrubbed::{
     find_all_hash_tokens, get_scrub_placeholder_kind, is_current_scrub_hash_token,
 };
@@ -91,6 +92,34 @@ pub enum SecurityVaultSignal {
     Log,
     /// Traces (OTLP spans).
     Trace,
+}
+
+impl SecurityVaultSignal {
+    /// Counts the addresses and the users of these records that came to `outcome` on their way to
+    /// the vaults: `written`, `failed`, `skipped` or `refused`.
+    fn count(self, outcome: &str, addresses: usize, users: usize) {
+        let signal = match self {
+            Self::Log => "log",
+            Self::Trace => "trace",
+        };
+        for (metric, key, count) in [
+            (
+                &telemetry_ingest::ADDRESS_VAULT_WRITE_COUNT,
+                "oneuptime.security.address_vault.outcome",
+                addresses,
+            ),
+            (
+                &telemetry_ingest::USER_VAULT_WRITE_COUNT,
+                "oneuptime.security.user_vault.outcome",
+                users,
+            ),
+        ] {
+            if count > 0 {
+                let attributes = [("oneuptime.telemetry.signal", signal), (key, outcome)];
+                metric.add(count as f64, &attributes);
+            }
+        }
+    }
 }
 
 /// Whether any compiled rule hashes IP addresses (`hashesIpAddresses`).
@@ -184,6 +213,23 @@ impl VaultStore for ClickHouseClient {
     }
 }
 
+/// A row of a vault: a token, and what it stands for.
+trait VaultRow: Clone {
+    fn token(&self) -> &str;
+}
+
+impl VaultRow for SecurityAddressVaultV1 {
+    fn token(&self) -> &str {
+        &self.token
+    }
+}
+
+impl VaultRow for SecurityUserVaultV1 {
+    fn token(&self) -> &str {
+        &self.token
+    }
+}
+
 struct TimedBoolCache {
     entries: HashMap<(String, SecurityVaultSignal), (bool, Instant)>,
 }
@@ -248,6 +294,32 @@ static RECENT_USER_WRITES: LazyLock<Mutex<RecentlyWrittenCache>> = LazyLock::new
 });
 
 static IN_FLIGHT_VAULT_WRITES: AtomicUsize = AtomicUsize::new(0);
+
+/// The rows whose token was not `written` lately, each token once.
+fn not_written_lately<Row: VaultRow>(
+    written: &Mutex<RecentlyWrittenCache>,
+    project_id: &str,
+    rows: &[Row],
+) -> Vec<Row> {
+    let (mut written, now) = (written.lock(), Instant::now());
+    let mut seen: HashSet<&str> = HashSet::new();
+    rows.iter()
+        .filter(|row| seen.insert(row.token()) && !written.contains(project_id, row.token(), now))
+        .cloned()
+        .collect()
+}
+
+/// Keeps in mind that `rows` were `written`.
+fn remember_written<Row: VaultRow>(
+    written: &Mutex<RecentlyWrittenCache>,
+    project_id: &str,
+    rows: &[Row],
+) {
+    let (mut written, now) = (written.lock(), Instant::now());
+    for row in rows {
+        written.remember(project_id, row.token(), now);
+    }
+}
 
 /// Clears all in-process security vault caches (reads, erased tokens, recently written dedup).
 pub fn clear_vault_caches() {
@@ -626,16 +698,34 @@ fn encode_ndjson<T: serde::Serialize>(rows: &[T]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The lines of each vault that has rows to write.
+fn lines_of_vaults(
+    addresses: &[SecurityAddressVaultV1],
+    users: &[SecurityUserVaultV1],
+) -> Result<Vec<(String, Vec<u8>, usize)>, String> {
+    let mut tables = Vec::new();
+    if !addresses.is_empty() {
+        let table = TABLE_SECURITY_ADDRESS_VAULT_V1.to_string();
+        tables.push((table, encode_ndjson(addresses)?, addresses.len()));
+    }
+    if !users.is_empty() {
+        let table = TABLE_SECURITY_USER_VAULT_V1.to_string();
+        tables.push((table, encode_ndjson(users)?, users.len()));
+    }
+    Ok(tables)
+}
+
 /// Best-effort, fail-toward-privacy flush of `SecurityAddressVaultV1` and `SecurityUserVaultV1`
 /// rows into `store`, deduplicating against the 15-minute recently-written cache and filtering out
 /// erased user tokens fail-closed against PostgreSQL.
 ///
-/// Never returns an error to the caller: vault write failures are logged while the already-stored
-/// telemetry rows remain safely scrubbed with their `[HASHED:...]` tokens.
+/// Never returns an error to the caller: vault write failures are logged and counted while the
+/// already-stored telemetry rows remain safely scrubbed with their `[HASHED:...]` tokens.
 pub(crate) async fn flush_security_vaults(
     store: &dyn VaultStore,
     pg_pool: Option<&PgPool>,
     project_id: &str,
+    signal: SecurityVaultSignal,
     address_rows: &[SecurityAddressVaultV1],
     user_rows: &[SecurityUserVaultV1],
 ) {
@@ -643,32 +733,9 @@ pub(crate) async fn flush_security_vaults(
         return;
     }
 
-    let now = Instant::now();
-    let pending_addresses: Vec<SecurityAddressVaultV1> = {
-        let mut recent = RECENT_ADDRESS_WRITES.lock();
-        let mut batch_seen: HashSet<&str> = HashSet::new();
-        address_rows
-            .iter()
-            .filter(|row| {
-                batch_seen.insert(row.token.as_str())
-                    && !recent.contains(project_id, &row.token, now)
-            })
-            .cloned()
-            .collect()
-    };
-
-    let candidate_users: Vec<SecurityUserVaultV1> = {
-        let mut recent = RECENT_USER_WRITES.lock();
-        let mut batch_seen: HashSet<&str> = HashSet::new();
-        user_rows
-            .iter()
-            .filter(|row| {
-                batch_seen.insert(row.token.as_str())
-                    && !recent.contains(project_id, &row.token, now)
-            })
-            .cloned()
-            .collect()
-    };
+    let pending_addresses = not_written_lately(&RECENT_ADDRESS_WRITES, project_id, address_rows);
+    let candidate_users = not_written_lately(&RECENT_USER_WRITES, project_id, user_rows);
+    let candidates = candidate_users.len();
 
     // Fail-closed erasure check: without a readable PostgreSQL erased-token set, write NO users.
     let pending_users: Vec<SecurityUserVaultV1> = if candidate_users.is_empty() {
@@ -690,58 +757,22 @@ pub(crate) async fn flush_security_vaults(
         Vec::new()
     };
 
+    signal.count("refused", 0, candidates - pending_users.len());
+
     if pending_addresses.is_empty() && pending_users.is_empty() {
         return;
     }
 
-    let mut batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
-    if !pending_addresses.is_empty() {
-        match encode_ndjson(&pending_addresses) {
-            Ok(bytes) => batches.push((
-                TABLE_SECURITY_ADDRESS_VAULT_V1.to_string(),
-                bytes,
-                pending_addresses.len(),
-            )),
-            Err(error) => tracing::warn!(
-                project_id,
-                %error,
-                "SecurityAddressVaultWriter: failed to serialize address vault rows"
-            ),
-        }
-    }
-    if !pending_users.is_empty() {
-        match encode_ndjson(&pending_users) {
-            Ok(bytes) => batches.push((
-                TABLE_SECURITY_USER_VAULT_V1.to_string(),
-                bytes,
-                pending_users.len(),
-            )),
-            Err(error) => tracing::warn!(
-                project_id,
-                %error,
-                "SecurityUserVaultWriter: failed to serialize user vault rows"
-            ),
-        }
-    }
-    if batches.is_empty() {
-        return;
-    }
-
-    match store.write(project_id, batches).await {
+    let written = match lines_of_vaults(&pending_addresses, &pending_users) {
+        Ok(tables) => store.write(project_id, tables).await,
+        Err(error) => Err(error),
+    };
+    let outcome = if written.is_ok() { "written" } else { "failed" };
+    signal.count(outcome, pending_addresses.len(), pending_users.len());
+    match written {
         Ok(()) => {
-            let committed_at = Instant::now();
-            if !pending_addresses.is_empty() {
-                let mut recent = RECENT_ADDRESS_WRITES.lock();
-                for row in &pending_addresses {
-                    recent.remember(project_id, &row.token, committed_at);
-                }
-            }
-            if !pending_users.is_empty() {
-                let mut recent = RECENT_USER_WRITES.lock();
-                for row in &pending_users {
-                    recent.remember(project_id, &row.token, committed_at);
-                }
-            }
+            remember_written(&RECENT_ADDRESS_WRITES, project_id, &pending_addresses);
+            remember_written(&RECENT_USER_WRITES, project_id, &pending_users);
         }
         Err(error) => {
             tracing::warn!(
@@ -762,6 +793,7 @@ pub(crate) fn spawn_bounded_vault_flush(
     store: Arc<dyn VaultStore>,
     pg_pool: Option<PgPool>,
     project_id: String,
+    signal: SecurityVaultSignal,
     address_rows: Vec<SecurityAddressVaultV1>,
     user_rows: Vec<SecurityUserVaultV1>,
 ) {
@@ -774,6 +806,9 @@ pub(crate) fn spawn_bounded_vault_flush(
     let prev = IN_FLIGHT_VAULT_WRITES.fetch_add(1, Ordering::AcqRel);
     if prev >= MAX_VAULT_WRITES_IN_FLIGHT {
         IN_FLIGHT_VAULT_WRITES.fetch_sub(1, Ordering::AcqRel);
+        let addresses = not_written_lately(&RECENT_ADDRESS_WRITES, &project_id, &address_rows);
+        let users = not_written_lately(&RECENT_USER_WRITES, &project_id, &user_rows);
+        signal.count("skipped", addresses.len(), users.len());
         tracing::debug!(
             project_id,
             in_flight = prev,
@@ -793,6 +828,7 @@ pub(crate) fn spawn_bounded_vault_flush(
             store.as_ref(),
             pg_pool.as_ref(),
             &project_id,
+            signal,
             &address_rows,
             &user_rows,
         )
@@ -997,11 +1033,12 @@ mod tests {
         ];
 
         // Fail-closed with pg_pool = None skips users, writes only addresses.
-        flush_security_vaults(&*wal, None, &pid, &addr_rows, &user_rows).await;
+        let log = SecurityVaultSignal::Log;
+        flush_security_vaults(&*wal, None, &pid, log, &addr_rows, &user_rows).await;
         // Now with live pg_pool: addr is already deduped, erased_tok skipped, kept_tok written.
-        flush_security_vaults(&*wal, Some(&pool), &pid, &addr_rows, &user_rows).await;
+        flush_security_vaults(&*wal, Some(&pool), &pid, log, &addr_rows, &user_rows).await;
         // Repeat flush is fully deduplicated.
-        flush_security_vaults(&*wal, Some(&pool), &pid, &addr_rows, &user_rows).await;
+        flush_security_vaults(&*wal, Some(&pool), &pid, log, &addr_rows, &user_rows).await;
 
         // Exercise spawn_bounded_vault_flush (empty short-circuit + real spawn).
         let store: Arc<dyn VaultStore> = wal.clone();
@@ -1009,13 +1046,87 @@ mod tests {
             Arc::clone(&store),
             Some(pool.clone()),
             pid.clone(),
+            log,
             vec![],
             vec![],
         );
         clear_vault_caches();
-        spawn_bounded_vault_flush(store, Some(pool), pid, addr_rows, user_rows);
+        spawn_bounded_vault_flush(store, Some(pool), pid, log, addr_rows, user_rows);
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert!(wal.wal().buffered_bytes() > 0);
         Ok(())
+    }
+
+    /// Vaults that take what they are given, or say why not.
+    #[derive(Debug)]
+    struct Vaults(Result<(), String>);
+
+    #[async_trait]
+    impl VaultStore for Vaults {
+        async fn write(
+            &self,
+            _project_id: &str,
+            _tables: Vec<(String, Vec<u8>, usize)>,
+        ) -> Result<(), String> {
+            self.0.clone()
+        }
+    }
+
+    /// OneUptime's own metrics say of the addresses and users hidden in each kind of record how
+    /// many were kept, how many were not, and how many may not be (#19306).
+    #[tokio::test]
+    async fn what_became_of_hidden_addresses_and_users_is_counted() {
+        let counted = |outcome: &str| {
+            let signal = ("oneuptime.telemetry.signal", "trace");
+            let address = ("oneuptime.security.address_vault.outcome", outcome);
+            let user = ("oneuptime.security.user_vault.outcome", outcome);
+            (
+                telemetry_ingest::ADDRESS_VAULT_WRITE_COUNT.sum_of(&[signal, address]),
+                telemetry_ingest::USER_VAULT_WRITE_COUNT.sum_of(&[signal, user]),
+            )
+        };
+        let (project, trace) = ("counted-vaults", SecurityVaultSignal::Trace);
+        let seen_at = "2026-06-01 00:00:00.000000000";
+        // One of the two addresses is in two of the spans.
+        let addresses = ["one", "two", "one"].map(|token| SecurityAddressVaultV1 {
+            project_id: project.to_string(),
+            token: token.to_string(),
+            address: "203.0.113.9".to_string(),
+            first_seen_at: seen_at.to_string(),
+            last_seen_at: seen_at.to_string(),
+        });
+        let users = [SecurityUserVaultV1 {
+            project_id: project.to_string(),
+            token: "three".to_string(),
+            user_value: "somebody@example.com".to_string(),
+            first_seen_at: seen_at.to_string(),
+            last_seen_at: seen_at.to_string(),
+        }];
+
+        // Nobody can say who was erased without PostgreSQL, so no user is kept.
+        let full = Vaults(Err("no room".to_string()));
+        flush_security_vaults(&full, None, project, trace, &addresses, &users).await;
+        assert_eq!(counted("failed"), (2.0, 0.0));
+        assert_eq!(counted("refused"), (0.0, 1.0));
+
+        // As many as may be on their way are.
+        IN_FLIGHT_VAULT_WRITES.fetch_add(MAX_VAULT_WRITES_IN_FLIGHT, Ordering::AcqRel);
+        spawn_bounded_vault_flush(
+            Arc::new(Vaults(Ok(()))),
+            None,
+            project.to_string(),
+            trace,
+            addresses.to_vec(),
+            users.to_vec(),
+        );
+        IN_FLIGHT_VAULT_WRITES.fetch_sub(MAX_VAULT_WRITES_IN_FLIGHT, Ordering::AcqRel);
+        assert_eq!(counted("skipped"), (2.0, 1.0));
+
+        // Those kept lately are not kept again.
+        for _ in 0..2 {
+            let open = Vaults(Ok(()));
+            flush_security_vaults(&open, None, project, trace, &addresses, &[]).await;
+        }
+        assert_eq!(counted("written"), (2.0, 0.0));
     }
 }
