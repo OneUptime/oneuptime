@@ -25,7 +25,7 @@ use uuid::Uuid;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// What is asked of the lists of [`backup`], and whether it is so.
-const ASKED: [(&str, &str, bool); 21] = [
+const ASKED: [(&str, &str, bool); 22] = [
     ("observables", "Files.Example.com", true),
     ("observables", "example.com", false),
     ("observables", "10.20.0.7", true),
@@ -41,6 +41,7 @@ const ASKED: [(&str, &str, bool); 21] = [
     ("observables|contains|all", "[backup, '.20.']", true),
     ("observables|all", "[svc-backup, bob]", false),
     ("observables|re", "'^svc-[a-z]+$'", true),
+    ("observables|re", "'^svc-backup\u{e9}?$'", true),
     ("observables|cidr", "10.20.0.0/16", true),
     ("observables|cidr", "10.30.0.0/16", false),
     ("observables|exists", "false", false),

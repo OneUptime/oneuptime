@@ -3,7 +3,10 @@
 //! parameter.
 
 use crate::security_value_match::{any_element, ip_in_any_range, LIST_ELEMENT};
-use ou_db_ch::{holds_security_scan_word, value_match, ChParamType, ParamOptions, Statement};
+use ou_db_ch::{
+    holds_security_scan_word, pattern_for_clickhouse, value_match, ChParamType, ParamOptions,
+    Statement,
+};
 use ou_security::sigma::fields::{resolve_field, SigmaField};
 use ou_security::sigma::rule::matching_selections;
 use ou_security::sigma::watchlists::{
@@ -300,7 +303,7 @@ impl Compared {
             let mut stmt = sql("match(");
             stmt.append(&self.text);
             stmt.push_sql(", ");
-            push_text(&mut stmt, &text);
+            push_text(&mut stmt, &pattern_for_clickhouse(&text));
             stmt.push_sql(")");
             return Ok(stmt);
         }
@@ -648,6 +651,10 @@ mod tests {
                 "arrayExists(__element -> ((isIPv4String(__element) OR isIPv6String(__element)) AND ((isIPAddressInRange(if((isIPv4String(__element) OR isIPv6String(__element)), __element, '::'), unhex(identity('31302e32302e302e302f3136')))))), observables",
             ),
             ("message|re: '^a.*b$'", "match(message, '^a.*b$'"),
+            (
+                "message|re: '^caf\u{e9}?$'",
+                "match(message, '[^\\s\\S]|^caf\u{e9}?$'",
+            ),
             ("User: null", "principalUser = ''"),
             ("targetPort: null", "targetPort = 0"),
             ("observables: null", "empty(observables"),
