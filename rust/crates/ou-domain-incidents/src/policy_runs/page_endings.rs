@@ -40,6 +40,33 @@ pub(crate) const IS_PAGE_OPEN_SQL: &str = r#"(page."acknowledgedAt" IS NULL
         OR (page."status" = 'Completed'
             AND run."status" IN ('Scheduled', 'Started', 'Executing'))))"#;
 
+/// Before `policies` are deleted, and what they paged with them: the pages of other runs that are
+/// left to theirs keep what those sent, and go on where they stopped. A page that failed counts as
+/// not sent.
+pub(crate) async fn keep_what_was_sent(
+    pool: &sqlx::PgPool,
+    policies: &[uuid::Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "UserOnCallLog" AS page
+           SET "executedNotificationRules" =
+                   COALESCE(page."executedNotificationRules", '{}'::jsonb)
+                   || other."executedNotificationRules",
+               "updatedAt" = NOW()
+           FROM "UserOnCallLog" AS other
+           WHERE page."status" = 'Already Paged'
+             AND page."deletedAt" IS NULL
+             AND other."_id" = page."mergedIntoUserOnCallLogId"
+             AND other."onCallDutyPolicyId" = ANY($1)
+             AND other."status" <> 'Error'
+             AND other."executedNotificationRules" IS NOT NULL"#,
+    )
+    .bind(policies)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
 /// Why a page that goes on until it is answered is over: somebody it paged answered it.
 pub(crate) fn answered_reason(page_again_number: i32) -> &'static str {
     if page_again_number > 0 {

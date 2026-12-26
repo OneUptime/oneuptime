@@ -329,10 +329,10 @@ async fn a_policy_oneuptime_started_is_over_and_answered_by_whoever_acknowledged
     Ok(())
 }
 
-/// Ada is paged once about a record by its own policy and by one started by hand. The page she got
-/// is over when a colleague acknowledges, and the other goes on in its place.
+/// A policy started by hand pages Ada although a page of hers about the record is open. That one is
+/// over when a colleague acknowledges, and the one by hand goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_page_merged_into_one_that_is_over_goes_on_by_itself() -> TestResult {
+async fn a_page_by_hand_goes_out_beside_an_open_one_and_goes_on() -> TestResult {
     let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
     tell_them_again(&w).await?;
     let own = w.policy("Payments", &[(&[ADA], 60)]).await?;
@@ -344,11 +344,11 @@ async fn a_page_merged_into_one_that_is_over_goes_on_by_itself() -> TestResult {
         w.start_policy(kind, record, by_hand, &signed_in(DAN))
             .await?;
         w.settle().await;
-        assert_eq!(told(&w, kind, record).await?, ["Ada"], "{kind:?}");
+        assert_eq!(told(&w, kind, record).await?, ["Ada"; 2], "{kind:?}");
         w.move_to(kind, record, State::Acknowledged, &signed_in(CAT))
             .await?;
         w.person_page_job(5).await?;
-        assert_eq!(told(&w, kind, record).await?, ["Ada"; 2], "{kind:?}");
+        assert_eq!(told(&w, kind, record).await?, ["Ada"; 3], "{kind:?}");
         assert_eq!(
             answers(&w, kind, record).await?,
             nobody_answered(&["Ada", "Ada"]),

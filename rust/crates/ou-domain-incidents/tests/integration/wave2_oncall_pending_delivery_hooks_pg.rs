@@ -1033,7 +1033,8 @@ async fn user_on_call_pending_all_lifecycle_merge_claim_fallback_and_stuck_paths
     .bind(merged_takeover)
     .fetch_one(&pool)
     .await?;
-    assert!(takeover_merged.is_none());
+    // The page it was left to had sent all there is: it ends without a word, and says whose it was.
+    assert_eq!(takeover_merged, Some(cover_done));
 
     // 13. Fallback disabled on project -> Error
     sqlx::query(

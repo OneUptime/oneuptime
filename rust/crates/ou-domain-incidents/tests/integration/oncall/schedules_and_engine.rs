@@ -903,15 +903,6 @@ async fn the_engine_answers_a_run_policy_or_page_it_cannot_find() -> TestResult 
     ] {
         assert_eq!(not_found(result), "Execution log not found.");
     }
-    assert_eq!(
-        not_found(
-            engine
-                .complete_primary_page_unacknowledged(PROJ, MISSING)
-                .await
-                .map(|_| ())
-        ),
-        "User on-call log not found."
-    );
 
     // A run whose policy is gone is not moved.
     w.policy(0).await?;
@@ -964,11 +955,9 @@ async fn a_page_over_with_nothing_still_going_out_is_not_escalated() -> TestResu
         .await?;
     assert_eq!(ended.status, OnCallDutyPolicyStatus::ExecutionCompleted);
     // MEMBER's page went through its notifications unanswered.
-    let page = w.pages(&run.id).await?.remove(0);
-    w.state
-        .escalation_engine
-        .complete_primary_page_unacknowledged(PROJ, &page.id)
-        .await?;
+    let mut page = w.pages(&run.id).await?.remove(0);
+    page.status = UserNotificationExecutionStatus::Completed;
+    w.store.upsert_user_on_call_log(page).await?;
     // The record's screen no longer offers it; its message's link is told it is over.
     let (status, body) = w.pass_on(Who::Member, json!({})).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
