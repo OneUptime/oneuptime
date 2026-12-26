@@ -7,24 +7,32 @@ use crate::config::ProbeConfig;
 use crate::device_poll_places::DevicePollPlaces;
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::{header::CONTENT_ENCODING, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 use ou_runtime::{build_runtime_router, RuntimeState};
+use ou_security::{GzipRequestBody, RequestBodyLimit};
 use reqwest::{Client, Url};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 
-/// Maximum incoming request body forwarded by `IncomingRequestIngress` (`50 MiB`).
+/// Maximum incoming request body forwarded by `IncomingRequestIngress` (`50 MiB`), as it is sent
+/// and as it is unpacked.
 pub const INGRESS_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
 
-/// Maximum concurrent in-flight background forwards permitted by `IncomingRequestIngress`.
+/// Maximum concurrent in-flight background forwards permitted by `IncomingRequestIngress`. A
+/// request takes one more for each [`BODY_BYTES_PER_PLACE`] of its body, so that what waits here
+/// comes to 256 MiB.
 pub const INGRESS_MAX_IN_FLIGHT_FORWARDS: usize = 256;
+
+/// How much of an unpacked body goes into one of the [`INGRESS_MAX_IN_FLIGHT_FORWARDS`].
+const BODY_BYTES_PER_PLACE: usize = 1024 * 1024;
 
 /// Maximum length of a valid incoming request / heartbeat secret key.
 const MAX_INGRESS_SECRET_KEY_LEN: usize = 256;
@@ -40,7 +48,12 @@ const STRIPPED_FORWARD_HEADERS: &[&str] = &[
     "te",
     "trailer",
     "upgrade",
-    "content-encoding",
+];
+
+/// What a `Content-Encoding` may still say once a body was read here, where gzip and deflate are
+/// unpacked and the header taken off: OneUptime's route unpacks these itself.
+const UNPACKED_BY_ONEUPTIME: &[&str] = &[
+    "", "identity", "gzip", "x-gzip", "deflate", "br", "brotli", "zstd", "x-zstd",
 ];
 
 const FORWARD_REFUSED: &str =
@@ -192,7 +205,8 @@ pub fn is_permanent_ingress_refusal(status: StatusCode) -> bool {
         && status != StatusCode::TOO_MANY_REQUESTS
 }
 
-/// Filters hop-by-hop and `content-encoding` headers and injects `OneUptime-Probe-Id`.
+/// Filters hop-by-hop headers and injects `OneUptime-Probe-Id`. A `Content-Encoding` that is
+/// still there goes on with the body it tells of.
 pub fn build_forward_headers(incoming: &HeaderMap, probe_id: Option<&str>) -> HeaderMap {
     let mut out = HeaderMap::new();
     for (name, val) in incoming {
@@ -212,8 +226,15 @@ pub fn build_forward_headers(incoming: &HeaderMap, probe_id: Option<&str>) -> He
 
 /// Builds the optional `IncomingRequestIngress` Axum router accepting
 /// `GET/POST /incoming-request/{secretkey}` and `GET/POST /heartbeat/{secretkey}`.
+///
+/// A body is read as OneUptime reads one that is sent there: unpacked where it came as gzip or
+/// deflate, and refused in the same words where it is too large or does not unpack.
 pub fn build_incoming_request_ingress_router(state: IngressState) -> Router {
-    let body_limit = state.max_body_bytes.saturating_add(1);
+    let body = GzipRequestBody::new(RequestBodyLimit {
+        bytes: state.max_body_bytes,
+        ..RequestBodyLimit::large()
+    });
+    let read_body = move |request: Request, next: Next| body.handle(request, next);
     Router::new()
         .route(
             "/incoming-request/{secretkey}",
@@ -223,7 +244,8 @@ pub fn build_incoming_request_ingress_router(state: IngressState) -> Router {
             "/heartbeat/{secretkey}",
             get(ingress_forward_handler).post(ingress_forward_handler),
         )
-        .layer(DefaultBodyLimit::max(body_limit))
+        .layer(DefaultBodyLimit::max(state.max_body_bytes))
+        .route_layer(middleware::from_fn(read_body))
         .with_state(state)
 }
 
@@ -241,14 +263,15 @@ async fn ingress_forward_handler(
         )
             .into_response();
     }
-    if body.len() > state.max_body_bytes {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "error": "Request body exceeds ingress limit" })),
-        )
-            .into_response();
+    let encoding = headers.get(CONTENT_ENCODING).map(HeaderValue::to_str);
+    let encoding = encoding.and_then(Result::ok).unwrap_or_default().trim();
+    if !UNPACKED_BY_ONEUPTIME.contains(&encoding.to_ascii_lowercase().as_str()) {
+        let error = format!("unsupported content encoding: {encoding}");
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response();
     }
-    let Ok(permit) = Arc::clone(&state.forward_concurrency).try_acquire_owned() else {
+    let more_places = u32::try_from(body.len() / BODY_BYTES_PER_PLACE).unwrap_or(u32::MAX);
+    let places = more_places.saturating_add(1);
+    let Ok(permit) = Arc::clone(&state.forward_concurrency).try_acquire_many_owned(places) else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "error": "Ingress forward queue is saturated" })),
@@ -325,14 +348,18 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use axum::routing::post;
+    use flate2::write::{GzEncoder, ZlibEncoder};
+    use flate2::Compression;
     use http_body_util::BodyExt;
     use ou_config::EnvSource;
     use parking_lot::Mutex;
+    use sha2::{Digest, Sha256};
     use std::collections::VecDeque;
+    use std::io::{self, Write as _};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tower::ServiceExt;
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     fn ingress_config() -> Result<ProbeConfig, Box<dyn std::error::Error>> {
         let env = EnvSource::from_pairs([
@@ -533,7 +560,7 @@ mod tests {
                     .header("x-signature", "sha256=abc")
                     .header("content-encoding", "gzip")
                     .header("connection", "keep-alive")
-                    .body(Body::from(raw_payload.as_slice()))?,
+                    .body(Body::from(packed("gzip", raw_payload)?))?,
             )
             .await?;
         assert_eq!(resp.status(), StatusCode::OK);
@@ -851,6 +878,190 @@ mod tests {
         assert!(!is_valid_ingress_secret_key(""));
         assert!(!is_valid_ingress_secret_key("../admin"));
         assert!(!is_valid_ingress_secret_key(&"a".repeat(257)));
+        Ok(())
+    }
+
+    /// `body` as a service sends it that names `encoding`.
+    fn packed(encoding: &str, body: &[u8]) -> io::Result<Vec<u8>> {
+        match encoding {
+            "gzip" => {
+                let mut packing = GzEncoder::new(Vec::new(), Compression::default());
+                packing.write_all(body)?;
+                packing.finish()
+            }
+            "deflate" => {
+                let mut packing = ZlibEncoder::new(Vec::new(), Compression::default());
+                packing.write_all(body)?;
+                packing.finish()
+            }
+            _ => Ok(body.to_vec()),
+        }
+    }
+
+    /// A listener that passes on to `up`, whose bodies are at most `max_body_bytes` long.
+    async fn listener_to(up: &UpstreamState, max_body_bytes: usize) -> TestResult<Router> {
+        let url = spawn_upstream(up.clone()).await?;
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", url.as_str()),
+            ("PROBE_ID", "probe-ingress"),
+            ("PROBE_KEY", "a-strong-random-ingress-key-456"),
+        ]);
+        let config = ProbeConfig::from_env(&env, None)?;
+        let mut state = IngressState::new(&config, ProbeApiClient::new(&config)?)?;
+        state.max_body_bytes = max_body_bytes;
+        state.forward_concurrency = Arc::new(Semaphore::new(4));
+        Ok(build_incoming_request_ingress_router(state))
+    }
+
+    /// Sends `body` to `listener`: the status and what the answer says.
+    async fn answer_to(
+        listener: &Router,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> TestResult<(StatusCode, String)> {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/heartbeat/a-key");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let request = request.body(Body::from(body))?;
+        let answer = listener.clone().oneshot(request).await?;
+        let status = answer.status();
+        let said = answer.into_body().collect().await?.to_bytes();
+        Ok((status, String::from_utf8(said.to_vec())?))
+    }
+
+    #[tokio::test]
+    async fn a_compressed_body_arrives_as_the_one_that_was_compressed() -> TestResult {
+        let up = UpstreamState::default();
+        let listener = listener_to(&up, INGRESS_MAX_BODY_BYTES).await?;
+        let sent = [
+            (
+                "application/json",
+                "{\"status\": \"down\",  \"job\": \"nightly\"}",
+            ),
+            (
+                "application/x-www-form-urlencoded",
+                "status=down&job=nightly",
+            ),
+            ("text/plain; charset=utf-8", "The nightly job is down."),
+            (
+                "application/cloudevents+json",
+                "{ \"type\": \"job.failed\" }",
+            ),
+        ];
+        for (encoding, (content_type, body)) in ["gzip", "deflate", "identity"]
+            .into_iter()
+            .flat_map(|encoding| sent.map(|sent| (encoding, sent)))
+        {
+            up.received_bodies.lock().clear();
+            // Made of the body before it is packed, as OneUptime checks it.
+            let signature = hex::encode(Sha256::digest(format!("a secret.{body}")));
+            let headers = [
+                ("content-encoding", encoding),
+                ("content-type", content_type),
+                ("x-oneuptime-signature", signature.as_str()),
+            ];
+            let answer = answer_to(&listener, &headers, packed(encoding, body.as_bytes())?).await?;
+            assert_eq!(answer, (StatusCode::OK, "{}".to_owned()), "{encoding}");
+
+            wait_until(&|| !up.received_bodies.lock().is_empty()).await?;
+            assert_eq!(
+                *up.received_bodies.lock(),
+                [body.as_bytes()],
+                "{encoding} {content_type}"
+            );
+            let arrived = up.received_headers.lock().clone();
+            let header = |name: &str| {
+                let mut named = arrived.iter().filter(|(key, _)| key == name);
+                named.next().map(|(_, value)| value.clone())
+            };
+            assert_eq!(header("content-type").as_deref(), Some(content_type));
+            assert_eq!(
+                header("x-oneuptime-signature").as_deref(),
+                Some(signature.as_str())
+            );
+            let length = body.len().to_string();
+            assert_eq!(header("content-length").as_deref(), Some(length.as_str()));
+            assert_ne!(header("content-encoding").as_deref(), Some("gzip"));
+            assert_ne!(header("content-encoding").as_deref(), Some("deflate"));
+        }
+
+        // What only OneUptime unpacks goes on as it came, and says so.
+        up.received_bodies.lock().clear();
+        let headers = [("content-encoding", "br"), ("content-type", "text/plain")];
+        let answer = answer_to(&listener, &headers, b"\x0b\x02\x80down\x03".to_vec()).await?;
+        assert_eq!(answer.0, StatusCode::OK);
+        wait_until(&|| !up.received_bodies.lock().is_empty()).await?;
+        assert_eq!(*up.received_bodies.lock(), [b"\x0b\x02\x80down\x03"]);
+        let arrived = up.received_headers.lock().clone();
+        assert!(arrived.contains(&("content-encoding".to_owned(), "br".to_owned())));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_body_that_oneuptime_refuses_is_refused_before_it_is_taken() -> TestResult {
+        let up = UpstreamState::default();
+        let listener = listener_to(&up, 1024).await?;
+        let mut cut_off = packed("gzip", b"The nightly job is down.")?;
+        cut_off.truncate(cut_off.len() - 12);
+        let too_large = "What was sent is larger than the 1\u{a0}KB OneUptime takes in one request to this address";
+        let not_packed = "The request body is not the gzip or deflate data its Content-Encoding header says it is";
+        for (encoding, body, status, words) in [
+            (
+                "gzip",
+                packed("gzip", &[b' '; 1025])?,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                too_large,
+            ),
+            (
+                "deflate",
+                packed("deflate", &[b' '; 1025])?,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                too_large,
+            ),
+            (
+                "identity",
+                vec![b' '; 1025],
+                StatusCode::PAYLOAD_TOO_LARGE,
+                too_large,
+            ),
+            ("gzip", cut_off, StatusCode::BAD_REQUEST, not_packed),
+            (
+                "deflate",
+                b"{\"status\":\"down\"}".to_vec(),
+                StatusCode::BAD_REQUEST,
+                not_packed,
+            ),
+            (
+                "compress",
+                b"down".to_vec(),
+                StatusCode::BAD_REQUEST,
+                "unsupported content encoding: compress",
+            ),
+        ] {
+            let answer = answer_to(&listener, &[("content-encoding", encoding)], body).await?;
+            assert_eq!(answer.0, status, "{encoding}: {}", answer.1);
+            assert!(answer.1.contains(words), "{encoding}: {}", answer.1);
+        }
+        assert_eq!(up.received_bodies.lock().len(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_body_has_places_for_what_it_is_when_it_is_unpacked() -> TestResult {
+        let up = UpstreamState::default();
+        let listener = listener_to(&up, INGRESS_MAX_BODY_BYTES).await?;
+        // The listener has four places here.
+        for (mib, status) in [(4, StatusCode::SERVICE_UNAVAILABLE), (3, StatusCode::OK)] {
+            let body = packed("gzip", &vec![b' '; mib * BODY_BYTES_PER_PLACE])?;
+            let answer = answer_to(&listener, &[("content-encoding", "gzip")], body).await?;
+            assert_eq!(answer.0, status, "{mib}: {}", answer.1);
+        }
+        wait_until(&|| !up.received_bodies.lock().is_empty()).await?;
+        let lengths: Vec<usize> = up.received_bodies.lock().iter().map(Vec::len).collect();
+        assert_eq!(lengths, [3 * BODY_BYTES_PER_PLACE]);
         Ok(())
     }
 
