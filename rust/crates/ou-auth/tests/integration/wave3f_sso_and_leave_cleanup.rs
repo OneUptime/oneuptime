@@ -21,12 +21,11 @@ use ou_auth::session_length::{
     SESSION_IDLE_TIMEOUT_PROBLEM, SESSION_LENGTH_PROBLEM,
 };
 use ou_auth::sso_hooks::{
-    assert_project_create_under_server_require_sso, assert_project_sso_requirement_valid,
-    assert_server_require_sso_valid, fill_oidc_provider_defaults, fill_saml_provider_defaults,
-    register_sso_model_hooks, ATTACHMENT_TEAMS_PROJECT_MESSAGE, LAST_SSO_PROVIDER_MESSAGE,
-    NO_SINGLE_LOGOUT_URL_MESSAGE, NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE,
-    REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE, REQUIRED_SSO_PROVIDER_MESSAGE,
-    SERVER_REQUIRES_SSO_FOR_NEW_PROJECT_MESSAGE,
+    assert_project_sso_requirement_valid, assert_server_require_sso_valid,
+    fill_oidc_provider_defaults, fill_saml_provider_defaults, register_sso_model_hooks,
+    ATTACHMENT_TEAMS_PROJECT_MESSAGE, LAST_SSO_PROVIDER_MESSAGE, NO_SINGLE_LOGOUT_URL_MESSAGE,
+    NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE, REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE,
+    REQUIRED_SSO_PROVIDER_MESSAGE, SERVER_REQUIRES_SSO_FOR_NEW_PROJECT_MESSAGE,
 };
 use ou_auth::xml_dsig::{
     build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem, parse_xml_strict,
@@ -37,7 +36,7 @@ use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
-    SqlxPgExecutor, UpdateBy,
+    SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -584,8 +583,16 @@ async fn pg_sso_anti_lockout_guards_and_project_leave_cleanup() -> TestResult {
         .bind(Uuid::parse_str(&gsso_id)?)
         .execute(&pool)
         .await?;
-    let normal_user = InteractionProps::for_user(Uuid::new_v4().to_string(), None::<String>);
-    let err = assert_project_create_under_server_require_sso(&pool, &normal_user)
+    let mut normal_user = InteractionProps::for_user(Uuid::new_v4().to_string(), None::<String>);
+    normal_user.is_multi_tenant_request = true;
+    normal_user.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
+    let mut gamma = PgRow::new();
+    gamma.insert("name".into(), json!("Gamma"));
+    let err = service
+        .create(proj_table, gamma, &normal_user, Vec::new())
         .await
         .err()
         .ok_or("expected new-project SSO refusal")?;

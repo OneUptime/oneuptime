@@ -28,10 +28,7 @@ use ou_auth::router::{
 };
 use ou_auth::saml::SsoTeamMembershipOutcome;
 use ou_auth::server_sending::ServerEmailConfig;
-use ou_auth::sso_hooks::{
-    assert_project_create_under_server_require_sso, assert_project_sso_requirement_valid,
-    register_sso_model_hooks,
-};
+use ou_auth::sso_hooks::{assert_project_sso_requirement_valid, register_sso_model_hooks};
 use ou_auth::sso_provider_writes::register_sign_in_rule_announcements;
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_db_pg::metadata::find_table;
@@ -881,10 +878,7 @@ async fn pg_sso_provider_writes_announcements_and_lockout_hooks() -> TestResult 
     let bad_att_res = service.create(gsp_table, bad_att, &root, Vec::new()).await;
     assert!(matches!(bad_att_res, Err(DbError::BadData(_))));
 
-    // assert_project_create_under_server_require_sso & assert_project_sso_requirement_valid.
-    assert_project_create_under_server_require_sso(&pool, &root).await?;
-    let non_root = InteractionProps::default();
-    assert_project_create_under_server_require_sso(&pool, &non_root).await?;
+    // assert_project_sso_requirement_valid.
     assert_project_sso_requirement_valid(&pool, proj_id, false, None).await?;
     assert_project_sso_requirement_valid(&pool, proj_id, true, Some(Uuid::parse_str(&gsso_id)?))
         .await?;
