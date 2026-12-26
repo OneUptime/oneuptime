@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Map};
 use uuid::Uuid;
@@ -27,7 +26,7 @@ fn operational_action_titles_failure_mapping_and_metadata_cover_every_branch() {
         ("branchName".to_string(), json!("fix/leak")),
     ]);
 
-    for action in OPERATIONAL_ACTIONS {
+    for action in operational_actions() {
         assert!(!action.description().is_empty());
         assert_eq!(action.plan_order(), u32::MAX);
         assert!(!action.products().is_empty() || action.products().is_empty());
@@ -103,9 +102,10 @@ async fn operational_actions_always_ask_rules_prepare_check_and_execute_error_pa
         public_origin: None,
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
         enterprise_features: None,
+        page: None,
+        project_llm: None,
     };
 
     // AlwaysAskRule::Never, Always, ChangeDataSecurityIssue, JudgeDataSecurityFinding
@@ -187,14 +187,11 @@ async fn operational_actions_always_ask_rules_prepare_check_and_execute_error_pa
             .await
     );
 
-    // Prepare + check + execute (missing required incidentId -> ActionFailure::BadData)
-    let prep = ACKNOWLEDGE_INCIDENT.prepare(Map::new(), &ctx).await;
+    // Prepare + check + execute (missing required workflowId -> ActionFailure::BadData)
+    let prep = UPDATE_WORKFLOW.prepare(Map::new(), &ctx).await;
     assert!(prep.arguments.is_empty());
-    assert!(ACKNOWLEDGE_INCIDENT
-        .check(&Map::new(), &ctx)
-        .await
-        .is_none());
-    let exec_err = ACKNOWLEDGE_INCIDENT.execute(&Map::new(), &ctx).await;
+    assert!(UPDATE_WORKFLOW.check(&Map::new(), &ctx).await.is_none());
+    let exec_err = UPDATE_WORKFLOW.execute(&Map::new(), &ctx).await;
     assert!(matches!(exec_err, Err(ActionFailure::BadData(_))));
 
     Ok(())

@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PgHookRegistry,
@@ -224,9 +223,10 @@ async fn create_workflow_action_traits_and_live_pg_execute_and_custom_fields() -
         public_origin: None,
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        run_feed: OnCallRunFeedRelay::default(),
         code_tasks: None,
         enterprise_features: None,
+        page: None,
+        project_llm: None,
     };
 
     // Exercise describe_custom_fields through find_workflow_components on incident-create-one
