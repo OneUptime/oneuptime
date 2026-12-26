@@ -254,6 +254,29 @@ impl JobWithRecord {
         .map(|_| ())
     }
 
+    /// [`Self::let_go`], for a job that is told only now what it is to do, and is tried `most`
+    /// times at most. Whether it still waited: one that did not has run as it was queued.
+    pub async fn let_go_with(
+        &self,
+        pool: &PgPool,
+        payload: &Value,
+        most: i32,
+    ) -> Result<bool, sqlx::Error> {
+        let told = sqlx::query(
+            r#"UPDATE "ou_jobs"
+               SET "payload" = $3, "max_attempts" = $4,
+                   "available_at" = LEAST("available_at", NOW()), "updated_at" = NOW()
+               WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'queued'"#,
+        )
+        .bind(self.queue)
+        .bind(&self.idempotency_key)
+        .bind(&*with_queueing_trace(Cow::Borrowed(payload)))
+        .bind(most)
+        .execute(pool)
+        .await?;
+        Ok(told.rows_affected() > 0)
+    }
+
     /// Takes the job off its queue, if it still waits: what it is for is done.
     pub async fn take_back(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
         sqlx::query(

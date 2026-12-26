@@ -9,6 +9,7 @@ use crate::file_references;
 use crate::heap_future::boxed;
 use crate::hooks::{CreateBy, FailedStatement, HookContext, ModelHooks, OnCreate, UpdateBy};
 use crate::id_values::refuse_values_that_are_no_id;
+use crate::job_with_record::JobWithRecord;
 use crate::longest_texts::refuse_longer_texts;
 use crate::metadata::{
     find_column, is_server_owned_on_create, list_order_spec, operational_wildcard_for,
@@ -43,6 +44,8 @@ struct AfterCreateInsert<'a> {
     record_id_uuid: Uuid,
     is_owned_by_creator_first: bool,
     props: &'a InteractionProps,
+    /// The job that stores the audit log's entry of it, queued with it.
+    owed: Option<JobWithRecord>,
 }
 
 impl PgService {
@@ -142,8 +145,8 @@ impl PgService {
             self.after_create_media_and_usage(table, record_id, &persisted, tenant_id.as_deref())
         })
         .await;
-        boxed(|| self.emit_audit_of_create(table, (record_id, tenant_id.clone()), &props, None))
-            .await;
+        let of_record = (record_id, tenant_id.clone());
+        boxed(|| self.emit_audit_of_create(table, of_record, &props, None, None)).await;
         let mut announced = persisted;
         if let Some(hooks) = hooks {
             match hooks
@@ -518,6 +521,8 @@ impl PgService {
         let rows = self.rows_to_insert(&mut on_create.rows)?;
 
         let compiled = compile_insert(table, &stored_row)?;
+        let made = (record_id, &stored_row);
+        let owed = boxed(|| self.entry_owed_of_create(table, made, &lists, &props)).await;
         let updates = std::mem::take(&mut on_create.updates);
         let mut updates = boxed(|| self.begin_updates_with_create(updates)).await?;
         // Marked for the read replica's routing as it starts, and once it is done, in the
@@ -545,6 +550,7 @@ impl PgService {
                 job: on_create.job.take(),
                 limits: std::mem::take(&mut on_create.create_by.limits),
                 writes: std::mem::take(&mut on_create.create_by.writes),
+                entries: owed.iter().cloned().collect(),
             })
             .await;
         if let (Err(error), false) = (&inserted, updates.is_empty()) {
@@ -591,6 +597,7 @@ impl PgService {
             record_id_uuid: record_id,
             is_owned_by_creator_first,
             props: &props,
+            owed,
         })
         .await
     }
@@ -719,6 +726,7 @@ impl PgService {
             record_id_uuid,
             is_owned_by_creator_first,
             props,
+            owed,
         } = req;
         let table = ctx.table;
         // Decrypt for caller & hooks
@@ -734,8 +742,13 @@ impl PgService {
         // Its creator's own, before anything else: or the create is undone (Node's
         // `makeCreatorOwnerOrUndo`).
         if is_owned_by_creator_first {
-            boxed(|| self.make_creator_owner_or_undo(table, record_id_uuid, &persisted, props))
-                .await?;
+            let owned =
+                boxed(|| self.make_creator_owner_or_undo(table, record_id_uuid, &persisted, props))
+                    .await;
+            if let Err(undone) = owned {
+                self.forget_entry(owed.as_ref()).await;
+                return Err(undone);
+            }
         }
         let tenant_id = Self::event_tenant_id(table, &persisted, props);
         // Best-effort ShownImages + PublishedImages (`#14421` Finding 7) and
@@ -755,6 +768,7 @@ impl PgService {
                 (record_id_uuid, tenant_id.clone()),
                 props,
                 Some(&lists),
+                owed,
             )
         })
         .await;

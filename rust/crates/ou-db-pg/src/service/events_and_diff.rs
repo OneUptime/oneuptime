@@ -5,6 +5,7 @@ use super::workflow_changes::AwaitedUpdate;
 use super::*;
 use crate::heap_future::boxed;
 use crate::hooks::{OnCreate, UpdateBy};
+use crate::job_with_record::JobWithRecord;
 use crate::metadata::{
     find_column, find_relation, is_server_owned_on_create, is_server_owned_on_update,
     join_table_columns,
@@ -96,8 +97,8 @@ impl PgService {
                 table,
                 (&rule.rule_id.to_string(), project),
                 props,
-                Some(change),
-                included,
+                (Some(change), included),
+                None,
             )
             .await;
         }
@@ -659,6 +660,8 @@ pub(super) struct PreparedRowUpdate {
     pub(super) pre_write_changed: bool,
     /// What workflows wait for of its update.
     pub(super) awaited: Option<Arc<AwaitedUpdate>>,
+    /// The job that stores the audit log's entry of its change, queued with it.
+    pub(super) owed: Option<JobWithRecord>,
 }
 
 pub(super) struct UpdateWriteSpec<'a> {
