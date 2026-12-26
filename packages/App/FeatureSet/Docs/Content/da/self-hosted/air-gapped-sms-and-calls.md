@@ -178,13 +178,13 @@ sipVoiceGateway:
 
 I Docker Compose angiver du `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` samt valgfrit `SIP_AUTH_USERNAME` og `SIP_PUBLIC_HOST` i `config.env`. Aktuel registreringsstatus (`disabled`, `registering`, `registered`, `failed`), udløbstidspunkt og forringet sundhed rapporteres på `GET /healthz` og `POST /test`, og gatewayen sender en kontrolleret afregistrering med `Expires: 0` ved nedlukning.
 
-### When OneUptime Does Not Answer the Gateway
+### Når OneUptime ikke svarer gatewayen
 
-While OneUptime restarts, for example during an upgrade, the gateway asks it again for half a minute. The caller hears that they should hold the line, and is put through once OneUptime answers.
+Mens OneUptime genstarter, for eksempel under en opgradering, spørger gatewayen det igen i et halvt minut. Den, der ringer, hører, at de skal blive på linjen, og bliver stillet igennem, når OneUptime svarer.
 
-When it does not answer in that time, the caller hears that the call cannot be put through and that they should try again later. The gateway reports the call once OneUptime answers again, for up to a day, and the policy's owners are told of the missed call. A gateway that is itself restarted before that loses the report: only its log then names the call.
+Når det ikke svarer inden for den tid, hører den, der ringer, at opkaldet ikke kan stilles igennem, og at de skal prøve igen senere. Gatewayen melder opkaldet, når OneUptime svarer igen, i op til et døgn, og politikkens ejere får besked om det ubesvarede opkald. En gateway, der selv genstartes før det, mister meldingen: så nævner kun dens log opkaldet.
 
-A gateway that is stopped takes no new calls and lets those in progress go on for up to a minute. Docker Compose and the Helm chart give it 90 seconds. In Kubernetes, `sipVoiceGateway.terminationGracePeriodSeconds` changes that time.
+En gateway, der stoppes, tager ingen nye opkald og lader dem, der er i gang, fortsætte i op til et minut. Docker Compose og Helm-chartet giver den 90 sekunder. I Kubernetes ændrer `sipVoiceGateway.terminationGracePeriodSeconds` den tid.
 
 ### Krypterede stemmemedier (SDES-SRTP)
 
