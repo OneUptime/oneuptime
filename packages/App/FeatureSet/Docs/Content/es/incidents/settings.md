@@ -301,6 +301,8 @@ En `POST /api/incident` y en las actualizaciones de un incidente, `customFields`
 }
 ```
 
+Una actualización sustituye los valores de todos los campos personalizados del incidente: cada campo que omite pierde su valor, y un archivo que solo tenía ese campo se elimina con él. Para cambiar un campo y conservar los demás, lee los `customFields` del incidente, cambia en ellos tu campo y envíalos todos.
+
 Cuando un usuario o una clave de API crean o actualizan un incidente, cada valor que la solicitud define o cambia debe encajar en su campo, o la solicitud se rechaza con un error `400` que nombra el campo y el valor enviado:
 
 | Tipo de campo                                                         | Acepta                                                         |

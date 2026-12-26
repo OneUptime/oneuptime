@@ -45,7 +45,7 @@ flowchart TB
 | `descriptiveAttributes` | それ以外に観測されたすべて。下の [資産の詳細](#資産の詳細)、[ホストの資産属性](#ホストの資産属性)、[ネットワークデバイスの資産属性](#ネットワークデバイスの資産属性) を参照 |
 | `customFields` | 独自のフィールド。フィールド名がキーです |
 | `resourceType` / `resourceId` | より詳しい OneUptime のレコードがある場合の、そのレコードへのポインター |
-| `firstSeenAt` / `lastSeenAt` | 最初と最後に観測された日時 |
+| `firstSeenAt` / `lastSeenAt` | 最初と最後に観測された日時。`lastSeenAt` が進むのは一部の項目だけです。[最新の状態を保つ](#最新の状態を保つ) を参照 |
 | `isArchived` | 稼働中の一覧から外されているかどうか |
 
 ## 始める前に
@@ -225,15 +225,33 @@ ENTITY-MIB の行はデバイスの最初の SNMP ウォークの後に埋まり
 
 ## 最新の状態を保つ
 
-変更フィードはありません。都合のよい間隔で一覧のエンドポイントをポーリングし、`entityKey` で比較します。`lastSeenAt` は項目が最後に観測された日時を示し、前回の実行以降に沈黙したものを見つけるには、たいていこれが最も手軽な方法です。
+変更フィードはありません。都合のよい間隔で一覧のエンドポイントをポーリングし、`entityKey` で比較します。
 
-次のポーリングと次のコピーを待たずにネットワークデバイスを今すぐ読み直すには、項目の **資産の詳細** カードで **更新** を押すか、**Edit Network Device** を持つキーで `POST /api/network-device/{id}/refresh` を送信します。プローブが 1 分以内にポーリングし、Meraki 接続が組織を読み直し、新しい読み取り結果が届きしだい項目がコピーされます。
+`lastSeenAt` が進むのは、テレメトリから検出された項目ではテレメトリが届くたび、管理対象デバイスではデバイス管理サービスにチェックインするたびです。これらの項目では、前回の実行以降に沈黙したものを見つけるには、たいていこれが最も手軽な方法です。それ以外の反映済みの項目（ネットワークデバイス、クラウドリソース、IoT デバイス、サーバーレス関数、RUM アプリケーション、Docker ホスト、Podman ホスト）と自分で追加した項目では、どれほど活発に動いていても、項目が作成された日時のままです。この値を基準に行を外さないでください。そうした項目がなくなったと分かるのは、一覧に出てこなくなったとき、またはアーカイブされているときです。
+
+次のポーリングと次のコピーを待たずにネットワークデバイスを今すぐ読み直すには、項目の **資産の詳細** カードで **更新** を押すか、**Read Network Device** と **Edit Network Device** を持つキーで `POST /api/network-device/{id}/refresh` を送信します。プローブが 1 分以内にポーリングし、Meraki 接続が組織を読み直し、新しい読み取り結果が届きしだい項目がコピーされます。
 
 実行の間に消えた項目は、期限切れになった (期間を超えて沈黙した検出済み項目) か、元のレコードが削除されたかのどちらかです。カスタムフィールドの値を持つ反映済みの項目は、元のレコードがなくなると削除されずにアーカイブされるため、`"isArchived": true` で問い合わせると、関連する資産データを失わずに廃止されたものを確認できます。
 
 ## 書き戻し
 
-同じエンドポイントは書き込みも受け付けるため、同期で `customFields` に値を送れます。たとえば、CMDB がすでに管理している資産タグを、対応する OneUptime の項目に付与できます。それにはキーに **Edit Inventory Item** が必要です。
+`customFields` を書き込むリクエストは、項目のカスタムフィールドの値をすべて置き換えます。リクエストに含めなかったフィールドは値を失い、そのフィールドだけが持っていたファイルも一緒に削除されます。1 つのフィールドだけを書き込んで残りを保つには、項目の `customFields` を読み取り、その中の自分のフィールドを変更して、すべてを送信します。
+
+```bash
+ITEM='https://oneuptime.com/api/inventory-item/<item-id>'
+
+curl -sSf -X POST "$ITEM/get-item" \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "select": { "customFields": true } }' |
+  jq '{ data: { customFields: ((.customFields // {}) + { "Asset Tag": "IT-004821" }) } }' |
+  curl -sSf -X PUT "$ITEM" \
+    -H "ApiKey: $ONEUPTIME_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -d @-
+```
+
+たとえば、CMDB がすでに管理している資産タグを、この方法で対応する OneUptime の項目に付与できます。それにはキーに **Read Inventory Item** と **Edit Inventory Item** が必要です。
 
 OneUptime から見えないものの項目も、`POST /api/inventory-item` で追加できます。`entityType` に `external.service`、`external.database`、`appliance` のいずれかを、そして `displayName` を指定します。識別キーは OneUptime が計算し、これらの項目が期限切れになることはありません。これには **Create Inventory Item** を持つキーが必要です。
 
@@ -243,8 +261,8 @@ OneUptime から見えないものの項目も、`POST /api/inventory-item` で�
 OneUptime Cloud では、API キーはプロジェクトが **Growth** 以上のプランにある間だけ機能します。何も削除されません。プロジェクトがプランに戻れば、キーはそのまま再び機能します。[プラン未満の API キーと SCIM](/docs/api-reference/api-reference#プラン未満の-api-キーと-scim) を参照してください。
 :::
 
-:::details すべてのリクエストが 422 You do not have permissions を返す
-キーにインベントリを読み取る権限がありません。**権限は後で選択** で作成したキーは、権限を得るまで何もできません。[始める前に](#始める前に) のとおり、キーのページで **Read Inventory Item** を追加してください。
+:::details すべてのリクエストが 422 You do not have permission to read inventory items を返す
+キーにインベントリを読み取る権限がありません。メッセージの続きには、リクエストを通す権限が示されます。**権限は後で選択** で作成したキーは、権限を得るまで何もできません。[始める前に](#始める前に) のとおり、キーのページで **Read Inventory Item** を追加してください。
 :::
 
 :::details 必要な列がないまま一覧が返ってくる

@@ -208,7 +208,7 @@ The key is not an API key of OneUptime, has expired, or was reset. Find it in **
 On OneUptime Cloud, the project is below the **Growth** plan, so its API keys stopped working. Upgrade the project, and the same key works again: nothing to change in the CLI.
 :::
 
-:::details API error (422): You do not have permissions
+:::details API error (422): You do not have permission to read incidents
 The key's permissions do not reach what the command asks for. Give the key a role or a permission on its page in **Project Settings → Advanced → API Keys**: the message names the permissions that would let the request in.
 :::
 

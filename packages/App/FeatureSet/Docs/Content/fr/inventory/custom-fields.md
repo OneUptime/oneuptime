@@ -11,7 +11,7 @@ OneUptime découvre ce qui compose votre parc. Les champs personnalisés notent 
 
 ## Comment fonctionnent les champs personnalisés
 
-Un champ est défini une fois pour le projet, et chaque élément peut porter une valeur pour lui : ceux que OneUptime a découverts, ceux qu'il réplique et ceux que vous avez ajoutés à la main. Un champ devient un filtre au-dessus de la liste, une colonne facultative et une colonne de l'export CSV. L'API lit et écrit les mêmes valeurs, sous `customFields` de chaque élément.
+Un champ est défini une fois pour le projet, et chaque élément peut porter une valeur pour lui : ceux que OneUptime a découverts, ceux qu'il réplique et ceux que vous avez ajoutés à la main. Un champ devient un filtre au-dessus de la liste, une colonne facultative et une colonne de l'export CSV. L'API lit et écrit les mêmes valeurs, sous `customFields` de chaque élément. Une requête qui les écrit les remplace toutes, si bien qu'un champ qu'elle omet perd sa valeur : voir [Réécrire](/docs/inventory/cmdb-sync#réécrire).
 
 ```mermaid title="D'une définition à chaque élément"
 flowchart TB

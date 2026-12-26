@@ -11,7 +11,7 @@ OneUptime upptäcker vad som finns i din miljö. Anpassade fält registrerar det
 
 ## Så fungerar anpassade fält
 
-Ett fält definieras en gång för projektet, och varje objekt kan ha ett värde för det: de som OneUptime har upptäckt, de som det speglar och de som du har lagt till manuellt. Ett fält blir ett filter ovanför listan, en valfri kolumn och en kolumn i CSV-exporten. API:t läser och skriver samma värden, under varje objekts `customFields`.
+Ett fält definieras en gång för projektet, och varje objekt kan ha ett värde för det: de som OneUptime har upptäckt, de som det speglar och de som du har lagt till manuellt. Ett fält blir ett filter ovanför listan, en valfri kolumn och en kolumn i CSV-exporten. API:t läser och skriver samma värden, under varje objekts `customFields`. En begäran som skriver dem ersätter alla, så ett fält som den utelämnar förlorar sitt värde: se [Skriv tillbaka](/docs/inventory/cmdb-sync#skriv-tillbaka).
 
 ```mermaid title="Från en definition till varje objekt"
 flowchart TB

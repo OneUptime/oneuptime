@@ -301,6 +301,8 @@ På `POST /api/incident` og ved opdateringer af en hændelse er `customFields` e
 }
 ```
 
+En opdatering erstatter værdierne i alle hændelsens brugerdefinerede felter: hvert felt, den udelader, mister sin værdi, og en fil, som kun det felt havde, slettes med den. Vil du ændre ét felt og beholde de andre, så læs hændelsens `customFields`, ret dit felt i dem, og send dem alle.
+
 Når en bruger eller en API-nøgle opretter eller opdaterer en hændelse, skal hver værdi, anmodningen sætter eller ændrer, passe til sit felt, ellers afvises anmodningen med en fejl `400`, der nævner feltet og den værdi, det fik:
 
 | Felttype                                                           | Accepterer                                                     |

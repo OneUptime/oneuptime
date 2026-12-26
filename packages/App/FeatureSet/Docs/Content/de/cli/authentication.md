@@ -208,7 +208,7 @@ Der Schlüssel ist kein API-Schlüssel von OneUptime, ist abgelaufen oder wurde 
 In OneUptime Cloud liegt das Projekt unter dem Tarif **Growth**, daher funktionieren seine API-Schlüssel nicht mehr. Stufen Sie das Projekt hoch, und derselbe Schlüssel funktioniert wieder: An der CLI ist nichts zu ändern.
 :::
 
-:::details Meldung „API error (422): You do not have permissions“
+:::details Meldung „API error (422): You do not have permission to read incidents“
 Die Berechtigungen des Schlüssels reichen nicht bis zu dem, was der Befehl verlangt. Geben Sie dem Schlüssel auf seiner Seite unter **Projekteinstellungen → Erweitert → API-Schlüssel** eine Rolle oder eine Berechtigung: Die Meldung nennt die Berechtigungen, die die Anfrage durchlassen würden.
 :::
 

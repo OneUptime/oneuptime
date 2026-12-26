@@ -11,7 +11,7 @@ OneUptime scopre cosa c'è nella tua infrastruttura. I campi personalizzati regi
 
 ## Come funzionano i campi personalizzati
 
-Un campo si definisce una volta per il progetto, e ogni elemento può portarne un valore: quelli che OneUptime ha scoperto, quelli che replica e quelli che hai aggiunto a mano. Un campo diventa un filtro sopra l'elenco, una colonna facoltativa e una colonna dell'esportazione CSV. L'API legge e scrive gli stessi valori, in `customFields` di ogni elemento.
+Un campo si definisce una volta per il progetto, e ogni elemento può portarne un valore: quelli che OneUptime ha scoperto, quelli che replica e quelli che hai aggiunto a mano. Un campo diventa un filtro sopra l'elenco, una colonna facoltativa e una colonna dell'esportazione CSV. L'API legge e scrive gli stessi valori, in `customFields` di ogni elemento. Una richiesta che li scrive li sostituisce tutti, quindi un campo che omette perde il suo valore: vedi [Riscrivere](/docs/inventory/cmdb-sync#riscrivere).
 
 ```mermaid title="Da una definizione a ogni elemento"
 flowchart TB

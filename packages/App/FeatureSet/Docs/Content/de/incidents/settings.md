@@ -301,6 +301,8 @@ Bei `POST /api/incident` und bei Updates eines Vorfalls ist `customFields` ein O
 }
 ```
 
+Ein Update ersetzt die Werte aller benutzerdefinierten Felder des Vorfalls: Jedes Feld, das es auslässt, verliert seinen Wert, und eine Datei, die nur dieses Feld enthielt, wird mit ihm gelöscht. Um ein Feld zu ändern und die anderen zu behalten, lesen Sie die `customFields` des Vorfalls, ändern Sie darin Ihr Feld, und senden Sie alle.
+
 Wenn ein Benutzer oder ein API-Schlüssel einen Vorfall anlegt oder ändert, muss jeder Wert, den die Anfrage setzt oder ändert, zu seinem Feld passen, sonst wird die Anfrage mit einem Fehler `400` abgelehnt, der das Feld und den gesendeten Wert nennt:
 
 | Feldtyp                                                     | Akzeptiert                                                     |

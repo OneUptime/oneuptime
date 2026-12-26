@@ -45,7 +45,7 @@ flowchart TB
 | `descriptiveAttributes` | 在它上面观察到的其他一切：请参阅下文的 [资产详情](#资产详情)、[主机资产属性](#主机资产属性) 和 [网络设备资产属性](#网络设备资产属性) |
 | `customFields` | 你自己的字段，以字段名称为键 |
 | `resourceType` / `resourceId` | 指向更完整的 OneUptime 记录的指针（如果有） |
-| `firstSeenAt` / `lastSeenAt` | 首次和最后一次观察到它的时间 |
+| `firstSeenAt` / `lastSeenAt` | 首次和最后一次观察到它的时间。`lastSeenAt` 只对部分条目向前推进：见 [保持最新](#保持最新) |
 | `isArchived` | 是否已移出活动列表 |
 
 ## 开始之前
@@ -225,15 +225,33 @@ ENTITY-MIB 行会在设备的首次 SNMP 遍历之后填充。未被遍历的设
 
 ## 保持最新
 
-没有变更推送。按适合你的间隔轮询列表端点，并按 `entityKey` 比较。`lastSeenAt` 表示条目最后一次被观察到的时间，这通常是发现自上次运行以来变得静默的条目的最省事的方法。
+没有变更推送。按适合你的间隔轮询列表端点，并按 `entityKey` 比较。
 
-要立即重新读取网络设备，而不必等待其下一次轮询和下一次复制，请在其条目的 **资产详情** 卡片上点击 **刷新**，或使用拥有 **Edit Network Device** 权限的密钥发送 `POST /api/network-device/{id}/refresh`。其探测器会在一分钟内轮询它，其 Meraki 连接会重新读取组织，新的读取结果一到，其条目就会被复制。
+对于从遥测中发现的条目，每当它们的遥测到达，`lastSeenAt` 就会向前推进；对于托管设备，则在每次向其设备管理服务签入时推进。对这些条目来说，它通常是发现自上次运行以来变得静默的条目的最省事的方法。对于其他镜像的条目（网络设备、云资源、IoT 设备、无服务器函数、RUM 应用、Docker 主机和 Podman 主机）以及你添加的条目，无论它们多么活跃，这个时间都停留在条目创建的那一刻。不要据此移除它们的行：当这样的条目不再出现在列表中，或者已归档时，它才是真的不在了。
+
+要立即重新读取网络设备，而不必等待其下一次轮询和下一次复制，请在其条目的 **资产详情** 卡片上点击 **刷新**，或使用拥有 **Read Network Device** 和 **Edit Network Device** 权限的密钥发送 `POST /api/network-device/{id}/refresh`。其探测器会在一分钟内轮询它，其 Meraki 连接会重新读取组织，新的读取结果一到，其条目就会被复制。
 
 在两次运行之间消失的条目，要么已经过期（发现的条目静默时间超过了其时间窗口），要么其所属记录已被删除。带有自定义字段值的镜像条目在其记录消失时会被归档而不是删除，因此用 `"isArchived": true` 查询，即可在不丢失其附带资产数据的情况下查看已停用的条目。
 
 ## 写回
 
-相同的端点也接受写入，因此同步可以把值推送到 `customFields`：例如，把你的 CMDB 已拥有的资产标签标注到对应的 OneUptime 条目上。为此，密钥需要 **Edit Inventory Item**。
+写入 `customFields` 的请求会替换该条目所有自定义字段的值：请求中没有包含的每个字段都会失去它的值，只保存在该字段中的文件也会随之删除。要写入一个字段并保留其他字段，请读取条目的 `customFields`，在其中更改你的字段，然后全部发送：
+
+```bash
+ITEM='https://oneuptime.com/api/inventory-item/<item-id>'
+
+curl -sSf -X POST "$ITEM/get-item" \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "select": { "customFields": true } }' |
+  jq '{ data: { customFields: ((.customFields // {}) + { "Asset Tag": "IT-004821" }) } }' |
+  curl -sSf -X PUT "$ITEM" \
+    -H "ApiKey: $ONEUPTIME_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -d @-
+```
+
+例如，同步就是这样把你的 CMDB 已拥有的资产标签标注到对应的 OneUptime 条目上的。为此，密钥需要 **Read Inventory Item** 和 **Edit Inventory Item**。
 
 你也可以为 OneUptime 看不到的东西添加条目：使用 `POST /api/inventory-item`，`entityType` 为 `external.service`、`external.database` 或 `appliance`，并提供 `displayName`。OneUptime 会为你计算身份键，这些条目永远不会过期。为此，密钥需要 **Create Inventory Item**。
 
@@ -243,8 +261,8 @@ ENTITY-MIB 行会在设备的首次 SNMP 遍历之后填充。未被遍历的设
 在 OneUptime Cloud 上，只有当项目处于 **Growth** 或更高套餐时，API 密钥才能工作。不会删除任何内容：项目一回到该套餐，密钥就会原样重新工作。请参阅 [低于其套餐时的 API 密钥和 SCIM](/docs/api-reference/api-reference#低于其套餐时的-api-密钥和-scim)。
 :::
 
-:::details 每个请求都返回 422 You do not have permissions
-该密钥没有任何可读取资产清单的权限。用 **稍后选择权限** 创建的密钥在获得权限之前什么也做不了：按照 [开始之前](#开始之前) 的说明，在其页面上添加 **Read Inventory Item**。
+:::details 每个请求都返回 422 You do not have permission to read inventory items
+该密钥没有任何可读取资产清单的权限；消息的其余部分会列出能让请求通过的权限。用 **稍后选择权限** 创建的密钥在获得权限之前什么也做不了：按照 [开始之前](#开始之前) 的说明，在其页面上添加 **Read Inventory Item**。
 :::
 
 :::details 列表返回时缺少我需要的列

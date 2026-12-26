@@ -45,7 +45,7 @@ As colunas úteis de um item de inventário:
 | `descriptiveAttributes` | Todo o resto observado nele: veja [Detalhes do ativo](#detalhes-do-ativo), [Atributos de ativo dos hosts](#atributos-de-ativo-dos-hosts) e [Atributos de ativo dos dispositivos de rede](#atributos-de-ativo-dos-dispositivos-de-rede) abaixo |
 | `customFields` | Os seus próprios campos, indexados pelo nome do campo |
 | `resourceType` / `resourceId` | Um ponteiro para o registro mais completo do OneUptime, quando existe |
-| `firstSeenAt` / `lastSeenAt` | Quando foi observado pela primeira e pela última vez |
+| `firstSeenAt` / `lastSeenAt` | Quando foi observado pela primeira e pela última vez. `lastSeenAt` só avança em alguns itens: veja [Manter tudo em dia](#manter-tudo-em-dia) |
 | `isArchived` | Se foi tirado da lista ativa |
 
 ## Antes de começar
@@ -225,15 +225,33 @@ As datas em `customFields` são strings ISO-8601 em UTC, e a exportação CSV as
 
 ## Manter tudo em dia
 
-Não há um feed de mudanças. Consulte o endpoint de lista no intervalo que preferir e compare por `entityKey`. `lastSeenAt` diz quando um item foi observado pela última vez, o que costuma ser a forma mais barata de perceber o que ficou em silêncio desde a sua última execução.
+Não há um feed de mudanças. Consulte o endpoint de lista no intervalo que preferir e compare por `entityKey`.
 
-Para ler um dispositivo de rede de novo agora, sem esperar a próxima consulta e a próxima cópia, clique em **Atualizar** no cartão **Detalhes do ativo** do item dele, ou envie `POST /api/network-device/{id}/refresh` com uma chave que tenha **Edit Network Device**. A sonda dele o consulta em até um minuto, a conexão do Meraki lê a organização de novo, e o item é copiado assim que a nova leitura chega.
+`lastSeenAt` avança nos itens que a telemetria descobre, cada vez que chega telemetria para eles, e nos dispositivos gerenciados, a cada check-in que eles fazem no gerenciador de dispositivos deles. Nesses itens, costuma ser a forma mais barata de perceber o que ficou em silêncio desde a sua última execução. Nos outros itens espelhados (dispositivos de rede, recursos de nuvem, dispositivos IoT, funções serverless, aplicações RUM, hosts Docker e hosts Podman) e nos que você adicionou, ele fica no momento em que o item foi criado, por mais ativo que esteja. Não retire as linhas deles com base nesse valor: um item assim deixou de existir quando não está mais na lista ou está arquivado.
+
+Para ler um dispositivo de rede de novo agora, sem esperar a próxima consulta e a próxima cópia, clique em **Atualizar** no cartão **Detalhes do ativo** do item dele, ou envie `POST /api/network-device/{id}/refresh` com uma chave que tenha **Read Network Device** e **Edit Network Device**. A sonda dele o consulta em até um minuto, a conexão do Meraki lê a organização de novo, e o item é copiado assim que a nova leitura chega.
 
 Um item que desaparece entre execuções expirou (um item descoberto que ficou em silêncio além da sua janela) ou teve o seu registro de origem excluído. Um item espelhado que tem valores de campos personalizados é arquivado em vez de excluído quando o seu registro some, então consulte com `"isArchived": true` para ver o que foi desativado sem perder os dados de ativo ligados a ele.
 
 ## Gravar de volta
 
-Os mesmos endpoints aceitam gravações, então uma sincronização pode enviar valores para `customFields`: por exemplo, a etiqueta de ativo que o seu CMDB já mantém, carimbada no item correspondente do OneUptime. A chave precisa de **Edit Inventory Item** para isso.
+Uma requisição que grava `customFields` substitui os valores de todos os campos personalizados do item: cada campo que ela omite perde o valor, e um arquivo que só esse campo continha é excluído com ele. Para gravar um campo e manter os outros, leia os `customFields` do item, altere neles o seu campo e envie todos:
+
+```bash
+ITEM='https://oneuptime.com/api/inventory-item/<item-id>'
+
+curl -sSf -X POST "$ITEM/get-item" \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "select": { "customFields": true } }' |
+  jq '{ data: { customFields: ((.customFields // {}) + { "Asset Tag": "IT-004821" }) } }' |
+  curl -sSf -X PUT "$ITEM" \
+    -H "ApiKey: $ONEUPTIME_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -d @-
+```
+
+É assim que uma sincronização carimba, por exemplo, a etiqueta de ativo que o seu CMDB já mantém no item correspondente do OneUptime. A chave precisa de **Read Inventory Item** e **Edit Inventory Item** para isso.
 
 Você também pode adicionar itens para coisas que o OneUptime não vê, com `POST /api/inventory-item`, um `entityType` de `external.service`, `external.database` ou `appliance` e um `displayName`. O OneUptime calcula a chave de identidade para você, e esses itens nunca expiram. A chave precisa de **Create Inventory Item** para isso.
 
@@ -243,8 +261,8 @@ Você também pode adicionar itens para coisas que o OneUptime não vê, com `PO
 No OneUptime Cloud, as chaves de API só funcionam enquanto o projeto está no plano **Growth** ou superior. Nada é excluído: a chave volta a funcionar como está assim que o projeto volta ao plano. Veja [Chaves de API e SCIM abaixo do plano](/docs/api-reference/api-reference#chaves-de-api-e-scim-abaixo-do-plano).
 :::
 
-:::details Toda requisição responde 422 You do not have permissions
-A chave não tem nenhuma permissão que leia o inventário. Uma chave criada com **Escolher as permissões depois** não pode fazer nada até receber uma: adicione **Read Inventory Item** na página dela, como em [Antes de começar](#antes-de-começar).
+:::details Toda requisição responde 422 You do not have permission to read inventory items
+A chave não tem nenhuma permissão que leia o inventário; o restante da mensagem nomeia as que a deixariam passar. Uma chave criada com **Escolher as permissões depois** não pode fazer nada até receber uma: adicione **Read Inventory Item** na página dela, como em [Antes de começar](#antes-de-começar).
 :::
 
 :::details A lista volta sem as colunas de que preciso

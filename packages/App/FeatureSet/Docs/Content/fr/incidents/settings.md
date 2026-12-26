@@ -301,6 +301,8 @@ Sur `POST /api/incident` et lors des mises à jour d'un incident, `customFields`
 }
 ```
 
+Une mise à jour remplace les valeurs de tous les champs personnalisés de l'incident : chaque champ qu'elle omet perd sa valeur, et un fichier que seul ce champ contenait est supprimé avec elle. Pour modifier un champ et garder les autres, lisez les `customFields` de l'incident, modifiez-y votre champ et envoyez-les tous.
+
 Quand un utilisateur ou une clé d'API crée ou met à jour un incident, chaque valeur que la requête définit ou modifie doit convenir à son champ, sinon la requête est refusée avec une erreur `400` qui nomme le champ et la valeur envoyée :
 
 | Type de champ                                                  | Accepte                                                        |

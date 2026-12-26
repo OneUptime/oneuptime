@@ -45,7 +45,7 @@ Les colonnes utiles d'un élément d'inventaire :
 | `descriptiveAttributes` | Tout le reste de ce qui a été observé sur lui : voir [Détails de l'actif](#détails-de-lactif), [Attributs d'actif des hôtes](#attributs-dactif-des-hôtes) et [Attributs d'actif des équipements réseau](#attributs-dactif-des-équipements-réseau) plus bas |
 | `customFields` | Vos propres champs, indexés par nom de champ |
 | `resourceType` / `resourceId` | Un pointeur vers l'enregistrement OneUptime plus riche, s'il en existe un |
-| `firstSeenAt` / `lastSeenAt` | Quand il a été observé pour la première et la dernière fois |
+| `firstSeenAt` / `lastSeenAt` | Quand il a été observé pour la première et la dernière fois. `lastSeenAt` n'avance que pour certains éléments : voir [Garder les données à jour](#garder-les-données-à-jour) |
 | `isArchived` | S'il a été retiré de la liste active |
 
 ## Avant de commencer
@@ -225,15 +225,33 @@ Les dates de `customFields` sont des chaînes ISO-8601 en UTC, et l'export CSV l
 
 ## Garder les données à jour
 
-Il n'y a pas de flux de changements. Interrogez le point de terminaison de liste à l'intervalle qui vous convient, et comparez sur `entityKey`. `lastSeenAt` indique quand un élément a été observé pour la dernière fois, ce qui est généralement le moyen le moins coûteux de repérer ce qui est devenu silencieux depuis votre dernière exécution.
+Il n'y a pas de flux de changements. Interrogez le point de terminaison de liste à l'intervalle qui vous convient, et comparez sur `entityKey`.
 
-Pour relire un équipement réseau maintenant, sans attendre sa prochaine interrogation ni la prochaine copie, cliquez sur **Actualiser** sur la carte **Détails de l’actif** de son élément, ou envoyez `POST /api/network-device/{id}/refresh` avec une clé qui a **Edit Network Device**. Sa sonde l'interroge dans la minute, sa connexion Meraki relit l'organisation, et son élément est copié dès que la nouvelle lecture arrive.
+`lastSeenAt` avance pour les éléments que la télémétrie découvre, chaque fois que de la télémétrie arrive pour eux, et pour les appareils gérés, chaque fois qu'ils contactent leur gestionnaire d'appareils. Pour eux, c'est généralement le moyen le moins coûteux de repérer ce qui est devenu silencieux depuis votre dernière exécution. Pour les autres éléments répliqués (équipements réseau, ressources cloud, appareils IoT, fonctions serverless, applications RUM, hôtes Docker et hôtes Podman) et pour ceux que vous avez ajoutés, il reste au moment où l'élément a été créé, si actif soit-il. Ne retirez pas leurs lignes d'après lui : un tel élément a disparu quand il n'est plus dans la liste, ou quand il est archivé.
+
+Pour relire un équipement réseau maintenant, sans attendre sa prochaine interrogation ni la prochaine copie, cliquez sur **Actualiser** sur la carte **Détails de l’actif** de son élément, ou envoyez `POST /api/network-device/{id}/refresh` avec une clé qui a **Read Network Device** et **Edit Network Device**. Sa sonde l'interroge dans la minute, sa connexion Meraki relit l'organisation, et son élément est copié dès que la nouvelle lecture arrive.
 
 Un élément qui disparaît entre deux exécutions a soit expiré (un élément découvert resté silencieux au-delà de sa fenêtre), soit vu son enregistrement d'origine supprimé. Un élément répliqué qui porte des valeurs de champs personnalisés est archivé plutôt que supprimé quand son enregistrement disparaît, donc interrogez avec `"isArchived": true` pour voir ce qui a été retiré sans perdre les données d'actif qui y sont rattachées.
 
 ## Réécrire
 
-Les mêmes points de terminaison acceptent les écritures, si bien qu'une synchronisation peut pousser des valeurs dans `customFields` : par exemple l'étiquette d'actif que votre CMDB gère déjà, apposée sur l'élément OneUptime correspondant. La clé a besoin pour cela de **Edit Inventory Item**.
+Une requête qui écrit `customFields` remplace les valeurs de tous les champs personnalisés de l'élément : chaque champ qu'elle omet perd sa valeur, et un fichier que seul ce champ contenait est supprimé avec elle. Pour écrire un champ et garder les autres, lisez les `customFields` de l'élément, modifiez-y votre champ et envoyez-les tous :
+
+```bash
+ITEM='https://oneuptime.com/api/inventory-item/<item-id>'
+
+curl -sSf -X POST "$ITEM/get-item" \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "select": { "customFields": true } }' |
+  jq '{ data: { customFields: ((.customFields // {}) + { "Asset Tag": "IT-004821" }) } }' |
+  curl -sSf -X PUT "$ITEM" \
+    -H "ApiKey: $ONEUPTIME_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -d @-
+```
+
+C'est ainsi qu'une synchronisation appose, par exemple, l'étiquette d'actif que votre CMDB gère déjà sur l'élément OneUptime correspondant. La clé a besoin pour cela de **Read Inventory Item** et de **Edit Inventory Item**.
 
 Vous pouvez aussi ajouter des éléments pour des choses que OneUptime ne peut pas voir, avec `POST /api/inventory-item`, un `entityType` parmi `external.service`, `external.database` ou `appliance`, et un `displayName`. OneUptime calcule la clé d'identité pour vous, et ces éléments n'expirent jamais. La clé a besoin de **Create Inventory Item** pour cela.
 
@@ -243,8 +261,8 @@ Vous pouvez aussi ajouter des éléments pour des choses que OneUptime ne peut p
 Sur OneUptime Cloud, les clés API ne fonctionnent que tant que le projet est sur l'offre **Growth** ou supérieure. Rien n'est supprimé : la clé refonctionne telle quelle dès que le projet revient sur l'offre. Voir [Clés API et SCIM sous leur offre](/docs/api-reference/api-reference#clés-api-et-scim-sous-leur-offre).
 :::
 
-:::details Chaque requête répond 422 You do not have permissions
-La clé n'a aucune autorisation qui lit l'inventaire. Une clé créée avec **Choisir les autorisations plus tard** ne peut rien faire tant qu'elle n'en a pas reçu : ajoutez **Read Inventory Item** sur sa page, comme dans [Avant de commencer](#avant-de-commencer).
+:::details Chaque requête répond 422 You do not have permission to read inventory items
+La clé n'a aucune autorisation qui lit l'inventaire ; la suite du message nomme celles qui la laisseraient passer. Une clé créée avec **Choisir les autorisations plus tard** ne peut rien faire tant qu'elle n'en a pas reçu : ajoutez **Read Inventory Item** sur sa page, comme dans [Avant de commencer](#avant-de-commencer).
 :::
 
 :::details La liste revient sans les colonnes dont j'ai besoin

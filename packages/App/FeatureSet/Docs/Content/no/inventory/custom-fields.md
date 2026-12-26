@@ -11,7 +11,7 @@ OneUptime oppdager hva som finnes i miljøet ditt. Egendefinerte felt registrere
 
 ## Slik fungerer egendefinerte felt
 
-Et felt defineres én gang for prosjektet, og hvert element kan ha en verdi for det: de OneUptime har oppdaget, de det speiler, og de du har lagt til manuelt. Et felt blir et filter over listen, en valgfri kolonne og en kolonne i CSV-eksporten. API-et leser og skriver de samme verdiene, under hvert elements `customFields`.
+Et felt defineres én gang for prosjektet, og hvert element kan ha en verdi for det: de OneUptime har oppdaget, de det speiler, og de du har lagt til manuelt. Et felt blir et filter over listen, en valgfri kolonne og en kolonne i CSV-eksporten. API-et leser og skriver de samme verdiene, under hvert elements `customFields`. En forespørsel som skriver dem, erstatter alle, så et felt den utelater, mister verdien sin: se [Skriv tilbake](/docs/inventory/cmdb-sync#skriv-tilbake).
 
 ```mermaid title="Fra én definisjon til hvert element"
 flowchart TB

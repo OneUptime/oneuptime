@@ -208,7 +208,7 @@ oneuptime whoami --check
 在 OneUptime Cloud 上，專案低於 **Growth** 方案，因此它的 API 金鑰停止運作。升級專案後，同一個金鑰會重新生效：CLI 中無需任何更改。
 :::
 
-:::details 訊息「API error (422): You do not have permissions」
+:::details 訊息「API error (422): You do not have permission to read incidents」
 金鑰的權限涵蓋不到命令所請求的內容。在 **專案設定 → 進階 → API 金鑰** 中該金鑰的頁面上為它指派角色或權限：訊息會指出能讓請求透過的權限。
 :::
 
