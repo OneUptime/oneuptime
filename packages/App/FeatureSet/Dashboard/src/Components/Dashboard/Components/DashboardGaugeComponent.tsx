@@ -178,8 +178,11 @@ const DashboardGaugeComponentElement: FunctionComponent<ComponentProps> = (
   const metricName: string =
     props.component.arguments.metricQueryConfig?.metricQueryData.filterData.metricName?.toString() ||
     "";
+  // The unit picked for the query, which its values were converted to.
   const rawUnit: string =
-    findMetricType(props.metricTypes, metricName)?.unit || "";
+    metricQueryConfig?.metricAliasData?.legendUnit ||
+    findMetricType(props.metricTypes, metricName)?.unit ||
+    "";
 
   const isConfigured: boolean = isMetricWidgetQuerySet(
     props.component.arguments.metricQueryConfig,

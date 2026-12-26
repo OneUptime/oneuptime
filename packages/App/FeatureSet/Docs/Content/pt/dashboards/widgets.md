@@ -60,7 +60,7 @@ Use-o quando a forma da linha conta a história: latência, erros, vazão ou tam
 
 ### Valor
 
-Um número grande com um minigráfico: o valor da consulta no intervalo de tempo inteiro, somado para uma soma ou uma contagem, o maior para um máximo, o menor para um mínimo, e a média nos outros casos. Uma seta compara a segunda metade do intervalo com a primeira, cada metade calculada da mesma forma, colorida conforme **Direção da tendência**: se um valor maior é melhor ou pior, ou deduzido do nome da métrica. Aponte para a seta para ver o valor de cada metade, e para o minigráfico para ler o valor e a hora de qualquer ponto. **Limite de aviso** deixa o fundo amarelo e **Limite crítico** vermelho quando o valor os atinge.
+Um número grande com um minigráfico: o valor da consulta no intervalo de tempo inteiro, somado para uma soma ou uma contagem, o maior para um máximo, o menor para um mínimo, e a média nos outros casos. Uma seta compara a segunda metade do intervalo com a primeira, cada metade calculada da mesma forma, colorida conforme **Direção da tendência**: se um valor maior é melhor ou pior, ou deduzido do nome da métrica. Aponte para a seta para ver o valor de cada metade, e para o minigráfico para ler o valor e a hora de qualquer ponto. **Limite de aviso** deixa o fundo amarelo e **Limite crítico** vermelho quando o valor os atinge. Nas **Configurações de exibição** da consulta, **Converter em taxa por segundo** o transforma em uma taxa, como requisições por segundo para uma contagem de requisições, e **Unidade** define a unidade em que ele é escrito.
 
 Use-o quando um número responde à pergunta: a taxa de erros, a latência P95 ou as requisições atendidas hoje.
 

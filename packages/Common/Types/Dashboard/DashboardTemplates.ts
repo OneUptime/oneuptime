@@ -4,6 +4,7 @@ import DashboardSize from "./DashboardSize";
 import DashboardComponentType from "./DashboardComponentType";
 import DashboardChartType from "./Chart/ChartType";
 import ObjectID from "../ObjectID";
+import GreaterThanOrEqual from "../BaseDatabase/GreaterThanOrEqual";
 import DashboardBaseComponent from "./DashboardComponents/DashboardBaseComponent";
 import DashboardVariable, { DashboardVariableType } from "./DashboardVariable";
 import { DashboardResourceScope } from "./DashboardResourceScope";
@@ -398,7 +399,8 @@ interface MetricConfig {
    * Plot the per-second rate of change instead of the raw cumulative
    * counter. Required for OTel cumulative counters such as
    * `system.disk.io` and `system.network.io` so the chart shows I/O rate
-   * rather than bytes-since-boot.
+   * rather than bytes-since-boot. The Count of a histogram becomes how many
+   * there were in a second. Chart and Value widgets convert.
    */
   transformAsRate?: boolean;
   /*
@@ -409,7 +411,7 @@ interface MetricConfig {
    * than averaging a 200µs read with a 4ms queue figure. Left out, the
    * query matches every series of the metric, as before.
    */
-  attributes?: Record<string, string>;
+  attributes?: Record<string, string | GreaterThanOrEqual<number>>;
   /*
    * Chart widgets only: the query drawn instead when this one has no data
    * in the window, with the hint the chart shows while it does
@@ -485,12 +487,26 @@ function buildMetricQueryConfig(
   };
 }
 
+/*
+ * The query of a widget that draws no legend. Its unit is the metric's own,
+ * unless the number is a rate: how many requests there were in a second has
+ * another unit than how long they took.
+ */
 function buildMetricQueryData(config: MetricConfig): Record<string, unknown> {
   return {
+    ...(config.transformAsRate
+      ? {
+          metricAliasData: {
+            metricVariable: getMetricVariable(0),
+            legendUnit: config.legendUnit,
+          },
+        }
+      : {}),
     metricQueryData: {
       filterData: buildMetricFilterData(config),
       groupBy: undefined,
     },
+    ...(config.transformAsRate ? { transformAsRate: true } : {}),
   };
 }
 
@@ -2747,7 +2763,17 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
    *   where they duplicated the stored MetricType unit — ValueFormatter
    *   already auto-scales bytes/seconds/ms and renders ratio metrics as
    *   percent. Keeping overrides only when they add useful aliasing.
+   *
+   * - OpenTelemetry has no metric of its own for how many requests there
+   *   were, nor for how many failed: both are the Count of the histogram
+   *   `http.server.request.duration`, of all requests and of those answered
+   *   with a status of 500 or more. Failures are drawn as bars, since a step
+   *   without any has no reading, which a line would be drawn across.
    */
+  const failedRequests: Record<string, GreaterThanOrEqual<number>> = {
+    "http.response.status_code": new GreaterThanOrEqual<number>(500),
+  };
+
   const components: Array<DashboardBaseComponent> = [
     // Row 0: Title
     createTextComponent({
@@ -2770,9 +2796,10 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
       left: 0,
       width: 3,
       metricConfig: {
-        metricName: MetricDashboardMetricType.HttpRequestCount,
-        aggregationType: MetricsAggregationType.Sum,
+        metricName: MetricDashboardMetricType.HttpRequestDuration,
+        aggregationType: MetricsAggregationType.Count,
         legendUnit: "req/s",
+        transformAsRate: true,
       },
       trendDirection: DashboardValueTrendDirection.HigherIsBetter,
     }),
@@ -2794,9 +2821,11 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
       left: 6,
       width: 3,
       metricConfig: {
-        metricName: MetricDashboardMetricType.HttpRequestErrorRate,
-        aggregationType: MetricsAggregationType.Avg,
-        legendUnit: "%",
+        metricName: MetricDashboardMetricType.HttpRequestDuration,
+        aggregationType: MetricsAggregationType.Count,
+        attributes: failedRequests,
+        legendUnit: "req/s",
+        transformAsRate: true,
       },
       trendDirection: DashboardValueTrendDirection.HigherIsWorse,
     }),
@@ -2821,10 +2850,11 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
       width: 6,
       height: 3,
       metricConfig: {
-        metricName: MetricDashboardMetricType.HttpRequestCount,
-        aggregationType: MetricsAggregationType.Sum,
+        metricName: MetricDashboardMetricType.HttpRequestDuration,
+        aggregationType: MetricsAggregationType.Count,
         legend: "Requests",
         legendUnit: "req/s",
+        transformAsRate: true,
       },
     }),
     createChartComponent({
@@ -2855,16 +2885,18 @@ function createMetricsDashboardConfig(): DashboardViewConfig {
     // Row 6-8: Error charts and response sizes
     createChartComponent({
       title: "Error Rate Over Time",
-      chartType: DashboardChartType.Area,
+      chartType: DashboardChartType.Bar,
       top: 6,
       left: 0,
       width: 6,
       height: 3,
       metricConfig: {
-        metricName: MetricDashboardMetricType.HttpRequestErrorRate,
-        aggregationType: MetricsAggregationType.Avg,
+        metricName: MetricDashboardMetricType.HttpRequestDuration,
+        aggregationType: MetricsAggregationType.Count,
+        attributes: failedRequests,
         legend: "Error Rate",
-        legendUnit: "%",
+        legendUnit: "req/s",
+        transformAsRate: true,
       },
     }),
     createChartComponent({
