@@ -51,7 +51,7 @@ use crate::datastores::Datastores;
 use crate::edition::Edition;
 use crate::enterprise::{EnterpriseBranding, EnterpriseContext};
 use crate::incidents::{IncidentsParts, PublicNoteApprovers};
-use crate::investigation_facts::ServerInvestigationFacts;
+use crate::investigation_facts::{cloud_changes, ServerInvestigationFacts};
 use crate::platform::PlatformFormFollowUpStateChangeNotifier;
 use crate::AppFiles;
 
@@ -340,6 +340,7 @@ impl SharedWiring {
                 service: parts.database.service(),
                 pool: parts.datastores.postgres.clone(),
                 clickhouse: parts.datastores.clickhouse.clone(),
+                clouds: cloud_changes(parts.env, parts.datastores),
             },
         ));
         ou_ai::remediation::install_record_feeds(RecordFeeds::new(

@@ -19,10 +19,9 @@
 
 use super::aws_inventory::active_regions;
 use super::aws_read::{configured_regions, settings_for_account};
-use super::change_window::is_older_than;
 use super::change_window::{
-    change_place, health_window_start, is_health_paused, keep_new_changes, mark_health_read,
-    pause_health, window_start, LogOrder,
+    change_place, health_window_start, is_health_paused, is_older_than, keep_new_changes,
+    mark_health_read, pause_health, window_start, LogOrder, LookBack,
 };
 use super::changes::{describe_aws_health_event_type, ChangeKind, CloudChange, TouchedResource};
 use super::oneuptime_aws_sessions::{
@@ -686,6 +685,20 @@ struct ChangeAccount {
     regions: Vec<String>,
 }
 
+/// `regions` and the home Region, each once.
+fn with_home_region(regions: Vec<String>, home_region: &str) -> Vec<String> {
+    let mut each: Vec<String> = Vec::new();
+    for region in regions
+        .into_iter()
+        .chain(std::iter::once(home_region.to_string()))
+    {
+        if !region.is_empty() && !each.contains(&region) {
+            each.push(region);
+        }
+    }
+    each
+}
+
 /// `getChangeAccounts`: the connection's own account, or an organization's accounts the least
 /// recently read first, each in the Regions it is read in and the partition's home Region.
 fn change_accounts(
@@ -700,16 +713,7 @@ fn change_accounts(
         } else {
             configured.clone()
         };
-        let mut regions: Vec<String> = Vec::new();
-        for region in active
-            .into_iter()
-            .chain(std::iter::once(home_region.clone()))
-        {
-            if !region.is_empty() && !regions.contains(&region) {
-                regions.push(region);
-            }
-        }
-        regions
+        with_home_region(active, &home_region)
     };
     if !is_organization(settings) {
         let account_id = state
@@ -750,6 +754,32 @@ pub async fn read_changes(
     budget: &ReadBudget,
     keep_audit_records: bool,
 ) -> Result<ChangesResult, CloudError> {
+    let audit = keep_audit_records;
+    read_accounts(clouds, settings, state, now, budget, audit, None).await
+}
+
+/// What changed in the accounts that `look_back` names, in the Regions it names and the home
+/// Region. AWS Health is not asked.
+pub(super) async fn look_back(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    state: &mut Map<String, Value>,
+    budget: &ReadBudget,
+    look_back: &LookBack,
+) -> Result<ChangesResult, CloudError> {
+    let (until, look_back) = (look_back.until, Some(look_back));
+    read_accounts(clouds, settings, state, until, budget, false, look_back).await
+}
+
+async fn read_accounts(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    state: &mut Map<String, Value>,
+    now: DateTime<Utc>,
+    budget: &ReadBudget,
+    keep_audit_records: bool,
+    look_back: Option<&LookBack>,
+) -> Result<ChangesResult, CloudError> {
     let mut result = ChangesResult {
         complete: true,
         ..ChangesResult::default()
@@ -758,9 +788,19 @@ pub async fn read_changes(
     let home_region = sts_region(settings);
     let mut refused_trail = false;
     let mut busy_places: Vec<String> = Vec::new();
-    let health_due = is_older_than(state, "healthReadAt", HEALTH_INTERVAL_MINUTES, now);
+    let health_due =
+        look_back.is_none() && is_older_than(state, "healthReadAt", HEALTH_INTERVAL_MINUTES, now);
+    let since = look_back.map(|look_back| look_back.since);
 
-    for account in change_accounts(settings, state) {
+    for mut account in change_accounts(settings, state) {
+        if let Some(look_back) = look_back {
+            let Some(place) = look_back.place(&account.account_id) else {
+                continue;
+            };
+            if !place.regions.is_empty() {
+                account.regions = with_home_region(place.regions.clone(), home_region);
+            }
+        }
         if budget.is_spent() {
             result.complete = false;
             break;
@@ -790,7 +830,7 @@ pub async fn read_changes(
         let starts: Vec<DateTime<Utc>> = account
             .regions
             .iter()
-            .map(|region| window_start(state, &change_place(&account_id, region), now, None))
+            .map(|region| window_start(state, &change_place(&account_id, region), now, since))
             .collect();
         let outcomes: Vec<Result<TrailListing, ReadError>> = stream::iter(
             account
@@ -824,7 +864,7 @@ pub async fn read_changes(
                         listing.changes,
                         now,
                         listing.complete,
-                        false,
+                        look_back.is_some(),
                         LogOrder::NewestFirst,
                     ));
                     if !listing.complete {

@@ -10,7 +10,7 @@
 use super::aws_changes::{ChangesResult, CloudAuditRecord};
 use super::azure_inventory::is_budget_spent;
 use super::azure_inventory::Arm;
-use super::change_window::{change_place, keep_new_changes, window_start, LogOrder};
+use super::change_window::{change_place, keep_new_changes, window_start, LogOrder, LookBack};
 use super::changes::{ChangeKind, CloudChange, TouchedResource};
 use crate::cloud_costs::records::ReadBudget;
 use crate::cloud_savings::azure::explain_expired_secret;
@@ -268,7 +268,22 @@ pub async fn read_changes(
     budget: &ReadBudget,
     keep_audit_records: bool,
 ) -> Result<ChangesResult, CloudError> {
-    read_activity(clouds, settings, state, now, budget, keep_audit_records)
+    let audit = keep_audit_records;
+    read_activity(clouds, settings, state, now, budget, audit, None)
+        .await
+        .map_err(explain_expired_secret)
+}
+
+/// What changed in the subscriptions that `look_back` names.
+pub(super) async fn look_back(
+    clouds: &Clouds,
+    settings: &ConnectionSettings,
+    state: &mut Map<String, Value>,
+    budget: &ReadBudget,
+    look_back: &LookBack,
+) -> Result<ChangesResult, CloudError> {
+    let (until, look_back) = (look_back.until, Some(look_back));
+    read_activity(clouds, settings, state, until, budget, false, look_back)
         .await
         .map_err(explain_expired_secret)
 }
@@ -280,6 +295,7 @@ async fn read_activity(
     now: DateTime<Utc>,
     budget: &ReadBudget,
     keep_audit_records: bool,
+    look_back: Option<&LookBack>,
 ) -> Result<ChangesResult, CloudError> {
     let arm = Arm::signed_in(clouds, settings, budget).await?;
     let mut result = ChangesResult {
@@ -299,14 +315,17 @@ async fn read_activity(
     } else {
         known
     };
+    let is_read = |id: &String| look_back.is_none_or(|look_back| look_back.place(id).is_some());
     let subscription_ids: Vec<String> = subscription_ids
         .into_iter()
+        .filter(is_read)
         .take(AZURE_MAX_SUBSCRIPTIONS)
         .collect();
+    let since = look_back.map(|look_back| look_back.since);
     let end = iso(now);
     let starts: Vec<String> = subscription_ids
         .iter()
-        .map(|id| iso(window_start(state, &change_place(id, ""), now, None)))
+        .map(|id| iso(window_start(state, &change_place(id, ""), now, since)))
         .collect();
     let outcomes: Vec<Result<(Vec<Value>, bool), CloudError>> = stream::iter(
         subscription_ids
@@ -341,7 +360,7 @@ async fn read_activity(
                     changes,
                     now,
                     complete,
-                    false,
+                    look_back.is_some(),
                     LogOrder::NewestFirst,
                 ));
                 if !complete {

@@ -1,19 +1,20 @@
 //! What an investigation is told of its record's surroundings (#17985): the open security cases
 //! that name what an incident affects, what its OpenStack cloud says of the part it is about, and
-//! the commits that changed the lines that fail since a deploy.
+//! the commits that changed the lines that fail since a deploy. And what was changed in the clouds
+//! of its resources a moment ago (#18100).
 
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode, Uri};
 use axum::{Json, Router};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use ou_ai::change_code::install_code_host_commits;
 use ou_ai::code_host_commits::CodeHostCommits;
 use ou_ai::code_reads::install_repository_readers;
 use ou_ai::code_task::RepositoryReaders;
 use ou_ai::investigation_facts::{
-    install_investigation_facts, InvestigatedRecord, InvestigationFacts, NamingSecurityCase,
-    OpenStackFacts,
+    install_investigation_facts, InvestigatedClouds, InvestigatedRecord, InvestigationFacts,
+    NamingSecurityCase, OpenStackFacts,
 };
 use ou_ai::{GitHubApp, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE};
 use ou_db_pg::{PgService, PgServiceConfig, ReadAudience, SqlxPgExecutor};
@@ -86,6 +87,10 @@ impl InvestigationFacts for Surroundings {
             text: HELD.to_string(),
             part_id: Some("RegionOne/compute-01".to_string()),
         }
+    }
+
+    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>) {
+        self.asked.lock().push(format!("{clouds:?}"));
     }
 }
 
@@ -389,5 +394,126 @@ async fn after_a_deploy_the_commits_behind_its_new_exception_are_named() -> Test
     assert!(!told.contains("Suspect commits"), "{told}");
     let asked = asked.lock().clone();
     assert!(asked.is_empty(), "{asked:?}");
+    Ok(())
+}
+
+/// A read of clouds that was asked for: for which record, of which resources, from when to when.
+type AskedRead = (Uuid, Vec<Uuid>, [DateTime<Utc>; 2]);
+
+/// Telemetry that learns of a change in a cloud as the cloud is read.
+#[derive(Debug, Default)]
+struct ReadAsAsked {
+    changes: Mutex<Vec<Value>>,
+    asked: Mutex<Vec<AskedRead>>,
+}
+
+#[async_trait::async_trait]
+impl ou_ai::ClickHouseQueryClient for ReadAsAsked {
+    async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
+        if sql.contains("FROM ChangeEventV1") {
+            return Ok(self.changes.lock().clone());
+        }
+        Ok(Vec::new())
+    }
+}
+
+#[async_trait::async_trait]
+impl InvestigationFacts for ReadAsAsked {
+    async fn security_cases_naming(
+        &self,
+        _incident_id: Uuid,
+        _audience: &ReadAudience,
+    ) -> Result<Vec<NamingSecurityCase>, String> {
+        Ok(Vec::new())
+    }
+
+    async fn openstack(&self, _record: InvestigatedRecord<'_>) -> OpenStackFacts {
+        OpenStackFacts::default()
+    }
+
+    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>) {
+        let [resource] = clouds.cloud_resource_ids else {
+            return;
+        };
+        let of_it = json!({
+            "cloud.provider": "aws", "oneuptime.resource.id": resource,
+            "oneuptime.change.source": "cloud",
+        });
+        let at = Utc::now() - Duration::minutes(35);
+        let stopped = change(at, "ec2:StopInstances on web-1", None, of_it);
+        self.changes.lock().push(stopped);
+        self.asked.lock().push((
+            clouds.record_id,
+            clouds.cloud_resource_ids.to_vec(),
+            [clouds.since, clouds.until],
+        ));
+    }
+}
+
+/// The clouds of the resources that a record is linked to are read before its changes are: the
+/// investigation names one that no regular read of the account has brought in yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_changed_in_the_cloud_of_a_resource_a_moment_ago_is_told() -> TestResult {
+    const STOPPED: &str = "ec2:StopInstances on web-1";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut shop = Shop::open(pool.clone(), None).await?;
+    let clouds = Arc::new(ReadAsAsked::default());
+    shop.clickhouse = Some(Arc::clone(&clouds) as Arc<dyn ou_ai::ClickHouseQueryClient>);
+    let here = Arc::clone(&clouds) as Arc<dyn InvestigationFacts>;
+    assert!(install_investigation_facts(here));
+    let machine = json!({
+        "projectId": shop.project, "name": "web-1", "slug": "web-1", "resourceIdentifier": "web-1",
+        "cloudResourceKind": "resource", "cloudProvider": "aws",
+    });
+    let machine = insert(&pool, "CloudResource", machine).await?;
+    let to_machine = ("cloudResourceId", machine);
+    let opened = (Utc::now() - Duration::minutes(30)).trunc_subsecs(0);
+    let about = json!({ "createdAt": opened });
+    let looked_at = [
+        opened - Duration::minutes(120),
+        opened + Duration::minutes(10),
+    ];
+
+    // An incident that is linked to no cloud has none read.
+    let elsewhere = shop
+        .incident(1, "Checkout is slow", false, about.clone())
+        .await?;
+    let llm = ScriptedProjectLlm::judging(&pool, vec![Reply::Report], "INCONCLUSIVE");
+    shop.investigate("triggeredByIncidentId", elsewhere, &llm)
+        .await?;
+    let (_, question) = first_request(&llm, AI_INCIDENT_INVESTIGATION_FEATURE)?;
+    assert!(!question.contains(STOPPED), "{question}");
+    assert!(clouds.asked.lock().is_empty());
+
+    let incident = shop
+        .incident(2, "web-1 is down", false, about.clone())
+        .await?;
+    shop.link(
+        "IncidentCloudResource",
+        ("incidentId", incident),
+        to_machine,
+    )
+    .await?;
+    let alert = shop.alert(1, "web-1 is down", false, about).await?;
+    shop.link("AlertCloudResource", ("alertId", alert), to_machine)
+        .await?;
+    for (subject, record, feature) in [
+        (
+            "triggeredByIncidentId",
+            incident,
+            AI_INCIDENT_INVESTIGATION_FEATURE,
+        ),
+        ("triggeredByAlertId", alert, AI_ALERT_INVESTIGATION_FEATURE),
+    ] {
+        clouds.changes.lock().clear();
+        let llm = ScriptedProjectLlm::judging(&pool, vec![Reply::Report], "INCONCLUSIVE");
+        shop.investigate(subject, record, &llm).await?;
+        let (_, question) = first_request(&llm, feature)?;
+        assert_says(section(&question, "# Recent changes"), &[STOPPED]);
+        assert_eq!(
+            std::mem::take(&mut *clouds.asked.lock()),
+            [(record, vec![machine], looked_at)]
+        );
+    }
     Ok(())
 }
