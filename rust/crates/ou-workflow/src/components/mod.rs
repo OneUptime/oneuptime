@@ -568,8 +568,8 @@ pub struct ComponentRunContext<'a> {
     pub workflow_log_id: &'a str,
     /// Current node instance ID.
     pub node_id: &'a str,
-    /// Whether the run resumed after waiting (Node's `isResume`): told to every
-    /// step of a resumed run, as Node tells it.
+    /// Whether the run waited at this step and comes back to it. A step that comes after a wait
+    /// has not run yet.
     pub is_resume: bool,
     /// Optional user ID who started the workflow.
     pub started_by_user_id: Option<&'a str>,
