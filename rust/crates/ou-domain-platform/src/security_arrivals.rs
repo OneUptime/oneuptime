@@ -252,6 +252,58 @@ pub(crate) fn stored_too_late_notice(did_not: &str, (from, until): Arrived) -> S
 
 /// How far behind a scan falls before it skips what it did not get to.
 pub const MAX_SCAN_BACKLOG: TimeDelta = TimeDelta::hours(24);
+/// How long an event waits for what could not be read about it: the proxies its address came
+/// through, who its hashed address or user was, the trace of its request. Every scan reads it
+/// again until then. After that it is stored without, which is better than not at all.
+const MAX_WAIT_FOR_DETAILS: TimeDelta = TimeDelta::hours(1);
+
+/// Whether what arrived from `cursor` on may wait for the scan after the one at `clock`.
+pub(crate) fn may_wait_for_details(cursor: DateTime<Utc>, clock: DateTime<Utc>) -> bool {
+    clock - cursor < MAX_WAIT_FOR_DETAILS
+}
+
+/// Under which keys the result of a run says since when its source or destination reads, and the
+/// place it got to, which it writes with the `cursor`.
+const READS_SINCE_KEY: &str = "readsSince";
+const READ_UP_TO_KEY: &str = "readUpTo";
+
+/// Since when a source or a destination reads: since it was turned on, which puts its `cursor` at
+/// that moment. What arrived before was never for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadsSince(Option<DateTime<Utc>>);
+
+impl ReadsSince {
+    /// For one whose cursor is at `cursor`, and whose last run came to `previous`.
+    pub(crate) fn read(previous: &Map<String, Value>, cursor: DateTime<Utc>) -> Self {
+        // A result of an earlier version does not say it, and then it is not known.
+        let goes_on = previous
+            .get(READ_UP_TO_KEY)
+            .map_or(!previous.is_empty(), |place| {
+                read_iso(Some(place)) == Some(cursor)
+            });
+        Self(if goes_on {
+            read_iso(previous.get(READS_SINCE_KEY))
+        } else {
+            Some(cursor)
+        })
+    }
+
+    /// Writes it into the result of a run that got to `cursor`.
+    pub(crate) fn write(self, cursor: DateTime<Utc>, result: &mut Map<String, Value>) {
+        result.insert(READ_UP_TO_KEY.into(), json!(iso(cursor)));
+        if let Some(since) = self.0 {
+            result.insert(READS_SINCE_KEY.into(), json!(iso(since)));
+        }
+    }
+
+    /// What a run `passed` of what was for it to read.
+    pub(crate) fn of(self, passed: Option<Arrived>) -> Option<Arrived> {
+        let (from, until) = passed?;
+        let from = self.0.map_or(from, |since| since.max(from));
+        (from < until).then_some((from, until))
+    }
+}
+
 /// How long a source, a rule or a feed says that something was skipped. The next scan comes
 /// within minutes and skips nothing, so what only the last one says is gone before anybody opens
 /// the page.
@@ -350,6 +402,33 @@ mod tests {
     fn says(result: &Map<String, Value>) -> [Value; 3] {
         ["skippedBacklog", "skippedFrom", "skippedTo"]
             .map(|key| result.get(key).cloned().unwrap_or_default())
+    }
+
+    /// What arrived before a source was turned on was never for it, also when it is not stored
+    /// yet: neither at its first scan nor at those after it.
+    #[test]
+    fn what_arrived_before_it_was_turned_on_is_not_for_a_source() {
+        let waits = (at("2026-01-01T12:00:00Z"), at("2026-01-01T13:00:00Z"));
+        let turned_on = at("2026-01-01T12:59:00Z");
+        let first = ReadsSince::read(&Map::new(), turned_on);
+        assert_eq!(first.of(Some(waits)), Some((turned_on, waits.1)));
+        assert_eq!(first.of(Some((waits.0, turned_on))), None);
+        assert_eq!(first.of(None), None);
+
+        let mut result = Map::new();
+        first.write(waits.1, &mut result);
+        assert_eq!(ReadsSince::read(&result, waits.1), first);
+        // Turned off and on again.
+        let again = at("2026-01-01T13:30:00Z");
+        assert_eq!(ReadsSince::read(&result, again), ReadsSince(Some(again)));
+
+        // The result of an earlier version does not say since when.
+        let earlier = Map::from_iter([("scannedTo".to_string(), json!(iso(waits.1)))]);
+        let unknown = ReadsSince::read(&earlier, waits.1);
+        assert_eq!(unknown.of(Some(waits)), Some(waits));
+        let mut result = Map::new();
+        unknown.write(waits.1, &mut result);
+        assert_eq!(ReadsSince::read(&result, waits.1), unknown);
     }
 
     /// #18855: also of what was stored after the scans had gone on.

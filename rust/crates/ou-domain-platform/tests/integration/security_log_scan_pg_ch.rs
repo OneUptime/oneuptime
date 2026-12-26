@@ -1644,3 +1644,74 @@ async fn a_line_the_rules_cannot_be_told_of_is_not_stored_and_read_again() -> Te
     }
     Ok(())
 }
+
+/// #18860: nobody can look up just now who a line's hashed user is.
+#[tokio::test]
+async fn a_line_waits_up_to_an_hour_for_the_user_it_hides_to_be_looked_up() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(
+        fresh_clickhouse_tables(&["LogItemV3", "SecurityEventItemV1", "SecurityUserVaultV1"])
+            .await?
+    );
+    let hashed = "[HASHED:cccccccccccccccc]";
+    let line = format!("sshd[10]: Failed password for {hashed} from 198.51.100.77 port 22 ssh2");
+    let (project, cursor, deps) = one_line(&pool, &ch, &line).await?;
+    let seen_at = format_clickhouse_datetime(Utc::now());
+    let user = json!({
+        "projectId": project.to_string(),
+        "token": hashed,
+        "userValue": "alice",
+        "firstSeenAt": seen_at,
+        "lastSeenAt": seen_at,
+    });
+    store(&ch, "SecurityUserVaultV1", &[user]).await?;
+    let scan = || scan_logs_for_security_events(&deps, StdDuration::from_secs(300));
+    let source = || {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            r#"SELECT "cursor", "lastError" FROM "SecurityLogSource""#,
+        )
+        .fetch_one(&pool)
+    };
+    let away = "RENAME TABLE SecurityUserVaultV1 TO SecurityUserVaultV1Away";
+
+    ch.execute(away).await?;
+    assert_eq!(scan().await?.events_found, 0);
+    assert!(events_of(&ch, project).await?.is_empty());
+    let (stands_at, error) = source().await?;
+    assert_eq!(stands_at, cursor);
+    let error = error.ok_or("the source says why")?;
+    assert!(
+        error.starts_with("The hashed users could not be looked up"),
+        "{error}"
+    );
+
+    ch.execute("RENAME TABLE SecurityUserVaultV1Away TO SecurityUserVaultV1")
+        .await?;
+    assert_eq!(scan().await?.events_found, 1);
+    assert_eq!(source().await?.1, None);
+    let events = events_of(&ch, project).await?;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["principalUser"], json!("alice"));
+
+    // One that waited for more than an hour is stored as it is; the later one waits again.
+    ch.execute(away).await?;
+    let long_ago = Utc::now() - Duration::hours(2);
+    store(
+        &ch,
+        "LogItemV3",
+        &[log_row(project, &line, long_ago, long_ago)],
+    )
+    .await?;
+    let before =
+        (long_ago - Duration::minutes(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    sqlx::query(r#"UPDATE "SecurityLogSource" SET "cursor" = $1"#)
+        .bind(before)
+        .execute(&pool)
+        .await?;
+    assert_eq!(scan().await?.events_found, 1);
+    let events = events_of(&ch, project).await?;
+    assert_eq!(events.len(), 2, "{events:?}");
+    let still_hashed = |event: &Value| event["principalUser"] == json!(hashed);
+    assert_eq!(events.iter().filter(|event| still_hashed(event)).count(), 1);
+    Ok(())
+}

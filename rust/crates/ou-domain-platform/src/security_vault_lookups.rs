@@ -13,7 +13,7 @@
 //! 3. [`name_scrub_rules`]: names the first enabled IP-address `LogScrubRule` or `TraceScrubRule`
 //!    that explains each address that remains hidden.
 
-use crate::security_trusted_proxies::trusted_proxies_of;
+use crate::security_trusted_proxies::{read_trusted_proxies, PROXIES_NOT_READ};
 use crate::security_user_erasure::erased_tokens::get_erased_tokens;
 use chrono::{Duration, Utc};
 use ou_db_ch::{
@@ -173,13 +173,18 @@ async fn find_addresses_of_tokens(
 
 /// Resolves every Hash-rule client and destination address token on `events` from
 /// `SecurityAddressVaultV1` in one query (`SecurityAddressVaultLookup.nameHashedAddresses`).
-/// Returns how many addresses were named; never fails the caller.
+/// Returns how many addresses were named.
+///
+/// # Errors
+///
+/// When the addresses, or the proxies the project trusts, cannot be read: the events keep their
+/// hashes then.
 pub async fn name_hashed_addresses(
     deps: &ExecutorDeps,
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     events: &mut [NormalizedEvent],
-) -> usize {
+) -> Result<usize, String> {
     let mut pending: Vec<(usize, ScrubbedAddressRole, String)> = Vec::new();
     for (idx, event) in events.iter().enumerate() {
         for role in SCRUBBED_ADDRESS_ROLES {
@@ -189,23 +194,15 @@ pub async fn name_hashed_addresses(
         }
     }
     if pending.is_empty() {
-        return 0;
+        return Ok(0);
     }
 
     let tokens: Vec<String> = pending.iter().map(|(_, _, t)| t.clone()).collect();
-    let addresses = match find_addresses_of_tokens(clickhouse, project_id, &tokens).await {
-        Ok(map) => map,
-        Err(error) => {
-            tracing::warn!(
-                %project_id,
-                %error,
-                "SecurityAddressVaultLookup: could not look up hashed addresses; events keep scrub markers"
-            );
-            return 0;
-        }
-    };
+    let addresses = find_addresses_of_tokens(clickhouse, project_id, &tokens)
+        .await
+        .map_err(|error| format!("The hashed addresses could not be looked up: {error}"))?;
 
-    let mut proxies: Option<TrustedProxies> = None;
+    let mut proxies: Option<(TrustedProxies, bool)> = None;
     let mut named = 0usize;
 
     for (idx, role, token) in pending {
@@ -217,16 +214,11 @@ pub async fn name_hashed_addresses(
             named += 1;
             continue;
         }
-        let trusted = match &proxies {
-            Some(p) => p,
-            None => {
-                let loaded = trusted_proxies_of(deps, project_id).await;
-                proxies = Some(loaded);
-                match &proxies {
-                    Some(p) => p,
-                    None => continue,
-                }
-            }
+        if proxies.is_none() {
+            proxies = Some(read_trusted_proxies(deps, project_id).await);
+        }
+        let Some((trusted, _)) = &proxies else {
+            continue;
         };
         if can_name_resolved_client_address(&events[idx].attributes, address, Some(trusted)) {
             name_vault_address(&mut events[idx], address);
@@ -234,7 +226,10 @@ pub async fn name_hashed_addresses(
         }
     }
 
-    named
+    match proxies {
+        Some((_, false)) => Err(PROXIES_NOT_READ.to_string()),
+        _ => Ok(named),
+    }
 }
 
 // ============================================================================
@@ -319,12 +314,17 @@ async fn find_users_of_tokens(
 /// Resolves every Hash-rule principal and target user token on `events` from
 /// `SecurityUserVaultV1`, respecting erased tokens fail-closed
 /// (`SecurityUserVaultLookup.nameHashedUsers`). Returns how many users were named.
+///
+/// # Errors
+///
+/// When the users, or which of them the project had erased, cannot be read: the events keep their
+/// hashes then.
 pub async fn name_hashed_users(
     pool: &PgPool,
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     events: &mut [NormalizedEvent],
-) -> usize {
+) -> Result<usize, String> {
     let mut pending: Vec<(usize, ScrubbedUserRole, String, Vec<String>)> = Vec::new();
     for (idx, event) in events.iter().enumerate() {
         for role in SCRUBBED_USER_ROLES {
@@ -339,12 +339,12 @@ pub async fn name_hashed_users(
         }
     }
     if pending.is_empty() {
-        return 0;
+        return Ok(0);
     }
 
     // Fail-closed: if erased tokens cannot be read from Postgres, name nobody (#10908).
     let Some(erased) = get_erased_tokens(pool, project_id).await else {
-        return 0;
+        return Err("Which users the project had erased could not be read.".to_string());
     };
 
     let nameable: Vec<(usize, ScrubbedUserRole, String, Vec<String>)> = pending
@@ -352,24 +352,16 @@ pub async fn name_hashed_users(
         .filter(|(_, _, _, tokens)| !tokens.iter().any(|tok| erased.contains(tok)))
         .collect();
     if nameable.is_empty() {
-        return 0;
+        return Ok(0);
     }
 
     let lookup_tokens: Vec<String> = nameable
         .iter()
         .flat_map(|(_, _, _, toks)| toks.iter().cloned())
         .collect();
-    let users = match find_users_of_tokens(clickhouse, project_id, &lookup_tokens).await {
-        Ok(map) => map,
-        Err(error) => {
-            tracing::warn!(
-                %project_id,
-                %error,
-                "SecurityUserVaultLookup: could not look up hashed users; events keep tokens"
-            );
-            return 0;
-        }
-    };
+    let users = find_users_of_tokens(clickhouse, project_id, &lookup_tokens)
+        .await
+        .map_err(|error| format!("The hashed users could not be looked up: {error}"))?;
 
     let mut named = 0usize;
     for (idx, role, hashed, _) in nameable {
@@ -380,7 +372,7 @@ pub async fn name_hashed_users(
         named += 1;
     }
 
-    named
+    Ok(named)
 }
 
 // ============================================================================
