@@ -479,16 +479,20 @@ impl ModelHooks for RecordHooks {
         };
         let (stage, begun) = (carried.stage, std::mem::take(&mut carried.begun));
         let (project_id, record_id) = (id_of(created, "projectId"), id_of(created, "_id"));
-        // One created resolved is over. One whose privacy rules are still to be read waits for them.
-        if stage != StartingStage::Resolved && !is_privacy_open(&on_create.create_by) {
+        // One whose privacy rules are still to be read waits for them.
+        if stage == StartingStage::Resolved || !is_privacy_open(&on_create.create_by) {
             if let (Some(pool), Ok(project_uuid), Ok(record_uuid)) = (
                 self.postgres.as_ref(),
                 Uuid::parse_str(&project_id),
                 Uuid::parse_str(&record_id),
             ) {
                 let record = (project_uuid, record_uuid);
-                self.run_rules_that_follow_up(ctx, pool, record, begun, on_create)
-                    .await;
+                if stage == StartingStage::Resolved {
+                    self.say_why_not_investigated(pool, record, on_create).await;
+                } else {
+                    self.run_rules_that_follow_up(ctx, pool, record, begun, on_create)
+                        .await;
+                }
             }
         }
         if self.record == Record::Alert && stage != StartingStage::Resolved {
@@ -1379,6 +1383,31 @@ impl RecordHooks {
 }
 
 impl RecordHooks {
+    /// A record created resolved was over before it was recorded: nothing is investigated, and
+    /// its AI card says that this is why, or what stops OneUptime AI for the whole project.
+    async fn say_why_not_investigated(
+        &self,
+        pool: &PgPool,
+        (project_id, record_id): (Uuid, Uuid),
+        on_create: &OnCreate,
+    ) {
+        let kind = self.record.rule_entity().name();
+        let admission = self.project_llm.get();
+        on_create.steps_left.or_left(
+            ou_ai::trigger_investigation_on_create(
+                pool,
+                admission.as_deref(),
+                project_id,
+                kind,
+                record_id,
+            )
+            .await
+            .map(|_| ()),
+            (),
+            &format!("Why a resolved {kind} is not investigated could not be recorded"),
+        );
+    }
+
     /// Has OneUptime AI investigate the open incidents on the infrastructure of a new alert once
     /// more, with that alert in hand. When that fails it is logged: the alert itself is done.
     async fn check_incidents_again(&self, project_id: &str, alert_id: &str) {

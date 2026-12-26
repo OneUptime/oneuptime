@@ -168,6 +168,36 @@ async fn nobody_is_paged_about_a_record_created_handled_and_its_feed_says_so() -
     Ok(())
 }
 
+/// A record that was over before it was recorded is not investigated, and its AI card says that
+/// this is why. One that is only acknowledged goes the way of every other new record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_created_resolved_says_why_it_is_not_investigated() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let on = format!(
+        r#"UPDATE "Project" SET "enableAutomaticIncidentInvestigation" = TRUE,
+                  "enableAutomaticAlertInvestigation" = TRUE WHERE "_id" = '{PROJECT}'"#
+    );
+    run_sql(&w.pool, on).await?;
+    for kind in [Kind::Incident, Kind::Alert] {
+        let mut whys = Vec::new();
+        for state in [State::Resolved, State::Acknowledged] {
+            let record = create_in(&w, kind, state, &[]).await?;
+            w.settle().await;
+            let why: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "aiInvestigationDecision"->>'code' FROM "{}" WHERE "_id" = $1"#,
+                kind.table()
+            )))
+            .bind(record)
+            .fetch_one(&w.pool)
+            .await?;
+            whys.push(why);
+        }
+        assert_eq!(whys[0].as_deref(), Some("created_resolved"), "{kind:?}");
+        assert_ne!(whys[1].as_deref(), Some("created_resolved"), "{kind:?}");
+    }
+    Ok(())
+}
+
 /// A server that stopped before it wrote the line has it written by the job that follows, and
 /// nobody reads it twice. It is what the record was created as that counts: one that was resolved
 /// since still says it, and one that was taken after it was opened never does.
