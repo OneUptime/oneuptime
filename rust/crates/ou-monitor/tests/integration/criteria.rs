@@ -10,8 +10,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 use ou_monitor::criteria::{
     convert_to_number, format_milliseconds, js_number, judge_certificate_filter, judge_criteria,
-    judge_filter, judge_step, judge_step_async, redact_destination, AsyncJudgeContext,
-    JudgedMonitor, NotJudged, REQUEST_MONITOR_TYPES, SSL_CERTIFICATE,
+    judge_filter, judge_step, judge_step_async, AsyncJudgeContext, JudgedMonitor, NotJudged,
+    REQUEST_MONITOR_TYPES, SSL_CERTIFICATE,
 };
 use ou_monitor::history::{
     match_history_filter_key, ClickHouseMonitorSeriesReader, CriteriaInEffect, HourBaseline,
@@ -238,15 +238,6 @@ fn reads_values_as_node_reads_them() {
     assert_eq!(format_milliseconds(3.0), "3.00 ms");
     assert_eq!(format_milliseconds(120.0), "120.0 ms");
     assert_eq!(format_milliseconds(1500.0), "1500 ms");
-    assert_eq!(
-        redact_destination("https://user:pw@example.com/a?token=x#f"),
-        "https://user:[REDACTED]@example.com/a?[REDACTED]"
-    );
-    assert_eq!(
-        redact_destination("https://token@example.com#frag"),
-        "https://[REDACTED]@example.com#[REDACTED]"
-    );
-    assert_eq!(redact_destination("example.com"), "example.com");
 }
 
 const NODE_CERTIFICATE_FILTERS: &str = include_str!("../fixtures/node_certificate_filters.json");
@@ -319,6 +310,37 @@ fn judges_certificate_filters_as_node_does() -> TestResult {
         node_ran_at()?
     )
     .is_err());
+    Ok(())
+}
+
+/// What is secret in an address is hidden in a root cause, and the names of its parameters stay,
+/// so that people can tell which address was asked (#17274).
+#[test]
+fn an_address_in_a_root_cause_keeps_the_names_of_its_parameters() -> TestResult {
+    use ou_monitor::criteria::request_context;
+    for (address, shown) in [
+        (
+            "http://api.example.com/json?token=abc&key=def&page=2",
+            r"http://api.example.com/json?token=\[REDACTED\]&key=\[REDACTED\]&page=2",
+        ),
+        (
+            "https://user:pw@example.com/a?access_token=x#part",
+            r"https://user:\[REDACTED\]@example.com/a?access_token=\[REDACTED\]#part",
+        ),
+        ("example.com", "example.com"),
+    ] {
+        let step = json!({"monitorDestination": {"_type": "URL", "value": address}});
+        let step = step.as_object().ok_or("a step")?;
+        let monitor = JudgedMonitor {
+            monitor_type: "Website",
+            now: Utc::now(),
+        };
+        let context = request_context(monitor, step, &json!({})).ok_or("a context")?;
+        assert_eq!(
+            context.as_str(),
+            format!("**Request Details**\n- Destination: {shown}")
+        );
+    }
     Ok(())
 }
 

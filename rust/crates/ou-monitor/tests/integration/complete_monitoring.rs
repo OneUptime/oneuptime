@@ -661,6 +661,19 @@ async fn multi_probe_agreement_all_quorum_any_disconnected_and_valkey_verdicts()
     assert_eq!(r3.incidents_opened.len(), 1);
     let timeline = store.list_monitor_timeline(&mon_all.to_string()).await?;
     assert_eq!(timeline.len(), 1);
+    // The incident and the status event name both probes, the one added last first.
+    let of_the_incident: Option<String> =
+        sqlx::query_scalar(r#"SELECT "rootCause" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(r3.incidents_opened[0])
+            .fetch_one(&pool)
+            .await?;
+    for root_cause in [of_the_incident, timeline[0].root_cause.clone()] {
+        let root_cause = root_cause.unwrap_or_default();
+        assert!(
+            root_cause.contains("\n**Probes in Agreement**: EU-West, US-East\n"),
+            "{root_cause}"
+        );
+    }
     assert!(
         timeline[0].state_change_log.is_some(),
         "expected statusChangeLog on timeline entry"
