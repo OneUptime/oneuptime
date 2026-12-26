@@ -2,6 +2,7 @@
 //! whether anybody holds the domain, and the registrar may know an end of its own.
 
 mod answer;
+mod kept_servers;
 #[cfg(test)]
 mod recorded_tests;
 mod wording;
@@ -19,8 +20,9 @@ use ou_http_kit::SsrfPolicy;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-/// How long a registrar's server may take. The registry's record is complete without it.
-const REGISTRAR_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a server may take that a lookup can do without: a registrar's, and IANA's when the
+/// server of the registry is known.
+const ASIDE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Controls which TCP ports WHOIS lookups may connect to.
 /// Production code strictly permits TCP port 43 only.
@@ -66,6 +68,13 @@ fn passing(message: impl Into<String>) -> DomainLookupFailure {
         is_timeout: false,
         is_retryable: true,
     }
+}
+
+/// A server that answered and said nothing of the domain.
+fn without_data(domain_name: &str) -> DomainLookupFailure {
+    passing(format!(
+        "The WHOIS server for {domain_name} answered without any registration data. The TLD's WHOIS service may be unavailable, rate limiting, or no longer supported - try the RDAP or Auto lookup method."
+    ))
 }
 
 /// A failure that the network has no part in.
@@ -231,6 +240,88 @@ impl Questions<'_> {
             .filter(|server| !self.asked.contains(&server.to_ascii_lowercase()))
     }
 
+    /// The server of the registry of `domain_name`. `iana` names it, and is asked once a day for
+    /// each ending: its answer stays the same for years, and a check has to be made while IANA
+    /// does not answer, too.
+    async fn registry_of(
+        &mut self,
+        iana: &str,
+        domain_name: &str,
+        at_most: Duration,
+    ) -> Result<String, DomainLookupFailure> {
+        let ending = wording::ending_of(domain_name);
+        let kept = kept_servers::kept(iana, ending);
+        if let Some(known) = kept.as_ref().filter(|k| Instant::now() < k.ask_again_at) {
+            self.asked.insert(iana.to_ascii_lowercase());
+            return Ok(known.server.clone());
+        }
+        // The registry has to be asked as well when IANA stays silent.
+        let at_most = match kept {
+            Some(_) => ASIDE_TIMEOUT.min(at_most / 2),
+            None => at_most,
+        };
+        let failure = match self.ask(iana, domain_name, at_most).await {
+            Ok(text) => {
+                // The name servers, the status and the dates beside the server are those of the
+                // ending, never of the domain.
+                if let Some(registry) = self.next_server(&text) {
+                    kept_servers::keep(iana, ending, &registry, kept_servers::KEPT_FOR);
+                    return Ok(registry);
+                }
+                if wording::is_about_an_ending(&text) {
+                    return Err(lasting(format!(
+                        "No WHOIS server is published for .{ending} in the IANA root zone database, so its registry cannot be asked about {domain_name}."
+                    )));
+                }
+                without_data(domain_name)
+            }
+            Err(failure) => failure,
+        };
+        let Some(kept) = kept else {
+            return Err(failure);
+        };
+        kept_servers::keep(iana, ending, &kept.server, kept_servers::KEPT_WITHOUT_IANA);
+        Ok(kept.server)
+    }
+
+    /// Asks the registry about `domain_name`, and the registrar that it names.
+    async fn look_up(
+        &mut self,
+        domain_name: &str,
+        iana: &str,
+        timeout: Duration,
+    ) -> Result<DomainMonitorResponse, DomainLookupFailure> {
+        let question = wording::question(domain_name);
+        let registry = if wording::is_kept_by_iana(domain_name) {
+            iana.to_string()
+        } else {
+            self.registry_of(iana, domain_name, timeout).await?
+        };
+        let mut text = self.ask(&registry, &question, timeout).await?;
+
+        for hop in 1..=MAX_WHOIS_REFERRALS {
+            let mut record = parse_whois_text(domain_name, &text, 0.0);
+            if let Some(said) = says_not_registered(domain_name, &text, &record) {
+                return Err(lasting(format!(
+                    "The WHOIS server for {domain_name} reports that this domain is not registered ({said})."
+                )));
+            }
+            let next = self.next_server(&text);
+            let next = next.filter(|_| hop < MAX_WHOIS_REFERRALS);
+            if whois_has_registration_data(&record) {
+                if let Some(registrar) = next {
+                    let asked = self.ask_registrar(&registrar, domain_name, &mut record);
+                    asked.await;
+                }
+                return Ok(record);
+            }
+            // An answer without data may name the server that has them.
+            let Some(server) = next else { break };
+            text = self.ask(&server, &question, timeout).await?;
+        }
+        Err(without_data(domain_name))
+    }
+
     /// Adds to `record` what the registrar knows and the registry leaves out, and the end that
     /// the registrar has. The server of a registrar may be gone, as many are; the record stands
     /// without it.
@@ -240,7 +331,7 @@ impl Questions<'_> {
         domain_name: &str,
         record: &mut DomainMonitorResponse,
     ) {
-        let Ok(text) = self.ask(server, domain_name, REGISTRAR_TIMEOUT).await else {
+        let Ok(text) = self.ask(server, domain_name, ASIDE_TIMEOUT).await else {
             return;
         };
         let theirs = parse_whois_text(domain_name, &text, 0.0);
@@ -281,49 +372,17 @@ pub(super) async fn query_whois_with_referrals_with_resolver(
         resolver,
         asked: BTreeSet::new(),
     };
-    let without_data = || {
-        passing(format!(
-            "The WHOIS server for {domain_name} answered without any registration data. The TLD's WHOIS service may be unavailable, rate limiting, or no longer supported - try the RDAP or Auto lookup method."
-        ))
-    };
-
-    // The first server is IANA's.
-    let question = wording::question(domain_name);
-    let mut text = questions.ask(initial_server, domain_name, timeout).await?;
-    if !wording::is_kept_by_iana(domain_name) {
-        // It says where to ask. The name servers, the status and the dates beside that are those
-        // of the ending, never of the domain.
-        let Some(registry) = questions.next_server(&text) else {
-            let Some(ending) = wording::ending_without_server(domain_name, &text) else {
-                return Err(without_data());
-            };
-            return Err(lasting(format!(
-                "No WHOIS server is published for .{ending} in the IANA root zone database, so its registry cannot be asked about {domain_name}."
-            )));
-        };
-        text = questions.ask(&registry, &question, timeout).await?;
-    }
-
-    for hop in 1..=MAX_WHOIS_REFERRALS {
-        let mut record = parse_whois_text(domain_name, &text, 0.0);
-        if let Some(said) = says_not_registered(domain_name, &text, &record) {
-            return Err(lasting(format!(
-                "The WHOIS server for {domain_name} reports that this domain is not registered ({said})."
-            )));
-        }
-        let next = questions.next_server(&text);
-        let next = next.filter(|_| hop < MAX_WHOIS_REFERRALS);
-        if whois_has_registration_data(&record) {
-            if let Some(registrar) = next {
-                let asked = questions.ask_registrar(&registrar, domain_name, &mut record);
-                asked.await;
+    let looked = questions.look_up(domain_name, initial_server, timeout);
+    match looked.await {
+        Ok(record) => Ok(DomainMonitorResponse {
+            response_time_in_ms: started.elapsed().as_secs_f64() * 1000.0,
+            ..record
+        }),
+        Err(failure) => {
+            if failure.is_retryable {
+                kept_servers::doubt(initial_server, wording::ending_of(domain_name));
             }
-            record.response_time_in_ms = started.elapsed().as_secs_f64() * 1000.0;
-            return Ok(record);
+            Err(failure)
         }
-        // An answer without data may name the server that has them.
-        let Some(server) = next else { break };
-        text = questions.ask(&server, &question, timeout).await?;
     }
-    Err(without_data())
 }
