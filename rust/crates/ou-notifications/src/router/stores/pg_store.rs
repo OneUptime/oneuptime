@@ -23,8 +23,7 @@ use crate::push_support::{
 };
 use crate::router::EmailEventSecrets;
 use crate::sending_health::{
-    record_project_sending_outcome, record_server_delivery, record_server_sending_outcome,
-    ProjectSendingOutcome, ServerSendingOutcome,
+    record_server_delivery, record_server_sending_outcome, ServerSendingOutcome,
 };
 use crate::telegram_updates::TelegramVerificationOutcome;
 use crate::telephony_config::ServerTelephonyConfig;
@@ -1335,17 +1334,6 @@ impl NotificationDataStore for PgNotificationDataStore {
 
     async fn record_server_delivery(&self, report: &ServerDeliveryReport) -> Result<(), DbError> {
         record_server_delivery(&self.pool, report)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))
-    }
-
-    async fn record_project_call_sms_sending_health(
-        &self,
-        _project_id: &str,
-        _config_id: &str,
-        outcome: &ProjectSendingOutcome,
-    ) -> Result<(), DbError> {
-        record_project_sending_outcome(&self.pool, outcome, None)
             .await
             .map_err(|e| DbError::Database(e.to_string()))
     }
