@@ -2158,7 +2158,7 @@ async fn incoming_request_incident_grouping_lifecycle() -> TestResult {
     let cpu_fp = compute_series_fingerprint(&cpu_labels);
 
     let inc_rows = sqlx::query(
-        r#"SELECT "_id", "title", "seriesFingerprint", "currentIncidentStateId"
+        r#"SELECT "_id", "title", "rootCause", "seriesFingerprint", "currentIncidentStateId"
            FROM "Incident" WHERE "projectId" = $1 ORDER BY "title" ASC"#,
     )
     .bind(seeded.project_id)
@@ -2170,6 +2170,21 @@ async fn incoming_request_incident_grouping_lifecycle() -> TestResult {
         .filter_map(|r| r.try_get::<String, _>("title").ok())
         .collect();
     assert_eq!(titles, vec!["Alert on disk-full", "Alert on high-cpu"]);
+    // Each opens with what was found for it. The status says which criteria was met (#18980).
+    let mut reasons = Vec::new();
+    for incident in &inc_rows {
+        reasons.push(incident.try_get::<String, _>("rootCause")?);
+    }
+    assert_eq!(
+        reasons,
+        [
+            "Incoming request matched grouping key `disk-full`.",
+            "Incoming request matched grouping key `high-cpu`.",
+        ]
+    );
+    let of_status = e1.root_cause.unwrap_or_default();
+    let criteria = "**Criteria Name**: Grouped Webhook Alerts";
+    assert!(of_status.contains(criteria), "{of_status}");
     let fps: Vec<Option<String>> = inc_rows
         .iter()
         .filter_map(|r| r.try_get::<Option<String>, _>("seriesFingerprint").ok())

@@ -8,6 +8,7 @@
 //! - `device_parts`: which parts a network device has;
 //! - `grouped`: the series and groups of a telemetry query;
 //! - `left_out`: what a check does not carry of what its query found;
+//! - `reason`: what the alert and the incident of one of them open with;
 //! - `series_gone`: a metric query that found no series at all;
 //! - `silent`: series that nothing is heard of any more, while others report;
 //! - `standing`: what each series is to its monitor, when there are more than a check carries.
@@ -26,6 +27,7 @@ mod device_parts;
 mod grouped;
 mod left_out;
 mod parts;
+mod reason;
 mod series_gone;
 mod silent;
 mod standing;
@@ -152,12 +154,13 @@ fn is_held(
         && in_effect.is_some_and(|in_effect| in_effect.holds_series(criteria, fingerprint))
 }
 
-/// A series that met a criteria, and why.
+/// A series that met a criteria.
 struct SeriesHit {
     fingerprint: String,
     labels: Map<String, Value>,
     attributes: Option<Map<String, Value>>,
     context: Option<Map<String, Value>>,
+    /// What was found for it. Its alert and its incident open with that.
     root_cause: String,
 }
 
@@ -184,8 +187,9 @@ struct CriteriaOverSeries<'a> {
     recovered: Vec<String>,
     /// The series that have gone silent and that it is not over for.
     silent: HashSet<String>,
-    /// Why it is met although the check has no series at all, when it is.
-    met_without_series: Option<String>,
+    /// Why it is met, when it is, as the status of the monitor says it: by the first series that
+    /// met it, or although the check has no series at all.
+    root_cause: Option<String>,
     /// Which series it waits for, when it would bring the monitor back too soon: it is not met
     /// then, whatever the other series make of it.
     waits: Option<String>,
@@ -215,7 +219,7 @@ fn criteria_of_step<'a>(input: &PerSeriesStepInput<'a>) -> Vec<CriteriaOverSerie
                 conditions_met: Vec::new(),
                 recovered: Vec::new(),
                 silent: HashSet::new(),
-                met_without_series: None,
+                root_cause: None,
                 waits: None,
                 is_undecided: false,
                 is_met_by_itself: None,
@@ -302,7 +306,7 @@ impl CriteriaOverSeries<'_> {
 
     /// Whether a series met it, or the check did that has none.
     fn is_met(&self) -> bool {
-        !self.hits.is_empty() || self.met_without_series.is_some()
+        self.root_cause.is_some()
     }
 
     /// Whether it is met and waits for no other series.
@@ -344,8 +348,7 @@ impl CriteriaOverSeries<'_> {
         if is_waiting {
             return;
         }
-        let first = self.hits.first().map(|hit| hit.root_cause.clone());
-        let Some(root_cause) = first.or(self.met_without_series) else {
+        let Some(root_cause) = self.root_cause else {
             return;
         };
         let met = MetCriteria {

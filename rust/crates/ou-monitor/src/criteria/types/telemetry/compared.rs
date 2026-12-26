@@ -381,13 +381,10 @@ impl ComparedMetric {
             let Some(threshold) = self.threshold else {
                 return;
             };
-            let window = read_window(read.check);
-            let arrival = read.arrival(meta.index.unwrap_or(0));
             if judges_freshness(condition) {
-                let notable = window.map_or(0.0, |window| window.data_point_ms as f64);
-                let notable = notable.max(NOTABLE_LAG_MS);
-                let lag = window.and(arrival).map(|arrival| arrival.lag_ms);
-                self.lag_ms = lag.filter(|lag| *lag >= notable);
+                let arrival = read.arrival(meta.index.unwrap_or(0));
+                let judged_on = read_window(read.check).zip(arrival);
+                self.lag_ms = judged_on.and_then(|(window, arrival)| notable_lag(window, arrival));
             }
             if is_forecast_filter_type(filter_type) {
                 self.forecast = forecast_of(read, condition, meta, threshold, &points);

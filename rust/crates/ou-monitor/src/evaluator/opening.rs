@@ -241,7 +241,7 @@ pub(super) fn opens_for(
         Some(GroupingDecision::PerKeys { matches, .. }) => matches
             .into_iter()
             .map(|key| {
-                let root_cause = format!("{root_cause} {}", key.root_cause);
+                let root_cause = key.root_cause.clone();
                 (Some(key), root_cause)
             })
             .collect(),
@@ -429,10 +429,9 @@ impl PgMonitorEvaluator {
             evidence.evaluation_details = details_of(judged, one.criteria, summary);
             let named = exceptions.for_records(one.criteria, &records).await;
             judged.resources.name_exceptions(named);
-            let mut reasons = self.whole_reasons(judged, &one, &records).await.into_iter();
+            evidence.root_cause = self.whole_reason_of_record(judged, &one).await;
             let opening = opening_of(judged, one.criteria, one.root_cause);
             for record in &records {
-                evidence.root_cause = reasons.next().flatten();
                 // A lost lock stops all of it: another server judges the monitor now.
                 ensure_lock_held(guard)?;
                 let (evidence, so_far) = (Some(&*evidence), Some(&*summary));

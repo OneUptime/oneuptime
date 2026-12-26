@@ -195,11 +195,12 @@ fn met_by(verdict: &StepVerdict) -> Vec<(String, String)> {
         .collect()
 }
 
-/// What the text of a record names as its reason, without the reading of the machine below it.
+/// What the text of a record names as its reason: all of it of a part, and of the machine without
+/// its reading below it.
 fn reason(root_cause: &str) -> &str {
-    let (_, reason) = root_cause
+    let reason = root_cause
         .split_once("**Filter Conditions Met**")
-        .unwrap_or_default();
+        .map_or(root_cause, |(_, reason)| reason);
     reason.split("\n\n").next().unwrap_or_default()
 }
 
@@ -298,6 +299,7 @@ async fn with_any_each_filter_opens_records_for_what_it_is_about() -> TestResult
                 } else {
                     (of_part, of_machine)
                 };
+                assert_eq!(why.contains("**Criteria Name**"), name == "itself", "{why}");
                 let why = reason(why);
                 assert!(why.contains(says) && !why.contains(leaves_out), "{why}");
             }
@@ -741,6 +743,91 @@ async fn a_criteria_that_looks_back_is_judged_on_the_checks_of_each_part() -> Te
             [json!({ "interfaceName": format!("Gi1/{MANY}") })],
             "{asked}"
         );
+        let port = format!("Interface Gi1/{MANY} - ");
+        let mut reasons = verdict.series_matches.iter().map(|one| &one.root_cause);
+        let reason = reasons.next().ok_or("a reason")?;
+        assert!(reason.starts_with(&port), "{asked}: {reason}");
+    }
+    Ok(())
+}
+
+/// Issue #18980: words on several checks, or on ports that are all up, do not say which part it
+/// is, and the record of a part has nothing else.
+#[tokio::test]
+async fn the_record_of_a_part_says_which_one_it_is() -> TestResult {
+    let looks_back = |mut filter: Value| {
+        filter["evaluateOverTime"] = json!(true);
+        filter["evaluateOverTimeOptions"] = json!({
+            "timeValueInMinutes": 10, "evaluateOverTimeType": "Average", "onNoDataPolicy": "Trigger",
+        });
+        filter
+    };
+    let is_down = on_every_port(extra_check_on::SNMP_INTERFACE_IS_DOWN);
+    let mut is_up = is_down.clone();
+    is_up["filterType"] = json!("False");
+    let mut busy = on_every_port(extra_check_on::SNMP_INTERFACE_UTILIZATION);
+    busy["filterType"] = json!("Greater Than");
+    busy["value"] = json!(90);
+    // The port "10" has its name in "10 minutes" too.
+    let ports = |is_up: bool| {
+        let port = |name: &str| json!({ "name": name, "isAdministrativelyUp": true, "isOperationallyUp": is_up });
+        json!({ "snmpResponse": { "isOnline": true, "interfaces": [port("Gi1/1"), port("10")] } })
+    };
+    let disk = |path: &str| json!({ "diskPath": path, "percentUsed": 95 });
+    let disks = json!({ "basicInfrastructureMetrics": {
+        "diskMetrics": [disk("/"), disk("/data")]
+    } });
+    let without_data = |part: &str, check_on: &str| {
+        format!(
+            "{part} - {check_on} has no data over the last 10 minutes. No data was recorded for \
+             {check_on} in the last 10 minutes."
+        )
+    };
+    let (used, full) = (
+        extra_check_on::SNMP_INTERFACE_UTILIZATION,
+        extra_check_on::DISK_USAGE_PERCENT,
+    );
+    let all_up = "All administratively enabled interfaces are up.";
+    for (monitor_type, filter, check, expected) in [
+        (
+            monitor_type::NETWORK_DEVICE,
+            is_down,
+            ports(false),
+            [
+                "1 interface(s) down: Gi1/1.".to_string(),
+                "Interface 10 - 1 interface(s) down: 10.".to_string(),
+            ],
+        ),
+        (
+            monitor_type::NETWORK_DEVICE,
+            is_up,
+            ports(true),
+            ["Gi1/1", "10"].map(|name| format!("Interface {name} - {all_up}")),
+        ),
+        (
+            monitor_type::NETWORK_DEVICE,
+            looks_back(busy),
+            ports(true),
+            ["Interface Gi1/1", "Interface 10"].map(|port| without_data(port, used)),
+        ),
+        (
+            monitor_type::SERVER,
+            disk_filter("Greater Than", 90),
+            disks.clone(),
+            ["/", "/data"]
+                .map(|path| format!("{full} on disk {path} was 95, above the 90 threshold.")),
+        ),
+        (
+            monitor_type::SERVER,
+            looks_back(disk_filter("Greater Than", 90)),
+            disks,
+            ["Disk /", "Disk /data"].map(|disk| without_data(disk, full)),
+        ),
+    ] {
+        let step = step_with(&[("bad", "offline", json!([filter]))]);
+        let (verdict, _) = judge(monitor_type, &step, &check).await?;
+        let reasons = met_by(&verdict).into_iter().map(|(_, reason)| reason);
+        assert_eq!(reasons.collect::<Vec<_>>(), expected);
     }
     Ok(())
 }

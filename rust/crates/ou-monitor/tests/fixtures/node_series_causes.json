@@ -1,0 +1,278 @@
+{
+  "judgedAt": "2026-12-24T12:00:00.000Z",
+  "checks": [
+    {
+      "name": "a metric by host", "monitorType": "Metrics",
+      "step": {"metricMonitor": {"metricViewConfig": {"queryConfigs": [{"metricAliasData": {"metricVariable": "a", "legendUnit": "%"}, "metricQueryData": {"filterData": {"metricName": "db.cpu", "aggegationType": "Avg"}, "groupByAttributeKeys": ["resource.host.name"]}}, {"metricAliasData": {"metricVariable": "b"}, "metricQueryData": {"filterData": {"metricName": "db.sessions", "aggegationType": "Avg"}, "groupByAttributeKeys": ["resource.host.name"]}}], "formulaConfigs": []}, "rollingTime": "Past 5 Minutes"}},
+      "check": {
+        "metricViewConfig": {"queryConfigs": [{"metricAliasData": {"metricVariable": "a", "legendUnit": "%"}, "metricQueryData": {"filterData": {"metricName": "db.cpu", "aggegationType": "Avg"}, "groupByAttributeKeys": ["resource.host.name"]}}, {"metricAliasData": {"metricVariable": "b"}, "metricQueryData": {"filterData": {"metricName": "db.sessions", "aggegationType": "Avg"}, "groupByAttributeKeys": ["resource.host.name"]}}], "formulaConfigs": []},
+        "metricResult": [{"data": [{"timestamp": "2026-12-24T11:55:00.000Z", "value": 91}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 92}, {"timestamp": "2026-12-24T11:57:00.000Z", "value": 95.5}, {"timestamp": "2026-12-24T11:58:00.000Z", "value": 93}, {"timestamp": "2026-12-24T11:59:00.000Z", "value": 94}]}, {"data": [{"timestamp": "2026-12-24T11:55:00.000Z", "value": 12}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 12}, {"timestamp": "2026-12-24T11:57:00.000Z", "value": 13}, {"timestamp": "2026-12-24T11:58:00.000Z", "value": 12}, {"timestamp": "2026-12-24T11:59:00.000Z", "value": 12}]}],
+        "startAndEndDate": {"startValue": "2026-12-24T11:55:00.000Z", "endValue": "2026-12-24T12:00:00.000Z"},
+        "seriesBreakdown": [
+          {"fingerprint": "2c03b3907d013240", "labels": {"resource.host.name": "db-1"}, "aggregatedResults": [{"data": [{"timestamp": "2026-12-24T11:55:00.000Z", "value": 91}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 92}, {"timestamp": "2026-12-24T11:57:00.000Z", "value": 95.5}, {"timestamp": "2026-12-24T11:58:00.000Z", "value": 93}, {"timestamp": "2026-12-24T11:59:00.000Z", "value": 94}]}, {"data": [{"timestamp": "2026-12-24T11:55:00.000Z", "value": 12}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 12}, {"timestamp": "2026-12-24T11:57:00.000Z", "value": 13}, {"timestamp": "2026-12-24T11:58:00.000Z", "value": 12}, {"timestamp": "2026-12-24T11:59:00.000Z", "value": 12}]}], "arrivals": [{"sinceNewestArrivalMs": 20000, "lagMs": 5000, "arrivalIntervalMs": 60000}, {"sinceNewestArrivalMs": 20000, "lagMs": 5000, "arrivalIntervalMs": 60000}]},
+          {"fingerprint": "13b0eb4736c261e8", "labels": {"resource.host.name": "db-2"}, "aggregatedResults": [{"data": [{"timestamp": "2026-12-24T11:55:00.000Z", "value": 20}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 21}, {"timestamp": "2026-12-24T11:57:00.000Z", "value": 20}, {"timestamp": "2026-12-24T11:58:00.000Z", "value": 22}, {"timestamp": "2026-12-24T11:59:00.000Z", "value": 21}]}, {"data": [{"timestamp": "2026-12-24T11:55:00.000Z", "value": 80}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 81}, {"timestamp": "2026-12-24T11:57:00.000Z", "value": 80}, {"timestamp": "2026-12-24T11:58:00.000Z", "value": 80}, {"timestamp": "2026-12-24T11:59:00.000Z", "value": 82}]}], "arrivals": [{"sinceNewestArrivalMs": 20000, "lagMs": 5000, "arrivalIntervalMs": 60000}, {"sinceNewestArrivalMs": 20000, "lagMs": 5000, "arrivalIntervalMs": 60000}]},
+          {"fingerprint": "c160f2f6f438fe3a", "labels": {"resource.host.name": "db_3*"}, "aggregatedResults": [{"data": [{"timestamp": "2026-12-24T11:52:00.000Z", "value": 97}, {"timestamp": "2026-12-24T11:53:00.000Z", "value": 97}, {"timestamp": "2026-12-24T11:54:00.000Z", "value": 97}, {"timestamp": "2026-12-24T11:55:00.000Z", "value": 97}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 97}]}, {"data": [{"timestamp": "2026-12-24T11:52:00.000Z", "value": 5}, {"timestamp": "2026-12-24T11:53:00.000Z", "value": 5}, {"timestamp": "2026-12-24T11:54:00.000Z", "value": 5}, {"timestamp": "2026-12-24T11:55:00.000Z", "value": 5}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 5}]}], "arrivals": [{"sinceNewestArrivalMs": 20000, "lagMs": 200000, "arrivalIntervalMs": 60000}, {"sinceNewestArrivalMs": 20000, "lagMs": 200000, "arrivalIntervalMs": 60000}]},
+          {"fingerprint": "1b2bc70c9c2f7f01", "labels": {"resource.host.name": "db-4"}, "aggregatedResults": [{"data": []}, {"data": [{"timestamp": "2026-12-24T11:55:00.000Z", "value": 1}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 1}, {"timestamp": "2026-12-24T11:57:00.000Z", "value": 1}, {"timestamp": "2026-12-24T11:58:00.000Z", "value": 1}, {"timestamp": "2026-12-24T11:59:00.000Z", "value": 1}]}], "arrivals": [null, {"sinceNewestArrivalMs": 20000, "lagMs": 5000, "arrivalIntervalMs": 60000}]}
+        ]
+      },
+      "criteria": [
+        {
+          "name": "every value",
+          "criteria": {"filterCondition": "All", "filters": [{"checkOn": "Metric Value", "filterType": "Greater Than", "value": 80, "metricMonitorOptions": {"metricAlias": "a", "metricAggregationType": "All Values"}}]},
+          "series": [
+            {"labels": {"resource.host.name": "db-1"}, "rootCause": "- db.cpu ranged from 91.00% to 95.50% across all 5 readings, above the 80.00% threshold."},
+            {"labels": {"resource.host.name": "db_3*"}, "rootCause": "- db.cpu was 97.00% in all 5 readings, above the 80.00% threshold. Its data arrives about 3 minutes late."}
+          ]
+        },
+        {
+          "name": "two conditions",
+          "criteria": {"filterCondition": "All", "filters": [{"checkOn": "Metric Value", "filterType": "Greater Than", "value": 80, "metricMonitorOptions": {"metricAlias": "a", "metricAggregationType": "Average"}}, {"checkOn": "Metric Value", "filterType": "Less Than", "value": 50, "metricMonitorOptions": {"metricAlias": "b", "metricAggregationType": "Any Value"}}]},
+          "series": [
+            {"labels": {"resource.host.name": "db-1"}, "rootCause": "- The average of db.cpu was 93.10%, above the 80.00% threshold.\n- db.sessions ranged from 12 to 13 across all 5 readings, below the 50 threshold."},
+            {"labels": {"resource.host.name": "db_3*"}, "rootCause": "- The average of db.cpu was 97.00%, above the 80.00% threshold. Its data arrives about 3 minutes late.\n- db.sessions was 5 in all 5 readings, below the 50 threshold."}
+          ]
+        },
+        {
+          "name": "either condition",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "Metric Value", "filterType": "Greater Than", "value": 80, "metricMonitorOptions": {"metricAlias": "a", "metricAggregationType": "Maximum Value"}}, {"checkOn": "Metric Value", "filterType": "Greater Than", "value": 10, "metricMonitorOptions": {"metricAlias": "b", "metricAggregationType": "Any Value"}}]},
+          "series": [
+            {"labels": {"resource.host.name": "db-1"}, "rootCause": "- The maximum of db.cpu was 95.50%, above the 80.00% threshold.\n- db.sessions ranged from 12 to 13 across all 5 readings, above the 10 threshold."},
+            {"labels": {"resource.host.name": "db-2"}, "rootCause": "- db.sessions ranged from 80 to 82 across all 5 readings, above the 10 threshold."},
+            {"labels": {"resource.host.name": "db_3*"}, "rootCause": "- The maximum of db.cpu was 97.00%, above the 80.00% threshold."}
+          ]
+        },
+        {
+          "name": "has data",
+          "criteria": {"filterCondition": "All", "filters": [{"checkOn": "Metric Value", "filterType": "Is Not Empty", "metricMonitorOptions": {"metricAlias": "a"}}]},
+          "series": [
+            {"labels": {"resource.host.name": "db-1"}, "rootCause": "- Host: db-1 - db.cpu sent 5 values in the evaluation window."},
+            {"labels": {"resource.host.name": "db-2"}, "rootCause": "- Host: db-2 - db.cpu sent 5 values in the evaluation window."},
+            {"labels": {"resource.host.name": "db_3*"}, "rootCause": "- Host: db_3\\* - db.cpu sent 5 values in the evaluation window."}
+          ]
+        },
+        {
+          "name": "has no data",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "Metric Value", "filterType": "Is Empty", "metricMonitorOptions": {"metricAlias": "a"}}]},
+          "series": [
+            {"labels": {"resource.host.name": "db-4"}, "rootCause": "- Host: db-4 - No data received for db.cpu in the evaluation window."}
+          ]
+        },
+        {
+          "name": "held until it recovers", "openFor": ["2c03b3907d013240", "13b0eb4736c261e8"],
+          "criteria": {"filterCondition": "All", "filters": [{"checkOn": "Metric Value", "filterType": "Greater Than", "value": 200, "metricMonitorOptions": {"metricAlias": "a", "metricAggregationType": "Any Value"}}], "recoveryFilterCondition": "All", "recoveryFilters": [{"checkOn": "Metric Value", "filterType": "Less Than", "value": 10, "metricMonitorOptions": {"metricAlias": "a", "metricAggregationType": "Maximum Value"}}]},
+          "series": [
+            {"labels": {"resource.host.name": "db-1"}, "rootCause": "Still in effect: its filters no longer match, but its recovery condition is not met yet.\n- Recovery condition: Metric Value (a) recorded latest 94.00% (min 91.00%, max 95.50%) across 5 data points. (expected to be less than 10.00% using maximum value).", "own": "Still in effect: its filters no longer match, but its recovery condition is not met yet.\n- Recovery condition: Host: db-1 - Metric Value (a) recorded latest 94.00% (min 91.00%, max 95.50%) across 5 data points. (expected to be less than 10.00% using maximum value)."},
+            {"labels": {"resource.host.name": "db-2"}, "rootCause": "Still in effect: its filters no longer match, but its recovery condition is not met yet.\n- Recovery condition: Metric Value (a) recorded latest 94.00% (min 91.00%, max 95.50%) across 5 data points. (expected to be less than 10.00% using maximum value).", "own": "Still in effect: its filters no longer match, but its recovery condition is not met yet.\n- Recovery condition: Host: db-2 - Metric Value (a) recorded latest 21.00% (min 20.00%, max 22.00%) across 5 data points. (expected to be less than 10.00% using maximum value)."}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a disk that fills up", "monitorType": "Host",
+      "step": {"hostMonitor": {"hostIdentifier": "", "metricViewConfig": {"queryConfigs": [{"metricAliasData": {"metricVariable": "a", "legendUnit": "%"}, "metricQueryData": {"filterData": {"metricName": "disk.used", "aggegationType": "Avg"}, "groupByAttributeKeys": ["resource.host.name"]}}], "formulaConfigs": []}, "rollingTime": "Past 7 Days"}},
+      "check": {
+        "metricViewConfig": {"queryConfigs": [{"metricAliasData": {"metricVariable": "a", "legendUnit": "%"}, "metricQueryData": {"filterData": {"metricName": "disk.used", "aggegationType": "Avg"}, "groupByAttributeKeys": ["resource.host.name"]}}], "formulaConfigs": []},
+        "metricResult": [{"data": [{"timestamp": "2026-12-22T11:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T12:00:00.000Z", "value": 41}, {"timestamp": "2026-12-22T13:00:00.000Z", "value": 42}, {"timestamp": "2026-12-22T14:00:00.000Z", "value": 43}, {"timestamp": "2026-12-22T15:00:00.000Z", "value": 44}, {"timestamp": "2026-12-22T16:00:00.000Z", "value": 45}, {"timestamp": "2026-12-22T17:00:00.000Z", "value": 46}, {"timestamp": "2026-12-22T18:00:00.000Z", "value": 47}, {"timestamp": "2026-12-22T19:00:00.000Z", "value": 48}, {"timestamp": "2026-12-22T20:00:00.000Z", "value": 49}, {"timestamp": "2026-12-22T21:00:00.000Z", "value": 50}, {"timestamp": "2026-12-22T22:00:00.000Z", "value": 51}, {"timestamp": "2026-12-22T23:00:00.000Z", "value": 52}, {"timestamp": "2026-12-23T00:00:00.000Z", "value": 53}, {"timestamp": "2026-12-23T01:00:00.000Z", "value": 54}, {"timestamp": "2026-12-23T02:00:00.000Z", "value": 55}, {"timestamp": "2026-12-23T03:00:00.000Z", "value": 56}, {"timestamp": "2026-12-23T04:00:00.000Z", "value": 57}, {"timestamp": "2026-12-23T05:00:00.000Z", "value": 58}, {"timestamp": "2026-12-23T06:00:00.000Z", "value": 59}, {"timestamp": "2026-12-23T07:00:00.000Z", "value": 60}, {"timestamp": "2026-12-23T08:00:00.000Z", "value": 61}, {"timestamp": "2026-12-23T09:00:00.000Z", "value": 62}, {"timestamp": "2026-12-23T10:00:00.000Z", "value": 63}, {"timestamp": "2026-12-23T11:00:00.000Z", "value": 64}, {"timestamp": "2026-12-23T12:00:00.000Z", "value": 65}, {"timestamp": "2026-12-23T13:00:00.000Z", "value": 66}, {"timestamp": "2026-12-23T14:00:00.000Z", "value": 67}, {"timestamp": "2026-12-23T15:00:00.000Z", "value": 68}, {"timestamp": "2026-12-23T16:00:00.000Z", "value": 69}, {"timestamp": "2026-12-23T17:00:00.000Z", "value": 70}, {"timestamp": "2026-12-23T18:00:00.000Z", "value": 71}, {"timestamp": "2026-12-23T19:00:00.000Z", "value": 72}, {"timestamp": "2026-12-23T20:00:00.000Z", "value": 73}, {"timestamp": "2026-12-23T21:00:00.000Z", "value": 74}, {"timestamp": "2026-12-23T22:00:00.000Z", "value": 75}, {"timestamp": "2026-12-23T23:00:00.000Z", "value": 76}, {"timestamp": "2026-12-24T00:00:00.000Z", "value": 77}, {"timestamp": "2026-12-24T01:00:00.000Z", "value": 78}, {"timestamp": "2026-12-24T02:00:00.000Z", "value": 79}, {"timestamp": "2026-12-24T03:00:00.000Z", "value": 80}, {"timestamp": "2026-12-24T04:00:00.000Z", "value": 81}, {"timestamp": "2026-12-24T05:00:00.000Z", "value": 82}, {"timestamp": "2026-12-24T06:00:00.000Z", "value": 83}, {"timestamp": "2026-12-24T07:00:00.000Z", "value": 84}, {"timestamp": "2026-12-24T08:00:00.000Z", "value": 85}, {"timestamp": "2026-12-24T09:00:00.000Z", "value": 86}, {"timestamp": "2026-12-24T10:00:00.000Z", "value": 87}]}],
+        "startAndEndDate": {"startValue": "2026-12-22T11:00:00.000Z", "endValue": "2026-12-24T11:00:00.000Z"},
+        "seriesBreakdown": [
+          {"fingerprint": "2c03b3907d013240", "labels": {"resource.host.name": "db-1"}, "aggregatedResults": [{"data": [{"timestamp": "2026-12-22T11:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T12:00:00.000Z", "value": 41}, {"timestamp": "2026-12-22T13:00:00.000Z", "value": 42}, {"timestamp": "2026-12-22T14:00:00.000Z", "value": 43}, {"timestamp": "2026-12-22T15:00:00.000Z", "value": 44}, {"timestamp": "2026-12-22T16:00:00.000Z", "value": 45}, {"timestamp": "2026-12-22T17:00:00.000Z", "value": 46}, {"timestamp": "2026-12-22T18:00:00.000Z", "value": 47}, {"timestamp": "2026-12-22T19:00:00.000Z", "value": 48}, {"timestamp": "2026-12-22T20:00:00.000Z", "value": 49}, {"timestamp": "2026-12-22T21:00:00.000Z", "value": 50}, {"timestamp": "2026-12-22T22:00:00.000Z", "value": 51}, {"timestamp": "2026-12-22T23:00:00.000Z", "value": 52}, {"timestamp": "2026-12-23T00:00:00.000Z", "value": 53}, {"timestamp": "2026-12-23T01:00:00.000Z", "value": 54}, {"timestamp": "2026-12-23T02:00:00.000Z", "value": 55}, {"timestamp": "2026-12-23T03:00:00.000Z", "value": 56}, {"timestamp": "2026-12-23T04:00:00.000Z", "value": 57}, {"timestamp": "2026-12-23T05:00:00.000Z", "value": 58}, {"timestamp": "2026-12-23T06:00:00.000Z", "value": 59}, {"timestamp": "2026-12-23T07:00:00.000Z", "value": 60}, {"timestamp": "2026-12-23T08:00:00.000Z", "value": 61}, {"timestamp": "2026-12-23T09:00:00.000Z", "value": 62}, {"timestamp": "2026-12-23T10:00:00.000Z", "value": 63}, {"timestamp": "2026-12-23T11:00:00.000Z", "value": 64}, {"timestamp": "2026-12-23T12:00:00.000Z", "value": 65}, {"timestamp": "2026-12-23T13:00:00.000Z", "value": 66}, {"timestamp": "2026-12-23T14:00:00.000Z", "value": 67}, {"timestamp": "2026-12-23T15:00:00.000Z", "value": 68}, {"timestamp": "2026-12-23T16:00:00.000Z", "value": 69}, {"timestamp": "2026-12-23T17:00:00.000Z", "value": 70}, {"timestamp": "2026-12-23T18:00:00.000Z", "value": 71}, {"timestamp": "2026-12-23T19:00:00.000Z", "value": 72}, {"timestamp": "2026-12-23T20:00:00.000Z", "value": 73}, {"timestamp": "2026-12-23T21:00:00.000Z", "value": 74}, {"timestamp": "2026-12-23T22:00:00.000Z", "value": 75}, {"timestamp": "2026-12-23T23:00:00.000Z", "value": 76}, {"timestamp": "2026-12-24T00:00:00.000Z", "value": 77}, {"timestamp": "2026-12-24T01:00:00.000Z", "value": 78}, {"timestamp": "2026-12-24T02:00:00.000Z", "value": 79}, {"timestamp": "2026-12-24T03:00:00.000Z", "value": 80}, {"timestamp": "2026-12-24T04:00:00.000Z", "value": 81}, {"timestamp": "2026-12-24T05:00:00.000Z", "value": 82}, {"timestamp": "2026-12-24T06:00:00.000Z", "value": 83}, {"timestamp": "2026-12-24T07:00:00.000Z", "value": 84}, {"timestamp": "2026-12-24T08:00:00.000Z", "value": 85}, {"timestamp": "2026-12-24T09:00:00.000Z", "value": 86}, {"timestamp": "2026-12-24T10:00:00.000Z", "value": 87}]}], "arrivals": [{"sinceNewestArrivalMs": 20000, "lagMs": 5000, "arrivalIntervalMs": 60000}]},
+          {"fingerprint": "13b0eb4736c261e8", "labels": {"resource.host.name": "db-2"}, "aggregatedResults": [{"data": [{"timestamp": "2026-12-22T11:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T12:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T13:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T14:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T15:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T16:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T17:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T18:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T19:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T20:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T21:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T22:00:00.000Z", "value": 40}, {"timestamp": "2026-12-22T23:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T00:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T01:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T02:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T03:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T04:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T05:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T06:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T07:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T08:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T09:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T10:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T11:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T12:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T13:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T14:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T15:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T16:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T17:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T18:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T19:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T20:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T21:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T22:00:00.000Z", "value": 40}, {"timestamp": "2026-12-23T23:00:00.000Z", "value": 40}, {"timestamp": "2026-12-24T00:00:00.000Z", "value": 40}, {"timestamp": "2026-12-24T01:00:00.000Z", "value": 40}, {"timestamp": "2026-12-24T02:00:00.000Z", "value": 40}, {"timestamp": "2026-12-24T03:00:00.000Z", "value": 40}, {"timestamp": "2026-12-24T04:00:00.000Z", "value": 40}, {"timestamp": "2026-12-24T05:00:00.000Z", "value": 40}, {"timestamp": "2026-12-24T06:00:00.000Z", "value": 40}, {"timestamp": "2026-12-24T07:00:00.000Z", "value": 40}, {"timestamp": "2026-12-24T08:00:00.000Z", "value": 40}, {"timestamp": "2026-12-24T09:00:00.000Z", "value": 40}, {"timestamp": "2026-12-24T10:00:00.000Z", "value": 40}]}], "arrivals": [{"sinceNewestArrivalMs": 20000, "lagMs": 5000, "arrivalIntervalMs": 60000}]}
+        ]
+      },
+      "criteria": [
+        {
+          "name": "forecast",
+          "criteria": {"filterCondition": "All", "filters": [{"checkOn": "Metric Value", "filterType": "Forecast Above", "value": 95, "metricMonitorOptions": {"metricAlias": "a", "forecast": {"horizonInHours": 24}}}]},
+          "series": [
+            {"labels": {"resource.host.name": "db-1"}, "rootCause": "- Host: db-1 - disk.used is forecast to be 112.00% in 1 day, above the 95.00% threshold. Over the last 2 days it has been rising 24.00% a day: at that rate it reaches 95.00% in about 7 hours."}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a PromQL query", "monitorType": "Metrics",
+      "step": {"metricMonitor": {"queryLanguage": "PromQL", "promQLQuery": "sum by (region) (rate(http_errors_total[5m]))", "metricViewConfig": {"queryConfigs": [], "formulaConfigs": []}, "rollingTime": "Past 5 Minutes"}},
+      "check": {
+        "metricViewConfig": {"queryConfigs": [{"id": "promql", "metricAliasData": {"metricVariable": "promql", "title": "sum by (region) (rate(http_errors_total[5m]))"}, "metricQueryData": {"filterData": {}}}], "formulaConfigs": []},
+        "metricResult": [{"data": [{"timestamp": "2026-12-24T11:55:00.000Z", "value": 7}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 9}, {"timestamp": "2026-12-24T11:57:00.000Z", "value": 8}, {"timestamp": "2026-12-24T11:58:00.000Z", "value": 7}, {"timestamp": "2026-12-24T11:59:00.000Z", "value": 7}]}],
+        "startAndEndDate": {"startValue": "2026-12-24T11:55:00.000Z", "endValue": "2026-12-24T12:00:00.000Z"},
+        "seriesBreakdown": [
+          {"fingerprint": "2405171ff237cacf", "labels": {"region": "eu"}, "aggregatedResults": [{"data": [{"timestamp": "2026-12-24T11:55:00.000Z", "value": 7}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 9}, {"timestamp": "2026-12-24T11:57:00.000Z", "value": 8}, {"timestamp": "2026-12-24T11:58:00.000Z", "value": 7}, {"timestamp": "2026-12-24T11:59:00.000Z", "value": 7}]}]},
+          {"fingerprint": "2b7580bd56293b34", "labels": {"region": "us"}, "aggregatedResults": [{"data": [{"timestamp": "2026-12-24T11:55:00.000Z", "value": 1}, {"timestamp": "2026-12-24T11:56:00.000Z", "value": 1}, {"timestamp": "2026-12-24T11:57:00.000Z", "value": 1}, {"timestamp": "2026-12-24T11:58:00.000Z", "value": 1}, {"timestamp": "2026-12-24T11:59:00.000Z", "value": 1}]}]}
+        ]
+      },
+      "criteria": [
+        {
+          "name": "any value",
+          "criteria": {"filterCondition": "All", "filters": [{"checkOn": "Metric Value", "filterType": "Greater Than", "value": 5, "metricMonitorOptions": {"metricAlias": "promql", "metricAggregationType": "Any Value"}}]},
+          "series": [
+            {"labels": {"region": "eu"}, "rootCause": "- sum by (region) (rate(http_errors_total\\[5m\\])) ranged from 7 to 9 across all 5 readings, above the 5 threshold."}
+          ]
+        },
+        {
+          "name": "either condition",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "Metric Value", "filterType": "Greater Than", "value": 8, "metricMonitorOptions": {"metricAlias": "promql", "metricAggregationType": "Maximum Value"}}, {"checkOn": "Metric Value", "filterType": "Greater Than", "value": 5, "metricMonitorOptions": {"metricAlias": "promql", "metricAggregationType": "Average"}}]},
+          "series": [
+            {"labels": {"region": "eu"}, "rootCause": "- The maximum of sum by (region) (rate(http_errors_total\\[5m\\])) was 9, above the 8 threshold.\n- The average of sum by (region) (rate(http_errors_total\\[5m\\])) was 7.6, above the 5 threshold."}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "logs by region", "monitorType": "Logs",
+      "step": {"logMonitor": {"groupByAttributes": ["region", "service"], "lastXSecondsOfLogs": 60}},
+      "check": {
+        "logCount": 12,
+        "groupBreakdown": [
+          {"fingerprint": "2405171ff237cacf", "labels": {"region": "eu"}, "count": 4, "logCount": 4},
+          {"fingerprint": "31ef6039b950d773", "labels": {"region": "us", "service": ""}, "count": 8, "logCount": 8}
+        ]
+      },
+      "criteria": [
+        {
+          "name": "all",
+          "criteria": {"filterCondition": "All", "filters": [{"checkOn": "Log Count", "filterType": "Greater Than", "value": 0}]},
+          "series": [
+            {"labels": {"region": "eu"}, "rootCause": "All filters met.\n- For region = eu: Log Count was 4, above the 0 threshold."},
+            {"labels": {"region": "us", "service": ""}, "rootCause": "All filters met.\n- For region = us, service = (not set): Log Count was 8, above the 0 threshold."}
+          ]
+        },
+        {
+          "name": "any",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "Log Count", "filterType": "Greater Than", "value": 5}, {"checkOn": "Log Count", "filterType": "Greater Than", "value": 0}]},
+          "series": [
+            {"labels": {"region": "eu"}, "rootCause": "For region = eu: Log Count was 4, above the 0 threshold."},
+            {"labels": {"region": "us", "service": ""}, "rootCause": "For region = us, service = (not set): Log Count was 8, above the 5 threshold."}
+          ]
+        },
+        {
+          "name": "held until it recovers", "openFor": ["31ef6039b950d773"],
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "Log Count", "filterType": "Greater Than", "value": 100}], "recoveryFilterCondition": "All", "recoveryFilters": [{"checkOn": "Log Count", "filterType": "Less Than", "value": 2}]},
+          "series": [
+            {"labels": {"region": "us", "service": ""}, "rootCause": "Still in effect: its filters no longer match, but its recovery condition is not met yet.\n- Recovery condition: Log count was 12 across 2 groups; the most was 4, for region = eu. (expected to be less than 2).", "own": "Still in effect: its filters no longer match, but its recovery condition is not met yet.\n- Recovery condition: Log count for region = us, service = (not set) was 8. (expected to be less than 2)."}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "traces by service", "monitorType": "Traces",
+      "step": {"traceMonitor": {"groupByAttributes": ["service"], "lastXSecondsOfSpans": 60}},
+      "check": {
+        "spanCount": 9,
+        "groupBreakdown": [
+          {"fingerprint": "9e0cd1e557f05641", "labels": {"service": "cart"}, "count": 9, "spanCount": 9},
+          {"fingerprint": "456ecf3cf0e68168", "labels": {"service": "pay_*"}, "count": 0, "spanCount": 0, "isQuiet": true}
+        ]
+      },
+      "criteria": [
+        {
+          "name": "all",
+          "criteria": {"filterCondition": "All", "filters": [{"checkOn": "Span Count", "filterType": "Less Than", "value": 1}]},
+          "series": [
+            {"labels": {"service": "pay_*"}, "rootCause": "All filters met.\n- For service = pay\\_\\*, which sent no span in the window: Span Count was 0, below the 1 threshold."}
+          ]
+        },
+        {
+          "name": "any",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "Span Count", "filterType": "Greater Than", "value": 5}, {"checkOn": "Span Count", "filterType": "Less Than", "value": 1}]},
+          "series": [
+            {"labels": {"service": "cart"}, "rootCause": "For service = cart: Span Count was 9, above the 5 threshold."},
+            {"labels": {"service": "pay_*"}, "rootCause": "For service = pay\\_\\*, which sent no span in the window: Span Count was 0, below the 1 threshold."}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the disks of a server", "monitorType": "Server",
+      "check": {
+        "hostname": "db-1",
+        "requestReceivedAt": "2026-12-24T12:00:00.000Z",
+        "basicInfrastructureMetrics": {"cpuMetrics": {"percentUsed": 97}, "diskMetrics": [{"diskPath": "/", "percentUsed": 20, "percentFree": 80, "total": 100, "used": 20, "free": 80}, {"diskPath": "/data", "percentUsed": 95, "percentFree": 5, "total": 100, "used": 95, "free": 5}, {"diskPath": "/var/log_1", "percentUsed": 99, "percentFree": 1, "total": 100, "used": 99, "free": 1}]}
+      },
+      "criteria": [
+        {
+          "name": "all",
+          "criteria": {"filterCondition": "All", "filters": [{"checkOn": "Disk Usage (in %)", "filterType": "Greater Than", "value": 90, "serverMonitorOptions": {"diskPath": "*"}}, {"checkOn": "CPU Usage (in %)", "filterType": "Greater Than", "value": 90}]},
+          "series": [
+            {"labels": {"diskPath": "/data"}, "rootCause": "All filters met.\n- Disk Usage (in %) on disk /data was 95, above the 90 threshold.\n- CPU Usage (in %) was 97, above the 90 threshold."},
+            {"labels": {"diskPath": "/var/log_1"}, "rootCause": "All filters met.\n- Disk Usage (in %) on disk /var/log_1 was 99, above the 90 threshold.\n- CPU Usage (in %) was 97, above the 90 threshold."}
+          ]
+        },
+        {
+          "name": "any",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "Disk Usage (in %)", "filterType": "Greater Than", "value": 90, "serverMonitorOptions": {"diskPath": "*"}}]},
+          "series": [
+            {"labels": {"diskPath": "/data"}, "rootCause": "Disk Usage (in %) on disk /data was 95, above the 90 threshold."},
+            {"labels": {"diskPath": "/var/log_1"}, "rootCause": "Disk Usage (in %) on disk /var/log_1 was 99, above the 90 threshold."}
+          ]
+        },
+        {
+          "name": "held until it recovers", "openFor": ["f1620acf52f136e1"],
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "Disk Usage (in %)", "filterType": "Greater Than", "value": 99.5, "serverMonitorOptions": {"diskPath": "*"}}], "recoveryFilterCondition": "All", "recoveryFilters": [{"checkOn": "Disk Usage (in %)", "filterType": "Less Than", "value": 10, "serverMonitorOptions": {"diskPath": "*"}}]},
+          "series": [
+            {"labels": {"diskPath": "/data"}, "rootCause": "Still in effect: its filters no longer match, but its recovery condition is not met yet.\n- Recovery condition: Disk Usage (in %) of the fullest of the 3 disk(s) the agent reported, /var/log_1, was 99.0%. (expected to be less than 10).", "own": "Still in effect: its filters no longer match, but its recovery condition is not met yet.\n- Recovery condition: Disk Usage (in %) on disk /data was 95.0% (95 B used of 100 B, free 5 B). (expected to be less than 10)."}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a switch", "monitorType": "Network Device",
+      "check": {
+        "isOnline": true,
+        "pingResponse": {"isReachable": true, "isOnline": true, "packetLossPercent": 80, "avgRttMs": 3},
+        "snmpResponse": {"isOnline": true, "responseTimeInMs": 12, "interfaces": [{"interfaceIndex": 1, "name": "Gi1/1", "isAdministrativelyUp": true, "isOperationallyUp": true, "utilizationPercent": 91.5, "errorsPerSecond": 0}, {"interfaceIndex": 2, "name": "Gi1/2", "isAdministrativelyUp": true, "isOperationallyUp": false, "alias": "Uplink", "utilizationPercent": 0, "errorsPerSecond": 0}, {"interfaceIndex": 3, "name": "Gi1/3", "isAdministrativelyUp": true, "isOperationallyUp": true, "utilizationPercent": 10, "errorsPerSecond": 2.5}], "transceivers": [{"interfaceIndex": 1, "interfaceName": "Gi1/1", "isPresent": true, "measurements": {}, "health": "healthy"}, {"interfaceIndex": 3, "interfaceName": "Gi1/3", "isPresent": false, "missingPolls": 3, "missingSince": "2026-12-24T11:50:00.000Z", "measurements": {}, "health": "notDetected"}], "tables": [{"key": "psu", "name": "Power Supplies", "columns": [{"oid": "1.2.3", "name": "Status", "healthyValues": ["1"]}], "rows": [{"index": "1", "label": "PSU 1", "cells": {"1.2.3": {"raw": 1, "display": "ok", "numeric": 1, "isHealthy": true}}}, {"index": "2", "label": "PSU 2", "cells": {"1.2.3": {"raw": 3, "display": "failed", "numeric": 3, "isHealthy": false}}}]}]}
+      },
+      "criteria": [
+        {
+          "name": "a port is down",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "SNMP Interface Is Down", "filterType": "True", "snmpMonitorOptions": {"interfaceName": "*"}}]},
+          "series": [
+            {"labels": {"interfaceName": "Gi1/2", "interfaceAlias": "Uplink"}, "rootCause": "1 interface(s) down: Gi1/2.", "own": "1 interface(s) down: Gi1/2 (Uplink)."}
+          ]
+        },
+        {
+          "name": "a port is down while packets are lost",
+          "criteria": {"filterCondition": "All", "filters": [{"checkOn": "ICMP Packet Loss (in %)", "filterType": "Greater Than", "value": 50}, {"checkOn": "SNMP Interface Is Down", "filterType": "True", "snmpMonitorOptions": {"interfaceName": "*"}}]},
+          "series": [
+            {"labels": {"interfaceName": "Gi1/2", "interfaceAlias": "Uplink"}, "rootCause": "All filters met.\n- ICMP Packet Loss (in %) was 80, above the 50 threshold.\n- 1 interface(s) down: Gi1/2.", "own": "All filters met.\n- ICMP Packet Loss (in %) was 80, above the 50 threshold.\n- 1 interface(s) down: Gi1/2 (Uplink)."}
+          ]
+        },
+        {
+          "name": "a port is busy",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "SNMP Interface Utilization (in %)", "filterType": "Greater Than", "value": 80, "snmpMonitorOptions": {"interfaceName": "*"}}]},
+          "series": [
+            {"labels": {"interfaceName": "Gi1/1"}, "rootCause": "SNMP Interface Utilization (in %) was 91.5, above the 80 threshold.", "own": "Gi1/1 - SNMP Interface Utilization (in %) was 91.5, above the 80 threshold."}
+          ]
+        },
+        {
+          "name": "a port has errors",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "SNMP Interface Errors (per second)", "filterType": "Greater Than", "value": 1, "snmpMonitorOptions": {"interfaceName": "*"}}]},
+          "series": [
+            {"labels": {"interfaceName": "Gi1/3"}, "rootCause": "SNMP Interface Errors (per second) was 2.5, above the 1 threshold.", "own": "Gi1/3 - SNMP Interface Errors (per second) was 2.5, above the 1 threshold."}
+          ]
+        },
+        {
+          "name": "an optic is gone",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "SNMP Transceiver Not Detected", "filterType": "True", "snmpMonitorOptions": {"interfaceName": "*"}}]},
+          "series": [
+            {"labels": {"interfaceName": "Gi1/3"}, "rootCause": "Transceiver no longer detected in Gi1/3. Missing for 3 polls (since 2026-12-24T11:50:00.000Z). The port is enabled and the device still answers SNMP."}
+          ]
+        },
+        {
+          "name": "a power supply has failed",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "SNMP Table Row Is Unhealthy", "filterType": "True", "snmpMonitorOptions": {"tableKey": "psu", "tableRow": "*"}}]},
+          "series": [
+            {"labels": {"snmpTable": "Power Supplies", "snmpTableRow": "PSU 2", "snmpTableRowIndex": "2"}, "rootCause": "1 unhealthy row(s) in SNMP table Power Supplies: PSU 2 (Status: failed)."}
+          ]
+        },
+        {
+          "name": "a state of a power supply",
+          "criteria": {"filterCondition": "Any", "filters": [{"checkOn": "SNMP Table Value", "filterType": "Greater Than", "value": 2, "snmpMonitorOptions": {"tableKey": "psu", "tableRow": "*", "tableColumnOid": "1.2.3"}}]},
+          "series": [
+            {"labels": {"snmpTable": "Power Supplies", "snmpTableRow": "PSU 2", "snmpTableRowIndex": "2"}, "rootCause": "1 row(s) of SNMP table Power Supplies where Status greater than 2: PSU 2 (Status: failed)."}
+          ]
+        }
+      ]
+    }
+  ]
+}

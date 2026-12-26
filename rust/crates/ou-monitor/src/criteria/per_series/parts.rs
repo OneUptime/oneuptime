@@ -155,6 +155,37 @@ impl CheckedPart {
         }
     }
 
+    /// What was found of this part, as its alert and its incident open with it. Words on several
+    /// checks, or on ports that are all up, do not say which part it is: its name goes before
+    /// them.
+    fn reason_of(&self, finding: &str) -> String {
+        if self.is_named_in(finding) {
+            return finding.to_string();
+        }
+        let part = format!("{} {}", self.heading, self.shown);
+        let part = FeedMarkdown::template(&["", " - "], &[MarkdownArg::Text(&part)]);
+        format!("{}{finding}", part.as_str())
+    }
+
+    fn is_named_in(&self, finding: &str) -> bool {
+        let name = match &self.name {
+            PartName::Whole => return true,
+            PartName::Disk(name) | PartName::Port(name) | PartName::Row { row: name, .. } => name,
+        };
+        // A port can be called "10", and a window can be 10 minutes long.
+        let is_a_number = name.bytes().all(|byte| byte.is_ascii_digit());
+        let name = FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(name)]);
+        let mut found = finding.match_indices(name.as_str());
+        !is_a_number
+            && found.any(|(at, name)| {
+                let before = finding.get(..at).and_then(|text| text.chars().next_back());
+                let after = finding.get(at + name.len()..);
+                let after = after.and_then(|text| text.chars().next());
+                let mut around = before.into_iter().chain(after);
+                !around.any(char::is_alphanumeric)
+            })
+    }
+
     /// The monitor as a whole, for a criteria that names no "*".
     fn whole_monitor() -> Self {
         Self {
@@ -757,20 +788,23 @@ pub(super) async fn judge_step_part_by_part(
                 judged.recovered.push(part.fingerprint.clone());
             }
             judged.explain(input.ctx, input.response, &part.name, &mut on_part);
-            let hit = on_part.finding.as_ref().map(|finding| {
+            let why = |finding: &str| {
                 let finding = named_finding(part.heading, &part.shown, finding);
-                SeriesHit {
-                    fingerprint: part.fingerprint.clone(),
-                    labels: part.labels.clone(),
-                    attributes: None,
-                    context: None,
-                    root_cause: render_root_cause(
-                        judged.criteria,
-                        &finding,
-                        context.as_ref(),
-                        failure_cause,
-                    ),
-                }
+                render_root_cause(asked.criteria, &finding, context.as_ref(), failure_cause)
+            };
+            if judged.root_cause.is_none() {
+                judged.root_cause = on_part.finding.as_deref().map(why);
+            }
+            let hit = on_part.finding.as_ref().map(|finding| SeriesHit {
+                fingerprint: part.fingerprint.clone(),
+                labels: part.labels.clone(),
+                attributes: None,
+                context: None,
+                // The server or device itself is no part of what is watched, but all of it.
+                root_cause: match part.name {
+                    PartName::Whole => why(finding),
+                    _ => part.reason_of(finding),
+                },
             });
             judged.add(on_part, hit);
         }

@@ -220,8 +220,9 @@ fn depths(queue: &str, values: [f64; 3]) -> Value {
 }
 
 /// A Metrics monitor says what its metric is, which of its values are past the threshold, and
-/// where the metric, the logs and the traces of that time are. One that judges its series one by
-/// one says so of each.
+/// where the metric, the logs and the traces of that time are. Of one that judges its series one by
+/// one the status says so of the first that met the criteria, and the incident of each opens with
+/// what was found for it (#18980).
 #[tokio::test]
 async fn a_metric_past_its_limit_is_told_with_its_values_and_links() -> TestResult {
     let Some((_db, pool)) = fresh_pool().await? else {
@@ -252,29 +253,26 @@ async fn a_metric_past_its_limit_is_told_with_its_values_and_links() -> TestResu
         ("orders", of_orders),
         ("sms", [900.0, 2_000.0, 800.0]),
     ];
-    for (filter, group_by, expected) in [
+    for (filter, group_by, expected, of_series) in [
         (
             json!({ "queue": "orders" }),
             &[][..],
-            vec![
-                details(
-                    "- Filters:\n  - `queue` = `orders`",
-                    "2 of 3 samples breached the threshold.\n\n1. `2026-12-24T11:56:00.000Z` — **1500**\n2. `2026-12-24T11:58:00.000Z` — **1700.5**",
-                ) + &links("orders", "%22queue%22%3A%22orders%22", of_time),
-            ],
+            details(
+                "- Filters:\n  - `queue` = `orders`",
+                "2 of 3 samples breached the threshold.\n\n1. `2026-12-24T11:56:00.000Z` — **1500**\n2. `2026-12-24T11:58:00.000Z` — **1700.5**",
+            ) + &links("orders", "%22queue%22%3A%22orders%22", of_time),
+            &[][..],
         ),
         (
             json!({}),
             &["queue"],
-            vec![
-                details(
-                    "- Grouped By: `queue`",
-                    "2 of 3 samples breached the threshold.\n\n1. `2026-12-24T11:56:00.000Z` — **1500**\n   - `queue`: `orders`\n2. `2026-12-24T11:58:00.000Z` — **1700.5**\n   - `queue`: `orders`",
-                ) + &links("orders", "", of_time),
-                details(
-                    "- Grouped By: `queue`",
-                    "1 of 3 samples breached the threshold.\n\n1. `2026-12-24T11:57:00.000Z` — **2000**\n   - `queue`: `sms`",
-                ) + &links("sms", "", &of_time.replace("26%3A00", "27%3A00").replace("11%3A00", "12%3A00")),
+            details(
+                "- Grouped By: `queue`",
+                "2 of 3 samples breached the threshold.\n\n1. `2026-12-24T11:56:00.000Z` — **1500**\n   - `queue`: `orders`\n2. `2026-12-24T11:58:00.000Z` — **1700.5**\n   - `queue`: `orders`",
+            ) + &links("orders", "", of_time),
+            &[
+                "- Orders waiting ranged from 1500 to 1700.5 across 2 of 3 readings, above the 1000 threshold.",
+                "- Orders waiting was 2000 in 1 of 3 readings, above the 1000 threshold.",
             ],
         ),
     ] {
@@ -310,13 +308,15 @@ async fn a_metric_past_its_limit_is_told_with_its_values_and_links() -> TestResu
         }
         let judged = evaluator.evaluate_telemetry_response(monitor, Some("step"), &check, now);
         let judged = judged.await?;
-        let reasons = reasons_of(&pool, &judged).await?;
-        assert_eq!(reasons.len(), expected.len(), "{reasons:?}");
-        let mut told = reasons.iter().zip(&expected).collect::<Vec<_>>();
-        // The status of the monitor says what the first series that met it is.
-        let of_status = judged.root_cause.unwrap_or_default();
-        told.extend(expected.first().map(|first| (&of_status, first)));
-        for (reason, expected) in told {
+        let mut reasons = reasons_of(&pool, &judged).await?;
+        if group_by.is_empty() {
+            assert_eq!(reasons.len(), 1, "{reasons:?}");
+        } else {
+            assert_eq!(reasons, of_series);
+            reasons.clear();
+        }
+        reasons.extend(judged.root_cause);
+        for reason in &reasons {
             let (head, after) = reason
                 .split_once("\n\n**Metric Details**")
                 .ok_or_else(|| format!("nothing of the metric: {reason}"))?;
@@ -324,7 +324,7 @@ async fn a_metric_past_its_limit_is_told_with_its_values_and_links() -> TestResu
             let (metric, found) = after
                 .split_once("\n\n**Filter Conditions Met**: ")
                 .ok_or_else(|| format!("not what was found of it: {reason}"))?;
-            assert_eq!(&format!("**Metric Details**{metric}"), expected);
+            assert_eq!(format!("**Metric Details**{metric}"), expected);
             assert!(!found.trim().is_empty(), "{reason}");
         }
     }
@@ -343,8 +343,8 @@ async fn a_check_that_changes_nothing_reads_nothing_for_its_reason() -> TestResu
     let (ok, down) = ("200 OK", "500 Internal Server Error");
     for (status, group_by, opens, reads) in [
         (ok, &[][..], true, 1),
-        // Once for the status of the monitor and once for its three incidents.
-        (ok, one_by_one, true, 2),
+        // For the status of the monitor: its three incidents say what was found for each.
+        (ok, one_by_one, true, 1),
         (ok, &[], false, 0),
         (down, &[], true, 1),
     ] {
@@ -405,11 +405,20 @@ async fn a_check_that_changes_nothing_reads_nothing_for_its_reason() -> TestResu
             let of_rows = |asked: &&String| asked.contains(" FROM MetricItemV3 ");
             let read = asked.lock().iter().filter(of_rows).count();
             assert_eq!(read, reads, "{case}: {:?}", asked.lock());
-            for reason in reasons_of(&pool, &judged).await? {
+            let mut reasons = reasons_of(&pool, &judged).await?;
+            if !group_by.is_empty() {
+                let of_series =
+                    |reason: &String| reason.starts_with("- ") && !reason.contains('\n');
+                assert!(reasons.iter().all(of_series), "{case}: {reasons:?}");
+                reasons.clear();
+                // The status changes with the first of them.
+                reasons.extend(judged.root_cause.filter(|_| incidents > 0));
+            }
+            for reason in reasons {
                 let details = "\n**Kubernetes Cluster Details**\n- Cluster: prod\n";
                 assert!(reason.contains(details), "{case}: {reason}");
                 // No row names a resource, but the labels of a series do.
-                let is_named = reason.contains("**Affected Resources** (1 total)");
+                let is_named = reason.contains("**Affected Resources** (");
                 assert_eq!(is_named, !group_by.is_empty(), "{case}: {reason}");
             }
         }

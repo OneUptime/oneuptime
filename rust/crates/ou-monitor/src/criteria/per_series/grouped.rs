@@ -1,6 +1,7 @@
 //! Judging each series of a grouped check on its own: the series of a metric query, and the
 //! groups of a log or trace search. All of them are judged, however many there are.
 
+use super::reason::reason_of_series;
 use super::series_gone::judge_step_without_series;
 use super::silent::hold_silent_series;
 use super::*;
@@ -385,6 +386,7 @@ async fn judge_series(
     view: &mut SeriesView,
     criteria: &mut [&mut CriteriaOverSeries<'_>],
 ) -> Result<(), NotJudged> {
+    let monitor = input.ctx.monitor;
     let response = view.of(|key| check.own_value(series, key));
     let failure_cause = response.get("failureCause").and_then(Value::as_str);
     for judged in criteria {
@@ -395,27 +397,27 @@ async fn judge_series(
             fingerprint: &series.fingerprint,
         };
         let mut on_series = judge_criteria_with_recovery(input, &judged_series).await?;
+        let seen = (response, series.item);
+        let reason = reason_of_series(monitor.monitor_type, seen, judged.criteria, &on_series);
         judged.explain(input.ctx, response, &PartName::Whole, &mut on_series);
         if on_series.has_recovered {
             judged.recovered.push(series.fingerprint.clone());
         }
-        let hit = on_series.finding.as_ref().map(|finding| {
-            let name = format_series_label_summary(&series.labels);
-            let finding = named_finding(check.heading(), &name, finding);
-            let context = request_context(input.ctx.monitor, input.step, response);
-            let attributes = series.item.pointer("/labelAttributes/attributes");
-            SeriesHit {
-                fingerprint: series.fingerprint.clone(),
-                labels: series.labels.clone(),
-                attributes: attributes.and_then(Value::as_object).cloned(),
-                context: series.context.clone(),
-                root_cause: render_root_cause(
-                    judged.criteria,
-                    &finding,
-                    context.as_ref(),
-                    failure_cause,
-                ),
-            }
+        if judged.root_cause.is_none() {
+            judged.root_cause = on_series.finding.as_deref().map(|finding| {
+                let name = format_series_label_summary(&series.labels);
+                let finding = named_finding(check.heading(), &name, finding);
+                let context = request_context(monitor, input.step, response);
+                render_root_cause(judged.criteria, &finding, context.as_ref(), failure_cause)
+            });
+        }
+        let attributes = series.item.pointer("/labelAttributes/attributes");
+        let hit = reason.map(|root_cause| SeriesHit {
+            fingerprint: series.fingerprint.clone(),
+            labels: series.labels.clone(),
+            attributes: attributes.and_then(Value::as_object).cloned(),
+            context: series.context.clone(),
+            root_cause,
         });
         judged.add(on_series, hit);
     }

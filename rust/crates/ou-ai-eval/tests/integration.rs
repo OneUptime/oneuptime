@@ -399,15 +399,15 @@ async fn tools_2_and_3_score_and_replay_support_brotli_and_legacy_jsonb_recordin
         .await
         .map_err(|e| format!("save_for_run failed: {e}"))?;
 
-    // Incident 2: OneUptime-generated monitor criteria root cause -> must be treated as NO root cause in replay!
+    // Incident 2: what a monitor found for one disk -> must be treated as NO root cause in replay!
     let inc2: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Incident" (
                version, "projectId", title, slug, description, "rootCause",
                "currentIncidentStateId", "incidentSeverityId"
            )
            VALUES (
-               1, $1, 'API monitor down', $2, 'Monitor check failed',
-               '**Created because the following criteria was met**: HTTP status != 200',
+               1, $1, 'Disk full', $2, 'Monitor check failed',
+               'Disk Usage (in %) on disk /data was 95, above the 90 threshold.',
                $3, $4
            )
            RETURNING "_id""#,
@@ -417,6 +417,22 @@ async fn tools_2_and_3_score_and_replay_support_brotli_and_legacy_jsonb_recordin
     .bind(inc_state)
     .bind(inc_sev)
     .fetch_one(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "IncidentFeed" (
+               version, "projectId", "incidentId", "feedInfoInMarkdown",
+               "incidentFeedEventType", "displayColor"
+           )
+           VALUES (
+               1, $1, $2,
+               E'**Disk full**\n\n📄 **Root Cause**:\n\nDisk Usage (in %) on disk /data was 95, above the 90 threshold.',
+               'IncidentCreated', '#ef4444'
+           )"#,
+    )
+    .bind(project_id)
+    .bind(inc2)
+    .execute(&pool)
     .await?;
 
     let run2: Uuid = sqlx::query_scalar(
