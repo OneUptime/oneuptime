@@ -762,6 +762,22 @@ Hver av dem sender `X-Forwarded-Proto`, som forteller OneUptime at en besøkende
 > [!NOTE]
 > OTLP over HTTP (`/otlp`) når OneUptime gjennom proxyen din som den er. For OTLP over gRPC lar du proxyen sende det videre til port 4317: se [Gjennom din egen proxy](#gjennom-din-egen-proxy).
 
+### Let probes, agents and the CLI through a firewall
+
+A web application firewall in front of OneUptime, such as Cloudflare's or AWS WAF, can turn away requests that do not come from a browser. OneUptime's programs name themselves in the `User-Agent` header of every request, so you can write a rule that lets them through:
+
+| Program | `User-Agent` |
+| --- | --- |
+| [Probes](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| Agents on your [servers](/docs/monitor/server-monitor), [Docker hosts](/docs/telemetry/docker-host) and [Kubernetes clusters](/docs/telemetry/kubernetes-agent) | `OneUptime-Agent/19.0.0` |
+| The Kubernetes AI agent | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| The other [infrastructure AI agents](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
+| The [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| The [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+
+Match each name up to its slash: the version after it changes with every release. Anyone can send these names, so let the rule skip only the checks for bots and browsers; OneUptime checks each program's key itself. OpenTelemetry Collectors and SDKs send names of their own, and what a probe [passes on for other systems](/docs/probe/incoming-request-ingress) keeps the `User-Agent` of its sender.
+
 ### Egendefinerte domener bak din egen proxy
 
 Statussider, dashbord og skjemaer på egne domener når også OneUptime gjennom proxyen din, så proxyen må levere hvert av de domenene over HTTPS. To oppsett gjør det uten endringer i proxyen når noen legger til et domene, og bare for et domene der OneUptime har bekreftet CNAME-posten:

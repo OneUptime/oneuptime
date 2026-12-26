@@ -98,7 +98,7 @@ async fn recent_problems_covers_self_test_tee_subscriber_fleet_logs_and_resends(
     let cas = TrustedCas::default();
     let proxy = ProbeProxy::default();
 
-    let bad_url = run_connectivity_self_test("not a url", &cas, &proxy).await;
+    let bad_url = run_connectivity_self_test("not a url", &cas, &proxy, "").await;
     assert_eq!(bad_url.stages[0].outcome, "failed");
 
     // Local HTTP listener
@@ -118,8 +118,13 @@ async fn recent_problems_covers_self_test_tee_subscriber_fleet_logs_and_resends(
             }
         }
     });
-    let st_http =
-        run_connectivity_self_test(&format!("http://127.0.0.1:{http_p}/alive"), &cas, &proxy).await;
+    let st_http = run_connectivity_self_test(
+        &format!("http://127.0.0.1:{http_p}/alive"),
+        &cas,
+        &proxy,
+        "",
+    )
+    .await;
     assert_eq!(st_http.stages[0].outcome, "skipped"); // literal IP
     assert_eq!(st_http.stages[1].outcome, "passed"); // tcp
     assert_eq!(st_http.stages[2].outcome, "skipped"); // non-https
@@ -130,9 +135,13 @@ async fn recent_problems_covers_self_test_tee_subscriber_fleet_logs_and_resends(
     let closed_l = TcpListener::bind("127.0.0.1:0").await?;
     let closed_p = closed_l.local_addr()?.port();
     drop(closed_l);
-    let st_closed =
-        run_connectivity_self_test(&format!("http://localhost:{closed_p}/alive"), &cas, &proxy)
-            .await;
+    let st_closed = run_connectivity_self_test(
+        &format!("http://localhost:{closed_p}/alive"),
+        &cas,
+        &proxy,
+        "",
+    )
+    .await;
     assert_eq!(st_closed.stages[0].outcome, "passed"); // DNS localhost
     assert_eq!(st_closed.stages[1].outcome, "failed"); // TCP refused
     assert_eq!(st_closed.stages[2].outcome, "skipped");
@@ -168,8 +177,13 @@ async fn recent_problems_covers_self_test_tee_subscriber_fleet_logs_and_resends(
             }
         }
     });
-    let st_tls =
-        run_connectivity_self_test(&format!("https://127.0.0.1:{tls_p}/alive"), &cas, &proxy).await;
+    let st_tls = run_connectivity_self_test(
+        &format!("https://127.0.0.1:{tls_p}/alive"),
+        &cas,
+        &proxy,
+        "",
+    )
+    .await;
     assert_eq!(st_tls.stages[1].outcome, "passed");
     assert_eq!(st_tls.stages[2].outcome, "failed");
     assert_eq!(st_tls.stages[3].outcome, "failed");
@@ -177,7 +191,8 @@ async fn recent_problems_covers_self_test_tee_subscriber_fleet_logs_and_resends(
 
     // Unresolvable DNS name -> DNS failed, TCP/TLS/HTTP skipped!
     let st_nx =
-        run_connectivity_self_test("https://nxdomain.invalid.example/alive", &cas, &proxy).await;
+        run_connectivity_self_test("https://nxdomain.invalid.example/alive", &cas, &proxy, "")
+            .await;
     assert_eq!(st_nx.stages[0].outcome, "failed");
     assert_eq!(st_nx.stages[1].outcome, "skipped");
     assert_eq!(st_nx.stages[2].outcome, "skipped");
@@ -193,8 +208,13 @@ async fn recent_problems_covers_self_test_tee_subscriber_fleet_logs_and_resends(
             }
         }
     });
-    let st_drop =
-        run_connectivity_self_test(&format!("http://127.0.0.1:{drop_p}/alive"), &cas, &proxy).await;
+    let st_drop = run_connectivity_self_test(
+        &format!("http://127.0.0.1:{drop_p}/alive"),
+        &cas,
+        &proxy,
+        "",
+    )
+    .await;
     assert_eq!(st_drop.stages[1].outcome, "passed");
     assert_eq!(st_drop.stages[3].outcome, "failed");
     drop_srv.abort();

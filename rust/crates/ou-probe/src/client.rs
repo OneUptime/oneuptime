@@ -5,7 +5,7 @@
 //! - `ListData` envelope parsing, `x-oneuptime-synthetic-limit-applied`, `x-oneuptime-monitors-due-in-ms`,
 //!   `Retry-After`, and `Date` clock-skew detection (`> 30s` warning).
 
-use crate::config::ProbeConfig;
+use crate::config::{probe_user_agent, ProbeConfig};
 use crate::openstack::types::OpenStackCollectionReport;
 use crate::outbound_proxy::ProbeProxy;
 use crate::recent_problems::{
@@ -274,8 +274,7 @@ impl ProbeApiClient {
 
         let request_timeout = Duration::from_millis(config.api_request_timeout_ms);
         let builder = config
-            .proxy
-            .for_oneuptime(config.trusted_cas.trusted_by(Client::builder()))
+            .client_for_oneuptime()
             .redirect(redirect_policy)
             .timeout(request_timeout);
         let http = connecting_within(builder, connect_timeout(request_timeout))
@@ -1374,8 +1373,9 @@ impl ProbeApiClient {
         let cas = self.trusted_cas.clone();
         let proxy = self.proxy.clone();
         let probe_key = self.probe_key.clone();
+        let user_agent = probe_user_agent(&self.probe_version);
         tokio::spawn(async move {
-            let test = run_connectivity_self_test(&target, &cas, &proxy).await;
+            let test = run_connectivity_self_test(&target, &cas, &proxy, &user_agent).await;
             let stages = scrub_secret(&test.to_string(), &probe_key);
             tracing::error!(target: CONNECTION_LOG, "Connection test of {target}: {stages}.");
             problems.record_self_test(&test);
@@ -1534,7 +1534,9 @@ fn scrub_secret(text: &str, secret: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::export_otlp_metrics_once;
     use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
+    use crate::self_telemetry::ProbeSelfTelemetry;
     use crate::test_support::{
         capture_logs, probe_client, saturated_listener, serve, serve_raw_http,
         spawn_changing_collector, wait_until,
@@ -1550,10 +1552,47 @@ mod tests {
     };
     use flate2::read::GzDecoder;
     use ou_config::EnvSource;
+    use ou_http_kit::testing::CalledServer;
     use std::io::Read;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A firewall in front of OneUptime, and its access log, know the probe by this name.
+    #[tokio::test]
+    async fn every_request_to_oneuptime_names_the_probe_and_its_version() -> TestResult {
+        let oneuptime = CalledServer::answering(r#"{"_id":"probe-1"}"#).await?;
+        let url = oneuptime.url();
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", url.as_str()),
+            ("PROBE_KEY", "a-strong-random-key-for-tests"),
+            ("REGISTER_PROBE_KEY", "another-strong-random-key-for-tests"),
+            ("APP_VERSION", "19.0.0"),
+            ("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", url.as_str()),
+            ("OPENTELEMETRY_EXPORTER_OTLP_HEADERS", "x-oneuptime-token=t"),
+        ]);
+        let config = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&config)?;
+        client.register_or_validate().await?;
+        client.send_alive(json!({})).await?;
+        let telemetry = ProbeSelfTelemetry::new(&config, Instant::now(), Arc::new(|| 0))?;
+        assert!(telemetry.export_metrics_once().await?);
+        export_otlp_metrics_once(&config, &url, 1.0, 0).await?;
+        let (cas, proxy) = (&config.trusted_cas, &config.proxy);
+        let name = probe_user_agent(&config.probe_version);
+        run_connectivity_self_test(client.ingest_base_url(), cas, proxy, &name).await;
+        assert_eq!(
+            oneuptime.callers(),
+            [
+                "POST /probe-ingest/register OneUptime-Probe/19.0.0",
+                "POST /probe-ingest/alive OneUptime-Probe/19.0.0",
+                "POST /v1/metrics OneUptime-Probe/19.0.0",
+                "POST /v1/metrics OneUptime-Probe/19.0.0",
+                "GET /probe-ingest OneUptime-Probe/19.0.0",
+            ]
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn reaches_a_oneuptime_whose_certificate_authority_is_in_node_extra_ca_certs(

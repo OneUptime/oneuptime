@@ -7,8 +7,8 @@ use crate::server_api::RunnerCapabilitySet;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use ou_http_kit::{
-    node_tls_config_with, parse_retry_after, through_the_outbound_proxy, CertificateCheck,
-    TrustRoots,
+    node_tls_config_with, parse_retry_after, program_user_agent, through_the_outbound_proxy,
+    CertificateCheck, TrustRoots,
 };
 use ou_runtime::fleet_logs::CHECK_IN_LINES_FIELD;
 use ou_runtime::log_level::RaisedLogLevel;
@@ -332,11 +332,7 @@ impl RunnerOtlpExporter {
         }
         let endpoint = config.otlp_endpoint.clone()?;
         let export_timeout = Duration::from_millis(config.otlp_metric_export_timeout_ms);
-        let tls = node_tls_config_with(CertificateCheck::of_process(), roots).ok();
-        let builder = tls
-            .into_iter()
-            .fold(reqwest::Client::builder(), |builder, tls| tls.onto(builder));
-        let http = through_the_outbound_proxy(builder)
+        let http = client_for_oneuptime(Some(roots), &config.runner_version)
             .timeout(export_timeout)
             .build()
             .ok()?;
@@ -744,9 +740,25 @@ pub(super) struct ClaimFailure {
     pub(super) non_retryable: bool,
 }
 
+/// Starts a client for the requests a Runner sends to OneUptime: they trust `roots`, go through
+/// the outbound proxy, and say what sends them, with its `version`.
+pub(crate) fn client_for_oneuptime(
+    roots: Option<&TrustRoots>,
+    version: &str,
+) -> reqwest::ClientBuilder {
+    // reqwest's own TLS if the Runner's could not be set up.
+    let check = CertificateCheck::of_process();
+    let tls = roots.and_then(|roots| node_tls_config_with(check, roots).ok());
+    let builder = tls
+        .into_iter()
+        .fold(reqwest::Client::builder(), |builder, tls| tls.onto(builder));
+    through_the_outbound_proxy(builder).user_agent(program_user_agent("OneUptime-Runner", version))
+}
+
 pub(super) fn build_runner_http_client(
     oneuptime_url: &str,
     roots: Option<&TrustRoots>,
+    version: &str,
 ) -> Result<(Url, reqwest::Client), RunnerRuntimeError> {
     let parsed = Url::parse(oneuptime_url)
         .ok()
@@ -766,13 +778,7 @@ pub(super) fn build_runner_http_client(
             attempt.error("refused cross-server redirect")
         }
     });
-    // reqwest's own TLS if the Runner's could not be set up.
-    let check = CertificateCheck::of_process();
-    let tls = roots.and_then(|roots| node_tls_config_with(check, roots).ok());
-    let builder = tls
-        .into_iter()
-        .fold(reqwest::Client::builder(), |builder, tls| tls.onto(builder));
-    let http = through_the_outbound_proxy(builder)
+    let http = client_for_oneuptime(roots, version)
         .redirect(redirect_policy)
         .timeout(Duration::from_secs(30))
         .build()
@@ -830,18 +836,21 @@ impl RunnerIngestClient {
         runner_id: Uuid,
         runner_key: impl Into<String>,
     ) -> Result<Self, RunnerRuntimeError> {
-        Self::with_key(oneuptime_url, runner_id, runner_key.into(), None)
+        Self::with_key(oneuptime_url, runner_id, runner_key.into(), None, "")
     }
 
-    /// [`RunnerIngestClient::new`], trusting `roots` rather than the web
-    /// PKI's: the Runner's own (see [`RunnerConfig::trust_roots`]).
+    /// [`RunnerIngestClient::new`] of a Runner of this `version`, trusting
+    /// `roots` rather than the web PKI's: the Runner's own (see
+    /// [`RunnerConfig::trust_roots`]).
     pub fn trusting(
         oneuptime_url: &str,
         runner_id: Uuid,
         runner_key: impl Into<String>,
         roots: &TrustRoots,
+        version: &str,
     ) -> Result<Self, RunnerRuntimeError> {
-        Self::with_key(oneuptime_url, runner_id, runner_key.into(), Some(roots))
+        let key = runner_key.into();
+        Self::with_key(oneuptime_url, runner_id, key, Some(roots), version)
     }
 
     fn with_key(
@@ -849,8 +858,9 @@ impl RunnerIngestClient {
         runner_id: Uuid,
         runner_key: String,
         roots: Option<&TrustRoots>,
+        version: &str,
     ) -> Result<Self, RunnerRuntimeError> {
-        let (parsed, http) = build_runner_http_client(oneuptime_url, roots)?;
+        let (parsed, http) = build_runner_http_client(oneuptime_url, roots, version)?;
 
         Ok(Self {
             base_url: parsed,
@@ -900,14 +910,13 @@ impl RunnerIngestClient {
         previous_runner_key: Option<&str>,
         roots: Option<&TrustRoots>,
     ) -> Result<RegisteredKubernetesAgentIdentity, KubernetesAgentRegistrationError> {
-        let (base_url, http) = build_runner_http_client(oneuptime_url, roots).map_err(|err| {
-            KubernetesAgentRegistrationError {
+        let (base_url, http) = build_runner_http_client(oneuptime_url, roots, runner_version)
+            .map_err(|err| KubernetesAgentRegistrationError {
                 message: err.to_string(),
                 status: None,
                 reason: None,
                 retry_after: None,
-            }
-        })?;
+            })?;
         let url = runner_ingest_endpoint(&base_url, "/register-kubernetes-agent");
         let token_header = ReqwestHeaderValue::from_str(ingestion_key).map_err(|_| {
             KubernetesAgentRegistrationError {
