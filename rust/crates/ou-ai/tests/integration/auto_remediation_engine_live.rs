@@ -326,9 +326,9 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
         r#"INSERT INTO "ResourceAiAgent" ("_id", version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
            VALUES
            (gen_random_uuid(), 1, $1, 'Host', $2, 'h-off', 'disconnected', $5, '{"reachable":true,"allowWrites":true}'::jsonb),
-           (gen_random_uuid(), 1, $1, 'Host', $3, 'h-unreach', 'connected', $5, '{"reachable":false,"reachError":"dial tcp refused","allowWrites":false,"writesOffReason":"read-only mode"}'::jsonb),
-           (gen_random_uuid(), 1, $1, 'Host', $4, 'h-ready', 'connected', $5, '{"reachable":true,"allowWrites":true,"writeTargets":["app-*"],"protectedTargets":["sshd"]}'::jsonb),
-           (gen_random_uuid(), 1, $1, 'AwsAccount', $6, '111222333444', 'connected', $5, '{"reachable":true,"allowWrites":true}'::jsonb)"#,
+           (gen_random_uuid(), 1, $1, 'Host', $3, 'h-unreach', 'connected', $5, '{"resourceType":"Host","resourceIdentifier":"h-unreach","reachable":false,"reachError":"dial tcp refused","allowWrites":false,"writesOffReason":"read-only mode"}'::jsonb),
+           (gen_random_uuid(), 1, $1, 'Host', $4, 'h-ready', 'connected', $5, '{"resourceType":"Host","resourceIdentifier":"h-ready","reachable":true,"allowWrites":true,"writeTargets":["app-*"],"protectedTargets":["sshd"]}'::jsonb),
+           (gen_random_uuid(), 1, $1, 'AwsAccount', $6, '111222333444', 'connected', $5, '{"resourceType":"AwsAccount","resourceIdentifier":"111222333444","reachable":true,"allowWrites":true}'::jsonb)"#,
     )
     .bind(project_id)
     .bind(h_off)
@@ -359,9 +359,9 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
     .await?
     .ok_or("h_miss status")?;
     for code in [
-        "agent_missing",
+        "ai_agent_not_connected",
         "remediation_disabled",
-        "project_ai_disabled",
+        "ai_disabled_for_project",
         "llm_provider_missing",
     ] {
         assert!(
@@ -377,7 +377,7 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
     let r_off = get_status_for_resource(&pool, project_id, AiResourceType::Host, h_off, None)
         .await?
         .ok_or("h_off status")?;
-    assert!(r_off.remediation_gap_codes().contains(&"agent_offline"));
+    assert!(r_off.remediation_gap_codes().contains(&"ai_agent_offline"));
 
     let r_unreach =
         get_status_for_resource(&pool, project_id, AiResourceType::Host, h_unreach, None)
@@ -385,10 +385,10 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
             .ok_or("h_unreach status")?;
     assert!(r_unreach
         .remediation_gap_codes()
-        .contains(&"resource_unreachable"));
+        .contains(&"ai_agent_unreachable_resource"));
     assert!(r_unreach
         .remediation_gap_codes()
-        .contains(&"agent_read_only"));
+        .contains(&"remediation_write_access_missing"));
 
     let r_ready = get_status_for_resource(&pool, project_id, AiResourceType::Host, h_ready, None)
         .await?

@@ -173,6 +173,21 @@ impl AiResourceType {
         false
     }
 
+    /// The column of its table with the name its collector reports, which its agent registers with.
+    pub(super) const fn identity_column(self) -> &'static str {
+        match self {
+            Self::DockerHost | Self::PodmanHost | Self::Host => "hostIdentifier",
+            Self::AwsAccount | Self::AzureSubscription | Self::GoogleCloudProject => "accountId",
+            Self::DatabaseServer => "databaseIdentifier",
+            Self::XcpNgPool => "poolIdentifier",
+            Self::DockerSwarmCluster
+            | Self::ProxmoxCluster
+            | Self::VMwareVCenter
+            | Self::CephCluster
+            | Self::OpenStackCloud => "name",
+        }
+    }
+
     /// The table its rows are in.
     pub const fn table(self) -> &'static str {
         match self {

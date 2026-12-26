@@ -307,7 +307,8 @@ impl World {
             r#"INSERT INTO "ResourceAiAgent" (version, "projectId", "resourceType", "resourceId",
                    "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
                VALUES (1, $1, $2, $3, $4, 'connected', now(),
-                   '{"reachable":true,"allowWrites":true}'::jsonb)
+                   jsonb_build_object('resourceType', $2::text, 'resourceIdentifier', $4::text,
+                       'reachable', TRUE, 'allowWrites', TRUE))
                RETURNING "_id""#,
         )
         .bind(self.project_id)

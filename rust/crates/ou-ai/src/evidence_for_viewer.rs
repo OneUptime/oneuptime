@@ -25,8 +25,7 @@ use uuid::Uuid;
 
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::ask_ai::tools::{read_permissions_of, reads_whole_table};
-use crate::command_reach::CommandReach;
-use crate::governance::READ_TOOL_OUTPUT_TOOL_NAME;
+use crate::command_reach::{is_command_tool, CommandReach};
 use crate::incidents_tool_reads::{self, no_monitor_named};
 use crate::investigation_card::row_uuid;
 use crate::pipelines::AiState;
@@ -616,7 +615,7 @@ pub(crate) struct ViewerScopedToolExecutor {
     viewer: InteractionProps,
     project_id: Uuid,
     ai_run_id: Option<Uuid>,
-    /// What the commands of a run nobody asked for may reach. A person's reach what they may read.
+    /// What commands may reach: nothing, but for an investigation. A turn of a chat runs its own.
     command_reach: Arc<CommandReach>,
     /// The code repositories a run's AI rules allow.
     code_repositories: CodeRepositoryAllowance,
@@ -696,16 +695,6 @@ impl ViewerScopedToolExecutor {
     }
 }
 
-fn is_read_only_command_tool(tool_name: &str) -> bool {
-    matches!(
-        tool_name,
-        "list_command_targets"
-            | "run_kubectl"
-            | "run_infrastructure_command"
-            | READ_TOOL_OUTPUT_TOOL_NAME
-    )
-}
-
 #[async_trait]
 impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
     async fn execute_observability_tool(
@@ -714,8 +703,8 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
         tool_name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<ToolExecutionOutcome, String> {
-        if is_read_only_command_tool(tool_name) {
-            let mut executor = PgClickHouseToolExecutor::new(
+        if is_command_tool(tool_name) {
+            let executor = PgClickHouseToolExecutor::new(
                 self.pool.clone(),
                 self.clickhouse.clone(),
                 ToolCallerContext {
@@ -730,15 +719,8 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
                     shared_report_of: None,
                 },
             )
-            .with_run_shared(Arc::clone(&self.run_shared));
-            if self.viewer.audience().is_some() {
-                executor = executor.with_command_reach(Arc::clone(&self.command_reach));
-            } else if !sees_everything(&self.viewer) {
-                let mut scoped_viewer = self.viewer.clone();
-                scoped_viewer.tenant_id = Some(self.project_id.to_string());
-                executor =
-                    executor.with_viewer_resource_access(Arc::clone(&self.service), scoped_viewer);
-            }
+            .with_run_shared(Arc::clone(&self.run_shared))
+            .with_command_reach(Arc::clone(&self.command_reach));
             return executor
                 .execute_observability_tool(&self.project_id.to_string(), tool_name, arguments)
                 .await;

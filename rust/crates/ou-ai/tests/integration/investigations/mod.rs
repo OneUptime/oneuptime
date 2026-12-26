@@ -4,6 +4,7 @@
 
 mod chat_products;
 mod checked_again;
+mod cloud_accounts;
 mod code_repositories;
 mod covered_alerts;
 mod in_chat;
@@ -19,7 +20,7 @@ use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{
     execute_queued_ai_run, InvestigationStarter, InvestigationTriggerOutcome, LLMMessage,
-    LLMToolCall, PgAiRunLimitsReader, QueuedRunServices, StopReason,
+    LLMToolCall, LLMToolDefinition, PgAiRunLimitsReader, QueuedRunServices, StopReason,
     AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE,
 };
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
@@ -92,6 +93,8 @@ struct ScriptedModel {
     in_short: &'static str,
     /// What the investigation's model was sent, call by call.
     asked: Mutex<Vec<Vec<LLMMessage>>>,
+    /// The tools it was offered last.
+    offered: Mutex<Vec<LLMToolDefinition>>,
 }
 
 impl ScriptedModel {
@@ -106,6 +109,7 @@ impl ScriptedModel {
             verdict,
             in_short: "Checkout's connection pool is exhausted.",
             asked: Mutex::default(),
+            offered: Mutex::default(),
         })
     }
 
@@ -143,7 +147,10 @@ impl ProjectLlm for ScriptedModel {
         let answer = match request.feature.as_str() {
             AI_INVESTIGATION_TLDR_FEATURE => Answer::Says(self.in_short),
             AI_CONFIDENCE_CLASSIFICATION_FEATURE => Answer::Says(self.verdict),
-            _ => self.next_step(request.messages.clone()).await?,
+            _ => {
+                *self.offered.lock() = request.tools.clone().unwrap_or_default();
+                self.next_step(request.messages.clone()).await?
+            }
         };
         let (content, tool_calls) = match answer {
             Answer::Says(words) => (words.to_string(), None),
