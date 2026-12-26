@@ -18,15 +18,18 @@ use flate2::Compression;
 use ou_db_ch::{ClickHouseClient, RowsLeft};
 use ou_domain_platform::security_data_arrivals::SecurityDataArrivals;
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_monitor::history::MONITOR_METRIC_TABLE;
 use ou_workers::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
 };
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::queues::QueueName;
+use ou_workers::waiting_telemetry;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use crate::database::{MetricsBehind, Work};
 
@@ -65,15 +68,21 @@ struct PackedRows {
     table: String,
     /// A JSON object a line, compressed with gzip, as base64.
     rows: String,
+    /// What every server knows of the rows by, for those that monitors judge by: until they are
+    /// written, what is read of that time is not all there is (#18654).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holder: Option<String>,
 }
 
 impl PackedRows {
     fn of(left: &RowsLeft) -> std::io::Result<Self> {
         let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
         gzip.write_all(&left.rows)?;
+        let is_judged_by = left.table == MONITOR_METRIC_TABLE;
         Ok(Self {
             table: left.table.clone(),
             rows: STANDARD.encode(gzip.finish()?),
+            holder: is_judged_by.then(|| Uuid::new_v4().to_string()),
         })
     }
 
@@ -149,6 +158,8 @@ impl WrittenBehind {
     /// could not be queued: the others are queued all the same.
     async fn hand_on(&self) -> Result<(), String> {
         let queue = PgJobQueue::new(self.postgres.clone());
+        let waited = self.clickhouse.oldest_behind(MONITOR_METRIC_TABLE);
+        let waited = waited.unwrap_or_default();
         let rows = self.clickhouse.take_behind();
         let changes = self.metrics.as_ref().map(MetricsBehind::take);
         let mut handed_on = Ok(());
@@ -164,10 +175,7 @@ impl WrittenBehind {
                 .map_err(std::io::Error::other)
                 .and_then(|packed| packed);
             let queued = match packed {
-                Ok(packed) => queue
-                    .enqueue(&job(ROWS_JOB, &json!(packed)))
-                    .await
-                    .map_err(|error| error.to_string()),
+                Ok(packed) => self.queue_rows(&queue, &packed, waited).await,
                 Err(error) => Err(error.to_string()),
             };
             if let Err(error) = queued {
@@ -175,6 +183,46 @@ impl WrittenBehind {
             }
         }
         handed_on
+    }
+
+    /// Queues the job that writes `rows`, the oldest of which have `waited`. That they wait is
+    /// told first: the job may run at once, and says that they do no longer.
+    async fn queue_rows(
+        &self,
+        queue: &PgJobQueue,
+        rows: &PackedRows,
+        waited: Duration,
+    ) -> Result<(), String> {
+        if let Some(holder) = &rows.holder {
+            let told = waiting_telemetry::waits_in_a_job(&self.postgres, holder, waited).await;
+            if let Err(error) = told {
+                tracing::warn!(
+                    %error,
+                    "graceful shutdown: it could not be noted that what monitors measured waits in a job: until it has run, criteria over a period of time take it for missing"
+                );
+            }
+        }
+        let queued = queue.enqueue(&job(ROWS_JOB, &json!(rows))).await;
+        if let Err(error) = queued {
+            say_stored(&self.postgres, rows.holder.as_ref()).await;
+            return Err(error.to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Says that the rows known by `holder` wait no longer. When that fails they count for an hour at
+/// most.
+async fn say_stored(postgres: &PgPool, holder: Option<&String>) {
+    let Some(holder) = holder else {
+        return;
+    };
+    let said = waiting_telemetry::stored(postgres, std::slice::from_ref(holder)).await;
+    if let Err(error) = said {
+        tracing::warn!(
+            %error,
+            "it could not be noted that what monitors measured waits no longer: they judge no check over a period of time until it counts no more"
+        );
     }
 }
 
@@ -189,10 +237,12 @@ fn job(name: &str, data: &Value) -> EnqueueJob {
 /// stopped could not.
 pub(crate) fn register_executors(
     executors: &mut DomainExecutorRegistry,
+    postgres: PgPool,
     clickhouse: ClickHouseClient,
     metrics: Option<MetricsBehind>,
 ) {
     let writes: Arc<dyn DomainJobExecutor> = Arc::new(WritesWhatWasLeft {
+        postgres,
         clickhouse,
         metrics,
     });
@@ -205,6 +255,7 @@ pub(crate) fn register_executors(
 /// Writes what [`WrittenBehind::finish`] handed on.
 #[derive(Debug)]
 struct WritesWhatWasLeft {
+    postgres: PgPool,
     clickhouse: ClickHouseClient,
     metrics: Option<MetricsBehind>,
 }
@@ -227,6 +278,7 @@ impl DomainJobExecutor for WritesWhatWasLeft {
             let bytes = rows.len();
             let written = self.clickhouse.insert_left(&left.table, rows.into());
             written.await.map_err(|(_, error)| not_yet(error))?;
+            say_stored(&self.postgres, left.holder.as_ref()).await;
             return Ok(JobExecutionResult {
                 records_processed: 1,
                 summary: format!("{}: wrote {bytes} bytes to {}", spec.name, left.table),

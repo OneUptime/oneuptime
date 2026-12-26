@@ -8,7 +8,7 @@ Cada processo do OneUptime que recebe dados registra a cada 30 segundos que est�
 
 - Sem recepção: nenhum processo registrou nada por mais de 90 segundos. O OneUptime estava parado, reiniciando ou sendo atualizado, ou não conseguia alcançar um dos seus bancos de dados.
 - Reconexão: os primeiros 2 minutos depois que o OneUptime volta a receber, enquanto os agentes se reconectam e enviam o que guardaram.
-- Recuperação do atraso: enquanto a fila de dados aguardando processamento está mais de um minuto atrasada, o tempo desde os dados mais antigos que ainda aguardam nela.
+- Recuperação do atraso: enquanto a fila de dados aguardando processamento está mais de um minuto atrasada, o tempo desde os dados mais antigos que ainda aguardam nela. Para os monitores que leem telemetria, os dados aguardando armazenamento contam da mesma forma, em qualquer servidor em que aguardem.
 
 ```mermaid title="O tempo que o OneUptime deixa de fora"
 flowchart TB
@@ -32,7 +32,8 @@ Uma reinicialização que leva menos de 90 segundos não é uma interrupção: o
 | --- | --- |
 | Monitores de servidor / VM | O filtro **Online** conta apenas os minutos em que o OneUptime estava recebendo: por padrão, um servidor fica offline após 3 minutos de silêncio que o OneUptime poderia ter ouvido. |
 | Monitores de requisições recebidas e de e-mails recebidos | **Recebido em minutos** e **Não recebido em minutos** contam apenas os minutos em que o OneUptime estava recebendo. Quando um desses critérios é atendido, o motivo informa quantos desses minutos foram deixados de fora. |
-| Monitores de host, Kubernetes, Docker, métricas, logs, traces e os demais monitores que leem telemetria | Uma verificação cuja janela contém tempo sem recepção espera até que esse tempo saia da janela, e nunca mais de 15 minutos depois que ele terminou. Até lá nada muda: nenhuma mudança de status, e nenhum incidente ou alerta é aberto ou resolvido. Enquanto a fila está atrasada, uma verificação lê até onde a fila está em vez de até agora. |
+| Monitores de host, Kubernetes, Docker, métricas, logs, traces e os demais monitores que leem telemetria | Uma verificação cuja janela contém tempo sem recepção espera até que esse tempo saia da janela, e nunca mais de 15 minutos depois que ele terminou. Até lá nada muda: nenhuma mudança de status, e nenhum incidente ou alerta é aberto ou resolvido. Enquanto o OneUptime está atrasado, uma verificação lê até os dados mais antigos que ainda aguardam em vez de até agora. |
+| Filtros com **Avaliar este critério durante um período de tempo** | Quando os resultados de verificações anteriores aguardam há mais de um minuto para serem armazenados, um filtro assim não é avaliado: não abre nem resolve nada. Filtros sobre a última verificação são avaliados como sempre. |
 | Hosts, clusters e o restante do inventário | Um recurso passa a **Desconectado** apenas depois que seu limite de silêncio, 15 minutos para a maioria, transcorre enquanto o OneUptime estava recebendo. |
 | Sondas e agentes de IA | Passam a **Desconectado** após 3 minutos de silêncio enquanto o OneUptime estava recebendo. |
 | Gráficos de **Disponibilidade** de hosts, hosts Docker e Podman e clusters Kubernetes | Esse tempo é sombreado como **Não monitorado**, e a linha se interrompe ali em vez de cair para fora do ar. O selo de uptime deixa esse tempo de fora; um intervalo com dados continua contando como no ar. |
@@ -60,6 +61,8 @@ env:
 ### O que é registrado
 
 O OneUptime começa a manter esse registro quando você atualiza para uma versão que o inclui; o tempo anterior é julgado como sempre foi. Enquanto nenhum processo registra que está recebendo, o tempo desde o último registro é tratado como uma interrupção por no máximo uma hora; depois disso, o silêncio volta a contar, de modo que um registro que deixou de ser escrito não consegue esconder por muito tempo uma queda dos seus recursos. Quando o OneUptime inicia após uma ausência mais longa, a hora começa com o início, de modo que suas primeiras verificações não consideram nada offline pelo tempo em que ele próprio esteve ausente. Os registros são mantidos por 400 dias. Enquanto o OneUptime não consegue lê-los, ele não considera nada silencioso ou offline, e o log do servidor diz por quê.
+
+Os dados que aguardam têm um limite parecido. A fila conta enquanto o OneUptime trabalha nela. A telemetria aguardando armazenamento conta por uma hora, e por mais uma hora quando o ClickHouse volta a aceitá-la. Depois disso, os monitores julgam sem o que ainda aguarda, de modo que uma fila ou um banco de dados travado não consegue silenciá-los por muito tempo, e o log do servidor diz quando eles deixam de aguardar a telemetria.
 
 O OneUptime também registra a telemetria que aceitou e depois perdeu porque o ClickHouse a recusou até o OneUptime desistir. Esse tempo também fica de fora, como o resto. As versões anteriores à 18.8.0 guardavam no Valkey a telemetria aceita e as tarefas enfileiradas, então os registros delas também podem dizer que a telemetria esperou ali tempo demais, que o Valkey perdeu o que guardava, com as filas que tinham tarefas naquele momento, ou que as regras de mascaramento de um projeto não puderam ser lidas. A Integridade do OneUptime, no Admin Dashboard, mostra os dois registros da última semana, cada ocorrência com quando começou e terminou, quanto durou e por quê. A lista do que precisa de atenção dela, o `npm run doctor` e o `diagnose.sh` citam cada ocorrência durante um dia depois dela, e o pacote de suporte guarda o último mês dos dois.
 

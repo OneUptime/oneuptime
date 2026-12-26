@@ -1,6 +1,7 @@
 //! The checks that a monitor's criteria look back over, the one being judged among them. What a
 //! check measured is written behind it (`ClickHouseClient::insert_behind`), so the database may
-//! not have it yet when the windows of its own criteria are read.
+//! not have it yet when the windows of its own criteria are read. While ClickHouse takes none of
+//! it, the checks of other servers wait too, and no window is read that lacks them (#18654).
 
 use super::checks::{CheckCondition, CheckQuery, CheckSummary, PreviousCheck};
 use super::{
@@ -9,6 +10,7 @@ use super::{
 };
 use crate::criteria_types::percentile_of;
 use crate::monitor_metrics::MonitorMetricPoint;
+use crate::receiving_coverage::ReceivingCoverage;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use std::collections::BTreeMap;
@@ -20,6 +22,8 @@ use uuid::Uuid;
 pub(crate) struct WithThisCheck<'a> {
     kept: &'a dyn MonitorSeriesReader,
     measured: &'a [MonitorMetricPoint],
+    /// Who knows, as of the time of the check, since when checks wait to be stored.
+    coverage: Option<(&'a ReceivingCoverage, DateTime<Utc>)>,
 }
 
 impl<'a> WithThisCheck<'a> {
@@ -27,7 +31,37 @@ impl<'a> WithThisCheck<'a> {
         kept: &'a dyn MonitorSeriesReader,
         measured: &'a [MonitorMetricPoint],
     ) -> Self {
-        Self { kept, measured }
+        Self {
+            kept,
+            measured,
+            coverage: None,
+        }
+    }
+
+    /// The same, but for windows that lack checks at `now`, as `coverage` knows.
+    pub(crate) fn when_stored(
+        self,
+        coverage: Option<&'a ReceivingCoverage>,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let coverage = coverage.map(|coverage| (coverage, now));
+        Self { coverage, ..self }
+    }
+
+    /// An error when checks up to `to` still wait to be stored: what is kept of a window would
+    /// say that they were not made.
+    async fn are_stored(&self, to: DateTime<Utc>) -> Result<(), String> {
+        let Some((coverage, now)) = self.coverage else {
+            return Ok(());
+        };
+        let since = coverage.checks_wait_since(now).await;
+        match since.map_err(|error| error.to_string())? {
+            Some(since) if since < to => Err(format!(
+                "what checks measured since {} waits to be stored",
+                since.to_rfc3339()
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// What this check measured of the series `query` reads.
@@ -89,6 +123,7 @@ impl MonitorSeriesReader for WithThisCheck<'_> {
         percentile: Option<f64>,
         extra_attributes: &[(String, String)],
     ) -> Result<WindowAggregate, String> {
+        self.are_stored(window_end).await?;
         let query = CheckQuery {
             project_id,
             monitor_id,
@@ -178,6 +213,7 @@ impl MonitorSeriesReader for WithThisCheck<'_> {
     }
 
     async fn read_checks(&self, query: &CheckQuery<'_>) -> Result<Vec<SeriesSample>, String> {
+        self.are_stored(query.to).await?;
         let measured = self.measured_of(query);
         let to = measured
             .first()
@@ -196,6 +232,7 @@ impl MonitorSeriesReader for WithThisCheck<'_> {
         query: &CheckQuery<'_>,
         condition: &CheckCondition,
     ) -> Result<CheckSummary, String> {
+        self.are_stored(query.to).await?;
         let measured = self.measured_of(query);
         let to = measured
             .first()
@@ -215,6 +252,7 @@ impl MonitorSeriesReader for WithThisCheck<'_> {
         apart_by: &str,
         percentile: Option<f64>,
     ) -> OfEachPart<WindowOfPart> {
+        self.are_stored(query.to).await?;
         let measured = self.measured_of(query);
         let kept = before(query, &measured);
         let kept = self.kept.read_window_of_each(&kept, apart_by, percentile);
@@ -234,6 +272,7 @@ impl MonitorSeriesReader for WithThisCheck<'_> {
         apart_by: &str,
         condition: &CheckCondition,
     ) -> OfEachPart<CheckSummary> {
+        self.are_stored(query.to).await?;
         let measured = self.measured_of(query);
         let kept = before(query, &measured);
         let kept = self
@@ -255,6 +294,7 @@ impl MonitorSeriesReader for WithThisCheck<'_> {
         query: &CheckQuery<'_>,
         apart_by: &str,
     ) -> OfEachPart<PreviousCheck> {
+        self.are_stored(query.to).await?;
         self.kept.read_previous_check_of_each(query, apart_by).await
     }
 
@@ -262,6 +302,7 @@ impl MonitorSeriesReader for WithThisCheck<'_> {
         &self,
         query: &CheckQuery<'_>,
     ) -> Result<Option<PreviousCheck>, String> {
+        self.are_stored(query.to).await?;
         self.kept.read_previous_check(query).await
     }
 

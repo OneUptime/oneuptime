@@ -47,6 +47,10 @@ pub const TELEMETRY_WAL_HANDOFF_ROUTE: &str = "/telemetry-writer/handoff";
 /// rows it would hand itself as it stops.
 pub const TELEMETRY_WAL_HANDOFF_FROM_HEADER: &str = "x-oneuptime-handoff-from";
 
+/// The header a handoff says with how long ago, in milliseconds, its rows were received: they
+/// wait to be stored since then, whichever replica's log they are in (#18654).
+pub const TELEMETRY_WAL_HANDOFF_WAITED_HEADER: &str = "x-oneuptime-handoff-waited-ms";
+
 /// How long one post may take by default: the writer holds it until ClickHouse
 /// took the rows.
 const DEFAULT_REQUEST_TIMEOUT_MS: i64 = 90_000;
@@ -115,6 +119,13 @@ impl TelemetryWriterSettings {
     }
 }
 
+/// What a handoff says of the rows it brings.
+#[derive(Debug, Clone, Copy)]
+struct HandedOff<'a> {
+    from: &'a str,
+    waited: Duration,
+}
+
 /// Posts batches of rows to the telemetry writers.
 #[derive(Debug, Clone)]
 pub struct TelemetryWriterClient {
@@ -163,13 +174,16 @@ impl TelemetryWriterClient {
     /// Hands `rows`, the JSONEachRow lines of `table`, to another replica, which keeps them in
     /// its own write-ahead log and writes them to ClickHouse once it can (#14872). `from` names
     /// this process: a replica refuses rows from itself, and the post is sent again, to another.
-    /// `Ok` once that replica holds them on its disk.
+    /// `waited` is how long ago the rows were received. `Ok` once that replica holds them on its
+    /// disk.
     pub async fn hand_off(
         &self,
         table: &str,
         rows: &[u8],
         from: &str,
+        waited: Duration,
     ) -> Result<(), ClickHouseError> {
+        let handed_off = HandedOff { from, waited };
         let mut posts = vec![rows.to_vec()];
         while let Some(rows) = posts.pop() {
             if rows.len() > self.settings.max_body_bytes {
@@ -179,7 +193,7 @@ impl TelemetryWriterClient {
                     continue;
                 }
             }
-            self.post(TELEMETRY_WAL_HANDOFF_ROUTE, Some(from), table, &rows)
+            self.post(TELEMETRY_WAL_HANDOFF_ROUTE, Some(handed_off), table, &rows)
                 .await?;
         }
         Ok(())
@@ -188,7 +202,7 @@ impl TelemetryWriterClient {
     async fn post(
         &self,
         route: &str,
-        from: Option<&str>,
+        handed_off: Option<HandedOff<'_>>,
         table: &str,
         rows: &[u8],
     ) -> Result<(), ClickHouseError> {
@@ -207,11 +221,15 @@ impl TelemetryWriterClient {
         {
             request = request.header("traceparent", traceparent);
         }
-        if let Some(from) = from {
+        if let Some(HandedOff { from, waited }) = handed_off {
             // Each handoff on a connection of its own: one a replica refused is posted again,
             // and the Service may send the next connection to another replica.
             request = request
                 .header(TELEMETRY_WAL_HANDOFF_FROM_HEADER, from)
+                .header(
+                    TELEMETRY_WAL_HANDOFF_WAITED_HEADER,
+                    waited.as_millis().to_string(),
+                )
                 .header("Connection", "close");
         }
         // The bytes handed to the writers, as written and, gzipped, as sent.
@@ -421,7 +439,7 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let received: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let received: Arc<Mutex<Vec<[String; 4]>>> = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&received);
         let server = tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
@@ -458,11 +476,12 @@ mod tests {
                             .and_then(|l| l.split_whitespace().nth(1))
                             .unwrap_or_default()
                             .to_string();
-                        seen.lock().push((
+                        seen.lock().push([
                             path,
                             header(TELEMETRY_WAL_HANDOFF_FROM_HEADER),
+                            header(TELEMETRY_WAL_HANDOFF_WAITED_HEADER),
                             header("connection"),
-                        ));
+                        ]);
                         let _ = sock
                             .write_all(
                                 b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
@@ -486,13 +505,17 @@ mod tests {
 
         // 4 lines > 20 bytes forces splitting across multiple handoff POSTs.
         let rows = b"{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n{\"n\":4}\n";
-        client.hand_off("LogItemV3", rows, "replica-1").await?;
+        let waited = Duration::from_secs(90);
+        client
+            .hand_off("LogItemV3", rows, "replica-1", waited)
+            .await?;
 
         let posts = received.lock().clone();
         assert_eq!(posts.len(), 2);
-        for (path, from, conn) in &posts {
+        for [path, from, waited, conn] in &posts {
             assert_eq!(path, TELEMETRY_WAL_HANDOFF_ROUTE);
             assert_eq!(from, "replica-1");
+            assert_eq!(waited, "90000");
             assert!(conn.eq_ignore_ascii_case("close"));
         }
 
