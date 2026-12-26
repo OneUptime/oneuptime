@@ -689,14 +689,10 @@ async fn a_failure_never_names_the_address_it_was_sent_to() -> TestResult {
         request_timeout: Duration::from_secs(1),
         ..retry(1024)
     };
-    let no_tls = match cfg!(feature = "openssl") {
-        true => "does not speak TLS",
-        false => "InvalidContentType",
-    };
     for (scheme, port, why) in [
         ("http", closed, "ECONNREFUSED"),
         ("http", cutting, "aborted"),
-        ("https", plain_port, no_tls),
+        ("https", plain_port, "does not speak TLS"),
         ("http", silent.local_addr()?.port(), "operation timed out"),
     ] {
         let url = format!("{scheme}://{HOST}:{port}/catch/1234?token=s3cr3t");
@@ -925,17 +921,13 @@ async fn a_certificate_that_is_none_is_refused_in_the_librarys_words() -> TestRe
     let Err(PinnedRequestError::Unanswered { reason }) = got else {
         return Err("a certificate that is not one was not refused".into());
     };
-    let (code, words) = match reason {
-        Unanswered::Tls { code, words } => (code, words),
-        Unanswered::Other(words) => (None, words),
-        reason => return Err(format!("it was refused otherwise: {reason:?}").into()),
+    let Unanswered::Tls { code, words } = reason else {
+        return Err(format!("it was refused otherwise: {reason:?}").into());
     };
-    if cfg!(feature = "openssl") {
-        assert_eq!(code.as_deref(), Some("ERR_SSL_ASN1_LIB"), "{words}");
-        assert!(words.starts_with("TLS failed: "), "{words}");
-    } else {
-        assert_eq!(words, "invalid peer certificate: BadEncoding");
-    }
+    // rustls has no code for it.
+    let expected = cfg!(feature = "openssl").then_some("ERR_SSL_ASN1_LIB");
+    assert_eq!(code.as_deref(), expected, "{words}");
+    assert!(words.starts_with("TLS failed: "), "{words}");
     Ok(())
 }
 

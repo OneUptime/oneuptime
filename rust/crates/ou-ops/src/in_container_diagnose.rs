@@ -15,7 +15,10 @@ use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http2;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
-use ou_http_kit::{node_tls_config_with, CertificateCheck, NameMismatch, TrustRoots};
+use ou_http_kit::{
+    node_tls_config_with, through_the_outbound_proxy, with_roots, CertificateCheck, NameMismatch,
+    TrustRoots,
+};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -1014,11 +1017,10 @@ async fn check_external_reachability(
     proof: &str,
     out: &mut dyn Write,
 ) {
-    let client = match ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-        .danger_accept_invalid_certs(true)
-        .timeout(Duration::from_secs(10))
-        .build()
-    {
+    // The certificate is looked at above.
+    let (check, roots) = (CertificateCheck::Skipped, TrustRoots::of_process());
+    let client = through_the_outbound_proxy(with_roots(reqwest::Client::builder(), check, &roots));
+    let client = match client.timeout(Duration::from_secs(10)).build() {
         Ok(c) => c,
         Err(err) => {
             say_ext(

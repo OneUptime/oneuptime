@@ -19,7 +19,6 @@ ou-ops.workspace = true
 ou-schema-ir.workspace = true
 ou-wire.workspace = true
 reqwest.workspace = true
-rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -39,6 +38,7 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-runtime.workspace = true
 ou-testkit.workspace = true
+ou-tls = { workspace = true, features = ["testing"] }
 sqlx.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true

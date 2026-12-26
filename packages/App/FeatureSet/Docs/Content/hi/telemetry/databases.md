@@ -451,7 +451,7 @@ Database Agent की `docker-compose.yml` **डेटाबेस AI एजे�
 | `ONEUPTIME_AI_DATABASE_USERNAME` | मॉनिटरिंग लॉगिन | AI एजेंट का अपना लॉगिन, जो इन दोनों में से किसी के भी सेट होने पर `DATABASE_USERNAME` / `DATABASE_PASSWORD` की जगह इस्तेमाल होता है। जैसा है वैसा लिखा जाता है: कलेक्टर के लॉगिन के विपरीत, इसके `$` दोहरे नहीं किए जाते |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | उस लॉगिन का पासवर्ड; इसे सिंगल कोट में रखें |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: वह डेटाबेस जिससे एजेंट कनेक्ट होता है। MongoDB: लॉगिन का ऑथेंटिकेशन डेटाबेस |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | कंटेनर में माउंट किया गया PEM CA बंडल (`oneuptime-database-ai-agent` के कमेंट किए गए `volumes` देखें), जिससे `DATABASE_TLS_INSECURE=false` होने पर सर्वर के सर्टिफ़िकेट की जाँच होती है |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | कंटेनर में माउंट किया गया PEM CA बंडल (`oneuptime-database-ai-agent` के कमेंट किए गए `volumes` देखें), जिससे `DATABASE_TLS_INSECURE=false` होने पर सर्वर के सर्टिफ़िकेट की जाँच होती है। It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | कलेक्टर की पहचान | AI एजेंट को कलेक्टर वाले डेटाबेस के बजाय किसी दूसरे डेटाबेस के रूप में रजिस्टर करता है: OneUptime में उसकी id, या `<engine>\|<address>:<port>`। इसे खाली छोड़ें |
 | `LOG_LEVEL` | `info` | AI एजेंट का लॉग लेवल: `debug`, `info`, `warn` या `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` एजेंट को इस सर्वर के डेटाबेस डेटा ऑब्ज़र्वेबिलिटी के लिए पढ़ने देता है; कोई भी दूसरा मान इसे बंद रखता है |

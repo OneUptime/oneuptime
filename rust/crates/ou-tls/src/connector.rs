@@ -4,13 +4,13 @@ use crate::blocking::{BlockingStream, Handshake, Unfinished};
 use crate::check::Judge;
 use crate::error::TlsError;
 use crate::limits::Limits;
-use crate::name::Host;
 use crate::options::{Check, Offer, Options};
 use crate::roots::Roots;
 use crate::stream::TlsStream;
 use crate::wire::Wire;
 use openssl::ssl::{Ssl, SslContext};
 use openssl::x509::X509;
+use ou_connect::Host;
 use std::io::{self, Read, Write};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -95,7 +95,7 @@ impl Connector {
             Some("") => (host, false),
             Some(name) => (name, true),
         };
-        let host = Host::read(name);
+        let host = Host::read(name).ok_or_else(|| TlsError::NoName(name.to_string()));
         match &host {
             // An address is never asked for by name (RFC 6066).
             Ok(Host::Dns(name)) if asked_for => ssl

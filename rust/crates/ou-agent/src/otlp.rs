@@ -6,6 +6,7 @@ use crate::framework::{
     build_http_client, parse_retry_after, AgentError, AgentResult, MAX_RETRY_AFTER_SECS,
     MIN_RETRY_AFTER_SECS,
 };
+use crate::trust::told_of_oneuptime;
 use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -584,7 +585,7 @@ impl OtlpExporter {
                     tokio::time::sleep(delay).await;
                 }
                 Err(err) => {
-                    let msg = format!("OTLP transport error: {err}");
+                    let msg = format!("OTLP transport error: {}", told_of_oneuptime(&err));
                     self.state.lock().last_export_err = Some(msg.clone());
                     if attempt >= self.config.max_retries {
                         return Err(AgentError::Http(msg));

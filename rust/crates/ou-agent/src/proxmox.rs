@@ -11,12 +11,15 @@
 pub(crate) mod api_settings;
 
 use crate::config::ConfigError;
-use crate::framework::{AgentError, AgentResult, Collector, CollectorContext};
-use crate::k8s_logs::api::told;
-use api_settings::{port_setting, CertificateCheck};
+use crate::framework::{
+    agent_http_builder_trusting, AgentError, AgentResult, Collector, CollectorContext,
+};
+use crate::trust::{agent_roots, agent_roots_and, told};
+use api_settings::port_setting;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
+use ou_http_kit::CertificateCheck;
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -183,24 +186,28 @@ pub struct ProxmoxClient {
 impl ProxmoxClient {
     /// Constructs a new `ProxmoxClient`, optionally trusting a custom PEM CA bundle (`PVE_CA_FILE`).
     pub fn new(config: ProxmoxClientConfig, ca_file: Option<&str>) -> AgentResult<Self> {
-        let mut builder = crate::framework::agent_http_builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(config.timeout);
-        if let Some(ca_path) = ca_file.map(str::trim).filter(|p| !p.is_empty()) {
-            let pem = fs::read(ca_path).map_err(|e| {
-                AgentError::Other(format!("failed to read PVE_CA_FILE '{ca_path}': {e}"))
-            })?;
-            for cert in reqwest::Certificate::from_pem_bundle(&pem)
-                .map_err(|e| AgentError::Http(format!("invalid PVE_CA_FILE '{ca_path}': {e}")))?
-            {
-                builder = builder.add_root_certificate(cert);
+        let ca_file = ca_file.map(str::trim).filter(|path| !path.is_empty());
+        let roots = match ca_file {
+            Some(ca_path) => {
+                let pem = fs::read(ca_path).map_err(|e| {
+                    AgentError::Other(format!("failed to read PVE_CA_FILE '{ca_path}': {e}"))
+                })?;
+                agent_roots_and(&pem).map_err(|e| {
+                    AgentError::Http(format!("invalid PVE_CA_FILE '{ca_path}': {e}"))
+                })?
             }
-            // When an explicit CA bundle is supplied, verify certificates against it.
-            builder = builder.danger_accept_invalid_certs(false);
-        } else {
-            builder = builder.danger_accept_invalid_certs(!config.verify_tls);
-        }
-        let http = builder.build().map_err(std::io::Error::other)?;
+            None => agent_roots(),
+        };
+        // Whoever names a CA file has certificates checked.
+        let check = match ca_file.is_some() || config.verify_tls {
+            true => CertificateCheck::Required,
+            false => CertificateCheck::Skipped,
+        };
+        let http = agent_http_builder_trusting(check, &roots)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(config.timeout)
+            .build()
+            .map_err(std::io::Error::other)?;
         Ok(Self { config, http })
     }
 
@@ -578,7 +585,7 @@ fn collector_client(env: &EnvSource) -> AgentResult<ProxmoxClient> {
         return Err(AgentError::Config(ConfigError::MissingRequired(missing)));
     }
     let port = collector_port(env);
-    let check = CertificateCheck::from_env(env);
+    let check = api_settings::CertificateCheck::from_env(env);
     if check.is_on {
         let ca_file = check.ca_file.as_deref();
         info!(

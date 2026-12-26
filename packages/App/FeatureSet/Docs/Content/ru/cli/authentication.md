@@ -229,7 +229,7 @@ oneuptime whoami --check
 :::
 
 :::details Сертификат сервера не принят
-`Error: Request failed to https://... The server's certificate was not accepted` означает, что CLI не доверяет сертификату, который показал сервер: часто это сертификат, подписанный собственным центром сертификации вашей компании, или сертификат, который показывает прокси, проверяющий TLS. Положите сертификат центра в PEM-файл и задайте в `NODE_EXTRA_CA_CERTS` путь к нему: CLI доверяет ему наряду с сертификатами системы. `NODE_TLS_REJECT_UNAUTHORIZED=0` отключает проверку; делайте так, только чтобы что-то попробовать.
+`Error: Request failed to https://... The server's certificate was not accepted` означает, что CLI не доверяет сертификату, который показал сервер: часто это сертификат, подписанный собственным центром сертификации вашей компании, или сертификат, который показывает прокси, проверяющий TLS. Положите сертификат центра в PEM-файл и задайте в `NODE_EXTRA_CA_CERTS` путь к нему: CLI доверяет ему наряду с сертификатами системы. `NODE_TLS_REJECT_UNAUTHORIZED=0` отключает проверку; делайте так, только чтобы что-то попробовать. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Дальнейшие шаги

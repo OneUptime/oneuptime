@@ -229,7 +229,7 @@ An environment variable or a flag replaces the context's value. `env | grep ONEU
 :::
 
 :::details The server's certificate was not accepted
-`Error: Request failed to https://... The server's certificate was not accepted` means the CLI does not trust the certificate the server showed: often one your company's own certificate authority signed, or one a proxy that inspects TLS shows. Put the authority's certificate in a PEM file and set `NODE_EXTRA_CA_CERTS` to its path: the CLI trusts it beside the system's certificates. `NODE_TLS_REJECT_UNAUTHORIZED=0` turns the check off, which you should do only to try something out.
+`Error: Request failed to https://... The server's certificate was not accepted` means the CLI does not trust the certificate the server showed: often one your company's own certificate authority signed, or one a proxy that inspects TLS shows. Put the authority's certificate in a PEM file and set `NODE_EXTRA_CA_CERTS` to its path: the CLI trusts it beside the system's certificates. `NODE_TLS_REJECT_UNAUTHORIZED=0` turns the check off, which you should do only to try something out. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Next steps

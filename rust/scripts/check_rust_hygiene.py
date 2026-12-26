@@ -64,6 +64,8 @@ IMPLICIT_DEPENDENCY_ALLOWLIST: FrozenSet[Tuple[str, str]] = frozenset(
     {
         # Switches a feature on in the version of socket2 that fred uses.
         ("ou-cache", "fred-socket2"),
+        # Switches OpenSSL on for the clients of its tests, as the server's have it.
+        ("hyper-tls", "native-tls"),
     }
 )
 

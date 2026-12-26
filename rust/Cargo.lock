@@ -2161,6 +2161,7 @@ version = "0.6.0"
 dependencies = [
  "hyper",
  "hyper-util",
+ "native-tls",
  "ou-connect",
  "ou-tls",
  "reqwest",
@@ -3086,6 +3087,7 @@ version = "0.2.18"
 dependencies = [
  "http",
  "ou-connect",
+ "ou-rustls",
  "ou-tls",
  "reqwest",
  "tempfile",
@@ -3536,6 +3538,7 @@ dependencies = [
  "ou-runtime",
  "ou-sqlx",
  "ou-testkit",
+ "ou-tls",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
@@ -3544,7 +3547,6 @@ dependencies = [
  "reqwest",
  "rustix",
  "rustls",
- "rustls-native-certs",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -3560,10 +3562,8 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
- "webpki-roots 0.26.11",
  "winsafe",
  "wmi",
- "x509-parser",
  "yaml-rust2",
 ]
 
@@ -3958,10 +3958,10 @@ dependencies = [
  "ou-schema-ir",
  "ou-sqlx",
  "ou-testkit",
+ "ou-tls",
  "ou-wire",
  "reqwest",
  "rustix",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "tempfile",
@@ -4125,7 +4125,9 @@ dependencies = [
  "chrono",
  "native-tls",
  "ou-config",
+ "ou-http-kit",
  "ou-postgres-relay",
+ "ou-resource-policy",
  "ou-sqlx",
  "ou-testkit",
  "ou-tls",
@@ -4604,6 +4606,7 @@ dependencies = [
  "ou-crypto",
  "ou-http-kit",
  "ou-runtime",
+ "ou-rustls",
  "ou-tls",
  "parking_lot",
  "rcgen",
@@ -5168,6 +5171,7 @@ version = "18.8.0"
 dependencies = [
  "ou-http-kit",
  "ou-postgres-relay",
+ "ou-rustls",
  "ou-sqlx",
  "ou-testkit",
  "ou-tls",
@@ -5175,7 +5179,6 @@ dependencies = [
  "rustls",
  "tokio",
  "tokio-rustls",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -5372,6 +5375,26 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "ou-rustls"
+version = "18.8.0"
+dependencies = [
+ "crypto-bigint",
+ "openssl",
+ "ou-connect",
+ "ou-tls",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-webpki",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "webpki-roots 0.26.11",
+ "x509-parser",
 ]
 
 [[package]]
@@ -5709,6 +5732,7 @@ name = "ou-tls"
 version = "18.8.0"
 dependencies = [
  "openssl",
+ "ou-connect",
  "ou-tls",
  "parking_lot",
  "rustls-native-certs",
@@ -7374,7 +7398,6 @@ dependencies = [
  "memchr",
  "native-tls",
  "percent-encoding",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -7385,7 +7408,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "webpki-roots 1.0.12",
 ]
 
 [[package]]

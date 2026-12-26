@@ -1,9 +1,10 @@
 //! Follows the cluster's pods: lists them once, then watches what changes.
 
-use super::api::{told, KubernetesApi};
+use super::api::KubernetesApi;
 use super::pods::{parse_pod, K8sPodSummary};
 use super::shipper::Standing;
 use super::Pace;
+use crate::trust::told;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;

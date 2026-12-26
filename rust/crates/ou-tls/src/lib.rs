@@ -5,6 +5,8 @@
 //! and reads neither a certificate of X.509 version 1 nor a Common Name. Mail servers, devices
 //! and certificate authorities people run themselves need all of them (#17370, #17371).
 //!
+//! `ou-rustls` is its twin for the agent and the command line, and has the same names.
+//!
 //! A [`Connector`] is what a client is made of: the certificates it trusts ([`Roots`]) and its
 //! [`Options`].
 
@@ -28,7 +30,8 @@ pub use blocking::{BlockingStream, Handshake, Unfinished};
 pub use connector::Connector;
 pub use error::{Alert, ChainProblem, TlsError};
 pub use identity::Identity;
-pub use name::NameMismatch;
 pub use options::{Check, Options, Version, Watcher};
 pub use roots::Roots;
 pub use stream::{Session, TlsStream};
+
+pub use ou_connect::NameMismatch;

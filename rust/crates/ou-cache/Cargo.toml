@@ -20,7 +20,7 @@ fred-socket2.workspace = true
 futures.workspace = true
 hex.workspace = true
 moka = { workspace = true, features = ["sync"] }
-native-tls.workspace = true
+native-tls = { workspace = true, features = ["openssl"] }
 ou-config.workspace = true
 # The metrics of Valkey, its lookups and its locks (the Monitor OneUptime page's).
 ou-runtime.workspace = true

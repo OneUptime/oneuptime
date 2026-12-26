@@ -1,16 +1,16 @@
 //! HTTP API client with strict same-server redirect enforcement matching
 //! `packages/CLI/Core/ApiClient.ts` (`#13728`).
 
-use crate::error::CliError;
+use crate::error::{CliError, CERTIFICATE_REFUSED};
 use crate::js_value::JsValue;
 use ou_http_kit::{
-    connecting_within, program_user_agent, through_the_proxies, with_process_roots, ProxyConfig,
-    ProxySettingError,
+    connecting_within, program_user_agent, through_the_proxies, tls_error, with_roots,
+    CertificateCheck, ProxyConfig, ProxySettingError, TrustRoots,
 };
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use serde_json::{json, Value};
-use std::sync::OnceLock;
+use std::path::Path;
 use std::time::Duration;
 use url::Url;
 
@@ -115,66 +115,42 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// batch on a slow uplink takes as long as it takes, as with Node's CLI, which set none.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// What the CLI's connections trust and how long they wait, as the environment says. Node's
+/// What the CLI's connections trust and whether they check it, as the environment says. Node's
 /// runtime trusted the certificates of the file `NODE_EXTRA_CA_CERTS` names beside its own
 /// roots, and took any certificate with `NODE_TLS_REJECT_UNAUTHORIZED=0`; so does the CLI.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ConnectionSettings {
-    /// The certificates of `NODE_EXTRA_CA_CERTS`'s file.
-    extra_roots: Vec<reqwest::Certificate>,
+    /// Mozilla's list, what this machine trusts (its store, or what `SSL_CERT_FILE` and
+    /// `SSL_CERT_DIR` name), and the certificates of `NODE_EXTRA_CA_CERTS`'s file.
+    roots: TrustRoots,
     /// `NODE_TLS_REJECT_UNAUTHORIZED=0`: no certificate is checked.
-    accept_invalid_certs: bool,
-}
-
-impl std::fmt::Debug for ConnectionSettings {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConnectionSettings")
-            .field("extra_roots", &self.extra_roots.len())
-            .field("accept_invalid_certs", &self.accept_invalid_certs)
-            .finish()
-    }
+    check: CertificateCheck,
 }
 
 impl ConnectionSettings {
     /// The settings `env` gives, and the warnings Node printed for them: a file of extra
     /// certificates that could not be read, and certificate checks turned off.
     pub fn from_env(env: &ou_config::EnvSource) -> (Self, Vec<String>) {
+        // Read once, by the environment of this process. What is wrong with its file is said
+        // below, as `env` names it too.
+        let _ = TrustRoots::trust_the_systems();
+        let mut roots = TrustRoots::of_process();
         let mut warnings = Vec::new();
-        let mut extra_roots = Vec::new();
         if let Some(path) = env.get_non_empty("NODE_EXTRA_CA_CERTS") {
-            match std::fs::read(&path) {
-                Ok(pem) => match reqwest::Certificate::from_pem_bundle(&pem) {
-                    Ok(certificates) if !certificates.is_empty() => extra_roots = certificates,
-                    Ok(_) => warnings.push(format!(
-                        "Warning: Ignoring extra certs from `{path}`, load failed: the file holds no PEM certificate."
-                    )),
-                    Err(error) => warnings.push(format!(
-                        "Warning: Ignoring extra certs from `{path}`, load failed: {error}"
-                    )),
-                },
-                Err(error) => warnings.push(format!(
-                    "Warning: Ignoring extra certs from `{path}`, load failed: {error}"
-                )),
-            }
+            warnings.extend(problem_with_extra_certificates(Path::new(&path)));
+            roots = roots.with_file(Path::new(&path)).0;
         }
         if let Some(path) = env.get_non_empty("SSL_CERT_FILE") {
-            if let Ok(pem) = std::fs::read(&path) {
-                if let Ok(certificates) = reqwest::Certificate::from_pem_bundle(&pem) {
-                    extra_roots.extend(certificates);
-                }
-            }
+            roots = roots.with_file(Path::new(&path)).0;
         }
-        let accept_invalid_certs = env.get("NODE_TLS_REJECT_UNAUTHORIZED") == Some("0");
-        if accept_invalid_certs {
+        let check = match env.get("NODE_TLS_REJECT_UNAUTHORIZED") {
+            Some("0") => CertificateCheck::Skipped,
+            _ => CertificateCheck::Required,
+        };
+        if check == CertificateCheck::Skipped {
             warnings.push("Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.".to_string());
         }
-        (
-            Self {
-                extra_roots,
-                accept_invalid_certs,
-            },
-            warnings,
-        )
+        (Self { roots, check }, warnings)
     }
 
     /// The settings of this process's own environment.
@@ -183,22 +159,22 @@ impl ConnectionSettings {
     }
 }
 
-/// Cached DER-encoded OS native CA store certificates (including `SSL_CERT_FILE` /
-/// `SSL_CERT_DIR` from the process environment via `rustls-native-certs`).
-fn native_ca_certs() -> &'static [Vec<u8>] {
-    static NATIVE_CERTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
-    NATIVE_CERTS.get_or_init(|| {
-        let loaded = rustls_native_certs::load_native_certs();
-        loaded.certs.into_iter().map(|c| c.to_vec()).collect()
-    })
+/// Why the certificates of the file at `path` are not trusted, or not all of them.
+fn problem_with_extra_certificates(path: &Path) -> Option<String> {
+    let (certificates, warning) = TrustRoots::of_pem(&[]).with_file(path);
+    let holds_none = || {
+        format!(
+            "Warning: Ignoring extra certs from `{}`, load failed: the file holds no PEM certificate.",
+            path.display()
+        )
+    };
+    warning.or_else(|| certificates.is_empty().then(holds_none))
 }
 
-/// Builds a `reqwest::Client` enforcing `sameServerRedirectsOnly` (max 10 hops), trusting
-/// Mozilla roots, OS native CA roots (`SSL_CERT_FILE`/`SSL_CERT_DIR`), process
-/// `NODE_EXTRA_CA_CERTS` (`ou_http_kit::with_process_roots`), and what `settings` names,
-/// that gives up on a connection after [`CONNECT_TIMEOUT`] and, when `answer_timeout` is
-/// given, on an answer that does not come. Its requests say that this CLI sends them, and take
-/// the proxies the environment names.
+/// Builds a `reqwest::Client` enforcing `sameServerRedirectsOnly` (max 10 hops), trusting what
+/// `settings` name, that gives up on a connection after [`CONNECT_TIMEOUT`] and, when
+/// `answer_timeout` is given, on an answer that does not come. Its requests say that this CLI
+/// sends them, and take the proxies the environment names.
 pub fn build_same_server_client(
     settings: &ConnectionSettings,
     answer_timeout: Option<Duration>,
@@ -229,27 +205,18 @@ fn same_server_client(
         }
     });
 
-    let builder = through_the_proxies(
+    let mut builder = through_the_proxies(
         ProxyConfig::of_process().outside_the_server(),
-        with_process_roots(reqwest::Client::builder()),
-    );
-    let mut builder = native_ca_certs()
-        .iter()
-        .filter_map(|der| reqwest::Certificate::from_der(der).ok())
-        .fold(builder, reqwest::ClientBuilder::add_root_certificate)
-        .redirect(policy)
-        .user_agent(program_user_agent("OneUptime-CLI", CLI_VERSION))
-        .tcp_keepalive(Duration::from_secs(60))
-        .danger_accept_invalid_certs(settings.accept_invalid_certs);
+        with_roots(reqwest::Client::builder(), settings.check, &settings.roots),
+    )
+    .redirect(policy)
+    .user_agent(program_user_agent("OneUptime-CLI", CLI_VERSION))
+    .tcp_keepalive(Duration::from_secs(60));
     builder = connecting_within(builder, CONNECT_TIMEOUT);
     if let Some(timeout) = answer_timeout {
         builder = builder.read_timeout(timeout);
     }
-    settings
-        .extra_roots
-        .iter()
-        .cloned()
-        .fold(builder, reqwest::ClientBuilder::add_root_certificate)
+    builder
 }
 
 /// Turns a `reqwest` failure into a [`CliError`] that says what the CLI was doing.
@@ -272,10 +239,17 @@ fn request_failed(error: &reqwest::Error) -> CliError {
 
 /// Why a request failed: what kind of failure it was, then the deepest cause in the chain
 /// of errors behind it, which says what the system saw (`failed to lookup address
-/// information`, `Connection refused`, `invalid peer certificate: UnknownIssuer`). Of a proxy
-/// that cannot be used, what is wrong with the setting that names it; of a redirect to another
-/// server, which one it is.
+/// information`, `Connection refused`). Why TLS failed is said with its code. Of a proxy that
+/// cannot be used, what is wrong with the setting that names it; of a redirect to another server,
+/// which one it is.
 pub fn describe_transport_error(error: &reqwest::Error) -> String {
+    if let Some(reason) = tls_error(error) {
+        let kind = match reason.is_of_certificate() {
+            true => CERTIFICATE_REFUSED,
+            false => "No TLS connection was made",
+        };
+        return format!("{kind}: {}", reason.in_full());
+    }
     let mut causes: Vec<String> = Vec::new();
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
@@ -298,9 +272,6 @@ pub fn describe_transport_error(error: &reqwest::Error) -> String {
         } else {
             "The server did not answer in time"
         }
-    } else if chain.contains("certificate") || chain.contains("tls") || chain.contains("handshake")
-    {
-        "The server's certificate was not accepted"
     } else if chain.contains("dns error") || chain.contains("lookup address") {
         "Unknown host"
     } else if chain.contains("connection refused") {
@@ -1088,7 +1059,7 @@ mod tests {
         );
         let (base, _server) = serve(slow).await?;
         let url = format!("{base}/api/slow");
-        let settings = ConnectionSettings::default();
+        let (settings, _) = ConnectionSettings::from_env(&ou_config::EnvSource::default());
 
         let impatient = build_same_server_client(&settings, Some(Duration::from_millis(100)))?;
         let err = impatient
@@ -1424,12 +1395,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let empty_pem = dir.path().join("empty.pem");
         std::fs::write(&empty_pem, "not a pem block\n")?;
-        let (settings_empty, warnings_empty) =
-            ConnectionSettings::from_env(&ou_config::EnvSource::from_pairs([(
-                "NODE_EXTRA_CA_CERTS",
-                empty_pem.to_str().ok_or("utf8")?,
-            )]));
-        assert!(format!("{settings_empty:?}").contains("extra_roots: 0"));
+        let (_, warnings_empty) = ConnectionSettings::from_env(&ou_config::EnvSource::from_pairs(
+            [("NODE_EXTRA_CA_CERTS", empty_pem.to_str().ok_or("utf8")?)],
+        ));
         assert!(
             warnings_empty
                 .iter()
@@ -1457,7 +1425,7 @@ mod tests {
     #[tokio::test]
     async fn the_cli_reaches_the_hosts_in_no_proxy_directly() -> Result<(), TestError> {
         let test = "client::tests::the_cli_reaches_the_hosts_in_no_proxy_directly";
-        let settings = ConnectionSettings::default();
+        let (settings, _) = ConnectionSettings::from_env(&ou_config::EnvSource::default());
         goes_by_no_proxy(test, || Ok(vec![same_server_client(&settings, None)])).await
     }
 
@@ -1490,7 +1458,8 @@ mod tests {
                 }
             }
         });
-        let http = with_process_roots(reqwest::Client::builder())
+        let http = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::limited(2))
             .build()?;
         let redir_err = http

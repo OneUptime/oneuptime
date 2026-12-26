@@ -3083,6 +3083,7 @@ version = "0.2.18"
 dependencies = [
  "http",
  "ou-connect",
+ "ou-rustls",
  "ou-tls",
 ]
 
@@ -3843,7 +3844,9 @@ dependencies = [
  "chrono",
  "native-tls",
  "ou-config",
+ "ou-http-kit",
  "ou-postgres-relay",
+ "ou-resource-policy",
  "ou-sqlx",
  "ou-tls",
  "serde",
@@ -4336,6 +4339,7 @@ dependencies = [
  "ou-connect",
  "ou-crypto",
  "ou-runtime",
+ "ou-rustls",
  "ou-tls",
  "parking_lot",
  "rcgen",
@@ -4347,11 +4351,9 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "tokio-rustls",
  "tower",
  "tracing",
  "url",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -4811,12 +4813,10 @@ name = "ou-postgres-relay"
 version = "18.8.0"
 dependencies = [
  "ou-http-kit",
+ "ou-rustls",
  "ou-sqlx",
  "ou-tls",
- "rustls",
  "tokio",
- "tokio-rustls",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -4993,6 +4993,23 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "ou-rustls"
+version = "18.8.0"
+dependencies = [
+ "crypto-bigint",
+ "ou-connect",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-webpki",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "webpki-roots 0.26.11",
+ "x509-parser",
 ]
 
 [[package]]
@@ -5260,6 +5277,7 @@ name = "ou-tls"
 version = "18.8.0"
 dependencies = [
  "openssl",
+ "ou-connect",
  "parking_lot",
  "rustls-native-certs",
  "thiserror",
@@ -6906,7 +6924,6 @@ dependencies = [
  "memchr",
  "native-tls",
  "percent-encoding",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -6917,7 +6934,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "webpki-roots 1.0.12",
 ]
 
 [[package]]

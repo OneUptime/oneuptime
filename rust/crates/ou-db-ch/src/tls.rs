@@ -8,12 +8,12 @@
 
 use crate::{ClickHouseConfig, ClickHouseError};
 #[cfg(not(feature = "openssl"))]
-use ou_http_kit::{with_process_roots, CertificateCheck};
+use ou_http_kit::{
+    node_tls_config_with_options, with_process_roots, CertificateCheck, TlsOptions, TrustRoots,
+};
 #[cfg(feature = "openssl")]
 use ou_tls::{Check, Connector, Identity, Options, Roots, TlsError};
 use reqwest::ClientBuilder;
-#[cfg(not(feature = "openssl"))]
-use reqwest::{Certificate, Identity};
 use std::error::Error;
 #[cfg(feature = "openssl")]
 use std::io;
@@ -78,25 +78,20 @@ pub(crate) fn with_tls(
     let Some(ca) = &config.tls_ca_pem else {
         return Ok(with_process_roots(builder));
     };
-    let authorities = Certificate::from_pem_bundle(ca.as_bytes())?;
+    let authorities = TrustRoots::of_pem(ca.as_bytes());
     if authorities.is_empty() {
         return Err(ClickHouseError::Http(
             "CLICKHOUSE_TLS_CA holds no PEM certificate".to_string(),
         ));
     }
-    let checks = CertificateCheck::of_process() == CertificateCheck::Required;
-    let builder = authorities.into_iter().fold(
-        builder
-            .danger_accept_invalid_certs(!checks)
-            .tls_built_in_root_certs(false),
-        ClientBuilder::add_root_certificate,
-    );
-    match &config.tls_client_pem {
-        Some((cert, key)) => {
-            Ok(builder.identity(Identity::from_pem(format!("{cert}\n{key}").as_bytes())?))
-        }
-        None => Ok(builder),
+    let mut options = TlsOptions::default();
+    if let Some((cert, key)) = &config.tls_client_pem {
+        options.cert_pems = vec![cert.clone()];
+        options.key_pems = vec![key.clone()];
     }
+    let check = CertificateCheck::of_process();
+    let tls = node_tls_config_with_options(check, &authorities, &options);
+    Ok(tls.map_err(ClickHouseError::Http)?.onto(builder))
 }
 
 /// A CA, a certificate it signs for `127.0.0.1` and one it signs for a

@@ -540,27 +540,17 @@ async fn collector_never_sends_its_token_to_an_api_server_the_cluster_ca_did_not
     assert_eq!(authorization, None, "the token went to the impostor");
     let error = error.ok_or("the refused API server was not reported")?;
     assert!(error.contains(&format!("{base}/api/v1/pods")), "{error}");
-    // In the words of the TLS that is compiled in: rustls in the agent, and OpenSSL as well where
-    // the server is built with it.
-    let not_signed = [
-        "invalid peer certificate",
-        "unable to verify the first certificate",
-    ];
-    let is_said = not_signed.iter().any(|words| error.contains(words));
-    assert!(is_said, "{error}");
+    assert!(error.contains("UNABLE_TO_VERIFY_LEAF_SIGNATURE"), "{error}");
     Ok(())
 }
 
 #[tokio::test]
 async fn a_cluster_ca_holding_a_broken_certificate_stops_the_collector() -> TestResult {
-    // No certificate, in the words of the TLS that is compiled in: rustls in the agent, and
-    // OpenSSL as well where the server is built with it. And one that was cut off.
-    let of_no_certificate = [
-        "invalid peer certificate",
-        "holds no certificate that can be read",
-    ];
-    let cut_off = ["invalid certificate encoding"];
-    for (body, said) in [("AAAA", &of_no_certificate[..]), ("MIIB*", &cut_off[..])] {
+    // No certificate, and one that was cut off.
+    for (body, said) in [
+        ("AAAA", "it holds a certificate that cannot be read"),
+        ("MIIB*", "it is no PEM file"),
+    ] {
         let dir = tempfile::tempdir()?;
         let ca = dir.path().join("ca.crt");
         let pem = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
@@ -581,7 +571,7 @@ async fn a_cluster_ca_holding_a_broken_certificate_stops_the_collector() -> Test
         let error = error.to_string();
         let prefix = format!("HTTP error: cannot use the cluster CA {}: ", ca.display());
         assert!(error.starts_with(&prefix), "{error}");
-        assert!(said.iter().any(|words| error.contains(words)), "{error}");
+        assert!(error.contains(said), "{error}");
     }
     Ok(())
 }

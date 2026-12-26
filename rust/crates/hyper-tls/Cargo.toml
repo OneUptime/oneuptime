@@ -23,6 +23,7 @@ tokio-native-tls = "0.3"
 tower.workspace = true
 
 [dev-dependencies]
+native-tls = { workspace = true, features = ["openssl"] }
 ou-tls = { workspace = true, features = ["testing"] }
 reqwest = { workspace = true, features = ["http2", "native-tls", "native-tls-alpn"] }
 tokio.workspace = true

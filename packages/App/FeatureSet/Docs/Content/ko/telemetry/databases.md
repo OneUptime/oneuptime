@@ -451,7 +451,7 @@ Database Agent의 `docker-compose.yml`은 **데이터베이스 AI 에이전트**
 | `ONEUPTIME_AI_DATABASE_USERNAME` | 모니터링 로그인 | AI 에이전트 전용 로그인으로, 이 둘 중 하나라도 설정되면 `DATABASE_USERNAME` / `DATABASE_PASSWORD` 대신 사용됩니다. 그대로 씁니다. Collector의 로그인과 달리 `$`를 두 번 쓰지 않습니다 |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | 그 로그인의 비밀번호. 작은따옴표로 감싸세요 |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: 에이전트가 연결하는 데이터베이스. MongoDB: 로그인의 인증 데이터베이스 |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | 컨테이너에 마운트한 PEM CA 번들(`oneuptime-database-ai-agent`의 주석 처리된 `volumes` 참조)로, `DATABASE_TLS_INSECURE=false`일 때 서버 인증서를 이것으로 검증합니다 |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | 컨테이너에 마운트한 PEM CA 번들(`oneuptime-database-ai-agent`의 주석 처리된 `volumes` 참조)로, `DATABASE_TLS_INSECURE=false`일 때 서버 인증서를 이것으로 검증합니다. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | Collector의 ID | AI 에이전트를 Collector와 다른 데이터베이스로 등록합니다. OneUptime에서의 ID 또는 `<engine>\|<address>:<port>`를 씁니다. 비워 두세요 |
 | `LOG_LEVEL` | `info` | AI 에이전트의 로그 수준: `debug`, `info`, `warn`, `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true`이면 에이전트가 이 서버의 데이터베이스를 데이터 옵저버빌리티용으로 읽을 수 있습니다. 그 밖의 값은 꺼진 상태로 둡니다 |

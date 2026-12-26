@@ -1,9 +1,9 @@
 //! Why a TLS connection was not made, or ended.
 
-use crate::name::NameMismatch;
 use openssl::error::{Error as Told, ErrorStack};
 use openssl::ssl::{Error as SslError, ErrorCode};
 use openssl::x509::X509VerifyResult;
+use ou_connect::NameMismatch;
 use std::ffi::c_int;
 use std::fmt;
 use std::io;
@@ -168,6 +168,16 @@ impl TlsError {
         matches!(self, Self::Certificate(_) | Self::Name(_) | Self::NoName(_))
     }
 
+    /// Whether the server's certificate was refused because nobody trusted signed it.
+    pub fn is_of_unknown_signer(&self) -> bool {
+        matches!(self, Self::Certificate(problem) if problem.is_of_signer())
+    }
+
+    /// Whether it was refused for its dates, or for those of an authority's.
+    pub fn is_of_dates(&self) -> bool {
+        matches!(self, Self::Certificate(problem) if problem.is_of_time())
+    }
+
     /// Whether the server refused the client for its certificate, or because it showed none
     /// (RFC 8446, 6.2). With TLS 1.3 it says so only once the connection stands.
     pub fn is_of_clients_certificate(&self) -> bool {
@@ -302,10 +312,13 @@ pub struct ChainProblem {
 }
 
 // OpenSSL's numbers for what it finds wrong with certificates (`X509_V_ERR_...`).
+const ISSUER_NOT_FOUND: c_int = 2;
 const NOT_YET_VALID: c_int = 9;
 const EXPIRED: c_int = 10;
 const BAD_NOT_BEFORE: c_int = 13;
 const BAD_NOT_AFTER: c_int = 14;
+const SELF_SIGNED: c_int = 18;
+const SELF_SIGNED_IN_CHAIN: c_int = 19;
 const ISSUER_UNKNOWN: c_int = 20;
 const FIRST_UNVERIFIED: c_int = 21;
 const INVALID_PURPOSE: c_int = 26;
@@ -317,7 +330,7 @@ const UNSPECIFIED: &str = "UNSPECIFIED";
 
 /// The codes Node had (`error.code`), which are OpenSSL's names.
 const CODES: [(c_int, &str); 20] = [
-    (2, "UNABLE_TO_GET_ISSUER_CERT"),
+    (ISSUER_NOT_FOUND, "UNABLE_TO_GET_ISSUER_CERT"),
     (4, "UNABLE_TO_DECRYPT_CERT_SIGNATURE"),
     (6, "UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY"),
     (7, "CERT_SIGNATURE_FAILURE"),
@@ -326,8 +339,8 @@ const CODES: [(c_int, &str); 20] = [
     (BAD_NOT_BEFORE, "ERROR_IN_CERT_NOT_BEFORE_FIELD"),
     (BAD_NOT_AFTER, "ERROR_IN_CERT_NOT_AFTER_FIELD"),
     (17, "OUT_OF_MEM"),
-    (18, "DEPTH_ZERO_SELF_SIGNED_CERT"),
-    (19, "SELF_SIGNED_CERT_IN_CHAIN"),
+    (SELF_SIGNED, "DEPTH_ZERO_SELF_SIGNED_CERT"),
+    (SELF_SIGNED_IN_CHAIN, "SELF_SIGNED_CERT_IN_CHAIN"),
     (ISSUER_UNKNOWN, "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"),
     (FIRST_UNVERIFIED, "UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
     (22, "CERT_CHAIN_TOO_LONG"),
@@ -387,6 +400,19 @@ impl ChainProblem {
     /// Whether nothing trusted signed the certificate it is about.
     pub(crate) fn is_unknown_issuer(self) -> bool {
         self.number == ISSUER_UNKNOWN
+    }
+
+    /// The same, in all the ways OpenSSL says it: the certificates shown end in one that signs
+    /// itself, or in one whose signer is not known.
+    fn is_of_signer(self) -> bool {
+        [
+            ISSUER_NOT_FOUND,
+            SELF_SIGNED,
+            SELF_SIGNED_IN_CHAIN,
+            ISSUER_UNKNOWN,
+            FIRST_UNVERIFIED,
+        ]
+        .contains(&self.number)
     }
 
     /// Whether it is about a CA's certificate, and its words do not say so.

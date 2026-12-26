@@ -1,6 +1,6 @@
 [package]
 name = "ou-connect"
-description = "Connecting to a server that has several addresses"
+description = "Connecting to a server that has several addresses, and whether its certificate names it"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

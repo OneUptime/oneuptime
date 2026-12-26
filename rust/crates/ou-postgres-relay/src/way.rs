@@ -1,15 +1,11 @@
 //! The way to a server, as the driver's options describe it.
 
-#[cfg(feature = "openssl")]
-mod on_openssl;
-#[cfg(not(feature = "openssl"))]
-mod on_rustls;
-
-#[cfg(feature = "openssl")]
-use on_openssl as library;
-#[cfg(not(feature = "openssl"))]
-use on_rustls as library;
+use library::{Check, Connector, Identity, Options, Roots, TlsError};
 use ou_http_kit::connect_to_one_of;
+#[cfg(not(feature = "openssl"))]
+use ou_rustls as library;
+#[cfg(feature = "openssl")]
+use ou_tls as library;
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx::ConnectOptions;
 use std::error::Error;
@@ -65,7 +61,9 @@ pub(crate) async fn to_server(
             )))
         }
     }
-    library::connect(way.tls(mode).await?, host, server).await
+    let connector = way.tls(mode).await?;
+    let connection = connector.connect(host, server).await.map_err(tls_error)?;
+    Ok(Box::new(connection))
 }
 
 fn tls_error(error: impl Into<Box<dyn Error + Send + Sync>>) -> sqlx::Error {
@@ -75,9 +73,9 @@ fn tls_error(error: impl Into<Box<dyn Error + Send + Sync>>) -> sqlx::Error {
 /// `error`, which ended a connection to a server, as one of TLS where it is. With TLS 1.3 a
 /// server says what it has against the client's certificate only after the handshake.
 pub(crate) fn broken(error: io::Error) -> sqlx::Error {
-    match library::is_of_tls(&error) {
-        true => tls_error(error),
-        false => error.into(),
+    match TlsError::of(&error) {
+        Some(_) => tls_error(error),
+        None => error.into(),
     }
 }
 
@@ -113,49 +111,41 @@ impl Way {
         }
     }
 
-    /// The TLS that `mode` asks for, its files read.
-    async fn tls(&self, mode: PgSslMode) -> Result<Tls, sqlx::Error> {
+    /// The TLS that `mode` asks for, its files read. The authorities that are given are trusted
+    /// alone, as Node did; without them, this process's are.
+    async fn tls(&self, mode: PgSslMode) -> Result<Connector, sqlx::Error> {
         let check = match mode {
-            PgSslMode::VerifyFull => Check::Name,
-            PgSslMode::VerifyCa => Check::Signature,
-            _ => Check::Nothing,
+            PgSslMode::VerifyFull => Check::Required,
+            PgSslMode::VerifyCa => Check::ChainOnly,
+            _ => Check::Skipped,
         };
-        Ok(Tls {
-            authorities: match self.authorities.as_deref() {
-                Some(authorities) if check != Check::Nothing => Some(pem(authorities).await?),
-                _ => None,
-            },
-            client: match (&self.certificate, &self.key) {
-                (Some(certificate), Some(key)) => Some((pem(certificate).await?, pem(key).await?)),
-                (None, None) => None,
-                _ => {
-                    return Err(sqlx::Error::Configuration(
-                        "user auth key and certs must be given together".into(),
-                    ))
-                }
-            },
+        let roots = match self.authorities.as_deref() {
+            Some(authorities) if check != Check::Skipped => Roots::of_pem(&pem(authorities).await?),
+            _ => Roots::of_process(),
+        };
+        if roots.is_empty() {
+            let reason = "the CA given holds no certificate that can be read".to_string();
+            return Err(tls_error(TlsError::Setup(reason)));
+        }
+        let identity = match (&self.certificate, &self.key) {
+            (Some(certificate), Some(key)) => {
+                let (certificate, key) = (pem(certificate).await?, pem(key).await?);
+                Some(Identity::from_pem(&certificate, &key, None).map_err(tls_error)?)
+            }
+            (None, None) => None,
+            _ => {
+                return Err(sqlx::Error::Configuration(
+                    "user auth key and certs must be given together".into(),
+                ))
+            }
+        };
+        let options = Options {
             check,
-        })
+            identity,
+            ..Options::default()
+        };
+        Connector::new(&roots, options).map_err(tls_error)
     }
-}
-
-/// How far the certificate a server shows is checked. It has to hold the certificate's key in any
-/// case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Check {
-    Nothing,
-    /// Somebody trusted has to have signed it.
-    Signature,
-    /// And it has to be for the host the options name.
-    Name,
-}
-
-/// What the TLS of a connection is made with, each certificate and key in PEM.
-struct Tls {
-    check: Check,
-    authorities: Option<Vec<u8>>,
-    /// The client's own certificate, and its key.
-    client: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 /// The text an option for certificates or keys holds, or that of the file it names.

@@ -451,7 +451,7 @@ Database Agent の `docker-compose.yml` は **データベース AI エージェ
 | `ONEUPTIME_AI_DATABASE_USERNAME` | 監視用ログイン | AI エージェント専用のログイン。この二つのどちらかが設定されている場合、`DATABASE_USERNAME` / `DATABASE_PASSWORD` の代わりに使われます。そのまま書きます。Collector のログインと違い、`$` は二重にしません |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | そのログインのパスワード。単一引用符で囲みます |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: エージェントが接続するデータベース。MongoDB: ログインの認証データベース |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | コンテナーにマウントした PEM 形式の CA バンドル (`oneuptime-database-ai-agent` のコメントアウトされた `volumes` を参照)。`DATABASE_TLS_INSECURE=false` のとき、サーバーの証明書をこれで検証します |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | コンテナーにマウントした PEM 形式の CA バンドル (`oneuptime-database-ai-agent` のコメントアウトされた `volumes` を参照)。`DATABASE_TLS_INSECURE=false` のとき、サーバーの証明書をこれで検証します。 It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | Collector の ID | AI エージェントを Collector とは別のデータベースとして登録します。OneUptime での ID または `<engine>\|<address>:<port>` を指定します。空のままにしてください |
 | `LOG_LEVEL` | `info` | AI エージェントのログレベル: `debug`、`info`、`warn`、`error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` でエージェントがこのサーバーのデータベースをデータオブザーバビリティ用に読み取れるようになります。それ以外の値ではオフのままです |

@@ -5,7 +5,9 @@
 use std::io::ErrorKind;
 use std::time::Duration;
 
-use ou_http_kit::{causes, tls_failure_code};
+use ou_http_kit::{
+    causes, through_the_outbound_proxy, tls_failure_code, with_roots, CertificateCheck, TrustRoots,
+};
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 
@@ -88,23 +90,19 @@ async fn exchange_inner(request: &Request, accept_invalid_certs: bool) -> Result
     // A CA of its own is trusted alone, as Node's `ca` is: neither the web
     // PKI's roots nor NODE_EXTRA_CA_CERTS's certificates. Without one, this
     // process's roots are.
-    let mut client = match &request.ca {
-        Some(_) => ou_http_kit::through_the_outbound_proxy(
-            reqwest::Client::builder().tls_built_in_root_certs(false),
-        ),
-        None => ou_http_kit::trusting_process_roots(reqwest::Client::builder()),
-    }
-    .redirect(Policy::none())
-    .timeout(request.timeout);
-    if accept_invalid_certs {
-        client = client.danger_accept_invalid_certs(true);
-    }
-    if let Some(ca) = &request.ca {
-        for ca in reqwest::Certificate::from_pem_bundle(ca.as_bytes()).map_err(NoAnswer::Failed)? {
-            client = client.add_root_certificate(ca);
-        }
-    }
-    let client = client.build().map_err(NoAnswer::Failed)?;
+    let roots = match &request.ca {
+        Some(ca) => TrustRoots::of_pem(ca.as_bytes()),
+        None => TrustRoots::of_process(),
+    };
+    let check = match accept_invalid_certs {
+        true => CertificateCheck::Skipped,
+        false => CertificateCheck::of_process(),
+    };
+    let client = through_the_outbound_proxy(with_roots(reqwest::Client::builder(), check, &roots))
+        .redirect(Policy::none())
+        .timeout(request.timeout)
+        .build()
+        .map_err(NoAnswer::Failed)?;
     let mut builder = client.request(request.method.clone(), &request.url);
     let host = ("Host".to_string(), request.host.clone());
     for (name, value) in std::iter::once(&host).chain(&request.headers) {

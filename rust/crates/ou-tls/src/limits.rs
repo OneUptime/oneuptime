@@ -8,9 +8,9 @@
 
 use crate::der;
 use crate::error::ChainProblem;
-use crate::name::is_for;
 use openssl::stack::StackRef;
 use openssl::x509::{X509Ref, X509};
+use ou_connect::is_for;
 
 /// The DNS names an authority may sign for, all where none is given, and those it may not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
