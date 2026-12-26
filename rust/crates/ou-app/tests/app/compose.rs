@@ -956,6 +956,9 @@ async fn the_all_role_mounts_what_has_real_stores_on_its_stack() -> TestResult {
     assert_eq!(telemetry_queue.status, 200, "{}", telemetry_queue.body);
     let sm_upload = post_json(router, "/source-maps/v1/upload", &json!({}), &unknown_token).await?;
     assert_eq!(sm_upload.status, 401, "{}", sm_upload.body);
+    // MQTT over WebSocket is there, and wants a WebSocket.
+    let mqtt = get(router, "/mqtt", &[]).await?;
+    assert_eq!(mqtt.status, 400, "{}", mqtt.body);
     // The live updates' socket opens a session, as engine.io's polling does.
     let socket = get(router, "/realtime/socket/?EIO=4&transport=polling", &[]).await?;
     assert_eq!(socket.status, 200, "{}", socket.body);
@@ -1153,7 +1156,7 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
     // root, as Node's App does before any feature set; the workers' own path
     // is the Workers feature set's.
     let ingest = compose(
-        &services.env(&[("APP_ROLE", "ingest")]),
+        &services.env(&[("APP_ROLE", "ingest"), ("MQTT_INGEST_ENABLED", "false")]),
         files.path(),
         Vec::new(),
     )
@@ -1167,6 +1170,10 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
     assert!(size.json()?["queueSize"].is_u64(), "{}", size.body);
     let workers_size = get(&ingest.router, "/worker/metrics/queue-size", &[]).await?;
     assert_eq!(workers_size.status, 404, "{}", workers_size.body);
+    // MQTT is switched off here, over WebSocket too.
+    let mqtt = get(&ingest.router, "/mqtt", &[]).await?;
+    assert_eq!(mqtt.status, 404, "{}", mqtt.body);
+    assert_eq!(mqtt.json()?, json!({"message": "Page not found - /mqtt"}));
     Ok(())
 }
 
