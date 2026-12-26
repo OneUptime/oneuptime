@@ -67,9 +67,8 @@ pub const MAX_GLOBAL_RUNNER_LOG_LINES: usize = 500;
 /// Maximum decompressed JSON body size accepted on Runner and AI agent ingest routes (50 MiB,
 /// matching Node's `RequestBodyLimit.ts` and `GzipRequestBodyMiddleware`).
 pub const MAX_INGEST_DECOMPRESSED_BODY_BYTES: usize = 50 * 1024 * 1024;
-/// How long an online AI agent may send nothing before another registration
-/// takes its place, as a refused registration tells it (Node's
-/// `KUBERNETES_AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS` and
+/// How long an online AI agent may send nothing, once another one was refused its place, before
+/// that one takes it (Node's `KUBERNETES_AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS` and
 /// `RESOURCE_AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS`).
 pub(super) const AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS: u64 = 40;
 /// Longest a `claim-next-job` long-poll may wait for a pending job (`AgentClaimLongPoll.ts`).
@@ -80,8 +79,6 @@ pub(super) const CLAIM_LONG_POLL_SLICE: Duration = Duration::from_millis(100);
 pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
 /// Longest text read as an address (Node's `MAX_IP_CANDIDATE_LENGTH`, ClientIp.ts).
 pub(super) const MAX_IP_CANDIDATE_LENGTH: usize = 64;
-/// Default `Retry-After` seconds when registration is refused due to live previous instance or AI agent.
-pub const REGISTRATION_REFUSAL_RETRY_AFTER_SECS: u64 = 30;
 /// When a Kubernetes AI agent refused because its cluster's previous in-cluster Runner is online
 /// tries again (`KUBERNETES_AI_AGENT_REGISTRATION_RETRY_AFTER_SECONDS`): it clears within seconds
 /// on a helm upgrade.
