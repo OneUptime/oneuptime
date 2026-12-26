@@ -177,6 +177,8 @@ pub(super) async fn code_fix_alive(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
+    // A Runner that OneUptime refused a heartbeat asks whether it has an AI agent's ID and key.
+    let agent_kind = agent.as_ref().map(|identity| identity.source);
     let now = Utc::now();
     let agent_id = match agent.as_ref() {
         Some(identity) => {
@@ -203,7 +205,8 @@ pub(super) async fn code_fix_alive(
     };
     Ok(Json(json!({
         "status": "ok",
-        "aiAgentId": agent_id
+        "aiAgentId": agent_id,
+        "agentKind": agent_kind
     })))
 }
 
