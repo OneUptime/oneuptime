@@ -54,6 +54,7 @@ rust/crates/ou-auth/src/pg_store/sso_private.rs
   pg_end_private_session: UPDATE {} - the sessions of private users have no workflows
   pg_revoke_all_private_sessions: UPDATE {sessions} - the sessions of private users have no workflows
   pg_revoke_private_session: UPDATE {} - the sessions of private users have no workflows
+  pg_create_private_session: INSERT {sessions} - the sessions of private users have no workflows
 
 rust/crates/ou-base-api/src/pg_auth/api_keys.rs
   replace_hash: UPDATE {table} - Node: RehashOnUse.replaceHash, raw SQL
