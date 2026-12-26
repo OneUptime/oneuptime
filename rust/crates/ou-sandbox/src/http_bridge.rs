@@ -9,9 +9,11 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use ou_config::js_json;
 use ou_http_kit::{
-    given_up_after, BodyBudget, BodyMemory, CertificateCheck, OutboundTarget, PinnedRequest,
-    PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions, TrustRoots,
+    given_up_after, script_fields, BodyBudget, BodyMemory, CertificateCheck, FormTooLarge,
+    MultipartForm, OutboundTarget, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
+    TlsOptions, TrustRoots,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -23,7 +25,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use url::Url;
+use url::{form_urlencoded, Url};
 
 /// Maximum cumulative HTTP request bytes per sandbox execution (`10 MiB`).
 pub const MAX_HTTP_REQUEST_BYTES: usize = 10 * 1024 * 1024;
@@ -991,51 +993,29 @@ fn value_to_header_string(val: &Value) -> Option<String> {
     }
 }
 
-/// What the `params` of an axios config add to its address, in the bracket notation of axios 1.x
-/// (`ids[]=1&ids[]=2`, `filter[status]=open`, `#14459` Finding 3). Counted in `budget`.
-pub(crate) fn query_of_config(
-    config: Option<&Map<String, Value>>,
+/// What the `params` of an axios config add to its address, with the names that axios gives the
+/// values of a list or an object (`ids[]=1&ids[]=2`, `filter[status]=open`). Counted in `budget`.
+pub(crate) fn query_of_params(
+    params: Option<&js_json::JsValue>,
     budget: &HttpBudgetTracker,
 ) -> Result<Vec<(String, String)>, SandboxError> {
     let mut query = Vec::new();
-    let params = config.and_then(|config| config.get("params")?.as_object());
-    for (name, value) in params.into_iter().flatten() {
-        flatten_query_param(&mut name.clone(), value, budget, &mut query)?;
+    let mut add = |name: &str, value: &str| {
+        budget.send_field(name, value)?;
+        query.push((name.to_string(), value.to_string()));
+        Ok::<_, SandboxError>(())
+    };
+    match params {
+        // The text of a `URLSearchParams`.
+        Some(js_json::JsValue::String(params)) => {
+            for (name, value) in form_urlencoded::parse(params.as_bytes()) {
+                add(&name, &value)?;
+            }
+        }
+        Some(params) => script_fields(params, add)?,
+        None => {}
     }
     Ok(query)
-}
-
-/// Adds the values of `value` to `query`, each under `name` and its own way in `value`.
-fn flatten_query_param(
-    name: &mut String,
-    value: &Value,
-    budget: &HttpBudgetTracker,
-    query: &mut Vec<(String, String)>,
-) -> Result<(), SandboxError> {
-    let outer = name.len();
-    match value {
-        Value::Null => {}
-        Value::Array(items) => {
-            name.push_str("[]");
-            for item in items {
-                flatten_query_param(name, item, budget, query)?;
-            }
-        }
-        Value::Object(map) => {
-            for (key, item) in map {
-                name.extend(["[", key, "]"]);
-                flatten_query_param(name, item, budget, query)?;
-                name.truncate(outer);
-            }
-        }
-        Value::String(_) | Value::Number(_) | Value::Bool(_) => {
-            let text = value_to_header_string(value).unwrap_or_default();
-            budget.send_field(name, &text)?;
-            query.push((name.clone(), text));
-        }
-    }
-    name.truncate(outer);
-    Ok(())
 }
 
 /// A number as Node's range errors print it: an integer past 2^32 with its
@@ -1277,13 +1257,25 @@ impl HttpBudgetTracker {
     /// object goes with each value in it. The fields of the run's requests may hold as much
     /// together as what the script gives for them.
     pub(crate) fn send_field(&self, name: &str, value: &str) -> Result<(), SandboxError> {
-        if self.fields.take(name.len().saturating_add(value.len())) {
-            return Ok(());
-        }
-        Err(SandboxError::HttpError(format!(
+        let length = name.len().saturating_add(value.len());
+        (self.fields.take(length).then_some(())).ok_or_else(|| self.too_many_fields())
+    }
+
+    /// Counts a multipart form as [`Self::send_field`] counts a field.
+    pub(crate) fn send_form(
+        &self,
+        form: Result<MultipartForm<Vec<u8>>, FormTooLarge>,
+    ) -> Result<MultipartForm<Vec<u8>>, SandboxError> {
+        form.ok()
+            .filter(|form| self.fields.take(form.body.len()))
+            .ok_or_else(|| self.too_many_fields())
+    }
+
+    fn too_many_fields(&self) -> SandboxError {
+        SandboxError::HttpError(format!(
             "The params and forms of a script's requests may hold {} MB together. The name of a list or an object is sent again with each value in it.",
             self.max_request_bytes / (1024 * 1024)
-        )))
+        ))
     }
 
     /// What the run's answers may still bring together.
@@ -1416,18 +1408,18 @@ mod tests {
         assert!(try_as_byte_vec(&[]).is_none());
         assert!(try_as_byte_vec(&[json!(256)]).is_none());
 
-        let config = json!({ "params": {
-            "filter": [{ "k": "v" }, [1, 2], "s", null, true],
-        }});
-        let query = query_of_config(config.as_object(), &HttpBudgetTracker::default())?;
+        // The names axios 1.20.0 gives them: of a list that holds a list or an object, each
+        // value's place is told.
+        let params = json!({ "filter": [{ "k": "v" }, [1, 2], "s", null, true] });
+        let query = query_of_params(Some(&params.into()), &HttpBudgetTracker::default())?;
         assert_eq!(
             query,
             vec![
-                ("filter[][k]".to_string(), "v".to_string()),
-                ("filter[][]".to_string(), "1".to_string()),
-                ("filter[][]".to_string(), "2".to_string()),
-                ("filter[]".to_string(), "s".to_string()),
-                ("filter[]".to_string(), "true".to_string()),
+                ("filter[0][k]".to_string(), "v".to_string()),
+                ("filter[1][0]".to_string(), "1".to_string()),
+                ("filter[1][1]".to_string(), "2".to_string()),
+                ("filter[2]".to_string(), "s".to_string()),
+                ("filter[4]".to_string(), "true".to_string()),
             ]
         );
         Ok(())

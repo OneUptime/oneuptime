@@ -7,11 +7,12 @@ use super::read_json;
 use crate::error::SandboxError;
 use crate::host::HostRuntime;
 use crate::http_bridge::{
-    json_is_truthy, query_of_config, refusal_of, resolve_request_target, validate_and_strip_config,
+    json_is_truthy, query_of_params, refusal_of, resolve_request_target, validate_and_strip_config,
     HttpBridgeAnswer, HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, HttpCallSize,
     InFlightHttpGuard, SanitizedAxiosConfig, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
 };
-use ou_config::js_json::{self, js_to_string, JsObject, JsValue};
+use ou_config::js_json::{self, JsObject, JsValue};
+use ou_http_kit::{multipart_form_of_script, script_fields};
 use ou_js_engine::Answer;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
@@ -47,7 +48,6 @@ const FIRST_LINE_ONLY_HEADERS: [&str; 18] = [
 const METHOD_IS_NO_TEXT: &str = "(utils$1.getSafeProp(...) || utils$1.getSafeProp(...) || \"get\").toLowerCase is not a function";
 const FORM: &str = "application/x-www-form-urlencoded";
 const MULTIPART: &str = "multipart/form-data";
-const BOUNDARY: &str = "----OneUptimeFormBoundary7MA4YWxkTrZu0gW";
 
 fn refused(message: &str) -> SandboxError {
     SandboxError::HttpError(message.to_string())
@@ -75,6 +75,8 @@ pub(super) struct Terms {
 /// The data of a request, as the script gave it.
 enum Data<'a> {
     Bytes(&'a [u8]),
+    /// A form that the script has written itself, with `URLSearchParams`.
+    Form(&'a [u8]),
     /// In JSON.
     Json(Cow<'a, str>),
 }
@@ -88,6 +90,7 @@ pub(super) fn prepared(given: Given<'_>, host: &HostRuntime) -> Result<Prepared,
     let (data_at, config_at) = if has_body { (4, 5) } else { (5, 4) };
     let data = (!given.bytes(data_at).is_empty()).then(|| match &*given.text(6) {
         "bytes" => Data::Bytes(given.bytes(data_at)),
+        "form" => Data::Form(given.bytes(data_at)),
         _ => Data::Json(given.text(data_at)),
     });
 
@@ -98,7 +101,11 @@ pub(super) fn prepared(given: Given<'_>, host: &HostRuntime) -> Result<Prepared,
     );
     let config_bytes = config.len();
     let is_read = (1..=MAX_HTTP_REQUEST_BYTES + MAX_HTTP_CONFIG_BYTES).contains(&config_bytes);
-    let config = is_read.then(|| object_in(&config, host)).transpose()?;
+    let config = is_read.then(|| value_in(&config, host)).transpose()?;
+    let config = config.and_then(|config| match config {
+        JsValue::Object(fields) => Some(fields),
+        _ => None,
+    });
     let (own_data, config) = without_data(config);
     let size = if has_body {
         HttpCallSize::WithBody {
@@ -119,12 +126,17 @@ pub(super) fn prepared(given: Given<'_>, host: &HostRuntime) -> Result<Prepared,
     };
     let in_flight = host.http_budget.reserve_request(size)?;
 
+    // In the script's order, which the map below does not keep.
+    let params = match &config {
+        JsValue::Object(fields) => fields.get("params").cloned(),
+        _ => None,
+    };
     let config = Value::from(config);
     let config = config.as_object();
     let mut sanitized = validate_and_strip_config(config)?;
     let (address, mut target) = resolve_request_target(&method, url.as_deref(), config)?;
     let answer_config = answer_config(&method, config, &target, &sanitized);
-    let query = query_of_config(config, &host.http_budget)?;
+    let query = query_of_params(params.as_ref(), &host.http_budget)?;
     let address = if query.is_empty() {
         address
     } else {
@@ -236,17 +248,24 @@ fn body_of(
     let body = match data {
         None => None,
         Some(Data::Bytes(bytes)) => Some(bytes.to_vec()),
+        Some(Data::Form(form)) => {
+            if content_type.is_none() {
+                let value = format!("{FORM};charset=utf-8");
+                headers.insert("content-type".to_string(), value);
+            }
+            Some(form.to_vec())
+        }
         Some(Data::Json(json)) if json.starts_with(['{', '[']) => {
-            if json.starts_with('{') && is_named(FORM) {
+            if is_named(FORM) {
                 Some(form_of(&json, host)?)
-            } else if json.starts_with('{') && is_named(MULTIPART) {
-                if let Some((name, value)) = &content_type {
-                    if !value.to_ascii_lowercase().contains("boundary=") {
-                        let value = format!("{MULTIPART}; boundary={BOUNDARY}");
-                        headers.insert(name.clone(), value);
-                    }
+            } else if is_named(MULTIPART) {
+                let form = multipart_form_of_script(&value_in(&json, host)?);
+                let form = host.http_budget.send_form(form)?;
+                // The one that the script gave names no boundary, or not the form's.
+                if let Some((name, _)) = content_type {
+                    headers.insert(name, form.content_type);
                 }
-                Some(multipart_of(&json, host)?)
+                Some(form.body)
             } else {
                 if content_type.is_none() {
                     headers.insert("content-type".to_string(), "application/json".to_string());
@@ -281,89 +300,20 @@ fn body_of(
     Ok(body)
 }
 
-/// An object that the script gave, in JSON.
-fn object_in(json: &str, host: &HostRuntime) -> Result<JsObject, SandboxError> {
-    match read_json(json, &host.memory)? {
-        Some(JsValue::Object(fields)) => Ok(fields),
-        Some(_) => Ok(JsObject::new()),
-        // It nests too deep.
-        None => Err(refused("Maximum call stack size exceeded")),
-    }
+/// A value that the script gave, in JSON.
+fn value_in(json: &str, host: &HostRuntime) -> Result<JsValue, SandboxError> {
+    // One that is not read nests too deep.
+    read_json(json, &host.memory)?.ok_or_else(|| refused("Maximum call stack size exceeded"))
 }
 
 fn form_of(json: &str, host: &HostRuntime) -> Result<Vec<u8>, SandboxError> {
     let mut form = form_urlencoded::Serializer::new(String::new());
-    for (mut name, value) in object_in(json, host)? {
-        add_to_form(&mut form, &mut name, &value, &host.http_budget)?;
-    }
+    script_fields(&value_in(json, host)?, |name, value| {
+        host.http_budget.send_field(name, value)?;
+        form.append_pair(name, value);
+        Ok::<_, SandboxError>(())
+    })?;
     Ok(form.finish().into_bytes())
-}
-
-/// Adds a field to a form as axios names it: `items[]=1`, `person[name]=Ada`.
-fn add_to_form(
-    form: &mut form_urlencoded::Serializer<'_, String>,
-    name: &mut String,
-    value: &JsValue,
-    budget: &HttpBudgetTracker,
-) -> Result<(), SandboxError> {
-    let outer = name.len();
-    match value {
-        JsValue::Array(items) => {
-            name.push_str("[]");
-            for item in items {
-                add_to_form(form, name, item, budget)?;
-            }
-        }
-        JsValue::Object(object) => {
-            for (key, item) in object.iter() {
-                name.extend(["[", &key, "]"]);
-                add_to_form(form, name, item, budget)?;
-                name.truncate(outer);
-            }
-        }
-        value => {
-            let text = match value {
-                JsValue::Null => String::new(),
-                value => js_to_string(value),
-            };
-            budget.send_field(name, &text)?;
-            form.append_pair(name, &text);
-        }
-    }
-    name.truncate(outer);
-    Ok(())
-}
-
-fn multipart_of(json: &str, host: &HostRuntime) -> Result<Vec<u8>, SandboxError> {
-    let mut body = Vec::new();
-    for (name, value) in object_in(json, host)? {
-        body.extend_from_slice(
-            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n")
-                .as_bytes(),
-        );
-        match bytes_in(&value) {
-            Some(bytes) => body.extend_from_slice(&bytes),
-            None => body.extend_from_slice(js_to_string(&value).as_bytes()),
-        }
-        body.extend_from_slice(b"\r\n");
-    }
-    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
-    Ok(body)
-}
-
-/// The bytes of a value that was bytes in the script: `{"type":"Buffer","data":[104,105]}`.
-fn bytes_in(value: &JsValue) -> Option<Vec<u8>> {
-    let object = value.as_object()?;
-    if object.len() != 2 || object.get("type")?.as_str() != Some("Buffer") {
-        return None;
-    }
-    let bytes = object.get("data")?.as_array()?.iter();
-    bytes
-        .map(|byte| match byte {
-            JsValue::Number(byte) => Some(*byte as u8),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The `config` that a response and its error have.
