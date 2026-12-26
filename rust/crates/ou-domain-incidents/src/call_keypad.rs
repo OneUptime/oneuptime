@@ -656,15 +656,12 @@ async fn pass_on_from_call(
         .get_execution_log(&item.execution_log_id)
         .await?
         .map_or("page", |run| record_noun(run.record_kind));
-    let timezone = state.oncall_store.timezone_of(&item.user_id).await?;
+    let listener = state.oncall_store.reader_of(&item.user_id).await?;
     let outcome = state
         .escalation_engine
         .pass_on_page(&item.execution_log_id, &item.user_id, None, Some(&item.id))
         .await?;
-    let reader = PassOnReader {
-        timezone: timezone.as_deref(),
-        now: state.clock.now(),
-    };
+    let reader = PassOnReader::new(&listener, state.clock.now());
     Ok(match outcome.result.filter(|_| outcome.passed_on) {
         Some(result) => call_answer_escalated(translator, noun, &result, reader),
         None => call_answer_not_escalated(

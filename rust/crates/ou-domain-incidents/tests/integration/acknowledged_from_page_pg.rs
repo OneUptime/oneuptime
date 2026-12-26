@@ -15,9 +15,7 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::call_keypad::{DomainKeypadAnswers, NOTIFICATION_ACKNOWLEDGED_MESSAGE};
-use ou_domain_incidents::custom_channel_actions::{
-    act, CustomChannelActionResult, CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
-};
+use ou_domain_incidents::custom_channel_actions::CustomChannelActionResult;
 use ou_domain_incidents::domain_jobs::check_sla_breaches;
 use ou_domain_incidents::link_pages::handle_acknowledge_post;
 use ou_domain_incidents::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
@@ -137,7 +135,11 @@ async fn answer(w: &OnCallWorld, way: Way, kind: Kind, record: Uuid, person: Uui
             assert_eq!(answered, json!({ "acknowledged": 1 }));
             Ok(())
         }
-        Way::CustomChannel => press_custom_channel(w, page).await,
+        Way::CustomChannel => {
+            let answered = w.press_in_custom_channel(page, "acknowledge").await?;
+            assert_eq!(answered.result, CustomChannelActionResult::Acknowledged);
+            Ok(())
+        }
         Way::Slack => press_in_slack(w, person, acknowledge_action(kind), record).await,
         Way::Teams => press_in_teams(w, person, acknowledge_action(kind), record).await,
     }
@@ -158,32 +160,6 @@ async fn press_link(w: &OnCallWorld, page: Uuid, is_push: bool) -> TestResult {
         let body: Value = serde_json::from_slice(&body)?;
         assert_eq!(body["acknowledged"], true, "{body}");
     }
-    Ok(())
-}
-
-/// The page went out on a custom channel, whose link is pressed.
-async fn press_custom_channel(w: &OnCallWorld, page: Uuid) -> TestResult {
-    sqlx::query(
-        r#"WITH channel AS (
-               INSERT INTO "CustomNotificationChannel" ("version", "name", "webhookUrl", "secret")
-               VALUES (1, 'Pager', 'https://pager.example.com/hook', 'secret') RETURNING "_id")
-           UPDATE "UserOnCallLogTimeline"
-           SET "customNotificationChannelId" = (SELECT "_id" FROM channel)
-           WHERE "_id" = $1"#,
-    )
-    .bind(page)
-    .execute(&w.pool)
-    .await?;
-    let token = ou_crypto::sign_hs256_jwt(
-        &json!({
-            "purpose": CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
-            "notification": page,
-            "exp": Utc::now().timestamp() + 3600,
-        }),
-        SECRET,
-    )?;
-    let answered = act(&w.state(), &page.to_string(), "acknowledge", Some(&token)).await?;
-    assert_eq!(answered.result, CustomChannelActionResult::Acknowledged);
     Ok(())
 }
 

@@ -105,6 +105,7 @@ fn wave11_who_is_told_channels_keypad_names_and_paging_feed_direct_page_variants
         };
         let reader = PassOnReader {
             timezone: None,
+            clock_format: None,
             now: Utc::now(),
         };
         assert_eq!(

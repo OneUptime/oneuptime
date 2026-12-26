@@ -480,6 +480,8 @@ pub struct CalendarFeedFacts {
     pub owner_exists: bool,
     /// The zone they chose.
     pub owner_timezone: Option<String>,
+    /// The clock they chose ("12-hour").
+    pub owner_clock_format: Option<String>,
     /// Whether the feed's project still exists.
     pub project_exists: bool,
     /// Its name.

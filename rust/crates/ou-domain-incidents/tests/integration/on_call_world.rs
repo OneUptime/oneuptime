@@ -20,6 +20,9 @@ use ou_db_pg::{
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
     UserType,
 };
+use ou_domain_incidents::custom_channel_actions::{
+    act, CustomChannelActionAnswer, CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
+};
 use ou_domain_incidents::escalation::{
     EscalationEngine, TriggeredRecordKind, PAGING_LEVEL_MESSAGE_START,
 };
@@ -1515,6 +1518,35 @@ impl OnCallWorld {
         .bind(person)
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    /// `notification` went out on a custom channel, whose link for `action` is pressed.
+    pub(crate) async fn press_in_custom_channel(
+        &self,
+        notification: Uuid,
+        action: &str,
+    ) -> TestResult<CustomChannelActionAnswer> {
+        sqlx::query(
+            r#"WITH channel AS (
+                   INSERT INTO "CustomNotificationChannel" ("version", "name", "webhookUrl", "secret")
+                   VALUES (1, 'Pager', 'https://pager.example.com/hook', 'secret') RETURNING "_id")
+               UPDATE "UserOnCallLogTimeline"
+               SET "customNotificationChannelId" = (SELECT "_id" FROM channel)
+               WHERE "_id" = $1"#,
+        )
+        .bind(notification)
+        .execute(&self.pool)
+        .await?;
+        let token = ou_crypto::sign_hs256_jwt(
+            &json!({
+                "purpose": CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE,
+                "notification": notification,
+                "exp": Utc::now().timestamp() + 3600,
+            }),
+            SECRET,
+        )?;
+        let id = notification.to_string();
+        Ok(act(&self.state(), &id, action, Some(&token)).await?)
     }
 
     /// Moves the record to `state`, as a request with `props` does.

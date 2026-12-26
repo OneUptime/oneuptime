@@ -354,7 +354,7 @@ async fn escalate(
         ));
     };
     let user_id = notification.user_id.to_string();
-    let timezone = state.oncall_store.timezone_of(&user_id).await?;
+    let reader = state.oncall_store.reader_of(&user_id).await?;
     let outcome = state
         .escalation_engine
         .pass_on_page(
@@ -364,10 +364,7 @@ async fn escalate(
             Some(&notification.id.to_string()),
         )
         .await?;
-    let words = PassOnWords::on_screen(PassOnReader {
-        timezone: timezone.as_deref(),
-        now: state.clock.now(),
-    });
+    let words = PassOnWords::on_screen(PassOnReader::new(&reader, state.clock.now()));
     let result = if outcome.passed_on {
         CustomChannelActionResult::Escalated
     } else {

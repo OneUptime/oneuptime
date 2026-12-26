@@ -10,6 +10,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_incidents::build_router;
+use ou_domain_incidents::custom_channel_actions::CustomChannelActionResult;
 use ou_domain_incidents::escalation::{
     DirectPageAbout, DirectPageAsk, DirectPageRequest, DirectPageTargets, DirectPageWorkflow,
 };
@@ -28,6 +29,8 @@ enum Way {
     Api,
     /// The page that the link of its email opens.
     Link,
+    /// The link of its message in a custom channel, which asks nothing before.
+    CustomChannel,
 }
 
 /// What escalating her page comes to for Ada.
@@ -201,9 +204,13 @@ async fn questions(
     record: Uuid,
     person: Uuid,
 ) -> TestResult<Vec<String>> {
-    if way == Way::Api {
-        let answer = w.request(person, Method::GET, &route(kind, record)).await?;
-        return Ok(vec![sentence_of(&answer["pages"], "preview")]);
+    match way {
+        Way::Api => {
+            let answer = w.request(person, Method::GET, &route(kind, record)).await?;
+            return Ok(vec![sentence_of(&answer["pages"], "preview")]);
+        }
+        Way::CustomChannel => return Ok(Vec::new()),
+        Way::Link => {}
     }
     let (notification, token) = notified(w, kind, record, person).await?;
     let mut pages = Vec::new();
@@ -231,12 +238,40 @@ async fn escalate(
         return Ok(sentence_of(&answer["answers"], "result"));
     }
     let (notification, token) = notified(w, kind, record, person).await?;
+    if way == Way::CustomChannel {
+        let answer = w.press_in_custom_channel(notification, "escalate").await?;
+        assert_eq!(answer.result, CustomChannelActionResult::Escalated);
+        return Ok(answer.message.replace('\u{a0}', " "));
+    }
     let request = Request::post(format!(
         "/user-notification-log-timeline/pass-on/{notification}"
     ))
     .header("content-type", "application/x-www-form-urlencoded")
     .body(Body::from(format!("{PAGE_LINK_TOKEN_PARAM}={token}")))?;
     read_page(w, request).await
+}
+
+/// When the policy leaves the level it pages, on a clock in Tokyo and as `written` has it. Empty
+/// without a policy.
+async fn level_ends_at(
+    w: &OnCallWorld,
+    kind: Kind,
+    record: Uuid,
+    written: &str,
+) -> TestResult<String> {
+    let level_paged_at: Option<DateTime<Utc>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "lastEscalationRuleExecutedAt" FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "{}" = $1"#,
+        kind.triggered_by()
+    )))
+    .bind(record)
+    .fetch_one(&w.pool)
+    .await?;
+    let tokyo: ou_tz::Tz = "Asia/Tokyo".parse().map_err(|_| "no time zone")?;
+    Ok(level_paged_at.map_or_else(String::new, |at| {
+        let ends_at = (at + Duration::minutes(30)).with_timezone(&tokyo);
+        ends_at.format(written).to_string()
+    }))
 }
 
 /// Whom the notifications about the record went to that nobody escalated, by name.
@@ -267,21 +302,8 @@ async fn each_place_says_what_escalating_would_do_and_then_what_it_did() -> Test
             kind => kind,
         };
         let record = case.page(&w, kind).await?;
-        let level_paged_at: Option<DateTime<Utc>> =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                r#"SELECT "lastEscalationRuleExecutedAt" FROM "OnCallDutyPolicyExecutionLog"
-                   WHERE "{}" = $1"#,
-                kind.triggered_by()
-            )))
-            .bind(record)
-            .fetch_one(&w.pool)
-            .await?;
         // On Ada's clock.
-        let tokyo: ou_tz::Tz = "Asia/Tokyo".parse().map_err(|_| "no time zone")?;
-        let time = level_paged_at.map_or_else(String::new, |at| {
-            let ends_at = (at + Duration::minutes(30)).with_timezone(&tokyo);
-            ends_at.format("%-I:%M %p JST").to_string()
-        });
+        let time = level_ends_at(&w, kind, record, "%-I:%M %p JST").await?;
         let is_said = |text: &str, sentence: &str| match sentence.split_once("{time}") {
             // With its day before it when that is not today.
             Some((before, after)) => {
@@ -311,6 +333,35 @@ async fn each_place_says_what_escalating_would_do_and_then_what_it_did() -> Test
             "{case:?}, {way:?}, after: {answer}"
         );
         w.settle().await;
+    }
+    Ok(())
+}
+
+/// When the policy goes on is told on the clock its reader chose, wherever they read it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_the_policy_goes_on_is_told_on_the_clock_its_reader_chose() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let kind = Kind::Incident;
+    for (clock, written) in [("24-hour", "%H:%M JST"), ("12-hour", "%-I:%M %p JST")] {
+        sqlx::query(
+            r#"UPDATE "User" SET "timezone" = 'Asia/Tokyo', "clockFormat" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(ADA)
+        .bind(clock)
+        .execute(&w.pool)
+        .await?;
+        for way in [Way::Api, Way::Link, Way::CustomChannel] {
+            let record = Case::BobStillPaged.page(&w, kind).await?;
+            let time = level_ends_at(&w, kind, record, written).await?;
+            // With its day before it when that is not today.
+            let goes_on = format!(" {time}, the policy pages Level 2 of 2 next.");
+            let mut said = questions(&w, way, kind, record, ADA).await?;
+            said.push(escalate(&w, way, kind, record, ADA).await?);
+            for said in said {
+                assert!(said.contains(&goes_on), "{clock}, {way:?}: {said}");
+            }
+            w.settle().await;
+        }
     }
     Ok(())
 }

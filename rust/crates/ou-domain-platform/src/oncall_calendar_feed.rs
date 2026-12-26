@@ -13,7 +13,8 @@
 //! - `DTSTAMP` and `LAST-MODIFIED` are the schedule's last edit and `SEQUENCE` its
 //!   `shiftConfigVersion`, so a schedule nobody touched renders byte for byte the same.
 //! - Every `DTSTART`/`DTEND` is UTC; the description gives the wall clock in the schedule's zone,
-//!   in UTC and in the subscriber's own.
+//!   in UTC and in the subscriber's own, on the 12-hour clock for a subscriber who chose it and
+//!   on the 24-hour one for everybody else.
 
 use crate::ical_shortlink_import_ops::{serialize_icalendar, ICalendarEvent, ICalendarMeta};
 use crate::PlatformError;
@@ -521,35 +522,25 @@ fn schedule_zone(shift: &MaterializedShift) -> &'static str {
     zone_name(shift.schedule_timezone.as_deref()).unwrap_or("UTC")
 }
 
-/// `at` in each of `zones`, on a 24-hour clock (`formatInZones`).
-fn in_zones(at: DateTime<Utc>, zones: &[&str]) -> Vec<String> {
-    ou_workers::node_dates::dates_in_timezones(at, zones, false)
-}
-
-/// `at` in `zone`, as the shift's lines write it (`formatInZone`).
-fn in_zone(at: DateTime<Utc>, zone: &str) -> String {
-    in_zones(at, &[zone]).into_iter().next().unwrap_or_default()
-}
-
 /// The shift in the schedule's zone, in UTC and in the subscriber's (`buildShiftTimeLines`).
 fn shift_time_lines(
     shift: &MaterializedShift,
     zone: &str,
     is_legacy_zone: bool,
-    viewer_timezone: Option<&str>,
+    context: &EventContext<'_>,
 ) -> Vec<String> {
     let mut zones: Vec<&str> = vec![zone];
     if zone != "UTC" {
         zones.push("UTC");
     }
-    let viewer_timezone = zone_name(viewer_timezone);
+    let viewer_timezone = zone_name(context.viewer_timezone);
     if let Some(viewer) = viewer_timezone {
         if !zones.contains(&viewer) {
             zones.push(viewer);
         }
     }
-    let starts = in_zones(shift.start, &zones);
-    let ends = in_zones(shift.end, &zones);
+    let starts = context.in_zones(shift.start, &zones);
+    let ends = context.in_zones(shift.end, &zones);
     zones
         .iter()
         .enumerate()
@@ -617,8 +608,8 @@ fn variant_index(shifts: &[MaterializedShift]) -> Option<VariantIndex<'_>> {
 fn variant_mirror_lines(
     shift: &MaterializedShift,
     index: &VariantIndex<'_>,
-    kind: OnCallFeedKind,
     zone: &str,
+    context: &EventContext<'_>,
 ) -> Vec<String> {
     let Some(candidates) = index.get(&shift.schedule_id) else {
         return Vec::new();
@@ -638,9 +629,9 @@ fn variant_mirror_lines(
             Some(format!(
                 "For {}, {} is paged instead from {} to {}.",
                 variant.policy_name,
-                display_name(&other.user_name, kind),
-                in_zone(from, zone),
-                in_zone(until, zone)
+                display_name(&other.user_name, context.kind),
+                context.in_zone(from, zone),
+                context.in_zone(until, zone)
             ))
         })
         .collect()
@@ -675,8 +666,24 @@ struct EventContext<'a> {
     kind: OnCallFeedKind,
     dashboard_url: &'a str,
     viewer_timezone: Option<&'a str>,
+    is_twelve_hour: bool,
     variants: Option<VariantIndex<'a>>,
     now: DateTime<Utc>,
+}
+
+impl EventContext<'_> {
+    /// `at` in each of `zones`, on the feed's clock (`formatInZones`).
+    fn in_zones(&self, at: DateTime<Utc>, zones: &[&str]) -> Vec<String> {
+        ou_workers::node_dates::dates_in_timezones(at, zones, self.is_twelve_hour)
+    }
+
+    /// `at` in `zone`, as the shift's lines write it (`formatInZone`).
+    fn in_zone(&self, at: DateTime<Utc>, zone: &str) -> String {
+        self.in_zones(at, &[zone])
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    }
 }
 
 /// An event's description (`buildDescription`).
@@ -712,12 +719,7 @@ fn shift_description(shift: &MaterializedShift, context: &EventContext<'_>) -> S
     if let Some(layer) = shift.layer_name.as_deref().filter(|name| !name.is_empty()) {
         lines.push(format!("Layer: {layer}"));
     }
-    lines.extend(shift_time_lines(
-        shift,
-        zone,
-        is_legacy_zone,
-        context.viewer_timezone,
-    ));
+    lines.extend(shift_time_lines(shift, zone, is_legacy_zone, context));
 
     let distinct = distinct_policies(&shift.policies);
     let paging = paging_policies(shift);
@@ -739,8 +741,8 @@ fn shift_description(shift: &MaterializedShift, context: &EventContext<'_>) -> S
             }
             _ => "global override".to_string(),
         };
-        let from = in_zone(cover.override_starts_at, zone);
-        let until = in_zone(cover.override_ends_at, zone);
+        let from = context.in_zone(cover.override_starts_at, zone);
+        let until = context.in_zone(cover.override_ends_at, zone);
         let original = original.as_deref().unwrap_or_default();
         lines.push(if cover.is_skip {
             format!("Skipped: {original} is away from {from} to {until}, so the next person in the rotation has this turn ({scope})")
@@ -763,7 +765,7 @@ fn shift_description(shift: &MaterializedShift, context: &EventContext<'_>) -> S
             )
         });
     } else if let Some(index) = &context.variants {
-        lines.extend(variant_mirror_lines(shift, index, kind, zone));
+        lines.extend(variant_mirror_lines(shift, index, zone, context));
     }
 
     if shift.start < context.now {
@@ -1145,6 +1147,9 @@ pub struct FeedRender<'a> {
     pub dashboard_url: &'a str,
     /// The subscriber's zone.
     pub viewer_timezone: Option<&'a str>,
+    /// Whether the subscriber chose the 12-hour clock. Else times are on the 24-hour one, as in a
+    /// feed that others read.
+    pub is_twelve_hour: bool,
     /// The calendar's zone.
     pub calendar_timezone: Option<&'a str>,
     /// What names the calendar.
@@ -1175,6 +1180,7 @@ pub fn render(input: FeedRender<'_>) -> Result<RenderedFeed, PlatformError> {
         kind: input.kind,
         dashboard_url: input.dashboard_url,
         viewer_timezone: input.viewer_timezone,
+        is_twelve_hour: input.is_twelve_hour,
         variants: variant_index(input.context_shifts),
         now: input.now,
     };
@@ -1592,6 +1598,69 @@ mod tests {
         }
     }
 
+    /// Every time of an event is on one clock: when the shift is, when somebody covers it and
+    /// when somebody else is paged instead.
+    #[test]
+    fn every_time_of_an_event_is_on_the_clock_its_subscriber_chose() {
+        let (project_id, schedule_id) = (Uuid::new_v4(), Uuid::new_v4());
+        let start = utc(2026, 7, 10, 20, 0, 0);
+        let end = start + Duration::hours(10);
+        let mut shift = sample_shift(project_id, schedule_id, "u-alice", "Alice", start, end);
+        shift.override_of = Some(ShiftOverride {
+            original_user_id: "u-dave".to_string(),
+            original_user_name: "Dave".to_string(),
+            override_starts_at: start,
+            override_ends_at: end,
+            on_call_duty_policy_id: None,
+            is_skip: false,
+        });
+        let (from, until) = (start + Duration::hours(1), start + Duration::hours(3));
+        let mut variant = sample_shift(project_id, schedule_id, "u-bob", "Bob", from, until);
+        variant.policy_variant_of = Some(ShiftPolicyVariant {
+            policy_id: Uuid::new_v4(),
+            policy_name: "Checkout".to_string(),
+            global_user_id: "u-alice".to_string(),
+        });
+        let shifts = [shift.clone(), variant];
+        for (is_twelve_hour, times) in [
+            (
+                false,
+                [
+                    "Shift: Jul 10, 2026, 16:00 EDT → Jul 11, 2026, 02:00 EDT (America/New_York — schedule zone)",
+                    "Shift in UTC: Jul 10, 2026, 20:00 UTC → Jul 11, 2026, 06:00 UTC",
+                    "Shift in Asia/Tokyo (your zone): Jul 11, 2026, 05:00 JST → Jul 11, 2026, 15:00 JST",
+                    "Override: Dave → Alice from Jul 10, 2026, 16:00 EDT to Jul 11, 2026, 02:00 EDT (global override)",
+                    "For Checkout, Bob is paged instead from Jul 10, 2026, 17:00 EDT to Jul 10, 2026, 19:00 EDT.",
+                ],
+            ),
+            (
+                true,
+                [
+                    "Shift: Jul 10, 2026, 4:00 PM EDT → Jul 11, 2026, 2:00 AM EDT (America/New_York — schedule zone)",
+                    "Shift in UTC: Jul 10, 2026, 8:00 PM UTC → Jul 11, 2026, 6:00 AM UTC",
+                    "Shift in Asia/Tokyo (your zone): Jul 11, 2026, 5:00 AM JST → Jul 11, 2026, 3:00 PM JST",
+                    "Override: Dave → Alice from Jul 10, 2026, 4:00 PM EDT to Jul 11, 2026, 2:00 AM EDT (global override)",
+                    "For Checkout, Bob is paged instead from Jul 10, 2026, 5:00 PM EDT to Jul 10, 2026, 7:00 PM EDT.",
+                ],
+            ),
+        ] {
+            let context = EventContext {
+                kind: OnCallFeedKind::Personal,
+                dashboard_url: "https://oneuptime.com/dashboard",
+                viewer_timezone: Some("Asia/Tokyo"),
+                is_twelve_hour,
+                variants: variant_index(&shifts),
+                now: start,
+            };
+            let description = shift_description(&shift, &context);
+            let told: Vec<&str> = description
+                .lines()
+                .filter(|line| line.contains(", 2026, "))
+                .collect();
+            assert_eq!(told, times);
+        }
+    }
+
     #[test]
     fn segments_names_email_masking_and_client_classification_paths() -> Result<(), PlatformError> {
         let now = utc(2026, 7, 10, 12, 0, 0);
@@ -1836,6 +1905,7 @@ mod tests {
                 context_shifts: &shifts,
                 dashboard_url: "https://oneuptime.com/dashboard/",
                 viewer_timezone: Some("Asia/Tokyo"),
+                is_twelve_hour: false,
                 calendar_timezone: Some("America/New_York"),
                 names: &CalendarNames {
                     schedule_name: Some("Primary".to_string()),
