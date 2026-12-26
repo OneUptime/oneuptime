@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "ステップがチームの管理者を呼び出します。OneUptime はチームのメンバー全員を呼び出します。",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "ステップがメンバーを順番に呼び出します。OneUptime はステップの全員を同時に呼び出します。",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "ステップがメンバーを複数回呼び出します。OneUptime は 1 回だけ呼び出し、ポリシー全体を繰り返すことができます。",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "{{tool}} ではステップが {{rotation}} だけを呼び出します。OneUptime は、ほかのローテーションも含むスケジュール {{schedule}} の現在のオンコール担当者を呼び出します。そのローテーションだけを呼び出すには、専用のスケジュールを作成してください。",
   "A step pages something OneUptime cannot page. It is left out.": "ステップが OneUptime では呼び出せない対象を呼び出します。このステップは除外されます。",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "ステップが次のオンコール担当者を呼び出します。OneUptime は現在のオンコール担当者を呼び出します。",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "ステップがアラートを自動で解決します。OneUptime では呼び出された担当者に任せるため、このステップは除外されます。",

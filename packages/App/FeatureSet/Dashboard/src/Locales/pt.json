@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "Uma etapa aciona os administradores de uma equipe. O OneUptime aciona todos os membros da equipe.",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "Uma etapa aciona suas pessoas uma de cada vez. O OneUptime aciona todos da etapa ao mesmo tempo.",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "Uma etapa aciona suas pessoas mais de uma vez. O OneUptime as aciona uma vez, e a política inteira pode se repetir.",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "Uma etapa aciona somente {{rotation}} no {{tool}}. O OneUptime aciona quem está de plantão no agendamento {{schedule}}, que também tem outras rotações. Para acionar só essa rotação, dê a ela um agendamento próprio.",
   "A step pages something OneUptime cannot page. It is left out.": "Uma etapa aciona algo que o OneUptime não consegue acionar. Ela fica de fora.",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "Uma etapa aciona quem estará de plantão em seguida. O OneUptime aciona quem está de plantão agora.",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "Uma etapa resolve o alerta sozinha. O OneUptime deixa isso para as pessoas acionadas, então ela fica de fora.",

@@ -659,6 +659,7 @@ impl ApplyRun<'_> {
             )));
         };
         let mut notes = Vec::new();
+        let schedule_parts = self.read_schedule_parts(&source).await?;
         let resolved: Vec<ResolvedLevel> = source
             .levels
             .iter()
@@ -670,11 +671,7 @@ impl ApplyRun<'_> {
                     self.resolve_targets(Kind::Person, &level.person_source_ids, &mut level_notes);
                 let team_ids =
                     self.resolve_targets(Kind::Team, &level.team_source_ids, &mut level_notes);
-                let schedule_ids = self.resolve_targets(
-                    Kind::OnCallSchedule,
-                    &level.schedule_source_ids,
-                    &mut level_notes,
-                );
+                let schedule_ids = self.resolve_schedules(level, &schedule_parts, &mut level_notes);
                 ResolvedLevel {
                     level: level.clone(),
                     position: index + 1,

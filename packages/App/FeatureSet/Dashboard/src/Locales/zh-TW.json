@@ -1648,6 +1648,7 @@
   "A step pages a team's admins. OneUptime pages every member of the team.": "某個步驟會呼叫團隊的管理員。OneUptime 會呼叫團隊的每位成員。",
   "A step pages its people in turn. OneUptime pages everyone in the step at once.": "某個步驟會輪流呼叫其中的人員。OneUptime 會同時呼叫該步驟中的所有人。",
   "A step pages its people more than once. OneUptime pages them once, and the whole policy can repeat.": "某個步驟會多次呼叫其中的人員。OneUptime 只呼叫一次，整個策略可以重複。",
+  "A step pages only {{rotation}} in {{tool}}. OneUptime pages whoever is on call in the schedule {{schedule}}, which has other rotations too. To page that rotation alone, give it a schedule of its own.": "在 {{tool}} 中，某個步驟只呼叫 {{rotation}}。OneUptime 會呼叫排程 {{schedule}} 目前的待命人員，而該排程還包含其他輪換。若只要呼叫該輪換，請為它單獨建立一個排程。",
   "A step pages something OneUptime cannot page. It is left out.": "某個步驟會呼叫 OneUptime 無法呼叫的對象。該步驟會被略過。",
   "A step pages whoever is on call next. OneUptime pages whoever is on call now.": "某個步驟會呼叫下一位待命人員。OneUptime 呼叫目前的待命人員。",
   "A step resolves the alert on its own. OneUptime leaves that to the people paged, so it is left out.": "某個步驟會自行解決警示。OneUptime 將此交給被呼叫的人員處理，因此該步驟會被略過。",

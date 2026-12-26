@@ -63,7 +63,7 @@ El informe cuenta lo que se creó, se invitó y no se trajo, y muestra cada elem
 | Roles de incidente | Roles de incidente | El rol principal equivale al Comandante de incidente de OneUptime, y los demás roles se crean. OneUptime registra quién declaró cada incidente, así que el rol de informante no hace falta. |
 | Campos personalizados | Campos personalizados de incidente | Los campos de selección única pasan a ser listas desplegables, los de selección múltiple listas desplegables de selección múltiple, los de texto y enlace texto, y los numéricos números, con sus opciones. |
 
-Una rotación con varias personas de guardia a la vez se convierte en una programación de OneUptime por cada persona de guardia, porque una programación de OneUptime tiene una sola persona de guardia a la vez. Cada política de guardia que avisaba a la programación las avisa a todas.
+Una rotación con varias personas de guardia a la vez se convierte en una programación de OneUptime por cada persona de guardia, porque una programación de OneUptime tiene una sola persona de guardia a la vez. Cada política de guardia que avisaba a la programación las avisa a todas. Un paso que avisa a una sola rotación de una programación avisa solo a las programaciones de OneUptime en las que se convirtió esa rotación, y la vista previa indica cuándo hay otras rotaciones en la misma programación.
 
 ## Qué no se trae
 

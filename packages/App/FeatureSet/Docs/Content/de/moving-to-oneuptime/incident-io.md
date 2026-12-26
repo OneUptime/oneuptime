@@ -63,7 +63,7 @@ Der Bericht zählt, was erstellt, eingeladen und nicht übernommen wurde, und li
 | Incident roles | Vorfallsrollen | Die leitende Rolle entspricht dem Vorfall-Kommandanten von OneUptime, die anderen Rollen werden erstellt. OneUptime erfasst, wer jeden Vorfall gemeldet hat, daher wird die Reporter-Rolle nicht gebraucht. |
 | Custom fields | Benutzerdefinierte Vorfall-Felder | Single-Select-Felder werden zu Auswahllisten, Multi-Select-Felder zu Mehrfachauswahllisten, Text- und Link-Felder zu Text und numerische Felder zu Zahlen, mit ihren Optionen. |
 
-Eine Rotation mit mehreren Personen gleichzeitig in Bereitschaft wird zu einem OneUptime-Plan pro Person in Bereitschaft, denn ein OneUptime-Plan hat jeweils eine Person in Bereitschaft. Jede Bereitschaftsrichtlinie, die den Plan alarmiert hat, alarmiert alle davon.
+Eine Rotation mit mehreren Personen gleichzeitig in Bereitschaft wird zu einem OneUptime-Plan pro Person in Bereitschaft, denn ein OneUptime-Plan hat jeweils eine Person in Bereitschaft. Jede Bereitschaftsrichtlinie, die den Plan alarmiert hat, alarmiert alle davon. Ein Schritt, der nur eine Rotation eines Plans alarmiert, alarmiert nur die OneUptime-Pläne, zu denen diese Rotation wurde, und die Vorschau sagt, wenn auch andere Rotationen zu demselben Plan gehören.
 
 ## Was nicht übernommen wird
 
