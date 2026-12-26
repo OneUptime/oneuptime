@@ -670,12 +670,12 @@ async fn propose_for_group(
     Ok(proposed)
 }
 
-/// What [`propose_in_turn`] did.
+/// What a run did that takes the groups of a project, or its services, in turn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProposedInTurn {
     /// How many fixes were proposed.
     pub proposed: usize,
-    /// How many groups its time did not reach. The next run goes on with them.
+    /// How many of them its time did not reach. The next run goes on with them.
     pub left: usize,
 }
 

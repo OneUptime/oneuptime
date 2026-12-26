@@ -103,6 +103,7 @@ use ou_domain_platform::data_security::telemetry::leak_types::{
 use ou_domain_platform::data_security::telemetry_scrub_target::ScrubRuleSignal;
 use ou_domain_platform::state::PlatformConfig;
 use ou_model_hooks::DashboardUrl;
+use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -1934,9 +1935,15 @@ async fn ai_scrub_action_and_telemetry_fixes_cover_plan_apply_undo_and_proposals
 
     sqlx::query(r#"UPDATE "Project" SET "enableAi" = true, "enableAutomaticDataSecurityAi" = true WHERE "_id" = $1"#)
         .bind(project_id).execute(&platform.pool).await?;
-    let _ =
-        propose_telemetry_fixes_for_project(&deps, Some(&ch), Some(code_tasks), project_id, now)
-            .await;
+    let _ = propose_telemetry_fixes_for_project(
+        &deps,
+        Some(&ch),
+        Some(code_tasks),
+        project_id,
+        now,
+        &JobDeadline::none(),
+    )
+    .await;
 
     Ok(())
 }
