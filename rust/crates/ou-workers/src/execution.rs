@@ -987,7 +987,9 @@ pub struct ScheduledJobExecution {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{error}")]
 pub struct ScheduledJobFailure {
-    /// [`ScheduledJobOutcome::Failed`] or [`ScheduledJobOutcome::TimedOut`], as recorded.
+    /// [`ScheduledJobOutcome::Failed`] or [`ScheduledJobOutcome::TimedOut`], as recorded. For a
+    /// run that waits for its turn, of which there is no record,
+    /// [`ScheduledJobOutcome::Skipped`].
     pub outcome: ScheduledJobOutcome,
     /// What the run failed with.
     pub error: HandlerError,
@@ -1042,6 +1044,21 @@ pub struct ScheduledExecutionParams {
     pub owner_id: String,
     /// Lease duration, renewal interval, and grace period.
     pub lock_config: CronLockConfig,
+    /// For a run that was asked for ([`turn_wait`]): how long it waits before it asks again,
+    /// while another run of the job is under way. A run of the schedule has none. It is left
+    /// out then, as the next one does its work.
+    pub waits_for_its_turn: Option<Duration>,
+}
+
+/// The shortest and the longest time that a run waits for its turn at once ([`turn_wait`]).
+const TURN_WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+
+/// How long a run that was asked for at `queued_at` waits before it asks again whether the run
+/// under way is over: a quarter of the time it waits already, between a second and half a minute.
+pub fn turn_wait(queued_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Duration {
+    let (shortest, longest) = TURN_WAITS;
+    let waited = queued_at.and_then(|at| (now - at).to_std().ok());
+    (waited.unwrap_or_default() / 4).clamp(shortest, longest)
 }
 
 /// Executes a scheduled job with distributed cron lock, cooperative deadline,
@@ -1074,6 +1091,13 @@ pub async fn execute_scheduled_job(
             CronLockTakeResult::Taken(guard) => Some(guard),
             CronLockTakeResult::Unavailable => None,
             CronLockTakeResult::HeldByAnotherRun => {
+                if let Some(wait) = params.waits_for_its_turn {
+                    let reason = "another run of the job is under way".to_string();
+                    return Err(ScheduledJobFailure {
+                        outcome: ScheduledJobOutcome::Skipped,
+                        error: HandlerError::NotItsTurn { wait, reason },
+                    });
+                }
                 cron_metrics::record_skipped_for_held_lock(&params.job_name);
                 let finished_at = Utc::now();
                 let duration_ms = u64::try_from(start_instant.elapsed().as_millis()).unwrap_or(0);

@@ -3,22 +3,24 @@
 //! passed, or was still going past its time limit and grace; failed when it
 //! failed otherwise; succeeded else.
 
+use chrono::Utc;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_jobs::{EnqueueJob, NackOutcome};
 use ou_runtime::app_metrics::{cron, worker};
 use ou_workers::cron::{CronOptions, FnJobHandler, HandlerError, WorkerJobContext};
 use ou_workers::execution::{
-    execute_scheduled_job, CronLeaseStore, CronLockConfig, InMemoryCronLeaseStore,
+    execute_scheduled_job, turn_wait, CronLeaseStore, CronLockConfig, InMemoryCronLeaseStore,
     InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks, ScheduledExecutionParams,
     ScheduledJobOutcome, ScheduledJobRunRecorder,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
 use ou_workers::{
-    InMemoryQueueBackend, JobProcessOutcome, NamedJobRequest, WorkerConfig, WorkerQueueBackend,
-    WorkerRuntime,
+    InMemoryJobStatus, InMemoryQueueBackend, JobProcessOutcome, NamedJobRequest, WorkerConfig,
+    WorkerQueueBackend, WorkerRuntime,
 };
+use parking_lot::Mutex;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +42,7 @@ fn params(job_name: &str, timeout: Duration, grace: Duration) -> ScheduledExecut
             renew_interval: Duration::from_secs(15),
             grace_duration: grace,
         },
+        waits_for_its_turn: None,
     }
 }
 
@@ -747,4 +750,138 @@ async fn r3_t6_01_ha_cron_scheduler_advances_despite_unrelated_delayed_backlog()
         report.runs_queued
     );
     Ok(())
+}
+
+/// A run that was asked for, as a saved budget asks for its check, is not lost because another run
+/// of its job is under way. It goes back to its queue with all its attempts, leaves no record of
+/// a skipped run, and runs once the other one is over. A run that comes again by itself, of the
+/// schedule or of a dispatcher that looks every minute, is left out: the next one does its work.
+#[tokio::test]
+async fn a_run_that_was_asked_for_waits_for_the_one_under_way() -> TestResult {
+    let config = WorkerConfig::from_env(&EnvSource::from_pairs([
+        ("APP_VERSION", "18.7.0"),
+        ("WORKER_QUEUES", "all"),
+    ]));
+    let queues = config.worker_queues.clone();
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let leases = Arc::new(InMemoryCronLeaseStore::new());
+    let history = Arc::new(InMemoryRunRecorder::new());
+    let runtime = WorkerRuntime::new(
+        config,
+        Arc::clone(&queue) as Arc<dyn WorkerQueueBackend>,
+        Arc::clone(&leases) as Arc<dyn CronLeaseStore>,
+        Arc::new(LocalCacheBackend::new(1_000)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::clone(&history) as Arc<dyn ScheduledJobRunRecorder>,
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            InMemoryOwnerProbeRunner::new(),
+        ))),
+    );
+    let checked = Arc::new(Mutex::new(Vec::new()));
+    for (job, dispatcher) in [
+        ("Job:ChecksBudgets", None),
+        ("Job:TellsOwners", Some("Job:Dispatches")),
+    ] {
+        let mut options = CronOptions::new("0 * * * *");
+        options.queue_name = Some(QueueName::Worker);
+        options.dispatched_by = dispatcher.map(str::to_owned);
+        let checked = Arc::clone(&checked);
+        let handler = FnJobHandler::new("checks", move |ctx: WorkerJobContext| {
+            checked.lock().push(ctx.payload["data"]["budget"].clone());
+            async { Ok(()) }
+        });
+        let _ = runtime
+            .dictionary()
+            .register_cron(job, options, handler, false, &queues, false);
+        let is_held = leases
+            .try_acquire(job, "the run under way", Duration::from_secs(600))
+            .await?;
+        assert!(is_held);
+    }
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+
+    let asked_for = |job: &str, budget: &str| {
+        let mut job = EnqueueJob::new(
+            QueueName::Worker.as_str(),
+            json!({ "jobName": job, "isScheduledRun": false, "data": { "budget": budget } }),
+        );
+        job.max_attempts = 3;
+        job
+    };
+    let mut budgets = Vec::new();
+    for budget in ["the first", "the second"] {
+        let job = asked_for("Job:ChecksBudgets", budget);
+        budgets.push(queue.enqueue(&job).await?.ok_or("not queued")?);
+    }
+    for _ in &budgets {
+        match runtime.process_next_job(QueueName::Worker).await? {
+            Some(JobProcessOutcome::WaitsItsTurn { wait, .. }) => {
+                assert_eq!(wait, Duration::from_secs(1));
+            }
+            other => return Err(format!("expected a run that waits, got {other:?}").into()),
+        }
+    }
+    for id in &budgets {
+        let job = queue.get_job(*id).ok_or("the job is gone")?;
+        assert_eq!((job.status, job.attempts), (InMemoryJobStatus::Queued, 0));
+    }
+    assert!(history.records_for("Job:ChecksBudgets").is_empty());
+
+    runtime
+        .enqueue_named_job(NamedJobRequest::scheduled(
+            QueueName::Worker,
+            "Job:ChecksBudgets",
+        ))
+        .await?;
+    queue
+        .enqueue(&asked_for("Job:TellsOwners", "of no budget"))
+        .await?;
+    let mut left_out = Vec::new();
+    while left_out.len() < 2 {
+        match runtime.process_next_job(QueueName::Worker).await? {
+            Some(JobProcessOutcome::Scheduled {
+                job_name,
+                outcome: ScheduledJobOutcome::Skipped,
+                ..
+            }) => left_out.push(job_name),
+            // A second later the budgets ask again.
+            Some(JobProcessOutcome::WaitsItsTurn { .. }) => {}
+            other => return Err(format!("expected a run left out, got {other:?}").into()),
+        }
+    }
+    left_out.sort();
+    assert_eq!(left_out, ["Job:ChecksBudgets", "Job:TellsOwners"]);
+    assert!(checked.lock().is_empty());
+
+    leases.force_revoke("Job:ChecksBudgets");
+    for id in &budgets {
+        queue.make_due_now(*id);
+    }
+    for _ in &budgets {
+        match runtime.process_next_job(QueueName::Worker).await? {
+            Some(JobProcessOutcome::Scheduled {
+                outcome: ScheduledJobOutcome::Success,
+                ..
+            }) => {}
+            other => return Err(format!("expected a run, got {other:?}").into()),
+        }
+    }
+    assert_eq!(*checked.lock(), [json!("the first"), json!("the second")]);
+    Ok(())
+}
+
+/// The longer a run waits for its turn, the longer it leaves it until it asks again, up to half a
+/// minute: a run behind a long one does not ask the database every second.
+#[test]
+fn a_run_asks_for_its_turn_less_often_the_longer_it_waits() {
+    let now = Utc::now();
+    let after = |seconds: i64| {
+        let queued_at = now - chrono::Duration::seconds(seconds);
+        turn_wait(Some(queued_at), now).as_secs()
+    };
+    let waits = [after(-60), after(0), after(40), after(3_600)];
+    assert_eq!(waits, [1, 1, 10, 30]);
+    assert_eq!(turn_wait(None, now), Duration::from_secs(1));
 }

@@ -168,6 +168,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             allow_overlap: false,
             owner_id: "worker-2".to_string(),
             lock_config: fast_lock,
+            waits_for_its_turn: None,
         },
         FnJobHandler::new("never-runs", |_| async {
             Err(HandlerError::Failed("should not run".to_string()))
@@ -189,6 +190,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             allow_overlap: false,
             owner_id: "worker-3".to_string(),
             lock_config: fast_lock,
+            waits_for_its_turn: None,
         },
         FnJobHandler::new("never-runs-either", |_| async {
             Err(HandlerError::Failed("should not run".to_string()))
@@ -214,6 +216,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             allow_overlap: false,
             owner_id: "worker-a".to_string(),
             lock_config: fast_lock,
+            waits_for_its_turn: None,
         },
         FnJobHandler::new("partial", move |ctx| {
             let s = Arc::clone(&store_check);
@@ -258,6 +261,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             allow_overlap: false,
             owner_id: "worker-b".to_string(),
             lock_config: fast_lock,
+            waits_for_its_turn: None,
         },
         FnJobHandler::new("lease-loss", move |ctx| {
             let s = Arc::clone(&store_revoker);
@@ -291,6 +295,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             allow_overlap: false,
             owner_id: "worker-c".to_string(),
             lock_config: long_grace,
+            waits_for_its_turn: None,
         },
         FnJobHandler::new("coop", |ctx| async move {
             ctx.deadline.cancelled().await;
@@ -315,6 +320,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             allow_overlap: false,
             owner_id: "worker-d".to_string(),
             lock_config: fast_lock,
+            waits_for_its_turn: None,
         },
         FnJobHandler::new("hang", |_ctx| async move {
             std::future::pending::<()>().await;
@@ -346,6 +352,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             allow_overlap: false,
             owner_id: "worker-e".to_string(),
             lock_config: fast_lock,
+            waits_for_its_turn: None,
         },
         FnJobHandler::new("ok", |_| async { Ok(()) }),
         Arc::clone(&store) as Arc<dyn CronLeaseStore>,
@@ -408,6 +415,7 @@ async fn cron_lease_contention_renewal_loss_timeout_and_post_unlock_report(
             allow_overlap: true,
             owner_id: "owner-ov".to_string(),
             lock_config: fast_lock,
+            waits_for_its_turn: None,
         },
         FnJobHandler::new("ov", |_| async { Ok(()) }),
         Arc::clone(&store) as Arc<dyn CronLeaseStore>,
