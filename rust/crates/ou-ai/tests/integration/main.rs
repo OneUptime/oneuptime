@@ -42,6 +42,7 @@ mod import_query;
 mod inbox_and_ratings_pg;
 mod insight_scan;
 mod insight_scan_14466_live;
+mod insight_scan_place;
 mod investigation_card;
 mod investigation_context;
 mod investigation_engine;
