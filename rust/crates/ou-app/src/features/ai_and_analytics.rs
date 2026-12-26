@@ -5,6 +5,7 @@ use ou_ai::code_host_commits::CodeHostCommits;
 use std::sync::Arc;
 
 use axum::Router;
+use ou_ai::auto_remediation::pull_request_notes::{FixPullRequestNotes, PullRequestOpened};
 use ou_ai::code_task::readiness::{build_ai_readiness_router, CodeFixReadiness};
 use ou_ai::external_mcp::check::ExternalMcpSettings;
 use ou_ai::external_mcp::store::PgExternalMcpServerStore;
@@ -30,6 +31,7 @@ use ou_domain_core::cloud_cost_reports::routes::{
 };
 use ou_domain_core::cloud_cost_reports::sender::ReportReader;
 use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRoutesState};
+use ou_domain_platform::data_security::fix_pull_requests::IssuePullRequestNotes;
 use ou_mcp::{
     CimdResolver, McpCatalog, McpOAuthConfig, McpOAuthServer, McpRateLimiter, McpState,
     PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
@@ -490,16 +492,22 @@ fn build_ai_pipeline_state(
     if let Some(name) = product_name.as_ref() {
         state_builder = state_builder.with_product_name(Arc::clone(name));
     }
+    // One that fixes Data Security issues is said on the timeline of each of them.
+    let pull_request_listeners: Vec<Arc<dyn PullRequestOpened>> = vec![
+        Arc::new(FixPullRequestNotes::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            Arc::new(context.database.workspace_messaging()),
+            product_name,
+        )),
+        Arc::new(IssuePullRequestNotes::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+        )),
+    ];
     state_builder = state_builder
         .with_code_commits(Arc::clone(&shared.code_commits))
-        .with_pull_request_opened(Arc::new(
-            ou_ai::auto_remediation::pull_request_notes::FixPullRequestNotes::new(
-                context.datastores.postgres.clone(),
-                context.database.service(),
-                Arc::new(context.database.workspace_messaging()),
-                product_name,
-            ),
-        ))
+        .with_pull_request_opened(Arc::new(pull_request_listeners))
         // A citation's telemetry loaded again for someone who may read only some resources' is read
         // from those alone, as the analytics routes work them out (#14462).
         .with_telemetry_read_scopes(Arc::new(ou_analytics_api::read_scope::ReadScopes::new(
