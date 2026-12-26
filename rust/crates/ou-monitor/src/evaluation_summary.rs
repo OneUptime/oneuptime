@@ -133,7 +133,8 @@ pub enum MonitorEvaluationEventType {
     Grouping,
     RequestsSkipped,
     NotEvaluated,
-    /// More series meet a criteria, or more values of a request fire, than one check acts on.
+    /// More series meet a criteria, or more values of a request fire, than one check acts on. Or
+    /// there are more resources than a monitor expects to hear from.
     SeriesLeftOut,
     /// Nothing is heard any more of series that something is open for.
     SeriesSilent,

@@ -3,7 +3,7 @@
 
 use super::reason::reason_of_series;
 use super::series_gone::judge_step_without_series;
-use super::silent::hold_silent_series;
+use super::silent::{hold_silent_series, not_all_expected};
 use super::*;
 use crate::anomaly::payload::METRIC_BASELINES;
 use crate::criteria_types::{compared_result, ComparedResult};
@@ -267,6 +267,8 @@ pub(super) async fn judge_step_grouped_check(
     let Some(check) = grouped_check(monitor.monitor_type, input.response) else {
         return Ok(false);
     };
+    let unnoticed = not_all_expected(input.response, monitor.now);
+    out.summary.events.extend(unnoticed);
     let items = input.response.get(check.list()).and_then(Value::as_array);
     if check != GroupedCheck::Metric {
         out.verdict.explicit_resolved_fingerprints = resolved_groups(input.response);

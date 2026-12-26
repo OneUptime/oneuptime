@@ -10,10 +10,13 @@ use super::behind_status::MAX_SERIES_BEHIND_STATUS;
 use super::grouped::{grouped_check, identity_of, judge_each_series, GroupedCheck};
 use super::*;
 use crate::evaluation_summary::MonitorEvaluationEventType;
-use crate::silent_series::{judges_silence, labels_of_resources, SilentSeries};
+use crate::silent_series::{judges_silence, labels_of_resources, SilentSeries, MAX_EXPECTED};
 
 /// How many silent resources the evaluation names.
 const RESOURCES_NAMED: usize = 10;
+
+/// Set on a check when there are more resources than the monitor expects to hear from.
+pub(crate) const HAS_MORE_RESOURCES: &str = "hasMoreResourcesThanExpected";
 
 /// What the check of a grouped metric monitor says of its series.
 #[derive(Debug)]
@@ -127,6 +130,24 @@ pub(super) fn silent_behind_status(
     };
     let behind = silent_series(input).iter().filter(is_behind);
     behind.map(|one| one.fingerprint.clone()).collect()
+}
+
+/// What the evaluation says where there are more resources than the monitor expects to hear from.
+pub(super) fn not_all_expected(
+    check: &Value,
+    now: DateTime<Utc>,
+) -> Option<MonitorEvaluationEvent> {
+    if check.get(HAS_MORE_RESOURCES) != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let title = EvaluationSentence::new("Some resources can go silent unnoticed");
+    let message = EvaluationSentence::new(
+        "A monitor expects at most {{limit}} resources to report: the first ones by name. There \
+         are more here, so one of the others can stop reporting without an incident or alert.",
+    )
+    .with("limit", MAX_EXPECTED.to_string());
+    let kind = MonitorEvaluationEventType::SeriesLeftOut;
+    Some(MonitorEvaluationEvent::new(kind, title, message, now))
 }
 
 /// What the evaluation says of the resources that something is kept for because they are silent.

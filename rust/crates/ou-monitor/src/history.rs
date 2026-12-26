@@ -87,7 +87,8 @@ const INTERFACE_NAME_ATTRIBUTE: &str = "interfaceName";
 const INTERFACE_DATA_POINT_SECS: i64 = 60;
 /// Default match-history retention in days.
 const MATCH_HISTORY_RETENTION_DAYS: i64 = 30;
-/// The most checks read one by one: the newest of them when there are more.
+/// The most checks read one by one, the newest of them. No window has as many: a probe checks a
+/// monitor once a minute at most, and what its filters matched is kept for 30 days.
 const MAX_WINDOW_ROWS: usize = 50_000;
 
 /// Step series scope matching Node's `MonitorStepSeriesScope` (#10906).
