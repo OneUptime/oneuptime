@@ -3306,6 +3306,7 @@ dependencies = [
  "ou-kubectl-policy",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-mcp",
  "ou-model-hooks",
  "ou-notifications",
  "ou-resource-policy",

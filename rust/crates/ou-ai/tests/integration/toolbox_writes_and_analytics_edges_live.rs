@@ -81,6 +81,7 @@ async fn run_tool(
             text: String::new(),
             row_count: None,
             error_message: Some(err),
+            details: None,
         },
     }
 }

@@ -537,13 +537,24 @@ pub struct Score {
     pub shared_terms: Vec<String>,
     shared_concepts: usize,
     shared_words: usize,
+    /// Whether the document says all of the question.
+    has_all: bool,
 }
 
 impl Score {
     /// Whether the document is a match (`isMatch`): close enough, on a concept or on two words.
     pub fn is_match(&self) -> bool {
-        self.similarity >= MIN_SIMILARITY
-            && (self.shared_concepts > 0 || self.shared_words >= MIN_SHARED_WORDS)
+        self.similarity >= MIN_SIMILARITY && self.shares_enough()
+    }
+
+    /// Whether the document says all that was asked, a concept or two words at least. The more
+    /// it says besides, the less close it is, but it is about that all the same.
+    pub fn says_it_all(&self) -> bool {
+        self.has_all && self.shares_enough()
+    }
+
+    fn shares_enough(&self) -> bool {
+        self.shared_concepts > 0 || self.shared_words >= MIN_SHARED_WORDS
     }
 }
 
@@ -615,6 +626,7 @@ pub fn rank(query: &Terms, documents: &[Terms]) -> Vec<Score> {
                 shared_terms,
                 shared_words: shared.len() - shared_concepts,
                 shared_concepts,
+                has_all: shared.len() == query.0.len(),
             }
         })
         .collect()
@@ -654,6 +666,20 @@ mod tests {
         // One shared word is no match, nor are the words every record holds.
         assert!(!compare("payments", "payments team offsite").is_match());
         assert!(Terms::read("the incident was an alert").is_empty());
+    }
+
+    #[test]
+    fn a_record_with_a_long_history_still_says_what_was_asked() {
+        let history: Vec<String> = ('a'..='z')
+            .flat_map(|first| ['k', 't'].map(|last| format!("note{first}{last}")))
+            .collect();
+        let document = format!("The connection pool was exhausted. {}", history.join(" "));
+        let score = compare("too many connections", &document);
+        assert!(!score.is_match() && score.says_it_all(), "{score:?}");
+        // Not all that was asked, or a single word.
+        let score = compare("too many connections to the printer", &document);
+        assert!(!score.says_it_all(), "{score:?}");
+        assert!(!compare("payments", "payments team offsite").says_it_all());
     }
 
     #[test]

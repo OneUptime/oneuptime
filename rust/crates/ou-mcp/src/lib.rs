@@ -157,6 +157,7 @@ pub use server::{
 pub use server::{InMemoryApiKeyVerifier, InMemoryMcpAuditStore};
 pub use setup_health_tool::{is_setup_health_tool, GET_SETUP_HEALTH_TOOL_NAME};
 pub use setup_tools::{is_setup_tool, SETUP_TOOL_NAMES};
+pub use toolbox::SharedToolReads;
 pub use toolsets::{
     normalize_toolset_name, parse_toolsets_param, unknown_toolsets_message, AVAILABLE_TOOLSETS,
     CORE_TOOLSET_MAX_BYTES, CORE_TOOLSET_MAX_TOOLS, CORE_TOOL_NAMES,
