@@ -10,6 +10,8 @@ pub(crate) mod mysql;
 pub(crate) mod postgres;
 pub(crate) mod query;
 #[cfg(test)]
+mod real_servers;
+#[cfg(test)]
 pub(crate) mod tls_tests;
 pub(crate) mod validator;
 
