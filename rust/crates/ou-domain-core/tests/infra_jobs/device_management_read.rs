@@ -11,6 +11,7 @@ use crate::support::{keyless, run_job, AnyError, TestResult};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_config::EnvSource;
+use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_pg::testing::Outage;
 use ou_domain_core::device_management::runner::{FleetOutcome, FleetReader};
 use ou_domain_core::device_management::transport::{Answer, Request, Transport, Unsent};
@@ -467,6 +468,67 @@ async fn a_read_stores_the_fleet_as_esper_lists_it() -> TestResult {
     );
     let state: Value = row.try_get("pullState")?;
     assert!(state["checkInCursor"].is_string(), "{state}");
+    Ok(())
+}
+
+/// The scanner's agent calls it by another name than Esper, and it joined that host by its serial
+/// number. Its readings are that item's, and leave its alerts to the host for as long as telemetry
+/// reports one that nobody archived.
+#[tokio::test]
+async fn a_device_that_joined_its_host_by_serial_number_is_that_host_in_its_readings() -> TestResult
+{
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_store, clickhouse) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["MetricItemV3"]).await?);
+    let fleet = fleet(&db).await?;
+    let env = EnvSource::default();
+    let now = Utc::now();
+    let esper = Arc::new(Esper::new(now, false));
+    let report = r#"INSERT INTO "Host" ("projectId", "version", "hostIdentifier", "name", "slug")
+                    VALUES ($1, 1, 'Warehouse-Scanner', 'Warehouse-Scanner', 'warehouse-scanner')"#;
+    let archive = r#"UPDATE "Host" SET "isArchived" = true WHERE "projectId" = $1"#;
+
+    for (minutes, change, is_host) in [
+        (0, None, "false"),
+        (15, Some(report), "true"),
+        (30, Some(archive), "false"),
+    ] {
+        if let Some(change) = change {
+            sqlx::query(change)
+                .bind(fleet.project)
+                .execute(&pool)
+                .await?;
+        }
+        let reader = FleetReader {
+            clickhouse: Some(&clickhouse),
+            ..reader(&pool, &env, Arc::clone(&esper))
+        };
+        let now = now + Duration::minutes(minutes);
+        let ran = reader
+            .run(fleet.connection, now, &JobDeadline::none())
+            .await?;
+        assert!(matches!(ran, FleetOutcome::Ran(_)), "{ran:?}");
+
+        let readings: Vec<Value> = clickhouse
+            .query_json_rows(&format!(
+                "SELECT attributes, entityKeys, hostEntityKey FROM {}.MetricItemV3 \
+                 WHERE projectId = '{}' AND name = 'oneuptime.managed_device.battery.level' \
+                   AND attributes['oneuptime.managed_device.name'] = 'scanner-01' \
+                 ORDER BY time DESC LIMIT 1",
+                clickhouse.database(),
+                fleet.project
+            ))
+            .await?;
+        let reading = readings.first().ok_or("the scanner has a battery")?;
+        let attributes = &reading["attributes"];
+        assert_eq!(
+            attributes["oneuptime.managed_device.is_host"], is_host,
+            "after {minutes} minutes: {reading}"
+        );
+        assert_eq!(attributes["resource.host.name"], "warehouse-scanner");
+        assert_eq!(reading["entityKeys"], json!(["host-warehouse-pc"]));
+        assert_eq!(reading["hostEntityKey"], "host-warehouse-pc");
+    }
     Ok(())
 }
 
