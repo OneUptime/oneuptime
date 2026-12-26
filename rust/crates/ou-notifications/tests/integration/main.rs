@@ -78,6 +78,7 @@ mod messaging_rules_router_e2e;
 mod microsoft_teams_app_check;
 mod missed_calls_pg;
 mod model_hooks;
+mod nested_links;
 mod nested_templates;
 mod no_answer;
 mod notifications_channels_and_webhooks_parity;
