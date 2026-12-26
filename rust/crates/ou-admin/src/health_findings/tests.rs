@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 use crate::health_catalogue::finding;
 use crate::status_health::InstallationHealthLevel;
@@ -128,6 +129,102 @@ fn each_kind_this_release_finds_is_found_by_a_check_it_makes() {
         Some(CLICKHOUSE_HEALTH_CHECK)
     );
     assert_eq!(check_of_finding("update-available"), Some("version"));
+}
+
+/// The findings that the Admin Dashboard makes, of what its own browser cannot reach.
+const MADE_IN_THE_BROWSER: [&str; 3] = [
+    "live-updates-cut-off",
+    "live-updates-unreachable",
+    "live-updates-websocket-blocked",
+];
+
+/// Each finding that OneUptime has words for is made somewhere: by its id in the code of this
+/// crate or by the constant that holds it, else in the browser. That its id is in a list of
+/// findings makes none.
+#[test]
+fn each_finding_of_the_catalogue_is_made_somewhere() -> std::io::Result<()> {
+    let mut code = String::new();
+    let mut constants: HashMap<String, Vec<String>> = HashMap::new();
+    for file in sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))? {
+        read_code(&std::fs::read_to_string(file)?, &mut code, &mut constants);
+    }
+    let words: BTreeSet<&str> = code
+        .split(|letter: char| !letter.is_alphanumeric() && letter != '_')
+        .collect();
+    let is_made = |id: &str| {
+        let by_id = ["\"", "-\"", "-{"].map(|end| format!("\"{id}{end}"));
+        by_id.iter().any(|literal| code.contains(literal))
+            || constants
+                .get(id)
+                .is_some_and(|names| names.iter().any(|name| words.contains(name.as_str())))
+    };
+    let made_nowhere: Vec<&str> = catalogue()
+        .findings
+        .keys()
+        .map(String::as_str)
+        .filter(|id| !is_made(id))
+        .collect();
+    assert_eq!(made_nowhere, MADE_IN_THE_BROWSER);
+    Ok(())
+}
+
+/// The sources in `folder` and below it, without its tests.
+fn sources(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.file_stem().is_some_and(|name| name == "tests") {
+            continue;
+        }
+        if path.is_dir() {
+            found.extend(sources(&path)?);
+        } else if path.extension().is_some_and(|kind| kind == "rs") {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+/// Adds to `code` what `source` does: no comment, import, test or constant that holds names
+/// alone. The constants that hold one go to `constants`, by what they hold.
+fn read_code(source: &str, code: &mut String, constants: &mut HashMap<String, Vec<String>>) {
+    let mut lines = source.lines().peekable();
+    while let Some(line) = lines.next() {
+        let is_tests = |next: &&str| next.starts_with("mod ") && next.ends_with('{');
+        if line == "#[cfg(test)]" && lines.peek().is_some_and(is_tests) {
+            return;
+        }
+        let said = line.trim_start();
+        let item = said
+            .trim_start_matches("pub(crate) ")
+            .trim_start_matches("pub(super) ")
+            .trim_start_matches("pub ");
+        let is_import = item.starts_with("use ");
+        let is_constant = (item.starts_with("const ") && !item.starts_with("const fn"))
+            || item.starts_with("static ");
+        if said.starts_with("//") {
+            continue;
+        }
+        let mut statement = item.to_string();
+        while (is_import || is_constant) && !statement.ends_with(';') {
+            let Some(next) = lines.next() else { break };
+            statement.push(' ');
+            statement.push_str(next.trim());
+        }
+        let (name, rest) = statement.split_once(": ").unwrap_or_default();
+        let (kind, value) = rest.split_once('=').unwrap_or_default();
+        let kind = kind.replace("'static ", "");
+        if is_constant && kind.trim() == "&str" {
+            let held = value.trim().trim_start_matches('"').trim_end_matches("\";");
+            let name = name.split(' ').next_back().unwrap_or_default();
+            let names = constants.entry(held.to_string()).or_default();
+            names.push(name.to_string());
+        }
+        if !is_import && !(is_constant && kind.contains("&str")) {
+            code.push_str(&statement);
+            code.push('\n');
+        }
+    }
 }
 
 #[test]

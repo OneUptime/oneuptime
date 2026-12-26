@@ -29,7 +29,7 @@ use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::health_catalogue::{catalogue, finding_kind, HealthFinding, UNCHECKED_PREFIX};
-use crate::health_findings::{check_of_finding, InstallationHealthReport};
+use crate::health_findings::{check_of_finding, InstallationHealthReport, QUEUE_VALKEY_CHECK};
 use crate::status_health::InstallationHealthLevel;
 
 /// Checks in a row that did not see a finding before its period closes
@@ -281,7 +281,7 @@ impl CheckCoverage {
             && catalogue()
                 .checks
                 .iter()
-                .all(|entry| checked.contains(&entry.check));
+                .all(|entry| entry.check == QUEUE_VALKEY_CHECK || checked.contains(&entry.check));
         Self {
             datastore_unreachable,
             checked,
@@ -1382,7 +1382,9 @@ pub async fn read_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::delivery_ledger::NOTIFICATION_DELIVERY_CHECK;
     use crate::health_catalogue::finding;
+    use crate::health_findings::CHECKS_MADE;
     use ou_config::setup::InstallKind;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1409,10 +1411,7 @@ mod tests {
 
     /// A check that ran every check this release makes, with every datastore in reach.
     fn every_check_made() -> CheckCoverage {
-        let checked: Vec<String> = crate::health_findings::CHECKS_MADE
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+        let checked: Vec<String> = CHECKS_MADE.iter().map(ToString::to_string).collect();
         CheckCoverage::of(&[], &checked, &["version".to_string()])
     }
 
@@ -1557,6 +1556,27 @@ mod tests {
     }
 
     #[test]
+    fn what_was_found_of_delivery_is_gone_once_its_counts_say_so() -> TestResult {
+        let now = at("2026-12-16T10:00:00Z")?;
+        let periods = [
+            "on-call-policy-runs-not-started",
+            "email-complaint-rate-high",
+            "email-bounce-rate-high",
+        ]
+        .map(|kind| open(kind, InstallationHealthLevel::Warn, 1));
+        let made: Vec<String> = CHECKS_MADE.iter().map(ToString::to_string).collect();
+        for (unchecked, are_gone) in [("version", true), (NOTIFICATION_DELIVERY_CHECK, false)] {
+            let coverage = CheckCoverage::of(&[], &made, &[unchecked.to_string()]);
+            let changes = plan_period_changes(&periods, &[], &coverage, now);
+            assert_eq!(changes.not_seen.len(), 3);
+            for period in &changes.not_seen {
+                assert_eq!(period.is_closed, are_gone, "{}", period.finding_key);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_check_is_complete_only_when_every_check_ran() {
         let all: Vec<String> = catalogue()
             .checks
@@ -1567,6 +1587,9 @@ mod tests {
         assert!(complete.is_complete);
         // Then even what no check of this release finds is said gone.
         assert!(complete.would_find("postgres-wraparound"));
+        // Those that this release makes are all there are to make.
+        let made: Vec<String> = CHECKS_MADE.iter().map(ToString::to_string).collect();
+        assert!(CheckCoverage::of(&[], &made, &[]).is_complete);
         assert!(!every_check_made().is_complete);
         assert!(
             !CheckCoverage::of(
