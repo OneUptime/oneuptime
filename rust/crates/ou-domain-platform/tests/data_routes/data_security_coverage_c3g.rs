@@ -289,6 +289,20 @@ async fn store_ch(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> TestRes
     Ok(())
 }
 
+/// Why each fix of a service's telemetry waits for a person, as its proposal says.
+async fn reasons_to_ask(
+    platform: &Platform,
+    project_id: Uuid,
+) -> Result<Vec<Option<String>>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT "askReason" FROM "DataSecurityAiProposal"
+           WHERE "projectId" = $1 AND "kind" = 'FixTelemetryLeaksInCode'"#,
+    )
+    .bind(project_id)
+    .fetch_all(&platform.pool)
+    .await
+}
+
 // ============================================================================
 // Test 1: Connected CodeRepositoryConnection + CodeTaskApiState ->
 //         ai/telemetry_fixes (open_pr_cap_allows + apply_telemetry_leak_fix),
@@ -459,6 +473,8 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
     let n0 =
         propose_telemetry_fixes_for_project(&deps, None, Some(code_tasks), project_id, now).await;
     assert_eq!(n0, 1);
+    let at_the_limit = [Some("AtPullRequestCap".to_string())];
+    assert_eq!(reasons_to_ask(&platform, project_id).await?, at_the_limit);
 
     // 1b. maxOpenFixPullRequests = 1 with 1 Open PR -> capped (`open_pr_cap_allows` queries AIAgentTaskPullRequest!)
     sqlx::query(r#"DELETE FROM "DataSecurityAiProposal" WHERE "projectId" = $1"#)
@@ -472,7 +488,7 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
     sqlx::query(
         r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
                "pullRequestId", "pullRequestNumber", "pullRequestState", "title")
-           VALUES ($1, 1, $2, $3, 3001, 3001, 'Open', 'Existing PR')"#,
+           VALUES ($1, 1, $2, $3, 3001, 3001, 'open', 'Existing PR')"#,
     )
     .bind(Uuid::new_v4())
     .bind(project_id)
@@ -482,6 +498,7 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
     let n1 =
         propose_telemetry_fixes_for_project(&deps, None, Some(code_tasks), project_id, now).await;
     assert_eq!(n1, 1);
+    assert_eq!(reasons_to_ask(&platform, project_id).await?, at_the_limit);
 
     // 1c. maxOpenFixPullRequests = 5 -> under cap (`open_pr_cap_allows` returns true -> calls apply_telemetry_leak_fix!)
     sqlx::query(r#"DELETE FROM "DataSecurityAiProposal" WHERE "projectId" = $1"#)
@@ -494,6 +511,7 @@ async fn connected_code_tasks_open_pr_cap_telemetry_fixes_and_code_task_paths() 
         .await?;
     let _n5 =
         propose_telemetry_fixes_for_project(&deps, None, Some(code_tasks), project_id, now).await;
+    assert_eq!(reasons_to_ask(&platform, project_id).await?, [None]);
 
     // 1d. maxOpenFixPullRequests = NULL -> unlimited (`Some(None) => return true`)
     sqlx::query(r#"DELETE FROM "DataSecurityAiProposal" WHERE "projectId" = $1"#)

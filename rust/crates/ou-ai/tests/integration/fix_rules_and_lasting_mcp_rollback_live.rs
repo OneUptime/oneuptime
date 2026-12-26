@@ -1375,7 +1375,7 @@ async fn lasting_fix_and_mcp_rollback_live_pg_http() -> TestResult {
     .bind(dummy_run).bind(project_id).execute(&pool).await?;
     sqlx::query(
         r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", version, "projectId", "codeRepositoryId", "aiRunId", title, "pullRequestState")
-           VALUES (gen_random_uuid(), 1, $1, $2, $3, 'Open PR', 'Open')"#,
+           VALUES (gen_random_uuid(), 1, $1, $2, $3, 'Open PR', 'open')"#,
     )
     .bind(project_id).bind(repo_id).bind(dummy_run).execute(&pool).await?;
     let mut cap1_sug = cap_sug.clone();
@@ -1387,15 +1387,19 @@ async fn lasting_fix_and_mcp_rollback_live_pg_http() -> TestResult {
     .bind(cap1_sug.id).bind(project_id).bind(incident_id).bind(cap_plan.to_json()).execute(&pool).await?;
     let cap1_out = for_temporary_mutation(&gh_services, &cap1_sug, &cap_cmd).await;
     assert!(
-        matches!(cap1_out, LastingFixOutcome::Proposed { .. }),
+        matches!(&cap1_out, LastingFixOutcome::Proposed { reason, .. } if reason.contains("pull request cap")),
         "cap1_out={cap1_out:?}"
     );
 
+    // Its pull request merged, the repository takes the next one at the same limit.
     // Private incident -> private_record_fail_closed -> Enqueued with redactedPrivateRecord=true!
-    sqlx::query(r#"UPDATE "CodeRepository" SET "maxOpenFixPullRequests" = 10 WHERE "_id" = $1"#)
-        .bind(repo_id)
-        .execute(&pool)
-        .await?;
+    sqlx::query(
+        r#"UPDATE "AIAgentTaskPullRequest" SET "pullRequestState" = 'merged'
+           WHERE "codeRepositoryId" = $1"#,
+    )
+    .bind(repo_id)
+    .execute(&pool)
+    .await?;
     let priv_inc = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Incident" ("_id", version, "projectId", title, slug, description, "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix", "declaredAt", "isPrivate")
