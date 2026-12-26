@@ -211,18 +211,6 @@ impl ProjectAiStore for InMemoryAiStore {
         Ok(())
     }
 
-    async fn claim_not_enabled_ai_notice(&self, project_id: Uuid) -> Result<bool, DbError> {
-        let mut tables = self.tables.write();
-        let Some(project) = tables.projects.get_mut(&project_id) else {
-            return Ok(false);
-        };
-        if project.not_enabled_ai_notification_sent_to_owners {
-            return Ok(false);
-        }
-        project.not_enabled_ai_notification_sent_to_owners = true;
-        Ok(true)
-    }
-
     async fn project_owner_recipients(
         &self,
         project_id: Uuid,
