@@ -10,12 +10,12 @@ use std::collections::HashMap;
 use base64::Engine;
 use serde_json::{json, Value};
 
+use super::code::read_file_content;
 use super::conversation::ConversationRepository;
 use super::{encode, GitHubApp, GitHubAppError};
 use crate::hosts::address::encode_path;
-use crate::hosts::types::decode_base64_text;
 use crate::hosts::writes::{
-    files_moved_message, CodeHostBranch, CodeHostCommitMade, CodeHostFileBlob, CodeHostFileContent,
+    CodeHostBranch, CodeHostCommitMade, CodeHostFileBlob, CodeHostFileContent,
     CodeHostFileExpected, CodeHostFileWrite,
 };
 
@@ -215,27 +215,7 @@ impl CodeWriter<'_> {
         if !answer.is_success() {
             return Err(self.refused("a file", &answer));
         }
-        let file = &answer.body;
-        if file.get("type").and_then(Value::as_str) != Some("file") {
-            return Ok(None);
-        }
-        let encoding = file.get("encoding").and_then(Value::as_str).unwrap_or("");
-        if !matches!(encoding, "" | "base64") {
-            return Err(GitHubAppError::Failed(format!(
-                "{file_path} is more than GitHub hands over at once."
-            )));
-        }
-        let encoded = file.get("content").and_then(Value::as_str).unwrap_or("");
-        Ok(
-            decode_base64_text(encoded).map(|content| CodeHostFileContent {
-                content,
-                blob_sha: file
-                    .get("sha")
-                    .and_then(Value::as_str)
-                    .filter(|sha| !sha.is_empty())
-                    .map(str::to_string),
-            }),
-        )
+        read_file_content(&answer.body, file_path)
     }
 
     /// What is at each path on `branch_name` as a commit there would find it
@@ -323,20 +303,18 @@ impl CodeWriter<'_> {
             {
                 Some(made) => return Ok(made),
                 None if expected.is_empty() || attempt >= 2 => {
-                    let file_paths: Vec<String> =
-                        files.iter().map(|file| file.file_path.clone()).collect();
-                    return Err(GitHubAppError::Failed(files_moved_message(
-                        &file_paths,
+                    return Err(GitHubAppError::files_moved(
+                        files.iter().map(|file| file.file_path.clone()).collect(),
                         "GitHub did not move the branch: it changed while the commit was being made.",
-                    )));
+                    ));
                 }
                 None => {}
             }
         }
-        Err(GitHubAppError::Failed(files_moved_message(
-            &[],
+        Err(GitHubAppError::files_moved(
+            Vec::new(),
             "GitHub did not move the branch.",
-        )))
+        ))
     }
 
     /// One commit on the branch's head as it is now, and the branch moved to it as a
@@ -451,10 +429,10 @@ impl CodeWriter<'_> {
             }
         }
         if !moved.is_empty() {
-            return Err(GitHubAppError::Failed(files_moved_message(
-                &moved,
+            return Err(GitHubAppError::files_moved(
+                moved,
                 "GitHub has a file the commit writes otherwise than it was read.",
-            )));
+            ));
         }
         // 4. A blob per file, carrying its path's mode forward.
         let mut tree_entries: Vec<Value> = Vec::with_capacity(files.len());

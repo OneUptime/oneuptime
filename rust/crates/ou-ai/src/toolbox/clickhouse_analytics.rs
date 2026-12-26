@@ -1,7 +1,7 @@
 //! What some users, hosts or addresses did (`security_entity_activity`), and whether a metric is
 //! as it usually is at this hour of the week (`baseline_anomaly`) (`#16084`).
 
-use super::rollback_and_code_writes::parse_ch_timestamp;
+use super::change_rollback::parse_ch_timestamp;
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Timelike, Utc};

@@ -9,7 +9,6 @@
 //! `InteractionProps`: only repositories the caller may read whose files OneUptime reads now are
 //! opened, and every line goes through the same secret/PII redaction as telemetry.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -19,10 +18,17 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::agentic::ToolExecutionOutcome;
+use crate::ask_ai::records_seen::{LineRange, LinesShown, RecordSeen};
 use crate::change_code::{code_tool_repositories, CodeToolRepositories, CodeToolRepository};
+use crate::code_changes::lines::{
+    code_line_prefix_length, code_lines_with_numbers, describe_line_ranges, english_list, joined,
+    lines_shown, split_code_file_lines,
+};
+use crate::code_changes::seen::{normalize_branch_name, see_file, VersionFingerprints};
+use crate::code_changes::values::{placeholders_written, shown_runs};
 use crate::code_task::readiness::resolve_repository_for_exception;
 use crate::code_task::{match_frame_to_repository_path, RepositoryReaders};
-use crate::redaction::{private_key_blocks, redaction_placeholders};
+use crate::redaction::private_key_blocks;
 use crate::setup_actions::words::english_number;
 use crate::stack_frame_enricher::{enrich, format_source_snippets, EnrichInput};
 use crate::suspect_commits::normalize_commit_sha;
@@ -50,8 +56,6 @@ const MAX_SEARCH_RESULTS: i64 = 40;
 /// The most bytes of numbered lines one read shows: under the serializer's own cap, so the range
 /// a read says it shows is the range it holds.
 const MAX_CODE_PAYLOAD_BYTES: usize = 12 * 1024;
-/// The most runs of lines a message writes out; the rest it counts.
-const MAX_LINE_RANGES_WRITTEN: usize = 20;
 /// The most stack frames an exception's answer names (`selectedFrames`), from its top.
 const MAX_FRAMES_NAMED: usize = 15;
 /// The most snippets of resolved source an exception's answer shows.
@@ -87,6 +91,50 @@ pub struct CodeReadOutput {
     pub label: String,
     /// Dashboard citation page (`Some("Exceptions")` for `find_code_for_exception`).
     pub citation_page: Option<&'static str>,
+    /// The file `read_code_file` showed: what a change of it is held to.
+    pub(crate) file: Option<FileShown>,
+}
+
+/// A file as a read showed it: its version, and which of its lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileShown {
+    /// Its repository.
+    pub(crate) repository_id: Uuid,
+    /// The branch it was asked for on, though it was read at a commit.
+    pub(crate) branch: String,
+    /// Its path.
+    pub(crate) file_path: String,
+    /// The git blob of the version shown: at a commit, the one that commit has.
+    pub(crate) blob_sha: String,
+    /// How many lines it has.
+    pub(crate) line_count: usize,
+    /// The lines of it shown; none for all of them.
+    pub(crate) lines_shown: Option<LinesShown>,
+}
+
+impl FileShown {
+    /// What an answer keeps of it: whether its text was cut again before the model had it, which
+    /// takes a line too long to be shown whole, so none of its lines counts as read.
+    pub(crate) fn seen(
+        self,
+        fingerprints: &VersionFingerprints,
+        is_cut: bool,
+    ) -> Option<RecordSeen> {
+        let lines_shown = match is_cut && self.line_count > 0 {
+            true => Some(LinesShown {
+                line_count: self.line_count,
+                ranges: Vec::new(),
+            }),
+            false => self.lines_shown,
+        };
+        see_file(
+            self.repository_id,
+            &self.branch,
+            &self.file_path,
+            Some(fingerprints.of_blob(&self.blob_sha)),
+            lines_shown,
+        )
+    }
 }
 
 impl CodeReadOutput {
@@ -141,6 +189,18 @@ pub async fn run(
     tool_name: &str,
     args: &Map<String, Value>,
 ) -> Option<Result<ToolExecutionOutcome, String>> {
+    let read = read(readers, project_id, props, tool_name, args).await?;
+    Some(read.map(CodeReadOutput::into_outcome))
+}
+
+/// As [`run`], with the file a read showed.
+pub(crate) async fn read(
+    readers: Option<Arc<RepositoryReaders>>,
+    project_id: Uuid,
+    props: &InteractionProps,
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Option<Result<CodeReadOutput, String>> {
     if !is_code_read_tool(tool_name) {
         return None;
     }
@@ -148,7 +208,7 @@ pub async fn run(
         return Some(Err(NO_CODE_READERS_MESSAGE.to_string()));
     };
     let service = readers.service();
-    let res = match tool_name {
+    let read = match tool_name {
         FIND_CODE_FOR_EXCEPTION => {
             find_code_for_exception(service, &readers, project_id, props, args).await
         }
@@ -156,10 +216,7 @@ pub async fn run(
         READ_CODE_FILE => read_code_file(service, &readers, project_id, props, args).await,
         _ => return None,
     };
-    Some(
-        res.map(CodeReadOutput::into_outcome)
-            .map_err(|error| error.to_string()),
-    )
+    Some(read.map_err(|error| error.to_string()))
 }
 
 /// Unwraps a wire-typed column value (`{ "_type": ..., "value": ... }` -> inner value).
@@ -230,7 +287,7 @@ async fn repositories_to_name(
 /// `resolveTargetRepository`: the one repository a call acts on - the one `repositoryId` names,
 /// or the project's only readable one. Several is a mistake the agent fixes by naming one, never
 /// a guess.
-async fn target_repository(
+pub(crate) async fn target_repository(
     service: &PgService,
     readers: &RepositoryReaders,
     project_id: Uuid,
@@ -405,6 +462,7 @@ pub async fn find_code_for_exception(
             },
             label: "Code location for exception (no stack trace)".to_string(),
             citation_page: None,
+            file: None,
         });
     }
 
@@ -564,6 +622,7 @@ pub async fn find_code_for_exception(
         },
         label,
         citation_page: Some("Exceptions"),
+        file: None,
     })
 }
 
@@ -626,64 +685,13 @@ pub async fn search_code(
             english_number(i64::try_from(matches.len()).unwrap_or(i64::MAX))
         ),
         citation_page: None,
+        file: None,
     })
-}
-
-/// `splitCodeFileLines`: a file's lines, split at each newline: none after a last one, none for
-/// an empty file.
-fn split_code_file_lines(content: &str) -> Vec<&str> {
-    if content.is_empty() {
-        return Vec::new();
-    }
-    let mut lines: Vec<&str> = content.split('\n').collect();
-    if lines.last() == Some(&"") {
-        lines.pop();
-    }
-    lines
-}
-
-/// `CodeHostText.countLines`: the lines of a text, not counting the empty one after its last
-/// newline.
-fn count_lines(content: &str) -> usize {
-    if content.is_empty() {
-        return 0;
-    }
-    let lines = content.split('\n').count();
-    match content.ends_with('\n') {
-        true => lines - 1,
-        false => lines,
-    }
-}
-
-/// `getCodeLinePrefixLength`: how long each line's `NNN| ` is, up to `last_line`.
-fn code_line_prefix_length(last_line: usize) -> usize {
-    last_line.to_string().len() + 2
-}
-
-/// `formatCodeLinesWithNumbers`: each line with its number before it, `NNN| `.
-fn format_code_lines_with_numbers(lines: &[&str], start_line: usize) -> String {
-    let width = (start_line + lines.len())
-        .saturating_sub(1)
-        .to_string()
-        .len();
-    lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| format!("{:>width$}| {line}", start_line + index))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// A run of a file's lines, numbered from 1 (`CodeLineRun`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LineRun {
-    first: usize,
-    last: usize,
 }
 
 /// `findCodePrivateKeyBlockLines`: the runs of lines each private key block takes, from its
 /// header's line to its footer's.
-fn private_key_block_lines(content: &str) -> Vec<LineRun> {
+fn private_key_block_lines(content: &str) -> Vec<LineRange> {
     let bytes = content.as_bytes();
     let line_at = |offset: usize| {
         bytes[..offset.min(bytes.len())]
@@ -694,7 +702,7 @@ fn private_key_block_lines(content: &str) -> Vec<LineRun> {
     };
     private_key_blocks(content)
         .into_iter()
-        .map(|(start, end)| LineRun {
+        .map(|(start, end)| LineRange {
             first: line_at(start),
             last: line_at(start.max(end.saturating_sub(1))),
         })
@@ -703,7 +711,7 @@ fn private_key_block_lines(content: &str) -> Vec<LineRun> {
 
 /// `widenCodeLinesToWholeRuns`: a window widened so it cuts no run: a run it starts inside
 /// starts it, and a run it ends inside ends it.
-fn widen_to_whole_runs(window: LineRun, runs: &[LineRun]) -> LineRun {
+fn widen_to_whole_runs(window: LineRange, runs: &[LineRange]) -> LineRange {
     let mut widened = window;
     for run in runs {
         if run.first < widened.first && widened.first <= run.last {
@@ -718,11 +726,7 @@ fn widen_to_whole_runs(window: LineRun, runs: &[LineRun]) -> LineRun {
 
 /// `takeLinesWithinByteBudget`: as many whole lines as fit [`MAX_CODE_PAYLOAD_BYTES`], numbered.
 fn lines_within_budget(lines: &[&str], start_line: usize) -> usize {
-    let prefix = (start_line + lines.len())
-        .saturating_sub(1)
-        .to_string()
-        .len()
-        + 2;
+    let prefix = code_line_prefix_length((start_line + lines.len()).saturating_sub(1));
     let mut bytes = 0;
     let mut kept = 0;
     for line in lines {
@@ -736,149 +740,56 @@ fn lines_within_budget(lines: &[&str], start_line: usize) -> usize {
     kept
 }
 
-/// `findCodePlaceholdersWritten`, as a read asks it: the placeholders `shown` holds more often
-/// than `file` does, in the order `shown` first holds them.
-fn placeholders_written(
-    shown: &str,
-    file: &str,
-    placeholders: &[&'static str],
-) -> Vec<&'static str> {
-    let mut written: Vec<(usize, &'static str)> = placeholders
-        .iter()
-        .filter_map(|placeholder| {
-            let first = shown.find(placeholder)?;
-            let line = shown[..first].matches('\n').count();
-            (shown.matches(placeholder).count() > file.matches(placeholder).count())
-                .then_some((line, *placeholder))
-        })
-        .collect();
-    written.sort_by_key(|(line, _)| *line);
-    written
-        .into_iter()
-        .map(|(_, placeholder)| placeholder)
-        .collect()
-}
-
 /// `findLinesWithValuesHidden`: the runs of lines of a read the serializer did not leave as the
 /// file has them, under their numbers, whose text holds a placeholder more often than the
 /// file's does; and those placeholders, in the order the agent meets them.
 fn lines_with_values_hidden(
-    numbered: &[&str],
+    numbered: &[String],
     first_line: usize,
     prefix_length: usize,
     shown: &str,
-) -> (Vec<LineRun>, Vec<&'static str>) {
-    let mut runs: Vec<LineRun> = Vec::new();
-    let mut placeholders: Vec<&'static str> = Vec::new();
-    if shown.is_empty() || numbered.is_empty() {
+) -> (Vec<LineRange>, Vec<String>) {
+    let mut runs: Vec<LineRange> = Vec::new();
+    let mut placeholders: Vec<String> = Vec::new();
+    if shown.is_empty() {
         return (runs, placeholders);
     }
-    let all = redaction_placeholders();
     let parts: Vec<&str> = shown.split('\n').collect();
-    let prefix = |text: &str| -> String { text.chars().take(prefix_length).collect() };
-    let line_by_prefix: HashMap<String, usize> = numbered
-        .iter()
-        .enumerate()
-        .map(|(index, line)| (prefix(line), index))
-        .collect();
-    let (mut line, mut part) = (0, 0);
-    while part < parts.len() && line < numbered.len() {
-        if parts[part] == numbered[line] {
-            line += 1;
-            part += 1;
+    for run in shown_runs(numbered, prefix_length, &parts) {
+        let written = match run.is_changed {
+            true => placeholders_written(
+                &parts[run.parts].join("\n"),
+                &numbered[run.lines.clone()].join("\n"),
+            ),
+            false => Vec::new(),
+        };
+        if written.is_empty() {
             continue;
         }
-        let mut next = part + 1;
-        let mut end = numbered.len();
-        while next < parts.len() {
-            if let Some(at) = line_by_prefix.get(&prefix(parts[next])) {
-                if *at > line {
-                    end = *at;
-                    break;
-                }
-            }
-            next += 1;
-        }
-        let written = placeholders_written(
-            &parts[part..next].join("\n"),
-            &numbered[line..end].join("\n"),
-            &all,
-        );
-        if !written.is_empty() {
-            let first = first_line + line;
-            let last = first_line + end - 1;
-            match runs.last_mut() {
-                Some(previous) if previous.last + 1 == first => previous.last = last,
-                _ => runs.push(LineRun { first, last }),
-            }
-            for placeholder in written {
-                if !placeholders.contains(&placeholder) {
-                    placeholders.push(placeholder);
-                }
+        runs.push(LineRange {
+            first: first_line + run.lines.start,
+            last: first_line + run.lines.end - 1,
+        });
+        for one in written {
+            if !placeholders.contains(&one.placeholder) {
+                placeholders.push(one.placeholder);
             }
         }
-        line = end;
-        part = next;
     }
-    (runs, placeholders)
-}
-
-/// "a", "a and b", "a, b and c".
-fn english_list(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
-/// `describeLineRanges`: "line 7", "lines 1-339 and 461-2000", the first few written out and
-/// the rest counted.
-fn describe_line_ranges(runs: &[LineRun]) -> String {
-    let mut written: Vec<String> = runs
-        .iter()
-        .take(MAX_LINE_RANGES_WRITTEN)
-        .map(|run| match run.first == run.last {
-            true => run.first.to_string(),
-            false => format!("{}-{}", run.first, run.last),
-        })
-        .collect();
-    let rest = runs.len() - written.len();
-    if rest > 0 {
-        written.push(format!(
-            "{rest} more {} of lines",
-            if rest == 1 { "run" } else { "runs" }
-        ));
-    }
-    let one = runs.len() == 1 && runs[0].first == runs[0].last;
-    format!(
-        "{} {}",
-        if one { "line" } else { "lines" },
-        english_list(&written)
-    )
+    (joined(runs), placeholders)
 }
 
 /// `describeValuesHiddenOnRead`: what the agent is told of the values hidden in what it read,
 /// before it writes anything from it.
-fn describe_values_hidden(runs: &[LineRun], placeholders: &[&'static str]) -> Option<String> {
+fn describe_values_hidden(runs: &[LineRange], placeholders: &[String]) -> Option<String> {
     if runs.is_empty() {
         return None;
     }
-    let placeholders: Vec<String> = placeholders.iter().map(|p| (*p).to_string()).collect();
     Some(format!(
         "\u{2026} [values that look like secrets or personal data are hidden from you on {}, as {}. A commit or pull request writes this file whole: keep each of those lines exactly as you see it here, and OneUptime writes its value back as the file has it. Do not change those lines, and never write a placeholder anywhere else: OneUptime cannot write a value back there, so the change would put the placeholder where a real value belongs. If one of those lines needs to change, leave that change to a person.]",
         describe_line_ranges(runs),
-        english_list(&placeholders)
+        english_list(placeholders)
     ))
-}
-
-/// `normalizeCodeBranchName`: a branch's name, trimmed, without a `refs/heads/` before it.
-fn normalize_branch_name(name: &str) -> String {
-    let trimmed = js_trim(name);
-    trimmed
-        .strip_prefix("refs/heads/")
-        .unwrap_or(trimmed)
-        .to_string()
 }
 
 /// `read_code_file`: a file's lines, numbered, on the repository's main branch or the one
@@ -922,8 +833,16 @@ pub async fn read_code_file(
             "No readable file at \"{file_path}\" on branch {branch} of {full_name}. It may not exist, or may be a directory or a binary file. Use search_code to find the exact path."
         )));
     };
-    let reference = file.reference.clone();
+    let reference = &file.reference;
     let all_lines = split_code_file_lines(&file.content);
+    let mut shown = FileShown {
+        repository_id: repository.id,
+        branch,
+        file_path: file_path.to_string(),
+        blob_sha: file.blob_sha.clone(),
+        line_count: all_lines.len(),
+        lines_shown: None,
+    };
     if all_lines.is_empty() {
         return Ok(CodeReadOutput {
             result: Serialized {
@@ -936,6 +855,7 @@ pub async fn read_code_file(
             },
             label: format!("{file_path} (empty)"),
             citation_page: None,
+            file: Some(shown),
         });
     }
 
@@ -962,7 +882,7 @@ pub async fn read_code_file(
     }
     let budgeted = lines_within_budget(&all_lines[start_line - 1..end_line], start_line);
     let window = widen_to_whole_runs(
-        LineRun {
+        LineRange {
             first: start_line,
             last: start_line + budgeted - 1,
         },
@@ -972,15 +892,15 @@ pub async fn read_code_file(
     let selected = &all_lines[window.first - 1..window.last.min(all_lines.len())];
     let actual_end_line = start_line + selected.len() - 1;
     let is_truncated = actual_end_line < requested_end_line;
-    let numbered = format_code_lines_with_numbers(selected, start_line);
-    let serialized = serialize_text(&numbered, selected.len());
+    let numbered = code_lines_with_numbers(selected, start_line);
+    let serialized = serialize_text(&numbered.join("\n"), selected.len());
 
     let header = [
         format!("file: {file_path}"),
         format!("repository: {full_name}@{reference}"),
         format!(
             "showing lines {start_line}-{actual_end_line} of {}",
-            count_lines(&file.content)
+            all_lines.len()
         ),
     ]
     .join("\n");
@@ -998,9 +918,18 @@ pub async fn read_code_file(
             .map_or("", |at| &serialized.text[..at]),
         false => serialized.text.as_str(),
     };
-    let numbered_lines: Vec<&str> = numbered.split('\n').collect();
+    // The lines the text still holds whole, when the serializer cut it.
+    let lines_kept = match serialized.is_truncated {
+        true => serialized.text.matches('\n').count().min(selected.len()),
+        false => selected.len(),
+    };
+    shown.lines_shown = lines_shown(
+        all_lines.len(),
+        start_line,
+        (start_line + lines_kept).saturating_sub(1),
+    );
     let (runs, placeholders) = lines_with_values_hidden(
-        &numbered_lines,
+        &numbered,
         start_line,
         code_line_prefix_length(start_line + selected.len() - 1),
         whole_lines_shown,
@@ -1016,6 +945,7 @@ pub async fn read_code_file(
         },
         label: format!("{file_path}:{start_line}-{actual_end_line} ({full_name})"),
         citation_page: None,
+        file: Some(shown),
     })
 }
 
@@ -1024,40 +954,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_files_lines_are_split_numbered_and_counted_as_node_does() {
-        assert_eq!(split_code_file_lines(""), Vec::<&str>::new());
-        assert_eq!(split_code_file_lines("a\nb\n"), vec!["a", "b"]);
-        assert_eq!(split_code_file_lines("a\n\n"), vec!["a", ""]);
-        assert_eq!(count_lines("a\nb\n"), 2);
-        assert_eq!(count_lines("a\nb"), 2);
-        assert_eq!(
-            format_code_lines_with_numbers(&["x", "y"], 9),
-            " 9| x\n10| y"
-        );
-        assert_eq!(code_line_prefix_length(10), 4);
-        assert_eq!(normalize_branch_name(" refs/heads/release "), "release");
-    }
-
-    #[test]
     fn a_window_never_cuts_a_private_key_block() {
-        let runs = [LineRun { first: 3, last: 6 }];
+        let runs = [LineRange { first: 3, last: 6 }];
         assert_eq!(
-            widen_to_whole_runs(LineRun { first: 4, last: 5 }, &runs),
-            LineRun { first: 3, last: 6 }
+            widen_to_whole_runs(LineRange { first: 4, last: 5 }, &runs),
+            LineRange { first: 3, last: 6 }
         );
         assert_eq!(
-            widen_to_whole_runs(LineRun { first: 1, last: 4 }, &runs),
-            LineRun { first: 1, last: 6 }
+            widen_to_whole_runs(LineRange { first: 1, last: 4 }, &runs),
+            LineRange { first: 1, last: 6 }
         );
         assert_eq!(
-            widen_to_whole_runs(LineRun { first: 7, last: 9 }, &runs),
-            LineRun { first: 7, last: 9 }
+            widen_to_whole_runs(LineRange { first: 7, last: 9 }, &runs),
+            LineRange { first: 7, last: 9 }
         );
         let content =
             "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----\nb\n";
         assert_eq!(
             private_key_block_lines(content),
-            vec![LineRun { first: 2, last: 4 }]
+            vec![LineRange { first: 2, last: 4 }]
         );
     }
 
@@ -1067,21 +982,19 @@ mod tests {
             "1| host = db",
             "2| password = hunter2hunter2",
             "3| port = 5432",
-        ];
+        ]
+        .map(str::to_string);
         let shown = "1| host = db\n2| password = [redacted]\n3| port = 5432";
         let (runs, placeholders) = lines_with_values_hidden(&numbered, 1, 3, shown);
-        assert_eq!(runs, vec![LineRun { first: 2, last: 2 }]);
+        assert_eq!(runs, vec![LineRange { first: 2, last: 2 }]);
         assert_eq!(placeholders, vec!["[redacted]"]);
         let note = describe_values_hidden(&runs, &placeholders).unwrap_or_default();
         assert!(note.starts_with(
             "\u{2026} [values that look like secrets or personal data are hidden from you on line 2, as [redacted]."
         ));
-        let (runs, _) = lines_with_values_hidden(&["1| x = [redacted]"], 1, 3, "1| x = [redacted]");
+        let own = ["1| x = [redacted]".to_string()];
+        let (runs, _) = lines_with_values_hidden(&own, 1, 3, &own[0]);
         assert!(runs.is_empty());
-        assert_eq!(
-            describe_line_ranges(&[LineRun { first: 1, last: 3 }, LineRun { first: 7, last: 7 }]),
-            "lines 1-3 and 7"
-        );
     }
 
     #[test]

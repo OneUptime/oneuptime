@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use super::operational_actions::{operational_action, operational_actions};
 use crate::llm::{LLMToolCall, LLMToolDefinition};
 use crate::setup_actions::words::CardWords;
-use crate::setup_actions::{action, SetupAction, ACTIONS};
+use crate::setup_actions::{action, NotRunWithoutApproval, SetupAction, ACTIONS};
 use crate::toolbox::ALL_AI_WRITE_TOOL_NAMES;
 
 /// How much a conversation may change (`AIChatPermissionMode`).
@@ -199,6 +199,22 @@ impl ToolActions {
             action.insert("resultSummary".to_string(), json!(summary));
         }
         self.actions.push(action);
+    }
+
+    /// Records a call that is not made, since nobody is asked about it, with why: in English,
+    /// and as the sentence its row says under its title (`words.reason`).
+    pub fn skip(&mut self, call: &LLMToolCall, why: &NotRunWithoutApproval, words: &CardWords) {
+        let summary = Some(why.summary.as_str());
+        self.upsert(call, false, ActionStatus::Skipped, summary, words);
+        let Some(reason) = &why.reason else {
+            return;
+        };
+        if let Some(Value::Object(words)) = self
+            .find_mut(&call.id)
+            .and_then(|action| action.get_mut("words"))
+        {
+            words.insert("reason".to_string(), reason.to_json());
+        }
     }
 
     /// Moves an action on (`setToolActionStatus`).
