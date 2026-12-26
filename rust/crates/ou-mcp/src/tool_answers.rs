@@ -30,6 +30,18 @@ pub(crate) fn create_answer(kind: Kind, record: Value, left_out: &[String]) -> V
     answer
 }
 
+/// `answer`, a save's, with the `warning` its route gave: what was not done beside the record, or
+/// what the save takes from others. An agent passes it on to whoever asked for the save.
+pub(crate) fn warned(mut answer: Value, warning: Option<&str>) -> Value {
+    if let Some(warning) = warning {
+        let message = answer["message"].as_str().unwrap_or_default();
+        let message = message.trim_end_matches('.');
+        answer["message"] = json!(format!("{message}. {warning}"));
+        answer["warning"] = json!(warning);
+    }
+    answer
+}
+
 /// The number a list's `skip` or `limit` was asked for with, when it is one.
 fn asked(value: Option<&Value>, otherwise: u64) -> Value {
     value
@@ -222,6 +234,20 @@ mod tests {
         assert_eq!(
             told["message"],
             json!("Successfully created Label. OneUptime left out slug and createdAt: only OneUptime writes them, so the new record has OneUptime's values.")
+        );
+    }
+
+    #[test]
+    fn a_save_says_what_its_route_warns_of() {
+        let answer = json!({ "success": true, "message": "Successfully created Data Check" });
+        assert_eq!(warned(answer.clone(), None), answer);
+        assert_eq!(
+            warned(answer, Some("Its monitor could not be made.")),
+            json!({
+                "success": true,
+                "message": "Successfully created Data Check. Its monitor could not be made.",
+                "warning": "Its monitor could not be made.",
+            })
         );
     }
 

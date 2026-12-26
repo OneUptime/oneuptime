@@ -17,6 +17,7 @@ mod pg_stores;
 mod pull_request_production_tools;
 mod rate_limit_counting;
 mod record_tool_refusals;
+mod record_tool_warnings;
 mod record_tools_pg;
 mod setup_health_tool;
 mod setup_tools;
