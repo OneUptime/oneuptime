@@ -26,6 +26,7 @@ use crate::escalation::{
     EscalationEngine, LevelWait, OnCallDutyPolicyStatus, RunPlace, TriggeredRecordKind,
     PAGING_LEVEL_MESSAGE_START, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE, TEST_PAGE_ANSWER_MINUTES,
 };
+use crate::hooks::ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE;
 use crate::paging_feed::run_text::{
     run_ended_while_waiting_message, run_record_handled_message, run_record_resolved_message,
     PAGE_NAMES_NO_RECORD_MESSAGE, RUN_COMPLETED_NO_ONE_NOTIFIED,
@@ -98,11 +99,7 @@ pub const POLICY_DELETED_NOT_STARTED_MESSAGE: &str =
     "On-call policy was deleted. Execution did not start.";
 
 /// Status message when a run stops because its policy was archived.
-pub const POLICY_ARCHIVED_STOPPED_MESSAGE: &str = "On-call policy is archived. Execution stopped.";
-
-/// Status message when a waiting run never started because its policy was archived.
-pub const POLICY_ARCHIVED_NOT_STARTED_MESSAGE: &str =
-    "On-call policy is archived. Execution did not start.";
+pub const POLICY_ARCHIVED_STOPPED_MESSAGE: &str = "Execution stopped because the on-call policy was archived. The remaining escalation rules were not run.";
 
 /// Dependencies for [`execute_pending_runs`].
 #[derive(Clone)]
@@ -525,13 +522,13 @@ async fn stop_deleted_or_archived_policy_run(
     is_ai_held: bool,
     summary: &mut PendingRunsExecuted,
 ) {
-    let (target_status, msg, ai_hold_update) = if run.status == "Waiting" {
+    let (target_status, msg, ai_hold_update) = if run.status != "Executing" {
         (
             "Error",
             if run.policy_is_deleted {
                 POLICY_DELETED_NOT_STARTED_MESSAGE
             } else {
-                POLICY_ARCHIVED_NOT_STARTED_MESSAGE
+                ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE
             },
             if is_ai_held {
                 AiHoldOutcomeUpdate::Clear
