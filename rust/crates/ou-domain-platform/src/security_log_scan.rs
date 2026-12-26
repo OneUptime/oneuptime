@@ -18,8 +18,8 @@
 //! however often its scan is tried (#18796).
 //!
 //! The events keep the time the log line was written, are filed under one "OneUptime Logs"
-//! service per project, and name the log record they came from and the trace, span and session
-//! it was written in. Each page runs through the full Node `SecurityLogScanner.storeEvents`
+//! service per project, and name the log record they came from, its service, and the trace, span
+//! and session it was written in. Each page runs through the full `SecurityLogScanner.storeEvents`
 //! pipeline: sensitive-file answer judgement, OneUptime AWS session marking, OpenStack inventory
 //! and user enrichment, traced-request follow-up, address & user vault token resolution (with
 //! fail-closed erased-token enforcement), IP scrub-rule naming, threat-intel enrichment,
@@ -78,10 +78,11 @@ use ou_security::log_parsers::{
 };
 use ou_security::normalized_event::NormalizedEvent;
 use ou_security_rules::real_time;
+use ou_telemetry::service_resolution::SERVICE_ENTITY_TYPE;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -252,9 +253,69 @@ fn text_of(row: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// A log row as the parsers read it (`SecurityLogLine`), with the proxies the project trusts to
-/// say where a request came from.
-fn log_line_of(row: &Value, now: DateTime<Utc>, proxies: &TrustedProxies) -> SecurityLogLine {
+/// The service a log row was sent under; `None` for one sent under a host, a cluster or the like.
+fn service_of(row: &Value) -> Option<Uuid> {
+    if text_of(row, "primaryEntityType")? != SERVICE_ENTITY_TYPE {
+        return None;
+    }
+    Uuid::parse_str(&text_of(row, "primaryEntityId")?).ok()
+}
+
+/// The names of the services that a project's lines were sent under, as a scan comes across them;
+/// `None` for one that the project does not have.
+#[derive(Default)]
+struct ServiceNames(HashMap<Uuid, Option<String>>);
+
+impl ServiceNames {
+    /// Reads the names it does not know yet of the services of `rows`.
+    ///
+    /// # Errors
+    ///
+    /// When PostgreSQL cannot be read.
+    async fn read(
+        &mut self,
+        deps: &ExecutorDeps,
+        project_id: Uuid,
+        rows: &[Value],
+    ) -> Result<(), String> {
+        let mut ids: Vec<Uuid> = rows
+            .iter()
+            .filter_map(service_of)
+            .filter(|id| !self.0.contains_key(id))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let named: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", "name" FROM "Service" WHERE "projectId" = $1 AND "_id" = ANY($2)"#,
+        )
+        .bind(project_id)
+        .bind(&ids)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(|error| format!("The names of the logs' services could not be read: {error}"))?;
+        self.0.extend(ids.into_iter().map(|id| (id, None)));
+        self.0
+            .extend(named.into_iter().map(|(id, name)| (id, Some(name))));
+        Ok(())
+    }
+
+    /// The name of the service `row` was sent under.
+    fn of(&self, row: &Value) -> Option<String> {
+        self.0.get(&service_of(row)?).cloned().flatten()
+    }
+}
+
+/// A log row as the parsers read it (`SecurityLogLine`), with the name of its service and the
+/// proxies the project trusts to say where a request came from.
+fn log_line_of(
+    row: &Value,
+    now: DateTime<Utc>,
+    services: &ServiceNames,
+    proxies: &TrustedProxies,
+) -> SecurityLogLine {
     let attributes = row
         .get("attributes")
         .and_then(Value::as_object)
@@ -269,7 +330,7 @@ fn log_line_of(row: &Value, now: DateTime<Utc>, proxies: &TrustedProxies) -> Sec
         attributes,
         time: read_ch_date(row.get("time")).unwrap_or(now),
         log_id: text_of(row, "_id"),
-        service_name: None,
+        service_name: services.of(row),
         resource_id: text_of(row, "primaryEntityId"),
         resource_type: text_of(row, "primaryEntityType"),
         trace_id: text_of(row, "traceId"),
@@ -905,6 +966,7 @@ async fn scan_source(
     let scanned_from = cursor;
     let mut partial = PartialWindow::default();
     let mut service: Option<TelemetryServiceMetadata> = None;
+    let mut names = ServiceNames::default();
     let mut last_event_found_at: Option<DateTime<Utc>> = None;
     let mut unread: Option<String> = None;
     let cluster = deps
@@ -954,9 +1016,10 @@ async fn scan_source(
             )
             .await?;
             counts.logs_read += rows.len() as u64;
+            names.read(deps, source.project_id, &rows).await?;
             let parsed: Vec<NormalizedEvent> = rows
                 .iter()
-                .flat_map(|row| parse_security_log_line(&log_line_of(row, now, &proxies)))
+                .flat_map(|row| parse_security_log_line(&log_line_of(row, now, &names, &proxies)))
                 .collect();
             let mut events = sites.judge(parsed).await;
             if !events.is_empty() {

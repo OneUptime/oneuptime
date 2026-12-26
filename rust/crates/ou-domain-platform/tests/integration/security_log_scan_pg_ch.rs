@@ -322,6 +322,98 @@ async fn a_scan_stores_the_security_records_of_every_line_that_arrived_and_opens
     Ok(())
 }
 
+/// A case says which service each of its log lines came from, by its name.
+#[tokio::test]
+async fn an_event_and_its_case_name_the_service_that_wrote_the_line() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let [project, other] = [seed_project(&pool).await?, seed_project(&pool).await?];
+    let [checkout, payments] = [Uuid::new_v4(), Uuid::new_v4()];
+    for (service, of, name) in [
+        (checkout, project, "checkout"),
+        (payments, other, "payments"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+        )
+        .bind(service)
+        .bind(of)
+        .bind(name)
+        .bind(format!("{name}-{}", service.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let now = Utc::now();
+    add_source(&pool, project, now - Duration::minutes(10)).await?;
+    let at = now - Duration::minutes(8);
+    let rows = [
+        (THREAT, "OpenTelemetry", checkout),
+        // A service that this project does not have.
+        (
+            "sshd[2210]: Failed password for root from 203.0.113.7 port 52314 ssh2",
+            "OpenTelemetry",
+            payments,
+        ),
+        // A host is no service, whatever its id.
+        (
+            "sudo: alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/id",
+            "Host",
+            checkout,
+        ),
+    ]
+    .map(|(line, kind, source)| {
+        let mut row = log_row(project, line, at, at);
+        row["primaryEntityId"] = json!(source.to_string());
+        row["primaryEntityType"] = json!(kind);
+        row
+    });
+    store(&ch, "LogItemV3", &rows).await?;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+
+    let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+    assert_eq!(
+        (summary.sources_failed, summary.events_found),
+        (0, 3),
+        "{summary:?}"
+    );
+    let mut events = events_of(&ch, project).await?;
+    events.sort_by_key(|event| event["principalIp"].to_string());
+    let named: Vec<Value> = events
+        .iter()
+        .map(|event| {
+            json!([
+                event["principalIp"],
+                event["attributes"]["oneuptime.log.service"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            json!(["", null]),
+            json!(["198.51.100.23", "checkout"]),
+            json!(["203.0.113.7", null]),
+        ]
+    );
+    let kept: Value = sqlx::query_scalar(
+        r#"SELECT "matchedEvents" FROM "SecurityDetection" WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        kept["events"][0]["attributes"]["oneuptime.log.service"], "checkout",
+        "{kept}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_scan_that_fell_a_day_behind_skips_ahead_and_says_which_logs_it_skipped() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
