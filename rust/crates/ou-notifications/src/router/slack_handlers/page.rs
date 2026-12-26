@@ -26,11 +26,9 @@ use crate::chat_members::{
     member_in_project, member_in_workspace, ChatMember, ChatRefusal, ChatWorkspace,
 };
 use crate::chat_pages::{
-    is_ready, paged_names, paging, resolved_since, targets_of, ChatPage, ChatPages, Choice,
-    MentionedMember, MentionedPerson, PageForm, PagePlace, PageText, SubmittedPage, OBSERVERS,
-    RESPONDERS,
+    paging, ChatPage, ChatPages, Choice, MentionedMember, MentionedPerson, PageAsked, PageForm,
+    PagePlace, PageText, SubmittedPage, OBSERVERS, RESPONDERS,
 };
-use crate::on_call_pages::OBSERVERS_NEED_A_RECORD;
 use crate::router::workspace_common::{
     bot_token_of, chat_pages_of, database_of, slack_bot_token_for_workspace, slack_client_for_state,
 };
@@ -186,12 +184,7 @@ async fn page_of_form(
     let Some(pages) = chat_pages_of(state, member, WorkspaceType::Slack) else {
         return Ok(());
     };
-    pages.assert_may_start().await?;
-    let subject = pages.about_value(&submitted.value).await?;
-    if submitted.is_about_a_record() && subject.record().is_none() {
-        return Err(ChatRefusal::Said(resolved_since(&subject)));
-    }
-    pages.assert_may_page(&subject).await?;
+    let subject = pages.subject_of(submitted).await?;
     let page = ChatPage {
         targets: submitted.targets(),
         message: &submitted.message,
@@ -213,28 +206,23 @@ impl PageCommand {
             return Ok(());
         };
         let text = PageText::read(&page_tokens(&self.text));
-        pages.assert_may_start().await?;
         let channel_id = self.channel_id.as_deref().unwrap_or_default();
-        let subject = pages.about_channel(channel_id).await?;
-        if text.as_observers && subject.record().is_none() {
-            return Err(ChatRefusal::Said(OBSERVERS_NEED_A_RECORD.to_owned()));
-        }
-        pages.assert_may_page(&subject).await?;
-        let (people, groups) = tokio::try_join!(
-            async {
-                let mentioned = mentioned_members(&pages, place, &text.people).await?;
-                pages.people(&mentioned).await
-            },
-            pages.groups(&text.groups),
-        )?;
-        if !is_ready(&text, &people, &groups, &subject) {
-            let form = pages.form(&text, &people, &groups, &subject).await?;
-            return self.open(place, member, &form, pages.product_name).await;
-        }
-        let names = paged_names(&people, &groups);
+        let mentioned = mentioned_members(&pages, place, &text.people);
+        let (subject, targets, names) = match pages.asked(&text, channel_id, mentioned).await? {
+            PageAsked::Page {
+                subject,
+                targets,
+                names,
+            } => (subject, targets, names),
+            PageAsked::Form(form) => {
+                return self
+                    .open(place, member, &form, pages.reader.product_name)
+                    .await;
+            }
+        };
         place.answer(&paging(&names, &subject)).await;
         let page = ChatPage {
-            targets: targets_of(&people, &groups),
+            targets,
             message: &text.message,
             subject: &subject,
             as_observers: text.as_observers,
@@ -403,7 +391,18 @@ fn view_of(form: &PageForm, origin: &FormOrigin) -> Value {
     if !picked.is_empty() {
         who["initial_options"] = json!(picked);
     }
-    blocks.push(input(WHO, PageForm::WHO_LABEL, &form.who_hint, false, who));
+    let hint = match form.not_shown() {
+        0 => PageForm::WHO_HINT.to_owned(),
+        1 => format!(
+            "{} 1 more person isn't listed. @mention anyone to page them at once.",
+            PageForm::WHO_HINT
+        ),
+        more => format!(
+            "{} {more} more people aren't listed. @mention anyone to page them at once.",
+            PageForm::WHO_HINT
+        ),
+    };
+    blocks.push(input(WHO, PageForm::WHO_LABEL, &hint, false, who));
 
     if let Some(as_observers) = form.as_observers {
         let (responders, observers) = (

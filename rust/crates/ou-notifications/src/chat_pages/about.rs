@@ -9,6 +9,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::ChatPages;
+use crate::chat_answers::bold_link;
 use crate::chat_members::{read_as_member, ChatRecordKind, ChatRefusal, TRY_AGAIN_MESSAGE};
 use crate::on_call_pages::PageRecordKind;
 use crate::record_channels::record::{dashboard_link, RecordFacts};
@@ -108,20 +109,9 @@ impl PagedRecord {
     }
 }
 
-/// "**[Incident INC-18](link)**", or "**Incident INC-18**" without a link.
-pub(super) fn bold_link(label: &str, link: Option<&str>) -> MarkdownText {
-    let label = MarkdownArg::Text(label);
-    match link {
-        Some(link) => {
-            FeedMarkdown::template(&["**[", "](", ")**"], &[label, MarkdownArg::Text(link)])
-        }
-        None => FeedMarkdown::template(&["**", "**"], &[label]),
-    }
-}
-
 /// The newest incident or alert the channel was opened for. Which channels are a record's own is
 /// OneUptime's to know: nothing of the record is told from this.
-async fn record_of_channel(
+pub(crate) async fn record_of_channel(
     pool: &PgPool,
     project_id: Uuid,
     channel_id: &str,
@@ -168,7 +158,7 @@ impl ChatPages<'_> {
         if channel_id.is_empty() {
             return Ok(PageSubject::NEW);
         }
-        let record = record_of_channel(self.pool, self.member.project_id, channel_id)
+        let record = record_of_channel(self.reader.pool, self.reader.member.project_id, channel_id)
             .await
             .map_err(|error| unreadable(&error))?;
         self.about_record(record).await
@@ -192,9 +182,9 @@ impl ChatPages<'_> {
         };
         let action = format!("page someone about this {}", kind.noun());
         read_as_member(
-            self.service,
-            self.pool,
-            self.member,
+            self.reader.service,
+            self.reader.pool,
+            self.reader.member,
             chat_kind,
             id,
             &["title"],
@@ -202,11 +192,11 @@ impl ChatPages<'_> {
         )
         .await?;
         let record = WorkspaceRecord::new(
-            self.member.project_id.to_string(),
+            self.reader.member.project_id.to_string(),
             event_type,
             id.to_string(),
         );
-        let facts = RecordFacts::read(self.pool, &record)
+        let facts = RecordFacts::read(self.reader.pool, &record)
             .await
             .map_err(|error| unreadable(&error))?;
         let Some(facts) = facts else {
@@ -224,7 +214,10 @@ impl ChatPages<'_> {
             label,
             number: facts.number_text(),
             title: facts.title,
-            link: self.base_url.map(|base| dashboard_link(base, &record)),
+            link: self
+                .reader
+                .base_url
+                .map(|base| dashboard_link(base, &record)),
         })))
     }
 }
