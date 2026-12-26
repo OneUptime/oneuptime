@@ -1,5 +1,6 @@
 //! What the feed of a resource, or of a Kubernetes cluster, says when somebody resets its AI
-//! agent (Node's `resetAgent` of `KubernetesAiAgentService` and `ResourceAiAgentService`).
+//! agent (Node's `resetAgent` of `KubernetesAiAgentService` and `ResourceAiAgentService`); and
+//! that the status of its AI access is an error when a part of it cannot be read.
 
 use super::r3_t2_network_ai_pg::{
     build_harness, post_api_key, post_user, register_user, seed_project, seed_user,
@@ -157,6 +158,67 @@ async fn a_feed_says_who_reset_the_ai_agent_and_what_comes_next_pg() -> TestResu
             )],
             "{about}"
         );
+    }
+    Ok(())
+}
+
+async fn rename_table(pool: &PgPool, from: &str, to: &str) -> TestResult {
+    let sql = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
+    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
+    Ok(())
+}
+
+/// The status says which agent, provider, settings and Runner there are only when it has read them:
+/// a read that fails is an error, not a cluster or a host without them.
+#[tokio::test]
+async fn the_status_of_ai_access_is_an_error_when_a_part_of_it_cannot_be_read_pg() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Reads Co").await?;
+    let h = build_harness(pool.clone(), project).await?;
+    let jane = seed_user(&pool, "jane@example.com", "Jane Doe").await?;
+    let owner = vec![UserPermission::allow("ProjectOwner")];
+    let jwt = register_user(&h.resolver, project, jane, owner)?;
+    let (cluster, _) = stored(&pool, project, Place::KubernetesCluster).await?;
+    let (host, _) = stored(&pool, project, Place::Resource(AiResourceType::Host)).await?;
+    let runner = Uuid::new_v4();
+    let described = find_table("Runner").ok_or("Runner")?;
+    let row = any_record(described, runner, project, |column| {
+        !column.nullable && column.default_value.is_none()
+    });
+    store_record(&pool, "Runner", &row).await?;
+    sqlx::query(r#"UPDATE "KubernetesCluster" SET "aiAccessRunnerId" = $1 WHERE "_id" = $2"#)
+        .bind(runner)
+        .bind(cluster)
+        .execute(&pool)
+        .await?;
+
+    let of_every_place = ["Project", "LlmProvider"];
+    for (path, body, of_its_own) in [
+        (
+            "/kubernetes-cluster/ai-access/status",
+            json!({ "clusterId": cluster }),
+            ["KubernetesAiAgent", "Runner"].as_slice(),
+        ),
+        (
+            "/resource-ai-access/status",
+            json!({ "resourceType": "Host", "resourceId": host }),
+            ["ResourceAiAgent"].as_slice(),
+        ),
+    ] {
+        let ask = || post_user(&h.app, path, &jwt, project, body.clone());
+        let (status, answer) = ask().await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        for table in of_every_place.iter().chain(of_its_own) {
+            rename_table(&pool, table, "Away").await?;
+            let (status, answer) = ask().await?;
+            rename_table(&pool, "Away", table).await?;
+            assert!(
+                status.is_server_error(),
+                "{path} without {table}: {status} {answer}"
+            );
+        }
+        let (status, answer) = ask().await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
     }
     Ok(())
 }
