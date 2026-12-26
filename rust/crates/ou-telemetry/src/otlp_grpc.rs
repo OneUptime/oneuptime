@@ -31,6 +31,7 @@ use crate::otlp_http::{
     SERVICE_UNRESOLVED_MESSAGE,
 };
 use crate::service_resolution::service_name_header;
+use axum::serve::Listener;
 use base64::engine::general_purpose::STANDARD_NO_PAD as BASE64_GRPC_BIN;
 use base64::Engine as _;
 use bytes::Bytes;
@@ -47,7 +48,7 @@ use ou_runtime::faults::essential;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::net::TcpListener;
 
 /// Default OTLP/gRPC listening port.
@@ -535,10 +536,6 @@ async fn read_incoming_bounded(
     Ok(out)
 }
 
-/// How long the accept loop pauses after a failed accept before trying again;
-/// a shutdown asked for meanwhile waits out the pause.
-const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
-
 /// Handle to a running native HTTP/2 OTLP/gRPC server. Dropping it without
 /// calling [`OtlpGrpcServerHandle::shutdown`] leaves the server running.
 pub struct OtlpGrpcServerHandle {
@@ -603,7 +600,7 @@ pub async fn spawn_otlp_grpc_server_with_streams(
     max_concurrent_streams: u32,
 ) -> std::io::Result<OtlpGrpcServerHandle> {
     let max_concurrent_streams = max_concurrent_streams.max(1);
-    let listener = TcpListener::bind(addr).await?;
+    let mut listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
@@ -619,40 +616,34 @@ pub async fn spawn_otlp_grpc_server_with_streams(
     let task = tokio::spawn(essential("The OTLP gRPC server", async move {
         tokio::pin!(stop);
         loop {
-            let accepted = tokio::select! {
-                accepted = listener.accept() => accepted,
+            // A failed accept (EMFILE while the process is out of descriptors, say) is said in the
+            // log and waited out, not the end of the server.
+            let (stream, _peer) = tokio::select! {
+                accepted = Listener::accept(&mut listener) => accepted,
                 () = &mut stop => break,
             };
-            match accepted {
-                Ok((stream, _peer)) => {
-                    let svc = Arc::clone(&service);
-                    tokio::spawn(async move {
-                        let io = TokioIo::new(stream);
-                        let h2_service = service_fn(move |req: Request<Incoming>| {
-                            // In a task of its own, which goes on when the sender hangs up: cut
-                            // off, it would leave a part of the rows stored.
-                            let work = tokio::spawn(handle_grpc_request(Arc::clone(&svc), req));
-                            async move {
-                                Ok::<_, Infallible>(work.await.unwrap_or_else(|_| {
-                                    grpc_error_response(
-                                        GRPC_STATUS_INTERNAL,
-                                        "The request could not be processed.",
-                                        None,
-                                    )
-                                }))
-                            }
-                        });
-                        let _ = http2::Builder::new(TokioExecutor::new())
-                            .max_concurrent_streams(max_concurrent_streams)
-                            .serve_connection(io, h2_service)
-                            .await;
-                    });
-                }
-                // A failed accept (EMFILE while the process is out of
-                // descriptors, say) is waited out, as axum::serve does for
-                // the HTTP listener, not the end of the server.
-                Err(_) => tokio::time::sleep(ACCEPT_RETRY_DELAY).await,
-            }
+            let svc = Arc::clone(&service);
+            tokio::spawn(async move {
+                let io = TokioIo::new(stream);
+                let h2_service = service_fn(move |req: Request<Incoming>| {
+                    // In a task of its own, which goes on when the sender hangs up: cut off, it
+                    // would leave a part of the rows stored.
+                    let work = tokio::spawn(handle_grpc_request(Arc::clone(&svc), req));
+                    async move {
+                        Ok::<_, Infallible>(work.await.unwrap_or_else(|_| {
+                            grpc_error_response(
+                                GRPC_STATUS_INTERNAL,
+                                "The request could not be processed.",
+                                None,
+                            )
+                        }))
+                    }
+                });
+                let _ = http2::Builder::new(TokioExecutor::new())
+                    .max_concurrent_streams(max_concurrent_streams)
+                    .serve_connection(io, h2_service)
+                    .await;
+            });
         }
     }));
 
