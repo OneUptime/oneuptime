@@ -241,7 +241,7 @@ L'agent Java de Pyroscope envoie des profils au format JFR, que OneUptime n'ing�
 
 ## Types de profil pris en charge
 
-Un pprof peut déclarer plusieurs types d'échantillons ; chaque profil envoyé est stocké sous l'un d'eux : le temps CPU (`cpu` en nanosecondes) s'il l'a, sinon le wall-time, sinon les octets en cours d'utilisation puis alloués, sinon le premier type qu'il déclare. Tout type est stocké et consultable ; les types ci-dessous ont un regroupement, des unités et des libellés dédiés dans OneUptime :
+Un pprof peut déclarer plusieurs types d'échantillons ; chaque profil envoyé est stocké sous l'un d'eux : le temps CPU (`cpu` en nanosecondes) s'il l'a, sinon le wall-time, sinon les octets en cours d'utilisation puis alloués, sinon le type qu'il indique par défaut, sinon le dernier type qu'il déclare. Tout type est stocké et consultable ; les types ci-dessous ont un regroupement, des unités et des libellés dédiés dans OneUptime :
 
 | Type de profil | Affiché comme | Unité |
 | --- | --- | --- |
