@@ -1423,8 +1423,8 @@ async fn handle_incoming_request(
         // the default in production), the request is stored in
         // `IncomingRequestPendingStore` BEFORE the deduplicated
         // `incoming-request-pending` job is enqueued (#14207). With coalescing
-        // off, or while Valkey is away and the store with it, each request is
-        // queued as its own `incoming-request-ingest` job.
+        // off, or when it cannot be stored, each request is queued as its own
+        // `incoming-request-ingest` job.
         let mut data = json!({
             "secretKey": trimmed_key,
             "requestHeaders": sanitized.safe_headers,
@@ -1504,9 +1504,8 @@ async fn is_taken(
                     return true;
                 };
                 tracing::warn!(%error, "No job could be queued to evaluate an incoming request.");
-                // It waits until the sweep of the heartbeats finds the database there again and
-                // queues one, as it waited in Valkey with Node (#17511). One whose signature
-                // could not be checked would be refused then.
+                // It waits until the sweep of the heartbeats queues one (#17511). One whose
+                // signature could not be checked would be refused then.
                 if !decision.has_unchecked_signature {
                     return true;
                 }

@@ -564,7 +564,7 @@ Event Grid 會驗證這樣的端點：它把驗證碼原樣傳回，或者它的
 
 ## 自行託管說明
 
-依酬載欄位分組的監測器會把每個請求保存在 Valkey 中（在沒有 Valkey 的伺服器上則保存在 PostgreSQL 中），直到輪到它為止。在自行託管的安裝中，有三項設定對此加以限制。使用 Docker Compose 時，在 `config.env` 中設定；使用 Helm 時，在 chart 值的 `incomingRequests` 下設定，它會為 app 與 worker 的 Pod 提供相同的值：
+依酬載欄位分組的監測器會把每個請求保存在 PostgreSQL 中，直到輪到它為止。在自行託管的安裝中，有三項設定對此加以限制。使用 Docker Compose 時，在 `config.env` 中設定；使用 Helm 時，在 chart 值的 `incomingRequests` 下設定，它會為 app 與 worker 的 Pod 提供相同的值：
 
 | 設定 | Helm 值 | 預設值 | 範圍 | 限制的內容 |
 | --- | --- | --- | --- | --- |
@@ -572,7 +572,7 @@ Event Grid 會驗證這樣的端點：它把驗證碼原樣傳回，或者它的
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` 到 `512` | 一個監測器保留的等待中請求的 MB 數。超過之後，等待中最早的請求會被略過。 |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` 到 `1000` | 一個作業評估的請求數，之後監測器的作業會重新排隊，排在所有已在等待的作業之後。 |
 
-如果傳送端的突發更猛烈，例如核心交換器當機後一次觸發數千則警示，就調高前兩項；如果 Valkey 較小，就調低第二項。請求被略過時， **監測器摘要** 卡片會說明達到了哪個上限。不是其範圍內整數的值不會被使用：改用預設值，應用程式會記錄一則註明該設定名稱的警告。
+如果傳送端的突發更猛烈，例如核心交換器當機後一次觸發數千則警示，就調高前兩項；如果資料庫較小，就調低第二項。請求被略過時， **監測器摘要** 卡片會說明達到了哪個上限。不是其範圍內整數的值不會被使用：改用預設值，應用程式會記錄一則註明該設定名稱的警告。
 
 ## 後續步驟
 

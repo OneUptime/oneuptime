@@ -564,7 +564,7 @@ Die Anfrage sagt `Content-Type: application/json`, ihr Body ist aber kein JSON-O
 
 ## Hinweise zum Selbsthosting
 
-Ein Monitor, der nach einem Feld der Anfrage gruppiert, hält jede Anfrage in Valkey, bis sie an der Reihe ist, oder in PostgreSQL auf einem Server ohne Valkey. Auf einer selbst gehosteten Installation begrenzen das drei Einstellungen. Mit Docker Compose setzen Sie sie in `config.env`, mit Helm unter `incomingRequests` in den Werten des Charts, die den App- und den Worker-Pods dieselben geben:
+Ein Monitor, der nach einem Feld der Anfrage gruppiert, hält jede Anfrage in PostgreSQL, bis sie an der Reihe ist. Auf einer selbst gehosteten Installation begrenzen das drei Einstellungen. Mit Docker Compose setzen Sie sie in `config.env`, mit Helm unter `incomingRequests` in den Werten des Charts, die den App- und den Worker-Pods dieselben geben:
 
 | Einstellung | Helm-Wert | Standard | Bereich | Was sie begrenzt |
 | --- | --- | --- | --- | --- |
@@ -572,7 +572,7 @@ Ein Monitor, der nach einem Feld der Anfrage gruppiert, hält jede Anfrage in Va
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` bis `512` | Die Megabyte an Anfragen, die ein Monitor warten lässt. Darüber hinaus werden die ältesten wartenden übersprungen. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` bis `1000` | Die Anfragen, die ein Job prüft, bevor der Job des Monitors erneut eingereiht wird, hinter jedem Job, der schon wartet. |
 
-Erhöhen Sie die ersten beiden für Absender, die in stärkeren Schüben senden, etwa ein Core-Switch, der ausfällt und auf einmal Tausende Warnungen auslöst, und senken Sie die zweite für ein kleines Valkey. Werden Anfragen übersprungen, nennt die Karte **Monitor-Zusammenfassung**, welche Grenze erreicht wurde. Ein Wert, der keine ganze Zahl in seinem Bereich ist, wird nicht verwendet: Der Standard gilt, und die App schreibt einen Hinweis ins Protokoll, der die Einstellung nennt.
+Erhöhen Sie die ersten beiden für Absender, die in stärkeren Schüben senden, etwa ein Core-Switch, der ausfällt und auf einmal Tausende Warnungen auslöst, und senken Sie die zweite für eine kleine Datenbank. Werden Anfragen übersprungen, nennt die Karte **Monitor-Zusammenfassung**, welche Grenze erreicht wurde. Ein Wert, der keine ganze Zahl in seinem Bereich ist, wird nicht verwendet: Der Standard gilt, und die App schreibt einen Hinweis ins Protokoll, der die Einstellung nennt.
 
 ## Nächste Schritte
 

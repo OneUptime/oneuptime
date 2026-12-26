@@ -1,17 +1,20 @@
 //! Live PostgreSQL + Valkey + ClickHouse integration tests for Incoming Request
 //! coalescing, skipped-request logging, Valkey arrival tracking, restart grace,
 //! evaluation skip caching, lock renewal, and horizontal heartbeat sweep fan-out
-//! (#14140, #14207, #14216). What waits for its turn does so on a server without
-//! Valkey as well (#17510).
+//! (#14140, #14207, #14216). What waits for its turn does so in PostgreSQL (#17510),
+//! with a Valkey and without one (#18722).
 
 use crate::silent_servers::look_for_silent_servers;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use fred::interfaces::KeysInterface;
+use fred::cmd;
+use fred::interfaces::{ClientLike, KeysInterface};
+use fred::types::{ClusterHash, CustomCommand};
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::testing::each_server_cache;
 use ou_cache::{
-    CacheBackend, DistributedLock, LocalCacheBackend, LockLease, ServerCache, ValkeyCacheBackend,
+    AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend, LockLease, ServerCache,
+    ValkeyCacheBackend,
 };
 use ou_config::EnvSource;
 use ou_crypto::{encrypt, legacy_hash_bare};
@@ -58,6 +61,7 @@ use std::error::Error;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use url::Url;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -92,14 +96,15 @@ struct Kept {
 impl Kept {
     fn on(server: &Arc<dyn ServerCache>, pool: &PgPool) -> Self {
         let limits = PendingRequestLimits::default();
+        let pending = IncomingRequestPendingStore::postgres(pool.clone(), limits);
         match server.as_valkey().map(ValkeyCacheBackend::client) {
             Some(valkey) => Self {
-                pending: IncomingRequestPendingStore::valkey(valkey.clone(), limits),
+                pending,
                 received_at: IncomingRequestReceivedAtStore::valkey(valkey.clone()),
                 latest_payload: IncomingRequestLatestPayloadStore::valkey(valkey.clone()),
             },
             None => Self {
-                pending: IncomingRequestPendingStore::postgres(pool.clone(), limits),
+                pending,
                 received_at: IncomingRequestReceivedAtStore::in_memory(),
                 latest_payload: IncomingRequestLatestPayloadStore::in_memory(),
             },
@@ -107,15 +112,61 @@ impl Kept {
     }
 }
 
-/// Leaves nothing in Valkey of the list of a monitor, by its key's hash.
-async fn forget_list(server: &Arc<dyn ServerCache>, hash: &str) -> TestResult {
-    server
-        .delete(&IncomingRequestPendingStore::get_list_key(hash))
-        .await?;
-    server
-        .delete(&IncomingRequestPendingStore::get_requests_key(hash))
-        .await?;
+/// The keys of a monitor's list in Valkey in a release up to 18.7, by the hash of its key: that of
+/// the requests' ids, and that of the requests.
+fn list_in_valkey(hash: &str) -> [String; 2] {
+    ["pending", "pending-requests"].map(|kind| format!("incoming-request:{kind}:{hash}"))
+}
+
+/// Leaves requests waiting in `valkey` as such a release does: with the `status` each brings, and
+/// how often it failed.
+async fn left_in_valkey(
+    valkey: &ValkeyCacheBackend,
+    key: &str,
+    requests: &[(&str, &str, usize)],
+) -> TestResult {
+    let hash = IncomingRequestPendingStore::get_secret_key_hash(key);
+    let [list, requests_of_list] = list_in_valkey(&hash);
+    let client = valkey.client();
+    for (id, status, failures) in requests {
+        let request = request_saying(key, status).to_string();
+        let bytes = request.len().to_string();
+        let failures = [format!("failures:{id}"), failures.to_string()];
+        let fields = [requests_of_list.clone(), id.to_string(), request];
+        let _: i64 = client
+            .custom(cmd!("RPUSH"), vec![list.clone(), id.to_string()])
+            .await?;
+        let _: i64 = client
+            .custom(cmd!("HSET"), [&fields[..], &failures[..]].concat())
+            .await?;
+        let _: i64 = client
+            .custom(
+                cmd!("HINCRBY"),
+                vec![requests_of_list.clone(), "bytes".to_string(), bytes],
+            )
+            .await?;
+    }
     Ok(())
+}
+
+/// Under this a test has its database of Valkey to itself.
+const TAKEN: &str = "a-test-of-the-monitors-has-this-database";
+
+/// A database of the test's Valkey that no other run of these tests has now.
+async fn valkey_of_its_own() -> Result<Option<ValkeyCacheBackend>, Box<dyn Error>> {
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(None);
+    };
+    let mut url = Url::parse(&url)?;
+    for number in [1, 2, 3, 12, 14, 15] {
+        url.set_path(&number.to_string());
+        let valkey = ValkeyCacheBackend::connect(url.as_str()).await?;
+        let is_free = valkey.set_if_absent(TAKEN, "1".to_string(), Duration::from_secs(120));
+        if is_free.await? {
+            return Ok(Some(valkey));
+        }
+    }
+    Err("other tests have every database".into())
 }
 
 /// How many jobs wait to work through a monitor's requests.
@@ -771,8 +822,7 @@ async fn grouped_monitor_on(server: Arc<dyn ServerCache>) -> TestResult {
         skipped_events_4.is_empty(),
         "skipped counter must be cleared after req-3 reports it"
     );
-
-    forget_list(&server, &hash).await
+    Ok(())
 }
 
 #[tokio::test]
@@ -948,8 +998,7 @@ async fn ungrouped_monitor_on(server: Arc<dyn ServerCache>) -> TestResult {
         let said: Vec<Value> = ch_client.query_json_rows(&given_up).await?;
         assert_eq!(said.len(), usize::from(is_given_up), "attempt {attempt}");
     }
-
-    forget_list(&server, &hash).await
+    Ok(())
 }
 
 /// The job that works through a monitor's waiting requests, which finds the monitor in the
@@ -987,7 +1036,7 @@ fn request_saying(key: &str, status: &str) -> Value {
 
 /// A server that is killed between taking a request and queueing its job, or whose last attempt
 /// at one failed while PostgreSQL was away, leaves it waiting with no job. The next sweep queues
-/// one, also when the server has a Valkey since (#17510).
+/// one (#17510).
 #[tokio::test]
 async fn a_request_left_waiting_without_a_job_is_evaluated_after_the_next_sweep() -> TestResult {
     ou_testkit::trace_everything();
@@ -1013,7 +1062,7 @@ async fn a_request_left_waiting_on(server: Arc<dyn ServerCache>) -> TestResult {
         Arc::new(CoreStatusWriter::new(domain_state)),
         Some(Arc::clone(&cache)),
     )?;
-    let kept_here = Kept::on(&server, &pool).pending;
+    let waiting = Kept::on(&server, &pool).pending;
     // A lock of its own: the tests share one Valkey, where another one's sweep may hold it.
     let sweep = CheckHeartbeat::new(
         pool.clone(),
@@ -1022,26 +1071,15 @@ async fn a_request_left_waiting_on(server: Arc<dyn ServerCache>) -> TestResult {
         Arc::new(LocalCacheBackend::new(1)),
     )
     .with_known_keys(KnownKeys::new(cache), key_secrets.clone())
-    .with_pending_store(kept_here.clone())
+    .with_pending_store(waiting.clone())
     .with_sweep_queue(Arc::new(PgMonitorIngestQueueSink::new(pool.clone())));
-    let job = pending_job(&pool, &pool, &evaluator, &key_secrets, kept_here.clone());
+    let job = pending_job(&pool, &pool, &evaluator, &key_secrets, waiting.clone());
     let runtime = build_worker_runtime(&pool, &[job]).await?;
 
-    // Where a server without Valkey left them, and where this one keeps them.
-    let left_by_another =
-        IncomingRequestPendingStore::postgres(pool.clone(), PendingRequestLimits::default());
-    for (left_in, statuses, judged) in [
-        (&left_by_another, ["up", "down"], DOWN),
-        (&kept_here, ["down", "up"], UP),
-    ] {
-        for (number, status) in statuses.into_iter().enumerate() {
-            left_in
-                .push(
-                    &key,
-                    &format!("r{number}"),
-                    &request_saying(&key, status),
-                    None,
-                )
+    for (statuses, judged) in [(["up", "down"], DOWN), (["down", "up"], UP)] {
+        for (id, status) in ["r1", "r2"].into_iter().zip(statuses) {
+            waiting
+                .push(&key, id, &request_saying(&key, status), None)
                 .await?;
         }
         assert_eq!(queued_pending_jobs(&pool).await?, 0);
@@ -1060,9 +1098,7 @@ async fn a_request_left_waiting_on(server: Arc<dyn ServerCache>) -> TestResult {
             })
         ));
         assert_eq!(status_of(&store, monitor).await?, judged);
-        for store in [&left_by_another, &kept_here] {
-            assert!(!store.has_pending(&hash).await?);
-        }
+        assert!(!waiting.has_pending(&hash).await?);
     }
 
     // Nothing waits any more, so nothing is queued.
@@ -1070,7 +1106,111 @@ async fn a_request_left_waiting_on(server: Arc<dyn ServerCache>) -> TestResult {
         .sweep(&sweep_context(JobDeadline::none()), Utc::now())
         .await?;
     assert_eq!(queued_pending_jobs(&pool).await?, 0);
-    forget_list(&server, &hash).await
+    Ok(())
+}
+
+/// A release up to 18.7 kept what waits in Valkey. It came before what waits here, so a job of its
+/// monitor has it evaluated first (#18722).
+#[tokio::test]
+async fn requests_left_in_valkey_are_evaluated_before_those_that_came_since() -> TestResult {
+    ou_testkit::trace_everything();
+    let valkey = ou_testkit::or_skip!(connect_valkey().await?);
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let secret = format!("enc-{}", Uuid::new_v4());
+    let key_secrets = KeySecrets::new(secret.clone(), None);
+    let (project, _, _) = seed_project_with_statuses(&pool).await?;
+    let (monitor, key) =
+        seed_monitor_with_key(&pool, project, &ungrouped_body_steps(), UP, &secret).await?;
+    let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
+    let (store, domain_state) = build_domain(&pool);
+    let (evaluator, _) = just_started(&pool, &domain_state)?;
+    let waiting =
+        IncomingRequestPendingStore::postgres(pool.clone(), PendingRequestLimits::default())
+            .with_those_left_in(ValkeyCacheBackend::clone(&valkey));
+    let job = pending_job(&pool, &pool, &evaluator, &key_secrets, waiting.clone());
+    let runtime = build_worker_runtime(&pool, &[job]).await?;
+    let queue = PgMonitorIngestQueueSink::new(pool.clone());
+
+    for (left, came_since, judged) in [
+        (&[("r1", "up", 0), ("r2", "down", 0)][..], None, DOWN),
+        (&[("r3", "down", 0)][..], Some("up"), UP),
+    ] {
+        left_in_valkey(&valkey, &key, left).await?;
+        if let Some(status) = came_since {
+            waiting
+                .push(&key, "r4", &request_saying(&key, status), None)
+                .await?;
+        }
+        queue
+            .enqueue(&incoming_request_pending_job(&hash, Duration::ZERO))
+            .await?;
+        assert!(matches!(
+            runtime.process_next_job(QUEUE).await?,
+            Some(JobProcessOutcome::OneOff {
+                succeeded: true,
+                ..
+            })
+        ));
+        assert_eq!(status_of(&store, monitor).await?, judged);
+        assert!(!waiting.has_pending(&hash).await?);
+        let there: i64 = valkey
+            .client()
+            .exists(Vec::from(list_in_valkey(&hash)))
+            .await?;
+        assert_eq!(there, 0);
+    }
+    Ok(())
+}
+
+/// The lists of all monitors are taken over at once when that release's last worker has stopped:
+/// until then it evaluates them.
+#[tokio::test]
+async fn what_waits_in_valkey_is_taken_over_when_no_older_worker_runs() -> TestResult {
+    let valkey = ou_testkit::or_skip!(valkey_of_its_own().await?);
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let waiting = IncomingRequestPendingStore::postgres(pool, PendingRequestLimits::default())
+        .with_those_left_in(valkey.clone());
+    let keys = [(); 2].map(|()| Uuid::new_v4().to_string());
+    for key in &keys {
+        left_in_valkey(&valkey, key, &[("r1", "up", 2), ("r2", "down", 0)]).await?;
+    }
+    let [key, other_key] = &keys;
+    waiting
+        .push(key, "r3", &request_saying(key, "up"), None)
+        .await?;
+
+    // The name of a worker's connection.
+    let is_named = async |name: &str| -> TestResult {
+        let client = CustomCommand::new_static("CLIENT", ClusterHash::Random, false);
+        let named = vec!["SETNAME".to_string(), name.to_string()];
+        let _: () = valkey.client().custom(client, named).await?;
+        Ok(())
+    };
+    is_named("bull:TW9uaXRvckluZ2VzdA==:w:18.7.6").await?;
+    assert!(!waiting.take_over_all().await?);
+    let hash = IncomingRequestPendingStore::get_secret_key_hash(key);
+    let newest = waiting.peek_newest(&hash).await?.ok_or("nothing waits")?;
+    assert_eq!(newest.waiting, 1);
+
+    is_named("").await?;
+    let (one, another) = tokio::join!(waiting.take_over_all(), waiting.take_over_all());
+    assert!(one? && another?, "two servers look at once");
+    let oldest = waiting.peek_oldest(&hash).await?.ok_or("nothing waits")?;
+    assert_eq!(
+        (oldest.request_id.as_str(), oldest.failures, oldest.waiting),
+        ("r1", 2, 3)
+    );
+    assert_eq!(oldest.payload["requestBody"]["status"], "up");
+    let newest = waiting.peek_newest(&hash).await?.ok_or("nothing waits")?;
+    assert_eq!(newest.request_id, "r3");
+    let other = IncomingRequestPendingStore::get_secret_key_hash(other_key);
+    let newest = waiting.peek_newest(&other).await?.ok_or("nothing waits")?;
+    assert_eq!((newest.request_id.as_str(), newest.waiting), ("r2", 2));
+    let left = valkey.keys_where(|key| key != TAKEN).await?;
+    assert_eq!(left, [""; 0]);
+    valkey.delete(TAKEN).await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -1294,15 +1434,32 @@ async fn heartbeat_sweep_uses_valkey_arrivals_skip_cache_grace_lock_renewal_and_
     );
     assert_eq!(status_of(&store, mon_c).await?, DOWN);
 
-    // 4. Arrival-store restart grace: if keeping-since is brand new (5s ago) and a silent
-    //    monitor's last arrival is older than keeping-since, CheckHeartbeat skips it!
-    let (mon_d, key_d) = seed_monitor_with_key(&pool, project, &steps, UP, &secret).await?;
-    sqlx::query(r#"UPDATE "Monitor" SET "incomingMonitorRequestAsReceived" = $2 WHERE "_id" = $1"#)
-        .bind(mon_d)
-        .bind(json!({ "incomingRequestReceivedAt": iso(now - ChronoDuration::minutes(5)) }))
+    // 4. Valkey starts empty: it keeps the arrivals since 5 seconds. Those of the half minute after
+    //    the last one that was written to its monitor may not be known, so that one is left alone.
+    //    One that is silent for longer is noticed at once, but for the one whose request waits.
+    let recent_keeping = now + ChronoDuration::seconds(25);
+    let swept_at = recent_keeping + ChronoDuration::seconds(5);
+    let mut silent = Vec::new();
+    for seconds in [75, 300, 300] {
+        let (monitor, key) = seed_monitor_with_key(&pool, project, &steps, UP, &secret).await?;
+        let received_at = iso(swept_at - ChronoDuration::seconds(seconds));
+        sqlx::query(
+            r#"UPDATE "Monitor" SET "incomingMonitorRequestAsReceived" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(monitor)
+        .bind(json!({ "incomingRequestReceivedAt": received_at }))
         .execute(&pool)
         .await?;
-    let recent_keeping = now + ChronoDuration::seconds(25);
+        silent.push((monitor, key));
+    }
+    let [(mon_d, key_d), (mon_e, key_e), (mon_f, key_f)] = &silent[..] else {
+        return Err("three monitors".into());
+    };
+    let pending =
+        IncomingRequestPendingStore::postgres(pool.clone(), PendingRequestLimits::default());
+    pending
+        .push(key_f, "r1", &request_saying(key_f, "up"), None)
+        .await?;
     let _: () = valkey
         .client()
         .set(
@@ -1315,16 +1472,17 @@ async fn heartbeat_sweep_uses_valkey_arrivals_skip_cache_grace_lock_renewal_and_
         .await?;
     let ctx4 = sweep_context(JobDeadline::none());
     let outcome4 = sweep_inline
-        .sweep(&ctx4, recent_keeping + ChronoDuration::seconds(5))
+        .with_pending_store(pending)
+        .sweep(&ctx4, swept_at)
         .await?;
-    assert_eq!(
-        outcome4.judged, 0,
-        "monitor older than recent keeping-since must be skipped during arrival-store restart grace"
-    );
-    assert_eq!(status_of(&store, mon_d).await?, UP);
+    assert_eq!(outcome4.judged, 3, "mon_b and mon_c again, and mon_e");
+    for (monitor, status) in [(mon_d, UP), (mon_e, DOWN), (mon_f, UP)] {
+        assert_eq!(status_of(&store, *monitor).await?, status);
+    }
+    assert_eq!(queued_pending_jobs(&pool).await?, 1, "mon_f's request");
 
     // Clean up Valkey keys created by this test.
-    let del_keys: Vec<String> = [&key_a, &key_b, &key_c, &key_d]
+    let del_keys: Vec<String> = [&key_a, &key_b, &key_c, key_d, key_e, key_f]
         .into_iter()
         .filter_map(|k| IncomingRequestReceivedAtStore::redis_key(k))
         .collect();

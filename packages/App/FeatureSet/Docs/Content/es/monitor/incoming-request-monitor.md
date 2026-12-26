@@ -564,7 +564,7 @@ La solicitud dice `Content-Type: application/json` pero su cuerpo no es un objet
 
 ## Notas para instalaciones autoalojadas
 
-Un monitor que agrupa por un campo de la carga guarda cada solicitud en Valkey hasta que le llega su turno, o en PostgreSQL en un servidor sin Valkey. En una instalación autoalojada, tres ajustes lo limitan. Con Docker Compose, defínalos en `config.env`; con Helm, en `incomingRequests` dentro de los valores del chart, que da los mismos a los pods de la aplicación y de los workers:
+Un monitor que agrupa por un campo de la carga guarda cada solicitud en PostgreSQL hasta que le llega su turno. En una instalación autoalojada, tres ajustes lo limitan. Con Docker Compose, defínalos en `config.env`; con Helm, en `incomingRequests` dentro de los valores del chart, que da los mismos a los pods de la aplicación y de los workers:
 
 | Ajuste | Valor de Helm | Predeterminado | Rango | Qué limita |
 | --- | --- | --- | --- | --- |
@@ -572,7 +572,7 @@ Un monitor que agrupa por un campo de la carga guarda cada solicitud en Valkey h
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` a `512` | Los megabytes de solicitudes que un monitor mantiene en espera. Pasado ese límite, se omiten las más antiguas en espera. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` a `1000` | Las solicitudes que un trabajo evalúa antes de que el trabajo del monitor vuelva a la cola, detrás de cada trabajo que ya espera. |
 
-Suba los dos primeros para remitentes que envían ráfagas más fuertes, como un switch de núcleo que se cae y dispara miles de alertas a la vez, y baje el segundo para un Valkey pequeño. Cuando se omiten solicitudes, la tarjeta **Resumen del monitor** dice qué límite se alcanzó. Un valor que no es un número entero dentro de su rango no se usa: se usa el predeterminado, y la aplicación registra una advertencia que nombra el ajuste.
+Suba los dos primeros para remitentes que envían ráfagas más fuertes, como un switch de núcleo que se cae y dispara miles de alertas a la vez, y baje el segundo para una base de datos pequeña. Cuando se omiten solicitudes, la tarjeta **Resumen del monitor** dice qué límite se alcanzó. Un valor que no es un número entero dentro de su rango no se usa: se usa el predeterminado, y la aplicación registra una advertencia que nombra el ajuste.
 
 ## Próximos pasos
 
