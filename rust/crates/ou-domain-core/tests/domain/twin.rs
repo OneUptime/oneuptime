@@ -31,8 +31,8 @@ use ou_domain_core::{
     AccountChange, ApiKeyRecord, CoreDomainConfig, DomainError, GlobalConfigState,
     GlobalConfigStore, InMemoryCoreStore, LegacyChecklistCounts, MemberOnboardingState,
     PasswordRehash, ProfilePicture, ProjectPlanLimits, ProjectRecord, ProjectStore,
-    ProjectWelcomeChecklistRow, ServerEmailLogEntry, TeamMemberRecord, TeamRecord, UserRecord,
-    UserStore, UserTotpAuthenticator, WelcomeChecklistMutation,
+    ProjectWelcomeChecklistRow, ServerEmailLogEntry, SettingsChange, TeamMemberRecord, TeamRecord,
+    UserRecord, UserStore, UserTotpAuthenticator, WelcomeChecklistMutation,
 };
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -1756,6 +1756,16 @@ impl GlobalConfigStore for TwinStore {
             return self.memory.set_global_config(cfg).await;
         };
         seed_global_config(pg, cfg).await
+    }
+
+    async fn change_global_config(
+        &self,
+        change: &mut SettingsChange<'_>,
+    ) -> Result<GlobalConfigState, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.change_global_config(change).await,
+            None => self.memory.change_global_config(change).await,
+        }
     }
 
     async fn list_server_email_logs(

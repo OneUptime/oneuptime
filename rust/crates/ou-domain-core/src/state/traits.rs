@@ -569,13 +569,33 @@ pub trait ChannelStore: Send + Sync {
     ) -> Result<NotificationDeletionImpact, DomainError>;
 }
 
+/// What one action changes of the server's settings
+/// ([`GlobalConfigStore::change_global_config`]): it is given them as they stand.
+pub type SettingsChange<'a> =
+    dyn FnMut(&mut GlobalConfigState) -> Result<(), DomainError> + Send + 'a;
+
 /// The server's own settings, kept in one row.
 #[async_trait]
 pub trait GlobalConfigStore: Send + Sync {
     /// Reads global config state.
     async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError>;
-    /// Saves global config state.
-    async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError>;
+    /// Changes the server's settings, and answers them as they are then. `change` is given them as
+    /// they stand, with nobody else at them until this is done, and only what it changed of them is
+    /// written: a setting that somebody saves in the same moment stays as they saved it. Nothing is
+    /// written when `change` refuses.
+    async fn change_global_config(
+        &self,
+        change: &mut SettingsChange<'_>,
+    ) -> Result<GlobalConfigState, DomainError>;
+    /// Makes `cfg` the server's settings, whatever they were.
+    async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError> {
+        self.change_global_config(&mut |settings: &mut GlobalConfigState| {
+            *settings = cfg.clone();
+            Ok(())
+        })
+        .await?;
+        Ok(())
+    }
     /// Reads one page of the server's email log (`ServerEmailLog`, newest first),
     /// returning `(entries, has_more)`.
     async fn list_server_email_logs(

@@ -451,43 +451,47 @@ pub(super) async fn global_config_setup_checklist_choice(
         }
     };
 
-    let mut cfg = state.store.get_global_config().await?;
-    let mut raw = cfg
-        .server_setup_choices_raw
-        .take()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    let mut choices_obj = raw
-        .get("choices")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    match new_choice {
-        Some(kind) => {
-            cfg.setup_checklist_choices
-                .insert(check.to_string(), kind.to_string());
-            let at = iso_millis(state.now_ms())
-                .unwrap_or_else(|| "2026-01-01T00:00:00.000Z".to_string());
-            choices_obj.insert(
-                check.to_string(),
-                json!({
-                    "kind": kind,
-                    "at": at,
-                    "byUserId": props.user_id,
-                }),
-            );
-        }
-        None => {
-            cfg.setup_checklist_choices.remove(check);
-            choices_obj.remove(check);
-        }
-    }
-    raw.insert("choices".to_string(), Value::Object(choices_obj));
-    if !raw.contains_key("hiddenBy") {
-        raw.insert("hiddenBy".to_string(), json!({}));
-    }
-    cfg.server_setup_choices_raw = Some(Value::Object(raw));
-    state.store.set_global_config(cfg).await?;
+    let at = iso_millis(state.now_ms()).unwrap_or_else(|| "2026-01-01T00:00:00.000Z".to_string());
+    state
+        .store
+        .change_global_config(&mut |settings: &mut GlobalConfigState| {
+            let mut raw = settings
+                .server_setup_choices_raw
+                .take()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            let mut choices_obj = raw
+                .get("choices")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            match new_choice {
+                Some(kind) => {
+                    settings
+                        .setup_checklist_choices
+                        .insert(check.to_string(), kind.to_string());
+                    choices_obj.insert(
+                        check.to_string(),
+                        json!({
+                            "kind": kind,
+                            "at": at,
+                            "byUserId": props.user_id,
+                        }),
+                    );
+                }
+                None => {
+                    settings.setup_checklist_choices.remove(check);
+                    choices_obj.remove(check);
+                }
+            }
+            raw.insert("choices".to_string(), Value::Object(choices_obj));
+            if !raw.contains_key("hiddenBy") {
+                raw.insert("hiddenBy".to_string(), json!({}));
+            }
+            settings.server_setup_choices_raw = Some(Value::Object(raw));
+            Ok(())
+        })
+        .await?;
     let answer = state
         .setup_checklist()
         .answer(props.user_id.as_deref())
@@ -517,37 +521,40 @@ pub(super) async fn global_config_setup_checklist_hide(
         .get("openRequired")
         .cloned()
         .unwrap_or_else(|| json!([]));
-    let mut cfg = state.store.get_global_config().await?;
-    let mut raw = cfg
-        .server_setup_choices_raw
-        .take()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
-    let mut hidden_by = raw
-        .get("hiddenBy")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if hidden {
-        let at =
-            iso_millis(state.now_ms()).unwrap_or_else(|| "2026-01-01T00:00:00.000Z".to_string());
-        hidden_by.insert(
-            user_id.clone(),
-            json!({
-                "at": at,
-                "openRequired": open_required,
-            }),
-        );
-    } else {
-        hidden_by.remove(&user_id);
-    }
-    cfg.setup_checklist_hidden = hidden;
-    if !raw.contains_key("choices") {
-        raw.insert("choices".to_string(), json!({}));
-    }
-    raw.insert("hiddenBy".to_string(), Value::Object(hidden_by));
-    cfg.server_setup_choices_raw = Some(Value::Object(raw));
-    state.store.set_global_config(cfg).await?;
+    let at = iso_millis(state.now_ms()).unwrap_or_else(|| "2026-01-01T00:00:00.000Z".to_string());
+    state
+        .store
+        .change_global_config(&mut |settings: &mut GlobalConfigState| {
+            let mut raw = settings
+                .server_setup_choices_raw
+                .take()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            let mut hidden_by = raw
+                .get("hiddenBy")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if hidden {
+                hidden_by.insert(
+                    user_id.clone(),
+                    json!({
+                        "at": at,
+                        "openRequired": open_required,
+                    }),
+                );
+            } else {
+                hidden_by.remove(&user_id);
+            }
+            settings.setup_checklist_hidden = hidden;
+            if !raw.contains_key("choices") {
+                raw.insert("choices".to_string(), json!({}));
+            }
+            raw.insert("hiddenBy".to_string(), Value::Object(hidden_by));
+            settings.server_setup_choices_raw = Some(Value::Object(raw));
+            Ok(())
+        })
+        .await?;
     let answer = state.setup_checklist().answer(Some(&user_id)).await?;
     Ok(Json(answer))
 }
@@ -932,10 +939,13 @@ pub(super) async fn global_config_add_alert_destination(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let mut cfg = state.store.get_global_config().await?;
-    if is_full(cfg.server_alert_destinations.len()) {
-        return Err(DomainError::BadData(problems::TOO_MANY.to_string()));
-    }
+    let refuse_when_full = |settings: &GlobalConfigState| {
+        if is_full(settings.server_alert_destinations.len()) {
+            return Err(DomainError::BadData(problems::TOO_MANY.to_string()));
+        }
+        Ok(())
+    };
+    refuse_when_full(&state.store.get_global_config().await?)?;
     let added_at = chrono::DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
     let destination = destination_from_input(
         payload.get("destination"),
@@ -968,11 +978,17 @@ pub(super) async fn global_config_add_alert_destination(
     };
     // Kept as Node keeps it (`toStored`).
     let stored = Value::Array(vec![destination_to_stored(&destination)]).to_string();
-    cfg.server_alert_destinations
-        .extend(crate::pg_store::parse_alert_destinations_json(&stored));
-    let kept = cfg.server_alert_destinations.clone();
-    state.store.set_global_config(cfg).await?;
-    let rows = destination_rows(&state, &kept).await;
+    let added = crate::pg_store::parse_alert_destinations_json(&stored);
+    let settings = state
+        .store
+        .change_global_config(&mut |settings: &mut GlobalConfigState| {
+            // Another admin may have added the last one meanwhile.
+            refuse_when_full(settings)?;
+            settings.server_alert_destinations.extend_from_slice(&added);
+            Ok(())
+        })
+        .await?;
+    let rows = destination_rows(&state, &settings.server_alert_destinations).await;
     Ok(Json(json!({ "destinations": rows })))
 }
 
@@ -986,13 +1002,18 @@ pub(super) async fn global_config_remove_alert_destination(
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
     let id = read_destination_id(&payload)?;
-    let mut cfg = state.store.get_global_config().await?;
-    let before = cfg.server_alert_destinations.len();
-    cfg.server_alert_destinations.retain(|d| d.id != id);
-    let removed = before != cfg.server_alert_destinations.len();
-    let kept = cfg.server_alert_destinations.clone();
-    state.store.set_global_config(cfg).await?;
-    let rows = destination_rows(&state, &kept).await;
+    let mut removed = false;
+    let settings = state
+        .store
+        .change_global_config(&mut |settings: &mut GlobalConfigState| {
+            let kept = &mut settings.server_alert_destinations;
+            let before = kept.len();
+            kept.retain(|d| d.id != id);
+            removed = before != kept.len();
+            Ok(())
+        })
+        .await?;
+    let rows = destination_rows(&state, &settings.server_alert_destinations).await;
     Ok(Json(json!({
         "removed": removed,
         "id": id,
@@ -1121,11 +1142,63 @@ pub(super) async fn global_config_set_server_products(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let mut cfg = state.store.get_global_config().await?;
+    let asked = products_asked(&payload)?;
     let now_iso =
         iso_millis(state.now_ms()).unwrap_or_else(|| "2026-01-01T00:00:00.000Z".to_string());
+    let settings = state
+        .store
+        .change_global_config(&mut |settings: &mut GlobalConfigState| {
+            let new_off = asked.off_after(settings);
+            let off_strings: Vec<Value> = new_off
+                .iter()
+                .map(|p| Value::String(p.as_str().to_string()))
+                .collect();
+            settings.server_products_raw = Some(json!({
+                "off": off_strings,
+                "changedAt": now_iso,
+                "changedByUserId": props.user_id,
+            }));
+            settings.server_products = switchable_products()
+                .map(|p| (p.as_str().to_string(), !new_off.contains(&p)))
+                .collect();
+            Ok(())
+        })
+        .await?;
+    Ok(Json(build_server_products_answer(&settings)))
+}
 
-    let new_off: Vec<ProductKey> = if let Some(preset_val) = payload.get("preset") {
+/// What a master admin asks of the server's products: a preset, or one of them switched.
+enum ProductsAsked {
+    Preset(ServerProductsPreset),
+    Switch { product: ProductKey, is_on: bool },
+}
+
+impl ProductsAsked {
+    /// The products that are off once this is done, `settings` being what stands.
+    fn off_after(&self, settings: &GlobalConfigState) -> Vec<ProductKey> {
+        let (product, is_on) = match self {
+            Self::Preset(preset) => return preset.off(),
+            Self::Switch { product, is_on } => (*product, *is_on),
+        };
+        let saved = settings.saved_server_products().map(|saved| saved.off);
+        let mut off = saved.unwrap_or_else(|| {
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            let starting_text = env
+                .get_non_empty(SERVER_PRODUCTS_ENV_VAR)
+                .unwrap_or_default();
+            parse_server_products_starting_value(&starting_text).off
+        });
+        off.retain(|p| *p != product);
+        if !is_on {
+            off.push(product);
+        }
+        switchable_products().filter(|p| off.contains(p)).collect()
+    }
+}
+
+/// What `payload` asks for, refused with why in the card's words.
+fn products_asked(payload: &Map<String, Value>) -> Result<ProductsAsked, DomainError> {
+    if let Some(preset_val) = payload.get("preset") {
         let preset = preset_val
             .as_str()
             .and_then(ServerProductsPreset::parse)
@@ -1135,7 +1208,7 @@ pub(super) async fn global_config_set_server_products(
                         .to_string(),
                 )
             })?;
-        preset.off()
+        Ok(ProductsAsked::Preset(preset))
     } else if payload.contains_key("product") || payload.contains_key("isOn") {
         let product = payload
             .get("product")
@@ -1160,44 +1233,12 @@ pub(super) async fn global_config_set_server_products(
                 "Users, Teams and Project Settings are always on: every project needs them to run itself.".to_string(),
             ));
         }
-        let env = EnvSource::from_process_env().unwrap_or_default();
-        let starting = parse_server_products_starting_value(
-            &env.get_non_empty(SERVER_PRODUCTS_ENV_VAR)
-                .unwrap_or_default(),
-        );
-        let mut current_off = cfg
-            .saved_server_products()
-            .map_or(starting.off, |saved| saved.off);
-        if is_on {
-            current_off.retain(|p| *p != product);
-        } else if !current_off.contains(&product) {
-            current_off.push(product);
-        }
-        switchable_products()
-            .filter(|p| current_off.contains(p))
-            .collect()
+        Ok(ProductsAsked::Switch { product, is_on })
     } else {
-        return Err(DomainError::BadData(
+        Err(DomainError::BadData(
             "Choose a preset or a product to switch.".to_string(),
-        ));
-    };
-
-    let off_strings: Vec<Value> = new_off
-        .iter()
-        .map(|p| Value::String(p.as_str().to_string()))
-        .collect();
-    cfg.server_products_raw = Some(json!({
-        "off": off_strings,
-        "changedAt": now_iso,
-        "changedByUserId": props.user_id,
-    }));
-    let mut map = BTreeMap::new();
-    for p in switchable_products() {
-        map.insert(p.as_str().to_string(), !new_off.contains(&p));
+        ))
     }
-    cfg.server_products = map;
-    state.store.set_global_config(cfg.clone()).await?;
-    Ok(Json(build_server_products_answer(&cfg)))
 }
 
 /// The server's master API key as a master admin reads it (Node's
@@ -1225,13 +1266,19 @@ pub(super) async fn global_config_rotate_master_api_key(
     assert_master_admin(&props)?;
     reauthentication::assert_session_confirmed(&state, &props).await?;
     let key = generate_random_secret_uuid();
-    let mut cfg = state.store.get_global_config().await?;
-    cfg.master_api_key_hash = Some(master_api_key_hash(&key, &state.config.encryption_secret));
-    cfg.master_api_key_hint = Some(secret_hint(&key));
-    cfg.is_master_api_key_enabled = true;
-    cfg.master_api_key_created_at_ms = Some(state.now_ms());
-    cfg.master_api_key_created_by_user_id = props.user_id.clone();
-    state.store.set_global_config(cfg).await?;
+    let hash = master_api_key_hash(&key, &state.config.encryption_secret);
+    let now_ms = state.now_ms();
+    state
+        .store
+        .change_global_config(&mut |settings: &mut GlobalConfigState| {
+            settings.master_api_key_hash = Some(hash.clone());
+            settings.master_api_key_hint = Some(secret_hint(&key));
+            settings.is_master_api_key_enabled = true;
+            settings.master_api_key_created_at_ms = Some(now_ms);
+            settings.master_api_key_created_by_user_id = props.user_id.clone();
+            Ok(())
+        })
+        .await?;
     let mut answer = master_api_key_state(&state).await?;
     answer["masterApiKey"] = Value::from(key);
     Ok(no_store_json(StatusCode::OK, answer))

@@ -101,6 +101,7 @@ mod recorded_recharges;
 mod retired_cloud_metrics_pg_ch;
 mod saas_analytics;
 mod server_alert_destinations_pg;
+mod server_settings_pg;
 mod setup_checklist_pg;
 mod sign_in_management_pg;
 mod sign_in_settings_cleared_pg;
