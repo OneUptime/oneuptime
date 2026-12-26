@@ -52,7 +52,7 @@ pub(crate) fn answer_refusal(
     refusal: &Refusal,
 ) -> Response {
     tracing::info!(
-        code = refusal.code.as_str(),
+        error_code = refusal.code.as_str(),
         provider = provider.as_str(),
         "Connect callback refused: {}",
         refusal.reason

@@ -309,8 +309,8 @@ impl GenAiTelemetrySink for TracingGenAiTelemetrySink {
             duration_recorded = record_duration,
             input_tokens,
             output_tokens,
-            cache_read_tokens,
-            cache_creation_tokens,
+            cached_tokens = cache_read_tokens,
+            cache_writes = cache_creation_tokens,
             "gen_ai metrics recorded"
         );
     }

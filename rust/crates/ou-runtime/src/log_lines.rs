@@ -4,11 +4,14 @@
 //!
 //! No line has colours: Docker and Kubernetes keep it as it is printed, and whoever searches it
 //! there looks for its level and its reference as words.
+//!
+//! No line has a credential in it ([`without_credential`]): people send their logs to others.
 
 use crate::fleet_logs::{FleetLogs, Line};
 use crate::log_level::log_level_switch;
 use crate::requests::Asked;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_log_redaction::{is_sensitive_log_key, redact_log_string, REDACTED};
 use ou_wire::to_error_reference;
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -225,6 +228,18 @@ fn camel_case(name: &str) -> String {
     camel
 }
 
+/// What a line says under `name`, with `[REDACTED]` in the place of each credential Node's logger
+/// knew by the field's name or by its own shape.
+pub(crate) fn without_credential(name: &str, value: Value) -> Value {
+    if is_sensitive_log_key(name, Some(&value)) {
+        return REDACTED.into();
+    }
+    match value {
+        Value::String(text) => redact_log_string(&text).into(),
+        other => other,
+    }
+}
+
 /// What an event says: its message, and what else it names.
 #[derive(Default)]
 struct Said {
@@ -238,6 +253,7 @@ struct Said {
 
 impl Said {
     fn add(&mut self, field: &Field, value: Value) {
+        let value = without_credential(field.name(), value);
         let text = match &value {
             Value::String(text) => text.clone(),
             other => other.to_string(),
@@ -420,6 +436,59 @@ mod tests {
                 }),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn no_line_holds_a_credential() -> TestResult {
+        let log = || {
+            tracing::error!(
+                error = "error connecting to postgres://oneuptime:hunter2@db.example.com:5432/x",
+                api_key = "k-93bb",
+                code = 493_817,
+                tried = 3,
+                "https://hooks.example.com/in?token=s3cr3t refused Bearer ab12.cd34.ef56"
+            );
+            tracing::error!(
+                error = "connect ECONNREFUSED 203.0.113.5:443",
+                code = 502,
+                tried = 3,
+                "The form's webhook could not be reached"
+            );
+        };
+        let said = [
+            "https://hooks.example.com/in?token=[REDACTED] refused Bearer [REDACTED] \
+             error=error connecting to postgres://oneuptime:[REDACTED]@db.example.com:5432/x \
+             api_key=[REDACTED] code=[REDACTED] tried=3",
+            "The form's webhook could not be reached error=connect ECONNREFUSED 203.0.113.5:443 \
+             code=502 tried=3",
+        ];
+        let lines: Vec<String> = printed(None, log)
+            .iter()
+            .map(|line| without_time(line))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(lines, said.map(|said| format!(" ERROR {said}")));
+
+        let lines: Vec<Value> = printed(Some("api"), log)
+            .iter()
+            .map(|line| serde_json::from_str(line))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(lines.len(), 2);
+        for (line, (said, fields)) in lines.iter().zip(said.iter().zip([
+            json!([
+                "error connecting to postgres://oneuptime:[REDACTED]@db.example.com:5432/x",
+                "[REDACTED]",
+                "[REDACTED]",
+                3
+            ]),
+            json!(["connect ECONNREFUSED 203.0.113.5:443", null, 502, 3]),
+        ])) {
+            assert_eq!(line["message"], *said);
+            assert_eq!(
+                json!([line["error"], line["apiKey"], line["code"], line["tried"]]),
+                fields
+            );
+        }
         Ok(())
     }
 

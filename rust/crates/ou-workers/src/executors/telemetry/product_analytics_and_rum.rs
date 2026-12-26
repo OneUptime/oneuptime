@@ -875,7 +875,7 @@ async fn build_finalized_rum_session_row(
         Ok(true) => return Ok(None),
         Err(err) => {
             tracing::warn!(
-                session_id = %cand.session_id,
+                session = %cand.session_id,
                 "Rum: could not check the session's erasure tombstone, so it is not sealed this run: {err}"
             );
             return Ok(None);
@@ -1199,7 +1199,7 @@ async fn finish_sessions(
             Err(error) => {
                 tracing::error!(
                     project_id = %session.project_id,
-                    session_id = %session.session_id,
+                    session = %session.session_id,
                     "a replay session could not be finished and waits for the next run: {error}"
                 );
                 errors.push(error.to_string());
