@@ -1,21 +1,60 @@
 //! HTTP POST handlers for Topology endpoints.
 
+use super::reads::{Answer, ProjectMap, TopologyView};
 use super::*;
 use crate::caller_guard::CallerGuard;
-use crate::state::PlatformDomainState;
+use crate::state::{PlatformDomainState, StoreResult};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
+use axum::middleware::from_fn;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
-use ou_wire::ExceptionCode;
+use axum::routing::post;
+use axum::Router;
+use futures::future::FutureExt as _;
+use ou_runtime::requests::{answer_error, end_with_client};
+use ou_wire::{ErrorField, ExceptionCode};
 use serde_json::{Map, Value};
+use std::future::Future;
 use std::sync::Arc;
 
 // ============================================================================
 // Axum Handlers (`POST /api/telemetry/topology/*`)
 // ============================================================================
+
+/// The routes. Each ends with its client: who went on to the next map, or closed the page, gives
+/// the place it waited for up.
+pub(crate) fn topology_routes() -> Router<Arc<PlatformDomainState>> {
+    Router::new()
+        .route("/telemetry/topology/service-map", post(post_service_map))
+        .route(
+            "/telemetry/topology/infrastructure",
+            post(post_infrastructure),
+        )
+        .route(
+            "/telemetry/topology/infrastructure/collection",
+            post(post_infrastructure_collection),
+        )
+        .route(
+            "/telemetry/topology/infrastructure/collection-search",
+            post(post_infrastructure_collection_search),
+        )
+        .route("/telemetry/topology/entity", post(post_entity))
+        .route(
+            "/telemetry/topology/entity/connections",
+            post(post_entity_connections),
+        )
+        .route(
+            "/telemetry/topology/entity/all-time",
+            post(post_entity_all_time),
+        )
+        .route(
+            "/telemetry/topology/entity/all-time/connections",
+            post(post_entity_all_time_connections),
+        )
+        .route_layer(from_fn(end_with_client))
+}
 
 pub(super) fn thrown_bad_data(message: impl Into<String>) -> Response {
     PlatformError::Thrown {
@@ -48,11 +87,77 @@ pub(super) fn authorize_and_parse_body(
     Ok((project_id, parsed_body))
 }
 
-pub(super) fn json_ok_or_error(result: Result<Value, PlatformError>) -> Response {
-    match result {
-        Ok(payload) => (StatusCode::OK, Json(payload)).into_response(),
+fn sent(answer: Answer) -> Response {
+    match answer {
+        Ok(json) => ([(CONTENT_TYPE, "application/json")], json).into_response(),
+        // In `error`, as every refusal of these routes.
+        Err(PlatformError::TooManyRequests {
+            message,
+            retry_after_secs,
+        }) => answer_error(
+            ExceptionCode::TooManyRequestsException,
+            &message,
+            ErrorField::Error,
+            None,
+            Some(retry_after_secs),
+        ),
         Err(err) => err.into_response(),
     }
+}
+
+/// Answers with what `read` finds for `project_id`, once its turn has come.
+async fn answer_in_turn<F>(
+    state: Arc<PlatformDomainState>,
+    project_id: String,
+    read: impl FnOnce(Arc<PlatformDomainState>, String) -> F,
+) -> Response
+where
+    F: Future<Output = StoreResult<Value>> + Send + 'static,
+{
+    let reads = Arc::clone(&state.topology_reads);
+    let read = read(state, project_id.clone());
+    sent(reads.answer(&project_id, read.boxed()).await)
+}
+
+/// Answers with one of the two maps: as this process keeps it, or as it reads it now.
+async fn answer_map(
+    state: Arc<PlatformDomainState>,
+    headers: &RequestHeaders,
+    body: &Bytes,
+    view: TopologyView,
+) -> Response {
+    let (project_id, parsed_body) =
+        match authorize_and_parse_body(&TOPOLOGY_MAP_AUTH, headers, body) {
+            Ok(ok) => ok,
+            Err(resp) => return resp,
+        };
+    let TopologyMapRequest { range_start, fresh } =
+        match parse_map_request(&parsed_body, state.config.now()) {
+            Ok(req) => req,
+            Err(msg) => return thrown_bad_data(msg),
+        };
+    let map = ProjectMap {
+        view,
+        project_id: project_id.clone(),
+        range_start,
+    };
+    let reads = Arc::clone(&state.topology_reads);
+    let read = async move {
+        let (store, now) = (&state.store, state.config.now());
+        match view {
+            TopologyView::ServiceMap => {
+                store
+                    .topology_service_map(&project_id, range_start, now)
+                    .await
+            }
+            TopologyView::Infrastructure => {
+                store
+                    .topology_infrastructure(&project_id, range_start, now)
+                    .await
+            }
+        }
+    };
+    sent(reads.map(map, fresh, read.boxed()).await)
 }
 
 /// `POST /telemetry/topology/service-map`.
@@ -61,22 +166,7 @@ pub async fn post_service_map(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
-    let (project_id, parsed_body) =
-        match authorize_and_parse_body(&TOPOLOGY_MAP_AUTH, &headers, &body) {
-            Ok(ok) => ok,
-            Err(resp) => return resp,
-        };
-    let now = state.config.now();
-    let req = match parse_map_request(&parsed_body, now) {
-        Ok(req) => req,
-        Err(msg) => return thrown_bad_data(msg),
-    };
-    json_ok_or_error(
-        state
-            .store
-            .topology_service_map(&project_id, req.range_start, now)
-            .await,
-    )
+    answer_map(state, &headers, &body, TopologyView::ServiceMap).await
 }
 
 /// `POST /telemetry/topology/infrastructure`.
@@ -85,22 +175,7 @@ pub async fn post_infrastructure(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
-    let (project_id, parsed_body) =
-        match authorize_and_parse_body(&TOPOLOGY_MAP_AUTH, &headers, &body) {
-            Ok(ok) => ok,
-            Err(resp) => return resp,
-        };
-    let now = state.config.now();
-    let req = match parse_map_request(&parsed_body, now) {
-        Ok(req) => req,
-        Err(msg) => return thrown_bad_data(msg),
-    };
-    json_ok_or_error(
-        state
-            .store
-            .topology_infrastructure(&project_id, req.range_start, now)
-            .await,
-    )
+    answer_map(state, &headers, &body, TopologyView::Infrastructure).await
 }
 
 /// `POST /telemetry/topology/infrastructure/collection`.
@@ -119,12 +194,14 @@ pub async fn post_infrastructure_collection(
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    json_ok_or_error(
+    answer_in_turn(state, project_id, |state, project_id| async move {
+        let now = state.config.now();
         state
             .store
             .topology_collection_page(&project_id, &req, now)
-            .await,
-    )
+            .await
+    })
+    .await
 }
 
 /// `POST /telemetry/topology/infrastructure/collection-search`.
@@ -143,12 +220,14 @@ pub async fn post_infrastructure_collection_search(
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    json_ok_or_error(
+    answer_in_turn(state, project_id, |state, project_id| async move {
+        let now = state.config.now();
         state
             .store
             .topology_collection_search(&project_id, &req, now)
-            .await,
-    )
+            .await
+    })
+    .await
 }
 
 /// `POST /telemetry/topology/entity`.
@@ -167,7 +246,11 @@ pub async fn post_entity(
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    json_ok_or_error(state.store.topology_entity(&project_id, &req, now).await)
+    answer_in_turn(state, project_id, |state, project_id| async move {
+        let now = state.config.now();
+        state.store.topology_entity(&project_id, &req, now).await
+    })
+    .await
 }
 
 /// `POST /telemetry/topology/entity/connections`.
@@ -186,12 +269,14 @@ pub async fn post_entity_connections(
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    json_ok_or_error(
+    answer_in_turn(state, project_id, |state, project_id| async move {
+        let now = state.config.now();
         state
             .store
             .topology_entity_connections(&project_id, &req, now)
-            .await,
-    )
+            .await
+    })
+    .await
 }
 
 /// `POST /telemetry/topology/entity/all-time`.
@@ -205,17 +290,18 @@ pub async fn post_entity_all_time(
             Ok(ok) => ok,
             Err(resp) => return resp,
         };
-    let now = state.config.now();
     let req = match parse_entity_all_time_request(&parsed_body) {
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    json_ok_or_error(
+    answer_in_turn(state, project_id, |state, project_id| async move {
+        let now = state.config.now();
         state
             .store
             .topology_entity_all_time(&project_id, &req, now)
-            .await,
-    )
+            .await
+    })
+    .await
 }
 
 /// `POST /telemetry/topology/entity/all-time/connections`.
@@ -229,15 +315,16 @@ pub async fn post_entity_all_time_connections(
             Ok(ok) => ok,
             Err(resp) => return resp,
         };
-    let now = state.config.now();
     let req = match parse_entity_all_time_connections_request(&parsed_body) {
         Ok(req) => req,
         Err(msg) => return thrown_bad_data(msg),
     };
-    json_ok_or_error(
+    answer_in_turn(state, project_id, |state, project_id| async move {
+        let now = state.config.now();
         state
             .store
             .topology_entity_all_time_connections(&project_id, &req, now)
-            .await,
-    )
+            .await
+    })
+    .await
 }
