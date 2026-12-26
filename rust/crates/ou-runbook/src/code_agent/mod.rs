@@ -164,6 +164,25 @@ pub enum CodeAgentError {
     /// A model call the OneUptime server did not answer with a completion, in its words.
     #[error("{}", .0.message)]
     ModelCall(ModelCallFailure),
+    /// A tool call of the model's that failed or was refused, with what the task's log says of it.
+    #[error("{output}")]
+    ToolCall {
+        /// What the model reads.
+        output: String,
+        /// What the log says: every member of the project reads it, so it holds no file's text
+        /// and nothing a command printed.
+        narration: String,
+    },
+}
+
+impl CodeAgentError {
+    /// This error as a tool call ends with it, `narration` being what the task's log says.
+    pub(crate) fn narrated(self, narration: impl Into<String>) -> Self {
+        Self::ToolCall {
+            output: self.to_string(),
+            narration: narration.into(),
+        }
+    }
 }
 
 /// A model call the OneUptime server did not answer with a completion (Node's

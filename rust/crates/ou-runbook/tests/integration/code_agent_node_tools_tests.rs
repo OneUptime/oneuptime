@@ -123,7 +123,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> 
 }
 
 /// A repository with two commits, an ignored build folder and a new file.
-fn repository() -> Result<TempDir, Box<dyn std::error::Error>> {
+pub(super) fn repository() -> Result<TempDir, Box<dyn std::error::Error>> {
     let dir = TempDir::new()?;
     let root = dir.path();
     fs::create_dir_all(root.join("src"))?;

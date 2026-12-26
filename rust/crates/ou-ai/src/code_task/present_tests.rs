@@ -5,7 +5,13 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_runbook::code_fix_log::{format_line, TaskLogSeverity};
+use ou_runbook::{
+    ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor,
+    WorkingCopy, WorkspaceToolRuntime,
+};
 use serde_json::{json, Value};
+use tempfile::TempDir;
 use uuid::Uuid;
 
 use super::*;
@@ -885,4 +891,127 @@ async fn load_subjects_and_keep_reviews_for_reader_work_against_postgres() -> Te
             .is_none()));
 
     Ok(())
+}
+
+/// How the page draws a line of the Runner's log on a call of `tool`: its kind, its subject and
+/// whether it is an error.
+fn drawn(tool: &str, says: &str) -> Value {
+    let message = format_line(TaskLogSeverity::Information, "Fix Exception", says);
+    let steps = steps_from_events(&[Event {
+        ai_run_id: Uuid::nil(),
+        sequence: 1,
+        event_type: "ProgressLog".to_string(),
+        tool_name: Some(tool.to_string()),
+        result_summary: Some(json!({ "message": message })),
+        created_at: None,
+    }]);
+    steps
+        .iter()
+        .map(|step| json!([step["kind"], step["subject"], step["isError"]]))
+        .collect()
+}
+
+/// The Runner's own tools run here, so its words and the page's reading of them stay together.
+#[tokio::test]
+async fn what_the_runners_tools_did_is_drawn_as_the_steps_of_the_task() -> TestResult {
+    let folder = TempDir::new()?;
+    std::fs::create_dir(folder.path().join("src"))?;
+    std::fs::write(
+        folder.path().join("src/total.ts"),
+        "const total = 1;\nexport { total };\n",
+    )?;
+    let mut tools = WorkspaceToolRuntime::new(
+        WorkingCopy::open(folder.path()).await?,
+        RunnerSandboxDriver::new(RunnerSandboxConfig::default()),
+        Arc::new(SecretRedactor::new()),
+    )?;
+    let mut reproduction = ReproductionStateMachine::new(false);
+    let file = "src/total.ts";
+    let plan = json!([{ "step": "Correct the failed login", "status": "in_progress" }]);
+    for (tool, arguments, step) in [
+        (
+            "read_file",
+            json!({ "path": file }),
+            json!(["Read", file, false]),
+        ),
+        (
+            "read_file",
+            json!({ "path": file, "end_line": 1 }),
+            json!(["Read", "src/total.ts:1-1", false]),
+        ),
+        (
+            "edit_file",
+            json!({ "path": file, "old_text": "1", "new_text": "2" }),
+            json!(["Edited", file, false]),
+        ),
+        (
+            "write_file",
+            json!({ "path": "docs/why (old).md", "content": "Why" }),
+            json!(["Edited", "docs/why (old).md", false]),
+        ),
+        (
+            "list_directory",
+            json!({ "path": "src" }),
+            json!(["Listed", "src", false]),
+        ),
+        (
+            "find_files",
+            json!({ "pattern": "*.ts" }),
+            json!(["Searched", "*.ts", false]),
+        ),
+        (
+            "search_files",
+            json!({ "pattern": "login failed" }),
+            json!(["Searched", "login failed", false]),
+        ),
+        (
+            "git",
+            json!({ "action": "show", "revision": "nowhere" }),
+            json!(["Ran", "git show nowhere", true]),
+        ),
+        (
+            "run_command",
+            json!({ "command": "exit 1" }),
+            json!(["Ran", "exit 1", false]),
+        ),
+        (
+            "update_plan",
+            json!({ "plan": plan }),
+            json!([
+                "Note",
+                "updated the plan: 0 of 1 steps done; now: Correct the failed login",
+                false
+            ]),
+        ),
+        (
+            "read_file",
+            json!({ "path": "src/gone.ts" }),
+            json!(["Note", "read_file src/gone.ts failed: no such file", true]),
+        ),
+        (
+            "delete_file",
+            json!({}),
+            json!(["Note", "refused delete_file: no path given", true]),
+        ),
+    ] {
+        tools
+            .execute_tool(tool, &arguments, false, &mut reproduction)
+            .await;
+        assert_eq!(drawn(tool, tools.narration()), json!([step]), "{tool}");
+    }
+    Ok(())
+}
+
+/// A Runner of an earlier build says only that a tool ran, or failed.
+#[test]
+fn the_steps_of_an_earlier_runner_are_drawn_as_it_told_them() {
+    for (tool, says, is_error) in [
+        ("read_file", "Tool read_file ran", false),
+        ("run_command", "Tool run_command ran", false),
+        ("run_command", "Tool run_command failed", true),
+        ("query_traces", "Tool query_traces failed", true),
+        ("ask_question", "asked: Which login failed?", false),
+    ] {
+        assert_eq!(drawn(tool, says), json!([["Note", says, is_error]]));
+    }
 }

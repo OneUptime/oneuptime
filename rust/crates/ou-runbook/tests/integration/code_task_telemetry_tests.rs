@@ -466,9 +466,10 @@ async fn a_call_the_server_refuses_reaches_the_model_in_the_servers_words() -> T
         mock.answer(TOOLS, 200, offer(&["query_traces"]))
             .answer(RUN_TOOL, status, answer);
         run_once(&mock, temp.path()).await?;
-        assert_eq!(tool_answers(&mock.calls_to(MODEL)[1]), [says]);
+        assert_eq!(tool_answers(&mock.calls_to(MODEL)[1]), [says.as_str()]);
         assert_eq!(final_status(&mock)["status"], json!("NoFixFound"));
-        assert_logged(&mock, "Tool query_traces failed");
+        let why = says.trim_start_matches("Error: ");
+        assert_logged(&mock, &format!("query_traces failed: {why}"));
     }
     Ok(())
 }

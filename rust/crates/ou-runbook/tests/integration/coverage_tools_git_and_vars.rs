@@ -280,11 +280,13 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
         &outputs,
         &json!({ "output_id": "out-1", "pattern": "nomatch_xyz" })
     )?
+    .text
     .contains("No line"));
     assert!(read_tool_output(
         &outputs,
         &json!({ "output_id": "out-1", "pattern": "line-" })
     )?
+    .text
     .contains("more lines hold it"));
     assert!(read_tool_output(
         &outputs,
@@ -295,7 +297,8 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
         &outputs,
         &json!({ "output_id": "out-1", "start_line": "1", "end_line": "5" }),
     )?;
-    assert!(page.contains("Read on with start_line 6"));
+    assert!(page.text.contains("Read on with start_line 6"));
+    assert_eq!(page.lines, Some((1, 5)));
 
     // 5. Workspace tools: list_directory, find_files, search_files
     let repo = TempDir::new()?;
@@ -433,7 +436,8 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
             "a.rs",
             "x x",
             &json!({ "old_text": "x", "new_text": "y", "replace_all": true })
-        )?,
+        )?
+        .text,
         "y y"
     );
     assert!(describe_edit("a.rs", "a\nb\nc", "a\nc").contains("the text was removed"));
@@ -443,7 +447,7 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
         .join("\n");
     assert!(describe_edit("a.rs", "old", &big_after).contains("more changed lines"));
     assert_eq!(
-        read_file_window("e.rs", "", &json!({}))?,
+        read_file_window("e.rs", "", &json!({}))?.text,
         "(e.rs is empty.)"
     );
     assert!(read_file_window("e.rs", "a\nb", &json!({ "start_line": 10 })).is_err());
@@ -452,7 +456,7 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
         &"z".repeat(3_000),
         &json!({ "start_line": 1, "end_line": 1 }),
     )?;
-    assert_eq!(single.len(), 2 + 3_000);
+    assert_eq!(single.text.len(), 2 + 3_000);
     let multi_long = (0..100)
         .map(|i| format!("{i}: {}", "w".repeat(1_500)))
         .collect::<Vec<_>>()
@@ -462,7 +466,7 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
         &multi_long,
         &json!({ "start_line": 2, "end_line": 100 }),
     )?;
-    assert!(win.contains("[Showed lines 2 to"));
+    assert!(win.text.contains("[Showed lines 2 to"));
 
     Ok(())
 }
