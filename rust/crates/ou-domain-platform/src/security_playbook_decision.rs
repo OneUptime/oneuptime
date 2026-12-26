@@ -10,6 +10,9 @@
 //! ([`WorkspaceMessaging::refresh_playbook_approvals`]); and OneUptime AI is nudged to take its
 //! next look at the case (`SecurityCaseResponseNudge.lookNow`).
 //!
+//! Who may decide is part of the decision ([`decide_step`]), so the case's page, a chat, the list
+//! of approvals and the API ask the same: whether the person may change this run.
+//!
 //! A press from chat ([`PlatformPlaybookApprovalPresses`]) is decided only when everything about
 //! it holds, as Node held it: the member may change playbook runs and read the case, the step
 //! still waits on what the message showed (its id and the digest of what it proposed), and
@@ -454,102 +457,138 @@ pub async fn assert_playbook_run_readable(
     Ok(())
 }
 
-/// Verifies the caller's `props` may update `run_id` inside `project_id` AND read its linked
-/// `SecurityCase` (`SecurityPlaybookRunDecision.readRun`): enforces label scopes, team blocks,
-/// owned scope, and write permissions via `PgService::find_one_updatable_by_id`.
-/// A run or case the caller cannot read is refused with 404 [`RUN_NOT_FOUND_MESSAGE`]; a run
-/// they can read but not update is refused with 403/422 [`RUN_CHANGE_REFUSED_MESSAGE`].
+/// The UUID `row` holds in `key`.
+fn uuid_of(row: &Map<String, Value>, key: &str) -> Option<Uuid> {
+    let text = row.get(key).and_then(Value::as_str)?;
+    Uuid::parse_str(text.trim()).ok()
+}
+
+/// What a read or a check of the caller's permissions says no with: they reach none of what was
+/// asked for.
+const fn is_a_no(error: &DbError) -> bool {
+    matches!(
+        error,
+        DbError::NotAuthorized(_)
+            | DbError::Forbidden(_)
+            | DbError::NotFound(_)
+            | DbError::TenantNotFound(_)
+    )
+}
+
+/// `names` as a select.
+fn columns(names: &[&str]) -> Map<String, Value> {
+    names
+        .iter()
+        .map(|name| ((*name).to_string(), Value::Bool(true)))
+        .collect()
+}
+
+/// Of the security cases `cases` of `project_id`, those the caller's `props` may read.
+async fn readable_cases(
+    service: &PgService,
+    project_id: Uuid,
+    cases: &HashSet<Uuid>,
+    props: &InteractionProps,
+) -> Result<HashSet<Uuid>, PlatformError> {
+    if cases.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let table = find_table("SecurityCase")
+        .ok_or_else(|| PlatformError::Internal("Unknown table: SecurityCase".to_string()))?;
+    let wanted: Vec<String> = cases.iter().map(ToString::to_string).collect();
+    let query = Map::from_iter([
+        ("projectId".to_string(), json!(project_id.to_string())),
+        (
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": wanted }),
+        ),
+    ]);
+    let select = columns(&["_id"]);
+    let limit = u32::try_from(cases.len()).unwrap_or(u32::MAX);
+    let read = service.find_by(table, query, Some(&select), None, 0, limit, props, false);
+    match read.await {
+        Ok(found) => Ok(found
+            .rows
+            .iter()
+            .filter_map(|case| uuid_of(case, "_id"))
+            .collect()),
+        Err(error) if is_a_no(&error) => Ok(HashSet::new()),
+        Err(error) => Err(crate::dashboards_integrations::map_db_error(error)),
+    }
+}
+
+/// Of the runs `run_ids` of `project_id`, those whose steps the caller's `props` may approve,
+/// reject and undo (`SecurityPlaybookRunDecision.readRun`): the runs an update of theirs would
+/// write - the labels and the Owned scope of their roles and the blocks of their teams count, as
+/// on the case's page - on a case they may read. A list of runs asks it of all of them at once, a
+/// decision of its own run.
+pub async fn changeable_playbook_runs(
+    service: &PgService,
+    project_id: Uuid,
+    run_ids: &[Uuid],
+    props: &InteractionProps,
+) -> Result<HashSet<Uuid>, PlatformError> {
+    let table = find_table("SecurityPlaybookRun")
+        .ok_or_else(|| PlatformError::Internal("Unknown table: SecurityPlaybookRun".to_string()))?;
+    let select = columns(&["_id", "projectId", "securityCaseId"]);
+    let found = match service
+        .find_updatable_by_ids(table, run_ids, &select, props)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) if is_a_no(&error) => return Ok(HashSet::new()),
+        Err(error) => return Err(crate::dashboards_integrations::map_db_error(error)),
+    };
+    let runs: Vec<(Uuid, Option<Uuid>)> = found
+        .iter()
+        .filter(|run| uuid_of(run, "projectId") == Some(project_id))
+        .filter_map(|run| Some((uuid_of(run, "_id")?, uuid_of(run, "securityCaseId"))))
+        .collect();
+    let cases: HashSet<Uuid> = runs.iter().filter_map(|(_, case)| *case).collect();
+    let read = readable_cases(service, project_id, &cases, props).await?;
+    Ok(runs
+        .into_iter()
+        .filter(|(_, case)| case.is_none_or(|case| read.contains(&case)))
+        .map(|(run, _)| run)
+        .collect())
+}
+
+/// Refuses a caller whose `props` may not approve, reject or undo the steps of the run `run_id` of
+/// `project_id` ([`changeable_playbook_runs`]): with [`RUN_NOT_FOUND_MESSAGE`] when they may not
+/// read it or its case, else with [`RUN_CHANGE_REFUSED_MESSAGE`].
 pub async fn assert_playbook_run_updatable(
     service: &PgService,
     project_id: Uuid,
     run_id: Uuid,
     props: &InteractionProps,
 ) -> Result<(), PlatformError> {
-    let run_table = find_table("SecurityPlaybookRun")
-        .ok_or_else(|| PlatformError::Internal("Unknown table: SecurityPlaybookRun".to_string()))?;
-    let select = Map::from_iter([
-        ("_id".to_string(), Value::Bool(true)),
-        ("projectId".to_string(), Value::Bool(true)),
-        ("securityCaseId".to_string(), Value::Bool(true)),
-    ]);
-    let updatable = match service
-        .find_one_updatable_by_id(run_table, run_id, &select, props)
-        .await
-    {
-        Ok(found) => found,
-        Err(DbError::NotFound(_) | DbError::TenantNotFound(_)) => {
-            return Err(PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()));
-        }
-        Err(DbError::NotAuthorized(_) | DbError::Forbidden(_)) => None,
-        Err(err) => return Err(crate::dashboards_integrations::map_db_error(err)),
-    };
-    let Some(row) = updatable else {
-        let refusal = service
-            .get_unwritten_by_id_error(run_table, run_id, props, DatabaseRequestType::Update)
-            .await;
-        return match refusal {
-            DbError::NotFound(_) | DbError::TenantNotFound(_) => {
-                Err(PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()))
-            }
-            _ => Err(PlatformError::NotAuthorized(
-                RUN_CHANGE_REFUSED_MESSAGE.to_owned(),
-            )),
-        };
-    };
-    let row_project = row
-        .get("projectId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s.trim()).ok());
-    if row_project != Some(project_id) {
-        return Err(PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()));
+    let changeable = changeable_playbook_runs(service, project_id, &[run_id], props).await?;
+    if changeable.contains(&run_id) {
+        return Ok(());
     }
-    if let Some(case_id) = row
-        .get("securityCaseId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s.trim()).ok())
-    {
-        let case_table = find_table("SecurityCase")
-            .ok_or_else(|| PlatformError::Internal("Unknown table: SecurityCase".to_string()))?;
-        let case_sel = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-        ]);
-        let case_visible = match service
-            .find_one_by_id(case_table, case_id, Some(&case_sel), props)
-            .await
-        {
-            Ok(Some(case_row)) => {
-                case_row
-                    .get("projectId")
-                    .and_then(Value::as_str)
-                    .and_then(|s| Uuid::parse_str(s.trim()).ok())
-                    == Some(project_id)
-            }
-            Ok(None)
-            | Err(
-                DbError::NotAuthorized(_)
-                | DbError::Forbidden(_)
-                | DbError::NotFound(_)
-                | DbError::TenantNotFound(_),
-            ) => false,
-            Err(err) => return Err(crate::dashboards_integrations::map_db_error(err)),
-        };
-        if !case_visible {
-            return Err(PlatformError::NotFound(RUN_NOT_FOUND_MESSAGE.to_owned()));
-        }
-    }
-    Ok(())
+    assert_playbook_run_readable(service, project_id, run_id, props).await?;
+    Err(PlatformError::NotAuthorized(
+        RUN_CHANGE_REFUSED_MESSAGE.to_owned(),
+    ))
 }
 
 /// Decides the step the run waits on (`SecurityPlaybookRunDecision.decide`), on PostgreSQL. The
-/// caller has checked who decides: a member who may change playbook runs. Refused with
-/// [`PlatformError::NotFound`] for a run that is not there and [`PlatformError::BadData`], in the
-/// Dashboard's words, for one that cannot be decided so.
+/// decision itself asks whether whoever makes it may change this run
+/// ([`assert_playbook_run_updatable`]), wherever they make it, and one that does not say in
+/// `audit` who they are is refused. A run that is not there, or that they may not read, is refused
+/// with [`PlatformError::NotFound`], one they may not change with [`PlatformError::NotAuthorized`],
+/// and one that cannot be decided so with [`PlatformError::BadData`], in the Dashboard's words.
 pub async fn decide_step(
     pool: &PgPool,
     messaging: Option<&Arc<dyn WorkspaceMessaging>>,
     decision: &StepDecision<'_>,
 ) -> Result<StepDecided, PlatformError> {
+    let Some((service, props)) = decision.audit else {
+        return Err(PlatformError::NotAuthorized(
+            RUN_CHANGE_REFUSED_MESSAGE.to_owned(),
+        ));
+    };
+    assert_playbook_run_updatable(service, decision.project_id, decision.run_id, props).await?;
     let row = sqlx::query(
         r#"SELECT "status", "steps", "stepResults", "currentStepIndex"::bigint AS "current",
                   "triggeredByUserId", "securityCaseId", "playbookName"
