@@ -525,14 +525,14 @@ impl LinearRegex {
         let mut from = 0;
         if let Some(outline) = &self.outline {
             if visits.in_one_go(outline.steps(), text.len()) {
-                let Some(first) = outline.find(&Input::new(text)) else {
+                let Some(first) = outline.reading().find(&Input::new(text)) else {
                     return Ok(());
                 };
                 from = first.start();
             }
         }
         for look in &self.required {
-            if visits.in_one_go(look.steps(), text.len()) && !look.is_match(text) {
+            if visits.in_one_go(look.steps(), text.len()) && !look.reading().is_match(text) {
                 return Ok(());
             }
         }

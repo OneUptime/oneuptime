@@ -6,7 +6,7 @@
 //! through the text byte by byte, over the same lazy automaton: all the ways that are open at a
 //! place are one state of it, worked out the first time they are met.
 
-use crate::automaton::{Kept, SIZE_LIMIT};
+use crate::automaton::{Held, Kept, WorkedOut, SIZE_LIMIT};
 use crate::visits::Visits;
 use crate::PatternError;
 use regex_automata::hybrid::dfa::{Builder, Cache, DFA};
@@ -36,7 +36,7 @@ pub(crate) struct Walker {
     forwards: DFA,
     /// Says where the match with that end starts.
     backwards: DFA,
-    /// What it keeps for the next matches: as many as there were at the same time.
+    /// What it keeps for the next texts: as many as were read at the same time.
     kept: Kept<Walk>,
 }
 
@@ -45,6 +45,18 @@ pub(crate) struct Walker {
 struct Walk {
     forwards: States,
     backwards: States,
+}
+
+impl WorkedOut for Walk {
+    fn size(&self) -> usize {
+        self.forwards.size() + self.backwards.size()
+    }
+}
+
+/// An expression that is walked through one text.
+pub(crate) struct Walking<'a> {
+    walker: &'a Walker,
+    worked_out: Held<'a, Walk>,
 }
 
 /// The states of an automaton that were worked out.
@@ -88,37 +100,38 @@ impl Walker {
         })
     }
 
+    /// Walks through one text.
+    pub(crate) fn walking(&self) -> Walking<'_> {
+        Walking {
+            walker: self,
+            worked_out: self.kept.hold(),
+        }
+    }
+
     /// Where the first match from `from` on is, or only one that starts there when `anchored`.
-    pub(crate) fn find(
+    fn find(
         &self,
+        walk: &mut Walk,
         text: &str,
-        from: usize,
+        mut from: usize,
         anchored: bool,
         visits: &mut Visits,
     ) -> Result<Option<(usize, usize)>, PatternError> {
-        let mut walk = self.kept.take().unwrap_or_else(|| Walk {
-            forwards: States::of(&self.forwards),
-            backwards: States::of(&self.backwards),
-        });
-        let mut from = from;
-        let found = loop {
-            let Some(end) = self.end(&mut walk, text, from, anchored, visits)? else {
-                break None;
+        loop {
+            let Some(end) = self.end(walk, text, from, anchored, visits)? else {
+                return Ok(None);
             };
             let start = if anchored || end == from {
                 from
             } else {
-                self.start(&mut walk, text, from..end, visits)?
+                self.start(walk, text, from..end, visits)?
             };
             if text.is_char_boundary(start) {
-                break Some((start, end));
+                return Ok(Some((start, end)));
             }
             // Nothing is matched there, between two bytes of one character.
             from = text.ceil_char_boundary(start);
-        };
-        let memory = walk.forwards.size() + walk.backwards.size();
-        self.kept.put(walk, memory);
-        Ok(found)
+        }
     }
 
     /// Where the first match from `from` on ends.
@@ -168,6 +181,29 @@ impl Walker {
         matched
             .map(|length| within.end - length)
             .ok_or(PatternError::TooMuchWork)
+    }
+}
+
+impl Walking<'_> {
+    /// Where the first match from `from` on is, or only one that starts there when `anchored`. What
+    /// was worked out for one that is given up is not kept.
+    pub(crate) fn find(
+        &mut self,
+        text: &str,
+        from: usize,
+        anchored: bool,
+        visits: &mut Visits,
+    ) -> Result<Option<(usize, usize)>, PatternError> {
+        let walker = self.walker;
+        let walk = self.worked_out.so_far(|| Walk {
+            forwards: States::of(&walker.forwards),
+            backwards: States::of(&walker.backwards),
+        });
+        let found = walker.find(walk, text, from, anchored, visits);
+        if found.is_err() {
+            self.worked_out.forget();
+        }
+        found
     }
 }
 
