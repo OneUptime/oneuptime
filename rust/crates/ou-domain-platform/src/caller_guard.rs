@@ -238,6 +238,8 @@ pub enum Check {
     /// `CommonAPI.assertAuthenticatedProjectPrincipal`: a person of the
     /// project, or its API key.
     Principal,
+    /// [`Self::Member`], and its API key is told in the route's words that this takes a person.
+    Person(&'static str),
     /// `DatabaseCommonInteractionPropsUtil.assertCredentialCanWrite`.
     CanWrite,
     /// `CommonAPI.assertPermittedInProject`, in the route's words.
@@ -558,16 +560,20 @@ impl Check {
                 project(props, PROJECT_ID_REQUIRED_IN_HEADER).map(|_| ())
             }
             Self::ProjectInRequest => project(props, PROJECT_NOT_FOUND_IN_REQUEST).map(|_| ()),
-            Self::Member | Self::Principal => {
+            Self::Member | Self::Principal | Self::Person(_) => {
                 credentials_present(props)?;
                 let project = project(props, PROJECT_ID_REQUIRED)?;
-                let may_be_key = self == Self::Principal && props.user_type == UserType::Api;
+                let is_key = props.user_type == UserType::Api;
+                let may_be_key = is_key && self != Self::Member;
                 if (props.user_id.is_none() && !may_be_key)
                     || props.tenant_access(project).is_none()
                 {
                     return Err(not_authorized(NOT_AUTHORIZED_FOR_PROJECT));
                 }
-                Ok(())
+                match self {
+                    Self::Person(takes_a_person) if is_key => Err(not_authorized(takes_a_person)),
+                    _ => Ok(()),
+                }
             }
             Self::CanWrite => {
                 if props.is_read_only_credential && !props.is_root {

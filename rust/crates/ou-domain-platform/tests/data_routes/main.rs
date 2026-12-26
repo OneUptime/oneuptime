@@ -18,6 +18,7 @@ mod cloud_reads_and_scans;
 mod compliance;
 mod data_security;
 mod data_security_actions;
+mod data_security_api_keys;
 mod data_security_coverage_c3;
 mod data_security_coverage_c3b;
 mod data_security_coverage_c3c;
