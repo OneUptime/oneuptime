@@ -311,11 +311,8 @@ pub(crate) fn read_chart_timezone(
         )
     };
     let name = requested.as_str().ok_or_else(refusal)?;
-    // That checks how a name is written, the parse that there is such a zone. ClickHouse takes a
-    // zone only as the database spells it.
     let zone = validate_and_canonicalize_timezone(name).map_err(|_| refusal())?;
-    let zone: ou_tz::Tz = zone.parse().map_err(|_| refusal())?;
-    Ok(Some(zone.name().to_string()))
+    Ok(Some(zone))
 }
 
 /// Formats an in-memory [`SloRecord`] using strictly the 10 public SLO columns

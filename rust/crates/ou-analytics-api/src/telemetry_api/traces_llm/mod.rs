@@ -136,7 +136,7 @@ pub(in crate::telemetry_api) async fn traces_histogram(
         req.end,
         req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
     );
-    let tz = bucket_timezone_opt(&req.body, bucket_mins);
+    let tz = bucket_timezone(&req.body, bucket_mins)?;
     let stmt = bars_statement(
         st.client.database(),
         SIG_TRACE,

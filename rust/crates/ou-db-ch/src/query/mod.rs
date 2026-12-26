@@ -247,28 +247,18 @@ fn invalid_timezone() -> ClickHouseError {
     )
 }
 
-/// Node accepts only the names of its zone list (`Timezone.ts`, through
-/// `TimezoneAlias.isListedName`), spelled as the list spells them; that list
-/// is not ported, so this checks the shape of an IANA name instead, after
-/// trimming it, and refuses what it refuses in Node's words.
-///
-/// Validates and canonicalizes an IANA timezone name (supporting common legacy
-/// aliases like `US/Pacific-New` -> `America/Los_Angeles`, `Asia/Calcutta` ->
-/// `Asia/Kolkata`, `Etc/UTC` -> `UTC`), refusing malformed/SQL-like inputs.
+/// The time zone `raw` names, as ClickHouse takes it: spelled as the time zone database spells it,
+/// whatever the case of `raw`, and by today's name where an old one is still in use
+/// (`Asia/Calcutta` is `Asia/Kolkata`). A name that is none is refused in Node's words.
 pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHouseError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 {
-        return Err(invalid_timezone());
-    }
-
-    // Check legacy aliases first
-    let canonical = match trimmed {
-        "Etc/UTC" | "Etc/UCT" | "UCT" | "Universal" | "Zulu" | "UTC" => "UTC",
-        "Etc/GMT" | "GMT" | "GMT0" | "GMT+0" | "GMT-0" | "Greenwich" => "GMT",
+    let zone: ou_tz::Tz = raw.parse().map_err(|_| invalid_timezone())?;
+    let name = match zone.name() {
+        "Etc/UTC" | "Etc/UCT" | "UCT" | "Universal" | "Zulu" => "UTC",
+        "Etc/GMT" | "GMT0" | "GMT+0" | "GMT-0" | "Greenwich" => "GMT",
         "US/Eastern" => "America/New_York",
         "US/Central" => "America/Chicago",
         "US/Mountain" => "America/Denver",
-        "US/Pacific" | "US/Pacific-New" => "America/Los_Angeles",
+        "US/Pacific" => "America/Los_Angeles",
         "US/Alaska" => "America/Anchorage",
         "US/Hawaii" => "Pacific/Honolulu",
         "Asia/Calcutta" => "Asia/Kolkata",
@@ -277,44 +267,9 @@ pub fn validate_and_canonicalize_timezone(raw: &str) -> Result<String, ClickHous
         "Singapore" => "Asia/Singapore",
         "Japan" => "Asia/Tokyo",
         "GB" | "GB-Eire" => "Europe/London",
-        other => other,
+        name => name,
     };
-
-    if matches!(canonical, "UTC" | "GMT") {
-        return Ok(canonical.to_string());
-    }
-
-    // Strict IANA `Area/Location[/Sublocation]` check: letters, digits, `_`, `-`, `+`, `/`
-    let segments: Vec<&str> = canonical.split('/').collect();
-    if segments.len() < 2 || segments.len() > 3 {
-        return Err(invalid_timezone());
-    }
-    const VALID_AREAS: &[&str] = &[
-        "Africa",
-        "America",
-        "Antarctica",
-        "Arctic",
-        "Asia",
-        "Atlantic",
-        "Australia",
-        "Etc",
-        "Europe",
-        "Indian",
-        "Pacific",
-    ];
-    if !VALID_AREAS.contains(&segments[0]) {
-        return Err(invalid_timezone());
-    }
-    for seg in &segments[1..] {
-        if seg.is_empty()
-            || !seg
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+'))
-        {
-            return Err(invalid_timezone());
-        }
-    }
-    Ok(canonical.to_string())
+    Ok(name.to_string())
 }
 
 /// Appends the bucket timestamp `SELECT` expression (with optional IANA timezone

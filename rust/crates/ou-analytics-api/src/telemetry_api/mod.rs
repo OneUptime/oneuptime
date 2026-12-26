@@ -1112,19 +1112,17 @@ pub(super) fn compute_bucket_minutes(
     }
 }
 
-pub(super) fn bucket_timezone_opt(
+/// The time zone at whose midnights a chart's bars of a day start: the one the request names. Bars
+/// of any other width start at the same moments in every zone. A name that is none is refused.
+pub(super) fn bucket_timezone(
     body: &Map<String, Value>,
     bucket_minutes: u64,
-) -> Option<String> {
-    if bucket_minutes < 1440 {
-        return None;
-    }
-    let raw = body
-        .get("timezone")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    validate_and_canonicalize_timezone(raw).ok()
+) -> Result<Option<String>, AnalyticsApiError> {
+    let Some(named) = body.get("timezone").filter(|named| !named.is_null()) else {
+        return Ok(None);
+    };
+    let zone = validate_and_canonicalize_timezone(named.as_str().unwrap_or_default())?;
+    Ok((bucket_minutes == 1440).then_some(zone))
 }
 
 /// What a chart's statement calls the start of a bucket. Not `time`: the logs and the exceptions
@@ -1501,6 +1499,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_bars_of_a_day_follow_the_time_zone_a_chart_names() -> Result<(), AnalyticsApiError> {
+        let zone_of = |timezone: Value, minutes: u64| {
+            let body = Map::from_iter([("timezone".to_string(), timezone)]);
+            bucket_timezone(&body, minutes)
+        };
+        for (minutes, followed) in [
+            (60, None),
+            (1440, Some("Canada/Newfoundland")),
+            (2880, None),
+        ] {
+            let zone = zone_of(json!("canada/newfoundland"), minutes)?;
+            assert_eq!(zone.as_deref(), followed, "{minutes}");
+            assert_eq!(zone_of(Value::Null, minutes)?, None);
+            for none in [json!("America/Nowhere"), json!(""), json!(5)] {
+                let refused = zone_of(none.clone(), minutes);
+                let is_refused = matches!(refused, Err(AnalyticsApiError::BadData(_)));
+                assert!(is_refused, "{none} {minutes}");
+            }
+        }
+        assert_eq!(bucket_timezone(&Map::new(), 1440)?, None);
+        Ok(())
+    }
+
+    #[test]
     fn bucket_resolution_and_signal_filter_builders_cover_all_branches() {
         let base = Utc::now();
         assert_eq!(
@@ -1532,12 +1554,6 @@ mod tests {
             30 * 1440
         );
 
-        let tz_body: Map<String, Value> = json!({ "timezone": "UTC" })
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        assert!(bucket_timezone_opt(&tz_body, 60).is_none());
-        assert_eq!(bucket_timezone_opt(&tz_body, 1440).as_deref(), Some("UTC"));
         assert!(bucket_sql_expr("time", 1440, Some("UTC")).contains("toStartOfDay"));
         assert!(bucket_sql_expr("time", 15, Some("UTC")).contains("toStartOfInterval"));
 

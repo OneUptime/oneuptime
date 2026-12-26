@@ -22,7 +22,7 @@ pub(super) async fn logs_histogram(
         req.end,
         req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
     );
-    let tz = bucket_timezone_opt(&req.body, bucket_mins);
+    let tz = bucket_timezone(&req.body, bucket_mins)?;
     let stmt = bars_statement(
         st.client.database(),
         SIG_LOG,
@@ -85,7 +85,7 @@ pub(super) async fn logs_analytics(
     let group_by = chart.dimensions(&req.body)?;
     let limit = chart_rows(&req.body);
     let bucket_mins = chart_bucket_minutes(&req);
-    let tz = bucket_timezone_opt(&req.body, bucket_mins);
+    let tz = bucket_timezone(&req.body, bucket_mins)?;
     let append_filters = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
         append_common_where(stmt, SIG_LOG, &req)?;
         append_resource_dimension_filters(stmt, &group_by);
