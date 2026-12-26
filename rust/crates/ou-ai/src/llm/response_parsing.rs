@@ -456,6 +456,64 @@ pub(super) fn extract_azure_required_api_version(error_text: &str) -> Option<Str
     None
 }
 
+/// How Azure refused a request: its error's code, and all it said.
+struct AzureRefusal {
+    code: String,
+    text: String,
+}
+
+impl AzureRefusal {
+    fn read(body: &[u8]) -> Self {
+        let parsed = serde_json::from_slice::<Value>(body).ok();
+        let code = parsed
+            .as_ref()
+            .and_then(|root| root.get("error"))
+            .and_then(Value::as_object)
+            .and_then(|err| err.get("code"))
+            .and_then(|code| match code {
+                Value::String(s) => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let mut text = provider_error_text(body);
+        let msg = provider_message_of(body, true);
+        if !msg.is_empty() && !text.contains(&msg) {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&msg);
+        }
+        Self { code, text }
+    }
+
+    /// Whether the resource is said to have no deployment of the name it was asked for.
+    fn is_missing_deployment(&self) -> bool {
+        matches!(self.code.as_str(), "DeploymentNotFound" | "model_not_found")
+            || self
+                .text
+                .to_ascii_lowercase()
+                .contains("deployment for this resource does not exist")
+    }
+}
+
+/// The hint for a failure of Claude in Microsoft Foundry. The key, the network rules and the
+/// deployments are the resource's, as OpenAI's models have them; the address is its Anthropic
+/// API's, and takes no api-version.
+pub(super) fn describe_foundry_claude_failure(
+    status: u16,
+    body: &[u8],
+    model_name: &str,
+) -> Option<String> {
+    match status {
+        404 if !AzureRefusal::read(body).is_missing_deployment() => Some(format!(
+            "This resource has no deployment named \"{model_name}\", or the Base URL is not its Anthropic API. Set Model Name to the deployment's name exactly as the Foundry portal shows it, and the Base URL to the resource's /anthropic address, such as https://<resource>.services.ai.azure.com/anthropic."
+        )),
+        401 | 403 | 404 => describe_azure_openai_failure(status, body, true, model_name),
+        _ => None,
+    }
+}
+
 /// Node's `LLMService.describeAzureOpenAIFailure`: actionable hint for common Azure OpenAI /
 /// Microsoft Foundry HTTP failures.
 pub fn describe_azure_openai_failure(
@@ -464,29 +522,10 @@ pub fn describe_azure_openai_failure(
     uses_v1_api: bool,
     model_name: &str,
 ) -> Option<String> {
-    let parsed = serde_json::from_slice::<Value>(body).ok();
-    let error_code = parsed
-        .as_ref()
-        .and_then(|root| root.get("error"))
-        .and_then(Value::as_object)
-        .and_then(|err| err.get("code"))
-        .and_then(|code| match code {
-            Value::String(s) => Some(s.clone()),
-            Value::Number(n) => Some(n.to_string()),
-            _ => None,
-        })
-        .unwrap_or_default();
-    let mut error_text = provider_error_text(body);
-    let msg = provider_message_of(body, true);
-    if !msg.is_empty() && !error_text.contains(&msg) {
-        if !error_text.is_empty() {
-            error_text.push(' ');
-        }
-        error_text.push_str(&msg);
-    }
-    let lower = error_text.to_ascii_lowercase();
+    let refusal = AzureRefusal::read(body);
+    let lower = refusal.text.to_ascii_lowercase();
 
-    if let Some(required_version) = extract_azure_required_api_version(&error_text) {
+    if let Some(required_version) = extract_azure_required_api_version(&refusal.text) {
         return Some(format!(
             "This model needs api-version {required_version} or later. Use the resource's v1 API, which takes no api-version: set the Base URL to https://<resource>.openai.azure.com/openai/v1 and Model Name to the deployment's name. Or add ?api-version={required_version} to the Base URL."
         ));
@@ -524,7 +563,7 @@ pub fn describe_azure_openai_failure(
     }
 
     if status == 403
-        && (error_code == "AuthenticationTypeDisabled"
+        && (refusal.code == "AuthenticationTypeDisabled"
             || lower.contains("key based authentication is disabled"))
     {
         return Some(
@@ -540,12 +579,7 @@ pub fn describe_azure_openai_failure(
         );
     }
 
-    if status == 404
-        && (matches!(
-            error_code.as_str(),
-            "DeploymentNotFound" | "model_not_found"
-        ) || lower.contains("deployment for this resource does not exist"))
-    {
+    if status == 404 && refusal.is_missing_deployment() {
         return Some(if uses_v1_api {
             format!(
                 "This resource has no deployment named \"{model_name}\". Set Model Name to the deployment's name exactly as the Foundry portal shows it. A deployment created in the last few minutes may not be ready yet."

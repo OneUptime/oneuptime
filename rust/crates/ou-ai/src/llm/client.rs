@@ -107,7 +107,7 @@ impl LLMClient {
                 .map_err(|message| LlmError::InvalidConfig(message.to_string()))?,
         };
 
-        Ok(match config.llm_type {
+        Ok(match config.api_type() {
             LlmType::OpenAI | LlmType::Groq | LlmType::Mistral | LlmType::OpenAICompatible => {
                 openai_compatible_chat_url(base)
             }
@@ -135,6 +135,8 @@ impl LLMClient {
         request: &LLMCompletionRequest,
     ) -> Result<LLMCompletionResponse, LlmError> {
         let cfg = &request.llm_provider_config;
+        // Whose API is spoken. What a person is told names the provider by its own type.
+        let api_type = cfg.api_type();
         // Node checks the key before the Base URL.
         let headers = build_provider_headers(cfg)?;
         let endpoint = Self::resolve_endpoint_url(cfg)?;
@@ -218,11 +220,11 @@ impl LLMClient {
         };
 
         let base_url = cfg.base_url.as_deref().unwrap_or_default();
-        let mut adaptation = self.adaptations.get_or_init(cfg.llm_type, base_url, &model);
+        let mut adaptation = self.adaptations.get_or_init(api_type, base_url, &model);
         // A refused request is adapted to what its endpoint accepts and sent again on the OpenAI
         // and Anthropic wires (`postOpenAIChatCompletion`, `postAnthropicMessages`); Ollama's is
         // sent once.
-        let adapts = cfg.llm_type != LlmType::Ollama;
+        let adapts = api_type != LlmType::Ollama;
         let mut adaptations_left = if adapts {
             MAX_REQUEST_ADAPTATION_ATTEMPTS
         } else {
@@ -261,7 +263,7 @@ impl LLMClient {
 
             if !response.status.is_success() {
                 let status = response.status.as_u16();
-                let next = match (adaptations_left, cfg.llm_type) {
+                let next = match (adaptations_left, api_type) {
                     (0, _) => None,
                     (_, LlmType::Anthropic) => {
                         anthropic_adaptation_for_error(status, &response.body, &adaptation, &body)
@@ -293,6 +295,9 @@ impl LLMClient {
                     return Err(LlmError::Unanswered(overflow));
                 }
                 let hint = match cfg.llm_type {
+                    LlmType::AzureOpenAI if api_type == LlmType::Anthropic => {
+                        describe_foundry_claude_failure(status, &response.body, &model)
+                    }
                     LlmType::AzureOpenAI => describe_azure_openai_failure(
                         status,
                         &response.body,
@@ -325,24 +330,24 @@ impl LLMClient {
             // What the endpoint took is remembered for the next request to it; an answer with
             // a thinking block comes from a model that thinks, whatever it is called.
             if adapts {
-                if cfg.llm_type == LlmType::Anthropic
+                if api_type == LlmType::Anthropic
                     && !adaptation.reserves_thinking_room
                     && has_anthropic_thinking(&response.body)
                 {
                     adaptation.reserves_thinking_room = true;
                 }
                 self.adaptations
-                    .store(cfg.llm_type, base_url, &model, adaptation);
+                    .store(api_type, base_url, &model, adaptation);
             }
 
             let answer = parse_provider_response(
-                cfg.llm_type,
+                api_type,
                 &model,
                 &response.body,
                 request.include_provider_error_details,
             )?;
             if answer.reasoning.is_some() {
-                self.remember_thinking_model(cfg.llm_type, base_url, &model);
+                self.remember_thinking_model(api_type, base_url, &model);
             }
             return Ok(answer);
         }
