@@ -28,14 +28,13 @@
 //! - The lookups never hold up a forward: a forward carries the names already known, and an
 //!   address looked up meanwhile is named from the next one on.
 
-use crate::discovery::{hosts_file_names, normalize_reverse_dns_name};
+use crate::discovery::{hosts_file_names, normalize_reverse_dns_name, reverse_name};
 use crate::monitors::dns_domain::{query_dns_wire, system_dns_servers, DecodedDnsMessage};
 use crate::wire::NetworkFlowRecord;
 use ou_runtime::faults;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -169,26 +168,6 @@ fn scope_of(address: IpAddr) -> Scope {
 fn canonical(address: &str) -> Option<IpAddr> {
     let address: IpAddr = address.trim().parse().ok()?;
     Some(address.to_canonical())
-}
-
-/// The name a PTR question about an address is asked under.
-fn reverse_name(address: IpAddr) -> String {
-    let mut name = String::new();
-    match address {
-        IpAddr::V4(address) => {
-            for octet in address.octets().iter().rev() {
-                let _ = write!(name, "{octet}.");
-            }
-            name.push_str("in-addr.arpa");
-        }
-        IpAddr::V6(address) => {
-            for octet in address.octets().iter().rev() {
-                let _ = write!(name, "{:x}.{:x}.", octet & 0x0f, octet >> 4);
-            }
-            name.push_str("ip6.arpa");
-        }
-    }
-    name
 }
 
 /// What a lookup came to.

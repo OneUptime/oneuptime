@@ -465,7 +465,7 @@ async fn only_a_hosted_probe_leaves_private_hops_out_of_a_path() -> TestResult {
             .with_traceroute_program(traceroute.clone());
         let target: IpAddr = [93, 184, 216, 34].into();
         let trace = exec
-            .trace_network_path_pinned("93.184.216.34", Some(&[target]), Duration::from_secs(2))
+            .trace_network_path_pinned("93.184.216.34", Some(&[target]), 20, Duration::from_secs(2))
             .await
             .trace_route
             .ok_or("no trace")?;
