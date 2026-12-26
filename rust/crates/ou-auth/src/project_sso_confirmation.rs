@@ -18,7 +18,8 @@ use crate::oidc::is_valid_email;
 use crate::request_origin::{EmailReader, RequestOrigin, RequestOriginEmailVars};
 use crate::router::{confirm_proved_address, refresh_all_permissions, IdentityAppState};
 use crate::saml::{
-    filter_project_teams, SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS,
+    cut_to_account_name, filter_project_teams, SsoTeamMembershipOutcome,
+    PROJECT_SSO_CONFIRMATION_EXPIRY_SECONDS,
 };
 use crate::store::{EmailVerificationTokenRecord, IdentityStore, UserRecord};
 use crate::AuthError;
@@ -516,7 +517,12 @@ async fn create_account(
     let account = UserRecord {
         id: Uuid::new_v4().to_string(),
         email: claims.email.to_ascii_lowercase(),
-        name: claims.name.clone().unwrap_or_default(),
+        name: claims
+            .name
+            .as_deref()
+            .map(cut_to_account_name)
+            .unwrap_or_default()
+            .to_string(),
         timezone: None,
         clock_format: None,
         language: None,
@@ -533,7 +539,16 @@ async fn create_account(
         magic_link_token: None,
         magic_link_expires_at: None,
     };
-    let saved = state.store.upsert_user(account).await?;
+    let saved = match state.store.upsert_user(account).await {
+        Ok(saved) => saved,
+        Err(error) => {
+            // The link was opened twice at the same moment, and the other one made the account.
+            let account = state.store.find_user_by_email(&claims.email).await?;
+            return account
+                .filter(|user| !user.is_blocked && !user.is_master_admin)
+                .ok_or(error);
+        }
+    };
     state.notify_user_created(crate::router::CreatedUserEvent {
         user_id: saved.id.clone(),
         email: saved.email.clone(),

@@ -12,6 +12,7 @@ mod client_bodies;
 mod common;
 mod failed_sign_ins;
 mod first_account;
+mod first_sign_ins;
 mod message_limits;
 mod oidc_callbacks;
 mod oidc_checks;

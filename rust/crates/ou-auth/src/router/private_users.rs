@@ -19,31 +19,7 @@ pub(super) async fn issue_private_sso_login_code_redirect(
         .find_private_resource(kind, resource_id)
         .await?
         .ok_or_else(|| AuthError::NotFound("Private resource not found.".to_string()))?;
-    let user = match state
-        .store
-        .find_private_user_by_email(kind, resource_id, email)
-        .await?
-    {
-        Some(u) => u,
-        None => {
-            state
-                .store
-                .upsert_private_user(PrivateUserRecord {
-                    id: Uuid::new_v4().to_string(),
-                    kind,
-                    resource_id: resource_id.to_string(),
-                    project_id: res.project_id.clone(),
-                    email: email.to_ascii_lowercase(),
-                    password_hash: String::new(),
-                    password_salt: None,
-                    reset_password_token: None,
-                    reset_password_expires_at: None,
-                    magic_link_token: None,
-                    magic_link_expires_at: None,
-                })
-                .await?
-        }
-    };
+    let user = state.store.private_user_of_provider(&res, email).await?;
     let code = generate_opaque_token();
     let payload = json!({
         "userId": user.id,

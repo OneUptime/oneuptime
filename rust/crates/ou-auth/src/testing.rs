@@ -76,6 +76,7 @@ pub fn store(config: &AuthConfig) -> Arc<TwinStore> {
         memory,
         postgres: pool.map(|pool| PgIdentityStore::new(pool, config)),
         pending: Mutex::new(Vec::new()),
+        writing_seeds: tokio::sync::Mutex::new(()),
         is_config_down: AtomicBool::new(false),
         is_email_config_down: AtomicBool::new(false),
         is_revocation_down: AtomicBool::new(false),
@@ -137,6 +138,8 @@ pub struct TwinStore {
     memory: InMemoryIdentityStore,
     postgres: Option<PgIdentityStore>,
     pending: Mutex<Vec<Seed>>,
+    /// Held while what was seeded is written: a request at the same moment waits for it.
+    writing_seeds: tokio::sync::Mutex<()>,
     is_config_down: AtomicBool,
     is_email_config_down: AtomicBool,
     is_revocation_down: AtomicBool,
@@ -395,6 +398,7 @@ impl TwinStore {
         let Some(postgres) = &self.postgres else {
             return Ok(&self.memory);
         };
+        let _writing = self.writing_seeds.lock().await;
         let seeds = std::mem::take(&mut *self.pending.lock());
         for seed in seeds {
             let written = match seed {
@@ -1270,6 +1274,15 @@ impl IdentityStore for TwinStore {
         user: PrivateUserRecord,
     ) -> Result<PrivateUserRecord, AuthError> {
         self.ready().await?.upsert_private_user(user).await
+    }
+
+    async fn private_user_of_provider(
+        &self,
+        resource: &PrivateResourceConfig,
+        email: &str,
+    ) -> Result<PrivateUserRecord, AuthError> {
+        let store = self.ready().await?;
+        store.private_user_of_provider(resource, email).await
     }
 
     async fn keep_private_user_link(

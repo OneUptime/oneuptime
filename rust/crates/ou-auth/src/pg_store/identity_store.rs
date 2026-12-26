@@ -1762,6 +1762,14 @@ impl IdentityStore for PgIdentityStore {
         self.pg_upsert_private_user(user).await
     }
 
+    async fn private_user_of_provider(
+        &self,
+        resource: &PrivateResourceConfig,
+        email: &str,
+    ) -> Result<PrivateUserRecord, AuthError> {
+        self.pg_private_user_of_provider(resource, email).await
+    }
+
     async fn keep_private_user_link(
         &self,
         kind: PrivateResourceKind,

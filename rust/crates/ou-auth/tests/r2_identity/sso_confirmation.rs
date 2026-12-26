@@ -7,6 +7,8 @@ use crate::common::{
     query_value, saml_provider, user, App, Idp, NoFetcher, TestResult, HOST, PROJECT, PROVIDER,
     SECRET, TEAM,
 };
+use crate::first_sign_ins::{oidc_sign_in, LONG_NAME, SHORTENED};
+use crate::oidc_checks::{project_provider, Es256, Provider};
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
@@ -408,6 +410,33 @@ async fn a_failure_while_asking_sends_nothing() -> TestResult {
     )
     .await;
     assert!(app.extended_outbox().await?.is_empty());
+    Ok(())
+}
+
+/// Somebody new whose provider gives them a name longer than an account holds confirms with the
+/// link they are sent, and their account has as much of the name as fits.
+async fn a_name_too_long_for_an_account_is_cut_when_its_owner_confirms() -> TestResult {
+    let idp = Arc::new(Provider::default());
+    let es256 = Es256::new(&idp)?;
+    let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+    config.is_billing_enabled = true;
+    let app = App::with_fetcher(config, idp.clone())?;
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], Some(10));
+    let provider = project_provider("https://idp.example.com");
+    app.store.seed_oidc_provider(provider.clone());
+    let person = ("ada@example.com", LONG_NAME);
+    let (status, page) = oidc_sign_in(&app, &idp, &es256, &provider, person).await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let outbox = app.extended_outbox().await?;
+    let link = outbox.first().and_then(|mail| mail.link.as_deref());
+    let account = query_value(link.ok_or("no link")?, "account")?;
+    let confirmed = confirm_page(&app, "oidc", &provider.id, json!({ "account": account })).await?;
+    assert_eq!(
+        confirmed["title"], "Single sign-on confirmed.",
+        "{confirmed}"
+    );
+    assert_eq!(app.account("ada@example.com").await?.name, SHORTENED);
     Ok(())
 }
 
@@ -893,6 +922,7 @@ ou_auth::twin_tests!(
     the_email_names_the_project_and_where_its_sign_in_came_from,
     one_email_per_account_and_project_in_five_minutes,
     a_failure_while_asking_sends_nothing,
+    a_name_too_long_for_an_account_is_cut_when_its_owner_confirms,
     an_accounts_link_is_checked_as_node_checks_it,
     an_oidc_providers_link_confirms_too,
     an_address_with_no_account_confirms_with_a_signed_claim,
