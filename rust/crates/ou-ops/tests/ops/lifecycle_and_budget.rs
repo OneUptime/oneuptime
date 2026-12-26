@@ -1159,3 +1159,71 @@ async fn encryption_secret_compose_orchestration_and_live_pg_edge_cases() -> Tes
     let _ = Path::new(".");
     Ok(())
 }
+
+/// A new key encrypts again what the server keeps in tables of its own, in no model: the signing
+/// secrets of playbooks' webhooks (#18751). One that neither key decrypts is listed by its table.
+#[tokio::test]
+async fn a_new_key_encrypts_the_signing_secrets_of_playbooks_again() -> TestResult {
+    let Some(db) = TestPgDatabase::create_empty().await? else {
+        return Ok(());
+    };
+    let old_key = "11111111111111111111111111111111";
+    let new_key = "22222222222222222222222222222222";
+    let secret = "0a".repeat(32);
+    let readable = ou_crypto::encrypt(&secret, old_key);
+    let unreadable = ou_crypto::encrypt(&secret, "33333333333333333333333333333333");
+    let table =
+        include_str!("../../../ou-db-pg/migrations/1809358440000-AddPlaybookWebhookSecrets.sql");
+    execute_admin(
+        db.url(),
+        &format!(
+            r#"
+            CREATE TABLE "SecurityPlaybook" ("_id" uuid PRIMARY KEY);
+            CREATE TABLE "InstanceEncryptionKeyCheck" ("_id" uuid PRIMARY KEY, "keyCheck" text, "rotationKeyCheck" text, "version" int);
+            {table}
+            INSERT INTO "SecurityPlaybook" VALUES ('00000000-0000-0000-0000-00000000000a');
+            INSERT INTO "ou_playbook_webhook_secrets" ("_id", "playbook_id", "step_id", "secret") VALUES
+                ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-00000000000a', 'hook', '{readable}'),
+                ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-00000000000a', 'lost', '{unreadable}');
+            "#
+        ),
+    )
+    .await?;
+
+    let pool = sqlx::PgPool::connect(db.url()).await?;
+    let mut rotated = Terminal::default();
+    assert_eq!(
+        rotate_database(&pool, new_key, Some(old_key), true, &mut rotated.console()).await,
+        0,
+        "{}{}",
+        rotated.said(),
+        rotated.warned()
+    );
+    let kept: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "secret" FROM "ou_playbook_webhook_secrets" ORDER BY "step_id""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(kept.len(), 2);
+    assert_eq!(
+        ou_crypto::read_stored_value(&kept[0], new_key, None),
+        Some(secret)
+    );
+    assert_eq!(kept[1], unreadable);
+
+    let mut adopted = Terminal::default();
+    assert_eq!(
+        adopt_database(&pool, new_key, None, true, &mut adopted.console()).await,
+        0,
+        "{}{}",
+        adopted.said(),
+        adopted.warned()
+    );
+    assert!(
+        adopted.said().contains("ou_playbook_webhook_secrets"),
+        "{}",
+        adopted.said()
+    );
+    pool.close().await;
+    Ok(())
+}

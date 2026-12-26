@@ -4,14 +4,16 @@
 //!
 //! A webhook is sent as every webhook of the project is (`WebhookService`): never for a project a
 //! master admin blocked, only to an address the server's private-network rules allow, dialed at
-//! the address that was checked, without following a redirect, and kept in the project's webhook
-//! log by its scheme and host alone. The receiver's certificate is checked as the step says: as
-//! every request checks one, by the step's CA certificate alone, or not at all (#10440). A
-//! receiver that does not answer 2xx did not take the case, and the step fails saying so.
+//! the address that was checked, without following a redirect, signed with the step's own secret
+//! ([`ou_domain_platform::security_playbook_webhook`]) and kept in the project's webhook log by
+//! its scheme and host alone. The receiver's certificate is checked as the step says: as every
+//! request checks one, by the step's CA certificate alone, or not at all (#10440). A receiver
+//! that does not answer 2xx did not take the case, and the step fails saying so.
 
 use super::actions::{said, Outcome, StepContext};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_domain_platform::security_case_values::StateRow;
+use ou_domain_platform::security_playbook_webhook::{signing_secret, WebhookStep};
 use ou_http_kit::tls::is_certificate_pem;
 use ou_notifications::blocked_projects::not_sent_reason;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
@@ -226,18 +228,21 @@ impl StepContext<'_> {
         let sent = match (target, refused_certificate) {
             (Err(refused), _) => Err(refused.words),
             (Ok(_), Some(refusal)) => Err(refusal.to_string()),
-            (Ok((_, ips)), None) => send_signed_webhook_checked(
-                &policy,
-                &url,
-                ips,
-                None,
-                Some(WEBHOOK_EVENT),
-                &payload,
-                WEBHOOK_RETRY_DELAYS,
-                &check,
-            )
-            .await
-            .map_err(|error| error.to_string()),
+            (Ok((_, ips)), None) => match self.webhook_secret().await {
+                Err(reason) => Err(reason.to_string()),
+                Ok(secret) => send_signed_webhook_checked(
+                    &policy,
+                    &url,
+                    ips,
+                    Some(&secret),
+                    Some(WEBHOOK_EVENT),
+                    &payload,
+                    WEBHOOK_RETRY_DELAYS,
+                    &check,
+                )
+                .await
+                .map_err(|error| error.to_string()),
+            },
         };
         let reason = match &sent {
             Err(error) => Some(error.clone()),
@@ -268,6 +273,30 @@ impl StepContext<'_> {
             &["Sent the case to the webhook at **", "**."],
             &[&host],
         )))
+    }
+
+    /// What the step's webhooks are signed with (`X-OneUptime-Signature`), or why the case is
+    /// not sent: it never goes out without a signature.
+    async fn webhook_secret(&self) -> Result<String, &'static str> {
+        let not_read = |error: &dyn std::fmt::Display| {
+            tracing::error!(run = %self.run.id, %error, "A webhook's signing secret could not be read");
+            "This step's signing secret could not be read, so the request was not sent."
+        };
+        let playbook: Option<Option<Uuid>> = sqlx::query_scalar(
+            r#"SELECT "securityPlaybookId" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#,
+        )
+        .bind(self.run.id)
+        .fetch_optional(&self.deps.pool)
+        .await
+        .map_err(|error| not_read(&error))?;
+        let playbook = playbook.flatten().ok_or(
+            "This run's playbook was deleted, and its signing secret with it, so the request was not sent.",
+        )?;
+        let id = self.step.id.as_str();
+        signing_secret(&self.deps.service, WebhookStep { playbook, id })
+            .await
+            .map_err(|error| not_read(&error))?
+            .ok_or("This step's signing secret does not decrypt with this server's encryption key, so the request was not sent. On the playbook, open the step's menu, choose Signing Secret and rotate it.")
     }
 
     /// Keeps the webhook in the project's webhook log, its address by its scheme and host alone
