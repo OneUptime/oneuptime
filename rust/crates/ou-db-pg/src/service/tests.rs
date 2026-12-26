@@ -4207,7 +4207,7 @@ async fn bookkeeping_starts_only_the_workflows_watching_it(
 /// alert's create, and a grouping rule's episode, its members, owners and state timeline
 /// inside that. A write that held its pipeline inline put the whole pipeline (about 9 KB for
 /// a create in an unoptimized build) in the future of every write that nested it, and ten
-/// tests outgrew libtest's 2 MiB thread; tokio's worker threads have the same 2 MiB.
+/// tests outgrew libtest's 2 MiB thread; a server's threads had the same 2 MiB then.
 #[test]
 fn a_write_holds_its_pipeline_boxed_so_the_writes_its_hooks_make_stay_small(
 ) -> Result<(), Box<dyn std::error::Error>> {

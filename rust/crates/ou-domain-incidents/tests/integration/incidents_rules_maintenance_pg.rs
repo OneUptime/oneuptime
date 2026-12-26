@@ -456,7 +456,7 @@ pub(crate) async fn insert_label(pool: &PgPool, project_id: Uuid, name: &str) ->
     Ok(lbl_id)
 }
 
-/// The stack these tests run on: a server worker's (tokio's default, 2 MiB). Their creates run
+/// The stack these tests run on: 2 MiB, a quarter of a server thread's (8 MiB). Their creates run
 /// hooks that create more inside them, and every such create's futures must fit the stack a
 /// worker has, or a server would overflow it where these tests do (#15108). In an unoptimized
 /// build the deepest of them needed under 1.5 MiB on 2026-12-19.

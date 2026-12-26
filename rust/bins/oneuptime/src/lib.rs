@@ -35,6 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
 use tokio::sync::{watch, Mutex};
 use tower::ServiceExt as _;
 
@@ -1389,9 +1390,36 @@ fn env_file(args: Vec<OsString>) -> Option<PathBuf> {
     cli.env_file.filter(|_| takes_settings)
 }
 
+/// The stack each thread of the server may use.
+///
+/// An `async` call stands on the stack of the thread that waits for it. Whoever creates a record
+/// waits for all it brings about - its rules, its episode, its pages and messages - so all of
+/// that stands on one stack, and a thread that runs out of its stack ends the whole server.
+/// Tokio's default is 2 MiB, and an incident of a silent monitor was seen to use 2.2 MiB in a
+/// build without optimizations. Only what is used of a stack takes memory.
+const THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// What the program runs in: tokio, with [`THREAD_STACK_BYTES`] of stack for each thread.
+fn server_runtime() -> std::io::Result<Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(THREAD_STACK_BYTES)
+        .build()
+}
+
 /// [`run`], with `env` for the process's environment where a file's settings were added to it.
-#[tokio::main]
-async fn run_in_runtime(
+fn run_in_runtime(env: Option<Result<EnvSource, ConfigError>>, enterprise: Enterprise) -> ExitCode {
+    match server_runtime() {
+        Ok(runtime) => runtime.block_on(run_program(env, enterprise)),
+        Err(err) => {
+            let err = format!("OneUptime could not start its threads: {err}");
+            print_last(LogStream::Stderr, &err);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run_program(
     env: Option<Result<EnvSource, ConfigError>>,
     enterprise: Enterprise,
 ) -> ExitCode {
@@ -1443,6 +1471,33 @@ mod tests {
     use tempfile::tempdir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
+
+    /// Calls itself until `bytes` of the thread's stack are in use since the first call, `from`,
+    /// and answers how many are.
+    fn uses_stack(bytes: usize, from: Option<usize>) -> usize {
+        let own = std::hint::black_box([0_u8; 1024]);
+        let here = own.as_ptr().addr();
+        let used = from.unwrap_or(here).abs_diff(here);
+        if used >= bytes {
+            used
+        } else {
+            uses_stack(bytes, from.or(Some(here))).max(used)
+        }
+    }
+
+    /// A thread that runs out of its stack ends the process, and this test with it: 5 MiB are more
+    /// than twice what the deepest work of the server was seen to use in such a build.
+    #[test]
+    fn the_servers_threads_have_room_for_all_a_record_brings_about(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const DEEP: usize = 5 * 1024 * 1024;
+        let runtime = server_runtime()?;
+        let in_a_task = async { tokio::spawn(async { uses_stack(DEEP, None) }).await };
+        assert!(runtime.block_on(in_a_task)? >= DEEP);
+        let blocking = async { tokio::task::spawn_blocking(|| uses_stack(DEEP, None)).await };
+        assert!(runtime.block_on(blocking)? >= DEEP);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn cli_check_config_and_migrate_subcommand() -> Result<(), Box<dyn std::error::Error>> {
