@@ -1006,8 +1006,8 @@ impl PgMonitorEvaluator {
     /// Server report) that reached a paused monitor (`MonitorNotEvaluated.record`,
     /// issue #11141 / #14213):
     /// - ignores internal sweep re-evaluations (`onlyCheck* == true`) and non-external types;
-    /// - preserves the arrival timestamp in [`MonitorHeartbeatState`] so post-pause
-    ///   heartbeats do not false-alert;
+    /// - preserves the arrival timestamp of a Server report in [`MonitorHeartbeatState`] so
+    ///   post-pause heartbeats do not false-alert (requests and emails are kept as they come);
     /// - writes a `MonitorLogV4` row with `isNotEvaluated: true` and
     ///   `evaluationSummary.events = [{ type: "not-evaluated", notEvaluatedReason, ... }]`,
     ///   respecting `keep_response_content` redaction.
@@ -1028,12 +1028,7 @@ impl PgMonitorEvaluator {
         }
 
         if let Some(hb) = &self.heartbeat_state {
-            if monitor_type_str == INCOMING_REQUEST {
-                let received_at =
-                    parse_payload_timestamp(check_payload.get("incomingRequestReceivedAt"))
-                        .unwrap_or(now);
-                hb.record_incoming_request(monitor_id, received_at).await;
-            } else if monitor_type_str == monitor_type::SERVER {
+            if monitor_type_str == monitor_type::SERVER {
                 let received_at =
                     parse_payload_timestamp(check_payload.get("requestReceivedAt")).unwrap_or(now);
                 hb.record_server_report(monitor_id, received_at).await;
