@@ -30,6 +30,7 @@ import {
   OnCallTestPagePreviewPerson,
   OnCallTestPageReachedThrough,
   OnCallTestPageReachedThroughCode,
+  OnCallTestPageResult,
   OnCallTestPageStatus,
   OnCallTestPageStepStatus,
   OnCallTestPageWarning,
@@ -100,6 +101,60 @@ export const ACKNOWLEDGED_BY_SENTENCES: Readonly<
     "{{name}} acknowledged it by custom channel after {{time}}.",
   ),
 };
+
+// "14 seconds", "3 minutes": how long acknowledging took.
+export function describeAnswerTime(
+  translator: Translator,
+  seconds: number,
+): string {
+  const whole: number = Math.max(0, Math.round(seconds));
+
+  if (whole < 120) {
+    return translator.translatePlural(
+      { one: "{{count}} second", other: "{{count}} seconds" },
+      whole,
+    );
+  }
+
+  return translator.translatePlural(
+    { one: "{{count}} minute", other: "{{count}} minutes" },
+    Math.round(whole / 60),
+  );
+}
+
+/*
+ * Who acknowledged a test, by what and how fast: "Ana Lopez acknowledged it
+ * by SMS after 14 seconds." - or, with no message of the test that records
+ * the answer, only who. The result's own sentence, and each policy's line of
+ * a monitor's last fire drill (#9386).
+ */
+export function getAcknowledgedSentence(
+  translator: Translator,
+  result: Pick<
+    OnCallTestPageResult,
+    "acknowledgedByName" | "acknowledgedChannel" | "acknowledgedAfterSeconds"
+  >,
+): string {
+  const name: string =
+    result.acknowledgedByName || translator.translateText("Someone") || "";
+
+  if (
+    result.acknowledgedChannel &&
+    typeof result.acknowledgedAfterSeconds === "number"
+  ) {
+    return translator.translateTemplate(
+      ACKNOWLEDGED_BY_SENTENCES[result.acknowledgedChannel],
+      {
+        name: name,
+        time: describeAnswerTime(translator, result.acknowledgedAfterSeconds),
+      },
+    );
+  }
+
+  return translator.translateTemplate("{{name}} acknowledged it.", {
+    name: name,
+  });
+}
 
 export const DELIVERY_STATUS_WORDS: Readonly<
   Record<OnCallTestPageDeliveryStatus, { text: string; color: Color }>

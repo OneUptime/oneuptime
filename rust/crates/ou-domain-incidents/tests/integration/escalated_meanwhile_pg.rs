@@ -110,7 +110,7 @@ async fn the_others_on_a_level_are_paged_whoever_escalates_meanwhile() -> TestRe
         let cat = escalate(&w, kind, record, CAT).await?;
         if policy == last {
             assert_eq!(cat.outcome, PassOnOutcomeKind::PagingStopped);
-            let (status, message) = stands(&w, kind, record).await?;
+            let (status, message, _) = stands(&w, kind, record).await?;
             assert_eq!(status, "Execution Completed", "{message}");
             assert_eq!(
                 message,

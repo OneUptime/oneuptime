@@ -119,7 +119,7 @@ pub(crate) async fn wait_until(
 
 /// A run of `policy` that is to start and that nobody has started: a new one ("Scheduled"), or
 /// one whose wait is over ("Waiting").
-async fn run_to_start(
+pub(crate) async fn run_to_start(
     w: &OnCallWorld,
     kind: Kind,
     record: Uuid,
@@ -151,22 +151,31 @@ async fn run_to_start(
     Ok(run)
 }
 
-/// Where the record's only run stands, and what it says.
+/// Where the record's only run stands, what it says, and the level it is on.
 pub(crate) async fn stands(
     w: &OnCallWorld,
     kind: Kind,
     record: Uuid,
-) -> TestResult<(String, String)> {
+) -> TestResult<(String, String, Option<i32>)> {
     let mut runs = w.runs(kind, record).await?;
     assert_eq!(runs.len(), 1, "{runs:?}");
     let run = runs.remove(0);
-    Ok((run.status, run.message))
+    let level = sqlx::query_scalar(
+        r#"SELECT "lastExecutedEscalationRuleOrder" FROM "OnCallDutyPolicyExecutionLog"
+           WHERE "_id" = $1"#,
+    )
+    .bind(run.id)
+    .fetch_one(&w.pool)
+    .await?;
+    Ok((run.status, run.message, level))
 }
 
-pub(crate) fn on_level(level: usize) -> (String, String) {
+/// A run that paged `level`, and waits for an answer.
+pub(crate) fn on_level(level: i32) -> (String, String, Option<i32>) {
     (
         "Executing".to_string(),
-        format!("Executed level 'Level {level}'."),
+        "Execution started...".to_string(),
+        Some(level),
     )
 }
 
@@ -215,7 +224,7 @@ async fn a_slow_start_leaves_a_run_alone_that_the_job_has_started() -> TestResul
         // What comes next comes when the first level's wait is over.
         w.run_job(6).await?;
         if policy == one_level {
-            let (status, message) = stands(&w, kind, record).await?;
+            let (status, message, _) = stands(&w, kind, record).await?;
             assert_eq!(status, "Execution Completed", "{what}: {message}");
         } else {
             w.wait_for_people(kind, record, 3).await?;

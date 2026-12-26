@@ -1,4 +1,7 @@
-import { getResultLineSentence } from "../../OnCallTestPage/OnCallTestPageWords";
+import {
+  getAcknowledgedSentence,
+  getResultLineSentence,
+} from "../../OnCallTestPage/OnCallTestPageWords";
 import OneUptimeDate from "Common/Types/Date";
 import { describeOnCallAcknowledgementTimeout } from "Common/Types/OnCallDutyPolicy/OnCallAcknowledgementTimeout";
 import {
@@ -854,6 +857,7 @@ const WHOLE_LINE_SENTENCES: Readonly<
 const TEST_PAGE_ONLY_LOG_CODES: ReadonlyArray<OnCallLogLineCode> = [
   OnCallLogLineCode.TestPageSent,
   OnCallLogLineCode.TestPageSentToFirstLevel,
+  OnCallLogLineCode.TestPageAcknowledged,
 ];
 
 // "less than a minute", "37 minutes": how long the tries went on.
@@ -947,6 +951,23 @@ export function getOnCallLogOwnLineSentence(
       return translator.translateTemplate(
         LOG_OWN_LINE_SENTENCES.testPageSentToFirstLevel,
       );
+    case OnCallLogLineCode.TestPageAcknowledged:
+      return getAcknowledgedSentence(translator, {
+        acknowledgedByName: line.name,
+        acknowledgedChannel: line.channel,
+        acknowledgedAfterSeconds: line.seconds,
+      });
+    case OnCallLogLineCode.RunEndedWhileWaiting:
+      return line.recordKind
+        ? joinSentences([
+            translator.translateTemplate(
+              RUN_RECORD_HANDLED_SENTENCES[line.recordKind],
+            ),
+            translator.translateTemplate(
+              LOG_OWN_LINE_SENTENCES.directPageNobodyPaged,
+            ),
+          ])
+        : null;
     case OnCallLogLineCode.PagingAgain:
       return line.pageAgainNumber && line.pagesAgainAtMost && line.minutes
         ? translator.translateTemplate(

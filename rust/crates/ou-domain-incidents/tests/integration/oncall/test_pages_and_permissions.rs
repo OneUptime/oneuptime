@@ -608,7 +608,7 @@ async fn pages_and_lines_are_stored_in_nodes_words() -> TestResult {
     let pages = w.pages(&first.id).await?;
     assert_eq!(pages.len(), 1);
     assert_eq!(serde_json::to_value(pages[0].status)?, "Scheduled");
-    assert_eq!(pages[0].status_message.as_deref(), Some("Scheduled"));
+    assert_eq!(pages[0].status_message.as_deref(), Some("Scheduled."));
     let message = first_message(&w, &first.id, MEMBER).await?;
     assert_eq!(message.user_on_call_log_id, pages[0].id);
     assert_eq!(message.status, "Sent");
