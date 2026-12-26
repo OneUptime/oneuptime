@@ -25,6 +25,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_app::licensing::{
     build_license_response, EnterpriseLicensing, LicenseResponseAudience, LicenseResponseData,
 };
+use ou_auth::request_origin::RequestOriginReader;
 use ou_base_api::session_token::is_valid_email;
 use ou_config::EnvSource;
 use ou_http_kit::trusting_process_roots;
@@ -50,6 +51,8 @@ pub struct PgLicenseApiState {
     pub rate_limiter: Arc<LicenseServerRateLimiter>,
     /// CAPTCHA verifier for public portal routes (`CAPTCHA_ENABLED`, `CAPTCHA_SECRET_KEY`).
     pub captcha: CaptchaVerifier,
+    /// Reads where a request for a link to the license page came from, for the email to say.
+    pub request_origins: RequestOriginReader,
 }
 
 impl fmt::Debug for PgLicenseApiState {
@@ -906,8 +909,8 @@ async fn pg_issue_offline_token(
             rec.id,
             ACTIVITY_OFFLINE_TOKEN_ISSUED,
             Some(&instance_id),
-            None,
             Some(rec.expires_at),
+            None,
         )
         .await
         .map_err(pg_error_response)?;
@@ -1168,15 +1171,11 @@ async fn pg_license_page_key(
     };
     let recorded = state
         .store
-        .record_activity_detailed(
+        .record_activity(
             opened.license.id,
             ACTIVITY_LICENSE_KEY_SHOWN,
             None,
-            None,
             Some(opened.license.expires_at),
-            None,
-            None,
-            None,
             Some(&opened.viewer_email),
         )
         .await;
@@ -1272,15 +1271,11 @@ async fn pg_license_page_offline_token(
     );
     state
         .store
-        .record_activity_detailed(
+        .record_activity(
             rec.id,
             ACTIVITY_OFFLINE_TOKEN_ISSUED,
             Some(&inst_id),
-            None,
             Some(rec.expires_at),
-            None,
-            None,
-            None,
             Some(&opened.viewer_email),
         )
         .await
@@ -1304,65 +1299,6 @@ struct RequestLinkBody {
     email: String,
     #[serde(default)]
     captcha_token: Option<String>,
-}
-
-async fn send_request_link_emails(
-    store: &PgLicenseStore,
-    email: &str,
-    now: DateTime<Utc>,
-) -> Result<(), sqlx::Error> {
-    let (mailer, public_url) = store.configured_mailer_and_url();
-    let base = public_url.trim_end_matches('/');
-    let licenses = store.find_licenses_for_contact_email(email).await?;
-    for license in licenses {
-        let (token, _) = store.create_access_link(license.id, email, now).await?;
-        let delivery = if let Some(ref mailer) = mailer {
-            let page_url = format!("{base}/accounts/enterprise-license/{token}");
-            let mut vars = serde_json::Map::new();
-            vars.insert(
-                "companyName".to_string(),
-                serde_json::json!(license.company_name),
-            );
-            vars.insert("licensePageUrl".to_string(), serde_json::json!(page_url));
-            vars.insert("homeUrl".to_string(), serde_json::json!(base));
-            if mailer
-                .send_template(
-                    email,
-                    &format!(
-                        "Your OneUptime Enterprise license link for {}",
-                        license.company_name
-                    ),
-                    "EnterpriseLicensePageLink.hbs",
-                    vars,
-                    None,
-                )
-                .await
-                .is_ok()
-            {
-                DELIVERY_SENT
-            } else {
-                DELIVERY_FAILED
-            }
-        } else {
-            DELIVERY_FAILED
-        };
-        let recipients = [email.to_string()];
-        let recorded = store
-            .record_activity_detailed(
-                license.id,
-                ACTIVITY_PAGE_LINK_EMAIL,
-                None,
-                Some(delivery),
-                Some(license.expires_at),
-                None,
-                None,
-                Some(&recipients),
-                Some(email),
-            )
-            .await;
-        or_logged(recorded, not_recorded(ACTIVITY_PAGE_LINK_EMAIL, license.id));
-    }
-    Ok(())
 }
 
 /// What the log says of a line that is missing in the history of `license_id`.
@@ -1411,9 +1347,11 @@ async fn pg_license_page_request_link(
             return refusal;
         }
         let store = Arc::clone(&state.store);
+        let origin = state.request_origins.read(&headers, peer);
         let now = Utc::now();
         ou_runtime::requests::spawn(async move {
-            if let Err(err) = send_request_link_emails(&store, &email, now).await {
+            let sent = store.send_requested_page_links(&email, &origin, now);
+            if let Err(err) = sent.await {
                 tracing::error!(%err, "failed to send requested license page links");
             }
         });
