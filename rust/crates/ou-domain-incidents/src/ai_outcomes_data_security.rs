@@ -18,7 +18,8 @@
 //! - The leaks pull requests' production reviews caught, against the issues the scans found
 //!   after: only for a caller who may read the project's code repositories and its Data Security
 //!   issues. The reviews are read as OneUptime (an AI run is private to its author in the run
-//!   table); only dates, check ids and each pull request's number, title and address leave.
+//!   table), and those of the repositories the caller may read are counted; only dates, check ids
+//!   and each pull request's number, title and address leave.
 //!
 //! Every read is one of [`OutcomeReads`], through the app's database service, as Node's went
 //! through its services: a read refused for permission or plan leaves its part out, never zeros.
@@ -33,9 +34,11 @@ use crate::ai_activity::{
 use crate::setup_health::model::locale_compare;
 use crate::state::DomainError;
 use chrono::{DateTime, Utc};
+use ou_db_pg::{find_table, PgRow};
 use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
 
 /// The column each way a proposal settles is dated by (`DATA_SECURITY_SETTLED_AT_COLUMNS`): a
 /// change made, one that could not be made, one a person dismissed. Each is read on its own, as
@@ -881,9 +884,9 @@ impl OutcomeReads<'_> {
         Ok(Some((rows, is_partial)))
     }
 
-    /// `AiOutcomesLeaks.readRows`: the leaks of the window ending at `now`, caught and found;
-    /// `None` when the caller may not read the code repositories' reviews or Data Security's
-    /// issues.
+    /// `AiOutcomesLeaks.readRows`: the leaks of the window ending at `now`, caught - in the
+    /// repositories that the caller may read - and found; `None` when the caller may not read the
+    /// code repositories' reviews or Data Security's issues.
     async fn leaks(&self, now: DateTime<Utc>) -> Result<Option<LeakRows>, DomainError> {
         let window_start = outcomes_window_start(now);
         if permitted(
@@ -943,6 +946,7 @@ impl OutcomeReads<'_> {
             )
             .await?;
 
+        let repositories = self.repositories_read(&runs).await?;
         let mut caught = Vec::new();
         for run in &runs {
             let task_context = run.get("taskContext");
@@ -953,6 +957,9 @@ impl OutcomeReads<'_> {
             ) else {
                 continue;
             };
+            if !repositories.contains(&reviewed.repository) {
+                continue;
+            }
             let title = text_of(run, "title").filter(|title| !title.is_empty());
             for leak in caught_leaks(review) {
                 let Some(at) = date_of(leak.get("at")) else {
@@ -995,6 +1002,22 @@ impl OutcomeReads<'_> {
             found,
             is_partial,
         }))
+    }
+
+    /// The repositories of the pull requests that `reviews` are about, as far as the caller may
+    /// read them: Code lists a review with its repository's tasks.
+    async fn repositories_read(&self, reviews: &[PgRow]) -> Result<HashSet<Uuid>, DomainError> {
+        let table = find_table("CodeRepository")
+            .ok_or_else(|| DomainError::Internal("There is no table CodeRepository.".into()))?;
+        let named: HashSet<Uuid> = reviews
+            .iter()
+            .filter_map(|run| reviewed_pull_request(run.get("taskContext")))
+            .map(|reviewed| reviewed.repository)
+            .collect();
+        let named: Vec<Uuid> = named.into_iter().collect();
+        let (service, props) = (&self.by.service, &self.by.props);
+        let read = service.ids_read_among(table, &named, props).await?;
+        Ok(read.into_iter().collect())
     }
 
     /// Every Data Security part of the outcomes of the window that ends at `now`, read for the
@@ -1391,6 +1414,8 @@ fn leak_records(leaks: &LeakRows, outcome: &str, skip: usize, page_size: usize) 
 /// The pull request a review is about (`ReviewedPullRequest`), as far as the records use it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReviewedPullRequest {
+    /// The repository it is in.
+    repository: Uuid,
     number: i64,
     url: Option<String>,
 }
@@ -1416,6 +1441,12 @@ fn has_text(value: &Value, key: &str) -> bool {
         .is_some_and(|text| !text.trim().is_empty())
 }
 
+/// The repository that `value`, what a task says of a pull request on its host, names.
+fn repository_of(value: &Value) -> Option<Uuid> {
+    let id = value.get("codeRepositoryId").and_then(Value::as_str)?;
+    Uuid::parse_str(id.trim()).ok()
+}
+
 /// `getReviewedPullRequest`: the pull request a task is about, whichever host it is on -
 /// GitHub's from `github` (`getGitHubTaskContext`), every other host's that reviews pull
 /// requests from `codeHostPullRequest` (`getCodeHostPullRequestTaskContext`).
@@ -1438,6 +1469,7 @@ fn reviewed_pull_request(task_context: Option<&Value>) -> Option<ReviewedPullReq
         if is_whole && !has_issue {
             if let Some(number) = pull_request.and_then(Value::as_f64) {
                 return Some(ReviewedPullRequest {
+                    repository: repository_of(github)?,
                     number: number as i64,
                     url: None,
                 });
@@ -1447,17 +1479,15 @@ fn reviewed_pull_request(task_context: Option<&Value>) -> Option<ReviewedPullReq
     let other = task_context
         .get("codeHostPullRequest")
         .filter(|value| value.is_object())?;
-    if !has_text(other, "codeRepositoryId")
-        || !matches!(
-            other.get("provider").and_then(Value::as_str),
-            Some("GitLab" | "Forgejo")
-        )
-    {
+    if !matches!(
+        other.get("provider").and_then(Value::as_str),
+        Some("GitLab" | "Forgejo")
+    ) {
         return None;
     }
-    let number = safe_integer(other.get("pullRequestNumber"), 1)?;
     Some(ReviewedPullRequest {
-        number,
+        repository: repository_of(other)?,
+        number: safe_integer(other.get("pullRequestNumber"), 1)?,
         url: other
             .get("pullRequestUrl")
             .and_then(Value::as_str)
@@ -1792,9 +1822,10 @@ mod tests {
 
     #[test]
     fn a_review_names_its_pull_request_on_github_or_another_host() {
+        let repository = Uuid::from_u128(7);
         let github = json!({
             "github": {
-                "codeRepositoryId": "r", "installationId": "1", "organizationName": "o",
+                "codeRepositoryId": repository, "installationId": "1", "organizationName": "o",
                 "repositoryName": "n", "commandType": "ProductionReview", "pullRequestNumber": 12
             },
             "productionReview": { "requestNumber": 1, "requestedAt": "2026-01-01", "headSha": "abc",
@@ -1806,6 +1837,7 @@ mod tests {
         assert_eq!(
             reviewed_pull_request(Some(&github)),
             Some(ReviewedPullRequest {
+                repository,
                 number: 12,
                 url: None
             })
@@ -1813,12 +1845,13 @@ mod tests {
         let review = production_review_task_context(Some(&github));
         assert_eq!(review.map(caught_leaks).map(|leaks| leaks.len()), Some(1));
         let gitlab = json!({
-            "codeHostPullRequest": { "codeRepositoryId": "r", "provider": "GitLab",
+            "codeHostPullRequest": { "codeRepositoryId": repository, "provider": "GitLab",
                 "pullRequestNumber": 3, "pullRequestUrl": "https://gitlab.example/mr/3" }
         });
         assert_eq!(
             reviewed_pull_request(Some(&gitlab)),
             Some(ReviewedPullRequest {
+                repository,
                 number: 3,
                 url: Some("https://gitlab.example/mr/3".to_string())
             })
@@ -1826,12 +1859,12 @@ mod tests {
         // No review state: no review.
         assert_eq!(production_review_task_context(Some(&gitlab)), None);
         let unknown_host = json!({
-            "codeHostPullRequest": { "codeRepositoryId": "r", "provider": "Bitbucket", "pullRequestNumber": 3 }
+            "codeHostPullRequest": { "codeRepositoryId": repository, "provider": "Bitbucket", "pullRequestNumber": 3 }
         });
         assert_eq!(reviewed_pull_request(Some(&unknown_host)), None);
         let issue = json!({
             "github": {
-                "codeRepositoryId": "r", "installationId": "1", "organizationName": "o",
+                "codeRepositoryId": repository, "installationId": "1", "organizationName": "o",
                 "repositoryName": "n", "commandType": "c", "pullRequestNumber": 12, "issueNumber": 4
             }
         });

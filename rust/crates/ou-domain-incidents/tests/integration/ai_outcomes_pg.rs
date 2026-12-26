@@ -932,6 +932,58 @@ async fn a_part_the_caller_may_not_read_is_left_out_and_its_records_refused() ->
     Ok(())
 }
 
+/// A production review counts, and its pull request is listed, for whoever may read its
+/// repository: a role limited to a label has the reviews of that label's repositories.
+#[tokio::test]
+async fn a_review_counts_for_those_who_may_read_its_repository() -> TestResult {
+    let Some((_database, w)) = world().await? else {
+        return Ok(());
+    };
+    let payments = w.label("Payments").await?;
+    let (labelled, other) = (w.repository().await?, w.repository().await?);
+    exec(
+        &w.pool,
+        r#"INSERT INTO "CodeRepositoryLabel" ("codeRepositoryId", "labelId") VALUES ($1, $2)"#,
+        &[labelled, payments],
+    )
+    .await?;
+    let at = iso(ago(Duration::days(2)));
+    let caught = json!([{ "key": "k1", "at": at, "checkId": "secrets-in-telemetry" }]);
+    for (repository, number) in [(labelled, 41), (other, 42)] {
+        w.review(repository, number, "Add logging", caught.clone())
+            .await?;
+    }
+
+    let repositories = || UserPermission::allow("CodeViewer");
+    let of_payments = || vec![payments.to_string()];
+    let blocked = UserPermission::block("ReadCodeRepository").with_labels(of_payments());
+    for (code, numbers) in [
+        (vec![repositories()], vec![41, 42]),
+        (vec![repositories().with_labels(of_payments())], vec![41]),
+        (vec![repositories(), blocked], vec![42]),
+    ] {
+        let held = [code, vec![UserPermission::allow("SecurityViewer")]].concat();
+        let reader = w.person(held).await?;
+        let outcomes = w.outcomes(&reader).await?;
+        let counted = json!({ "fixed": 0, "open": numbers.len(), "foundAfter": 0 });
+        assert_eq!(outcomes["leaks"], counted, "{numbers:?}");
+        assert_eq!(outcomes["weeks"][11]["leaksCaught"], numbers.len());
+        let (status, body) = w
+            .records(&reader, json!({ "part": "leaks", "outcome": "open" }))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mut listed: Vec<i64> = body["records"]
+            .as_array()
+            .ok_or("no records")?
+            .iter()
+            .filter_map(|record| record["pullRequestNumber"].as_i64())
+            .collect();
+        listed.sort_unstable();
+        assert_eq!(listed, numbers);
+    }
+    Ok(())
+}
+
 /// Every incident an AI number or entry is about is read as the caller may read it: a role
 /// limited to a label counts and opens the investigations of that label's incidents alone, in
 /// AI Results and in the AI logs.
