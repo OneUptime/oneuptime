@@ -6,6 +6,7 @@
 //! ➡️ @Bob is next on call for Payments, from Fri at 5:50 PM.
 //! ⚠️ Nobody is on call for Payments until Fri at 5:50 PM, when @Bob takes over.
 //! 🌙 Off hours for Payments until Mon at 8:00 AM, when @Ana takes over. Pages that reach nobody wait until then.
+//! 🌙 Off hours for Payments until Mon at 8:00 AM. ⚠️ Nobody is on call from then until Wed at 8:00 AM, when @Ana takes over.
 //! 🔁 Added an override on Payments: @Bob covers for @Ana from Fri at 5:50 PM to Sat at 5:50 PM.
 //! ```
 //!
@@ -301,6 +302,42 @@ pub fn off_hours(
             &["", ". Pages that reach nobody wait until then."],
             &[m(&off_hours)],
         ),
+    }
+}
+
+/// Off hours that end with nobody on call: the on-call hours begin at `until`, and the next shift
+/// starts `from` a later moment, or never does. The gap is told with the off hours before it, while
+/// somebody can still be found for it.
+pub(super) fn off_hours_before_a_gap(
+    policy: &MarkdownText,
+    until: DateTime<Utc>,
+    next: &NextPerson,
+    from: Option<DateTime<Utc>>,
+    moment: MomentText<'_>,
+) -> MarkdownText {
+    let gap = md(
+        &[
+            "🌙 Off hours for ",
+            " until ",
+            ". ⚠️ Nobody is on call from then",
+        ],
+        &[m(policy), m(&moment(until))],
+    );
+    let Some(from) = from.map(moment) else {
+        return md(&["", " on, and no later shift is scheduled."], &[m(&gap)]);
+    };
+    if let NextPerson::NotPaged(next) = next {
+        return md(
+            &["", " on, and nobody will be paged from ", " either: ", "."],
+            &[m(&gap), m(&from), m(&why_not_paged(next, true))],
+        );
+    }
+    match next.paged() {
+        Some(next) => md(
+            &["", " until ", ", when ", " takes over."],
+            &[m(&gap), m(&from), m(next)],
+        ),
+        None => md(&["", " until ", "."], &[m(&gap), m(&from)]),
     }
 }
 
@@ -611,6 +648,31 @@ mod tests {
         assert_eq!(
             off_hours(&payments(), None, &NextPerson::Nobody, &clock).as_str(),
             "🌙 Off hours for [Payments](https://x/p). Pages that reach nobody wait for the on-call hours."
+        );
+    }
+
+    #[test]
+    fn off_hours_that_end_with_nobody_on_call_say_so_and_until_when() {
+        let ivy = NextPerson::NotPaged(not_paged("Ivy", NotPagedBecause::NotJoinedYet));
+        let says = |next: &NextPerson, from: Option<DateTime<Utc>>| {
+            off_hours_before_a_gap(&payments(), at(8), next, from, &clock).into_string()
+        };
+        assert_eq!(
+            says(&paged("@Ana"), Some(at(17))),
+            "🌙 Off hours for [Payments](https://x/p) until 08:00. ⚠️ Nobody is on call from then until 17:00, when @Ana takes over."
+        );
+        assert_eq!(
+            says(&NextPerson::Nobody, None),
+            "🌙 Off hours for [Payments](https://x/p) until 08:00. ⚠️ Nobody is on call from then on, and no later shift is scheduled."
+        );
+        assert_eq!(
+            says(&ivy, Some(at(17))),
+            "🌙 Off hours for [Payments](https://x/p) until 08:00. ⚠️ Nobody is on call from then on, and nobody will be paged from 17:00 either: Ivy is next but hasn't joined the project yet."
+        );
+        // Whoever takes over has no name to say.
+        assert_eq!(
+            says(&paged(""), Some(at(17))),
+            "🌙 Off hours for [Payments](https://x/p) until 08:00. ⚠️ Nobody is on call from then until 17:00."
         );
     }
 

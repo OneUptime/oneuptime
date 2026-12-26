@@ -39,6 +39,8 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
+use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -589,12 +591,8 @@ async fn of_two_overlapping_overrides_added_at_once_one_is_saved() -> TestResult
     Ok(())
 }
 
-/// Ada is on call in a schedule the policy pages. An override under way puts Bo on call the
-/// moment it is saved, and its end puts Ada back: the schedule's roster, the policy's feed and
-/// its channels each say so at once. The line about the override opens with who added it.
-#[tokio::test]
-async fn an_override_is_told_and_puts_its_cover_on_call_the_moment_it_is_saved() -> TestResult {
-    let w = ou_testkit::or_skip!(world().await?);
+/// A schedule the policy pages, with Ada on call in it.
+async fn schedule_of_ada(pool: &PgPool) -> TestResult {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone", "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{SCHEDULE}', '{PROJ}', 'Primary', 'primary', 'UTC', 1, 'User', now(), now());
@@ -608,8 +606,18 @@ async fn an_override_is_told_and_puts_its_cover_on_call_the_moment_it_is_saved()
            INSERT INTO "OnCallDutyPolicyEscalationRuleSchedule" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId", "pageNextInRotation", "version", "createdAt", "updatedAt")
            VALUES (gen_random_uuid(), '{PROJ}', '{POLICY}', '{SCHEDULE}', '{SCHEDULE}', false, 1, now(), now());"#
     )))
-    .execute(&w.pool)
+    .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// Ada is on call in a schedule the policy pages. An override under way puts Bo on call the
+/// moment it is saved, and its end puts Ada back: the schedule's roster, the policy's feed and
+/// its channels each say so at once. The line about the override opens with who added it.
+#[tokio::test]
+async fn an_override_is_told_and_puts_its_cover_on_call_the_moment_it_is_saved() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    schedule_of_ada(&w.pool).await?;
     let on_call = || async {
         sqlx::query_as::<_, (Option<Uuid>, Option<i32>)>(
             r#"SELECT "currentUserIdOnRoster", "shiftConfigVersion"::int FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1::uuid"#,
@@ -701,5 +709,76 @@ async fn an_override_is_told_and_puts_its_cover_on_call_the_moment_it_is_saved()
         )]
     );
     assert!(posted.len() > 1, "{posted:?}");
+    Ok(())
+}
+
+/// Ada is on call four hours a day, and nobody is now. Whether that is a gap or off hours follows
+/// the schedule's setting as it is saved, both ways. Then she is away on the day that comes: the
+/// channels hear without the job that the off hours end with nobody on call.
+#[tokio::test]
+async fn off_hours_follow_the_schedule_s_setting_and_an_absence_as_they_are_saved() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    schedule_of_ada(&w.pool).await?;
+    let (begins, ends) = hours(2, 6);
+    let on_call_hours = json!({"_type": "RestrictionTimes", "value": {
+        "restictionType": "Daily",
+        "dayRestrictionTimes": {"startTime": iso(begins), "endTime": iso(ends)},
+        "weeklyRestrictionTimes": [],
+    }});
+    sqlx::query(r#"UPDATE "OnCallDutyPolicyScheduleLayer" SET "restrictionTimes" = $1"#)
+        .bind(on_call_hours)
+        .execute(&w.pool)
+        .await?;
+    let schedule = format!("/api/on-call-duty-policy-schedule/{SCHEDULE}");
+    let covers_only_active_hours = |is_set: bool| {
+        w.send(
+            Method::PUT,
+            &schedule,
+            "owner",
+            Some(json!({"data": {"coversOnlyActiveHours": is_set}})),
+        )
+    };
+    let off_hours_until = || async {
+        sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+            r#"SELECT "rosterOffHoursUntil" FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(SCHEDULE)
+        .fetch_one(&w.pool)
+        .await
+    };
+    for (is_set, until) in [(true, Some(begins)), (false, None), (true, Some(begins))] {
+        let (status, answer) = covers_only_active_hours(is_set).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(off_hours_until().await?, until, "{is_set}");
+    }
+
+    let days_off = (Utc::now() - Duration::minutes(1), ends);
+    let (status, answer) = w.add("owner", body(ADA, None, days_off, true)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(off_hours_until().await?, Some(begins));
+    let at = |at: DateTime<Utc>| {
+        let at = at.to_rfc3339_opts(SecondsFormat::Secs, true);
+        format!("{{{{DATE({at}, SHORT)}}}} at {{{{TIME({at})}}}}")
+    };
+    let gap = format!(
+        "🌙 Off hours for [Payments](https://{HOST}/dashboard/{PROJ}/on-call-duty/policies/{POLICY}) until {}. ⚠️ Nobody is on call from then until {}, when [Ada Lovelace](https://{HOST}/dashboard/{PROJ}/users/{ADA}) takes over.",
+        at(begins),
+        at(begins + Duration::days(1))
+    );
+    // It may be posted behind the answer.
+    let is_told = async {
+        while !w.channels.take().iter().any(|message| {
+            message.update_kinds == Some(vec![WorkspaceUpdateKind::NobodyOnCall])
+                && message
+                    .markdown_by_workspace_type
+                    .iter()
+                    .any(|(_, says)| *says == gap)
+        }) {
+            sleep(StdDuration::from_millis(20)).await;
+        }
+    };
+    timeout(StdDuration::from_secs(20), is_told)
+        .await
+        .map_err(|_| format!("nobody was told: {gap}"))?;
     Ok(())
 }
