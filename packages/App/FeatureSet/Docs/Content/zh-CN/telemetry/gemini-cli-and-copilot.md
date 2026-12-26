@@ -1,6 +1,6 @@
 # Gemini CLI 与 GitHub Copilot
 
-Gemini CLI 和 GitHub Copilot 都能自己导出 OpenTelemetry：把它们指向 OneUptime，它们的模型调用、token、成本和工具调用就会到达 [AI / LLM](/docs/telemetry/ai-llm-observability)，与你自己应用的 AI 调用放在一起。两者在成本分摊最关心的一点上不同：Gemini CLI 在每条记录上都指明是谁，而 Copilot 谁也不指明，所以你需要自己为每位开发者署名。
+Gemini CLI 和 GitHub Copilot 都能自己导出 OpenTelemetry：把它们指向 OneUptime，它们的模型调用、token、成本和工具调用就会到达 [AI / LLM](/docs/telemetry/ai-llm-observability)，与你自己应用的 AI 调用放在一起。两者在成本分摊最关心的一点上不同：Gemini CLI 会指明登录的人是谁，而 Copilot 谁也不指明，所以你需要自己为每位开发者署名。
 
 :::cards
 - [Gemini CLI](#设置-gemini-cli): 打开带追踪的遥测，并直接发送到 OneUptime。
@@ -23,7 +23,7 @@ flowchart TB
 | | Gemini CLI | GitHub Copilot |
 | --- | --- | --- |
 | 发送 | 追踪、指标和日志 | 追踪、指标和事件，仅来自其代理功能 |
-| 指明是谁 | 登录时为 `user.email` | 无：由你设置 `enduser.id` 和 `user.email` |
+| 指明是谁 | 登录时在其指标和日志事件上为 `user.email` | 无：由你设置 `enduser.id` 和 `user.email` |
 | 提示词文本 | 发送，除非你关闭 `logPrompts` | 不发送，除非你打开 `captureContent` |
 | 默认发送到 | `http://localhost:4317`，通过 gRPC | `http://localhost:4318`，通过 HTTP |
 
@@ -35,7 +35,7 @@ flowchart TB
 
 ## 设置 Gemini CLI
 
-Gemini CLI 会发送追踪、指标和日志事件，并在有人登录时在每条记录上加上 `user.email`。OneUptime 把 `user.email` 读作员工，所以无需映射表、也无需逐台机器设置，就能看到每个人的支出。
+Gemini CLI 会发送追踪、指标和日志事件，并在有人用 Google 账号登录时在其指标和日志事件上加上 `user.email`。OneUptime 把 `user.email` 读作员工，并把一个会话中没有指明是谁的调用，计入该会话的指标所指明的人。所以无需映射表、也无需逐台机器设置，就能在 **用量** 标签页上看到每个人的支出。
 
 :::steps
 ### 打开遥测
@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | 启动的会话 |
 | `gemini_cli.lines.changed` | 代理修改的行数 |
 
-它的日志事件包括 `gemini_cli.user_prompt`、`gemini_cli.api_request`、`gemini_cli.api_response`、`gemini_cli.api_error`、`gemini_cli.tool_call` 和 `gemini_cli.file_operation`。每条记录都带有 `session.id`、`installation.id`、`active_approval_mode`，有人登录时还带有 `user.email`。OneUptime 把 `session.id` 读作对话 ID，所以无论一个 Gemini CLI 会话用了多少条追踪，它都会在 **对话** 下显示为一段对话。
+它的日志事件包括 `gemini_cli.user_prompt`、`gemini_cli.api_request`、`gemini_cli.api_response`、`gemini_cli.api_error`、`gemini_cli.tool_call` 和 `gemini_cli.file_operation`。每个指标和日志事件都带有 `session.id`、`installation.id`、`active_approval_mode`，有人登录时还带有 `user.email`。span 以 `gen_ai.conversation.id` 带有会话的 ID，所以无论一个 Gemini CLI 会话用了多少条追踪，它都会在 **对话** 下显示为一段对话。
 
 这些指标是普通的 OpenTelemetry 指标：你可以把其中任何一个绘制到仪表板上，或用 [指标监控](/docs/monitor/metrics-monitor) 针对它发出警报。
 
@@ -221,7 +221,7 @@ export OTEL_RESOURCE_ATTRIBUTES="enduser.id=alice@example.com,user.email=alice@e
 | `user.email` | 员工的邮箱：**用量** 标签页显示的名称 |
 | `team.id`、`team`、`cost_center`、`department` | 团队或成本中心 |
 
-这些是资源属性，所以它们会以 `resource.enduser.id`、`resource.user.email` 等形式到达：OneUptime 读取每个身份和团队键时，带不带 `resource.` 前缀都可以。Gemini CLI 已经会发送 `user.email`；只需为团队给它设置 `OTEL_RESOURCE_ATTRIBUTES`。
+这些是资源属性，所以它们会以 `resource.enduser.id`、`resource.user.email` 等形式到达：OneUptime 读取每个身份和团队键时，带不带 `resource.` 前缀都可以。Gemini CLI 已经会在其指标上发送 `user.email`。在以下情况下给它设置 `OTEL_RESOURCE_ATTRIBUTES`：为了团队；有人用 API 密钥而不是 Google 账号；或者你也想在 **调用** 和 **对话** 中看到是谁，这两处只显示调用本身指明的人。
 
 - 请在第一次调用之前设置身份：没有身份到达的调用，事后无法归属。
 - 不要在 Copilot 的托管设置中设置 `resourceAttributes`：它们优先于 `OTEL_RESOURCE_ATTRIBUTES`，会替换你在每台机器上设置的身份。

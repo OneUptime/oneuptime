@@ -91,6 +91,7 @@ Så läses de här nycklarna:
 
 - **Varje nyckel läses också med prefixet `resource.`.** OTLP-intaget lagrar resursattribut under det prefixet, så `OTEL_RESOURCE_ATTRIBUTES=team.id=platform` kommer in som `resource.team.id`. Nycklarna utan prefix prövas först, så ett värde på spannet slår ett värde på hela processen.
 - **Fliken Användning visar en persons e-postadress när anropet har en, och annars id:t.** Rader med samma e-postadress läggs ihop, så en utvecklare på två datorer blir en rad.
+- **Ett anrop som inte namnger någon räknas på den person som sessionens användningsmetriker namnger.** Gemini CLI sätter `user.email` på sina metriker och inte på sina anrop, och sessionens id på båda. Om din roll får läsa spår men inte metriker räknar fliken Användning sådana anrop under **Ej tilldelat**.
 - **En person eller ett team som en rensningsregel dolde tillskrivs aldrig någon användning.** Ett anrop vars e-postadress en regel dolde visas under sitt id när regeln lämnade id:t orört. Annars räknar fliken Användning det i en enda rad med användning som en rensningsregel dolde, oavsett om regeln dolde, maskerade eller hashade det.
 - **Identitet läses bara från AI-anrop.** `user.id`, `user.email` och `team.id` är generiska nycklar som även webbläsar- och backend-spans bär; bara spans som redan känts igen som AI-anrop får kolumnerna.
 - **Loggposter läses inte för identitet.** Det spelar roll för Codex, som bara sätter `user.email` på sina loggar.

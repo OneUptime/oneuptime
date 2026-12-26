@@ -1,6 +1,6 @@
 # Gemini CLI と GitHub Copilot
 
-Gemini CLI と GitHub Copilot はどちらも自分で OpenTelemetry をエクスポートします。OneUptime に向ければ、モデルの呼び出し、トークン、コスト、ツールの呼び出しが、あなた自身のアプリの AI 呼び出しと並んで [AI / LLM](/docs/telemetry/ai-llm-observability) に届きます。チャージバックで最も重要な点が両者で異なります。Gemini CLI はすべてのレコードで人を特定しますが、Copilot は誰も特定しないので、開発者一人ひとりを自分で指定します。
+Gemini CLI と GitHub Copilot はどちらも自分で OpenTelemetry をエクスポートします。OneUptime に向ければ、モデルの呼び出し、トークン、コスト、ツールの呼び出しが、あなた自身のアプリの AI 呼び出しと並んで [AI / LLM](/docs/telemetry/ai-llm-observability) に届きます。チャージバックで最も重要な点が両者で異なります。Gemini CLI はサインインしている人を特定しますが、Copilot は誰も特定しないので、開発者一人ひとりを自分で指定します。
 
 :::cards
 - [Gemini CLI](#gemini-cli-を設定する): トレース付きでテレメトリをオンにし、OneUptime に直接送ります。
@@ -23,7 +23,7 @@ flowchart TB
 | | Gemini CLI | GitHub Copilot |
 | --- | --- | --- |
 | 送るもの | トレース、メトリクス、ログ | トレース、メトリクス、イベント (エージェント機能からのみ) |
-| 人の特定 | サインインしていれば `user.email` | なし: `enduser.id` と `user.email` を自分で設定 |
+| 人の特定 | サインインしていれば、メトリクスとログイベントの `user.email` | なし: `enduser.id` と `user.email` を自分で設定 |
 | プロンプトのテキスト | `logPrompts` をオフにしない限り送信 | `captureContent` をオンにしない限り送信しない |
 | 既定の送信先 | `http://localhost:4317` (gRPC) | `http://localhost:4318` (HTTP) |
 
@@ -35,7 +35,7 @@ flowchart TB
 
 ## Gemini CLI を設定する
 
-Gemini CLI はトレース、メトリクス、ログイベントを送り、誰かがサインインしていればすべてのレコードに `user.email` を付けます。OneUptime は `user.email` を従業員として読み取るので、対応表もマシンごとの設定もなしに、一人ひとりの支出が表示されます。
+Gemini CLI はトレース、メトリクス、ログイベントを送り、誰かが Google アカウントでサインインしていればメトリクスとログイベントに `user.email` を付けます。OneUptime は `user.email` を従業員として読み取り、誰も特定しないセッションの呼び出しを、そのセッションのメトリクスが特定する人の分として数えます。そのため、対応表もマシンごとの設定もなしに、一人ひとりの支出が **使用量** タブに表示されます。
 
 :::steps
 ### テレメトリをオンにする
@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | 開始したセッション |
 | `gemini_cli.lines.changed` | エージェントが変更した行 |
 
-ログイベントには `gemini_cli.user_prompt`、 `gemini_cli.api_request`、 `gemini_cli.api_response`、 `gemini_cli.api_error`、 `gemini_cli.tool_call`、 `gemini_cli.file_operation` があります。すべてのレコードが `session.id`、 `installation.id`、 `active_approval_mode`、そしてサインインしていれば `user.email` を持ちます。OneUptime は `session.id` を会話 ID として読み取るので、Gemini CLI のセッション全体が、トレースがいくつあっても **会話** の下でひとつの会話として表示されます。
+ログイベントには `gemini_cli.user_prompt`、 `gemini_cli.api_request`、 `gemini_cli.api_response`、 `gemini_cli.api_error`、 `gemini_cli.tool_call`、 `gemini_cli.file_operation` があります。どのメトリクスとログイベントも `session.id`、 `installation.id`、 `active_approval_mode`、そしてサインインしていれば `user.email` を持ちます。スパンはセッションの ID を `gen_ai.conversation.id` として持つので、Gemini CLI のセッション全体が、トレースがいくつあっても **会話** の下でひとつの会話として表示されます。
 
 メトリクスは通常の OpenTelemetry メトリクスです。どれでもダッシュボードのグラフにでき、 [メトリクス モニター](/docs/monitor/metrics-monitor) でアラートを出すこともできます。
 
@@ -221,7 +221,7 @@ export OTEL_RESOURCE_ATTRIBUTES="enduser.id=alice@example.com,user.email=alice@e
 | `user.email` | 従業員のメールアドレス。 **使用量** タブに表示される名前 |
 | `team.id`、`team`、`cost_center`、`department` | チームまたはコストセンター |
 
-これらはリソース属性なので、 `resource.enduser.id`、 `resource.user.email` のように届きます。OneUptime は ID とチームのキーを、 `resource.` 接頭辞の有無にかかわらず読み取ります。Gemini CLI はすでに `user.email` を送っているので、 `OTEL_RESOURCE_ATTRIBUTES` はチームのためだけに設定してください。
+これらはリソース属性なので、 `resource.enduser.id`、 `resource.user.email` のように届きます。OneUptime は ID とチームのキーを、 `resource.` 接頭辞の有無にかかわらず読み取ります。Gemini CLI はすでにメトリクスで `user.email` を送っています。 `OTEL_RESOURCE_ATTRIBUTES` は、チームのため、Google アカウントではなく API キーで使う人のため、そして **呼び出し** と **会話** でも人を表示するために設定してください。この 2 つは、呼び出し自体が特定する人だけを表示します。
 
 - 最初の呼び出しの前に ID を設定してください。ID なしで届いた呼び出しは、後から帰属させることができません。
 - Copilot の管理された設定に `resourceAttributes` を入れないでください。それは `OTEL_RESOURCE_ATTRIBUTES` より優先され、各マシンで設定した ID を置き換えてしまいます。

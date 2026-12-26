@@ -19,6 +19,8 @@ const ANSWER_OPERATIONS: &[&str] = &[
     "generation",
     "responses",
     "response",
+    // Gemini CLI, which names a tool's run `tool_call` and an agent's `agent_call`.
+    "llm_call",
 ];
 
 const TOOL_OPERATIONS: &[&str] = &[
@@ -38,6 +40,7 @@ const AGENT_OPERATIONS: &[&str] = &[
     "chain",
     "workflow",
     "task",
+    "agent_call",
 ];
 
 const EMBEDDING_OPERATIONS: &[&str] = &["embeddings", "embedding", "embed"];

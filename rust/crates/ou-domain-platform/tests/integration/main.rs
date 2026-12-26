@@ -37,6 +37,7 @@ mod form_templates_pg;
 mod form_text_is_harmless_pg;
 mod form_ways_in;
 mod form_workflows_pg;
+mod gemini_cli_sessions_ch;
 mod hooked_platform;
 mod ical_shortlink_import_ops;
 mod import_query_conversion;

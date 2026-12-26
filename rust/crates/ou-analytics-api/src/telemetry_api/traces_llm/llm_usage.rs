@@ -7,12 +7,16 @@ use crate::llm_conversations::{
     append_llm_person_sql, append_llm_team_sql, is_scrub_placeholder, LLM_USAGE_HIDDEN_GROUP_KEY,
 };
 use ou_telemetry::llm_calls::{llm_provider_name, llm_provider_stored_values};
+use ou_telemetry::pipelines::LLM_CONVERSATION_ID_ATTRIBUTE_KEYS;
 use std::collections::BTreeSet;
 
 const LLM_USAGE_MAX_ROWS: usize = 20_000;
 const GROUP_PREFIX: &str = "g:";
 const LLM_CARRIER_WINDOW_BEFORE_MS: i64 = 10 * 60 * 1000;
 const LLM_CARRIER_WINDOW_AFTER_MS: i64 = 6 * 60 * 60 * 1000;
+/// How long before and after the calls the usage metrics of their sessions are looked for: a tool
+/// sends the two apart.
+const LLM_SESSION_METRICS_MARGIN_MS: i64 = 10 * 60 * 1000;
 
 /// Multiplier converting micro-USD (`codex.turn.cost_microusd`) to USD (`LlmMetricConventions.ts`).
 pub(super) const MICRO_USD_TO_USD: f64 = 0.000_001;
@@ -584,6 +588,8 @@ struct SpanUsageQuery<'a> {
     service_id: Option<&'a str>,
     llm_system: Option<&'a str>,
     llm_model: Option<&'a str>,
+    /// The metrics the caller may read; `None` when it may read none.
+    metric_filter: Option<&'a TelemetryServiceFilter>,
 }
 
 fn append_carrier_where(stmt: &mut Statement, q: &SpanUsageQuery<'_>) {
@@ -647,8 +653,46 @@ fn append_covered_condition(stmt: &mut Statement, q: &SpanUsageQuery<'_>, tag: &
     );
 }
 
+/// Whose each session is, as its usage metrics name them.
+fn append_people_of_sessions(
+    stmt: &mut Statement,
+    q: &SpanUsageQuery<'_>,
+    metric_filter: &TelemetryServiceFilter,
+) {
+    let margin = ChronoDuration::milliseconds(LLM_SESSION_METRICS_MARGIN_MS);
+    stmt.push_sql(
+        "SELECT personSession, argMax(namedPerson, namedAt) AS sessionPerson FROM (SELECT ",
+    );
+    append_first_attr_value(stmt, &LLM_CONVERSATION_ID_ATTRIBUTE_KEYS);
+    stmt.push_sql(" AS personSession, ");
+    append_first_attr_value(stmt, LLM_METRIC_USER_ATTRIBUTE_KEYS);
+    stmt.push_sql(" AS namedPerson, time AS namedAt FROM ");
+    stmt.push_identifier(q.db);
+    stmt.push_sql(".MetricItemV3 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, q.project_id.to_string());
+    stmt.push_sql(" AND name IN ");
+    stmt.push_text_array_param(&all_llm_usage_metric_names(), ParamOptions::plain());
+    stmt.push_sql(" AND time >= ");
+    stmt.push_param(
+        ChParamType::DateTime64,
+        format_clickhouse_datetime64(q.start - margin),
+    );
+    stmt.push_sql(" AND time <= ");
+    stmt.push_param(
+        ChParamType::DateTime64,
+        format_clickhouse_datetime64(q.end + margin),
+    );
+    stmt.push_sql(" AND retentionDate >= now()");
+    metric_filter.append_to_statement(stmt, "primaryEntityId");
+    stmt.push_sql(") WHERE personSession != '' AND namedPerson != '' GROUP BY personSession");
+}
+
 fn build_span_usage_statement(q: &SpanUsageQuery<'_>) -> Statement {
     let grouped = q.dimension.groups_calls();
+    // Gemini CLI names the person on its metrics and not on its calls, and the session on both.
+    let naming_metrics = q
+        .metric_filter
+        .filter(|_| q.dimension == LlmUsageDimension::Employee);
     let mut stmt = Statement::from_sql(
         "SELECT serviceKey, groupKey, \
          count() AS calls, countIf(statusCode = 2) AS erroredCalls, \
@@ -656,17 +700,20 @@ fn build_span_usage_statement(q: &SpanUsageQuery<'_>) -> Statement {
          sum(if(tokensCovered, 0, llmOutputTokens)) AS outputTokens, \
          sum(if(tokensCovered, 0, llmTotalTokens)) AS totalTokens, \
          sum(if(costCovered, 0, llmCost)) AS costUsd \
-         FROM (SELECT toString(primaryEntityId) AS serviceKey, ",
+         FROM (SELECT *, ",
     );
-    if grouped {
-        stmt.push_sql(&format!("concat('{GROUP_PREFIX}', "));
-        q.dimension.append_call_group_sql(&mut stmt);
-        stmt.push_sql(") AS groupKey, ");
-    } else {
-        stmt.push_sql("'' AS groupKey, ");
-    }
+    stmt.push_sql(&match (grouped, naming_metrics) {
+        (false, _) => "''".to_string(),
+        (true, None) => format!("concat('{GROUP_PREFIX}', callGroup)"),
+        (true, Some(_)) => {
+            format!("concat('{GROUP_PREFIX}', if(callGroup != '', callGroup, sessionPerson))")
+        }
+    });
+    stmt.push_sql(" AS groupKey FROM (SELECT toString(primaryEntityId) AS serviceKey, ");
+    q.dimension.append_call_group_sql(&mut stmt);
     stmt.push_sql(&format!(
-        "statusCode, llmInputTokens, llmOutputTokens, llmTotalTokens, llmCost, \
+        " AS callGroup, llmConversationId, \
+         statusCode, llmInputTokens, llmOutputTokens, llmTotalTokens, llmCost, \
          if({LLM_CARRIES_TOKENS_SQL}, "
     ));
     append_covered_condition(&mut stmt, q, "t");
@@ -703,6 +750,12 @@ fn build_span_usage_statement(q: &SpanUsageQuery<'_>) -> Statement {
     if let Some(model) = q.llm_model {
         stmt.push_sql(" AND llmRequestModel = ");
         stmt.push_text_param(model, ParamOptions::plain());
+    }
+    stmt.push_sql(") AS usageOfCalls");
+    if let Some(metric_filter) = naming_metrics {
+        stmt.push_sql(" ANY LEFT JOIN (");
+        append_people_of_sessions(&mut stmt, q, metric_filter);
+        stmt.push_sql(") AS peopleOfSessions ON llmConversationId = personSession");
     }
 
     if grouped {
@@ -1100,6 +1153,7 @@ pub(in crate::telemetry_api) async fn llm_usage(
             service_id: service_id.as_deref(),
             llm_system: llm_system.as_deref(),
             llm_model: llm_model.as_deref(),
+            metric_filter: metric_filter.as_ref(),
         });
         st.client.query_statement_json_values(&stmt, &qs).await
     };
