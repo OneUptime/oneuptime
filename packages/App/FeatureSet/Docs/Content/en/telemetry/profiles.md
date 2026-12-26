@@ -241,7 +241,7 @@ The Pyroscope Java agent uploads profiles in JFR format, which OneUptime does no
 
 ## Supported Profile Types
 
-A pprof can declare several sample types; each uploaded profile is stored under one of them — CPU time (`cpu` in nanoseconds) if it has it, otherwise wall time, otherwise in-use then allocated bytes, otherwise the first type it declares. Any type is stored and viewable; the types below get first-class grouping, units, and labels in the OneUptime UI:
+A pprof can declare several sample types; each uploaded profile is stored under one of them — CPU time (`cpu` in nanoseconds) if it has it, otherwise wall time, otherwise in-use then allocated bytes, otherwise the type it marks as its default, otherwise the last type it declares. Any type is stored and viewable; the types below get first-class grouping, units, and labels in the OneUptime UI:
 
 | Profile type                         | Shown as               | Unit        |
 | ------------------------------------ | ---------------------- | ----------- |

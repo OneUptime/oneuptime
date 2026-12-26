@@ -241,7 +241,7 @@ El agente Java de Pyroscope sube perfiles en formato JFR, que OneUptime todavía
 
 ## Tipos de perfil admitidos
 
-Un pprof puede declarar varios tipos de muestra; cada perfil subido se guarda bajo uno de ellos: el tiempo de CPU (`cpu` en nanosegundos) si lo tiene; si no, el tiempo real; si no, los bytes en uso y luego los asignados; y si no, el primer tipo que declara. Cualquier tipo se guarda y se puede ver; los tipos siguientes tienen agrupación, unidades y etiquetas propias en OneUptime:
+Un pprof puede declarar varios tipos de muestra; cada perfil subido se guarda bajo uno de ellos: el tiempo de CPU (`cpu` en nanosegundos) si lo tiene; si no, el tiempo real; si no, los bytes en uso y luego los asignados; si no, el tipo que indica como predeterminado; y si no, el último tipo que declara. Cualquier tipo se guarda y se puede ver; los tipos siguientes tienen agrupación, unidades y etiquetas propias en OneUptime:
 
 | Tipo de perfil | Se muestra como | Unidad |
 | --- | --- | --- |

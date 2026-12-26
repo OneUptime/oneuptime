@@ -241,7 +241,7 @@ L'agente Java di Pyroscope carica i profili in formato JFR, che OneUptime non ac
 
 ## Tipi di profilo supportati
 
-Un pprof può dichiarare più tipi di campione; ogni profilo caricato viene memorizzato sotto uno di essi: il tempo CPU (`cpu` in nanosecondi) se lo ha, altrimenti il tempo reale, altrimenti i byte in uso e poi quelli allocati, altrimenti il primo tipo che dichiara. Qualsiasi tipo viene memorizzato e si può consultare; i tipi seguenti hanno raggruppamento, unità ed etichette dedicati in OneUptime:
+Un pprof può dichiarare più tipi di campione; ogni profilo caricato viene memorizzato sotto uno di essi: il tempo CPU (`cpu` in nanosecondi) se lo ha, altrimenti il tempo reale, altrimenti i byte in uso e poi quelli allocati, altrimenti il tipo che indica come predefinito, altrimenti l'ultimo tipo che dichiara. Qualsiasi tipo viene memorizzato e si può consultare; i tipi seguenti hanno raggruppamento, unità ed etichette dedicati in OneUptime:
 
 | Tipo di profilo | Mostrato come | Unità |
 | --- | --- | --- |
