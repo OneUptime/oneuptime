@@ -21,14 +21,13 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use chrono::Utc;
 use ou_blob::{BlobError, BlobStore};
-use ou_db_pg::{announce_insert, Slug};
-use ou_model_hooks::resource_feeds::write_discovered_line_in;
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_model_hooks::telemetry_source_map::{compress_source_map_brotli, inflate_source_map_brotli};
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
+use ou_telemetry::service_resolution::{
+    PgTelemetryServiceStore, ServiceResolutionError, TelemetryServiceStore,
+};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -123,6 +122,9 @@ pub enum SourceMapStoreError {
     /// Compression or decompression failure.
     #[error("source map compression error: {0}")]
     Compression(String),
+    /// The service of an upload could be neither found nor created.
+    #[error(transparent)]
+    Service(#[from] ServiceResolutionError),
 }
 
 impl From<sqlx::Error> for SourceMapStoreError {
@@ -376,25 +378,6 @@ impl PgSourceMapsStore {
         &self.blob_store
     }
 
-    async fn find_service_id(
-        &self,
-        project_id: &str,
-        service_name: &str,
-    ) -> Result<Option<String>, sqlx::Error> {
-        sqlx::query_scalar(
-            r#"SELECT "_id"::text FROM "Service"
-               WHERE "projectId" = $1::uuid
-                 AND "deletedAt" IS NULL
-                 AND (LOWER("name") = LOWER($2) OR LOWER("telemetryServiceName") = LOWER($2))
-               ORDER BY "createdAt" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(service_name)
-        .fetch_optional(&self.pool)
-        .await
-    }
-
     async fn keep_content(
         &self,
         project_id: &str,
@@ -503,45 +486,15 @@ impl SourceMapsStore for PgSourceMapsStore {
         project_id: &str,
         service_name: &str,
     ) -> Result<String, SourceMapStoreError> {
-        if let Some(id) = self.find_service_id(project_id, service_name).await? {
-            return Ok(id);
-        }
-
-        let new_id = Uuid::new_v4();
-        let slug = Slug::get_slug(service_name, Some(MAX_SHORT_TEXT_LEN));
-        let now = Utc::now();
-        // Described by its name, as ingest's `telemetryServiceFromName` makes one.
-        let insert_res = sqlx::query(
-            r#"INSERT INTO "Service"
-                 ("_id", "projectId", "name", "slug", "description", "telemetryServiceName", "lastSeenAt", "version", "createdByActorType")
-               VALUES ($1, $2::uuid, $3, $4, $3, $3, $5, 1, 'System')"#,
-        )
-        .bind(new_id)
-        .bind(project_id)
-        .bind(service_name)
-        .bind(&slug)
-        .bind(now)
-        .execute(&self.pool)
-        .await;
-
-        match insert_res {
-            Ok(_) => {
-                let id = new_id.to_string();
-                // Its feed says how it came, as `ServiceService` wrote it, and its project's
-                // label and owner rules are applied (`onCreateSuccess`).
-                write_discovered_line_in(&self.pool, "Service", &id).await;
-                apply_rules_to_discovered_resource(&self.pool, "Service", project_id, &id).await;
-                announce_insert("Service", &[new_id]).await;
-                Ok(id)
-            }
-            Err(err) => {
-                // Concurrent upload may have created the service simultaneously.
-                if let Some(existing) = self.find_service_id(project_id, service_name).await? {
-                    return Ok(existing);
-                }
-                Err(SourceMapStoreError::from(err))
-            }
-        }
+        let services = PgTelemetryServiceStore::new(self.pool.clone());
+        let service = services
+            .find_or_create_service(project_id, service_name)
+            .await?;
+        // Seen, as an upload marks its service in `telemetryServiceFromName`.
+        services
+            .touch_service_maintenance(project_id, &service.service_id, &[], &[])
+            .await;
+        Ok(service.service_id)
     }
 
     async fn list_release_bundle_paths(

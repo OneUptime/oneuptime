@@ -24,6 +24,7 @@ flowchart TB
 ```
 
 - **名前がサービスの識別子です。** 大文字と小文字を区別せずに比較されるため、`Checkout-API` と `checkout-api` は 1 つのサービスです。新しい `service.name` は新しいサービスになります。
+- **Two services never share a display name.** When a new `service.name` is already the **Display Name** of another service, the new service is shown with a number behind it, such as `checkout-api (2)`. Its telemetry is its own, and you can rename both services.
 - **コンテナは自分で名乗ります。** Docker と Podman のエージェントからのテレメトリに `service.name` がない場合、サービスにはそのコンテナの名前が付きます。
 - **取り込みキーでサービスを固定できます。** **固定されたサービス名** が設定されたキーで送った OpenTelemetry のデータは、`service.name` が何であってもその名前のサービスに振り分けられます。[取り込みキー](/docs/telemetry/ingestion-keys#ブラウザーキーを制限する) を参照してください。
 - **ブラウザーやスマートフォンはサービスではありません。** ブラウザーやモバイルアプリからのテレメトリと、ブラウザーキーやモバイルキーで送られたものはすべて、代わりに [RUM アプリケーション](/docs/rum/applications) に属します。
