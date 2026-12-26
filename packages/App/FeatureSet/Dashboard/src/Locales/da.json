@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "Din handling kunne ikke gemmes: rettelsen blev ikke afvist – den var allerede startet; se dens kommandoer nedenfor",
   "Could not save your decision": "Din beslutning kunne ikke gemmes",
   "Could not save your verdict": "Din vurdering kunne ikke gemmes",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "{{count}} af denne scannings fund kunne ikke gemmes; den næste scanning leder efter dem igen.",
   "Could not scan recent exceptions": "Kunne ikke gennemgå seneste undtagelser",
   "Could not search large collections.": "Der kunne ikke søges i store samlinger.",
   "Could not search resources.": "Ressourcerne kunne ikke gennemsøges.",

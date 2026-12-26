@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "Impossibile salvare la tua azione: la correzione non è stata ignorata — era già stata avviata; vedi i suoi comandi qui sotto",
   "Could not save your decision": "Impossibile salvare la tua decisione",
   "Could not save your verdict": "Impossibile salvare il tuo giudizio",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "Impossibile salvare {{count}} dei risultati di questa scansione; la prossima scansione li cercherà di nuovo.",
   "Could not scan recent exceptions": "Impossibile analizzare le eccezioni recenti",
   "Could not search large collections.": "Impossibile cercare nelle raccolte di grandi dimensioni.",
   "Could not search resources.": "Impossibile cercare le risorse.",

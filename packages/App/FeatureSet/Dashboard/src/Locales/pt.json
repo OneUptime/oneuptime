@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "Não foi possível salvar sua ação: a correção não foi dispensada — ela já tinha sido iniciada; veja os comandos abaixo",
   "Could not save your decision": "Não foi possível salvar sua decisão",
   "Could not save your verdict": "Não foi possível salvar o seu veredito",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "Não foi possível salvar {{count}} das descobertas desta varredura; a próxima varredura vai procurá-las de novo.",
   "Could not scan recent exceptions": "Não foi possível examinar exceções recentes",
   "Could not search large collections.": "Não foi possível pesquisar as coleções grandes.",
   "Could not search resources.": "Não foi possível pesquisar os recursos.",

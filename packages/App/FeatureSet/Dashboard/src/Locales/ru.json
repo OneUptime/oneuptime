@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "Не удалось сохранить ваше действие: исправление не отклонено — оно уже было запущено; его команды показаны ниже",
   "Could not save your decision": "Не удалось сохранить ваше решение",
   "Could not save your verdict": "Не удалось сохранить вашу оценку",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "Не удалось сохранить часть находок этого сканирования ({{count}}); следующее сканирование будет искать их снова.",
   "Could not scan recent exceptions": "Не удалось просмотреть недавние исключения",
   "Could not search large collections.": "Не удалось выполнить поиск по большим коллекциям.",
   "Could not search resources.": "Не удалось выполнить поиск ресурсов.",

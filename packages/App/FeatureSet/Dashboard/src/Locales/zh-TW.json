@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "無法儲存您的操作：修正未被忽略——它先前已開始執行；請查看下方的命令",
   "Could not save your decision": "無法儲存您的決定",
   "Could not save your verdict": "無法儲存您的判斷",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "無法儲存本次掃描的 {{count}} 個發現；下次掃描會再次尋找。",
   "Could not scan recent exceptions": "無法掃描近期例外",
   "Could not search large collections.": "無法搜尋大型集合。",
   "Could not search resources.": "無法搜尋資源。",

@@ -11472,6 +11472,7 @@
   "Could not save your action: the fix was not dismissed — it had already started; see its commands below": "Uw actie kon niet worden opgeslagen: de oplossing is niet genegeerd — ze was al gestart; zie de opdrachten hieronder",
   "Could not save your decision": "Uw beslissing kon niet worden opgeslagen",
   "Could not save your verdict": "Uw oordeel kon niet worden opgeslagen",
+  "Could not save {{count}} of this scan's findings; the next scan looks for them again.": "Niet-opgeslagen bevindingen van deze scan: {{count}}; de volgende scan zoekt er opnieuw naar.",
   "Could not scan recent exceptions": "Kon recente uitzonderingen niet scannen",
   "Could not search large collections.": "Kan niet zoeken in grote verzamelingen.",
   "Could not search resources.": "De resources konden niet worden doorzocht.",
