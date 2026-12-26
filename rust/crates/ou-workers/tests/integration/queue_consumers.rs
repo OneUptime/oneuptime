@@ -1284,12 +1284,12 @@ async fn telemetry_consumer_persists_to_ch_manages_valkey_and_backpressure() -> 
     register_queue_consumers(&bp_runtime, &bp_deps);
 
     let keep_key = format!("{prefix}:telemetry:keep_on_failure");
-    let raw_rows = serde_json::to_vec(&json!({
-        "rows": [{ "body": "must survive retry", "severityText": "WARN", "severityNumber": 13 }]
-    }))?;
+    let request = serde_json::to_vec(&json!({ "resourceLogs": [{ "scopeLogs": [{ "logRecords": [{
+        "body": { "stringValue": "must survive retry" }, "severityText": "WARN", "severityNumber": 13
+    }] }] }] }))?;
     let _: () = valkey
         .client()
-        .set(&keep_key, raw_rows, None, None, false)
+        .set(&keep_key, request, None, None, false)
         .await?;
 
     let mut fail_job = EnqueueJob::new(

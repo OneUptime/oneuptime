@@ -1,11 +1,13 @@
 //! `Telemetry` queue consumer (`QueueName::Telemetry`).
 //!
-//! Handles `TelemetryIngestJobData` by `type`:
-//! `Logs`, `Traces`, `Metrics`, `Profiles`, `Syslog`, `SyslogStaged`,
-//! `SecurityEvents`, `SecurityEventsStaged`, `FluentLogs`, `FluentLogsStaged`,
-//! `KubernetesCostIngest`, `KubernetesCostIngestStaged`, and
-//! `ProductAnalyticsEvents` (matching both PascalCase and Node's lowercase/kebab
-//! wire spellings).
+//! Handles the jobs a Node.js server left (`TelemetryIngestJobData`) by their `type`. None holds
+//! rows: what a job holds is read as what its `type` says it is, in the job's own project, and is
+//! not stored when it is something else.
+//!
+//! - OpenTelemetry requests: `logs`, `traces`, `metrics` and `profiles`, also written `Logs` and so
+//!   on, each as it was sent.
+//! - What was read of another protocol's request ([`AcceptedBatch`]), which goes through this
+//!   server's own ingest of that protocol.
 //!
 //! - Reads and decompresses staged payloads from Valkey `bodyKey` (`gzip`,
 //!   `deflate`, `zstd`, or `identity`, bounded by `MAX_DECOMPRESSED_OTLP_BODY_BYTES`).
@@ -15,8 +17,6 @@
 //!   and LLM pricing, service resolution, project/service retention policies, and
 //!   exception extraction) and drains the ephemeral job WAL synchronously into
 //!   ClickHouse before acknowledging.
-//! - Resolves real project retention policies for pre-normalized row batches
-//!   rather than hardcoding 15 days.
 //! - Deletes `bodyKey` ONLY after ClickHouse persistence succeeds; preserves
 //!   `bodyKey` on transient ClickHouse/PG/Valkey failures and fails cleanly into
 //!   retry/DLQ on corrupt payloads instead of silently deleting staged bytes.
@@ -42,7 +42,6 @@ use ou_telemetry::decompress::{
     decompress_payload_with_limit, parse_single_encoding, ContentEncoding,
     MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_ZSTD_WINDOW_BYTES,
 };
-use ou_telemetry::otlp_codec::format_retention_date;
 use ou_telemetry::otlp_http::{
     IngestProcessError, OtlpIngestService, PipelineConfigProvider,
     DEFAULT_HTTP_MAX_DECOMPRESSED_BYTES, DEFAULT_HTTP_MAX_WIRE_BYTES,
@@ -50,14 +49,12 @@ use ou_telemetry::otlp_http::{
 use ou_telemetry::pipeline_config::PgPipelineConfigProvider;
 use ou_telemetry::pipelines::ScrubRuleStore;
 use ou_telemetry::scrub_rules::PgScrubRuleStore;
-use ou_telemetry::service_resolution::{
-    resolve_telemetry_retention_days, PgTelemetryServiceStore, TelemetryPillar,
-    TelemetryServiceResolver,
-};
+use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryServiceResolver};
 use ou_telemetry::telemetry_config::TelemetryConfigVersions;
 use ou_telemetry::ttl_cache::{CacheClock, SystemClock};
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
-use serde_json::{Map, Value};
+use serde_json::Value;
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -73,15 +70,13 @@ pub const BACKPRESSURE_WINDOW: Duration = Duration::from_secs(120);
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
+/// What a job holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TelemetryKind {
+    /// An OpenTelemetry request, as it was sent.
     Otlp(BudgetSignal),
-    LogOrRows,
-    RowsOnly {
-        table: &'static str,
-        pillar: TelemetryPillar,
-        signal: BudgetSignal,
-    },
+    /// What a Node.js server had read of another protocol's request.
+    Accepted,
 }
 
 /// Shared, lazily initialized `ou-telemetry` pipeline caches reused across jobs
@@ -244,6 +239,11 @@ impl WorkerJobHandler for TelemetryConsumer {
             .get("projectId")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if project_id.trim().is_empty() {
+            return Err(HandlerError::Failed(format!(
+                "Telemetry ({telemetry_type}): the job names no project"
+            )));
+        }
         let meta = extract_job_metadata(data, telemetry_type, project_id);
 
         // Fail fast before any PG/service-resolution side effects if CH is absent.
@@ -291,49 +291,16 @@ impl WorkerJobHandler for TelemetryConsumer {
             inline_value: inline_value.as_ref(),
         };
 
-        // 2. Dispatch: OTLP protobuf/JSON payloads run through the full `ou-telemetry`
-        //    ingest pipeline; what a Node.js server read of another protocol's request goes
-        //    through this server's own ingest; pre-normalized row arrays resolve real project
-        //    retention.
+        // 2. OpenTelemetry requests run through the full `ou-telemetry` ingest pipeline, and what a
+        //    Node.js server read of another protocol's request through this server's own ingest.
         match kind {
-            TelemetryKind::LogOrRows | TelemetryKind::RowsOnly { .. }
-                if self
-                    .store_accepted(ch, pipeline, &meta, &payload_input)
-                    .await? => {}
             TelemetryKind::Otlp(signal) => {
-                self.handle_otlp_or_rows(ch, pipeline, signal, &meta, &payload_input)
+                self.ingest_otlp(ch, pipeline, signal, &meta, &payload_input)
                     .await?;
             }
-            TelemetryKind::LogOrRows => {
-                self.handle_otlp_or_rows(ch, pipeline, BudgetSignal::Logs, &meta, &payload_input)
+            TelemetryKind::Accepted => {
+                self.store_accepted(ch, pipeline, &meta, &payload_input)
                     .await?;
-            }
-            TelemetryKind::RowsOnly {
-                table,
-                pillar,
-                signal,
-            } => {
-                let parsed = resolve_json_payload(
-                    telemetry_type,
-                    plain_bytes.as_deref(),
-                    inline_value.as_ref(),
-                )?;
-                if let Some(val) = parsed {
-                    insert_pre_normalized_rows(
-                        &self.deps,
-                        pipeline,
-                        ch,
-                        &PreNormalizedInsertTarget {
-                            telemetry_type,
-                            target_table: table,
-                            pillar,
-                            signal,
-                            project_id,
-                        },
-                        &val,
-                    )
-                    .await?;
-                }
             }
         }
 
@@ -351,34 +318,29 @@ struct TelemetryPayloadInput<'a> {
     inline_value: Option<&'a Value>,
 }
 
-struct PreNormalizedInsertTarget<'a> {
-    telemetry_type: &'a str,
-    target_table: &'a str,
-    pillar: TelemetryPillar,
-    signal: BudgetSignal,
-    project_id: &'a str,
-}
-
 impl TelemetryConsumer {
-    /// Stores the batch of a job in which a Node.js server left what it had read of a request:
-    /// whether the job was such a one.
+    /// Stores the batch of a job in which a Node.js server left what it had read of a request.
     async fn store_accepted(
         &self,
         ch: &ClickHouseClient,
         pipeline: &TelemetryPipelineDeps,
         meta: &JobMetadata<'_>,
         input: &TelemetryPayloadInput<'_>,
-    ) -> Result<bool, HandlerError> {
+    ) -> Result<(), HandlerError> {
+        let refused = |why: String| {
+            let telemetry_type = meta.telemetry_type;
+            HandlerError::Failed(format!("Telemetry ({telemetry_type}): {why}"))
+        };
         let staged = input
             .plain_bytes
-            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
-        let accepted = staged
-            .as_ref()
-            .or(input.inline_value)
-            .and_then(|payload| accepted_from(meta.telemetry_type, payload));
-        let Some((source, body)) = accepted else {
-            return Ok(false);
+            .map(serde_json::from_slice::<Value>)
+            .transpose()
+            .map_err(|err| refused(format!("malformed staged JSON payload: {err}")))?;
+        let Some(payload) = staged.as_ref().or(input.inline_value) else {
+            return Ok(());
         };
+        let (source, body) = accepted_from(meta.telemetry_type, payload)
+            .ok_or_else(|| refused("the job holds no batch of this type".to_string()))?;
         let ingest = self
             .deps
             .accepted_batches
@@ -394,17 +356,13 @@ impl TelemetryConsumer {
             body,
         };
         let otlp = Arc::new(pipeline.build_otlp_service(Arc::clone(&wal_writer)));
-        ingest.store(batch, otlp).await.map_err(|err| {
-            HandlerError::Failed(format!(
-                "Telemetry ({}): the batch could not be stored: {err}",
-                meta.telemetry_type
-            ))
-        })?;
-        drain_job_wal(&self.deps, ch, &wal_writer, meta).await?;
-        Ok(true)
+        let stored = ingest.store(batch, otlp).await;
+        stored.map_err(|err| refused(format!("the batch could not be stored: {err}")))?;
+        drain_job_wal(&self.deps, ch, &wal_writer, meta).await
     }
 
-    async fn handle_otlp_or_rows(
+    /// Ingests the OpenTelemetry request of a job as one that arrives now.
+    async fn ingest_otlp(
         &self,
         ch: &ClickHouseClient,
         pipeline: &TelemetryPipelineDeps,
@@ -417,57 +375,18 @@ impl TelemetryConsumer {
             plain_bytes,
             inline_value,
         } = *input;
-        let (bytes_owned, is_protobuf, pre_normalized_json) = match (plain_bytes, inline_value) {
-            (Some(bytes), _) => {
-                let is_pb = detect_protobuf(data, bytes);
-                let pre_norm = if is_pb {
-                    None
-                } else {
-                    serde_json::from_slice::<Value>(bytes)
-                        .ok()
-                        .filter(is_pre_normalized_row_envelope)
-                };
-                (Some(bytes.to_vec()), is_pb, pre_norm)
-            }
+        let (payload_bytes, is_protobuf) = match (plain_bytes, inline_value) {
+            (Some(bytes), _) => (Cow::Borrowed(bytes), detect_protobuf(data, bytes)),
             (None, Some(val)) => {
-                if is_pre_normalized_row_envelope(val) {
-                    (None, false, Some(val.clone()))
-                } else {
-                    let encoded = serde_json::to_vec(val).map_err(|err| {
-                        HandlerError::Failed(format!(
-                            "Telemetry ({}): failed to serialize inline OTLP payload: {err}",
-                            meta.telemetry_type
-                        ))
-                    })?;
-                    (Some(encoded), false, None)
-                }
+                let encoded = serde_json::to_vec(val).map_err(|err| {
+                    HandlerError::Failed(format!(
+                        "Telemetry ({}): failed to serialize inline OTLP payload: {err}",
+                        meta.telemetry_type
+                    ))
+                })?;
+                (Cow::Owned(encoded), false)
             }
             (None, None) => return Ok(()),
-        };
-
-        if let Some(rows_envelope) = pre_normalized_json {
-            let table = target_clickhouse_table(meta.telemetry_type).ok_or_else(|| {
-                HandlerError::Failed(format!("Unknown telemetry type: {}", meta.telemetry_type))
-            })?;
-            let pillar = signal_to_pillar(signal);
-            return insert_pre_normalized_rows(
-                &self.deps,
-                pipeline,
-                ch,
-                &PreNormalizedInsertTarget {
-                    telemetry_type: meta.telemetry_type,
-                    target_table: table,
-                    pillar,
-                    signal,
-                    project_id: meta.project_id,
-                },
-                &rows_envelope,
-            )
-            .await;
-        }
-
-        let Some(payload_bytes) = bytes_owned else {
-            return Ok(());
         };
         ingest_otlp_payload(
             &self.deps,
@@ -491,13 +410,6 @@ async fn ingest_otlp_payload(
     plain_bytes: &[u8],
     meta: &JobMetadata<'_>,
 ) -> Result<(), HandlerError> {
-    if meta.project_id.trim().is_empty() {
-        return Err(HandlerError::Failed(format!(
-            "Telemetry ({}): missing projectId for OTLP payload",
-            meta.telemetry_type
-        )));
-    }
-
     let wal_dir = EphemeralWalDir::create();
     let wal_writer = open_job_wal(&wal_dir, meta)?;
     let otlp_service = pipeline.build_otlp_service(Arc::clone(&wal_writer));
@@ -589,110 +501,22 @@ async fn drain_job_wal(
     Ok(())
 }
 
-async fn insert_pre_normalized_rows(
-    deps: &ExecutorDeps,
-    pipeline: &TelemetryPipelineDeps,
-    ch: &ClickHouseClient,
-    target: &PreNormalizedInsertTarget<'_>,
-    payload: &Value,
-) -> Result<(), HandlerError> {
-    let PreNormalizedInsertTarget {
-        telemetry_type,
-        target_table,
-        pillar,
-        signal,
-        project_id,
-    } = *target;
-    let cfg = pipeline
-        .pipeline_config
-        .get_project_config(project_id, signal)
-        .await;
-    let retention_days = resolve_telemetry_retention_days(
-        pillar,
-        None,
-        None,
-        None,
-        cfg.project_retention_config.as_ref(),
-        (cfg.retention_days > 0).then_some(cfg.retention_days),
-        cfg.max_retention_days,
-    );
-
-    let rows = extract_pre_normalized_rows(telemetry_type, project_id, payload, retention_days);
-    if rows.is_empty() {
-        return Ok(());
-    }
-
-    let mut ndjson = Vec::with_capacity(rows.len().saturating_mul(256));
-    for row in rows {
-        let line = serde_json::to_string(&Value::Object(row)).map_err(|err| {
-            HandlerError::Failed(format!("Telemetry: failed to encode row: {err}"))
-        })?;
-        ndjson.extend_from_slice(line.as_bytes());
-        ndjson.push(b'\n');
-    }
-
-    if let Err(err) = ch.insert_received_telemetry(target_table, &ndjson).await {
-        if is_storage_refusal(&err) {
-            record_clickhouse_backpressure(deps).await;
-        }
-        return Err(HandlerError::Failed(format!(
-            "Telemetry ({telemetry_type}): ClickHouse insert into {target_table} failed: {err}"
-        )));
-    }
-
-    Ok(())
-}
-
 fn parse_telemetry_kind(telemetry_type: &str) -> Option<TelemetryKind> {
     match telemetry_type {
         "Logs" | "logs" => Some(TelemetryKind::Otlp(BudgetSignal::Logs)),
         "Traces" | "traces" => Some(TelemetryKind::Otlp(BudgetSignal::Traces)),
         "Metrics" | "metrics" => Some(TelemetryKind::Otlp(BudgetSignal::Metrics)),
         "Profiles" | "profiles" => Some(TelemetryKind::Otlp(BudgetSignal::Profiles)),
-        "Syslog" | "syslog" | "SyslogStaged" | "syslog-staged" | "FluentLogs" | "fluentlogs"
-        | "FluentLogsStaged" | "fluentlogs-staged" => Some(TelemetryKind::LogOrRows),
-        "SecurityEvents"
+        "syslog"
+        | "syslog-staged"
+        | "fluentlogs"
+        | "fluentlogs-staged"
         | "security-events"
-        | "SecurityEventsStaged"
-        | "security-events-staged" => Some(TelemetryKind::RowsOnly {
-            table: "SecurityEventItemV1",
-            pillar: TelemetryPillar::Logs,
-            signal: BudgetSignal::SecurityEvents,
-        }),
-        "KubernetesCostIngest"
+        | "security-events-staged"
         | "kubernetes-cost-ingest"
-        | "KubernetesCostIngestStaged"
-        | "kubernetes-cost-ingest-staged" => Some(TelemetryKind::RowsOnly {
-            table: "KubernetesCostAllocationV1",
-            pillar: TelemetryPillar::Metrics,
-            signal: BudgetSignal::Metrics,
-        }),
-        "ProductAnalyticsEvents" | "product-analytics-events" => Some(TelemetryKind::RowsOnly {
-            table: "RumProductAnalyticsEventV1",
-            pillar: TelemetryPillar::Logs,
-            signal: BudgetSignal::Logs,
-        }),
+        | "kubernetes-cost-ingest-staged"
+        | "product-analytics-events" => Some(TelemetryKind::Accepted),
         _ => None,
-    }
-}
-
-fn target_clickhouse_table(telemetry_type: &str) -> Option<&'static str> {
-    match parse_telemetry_kind(telemetry_type)? {
-        TelemetryKind::Otlp(BudgetSignal::Logs) | TelemetryKind::LogOrRows => Some("LogItemV3"),
-        TelemetryKind::Otlp(BudgetSignal::Traces) => Some("SpanItemV3"),
-        TelemetryKind::Otlp(BudgetSignal::Metrics) => Some("MetricItemV3"),
-        TelemetryKind::Otlp(BudgetSignal::Profiles) => Some("ProfileItemV3"),
-        TelemetryKind::Otlp(BudgetSignal::SecurityEvents) => Some("SecurityEventItemV1"),
-        TelemetryKind::RowsOnly { table, .. } => Some(table),
-    }
-}
-
-fn signal_to_pillar(signal: BudgetSignal) -> TelemetryPillar {
-    match signal {
-        BudgetSignal::Logs | BudgetSignal::SecurityEvents => TelemetryPillar::Logs,
-        BudgetSignal::Traces => TelemetryPillar::Traces,
-        BudgetSignal::Metrics => TelemetryPillar::Metrics,
-        BudgetSignal::Profiles => TelemetryPillar::Profiles,
     }
 }
 
@@ -809,54 +633,13 @@ fn detect_protobuf(data: &Value, plain_bytes: &[u8]) -> bool {
     }
 }
 
-fn is_pre_normalized_row_envelope(val: &Value) -> bool {
-    if val.is_array() {
-        return true;
-    }
-    let Some(obj) = val.as_object() else {
-        return false;
-    };
-    let has_otlp_envelope = obj.contains_key("resourceLogs")
-        || obj.contains_key("resourceSpans")
-        || obj.contains_key("resourceMetrics")
-        || obj.contains_key("resourceProfiles");
-    if has_otlp_envelope {
-        return false;
-    }
-    obj.get("rows").is_some_and(Value::is_array)
-        || obj.get("events").is_some_and(Value::is_array)
-        || obj.get("allocations").is_some_and(Value::is_array)
-}
-
-fn resolve_json_payload(
-    telemetry_type: &str,
-    plain_bytes: Option<&[u8]>,
-    inline_value: Option<&Value>,
-) -> Result<Option<Value>, HandlerError> {
-    if let Some(bytes) = plain_bytes {
-        let parsed = serde_json::from_slice::<Value>(bytes).map_err(|err| {
-            HandlerError::Failed(format!(
-                "Telemetry ({telemetry_type}): malformed staged JSON payload: {err}"
-            ))
-        })?;
-        return Ok(Some(parsed));
-    }
-    Ok(inline_value.cloned())
-}
-
 fn inline_payload_for_type<'a>(telemetry_type: &str, data: &'a Value) -> Option<&'a Value> {
     match telemetry_type {
-        "ProductAnalyticsEvents" | "product-analytics-events" => data
-            .get("productAnalyticsEvents")
-            .or_else(|| data.get("rows")),
-        "KubernetesCostIngest" | "kubernetes-cost-ingest" => data
+        "product-analytics-events" => data.get("productAnalyticsEvents"),
+        "kubernetes-cost-ingest" => data
             .get("kubernetesCostIngest")
-            .and_then(|v| v.get("costPayload").or(Some(v)))
-            .or_else(|| data.get("rows")),
-        _ => data
-            .get("requestBody")
-            .or_else(|| data.get("rows"))
-            .or_else(|| data.get("body")),
+            .and_then(|v| v.get("costPayload").or(Some(v))),
+        _ => data.get("requestBody").or_else(|| data.get("body")),
     }
 }
 
@@ -933,164 +716,6 @@ async fn delete_staged_body(deps: &ExecutorDeps, key: &str) {
     }
 }
 
-fn extract_pre_normalized_rows(
-    telemetry_type: &str,
-    default_project_id: &str,
-    payload: &Value,
-    retention_days: i64,
-) -> Vec<Map<String, Value>> {
-    let now = Utc::now();
-    let ch_dt = now.format("%Y-%m-%d %H:%M:%S").to_string();
-    let ch_dt64 = now.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
-    let retention = format_retention_date(now, retention_days);
-    let now_ns = u64::try_from(now.timestamp_nanos_opt().unwrap_or(0).max(0)).unwrap_or(0);
-
-    let raw_rows: Option<&Vec<Value>> = payload
-        .as_array()
-        .or_else(|| payload.get("rows").and_then(Value::as_array))
-        .or_else(|| payload.get("events").and_then(Value::as_array))
-        .or_else(|| payload.get("allocations").and_then(Value::as_array));
-
-    let Some(items) = raw_rows else {
-        return Vec::new();
-    };
-
-    items
-        .iter()
-        .filter_map(Value::as_object)
-        .map(|obj| {
-            normalize_row(
-                telemetry_type,
-                default_project_id,
-                obj,
-                &ch_dt,
-                &ch_dt64,
-                &retention,
-                now_ns,
-            )
-        })
-        .collect()
-}
-
-fn normalize_row(
-    telemetry_type: &str,
-    default_project_id: &str,
-    src: &Map<String, Value>,
-    ch_dt: &str,
-    ch_dt64: &str,
-    retention: &str,
-    now_ns: u64,
-) -> Map<String, Value> {
-    let mut row = src.clone();
-    if !row.contains_key("projectId") && !default_project_id.is_empty() {
-        row.insert("projectId".into(), Value::String(default_project_id.into()));
-    }
-    let is_product_analytics = matches!(
-        telemetry_type,
-        "ProductAnalyticsEvents" | "product-analytics-events"
-    );
-    if !is_product_analytics {
-        if !row.contains_key("_id") {
-            row.insert("_id".into(), Value::String(Uuid::new_v4().to_string()));
-        }
-        if !row.contains_key("createdAt") {
-            row.insert("createdAt".into(), Value::String(ch_dt.to_string()));
-        }
-        if !row.contains_key("retentionDate") {
-            row.insert("retentionDate".into(), Value::String(retention.to_string()));
-        }
-    }
-    match parse_telemetry_kind(telemetry_type) {
-        Some(TelemetryKind::Otlp(BudgetSignal::Logs) | TelemetryKind::LogOrRows) => {
-            row.entry("primaryEntityId".to_string())
-                .or_insert_with(|| Value::String(String::new()));
-            row.entry("time".to_string())
-                .or_insert_with(|| Value::String(ch_dt64.to_string()));
-            row.entry("timeUnixNano".to_string())
-                .or_insert_with(|| Value::from(now_ns));
-            row.entry("severityText".to_string())
-                .or_insert_with(|| Value::String("INFO".to_string()));
-            row.entry("severityNumber".to_string())
-                .or_insert_with(|| Value::from(9));
-        }
-        Some(TelemetryKind::Otlp(BudgetSignal::Traces)) => {
-            row.entry("primaryEntityId".to_string())
-                .or_insert_with(|| Value::String(String::new()));
-            row.entry("startTime".to_string())
-                .or_insert_with(|| Value::String(ch_dt64.to_string()));
-            row.entry("endTime".to_string())
-                .or_insert_with(|| Value::String(ch_dt64.to_string()));
-            row.entry("startTimeUnixNano".to_string())
-                .or_insert_with(|| Value::from(now_ns));
-            row.entry("endTimeUnixNano".to_string())
-                .or_insert_with(|| Value::from(now_ns));
-            row.entry("durationUnixNano".to_string())
-                .or_insert_with(|| Value::from(0));
-        }
-        Some(TelemetryKind::Otlp(BudgetSignal::Metrics)) => {
-            row.entry("primaryEntityId".to_string())
-                .or_insert_with(|| Value::String(String::new()));
-            row.entry("name".to_string())
-                .or_insert_with(|| Value::String("metric".to_string()));
-            row.entry("time".to_string())
-                .or_insert_with(|| Value::String(ch_dt64.to_string()));
-            row.entry("timeUnixNano".to_string())
-                .or_insert_with(|| Value::from(now_ns));
-        }
-        Some(TelemetryKind::Otlp(BudgetSignal::Profiles)) => {
-            row.entry("primaryEntityId".to_string())
-                .or_insert_with(|| Value::String(String::new()));
-            row.entry("profileId".to_string())
-                .or_insert_with(|| Value::String(Uuid::new_v4().to_string()));
-            row.entry("startTime".to_string())
-                .or_insert_with(|| Value::String(ch_dt64.to_string()));
-            row.entry("endTime".to_string())
-                .or_insert_with(|| Value::String(ch_dt64.to_string()));
-            row.entry("startTimeUnixNano".to_string())
-                .or_insert_with(|| Value::from(now_ns));
-            row.entry("endTimeUnixNano".to_string())
-                .or_insert_with(|| Value::from(now_ns));
-            row.entry("durationNano".to_string())
-                .or_insert_with(|| Value::from(0));
-            row.entry("profileType".to_string())
-                .or_insert_with(|| Value::String("cpu".to_string()));
-            row.entry("unit".to_string())
-                .or_insert_with(|| Value::String("nanoseconds".to_string()));
-            row.entry("sampleCount".to_string())
-                .or_insert_with(|| Value::from(0));
-        }
-        Some(TelemetryKind::RowsOnly {
-            table: "SecurityEventItemV1",
-            ..
-        }) => {
-            row.entry("primaryEntityId".to_string())
-                .or_insert_with(|| Value::String(String::new()));
-            row.entry("time".to_string())
-                .or_insert_with(|| Value::String(ch_dt64.to_string()));
-            row.entry("eventUid".to_string())
-                .or_insert_with(|| Value::String(Uuid::new_v4().to_string()));
-        }
-        Some(TelemetryKind::RowsOnly {
-            table: "KubernetesCostAllocationV1",
-            ..
-        }) => {
-            row.entry("windowStart".to_string())
-                .or_insert_with(|| Value::String(ch_dt64.to_string()));
-            row.entry("windowEnd".to_string())
-                .or_insert_with(|| Value::String(ch_dt64.to_string()));
-        }
-        Some(TelemetryKind::RowsOnly {
-            table: "RumProductAnalyticsEventV1",
-            ..
-        }) => {
-            row.entry("time".to_string())
-                .or_insert_with(|| Value::String(ch_dt64.to_string()));
-        }
-        _ => {}
-    }
-    row
-}
-
 fn unwrap_data(payload: &Value) -> &Value {
     if payload.get("jobName").is_some() {
         if let Some(inner) = payload.get("data").filter(|v| v.is_object()) {
@@ -1113,7 +738,7 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn telemetry_consumer_pure_helpers_cover_all_types_encodings_and_rows() {
+    fn telemetry_consumer_pure_helpers_cover_all_types_and_encodings() {
         assert_eq!(
             parse_telemetry_kind("Logs"),
             Some(TelemetryKind::Otlp(BudgetSignal::Logs))
@@ -1130,64 +755,20 @@ mod tests {
             parse_telemetry_kind("profiles"),
             Some(TelemetryKind::Otlp(BudgetSignal::Profiles))
         );
-        assert_eq!(
-            parse_telemetry_kind("SyslogStaged"),
-            Some(TelemetryKind::LogOrRows)
-        );
-        assert_eq!(
-            parse_telemetry_kind("fluentlogs"),
-            Some(TelemetryKind::LogOrRows)
-        );
-        assert!(matches!(
-            parse_telemetry_kind("security-events-staged"),
-            Some(TelemetryKind::RowsOnly {
-                table: "SecurityEventItemV1",
-                ..
-            })
-        ));
-        assert!(matches!(
-            parse_telemetry_kind("KubernetesCostIngest"),
-            Some(TelemetryKind::RowsOnly {
-                table: "KubernetesCostAllocationV1",
-                ..
-            })
-        ));
-        assert!(matches!(
-            parse_telemetry_kind("ProductAnalyticsEvents"),
-            Some(TelemetryKind::RowsOnly {
-                table: "RumProductAnalyticsEventV1",
-                ..
-            })
-        ));
+        for telemetry_type in [
+            "syslog-staged",
+            "fluentlogs",
+            "security-events-staged",
+            "kubernetes-cost-ingest",
+            "product-analytics-events",
+        ] {
+            assert_eq!(
+                parse_telemetry_kind(telemetry_type),
+                Some(TelemetryKind::Accepted),
+                "{telemetry_type}"
+            );
+        }
         assert_eq!(parse_telemetry_kind("UnknownKind"), None);
-
-        assert_eq!(target_clickhouse_table("Logs"), Some("LogItemV3"));
-        assert_eq!(target_clickhouse_table("Traces"), Some("SpanItemV3"));
-        assert_eq!(target_clickhouse_table("Metrics"), Some("MetricItemV3"));
-        assert_eq!(target_clickhouse_table("Profiles"), Some("ProfileItemV3"));
-        assert_eq!(
-            target_clickhouse_table("SecurityEvents"),
-            Some("SecurityEventItemV1")
-        );
-        assert_eq!(target_clickhouse_table("Nope"), None);
-
-        assert_eq!(signal_to_pillar(BudgetSignal::Logs), TelemetryPillar::Logs);
-        assert_eq!(
-            signal_to_pillar(BudgetSignal::SecurityEvents),
-            TelemetryPillar::Logs
-        );
-        assert_eq!(
-            signal_to_pillar(BudgetSignal::Traces),
-            TelemetryPillar::Traces
-        );
-        assert_eq!(
-            signal_to_pillar(BudgetSignal::Metrics),
-            TelemetryPillar::Metrics
-        );
-        assert_eq!(
-            signal_to_pillar(BudgetSignal::Profiles),
-            TelemetryPillar::Profiles
-        );
 
         let mobile_val = json!({
             "telemetryIngestionKeyId": "k1",
@@ -1243,28 +824,20 @@ mod tests {
         assert!(detect_protobuf(&json!({}), &[0x0a, 0x02]));
         assert!(!detect_protobuf(&json!({}), b""));
 
-        assert!(is_pre_normalized_row_envelope(&json!([{"body": "hi"}])));
-        assert!(is_pre_normalized_row_envelope(&json!({ "rows": [] })));
-        assert!(is_pre_normalized_row_envelope(&json!({ "events": [] })));
-        assert!(is_pre_normalized_row_envelope(
-            &json!({ "allocations": [] })
-        ));
-        assert!(!is_pre_normalized_row_envelope(
-            &json!({ "resourceLogs": [], "rows": [] })
-        ));
-        assert!(!is_pre_normalized_row_envelope(&json!("str")));
-
         assert!(inline_payload_for_type(
-            "ProductAnalyticsEvents",
-            &json!({ "productAnalyticsEvents": [] })
+            "product-analytics-events",
+            &json!({ "productAnalyticsEvents": {} })
         )
         .is_some());
-        assert!(inline_payload_for_type(
-            "KubernetesCostIngest",
-            &json!({ "kubernetesCostIngest": { "costPayload": { "allocations": [] } } })
-        )
-        .is_some());
+        assert_eq!(
+            inline_payload_for_type(
+                "kubernetes-cost-ingest",
+                &json!({ "kubernetesCostIngest": { "costPayload": { "allocations": [] } } })
+            ),
+            Some(&json!({ "allocations": [] }))
+        );
         assert!(inline_payload_for_type("Logs", &json!({ "requestBody": {} })).is_some());
+        assert!(inline_payload_for_type("Logs", &json!({ "rows": [] })).is_none());
 
         assert!(is_storage_refusal(&ClickHouseError::Timeout(
             "timed out".into()
@@ -1284,27 +857,10 @@ mod tests {
             "Logs"
         );
         assert_eq!(unwrap_data(&json!({ "type": "Traces" }))["type"], "Traces");
-
-        // Exercise normalize_row across all 7 target tables.
-        for ty in [
-            "Logs",
-            "Traces",
-            "Metrics",
-            "Profiles",
-            "SecurityEvents",
-            "KubernetesCostIngest",
-            "ProductAnalyticsEvents",
-        ] {
-            let rows = extract_pre_normalized_rows(ty, "proj-1", &json!([{ "extra": 1 }]), 15);
-            assert_eq!(rows.len(), 1, "type={ty}");
-            assert_eq!(rows[0].get("projectId"), Some(&json!("proj-1")));
-        }
-        assert!(extract_pre_normalized_rows("Logs", "proj-1", &json!({}), 15).is_empty());
-        assert!(resolve_json_payload("Logs", Some(b"not-json"), None).is_err());
     }
 
     #[tokio::test]
-    async fn live_pg_ch_valkey_telemetry_consumer_handles_staged_otlp_pre_normalized_and_backpressure(
+    async fn live_pg_ch_valkey_telemetry_consumer_handles_staged_otlp_and_backpressure(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
         let (_ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
@@ -1463,36 +1019,7 @@ mod tests {
             .await
             .is_err());
 
-        // Pre-normalized Syslog rows & SecurityEvents & ProductAnalyticsEvents & empty body.
-        consumer
-            .run(WorkerJobContext::new(
-                TELEMETRY_HANDLER_NAME,
-                QueueName::Telemetry,
-                json!({
-                    "type": "Syslog",
-                    "projectId": project_id.to_string(),
-                    "rows": [{ "body": "syslog line 1", "attributes": {} }]
-                }),
-                JobDeadline::none(),
-            ))
-            .await?;
-        consumer
-            .run(WorkerJobContext::new(
-                TELEMETRY_HANDLER_NAME,
-                QueueName::Telemetry,
-                json!({
-                    "type": "ProductAnalyticsEvents",
-                    "projectId": project_id.to_string(),
-                    "productAnalyticsEvents": [{
-                        "rumApplicationId": Uuid::new_v4().to_string(),
-                        "eventName": "$pageview",
-                        "visitorId": "v-1",
-                        "sessionId": "s-1"
-                    }]
-                }),
-                JobDeadline::none(),
-            ))
-            .await?;
+        // A job with no body at all.
         consumer
             .run(WorkerJobContext::new(
                 TELEMETRY_HANDLER_NAME,
@@ -1508,11 +1035,7 @@ mod tests {
         let kept_key = format!("test:tel:kept:{}", Uuid::new_v4());
         deps_bad_ch
             .cache
-            .set(
-                &kept_key,
-                json!([{ "body": "retry me" }]).to_string(),
-                Duration::from_secs(60),
-            )
+            .set(&kept_key, otlp_logs.to_string(), Duration::from_secs(60))
             .await?;
         let consumer_bad_ch = TelemetryConsumer::new(deps_bad_ch.clone());
         assert!(consumer_bad_ch
@@ -1520,7 +1043,7 @@ mod tests {
                 TELEMETRY_HANDLER_NAME,
                 QueueName::Telemetry,
                 json!({
-                    "type": "SyslogStaged",
+                    "type": "logs",
                     "projectId": project_id.to_string(),
                     "bodyKey": kept_key,
                 }),
@@ -1534,6 +1057,52 @@ mod tests {
             .get(TELEMETRY_INSERT_BACKPRESSURE_KEY)
             .await?
             .is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_body_that_lists_rows_is_no_request_and_none_of_them_is_stored(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let tables = ["LogItemV3", "SpanItemV3", "MetricItemV3", "ProfileItemV3"];
+        let (_ch_db, ch) =
+            ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&tables).await?);
+        let (project, other) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+        let named = json!({ "_id": project, "name": "Acme", "slug": "acme" });
+        seed_row(&pool, &project, "Project", named).await?;
+        let consumer = TelemetryConsumer::new(test_deps(pool).with_clickhouse(ch.clone()));
+        let run = |telemetry_type: &str, body: &Value| {
+            consumer.run(WorkerJobContext::new(
+                TELEMETRY_HANDLER_NAME,
+                QueueName::Telemetry,
+                json!({ "type": telemetry_type, "projectId": project, "requestBody": body }),
+                JobDeadline::none(),
+            ))
+        };
+
+        let row = json!({ "projectId": other, "body": "password=hunter2", "name": "one" });
+        let bodies = [
+            json!([row]),
+            json!({ "rows": [row] }),
+            json!({ "events": [row] }),
+            json!({ "allocations": [row] }),
+        ];
+        for body in &bodies {
+            for telemetry_type in ["logs", "traces", "metrics", "profiles"] {
+                // One that is an object is a request in which nothing was sent.
+                let ran = run(telemetry_type, body).await;
+                assert_eq!(ran.is_err(), body.is_array(), "{telemetry_type} {body}");
+            }
+            for telemetry_type in ["syslog", "fluentlogs"] {
+                let ran = run(telemetry_type, body).await;
+                assert!(ran.is_err(), "{telemetry_type} {body}");
+            }
+        }
+        for table in tables {
+            let sql = format!("SELECT toString(count()) AS rows FROM {table}");
+            let counted: Vec<Value> = ch.query_json_rows(&sql).await?;
+            assert_eq!(counted, [json!({ "rows": "0" })], "{table}");
+        }
         Ok(())
     }
 }
