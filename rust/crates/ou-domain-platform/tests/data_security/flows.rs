@@ -1,7 +1,7 @@
 //! The data map against a real PostgreSQL (#18845): what a project's services call is read from
 //! the service map to its end, however many other links the project has, and a map that could
 //! not be read removes nothing. A store's last use is the last call to it, by which the check of
-//! sensitive data nobody uses judges it.
+//! sensitive data nobody uses judges it, and its flow ends thirty days after that (#20415).
 
 use crate::support::{at, Harness, TestResult};
 use ou_domain_platform::data_security::flows::compute_project_flows;
@@ -218,5 +218,27 @@ async fn sensitive_data_no_service_uses_any_more_is_an_issue_while_other_calls_a
             Some("Resolved: No service was seen using it for 90 days.")
         )
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_was_last_seen_when_it_was_made_and_its_flow_ends_thirty_days_later() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    sources(&h).await?;
+    // The map lists a call for a while after its last time.
+    let seen = r#"SELECT "kind", to_char("lastSeenAt" AT TIME ZONE 'UTC', 'MM-DD HH24:MI') AS "seen"
+                  FROM "DataSecurityFlow" ORDER BY "kind""#;
+    let calls = [
+        json!({ "kind": "External Host", "seen": "12-25 07:50" }),
+        json!({ "kind": "Uses", "seen": "12-25 07:50" }),
+    ];
+    for now in ["2026-12-25T08:00:00Z", "2027-01-24T07:50:00Z"] {
+        work_out_flows(&h, now).await?;
+        assert_eq!(h.read(seen).await?, calls);
+    }
+    work_out_flows(&h, "2027-01-24T08:00:00Z").await?;
+    assert!(h.read(seen).await?.is_empty());
     Ok(())
 }

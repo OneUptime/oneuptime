@@ -528,7 +528,8 @@ async fn flows_compute_copies_service_map_ai_providers_traced_access_and_retenti
     let stores: Vec<Store> = sqlx::query_as(
         r#"SELECT "_id", "name", "storeKey", "kind", "provider", "region", "environment",
                   "sensitivity", "sensitivityOverride", "posture", "isPublicByDesign", "isAiData",
-                  "lastActivityAt", "estimatedRecords", "contentScanState", "newPersonalDataColumns",
+                  "lastActivityAt", "estimatedRecords", "contentScanState", "contentScannedAt",
+                  "newPersonalDataColumns",
                   "tableHealthCollectedAt", "serviceId", "fingerprints", "firstSeenAt",
                   "databaseServerId", "cloudResourceId", "dataTypeIds"
            FROM "DataStore" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
@@ -537,7 +538,7 @@ async fn flows_compute_copies_service_map_ai_providers_traced_access_and_retenti
     .fetch_all(&platform.pool)
     .await?;
 
-    let copies = copy_flows(&stores);
+    let copies = copy_flows(&stores, now);
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].source, Some(store_prod_id));
     assert_eq!(copies[0].destination_store, Some(store_stg_id));

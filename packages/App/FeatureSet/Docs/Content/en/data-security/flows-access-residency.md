@@ -25,7 +25,7 @@ flowchart LR
 | **External Host** | A service calls a host outside your systems. | The service map's remote services, by the address they are called at. |
 | **Copy** | One store holds values of another. | Fingerprints of the values each scan found: two stores share data when their fingerprints of one data type overlap by half or more. |
 
-A flow carries the data types its source holds, and their sensitivity. A flow is confirmed when a scan proved the data is there, not only that there is a path to it: a copy always is, and an AI provider flow is when the service's AI conversations hold Confidential or Restricted data. A flow not seen again for 30 days is dropped.
+A flow carries the data types its source holds, and their sensitivity. A flow is confirmed when a scan proved the data is there, not only that there is a path to it: a copy always is, and an AI provider flow is when the service's AI conversations hold Confidential or Restricted data. A flow not seen again for 30 days is dropped. A call is seen when the service makes it, and a copy when the scans find the shared values in both stores. So a copy ends 30 days after the data is gone from one of them, and the issue about it resolves on its own.
 
 Three checks read the flows. [Production data was copied into a non-production store](/docs/data-security/checks-and-issues#data-hygiene) fails on the destination of a copy. A copy runs from the production store when only one of the two is in production, and otherwise from the store OneUptime found first. [Sensitive data is being sent to an AI provider](/docs/data-security/checks-and-issues#ai) fails on a service's AI conversations when they hold sensitive data, and names the providers they reached. [Sensitive data nobody has used in 90 days](/docs/data-security/checks-and-issues#data-hygiene) fails on a store of sensitive data that no service has been seen using for 90 days.
 
@@ -35,7 +35,7 @@ A copy is found without either store's values. For each data type a scan finds w
 
 - **The values are hashed with a key of the project's own** (HMAC-SHA256), so nobody without the key can test a known value against a sketch, and two projects' sketches can never be compared.
 - **Only 16 bits of each minimum leave the scan.** No value, and no hash of one, can be read back from a sketch.
-- **A sketch is about a data type, not a field.** A store has one for each data type found in it with High confidence, and nothing more.
+- **A sketch is about a data type, not a field.** A store has one for each data type found in it with High confidence, and nothing more. It goes when no scan has found the type there for 30 days.
 
 ## Who can reach a store
 

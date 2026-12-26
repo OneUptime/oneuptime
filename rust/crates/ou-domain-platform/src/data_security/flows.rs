@@ -9,12 +9,14 @@
 //!   values themselves. A copy runs from production to non-production when environments differ,
 //!   and from the older store to the newer otherwise.
 //!
-//! Flows not seen again for [`FLOW_RETENTION_IN_DAYS`] days are dropped, unless their source could
-//! not be read. Each Uses flow also makes its service one of the store's access entries
-//! ([`super::access`]), after a read of the service map that came to its end; and that read says
-//! when a service last used each store ([`StoreCalls`]).
+//! A flow was last seen when a service last made the call, and a copy when the scans last found
+//! the shared values in both stores. Flows not seen again for [`FLOW_RETENTION_IN_DAYS`] days are
+//! dropped, unless their source could not be read. Each Uses flow also makes its service one of
+//! the store's access entries ([`super::access`]), after a read of the service map that came to
+//! its end; and that read says when a service last used each store ([`StoreCalls`]).
 
 use super::access::{sync_traced_access, TracedUse};
+use super::fingerprints::{counted, Fingerprint};
 use super::kinds::{environment, kind, telemetry_store_key, traced_database_store_key};
 use super::risk::Sensitivity;
 use super::store::Store;
@@ -23,7 +25,7 @@ use ou_database_agent::js::utf16_prefix;
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::collections::HashMap;
@@ -86,7 +88,7 @@ pub struct FlowDraft {
     pub overlap_percent: i32,
     /// How many calls made it.
     pub call_count: i64,
-    /// When the service map last saw the call.
+    /// When it was last seen, where what tells of it says so: just now where it does not.
     pub seen_at: Option<DateTime<Utc>>,
 }
 
@@ -173,13 +175,14 @@ fn copy_direction<'a>(a: &'a Store, b: &'a Store) -> (&'a Store, &'a Store) {
 }
 
 /// `copyFlows`: the stores whose fingerprints overlap, two by two.
-pub fn copy_flows(stores: &[Store]) -> Vec<FlowDraft> {
-    let fingerprinted: Vec<(&Store, &Map<String, Value>)> = stores
+pub fn copy_flows(stores: &[Store], now: DateTime<Utc>) -> Vec<FlowDraft> {
+    let fingerprinted: Vec<(&Store, BTreeMap<&str, Fingerprint>)> = stores
         .iter()
-        .filter_map(|store| {
-            let prints = store.fingerprints.as_ref()?.as_object()?;
-            (!prints.is_empty()).then_some((store, prints))
+        .map(|store| {
+            let kept = store.fingerprints.as_ref();
+            (store, counted(kept, store.content_scanned_at, now))
         })
+        .filter(|(_, prints)| !prints.is_empty())
         .take(MAX_FINGERPRINTED_STORES)
         .collect();
     let mut drafts = Vec::new();
@@ -187,23 +190,22 @@ pub fn copy_flows(stores: &[Store]) -> Vec<FlowDraft> {
         for (b, b_prints) in &fingerprinted[index + 1..] {
             let mut best: f64 = 0.0;
             let mut shared: Vec<String> = Vec::new();
-            for (data_type_id, left) in *a_prints {
-                let (Some(left), Some(right)) = (
-                    left.as_array(),
-                    b_prints.get(data_type_id).and_then(Value::as_array),
-                ) else {
+            let mut seen_at: Option<DateTime<Utc>> = None;
+            for (data_type_id, left) in a_prints {
+                let Some(right) = b_prints.get(data_type_id) else {
                     continue;
                 };
-                let overlap = estimate_overlap(left, right);
+                let overlap = estimate_overlap(left.slots, right.slots);
                 if overlap >= COPY_OVERLAP_THRESHOLD {
-                    shared.push(data_type_id.clone());
+                    shared.push((*data_type_id).to_string());
                     best = best.max(overlap);
+                    // Until then both held it.
+                    seen_at = seen_at.max(Some(left.found_at.min(right.found_at)));
                 }
             }
             if shared.is_empty() {
                 continue;
             }
-            shared.sort();
             let (source, destination) = copy_direction(a, b);
             drafts.push(FlowDraft {
                 flow_key: format!("copy:{}:{}", source.id, destination.id),
@@ -217,7 +219,7 @@ pub fn copy_flows(stores: &[Store]) -> Vec<FlowDraft> {
                 is_confirmed: true,
                 overlap_percent: (best * 100.0).round() as i32,
                 call_count: 0,
-                seen_at: None,
+                seen_at,
             });
         }
     }
@@ -315,7 +317,7 @@ impl Call {
                 is_confirmed: false,
                 overlap_percent: 0,
                 call_count,
-                seen_at: None,
+                seen_at: self.last_seen_at,
             });
         }
         let namespace = self.target("db.namespace");
@@ -558,7 +560,7 @@ pub async fn compute_project_flows(
         }
     };
     let mut not_read: Vec<&str> = Vec::new();
-    add(copy_flows(stores));
+    add(copy_flows(stores, now));
     let calls = match service_map_flows(pool, project_id, stores).await {
         Ok(map) => {
             let calls = StoreCalls::of(&map);
@@ -624,7 +626,12 @@ async fn write(
     not_read: &[&str],
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
+    let cutoff = now - Duration::days(FLOW_RETENTION_IN_DAYS);
     for draft in drafts {
+        let seen_at = draft.seen_at.unwrap_or(now);
+        if seen_at < cutoff {
+            continue;
+        }
         let written = sqlx::query(
             r#"INSERT INTO "DataSecurityFlow" ("_id", "version", "projectId", "flowKey", "kind",
                  "sourceDataStoreId", "serviceId", "destinationDataStoreId", "destination",
@@ -639,7 +646,7 @@ async fn write(
                  "overlapPercent" = EXCLUDED."overlapPercent",
                  "callCount" = EXCLUDED."callCount",
                  "destination" = COALESCE(EXCLUDED."destination", "DataSecurityFlow"."destination"),
-                 "lastSeenAt" = EXCLUDED."lastSeenAt",
+                 "lastSeenAt" = GREATEST("DataSecurityFlow"."lastSeenAt", EXCLUDED."lastSeenAt"),
                  "deletedAt" = NULL"#,
         )
         .bind(Uuid::new_v4())
@@ -655,7 +662,7 @@ async fn write(
         .bind(draft.is_confirmed)
         .bind(draft.overlap_percent)
         .bind(i32::try_from(draft.call_count.clamp(0, 2_000_000_000)).unwrap_or(i32::MAX))
-        .bind(now)
+        .bind(seen_at)
         .execute(pool)
         .await;
         if let Err(error) = written {
@@ -672,7 +679,7 @@ async fn write(
            WHERE "projectId" = $1 AND "lastSeenAt" < $2 AND "kind" <> ALL($3)"#,
     )
     .bind(project_id)
-    .bind(now - Duration::days(FLOW_RETENTION_IN_DAYS))
+    .bind(cutoff)
     .bind(not_read)
     .execute(pool)
     .await?;
@@ -681,6 +688,7 @@ async fn write(
 
 #[cfg(test)]
 mod tests {
+    use super::super::fingerprints::kept;
     use super::*;
 
     fn print(of: impl Fn(usize) -> i64) -> Value {
@@ -705,7 +713,8 @@ mod tests {
         let staging = store(environment::STAGING, 10, mostly);
         let production = store(environment::PRODUCTION, 20, same.clone());
         let other = store(environment::UNKNOWN, 5, print(|slot| 30_000 + slot as i64));
-        let drafts = copy_flows(&[staging.clone(), production.clone(), other]);
+        let now = Utc::now();
+        let drafts = copy_flows(&[staging.clone(), production.clone(), other], now);
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].source, Some(production.id));
         assert_eq!(drafts[0].destination_store, Some(staging.id));
@@ -713,9 +722,34 @@ mod tests {
         assert_eq!(drafts[0].sensitivity, Sensitivity::Confidential);
         // Neither serves production: the one OneUptime knew of first is the source.
         let newer = store(environment::STAGING, 30, same);
-        let drafts = copy_flows(&[newer.clone(), staging.clone()]);
+        let drafts = copy_flows(&[newer.clone(), staging.clone()], now);
         assert_eq!(drafts[0].source, Some(staging.id));
         assert!(estimate_overlap(&[], &[]).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_copy_was_last_seen_when_both_stores_were_last_found_to_hold_the_same() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap_or_default();
+        let ago = |days: i64| now - Duration::days(days);
+        let same = print(|slot| slot as i64);
+        let holding = |found: &[(&str, i64)]| {
+            let prints = found
+                .iter()
+                .map(|(id, days)| (id.to_string(), kept(&same, ago(*days))));
+            Store {
+                id: Uuid::new_v4(),
+                fingerprints: Some(Value::Object(prints.collect())),
+                ..Store::default()
+            }
+        };
+        let all = holding(&[("email-address", 0), ("iban", 0), ("us-ssn", 0)]);
+        let some = holding(&[("email-address", 9), ("iban", 5), ("us-ssn", 31)]);
+        for stores in [[all.clone(), some.clone()], [some, all]] {
+            let drafts = copy_flows(&stores, now);
+            assert_eq!(drafts.len(), 1);
+            assert_eq!(drafts[0].data_type_ids, ["email-address", "iban"]);
+            assert_eq!(drafts[0].seen_at, Some(ago(5)));
+        }
     }
 
     #[test]

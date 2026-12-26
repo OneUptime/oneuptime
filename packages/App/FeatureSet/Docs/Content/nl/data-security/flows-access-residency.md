@@ -25,7 +25,7 @@ flowchart LR
 | **Externe host** | Een service roept een host buiten je systemen aan. | De externe services van de servicekaart, op het adres waarop ze worden aangeroepen. |
 | **Kopie** | Een opslag bevat waarden van een andere. | Vingerafdrukken van de waarden die elke scan vond: twee opslagen delen gegevens als hun vingerafdrukken van één gegevenstype voor de helft of meer overlappen. |
 
-Een stroom draagt de gegevenstypen die zijn bron bevat, en hun gevoeligheid. Een stroom is bevestigd als een scan heeft bewezen dat de gegevens er zijn, niet alleen dat er een pad naartoe is: een kopie is dat altijd, en een stroom naar een AI-provider is dat als de AI-gesprekken van de service Vertrouwelijke of Beperkte gegevens bevatten. Een stroom die 30 dagen niet opnieuw is gezien, vervalt.
+Een stroom draagt de gegevenstypen die zijn bron bevat, en hun gevoeligheid. Een stroom is bevestigd als een scan heeft bewezen dat de gegevens er zijn, niet alleen dat er een pad naartoe is: een kopie is dat altijd, en een stroom naar een AI-provider is dat als de AI-gesprekken van de service Vertrouwelijke of Beperkte gegevens bevatten. Een stroom die 30 dagen niet opnieuw is gezien, vervalt. Een aanroep is gezien wanneer de service hem doet, en een kopie wanneer de scans de gedeelde waarden in beide opslagen vinden. Een kopie eindigt dus 30 dagen nadat de gegevens uit een van beide zijn verdwenen, en het probleem erover lost zichzelf op.
 
 Drie controles lezen de stromen. [Productiegegevens zijn gekopieerd naar een niet-productieopslag](/docs/data-security/checks-and-issues#gegevenshygiëne) faalt op de bestemming van een kopie. Een kopie loopt vanaf de productieopslag als maar een van de twee in productie is, en anders vanaf de opslag die OneUptime het eerst vond. [Gevoelige gegevens worden naar een AI-provider gestuurd](/docs/data-security/checks-and-issues#ai) faalt op de AI-gesprekken van een service als die gevoelige gegevens bevatten, en noemt de providers die ze bereikten. [Gevoelige gegevens die 90 dagen niemand heeft gebruikt](/docs/data-security/checks-and-issues#gegevenshygiëne) faalt op een opslag met gevoelige gegevens waarvan in 90 dagen geen gebruik door een service is gezien.
 
@@ -35,7 +35,7 @@ Een kopie wordt gevonden zonder de waarden van een van beide opslagen. Voor elk 
 
 - **De waarden worden gehasht met een eigen sleutel van het project** (HMAC-SHA256), zodat niemand zonder de sleutel een bekende waarde tegen een schets kan testen, en de schetsen van twee projecten nooit kunnen worden vergeleken.
 - **Van elk minimum verlaten maar 16 bits de scan.** Geen waarde, en geen hash ervan, kan uit een schets worden teruggelezen.
-- **Een schets gaat over een gegevenstype, niet over een veld.** Een opslag heeft er een voor elk gegevenstype dat er met de betrouwbaarheid Hoog in is gevonden, en verder niets.
+- **Een schets gaat over een gegevenstype, niet over een veld.** Een opslag heeft er een voor elk gegevenstype dat er met de betrouwbaarheid Hoog in is gevonden, en verder niets. Ze vervalt als geen scan het type er 30 dagen lang heeft gevonden.
 
 ## Wie bij een opslag kan
 

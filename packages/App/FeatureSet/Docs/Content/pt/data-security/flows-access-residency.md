@@ -25,7 +25,7 @@ flowchart LR
 | **Host externo** | Um serviço chama um host fora dos seus sistemas. | Os serviços remotos do mapa de serviços, pelo endereço em que são chamados. |
 | **Copiar** | Um repositório guarda valores de outro. | Impressões digitais dos valores que cada varredura encontrou: dois repositórios compartilham dados quando as impressões digitais deles de um mesmo tipo de dados se sobrepõem em metade ou mais. |
 
-Um fluxo carrega os tipos de dados que a sua origem guarda, e a sensibilidade deles. Um fluxo é confirmado quando uma varredura provou que os dados estão lá, e não só que existe um caminho até eles: uma cópia sempre é confirmada, e um fluxo para um provedor de IA é confirmado quando as conversas de IA do serviço contêm dados Confidenciais ou Restritos. Um fluxo que não é visto de novo por 30 dias é descartado.
+Um fluxo carrega os tipos de dados que a sua origem guarda, e a sensibilidade deles. Um fluxo é confirmado quando uma varredura provou que os dados estão lá, e não só que existe um caminho até eles: uma cópia sempre é confirmada, e um fluxo para um provedor de IA é confirmado quando as conversas de IA do serviço contêm dados Confidenciais ou Restritos. Um fluxo que não é visto de novo por 30 dias é descartado. Uma chamada é vista quando o serviço a faz, e uma cópia quando as varreduras encontram os valores em comum nos dois repositórios. Assim, uma cópia termina 30 dias depois que os dados somem de um deles, e o problema sobre ela se resolve sozinho.
 
 Três verificações leem os fluxos. [Dados de produção foram copiados para um repositório que não é de produção](/docs/data-security/checks-and-issues#higiene-de-dados) falha no destino de uma cópia. Uma cópia parte do repositório de produção quando só um dos dois está em produção e, caso contrário, do repositório que o OneUptime encontrou primeiro. [Dados sensíveis estão sendo enviados a um provedor de IA](/docs/data-security/checks-and-issues#ia) falha nas conversas de IA de um serviço quando elas contêm dados sensíveis, e nomeia os provedores que elas alcançaram. [Dados sensíveis que ninguém usou em 90 dias](/docs/data-security/checks-and-issues#higiene-de-dados) falha em um repositório com dados sensíveis que nenhum serviço foi visto usando em 90 dias.
 
@@ -35,7 +35,7 @@ Uma cópia é encontrada sem os valores de nenhum dos dois repositórios. Para c
 
 - **Os valores passam por hash com uma chave própria do projeto** (HMAC-SHA256), então ninguém sem a chave pode testar um valor conhecido contra um resumo, e os resumos de dois projetos nunca podem ser comparados.
 - **Só 16 bits de cada mínimo saem da varredura.** Nenhum valor, nem o hash de um valor, pode ser recuperado de um resumo.
-- **Um resumo é sobre um tipo de dados, não sobre um campo.** Um repositório tem um para cada tipo de dados encontrado nele com confiança Alto, e nada mais.
+- **Um resumo é sobre um tipo de dados, não sobre um campo.** Um repositório tem um para cada tipo de dados encontrado nele com confiança Alto, e nada mais. Ele é removido quando nenhuma varredura encontra o tipo ali por 30 dias.
 
 ## Quem pode acessar um repositório
 

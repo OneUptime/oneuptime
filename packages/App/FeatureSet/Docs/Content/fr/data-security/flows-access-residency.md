@@ -25,7 +25,7 @@ flowchart LR
 | **Hôte externe** | Un service appelle un hôte extérieur à vos systèmes. | Les services distants de la carte des services, d'après l'adresse à laquelle ils sont appelés. |
 | **Copier** | Un magasin de données contient des valeurs d'un autre. | Les empreintes des valeurs trouvées par chaque analyse : deux magasins de données partagent des données quand leurs empreintes d'un même type de données se recouvrent pour moitié ou plus. |
 
-Un flux transporte les types de données que contient sa source, et leur sensibilité. Un flux est confirmé quand une analyse a prouvé que les données sont là, et pas seulement qu'il existe un chemin vers elles : une copie l'est toujours, et un flux vers un fournisseur d'IA l'est quand les conversations IA du service contiennent des données de niveau Confidentiel ou Restreint. Un flux qui n'est pas revu pendant 30 jours est abandonné.
+Un flux transporte les types de données que contient sa source, et leur sensibilité. Un flux est confirmé quand une analyse a prouvé que les données sont là, et pas seulement qu'il existe un chemin vers elles : une copie l'est toujours, et un flux vers un fournisseur d'IA l'est quand les conversations IA du service contiennent des données de niveau Confidentiel ou Restreint. Un flux qui n'est pas revu pendant 30 jours est abandonné. Un appel est vu quand le service le fait, et une copie quand les analyses trouvent les valeurs communes dans les deux magasins. Une copie prend donc fin 30 jours après que les données ont disparu de l'un d'eux, et le problème à son sujet se résout de lui-même.
 
 Trois contrôles lisent les flux. [Des données de production ont été copiées dans un magasin de données hors production](/docs/data-security/checks-and-issues#hygiène-des-données) échoue sur la destination d'une copie. Une copie part du magasin de données de production quand un seul des deux est en production, et sinon du magasin de données que OneUptime a trouvé en premier. [Des données sensibles sont envoyées à un fournisseur d'IA](/docs/data-security/checks-and-issues#ia) échoue sur les conversations IA d'un service quand elles contiennent des données sensibles, et nomme les fournisseurs qu'elles ont atteints. [Des données sensibles que personne n'a utilisées depuis 90 jours](/docs/data-security/checks-and-issues#hygiène-des-données) échoue sur un magasin de données sensibles qu'aucun service n'a été vu utiliser depuis 90 jours.
 
@@ -35,7 +35,7 @@ Une copie est trouvée sans les valeurs de l'un ou l'autre magasin de données. 
 
 - **Les valeurs sont hachées avec une clé propre au projet** (HMAC-SHA256), donc personne sans la clé ne peut tester une valeur connue contre un résumé, et les résumés de deux projets ne peuvent jamais être comparés.
 - **Seuls 16 bits de chaque minimum sortent de l'analyse.** Aucune valeur, ni aucun hachage d'une valeur, ne peut être retrouvé à partir d'un résumé.
-- **Un résumé porte sur un type de données, pas sur un champ.** Un magasin de données en a un pour chaque type de données qui y a été trouvé avec une confiance Élevé, et rien de plus.
+- **Un résumé porte sur un type de données, pas sur un champ.** Un magasin de données en a un pour chaque type de données qui y a été trouvé avec une confiance Élevé, et rien de plus. Il disparaît quand aucune analyse n'y a trouvé ce type depuis 30 jours.
 
 ## Qui peut accéder à un magasin de données
 
