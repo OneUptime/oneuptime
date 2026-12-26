@@ -84,6 +84,10 @@ pub(super) fn row_str<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
 
 impl PgClickHouseToolExecutor {
     pub(super) async fn tool_list_command_targets(&self) -> Result<ToolExecutionOutcome, String> {
+        if let Some(reach) = &self.command_reach {
+            let (targets, count) = reach.targets();
+            return Ok(json_outcome(targets, count));
+        }
         let alive_cutoff = Utc::now() - ChronoDuration::minutes(5);
         let k8s_rows = sqlx::query(
             r#"SELECT c."_id" AS "clusterId", c."name", a."_id" AS "agentId", a."agentVersion"
@@ -269,7 +273,11 @@ impl PgClickHouseToolExecutor {
         let Some(command) = arg_str(args, "command") else {
             return Err("command is required.".to_string());
         };
-        if let Some((service, props)) = &self.viewer_resource_access {
+        let mut timeout_in_ms = args.get("timeoutInMs").and_then(Value::as_i64);
+        if let Some(reach) = &self.command_reach {
+            reach.check_cluster(cluster_id)?;
+            timeout_in_ms = reach.time_for_command(timeout_in_ms, Utc::now())?;
+        } else if let Some((service, props)) = &self.viewer_resource_access {
             let readable = self
                 .viewer_filter_readable_ids(service, props, "KubernetesCluster", &[cluster_id])
                 .await?;
@@ -288,7 +296,7 @@ impl PgClickHouseToolExecutor {
                 origin: "AiInvestigation".to_string(),
                 ai_run_id: self.caller.ai_run_id,
                 suggestion_id: None,
-                timeout_in_ms: args.get("timeoutInMs").and_then(Value::as_i64),
+                timeout_in_ms,
                 allow_writes: false,
             },
         )
@@ -306,8 +314,10 @@ impl PgClickHouseToolExecutor {
         let Some(command) = arg_str(args, "command") else {
             return Err("command is required.".to_string());
         };
-        let resource_type = arg_str(args, "resourceType").unwrap_or("").to_string();
-        if let Some((service, props)) = &self.viewer_resource_access {
+        let mut resource_type = arg_str(args, "resourceType").unwrap_or("").to_string();
+        if let Some(reach) = &self.command_reach {
+            resource_type = reach.type_of_resource(resource_id)?.to_string();
+        } else if let Some((service, props)) = &self.viewer_resource_access {
             let table = ai_resource_type_table(&resource_type).ok_or_else(|| {
                 "Infrastructure resource not found or you do not have access to it.".to_string()
             })?;
@@ -329,6 +339,10 @@ impl PgClickHouseToolExecutor {
                 return self.tool_cloud_live_read(cloud, resource_id, command).await;
             }
         }
+        let mut timeout_in_ms = args.get("timeoutInMs").and_then(Value::as_i64);
+        if let Some(reach) = &self.command_reach {
+            timeout_in_ms = reach.time_for_command(timeout_in_ms, Utc::now())?;
+        }
         let enqueued = enqueue_resource_command_job(
             &self.pool,
             EnqueueResourceCommandJobRequest {
@@ -339,7 +353,7 @@ impl PgClickHouseToolExecutor {
                 origin: "AiInvestigation".to_string(),
                 ai_run_id: self.caller.ai_run_id,
                 suggestion_id: None,
-                timeout_in_ms: args.get("timeoutInMs").and_then(Value::as_i64),
+                timeout_in_ms,
                 allow_writes: false,
             },
         )

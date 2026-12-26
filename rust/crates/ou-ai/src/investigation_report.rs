@@ -1304,10 +1304,35 @@ pub struct ReportCitation {
 const RUN_KUBECTL_TOOL_NAME: &str = "run_kubectl";
 /// The tool that runs a command on infrastructure (`RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME`).
 const RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME: &str = "run_infrastructure_command";
+/// The tool that names what those two may look at.
+const LIST_COMMAND_TARGETS_TOOL_NAME: &str = "list_command_targets";
+
+/// Whether `tool_name` looks at the project's own infrastructure: the last line of a report counts
+/// its commands apart from the queries of telemetry.
+pub(crate) fn is_command_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        RUN_KUBECTL_TOOL_NAME
+            | RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME
+            | LIST_COMMAND_TARGETS_TOOL_NAME
+    )
+}
+
+/// What a line of the evidence says of `citation`: how many rows a query read, and what became of
+/// a command (`describeClusterCitationOutcome`). The Dashboard tells by it which count of the last
+/// line it belongs to. A command that ended in an error is cited by nothing.
+fn evidence_outcome(citation: &ReportCitation) -> String {
+    match citation.tool_name.as_str() {
+        RUN_KUBECTL_TOOL_NAME | RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME => "succeeded".to_string(),
+        LIST_COMMAND_TARGETS_TOOL_NAME => format!("{} resource(s)", citation.row_count),
+        _ => format!("{} row(s)", citation.row_count),
+    }
+}
 
 /// The report a run posts to its incident or alert (`buildBrandedMarkdown`): the heading,
 /// the model's analysis with nothing in it acting on its own, the note of a limit that
-/// stopped the run, the evidence it checked and how it was investigated.
+/// stopped the run, the evidence it checked and how it was investigated. `tool_call_count` is
+/// without the commands that did not run.
 pub fn build_branded_report(
     analysis: &str,
     stop_note_markdown: Option<&str>,
@@ -1327,8 +1352,10 @@ pub fn build_branded_report(
         markdown.push_str("\n\n**Evidence checked**");
         for citation in citations.iter().take(15) {
             markdown.push_str(&format!(
-                "\n- **[{}]** {} — {} row(s)",
-                citation.id, citation.label, citation.row_count
+                "\n- **[{}]** {} — {}",
+                citation.id,
+                citation.label,
+                evidence_outcome(citation)
             ));
         }
     }
@@ -1340,9 +1367,13 @@ pub fn build_branded_report(
         .iter()
         .filter(|citation| citation.tool_name == RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME)
         .count() as u64;
-    let telemetry = tool_call_count.saturating_sub(kubectl + infrastructure);
+    let commands = citations
+        .iter()
+        .filter(|citation| is_command_tool(&citation.tool_name))
+        .count() as u64;
+    let telemetry = tool_call_count.saturating_sub(commands);
     let mut counts: Vec<String> = Vec::new();
-    if telemetry > 0 || kubectl + infrastructure == 0 {
+    if telemetry > 0 || commands == 0 {
         counts.push(format!(
             "{telemetry} quer{} run across your own telemetry",
             if telemetry == 1 { "y" } else { "ies" }
@@ -1363,6 +1394,11 @@ pub fn build_branded_report(
                 "commands"
             }
         ));
+    }
+    if counts.is_empty() {
+        counts.push(
+            "no telemetry queries, kubectl commands or infrastructure commands run".to_string(),
+        );
     }
     if counts.len() > 2 {
         let last = counts.pop().unwrap_or_default();

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_code_host::allowance::EVERY_CODE_REPOSITORY;
-use ou_db_pg::DbError;
+use ou_db_pg::{DbError, ReadAudience};
 use serde_json::{json, Map};
 use uuid::Uuid;
 
@@ -134,11 +134,18 @@ async fn run_fix_case(
     .await
 }
 
-fn make_fix_run(project_id: Uuid, run_id: Uuid, subject: Subject, brief: &str) -> FixRun {
+fn make_fix_run(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    run_id: Uuid,
+    subject: Subject,
+    brief: &str,
+) -> FixRun {
     FixRun {
         run_id,
         project_id,
         subject,
+        readers: RunReaders::known(pool, None, None, ReadAudience::of_project(project_id)),
         feature: "AutoRemediation",
         persona: "You are an SRE.".to_string(),
         question: "Fix the issue.".to_string(),
@@ -199,7 +206,13 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
     let embedded = format!("See image: data:image/png;base64,{}", "A".repeat(400));
     let end1 = run_fix_case(
         &make_services(&pool, "ok"),
-        make_fix_run(project_id, r1, Subject::Incident(incident_id), &embedded),
+        make_fix_run(
+            &pool,
+            project_id,
+            r1,
+            Subject::Incident(incident_id),
+            &embedded,
+        ),
         a1,
         false,
     )
@@ -217,7 +230,13 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
     let a2 = Attempt::load(&pool, r2).await?;
     let end2 = run_fix_case(
         &make_services(&pool, "ok"),
-        make_fix_run(project_id, r2, Subject::Alert(alert_id), "Alert brief"),
+        make_fix_run(
+            &pool,
+            project_id,
+            r2,
+            Subject::Alert(alert_id),
+            "Alert brief",
+        ),
         a2,
         true,
     )
@@ -235,7 +254,13 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
     let a3 = Attempt::load(&pool, r3).await?;
     let end3 = run_fix_case(
         &make_services(&pool, "empty"),
-        make_fix_run(project_id, r3, Subject::Incident(incident_id), "Brief"),
+        make_fix_run(
+            &pool,
+            project_id,
+            r3,
+            Subject::Incident(incident_id),
+            "Brief",
+        ),
         a3,
         false,
     )
@@ -247,7 +272,13 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
     let a4 = Attempt::load(&pool, r4).await?;
     let end4 = run_fix_case(
         &make_services(&pool, "err"),
-        make_fix_run(project_id, r4, Subject::Incident(incident_id), "Brief"),
+        make_fix_run(
+            &pool,
+            project_id,
+            r4,
+            Subject::Incident(incident_id),
+            "Brief",
+        ),
         a4,
         false,
     )
@@ -263,7 +294,13 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
         .await?;
     let end5 = run_fix_case(
         &make_services(&pool, "ok"),
-        make_fix_run(project_id, r5, Subject::Incident(incident_id), "Brief"),
+        make_fix_run(
+            &pool,
+            project_id,
+            r5,
+            Subject::Incident(incident_id),
+            "Brief",
+        ),
         a5,
         false,
     )
@@ -275,7 +312,13 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
     let a6 = Attempt::load(&pool, r6).await?;
     let end6 = run_fix_case(
         &make_services(&pool, "limit"),
-        make_fix_run(project_id, r6, Subject::Incident(incident_id), "Brief"),
+        make_fix_run(
+            &pool,
+            project_id,
+            r6,
+            Subject::Incident(incident_id),
+            "Brief",
+        ),
         a6,
         false,
     )
@@ -287,7 +330,13 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
     let a7 = Attempt::load(&pool, r7).await?;
     let end7 = run_fix_case(
         &make_services(&pool, "drop_run"),
-        make_fix_run(project_id, r7, Subject::Incident(incident_id), "Brief"),
+        make_fix_run(
+            &pool,
+            project_id,
+            r7,
+            Subject::Incident(incident_id),
+            "Brief",
+        ),
         a7,
         false,
     )

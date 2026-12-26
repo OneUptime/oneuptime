@@ -1,7 +1,7 @@
 //! AI governance: kill switch, atomic billing & locked auto-recharge with 1h backoff,
 //! stable `LlmLog` feature ledger, UTC-midnight `AiDailyUsageCounter`, `AIAgentRunLimits`,
-//! `ToolOutputPager`, `AgentLoopDetector` (cyrb53), `UntrustedText`,
-//! `AIRunPrivacyFilter`/`ReadAudience`, and fenced `<memory-reference>` framing.
+//! `ToolOutputPager`, `AgentLoopDetector` (cyrb53), `UntrustedText`, and fenced
+//! `<memory-reference>` framing.
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -9,7 +9,7 @@ use ou_cache::{DistributedLock, RenewableLockGuard};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -1787,140 +1787,6 @@ pub fn frame_memory_reference(memory_id: &str, content: &str) -> String {
         "<memory-reference id=\"{}\">\n{safe}\n</memory-reference>",
         untrusted_line(memory_id, 64)
     )
-}
-
-// ============================================================================
-// 8. AIRunPrivacyFilter & ReadAudience Intersection
-// ============================================================================
-
-/// Set of viewers permitted to read a subject or candidate record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReadAudience {
-    /// True when every project member can read the record (non-private / unrestricted).
-    pub all_project_members: bool,
-    /// Allowed label IDs (record visible to users holding permission on any matching label).
-    pub label_ids: BTreeSet<String>,
-    /// Explicitly allowed team IDs.
-    pub team_ids: BTreeSet<String>,
-    /// Explicitly allowed user IDs.
-    pub user_ids: BTreeSet<String>,
-}
-
-impl ReadAudience {
-    /// Audience covering all members of the project.
-    pub fn project_wide() -> Self {
-        Self {
-            all_project_members: true,
-            label_ids: BTreeSet::new(),
-            team_ids: BTreeSet::new(),
-            user_ids: BTreeSet::new(),
-        }
-    }
-
-    /// Audience restricted to specific labels, teams, and/or users.
-    pub fn restricted(
-        label_ids: impl IntoIterator<Item = String>,
-        team_ids: impl IntoIterator<Item = String>,
-        user_ids: impl IntoIterator<Item = String>,
-    ) -> Self {
-        Self {
-            all_project_members: false,
-            label_ids: label_ids.into_iter().collect(),
-            team_ids: team_ids.into_iter().collect(),
-            user_ids: user_ids.into_iter().collect(),
-        }
-    }
-
-    /// Computes the intersection of two audiences (`self ∩ other`).
-    pub fn intersect(&self, other: &Self) -> Self {
-        if self.all_project_members {
-            return other.clone();
-        }
-        if other.all_project_members {
-            return self.clone();
-        }
-        Self {
-            all_project_members: false,
-            label_ids: self
-                .label_ids
-                .intersection(&other.label_ids)
-                .cloned()
-                .collect(),
-            team_ids: self
-                .team_ids
-                .intersection(&other.team_ids)
-                .cloned()
-                .collect(),
-            user_ids: self
-                .user_ids
-                .intersection(&other.user_ids)
-                .cloned()
-                .collect(),
-        }
-    }
-
-    /// Returns `true` if `candidate` can be safely surfaced to everyone in `self` (the subject audience).
-    /// That holds iff every viewer permitted to read `self` is ALSO permitted to read `candidate`.
-    pub fn may_surface(&self, candidate: &Self) -> bool {
-        if candidate.all_project_members {
-            return true;
-        }
-        if self.all_project_members {
-            // A public/project-wide subject must NEVER leak a restricted/private candidate!
-            return false;
-        }
-        self.label_ids.is_subset(&candidate.label_ids)
-            && self.team_ids.is_subset(&candidate.team_ids)
-            && self.user_ids.is_subset(&candidate.user_ids)
-    }
-}
-
-/// Privacy boundary filter applied to autonomous SRE, Remediation, and Security AI runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AIRunPrivacyFilter {
-    /// Effective read audience of the run's subject (incident, alert, or security case).
-    pub subject_audience: ReadAudience,
-    /// When `true` (mandatory for Security Cases), outputs post ONLY where the subject itself is read.
-    pub posts_only_where_the_subject_is_read: bool,
-}
-
-impl AIRunPrivacyFilter {
-    /// Creates a privacy filter for an incident or alert run.
-    pub fn for_sre_subject(subject_audience: ReadAudience) -> Self {
-        Self {
-            subject_audience,
-            posts_only_where_the_subject_is_read: false,
-        }
-    }
-
-    /// Creates a strict privacy filter for a Security Case (`posts_only_where_the_subject_is_read = true`).
-    pub fn for_security_case(subject_audience: ReadAudience) -> Self {
-        Self {
-            subject_audience,
-            posts_only_where_the_subject_is_read: true,
-        }
-    }
-
-    /// Filters a slice of `(record, audience)` pairs, keeping only records safe for `subject_audience`.
-    pub fn filter_records<T: Clone>(&self, candidates: &[(T, ReadAudience)]) -> Vec<T> {
-        candidates
-            .iter()
-            .filter(|(_, aud)| self.subject_audience.may_surface(aud))
-            .map(|(item, _)| item.clone())
-            .collect()
-    }
-
-    /// Checks whether posting an autonomous output into `destination` is permitted.
-    pub fn may_post_to(&self, destination: &ReadAudience) -> bool {
-        if self.posts_only_where_the_subject_is_read {
-            // Destination must not be wider than the subject audience.
-            destination.may_surface(&self.subject_audience)
-                && self.subject_audience.may_surface(destination)
-        } else {
-            destination.may_surface(&self.subject_audience)
-        }
-    }
 }
 
 /// Helper map of read-only metadata attached to tool outputs for citations.

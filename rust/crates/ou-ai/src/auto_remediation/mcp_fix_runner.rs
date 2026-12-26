@@ -55,6 +55,7 @@ use super::plan_runner::{
     complete_quietly, end_as_error, executed, read_fix, retry, rule_ai_context, signal_brief,
     PlanningFix,
 };
+use super::read_audience::fix_readers;
 use super::round_run::{is_another_runs_round, ExplainNoFixTool, EXPLAIN_NO_FIX_RULE};
 use super::stranded;
 use super::suggestion::{
@@ -276,6 +277,12 @@ async fn execute_mcp_fix(
         }
     };
 
+    // What it changes is behind the servers: no record of the project's to name.
+    let readers = match fix_readers(services, project_id, subject, []).await {
+        Ok(readers) => readers,
+        Err(error) => return Err(retry(pool, run_id, attempt, &preparing(error)).await),
+    };
+
     let Some(access) = services.external_mcp.clone() else {
         return Err(end_as_error(
             pool,
@@ -327,6 +334,7 @@ async fn execute_mcp_fix(
         run_id,
         project_id,
         subject,
+        readers,
         feature: AI_REMEDIATION_EXECUTION_FEATURE,
         persona: persona(target.mode),
         question: question(target.mode).to_string(),

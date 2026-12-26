@@ -123,6 +123,21 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// One that did not would be refused to every run that reads for others.
+#[test]
+fn every_tool_a_run_is_offered_is_held_to_what_its_readers_may_read() {
+    let of_an_investigation = crate::investigation_engine::offered_tools(true);
+    let of_a_runbooks_step = crate::agentic::AGENTIC_OBSERVABILITY_TOOL_NAMES
+        .iter()
+        .map(|tool| (*tool).to_string());
+    let not_held: Vec<String> = of_an_investigation
+        .into_iter()
+        .chain(of_a_runbooks_step)
+        .filter(|tool| holding(tool).is_none() && tool != "get_ai_investigation")
+        .collect();
+    assert_eq!(not_held, [""; 0]);
+}
+
 #[test]
 fn only_oneuptime_itself_and_a_server_admin_see_everything() -> TestResult {
     let person = || {
