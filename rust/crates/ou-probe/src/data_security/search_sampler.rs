@@ -954,11 +954,9 @@ fn select_eligible_search_groups(
 
 async fn classify_search_group_sources(
     group: &IndexGroup,
-    next_group: Option<&str>,
     sources: &[JsonValue],
     exclusion_lines: &[String],
     options: &CompiledScanOptions,
-    turn: &mut ModelTurnTracker,
     acc: &mut SearchScanAccumulator,
 ) {
     let mut collector = FieldCollector::new(FieldCollectorLimits {
@@ -981,14 +979,11 @@ async fn classify_search_group_sources(
     }
 
     let recognitions = if options.model.is_some() {
-        turn.begin();
         let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = fields
             .iter()
             .map(|f| (f.path.to_string(), f.values.clone(), false))
             .collect();
-        let found = recognize_fields_probe_async(options.model.as_ref(), owned_fields).await;
-        turn.end(&group.name, next_group);
-        found
+        recognize_fields_probe_async(options.model.as_ref(), owned_fields).await
     } else {
         None
     };
@@ -1027,6 +1022,27 @@ async fn classify_search_group_sources(
     acc.estimated_records += classified.sensitive_share * total_docs;
 }
 
+/// Which limit of its own a scan of `total` index groups has reached, in words the store's page
+/// knows.
+fn limit_reached(
+    options: &CompiledScanOptions,
+    result: &ContentScanResult,
+    total: usize,
+) -> Option<String> {
+    let (read, most) = (result.objects_read, options.limits.max_bytes_total);
+    if Utc::now() >= options.deadline {
+        Some(format!(
+            "The scan reached its time limit after {read} of {total} indices."
+        ))
+    } else if result.bytes_read >= most {
+        Some(format!(
+            "The scan read its {most} bytes after {read} of {total} indices."
+        ))
+    } else {
+        None
+    }
+}
+
 pub(super) async fn sample_search_store(
     kind: &str,
     connection_string: &str,
@@ -1037,6 +1053,8 @@ pub(super) async fn sample_search_store(
     let clean = |err: &str| sanitize_error_message(err, &secrets);
     let mut result = ContentScanResult {
         is_complete: true,
+        // A scan that reads no index leaves the next one where it was to go on.
+        next_state: next_state_at(&options.places),
         ..ContentScanResult::default()
     };
     let mut warnings: Vec<String> = Vec::new();
@@ -1099,52 +1117,30 @@ pub(super) async fn sample_search_store(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let mut chosen = select_eligible_search_groups(
+    let chosen = select_eligible_search_groups(
         groups,
         &exclusion_lines,
         options.limits.max_tables,
         &mut warnings,
         &mut is_complete,
     );
-    let mut turn = ModelTurnTracker::new(options.model.as_ref(), options.model_resume_at.clone());
-    if turn.is_turning() {
-        chosen = rotate_for_model(
-            &chosen,
-            |g| g.name.as_str(),
-            options.model_resume_at.as_deref(),
-        );
-    }
+    let mut turns = ScanTurns::new(
+        chosen.iter().map(|group| group.name.clone()).collect(),
+        options.model.as_ref(),
+        options.places.clone(),
+    );
 
     let mut consecutive_failures = 0usize;
-    let total_chosen = chosen.len();
+    let mut is_cut = false;
 
-    for (idx, group) in chosen.iter().enumerate() {
-        if Utc::now() >= options.deadline {
-            turn.not_reached(&group.name);
+    while let Some(turn) = turns.next_turn() {
+        let group = &chosen[turn];
+        if let Some(why) = limit_reached(options, &result, chosen.len()) {
             is_complete = false;
-            push_warning(
-                &mut warnings,
-                format!(
-                    "The scan reached its time limit after {} of {} indices.",
-                    result.objects_read, total_chosen
-                ),
-            );
-            break;
-        }
-        if result.bytes_read >= options.limits.max_bytes_total {
-            turn.not_reached(&group.name);
-            is_complete = false;
-            push_warning(
-                &mut warnings,
-                format!(
-                    "The scan read its {} bytes after {} of {} indices.",
-                    options.limits.max_bytes_total, result.objects_read, total_chosen
-                ),
-            );
+            push_warning(&mut warnings, why);
             break;
         }
         if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
-            turn.not_reached(&group.name);
             is_complete = false;
             push_warning(
                 &mut warnings,
@@ -1199,7 +1195,11 @@ pub(super) async fn sample_search_store(
         )
         .await;
         if page_read.truncated_by_budget {
-            is_complete = false;
+            is_cut = true;
+            if page_read.sources.is_empty() {
+                // Nothing of it was read: the next scan goes on with it.
+                break;
+            }
         }
         if page_read.is_out_of_room {
             is_complete = false;
@@ -1235,36 +1235,20 @@ pub(super) async fn sample_search_store(
             });
         }
 
-        let next_group = if total_chosen > 1 {
-            chosen
-                .get((idx + 1) % total_chosen)
-                .map(|g| g.name.as_str())
-        } else {
-            None
-        };
-        classify_search_group_sources(
-            group,
-            next_group,
-            &sources,
-            &exclusion_lines,
-            options,
-            &mut turn,
-            &mut acc,
-        )
-        .await;
+        classify_search_group_sources(group, &sources, &exclusion_lines, options, &mut acc).await;
+    }
+    if is_cut {
+        // Of the last index too, a part may be all that the scan had room for.
+        is_complete = false;
+        if let Some(why) = limit_reached(options, &result, chosen.len()) {
+            push_warning(&mut warnings, why);
+        }
     }
 
     for warning in get_model_warnings(options.model.as_ref(), CONTENT_STORE_KEY) {
         push_warning(&mut warnings, warning);
     }
-    if turn.is_turning() {
-        let next_val = with_model_resume_at(None, turn.next_resume_at().as_deref());
-        if let Value::Object(map) = next_val {
-            if !map.is_empty() {
-                result.next_state = Some(map);
-            }
-        }
-    }
+    result.next_state = next_state_at(&turns.places());
 
     result.locations = acc.locations;
     result.fingerprints = acc.fingerprints.fingerprints();

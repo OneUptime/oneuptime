@@ -88,7 +88,7 @@ fn compiled_options(
         allowed_values: vec!["4111-1111-1111-1111".to_string()],
         fingerprint_key: "fp-key-123456".to_string(),
         find_names_and_addresses: false,
-        model_resume_at: None,
+        places: ScanPlaces::default(),
         shadow_data_types: vec![ShadowDraft {
             key: "shadow:draft1".to_string(),
             definition: CustomDataTypeDefinition {
@@ -455,6 +455,82 @@ async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps(
     Ok(())
 }
 
+/// A scan that stops at a limit says where, and the next one goes on there.
+#[tokio::test]
+async fn a_scan_goes_on_with_the_tables_that_the_last_one_left() -> TestResult {
+    let table = |name| vec![bytes_cell("public"), bytes_cell(name), bytes_cell("1")];
+    let email = |address| {
+        let column = vec![FakeColumn::pg("c0", 25)];
+        Answer::Rows(column, vec![vec![bytes_cell(address)]])
+    };
+    let server = fakes::postgres(script(vec![
+        (
+            "FROM information_schema.tables",
+            Answer::Rows(
+                vec![
+                    FakeColumn::pg("table_schema", 25),
+                    FakeColumn::pg("table_name", 25),
+                    FakeColumn::pg("estimated_rows", 20),
+                ],
+                vec![table("a"), table("b"), table("c")],
+            ),
+        ),
+        (
+            "FROM information_schema.columns",
+            Answer::Rows(
+                vec![
+                    FakeColumn::pg("column_name", 25),
+                    FakeColumn::pg("data_type", 25),
+                ],
+                vec![vec![bytes_cell("email"), bytes_cell("text")]],
+            ),
+        ),
+        ("FROM \"public\".\"a\"", email("ann@acme.io")),
+        ("FROM \"public\".\"b\"", email("bob@acme.io")),
+        ("FROM \"public\".\"c\"", email("cyd@acme.io")),
+    ]))
+    .await?;
+    let url = format!(
+        "postgres://reader:pgsecret@127.0.0.1:{}/app",
+        server.addr.port()
+    );
+
+    // A scan has bytes for two of the three.
+    let mut options = compiled_options(10, 10, 15, Vec::new(), 60);
+    let mut read = Vec::new();
+    for _ in 0..3 {
+        let scan = sample_database("postgresql", &url, &options).await?;
+        assert!(!scan.is_complete);
+        assert_eq!(
+            scan.warnings,
+            ["The scan read its 15 bytes after 2 of 3 tables."]
+        );
+        options.places = ScanPlaces::read(scan.next_state.as_ref());
+        read.push(scan.read_log.join(" "));
+    }
+    assert_eq!(
+        read,
+        [
+            "public.a public.b",
+            "public.c public.a",
+            "public.b public.c"
+        ]
+    );
+
+    // One that cannot begin leaves the place where it was.
+    let place = options.places.scan.clone();
+    options.deadline = Utc::now() - ChronoDuration::seconds(1);
+    let late = sample_database("postgresql", &url, &options).await?;
+    assert!(place.is_some());
+    assert_eq!(ScanPlaces::read(late.next_state.as_ref()).scan, place);
+
+    let whole = compiled_options(10, 10, 100_000, Vec::new(), 60);
+    let whole = sample_database("postgresql", &url, &whole).await?;
+    assert!(whole.is_complete);
+    assert_eq!(whole.next_state, None);
+    Ok(())
+}
+
 // ============================================================================
 // 2. Search Sampler (`search_sampler.rs`) & Data Security Work Parsing (`data_security.rs`)
 // ============================================================================
@@ -784,6 +860,25 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
         .posture
         .as_ref()
         .is_some_and(|p| p.encryption_in_transit_enforced == Some(Some(false))));
+    assert_eq!(os_res.next_state, None);
+
+    // A scan with bytes for one index leaves the other to the next, which goes on there.
+    let mut one_index = compiled_options(10, 5, 100, vec!["excluded-*".to_string()], 60);
+    let mut read = Vec::new();
+    for _ in 0..2 {
+        let scan = sample_search_store("OpenSearch", &base, &one_index, &cas).await?;
+        assert!(!scan.is_complete);
+        assert_eq!(
+            scan.warnings,
+            ["The scan read its 100 bytes after 1 of 3 indices."]
+        );
+        one_index.places = ScanPlaces::read(scan.next_state.as_ref());
+        read.extend(scan.read_log);
+    }
+    read.sort_unstable();
+    let mut both = os_res.read_log.clone();
+    both.sort_unstable();
+    assert_eq!(read, both);
 
     // Also test CredentialsRequired posture + 401/500 root errors + redirect + scan_store work parsing!
     let auth_mode = Arc::new(AtomicUsize::new(0));
@@ -883,9 +978,17 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
         "customDataTypes": [{ "dataTypeId": "custom:id", "pattern": "ID-\\d+", "nameHints": ["custom_id"] }],
         "shadowDataTypes": [{ "key": "shadow:k1", "definition": { "pattern": "SH-\\d+" } }],
         "findNamesAndAddresses": true,
+        "resumeAt": "users-*",
         "modelResumeAt": "app-logs"
     });
     let parsed_w = read_probe_store_work(&work_json).ok_or("expected parsed scan work")?;
+    assert_eq!(
+        parsed_w.places,
+        ScanPlaces {
+            scan: Some("users-*".to_string()),
+            model: Some("app-logs".to_string()),
+        }
+    );
     assert_eq!(parsed_w.custom_data_types.len(), 1);
     assert_eq!(parsed_w.shadow_data_types.len(), 1);
     assert!(read_probe_store_work(&json!({

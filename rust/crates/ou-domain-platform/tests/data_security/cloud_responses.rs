@@ -74,7 +74,7 @@ pub(crate) fn test_aws_keys() -> AwsKeys {
     }
 }
 
-fn conn_settings(provider: &str, config: Value, secrets: Value) -> ConnectionSettings {
+pub(crate) fn conn_settings(provider: &str, config: Value, secrets: Value) -> ConnectionSettings {
     ConnectionSettings {
         project_id: uuid::Uuid::new_v4(),
         connection_id: uuid::Uuid::new_v4(),
@@ -1163,6 +1163,7 @@ async fn bigquery_dataset_sampling_covers_nested_repeated_pagination_errors_and_
         &settings,
         "BAD_PROJ!",
         "ds1",
+        &[],
         None,
         &make_bq_setup(3)
     )
@@ -1173,6 +1174,7 @@ async fn bigquery_dataset_sampling_covers_nested_repeated_pagination_errors_and_
         &settings,
         "demo-proj",
         "bad-ds!",
+        &[],
         None,
         &make_bq_setup(3)
     )
@@ -1183,6 +1185,7 @@ async fn bigquery_dataset_sampling_covers_nested_repeated_pagination_errors_and_
         &settings,
         "demo-proj",
         "ds1",
+        &[],
         None,
         &make_bq_setup(0),
     )
@@ -1191,12 +1194,13 @@ async fn bigquery_dataset_sampling_covers_nested_repeated_pagination_errors_and_
 
     // Full multi-table, multi-page, nested RECORD/REPEATED, schema/data warnings, cap warning, model rotation
     let mut prev = serde_json::Map::new();
-    prev.insert("modelResumeAt".to_string(), json!("bad_schema"));
+    prev.insert("model".to_string(), json!({"resumeAt": "bad_schema"}));
     let res = sample_bigquery_dataset(
         &clouds,
         &settings,
         "demo-proj",
         "ds1",
+        &[],
         Some(&prev),
         &make_bq_setup(3),
     )
@@ -1213,7 +1217,7 @@ async fn bigquery_dataset_sampling_covers_nested_repeated_pagination_errors_and_
     assert!(res.next_state.is_some());
     assert!(res.warnings.iter().any(|w| w.contains("bad_schema")));
     assert!(res.warnings.iter().any(|w| w.contains("bad_data")));
-    assert!(res.warnings.iter().any(|w| w.contains("more tables")));
+    assert!(res.warnings.iter().any(|w| w.contains("not sampled")));
 
     // Tables list 403 -> warning & incomplete; 401 -> Err
     {
@@ -1225,6 +1229,7 @@ async fn bigquery_dataset_sampling_covers_nested_repeated_pagination_errors_and_
         &settings,
         "demo-proj",
         "ds1",
+        &[],
         None,
         &make_bq_setup(3),
     )
@@ -1251,6 +1256,7 @@ async fn bigquery_dataset_sampling_covers_nested_repeated_pagination_errors_and_
         &settings,
         "demo-proj",
         "ds1",
+        &[],
         None,
         &make_bq_setup(3)
     )
