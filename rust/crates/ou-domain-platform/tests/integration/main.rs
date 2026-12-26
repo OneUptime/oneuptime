@@ -61,6 +61,7 @@ mod public_slo_chart_days_pg_ch;
 mod r2_t3_p0_security_matrix;
 mod real_time_rules_pg_ch;
 mod rule_run;
+mod rules_over_lists_pg_ch;
 mod scrub_rule_helpers;
 mod scrub_rule_readers;
 mod security_attack_campaigns_pg_ch;
