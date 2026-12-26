@@ -663,6 +663,18 @@ async fn a_log_stream_follows_the_dashboards_variables() -> TestResult {
         )
         .await?;
     assert_eq!(ids(&answer), vec![log_ids[0].clone(), log_ids[1].clone()]);
+
+    // A service is the one its resource names, by either way to write the attribute (#20429).
+    for attribute in ["service.name", "resource.service.name"] {
+        let variables = json!([
+            { "id": "service", "name": "Service", "type": "Telemetry Attribute", "attributeKey": attribute, "defaultValue": "api" },
+        ]);
+        let dashboard = fx
+            .dashboard(std::slice::from_ref(&stream), variables, &[])
+            .await?;
+        let (_, answer) = fx.list(dashboard, "log", read(json!([]))).await?;
+        assert_eq!(ids(&answer), vec![log_ids[3].clone()], "{attribute}");
+    }
     Ok(())
 }
 

@@ -53,6 +53,8 @@ flowchart TB
 
 Een losse `key:value` waarvan de sleutel geen bekend veld is, wordt als attribuut behandeld; `k8s.pod:api-0` en `@k8s.pod:api-0` betekenen dus hetzelfde. Het voorvoegsel `@` betekent altijd "zoek in de attributen", met één uitzondering: in de uitzonderingenverkenner filteren `@type:`, `@service:`, `@env:` en `@class:` nog steeds die velden.
 
+Een attribuut dat de rij zelf niet heeft, wordt gelezen uit de resource ervan, waar OpenTelemetry `service.name` en `host.name` plaatst. `@service.name:checkout` en `@resource.service.name:checkout` vinden dus allebei wat de service `checkout` heeft verstuurd.
+
 Tekst die toevallig een dubbele punt bevat, blijft tekst: `https://example.com` en `12:30` worden als woorden gezocht, niet als filters gelezen.
 
 ## Waarden laten overeenkomen

@@ -882,7 +882,7 @@ impl<'a> StatementGenerator<'a> {
     /// The map an aggregate's `groupByAttributeKeys` are keys of: a table's attributes, or the
     /// tags of the cloud costs. Either way its rows answer them as `attributes`.
     fn grouped_map(&self) -> Option<&'static str> {
-        ["attributes", "tags"]
+        ["attributes", TAGS_OF_COSTS]
             .into_iter()
             .find(|key| self.table.find_column(key).is_some_and(is_map_column))
     }

@@ -142,6 +142,18 @@ async fn a_visitor_picks_from_the_values_the_team_picks_from() -> TestResult {
         (ago(Duration::hours(26)), environment("retired")),
         (ago(Duration::days(6)), environment("long gone")),
         (ago(Duration::minutes(10)), environment(&"a".repeat(1_001))),
+        // OpenTelemetry names it on the resource. A point's own comes first (#20429).
+        (
+            ago(Duration::minutes(10)),
+            json!({ "resource.deployment.environment": "qa" }),
+        ),
+        (
+            ago(Duration::minutes(10)),
+            json!({
+                "deployment.environment": "production",
+                "resource.deployment.environment": "shared",
+            }),
+        ),
         (
             ago(Duration::minutes(10)),
             json!({ "resource.host.name": "web-1" }),
@@ -160,7 +172,7 @@ async fn a_visitor_picks_from_the_values_the_team_picks_from() -> TestResult {
     for (asked, offered) in [
         (
             json!({ "attributeKey": "deployment.environment" }),
-            json!(["production", "staging"]),
+            json!(["production", "qa", "staging"]),
         ),
         (
             json!({ "attributeKey": "resource.host.name", "resourceScope": "Host" }),

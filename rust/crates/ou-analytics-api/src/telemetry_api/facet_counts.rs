@@ -459,9 +459,8 @@ impl Sidebar<'_> {
             append_attribute_filters(&mut stmt, attributes, validate_attribute_key)?;
         }
         if is_attribute {
-            stmt.push_sql(" AND mapContains(attributes, ");
-            stmt.push_text_param(name, ParamOptions::plain());
-            stmt.push_sql(")");
+            stmt.push_sql(" AND ");
+            stmt.append(&has_attribute(name));
         }
         if let Some(resources) = resources {
             // Searched already, by what people call them.

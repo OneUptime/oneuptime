@@ -53,6 +53,8 @@ flowchart TB
 
 キーが既知のフィールドではない `key:value` は属性として扱われるため、`k8s.pod:api-0` と `@k8s.pod:api-0` は同じ意味です。`@` を前に付けると常に「属性を探す」という意味になりますが、例外が 1 つあります。例外エクスプローラーでは、`@type:`、`@service:`、`@env:`、`@class:` は引き続きそれぞれのフィールドを絞り込みます。
 
+行自体にない属性は、そのリソースから読み取られます。OpenTelemetry は `service.name` や `host.name` をリソースに置きます。そのため、`@service.name:checkout` と `@resource.service.name:checkout` はどちらも `checkout` サービスが送信したものを見つけます。
+
 たまたまコロンを含むだけのテキストはテキストのままです。`https://example.com` や `12:30` はフィルターとして読まれず、単語として検索されます。
 
 ## 値の一致

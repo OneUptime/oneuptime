@@ -5,7 +5,7 @@
 //! the filter does.
 
 use ou_db_ch::statement::ParamOptions;
-use ou_db_ch::Statement;
+use ou_db_ch::{attribute_value, Statement};
 use ou_schema_ir::{ChColumnDescriptor, ChTableDescriptor};
 use ou_telemetry::pipelines::{CompiledFilter, FilterComparison, FilterOp};
 use std::collections::BTreeMap;
@@ -40,17 +40,6 @@ fn is_identifier(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// An attribute as the engine reads it: its own key, else `resource.<key>`, else `""`.
-fn push_attribute(statement: &mut Statement, key: &str) {
-    statement.push_sql("if(mapContains(attributes, ");
-    statement.push_text_param(key, ParamOptions::plain());
-    statement.push_sql("), attributes[");
-    statement.push_text_param(key, ParamOptions::plain());
-    statement.push_sql("], attributes[");
-    statement.push_text_param(&format!("resource.{key}"), ParamOptions::plain());
-    statement.push_sql("])");
-}
-
 /// A column's value as the text the engine compares (`String(value)`): a list joins its items
 /// with commas, the attributes map is an object. The column's name is the table's own.
 fn push_column_text(statement: &mut Statement, column: &ChColumnDescriptor) {
@@ -77,18 +66,19 @@ fn push_column_text(statement: &mut Statement, column: &ChColumnDescriptor) {
 }
 
 /// What the engine compares a condition's field as (`getRowFieldValue`): `attributes.<key>`
-/// and a field the row lacks are attributes, a column with no value is read as the attribute.
+/// and a field the row lacks are attributes, its own or else its resource's, and a column with no
+/// value is read as the attribute.
 fn push_field_text(
     statement: &mut Statement,
     field: &str,
     columns: &BTreeMap<&'static str, &'static ChColumnDescriptor>,
 ) {
     if let Some(key) = field.strip_prefix("attributes.") {
-        push_attribute(statement, key);
+        statement.append(&attribute_value(key));
         return;
     }
     let Some(column) = columns.get(field) else {
-        push_attribute(statement, field);
+        statement.append(&attribute_value(field));
         return;
     };
     if column.required || column.column_type == MAP_STRING_STRING {
@@ -98,7 +88,7 @@ fn push_field_text(
     statement.push_sql("ifNull(");
     push_column_text(statement, column);
     statement.push_sql(", ");
-    push_attribute(statement, field);
+    statement.append(&attribute_value(field));
     statement.push_sql(")");
 }
 

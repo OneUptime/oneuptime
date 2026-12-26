@@ -30,7 +30,7 @@ use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use futures::{StreamExt, TryStreamExt};
 use ou_db_ch::{
-    append_attribute_filters, format_clickhouse_datetime, parse_datetime_value,
+    append_attribute_filters, attribute_value, format_clickhouse_datetime, parse_datetime_value,
     rows_with_attribute, ChParamType, ParamOptions, QuerySettings, Statement,
 };
 use ou_telemetry::profile_frames::ProfileFrame;
@@ -620,9 +620,9 @@ pub async fn profiles_breakdown(
         );
     } else {
         validate_attribute_key(breakdown_by)?;
-        stmt.push_sql("SELECT attributes[");
-        stmt.push_text_param(breakdown_by, ParamOptions::plain());
-        stmt.push_sql("] AS value, sum(sampleCount) AS sampleCount, count() AS profileCount FROM ");
+        stmt.push_sql("SELECT ");
+        stmt.append(&attribute_value(breakdown_by));
+        stmt.push_sql(" AS value, sum(sampleCount) AS sampleCount, count() AS profileCount FROM ");
     }
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ProfileItemV3 WHERE projectId = ");

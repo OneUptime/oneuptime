@@ -15,6 +15,25 @@ import DashboardVariableInterpolation, {
 export type AttributeToColumnMap = Record<string, string>;
 
 /*
+ * An attribute of the resource is the same one by either of its names,
+ * "host.name" and "resource.host.name": a widget that declares one follows
+ * a variable on the other.
+ */
+function columnOf(
+  attributeToColumn: AttributeToColumnMap,
+  attributeKey: string,
+): string | undefined {
+  const mappedKeys: Array<string> = Object.keys(attributeToColumn);
+  const mappedKey: string | undefined = [
+    attributeKey,
+    attributeKey.replace(/^resource\./, ""),
+  ].find((key: string) => {
+    return mappedKeys.includes(key);
+  });
+  return mappedKey ? attributeToColumn[mappedKey] : undefined;
+}
+
+/*
  * Applies dashboard variables to a Postgres model query at render time.
  *
  * Companion to `DashboardVariableInterpolation`, which targets OTel
@@ -35,32 +54,23 @@ export default class DashboardModelQueryInterpolation {
       return query;
     }
 
-    const mappedAttributeKeys: Array<string> = Object.keys(attributeToColumn);
-    if (mappedAttributeKeys.length === 0) {
-      return query;
-    }
-
-    const relevantVariables: Array<DashboardVariable> = variables.filter(
-      (v: DashboardVariable) => {
-        return (
-          v.type === DashboardVariableType.TelemetryAttribute &&
-          Boolean(v.attributeKey) &&
-          mappedAttributeKeys.includes(v.attributeKey as string)
-        );
-      },
-    );
-
-    if (relevantVariables.length === 0) {
-      return query;
-    }
-
     let next: Record<string, unknown> = query;
     let changed: boolean = false;
 
-    for (const variable of relevantVariables) {
-      const column: string = attributeToColumn[
-        variable.attributeKey as string
-      ] as string;
+    for (const variable of variables) {
+      if (
+        variable.type !== DashboardVariableType.TelemetryAttribute ||
+        !variable.attributeKey
+      ) {
+        continue;
+      }
+      const column: string | undefined = columnOf(
+        attributeToColumn,
+        variable.attributeKey,
+      );
+      if (!column) {
+        continue;
+      }
       const resolved: ResolvedVariableValue | undefined =
         DashboardVariableInterpolation.resolveValue(variable);
 

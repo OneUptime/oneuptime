@@ -53,6 +53,8 @@ flowchart TB
 
 键不是已知字段的单独 `key:value` 会被当作属性，因此 `k8s.pod:api-0` 和 `@k8s.pod:api-0` 含义相同。加上 `@` 前缀总是表示“在属性中查找”，只有一个例外：在异常浏览器中，`@type:`、`@service:`、`@env:` 和 `@class:` 仍然过滤这些字段。
 
+行本身没有的属性会从其资源中读取，OpenTelemetry 把 `service.name` 和 `host.name` 放在资源里。因此 `@service.name:checkout` 和 `@resource.service.name:checkout` 都能找到 `checkout` 服务发送的内容。
+
 只是碰巧包含冒号的文本仍然是文本：`https://example.com` 和 `12:30` 会作为词语搜索，而不会被读成过滤条件。
 
 ## 匹配值

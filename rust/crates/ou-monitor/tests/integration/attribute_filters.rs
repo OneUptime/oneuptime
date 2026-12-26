@@ -11,11 +11,15 @@ use uuid::Uuid;
 type TestError = Box<dyn Error + Send + Sync>;
 
 /// The rows a filter is tried on: what a test calls each of them, and its attributes.
-fn rows() -> [(&'static str, Value); 11] {
+fn rows() -> [(&'static str, Value); 12] {
     [
         ("gold", json!({ "tier": "gold" })),
         ("Gold", json!({ "tier": "Gold" })),
-        ("silver", json!({ "tier": "silver" })),
+        // What a row says itself comes before what its resource says.
+        (
+            "silver",
+            json!({ "tier": "silver", "resource.tier": "bronze" }),
+        ),
         ("blank", json!({ "tier": "" })),
         ("without", json!({})),
         ("100%", json!({ "tier": "100%" })),
@@ -24,6 +28,7 @@ fn rows() -> [(&'static str, Value); 11] {
         ("Tier", json!({ "Tier": "gold" })),
         ("a_b", json!({ "tier": "a_b" })),
         ("it's", json!({ "tier": "it's" })),
+        ("resource", json!({ "resource.tier": "bronze" })),
     ]
 }
 
@@ -124,7 +129,9 @@ async fn each_operator_of_a_filter_takes_the_rows_that_the_logs_page_shows() -> 
         (is("Wildcard", json!([])), all_but(&[])),
         (
             is("NotWildcard", json!(["g*", "1*"])),
-            vec!["silver", "blank", "without", "7.5", "a_b", "it's"],
+            vec![
+                "silver", "blank", "without", "7.5", "a_b", "it's", "resource",
+            ],
         ),
         (is("GreaterThan", json!(7.5)), vec!["12"]),
         (is("GreaterThanOrEqual", json!(7.5)), vec!["12", "7.5"]),
@@ -133,6 +140,14 @@ async fn each_operator_of_a_filter_takes_the_rows_that_the_logs_page_shows() -> 
         (is("GreaterThan", json!("many")), vec![]),
         (is("IsNull", Value::Null), vec!["blank", "without", "Tier"]),
         (is("NotNull", Value::Null), with_a_value.clone()),
+        // What a row does not say itself, its resource says.
+        (json!("bronze"), vec!["resource"]),
+        (
+            is("Includes", json!(["bronze", "gold"])),
+            vec!["gold", "resource"],
+        ),
+        (is("NotEqual", json!("bronze")), all_but(&["resource"])),
+        (is("Search", json!("RONZ")), vec!["resource"]),
         // Several filters on one attribute: all of them apply.
         (
             json!([is("StartsWith", json!("g")), is("NotEqual", json!("gold"))]),
@@ -176,6 +191,7 @@ async fn every_kind_of_telemetry_is_filtered_as_logs_are() -> Result<(), TestErr
             ]),
             vec!["7.5"],
         ),
+        (json!("bronze"), vec!["resource"]),
     ] {
         let attributes = json!({ "tier": filter });
         let of_service = json!([service.to_string()]);

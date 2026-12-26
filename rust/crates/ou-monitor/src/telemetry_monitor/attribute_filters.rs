@@ -4,8 +4,9 @@
 //! The Dashboard saves "is" as the bare value, and every other operator as
 //! `{"_type": "NotEqual", "value": …}` (`DictionaryFilterOperator.ts`); several filters on one
 //! attribute are a list of them. A filter takes the rows that the Logs, Traces and Metrics pages
-//! show for it (`StatementGenerator.ts`): an attribute that a row does not have reads as empty, and
-//! one that is searched for a text is found under its name in any case.
+//! show for it (`StatementGenerator.ts`): an attribute that a row does not have itself is its
+//! resource's, one that neither has reads as empty, and one that is searched for a text is found
+//! under its name in any case.
 //!
 //! A filter with an operator that does not exist, which only a request to the API can hold, takes
 //! no row there. A monitor that never sees anything looks well, so it says that it is not checked.
@@ -13,7 +14,7 @@
 //! A filter on an address finds it where a scrub rule of the project hashed it, as those pages do.
 
 use ou_config::js;
-use ou_db_ch::{escape_ilike_pattern, glob_to_like_pattern};
+use ou_db_ch::{escape_ilike_pattern, glob_to_like_pattern, resource_attribute_key};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
@@ -91,16 +92,33 @@ fn clause_of(
     filter: &Value,
     hashed: &HashedAddresses,
 ) -> Result<Option<String>, NotJudged> {
-    let held = format!("attributes[{}]", ch_quote(attribute));
+    let own = ch_quote(attribute);
+    let of_resource = resource_attribute_key(attribute).map(|key| ch_quote(&key));
+    let held = match &of_resource {
+        None => format!("attributes[{own}]"),
+        Some(of_resource) => format!(
+            "if(mapContains(attributes, {own}), attributes[{own}], attributes[{of_resource}])"
+        ),
+    };
     // What compares with one text compares with a list of them when a token stands for it too.
     let compared_with =
         |looked_for: &LookedFor, [one, several]: [&str; 2]| match &looked_for.texts[..] {
             [text] => format!("{held} {one} {}", looked_for.quoted(text)),
             _ => format!("{held} {several} {}", looked_for.listed()),
         };
+    // The index of the values is not asked for one that may stand under either of two names, so
+    // the rows without it under any name are left out first.
+    let is_one_of = |looked_for: &LookedFor| {
+        let compared = compared_with(looked_for, ["=", "IN"]);
+        if of_resource.is_none() || looked_for.texts.iter().any(String::is_empty) {
+            return compared;
+        }
+        let texts = looked_for.as_array();
+        format!("(indexHint(hasAny(mapValues(attributes), {texts})) AND {compared})")
+    };
     let Some(saved) = filter.as_object() else {
         let wanted = hashed.among(vec![js::value_to_string(filter)]);
-        return Ok((!filter.is_null()).then(|| compared_with(&wanted, ["=", "IN"])));
+        return Ok((!filter.is_null()).then(|| is_one_of(&wanted)));
     };
     let name = saved.get("_type").cloned().unwrap_or_default();
     let Ok(operator) = Operator::deserialize(&name) else {
@@ -116,10 +134,17 @@ fn clause_of(
             .iter()
             .map(|text| format!("v ILIKE {}", looked_for.quoted(&pattern_of(text))))
             .collect();
+        let is_named = format!("lowerUTF8(k) = lowerUTF8({own})");
+        let is_named = match &of_resource {
+            None => is_named,
+            Some(of_resource) => format!(
+                "({is_named} OR (NOT mapContains(attributes, {own}) \
+                 AND lowerUTF8(k) = lowerUTF8({of_resource})))"
+            ),
+        };
         format!(
-            "arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8({}) AND ({}), \
+            "arrayExists((k, v) -> {is_named} AND ({}), \
              mapKeys(attributes), mapValues(attributes))",
-            ch_quote(attribute),
             any.join(" OR ")
         )
     };
@@ -129,7 +154,7 @@ fn clause_of(
     let one = hashed.among(vec![text(value)]);
     let several = hashed.among(texts(value));
     Ok(Some(match operator {
-        Operator::EqualTo => compared_with(&one, ["=", "IN"]),
+        Operator::EqualTo => is_one_of(&one),
         Operator::NotEqual => compared_with(&one, ["!=", "NOT IN"]),
         Operator::IsNull => format!("{held} = ''"),
         Operator::NotNull => format!("{held} != ''"),
@@ -142,7 +167,7 @@ fn clause_of(
         {
             return Ok(None);
         }
-        Operator::Includes => format!("{held} IN {}", several.listed()),
+        Operator::Includes => is_one_of(&several),
         Operator::IncludesNone => format!("{held} NOT IN {}", several.listed()),
         Operator::Search => matches_any(&one, held_within),
         Operator::NotContains => format!("NOT {}", matches_any(&one, held_within)),
@@ -283,10 +308,33 @@ mod tests {
         assert_eq!(
             attribute_clauses(filters.as_object()).unwrap_or_default(),
             [
-                r"attributes['it\'s'] = 'O\'Neil\\'",
-                r"arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8('tier') AND (v ILIKE '%50\\%\\_\'%'), mapKeys(attributes), mapValues(attributes))",
-                "toFloat64OrNull(attributes['tier']) < 1000.0",
+                r"(indexHint(hasAny(mapValues(attributes), ['O\'Neil\\'])) AND if(mapContains(attributes, 'it\'s'), attributes['it\'s'], attributes['resource.it\'s']) = 'O\'Neil\\')",
+                r"arrayExists((k, v) -> (lowerUTF8(k) = lowerUTF8('tier') OR (NOT mapContains(attributes, 'tier') AND lowerUTF8(k) = lowerUTF8('resource.tier'))) AND (v ILIKE '%50\\%\\_\'%'), mapKeys(attributes), mapValues(attributes))",
+                "toFloat64OrNull(if(mapContains(attributes, 'tier'), attributes['tier'], attributes['resource.tier'])) < 1000.0",
             ]
         );
+    }
+
+    #[test]
+    fn an_attribute_of_the_resource_by_its_whole_name_is_read_as_it_is() {
+        let filters = json!({ "resource.host.name": [
+            { "_type": "EqualTo", "value": "web-1" },
+            { "_type": "StartsWith", "value": "web" },
+        ] });
+        assert_eq!(
+            attribute_clauses(filters.as_object()).unwrap_or_default(),
+            [
+                "attributes['resource.host.name'] = 'web-1'",
+                "arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8('resource.host.name') AND (v ILIKE 'web%'), mapKeys(attributes), mapValues(attributes))",
+            ]
+        );
+        // A row without one reads as '', which no index holds.
+        for none in [
+            json!({ "tier": "" }),
+            json!({ "tier": { "_type": "Includes", "value": ["", "gold"] } }),
+        ] {
+            let clauses = attribute_clauses(none.as_object()).unwrap_or_default();
+            assert!(!clauses.concat().contains("indexHint"), "{clauses:?}");
+        }
     }
 }

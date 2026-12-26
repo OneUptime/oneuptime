@@ -250,6 +250,38 @@ async fn a_metric_is_read_by_the_value_of_an_attribute() -> TestResult {
     Ok(())
 }
 
+/// A chart by an attribute that the data points do not have themselves has a line for each value
+/// of it that their resources send, and a filter on it takes the points of one.
+#[tokio::test]
+async fn a_metric_is_read_by_an_attribute_of_its_resource() -> TestResult {
+    let (_db, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let gauge = |seconds: i64, attributes: Value, value: f64| {
+        point("cpu.time", seconds, attributes, json!({ "value": value }))
+    };
+    let points = [
+        gauge(10, json!({ "resource.region": "eu" }), 2.0)?,
+        gauge(20, json!({ "resource.region": "us" }), 4.0)?,
+        // What the point says itself comes first.
+        gauge(30, json!({ "region": "us", "resource.region": "eu" }), 6.0)?,
+    ];
+    client
+        .insert_json_each_row_bytes("MetricItemV3", points.concat().as_bytes())
+        .await?;
+
+    // Of the points, and of the samples that a percentile is read from.
+    for aggregation_type in [AggregationType::Max, AggregationType::P99] {
+        let mut request = by_region("cpu.time", aggregation_type)?;
+        let (lines, _) = series(&rows(&client, &request, "Gauge").await?);
+        assert_eq!(lines, ["eu 00 2", "us 00 6"], "{aggregation_type:?}");
+        request
+            .query
+            .insert("attributes".to_owned(), json!({ "region": "eu" }));
+        let (lines, _) = series(&rows(&client, &request, "Gauge").await?);
+        assert_eq!(lines, ["eu 00 2"], "{aggregation_type:?}");
+    }
+    Ok(())
+}
+
 /// A percentile of a histogram that Prometheus sent bucket by bucket is that of the same histogram
 /// sent whole, and there is none of requests that nobody sent. What else has the name of such
 /// buckets is read as under any other name.

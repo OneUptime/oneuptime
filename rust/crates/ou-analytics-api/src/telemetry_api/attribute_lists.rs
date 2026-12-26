@@ -291,17 +291,13 @@ impl<'a> ListedRows<'a> {
             start_ms: window.start_ms.max(window.end_ms - MAX_VALUES_WINDOW_MS),
             ..window
         };
-        let append_value = |stmt: &mut Statement| {
-            stmt.push_sql("attributes[");
-            stmt.push_text_param(attribute, ParamOptions::plain());
-            stmt.push_sql("]");
-        };
+        let value = attribute_value(attribute);
         let append_wanted = |stmt: &mut Statement| {
             append_dashboard_resource_scope_filter(stmt, resource_scope);
             stmt.push_sql(" AND ");
-            append_value(stmt);
+            stmt.append(&value);
             stmt.push_sql(" != '' AND lengthUTF8(");
-            append_value(stmt);
+            stmt.append(&value);
             stmt.push_sql(&format!(") <= {MAX_SUGGESTED_ATTRIBUTE_VALUE_LENGTH}"));
             if !search.is_empty() {
                 stmt.push_sql(" AND ");
@@ -311,7 +307,7 @@ impl<'a> ListedRows<'a> {
         let statement = || {
             let mut stmt = Statement::from_sql("SELECT DISTINCT ");
             if let Some(name) = self.measurement() {
-                append_value(&mut stmt);
+                stmt.append(&value);
                 stmt.push_sql(" AS attributeValue FROM ");
                 self.append_measurements_to(&mut stmt, name, "attributes", window);
                 append_wanted(&mut stmt);
@@ -322,7 +318,7 @@ impl<'a> ListedRows<'a> {
                 // may.
                 window.append_newest_first(&mut stmt, self.sorted_by(), |stmt, part, parts| {
                     stmt.push_sql("SELECT ");
-                    append_value(stmt);
+                    stmt.append(&value);
                     stmt.push_sql(" AS attributeValue FROM ");
                     self.append_to(stmt, part);
                     stmt.push_sql(" AND ");
