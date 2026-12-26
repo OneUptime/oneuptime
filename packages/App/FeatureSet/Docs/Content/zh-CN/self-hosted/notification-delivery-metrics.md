@@ -139,9 +139,9 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `sip_voice_gateway` | `answered`、`not_answered`、`failed` | 直到 SIP 语音网关报告状态 |
 | `push` | `expo`、`push_relay` | `delivered`、`undelivered`、`failed` | 不计时：回执只说明 Apple 或 Google 是否接收了推送，不说明何时 |
 | `whatsapp` | `meta_whatsapp` | `delivered`、`failed` | 直到 Meta 报告状态 |
-| `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered` | 直到邮件服务报告状态 |
+| `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered`、`failed` | 直到邮件服务报告状态 |
 
-响铃无人接、占线或被拒接的电话为 `not_answered`。发给已不存在的应用的推送为 `undelivered`，已读的 WhatsApp 消息算作已投递，永久退信的电子邮件为 `undelivered`。被标记为垃圾邮件的电子邮件只计入投诉率：它已经到达。只有通过项目自己的短信和电话提供商发送的短信和电话，`notification.provider.config` 才为 `project`。
+响铃无人接、占线或被拒接的电话为 `not_answered`。发给已不存在的应用的推送为 `undelivered`，已读的 WhatsApp 消息算作已投递，永久退信的电子邮件为 `undelivered`。邮件服务没有发送的电子邮件，或已停止尝试投递的电子邮件，为 `failed`。被标记为垃圾邮件的电子邮件只计入投诉率：它已经到达。只有通过项目自己的短信和电话提供商发送的短信和电话，`notification.provider.config` 才为 `project`。
 
 只有在提供商能够报告的地方才会收到状态：
 

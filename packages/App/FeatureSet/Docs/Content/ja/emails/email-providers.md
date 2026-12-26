@@ -242,17 +242,17 @@ OneUptime は起動時に変数を読み取ります。数値ではないポー�
 - オンコールの呼び出しで送ったメールがバウンスすると、その呼び出しは未配信として記録されます。オンコールポリシーはそのとき次のレベルをすぐに呼び出せるようになり、最近の呼び出しがバウンスしたアドレスは、その人に届くものとして数えられなくなります。[レベルが人を呼び出す仕組み](/docs/on-call/escalation-rules#レベルが人を呼び出す仕組み) を参照してください。
 - **設定 > 通知 > メール** の **バウンスと迷惑メールの報告** カードには、過去 24 時間のバウンス率と苦情率が表示されます。OneUptime のヘルスは、Amazon SES がアカウントを審査する率である、苦情率が 0.1% を超えたときか、バウンス率が 5% (バウンスが五件以上) に達したときに警告し、SES がアカウントを一時停止してすべてのメールが失敗するおそれのある 0.5% と 10% では、直すよう求めます。
 
-読み取るのはサーバー自身のメールサービスだけです。プロジェクト独自のメールサーバーや Microsoft Graph を通して送ったメールと、これを設定する前に送ったメールは、 **成功** のままです。メールボックスがいっぱいのときなどのソフトバウンスは読み取りません: メールサービスが再試行します。
+読み取るのはサーバー自身のメールサービスだけです。プロジェクト独自のメールサーバーや Microsoft Graph を通して送ったメールと、これを設定する前に送ったメールは、 **成功** のままです。メールサービスが送信しなかったメールや、配信の試行をやめたメール (メールボックスがいっぱい、宛先がサービスの抑制リストにあるなど) は、サービスが示した理由とともに **エラー** に変わります。バウンスではなく未配信として数えられ、そのオンコールの呼び出しも未配信として記録されます。メールサービスが試行を続けている間は、何も変わりません。
 
 設定するには、カードの **イベントの URL** からメールサービスのアドレス (たとえば `https://oneuptime.example.com/api/notification/email/events/sendgrid`) をコピーしてから、次のようにします:
 
 | メールサービス | メールサービス側で | **メールイベントを編集** で保存するもの |
 | --- | --- | --- |
-| Amazon SES | SNS トピックを作成し、ID または構成セットのバウンス、苦情、配信の通知をそこに送ります。先にその ARN をここに保存してから、HTTPS でアドレスをトピックにサブスクライブします: OneUptime がサブスクリプションを確認します。 | トピックの ARN を **Amazon SNS トピックの ARN** に。 |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: アドレスを Post URL にして Delivered、Bounced、Spam Reports を選び、 **Signed Event Webhook Requests** をオンにします。 | SendGrid が表示する **Verification Key**。 |
+| Amazon SES | SNS トピックを作成し、ID または構成セットのバウンス、苦情、配信の通知をそこに送ります。構成セットでは **Rejects** も選びます。先にその ARN をここに保存してから、HTTPS でアドレスをトピックにサブスクライブします: OneUptime がサブスクリプションを確認します。 | トピックの ARN を **Amazon SNS トピックの ARN** に。 |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: アドレスを Post URL にして Delivered、Bounced、Dropped、Spam Reports を選び、 **Signed Event Webhook Requests** をオンにします。 | SendGrid が表示する **Verification Key**。 |
 | Mailgun | **Sending > Webhooks**: Delivered Messages、Permanent Failure、Spam Complaints にアドレスを設定します。 | **HTTP webhook signing key**。 |
 | Postmark | サーバーの **Webhooks**: 独自のユーザー名とパスワードを含めたアドレス (たとえば `https://name:password@oneuptime.example.com/...`) を、Delivery、Bounce、Spam Complaint に設定します。 | 同じユーザー名とパスワード。 |
-| Resend | **Webhooks**: `email.delivered`、`email.bounced`、`email.complained` にアドレスを設定します。 | `whsec_` で始まる、Webhook の **Signing Secret**。 |
+| Resend | **Webhooks**: `email.delivered`、`email.bounced`、`email.suppressed`、`email.failed`、`email.complained` にアドレスを設定します。 | `whsec_` で始まる、Webhook の **Signing Secret**。 |
 
 保存した内容で署名されていないイベントは拒否され、何も保存していないメールサービスのイベントもすべて拒否されます: その理由は、サーバーのログに一分に一回記録されます。Mailgun の署名キー、Resend の署名シークレット、Postmark のパスワードは暗号化して保存されます。SendGrid の検証キーは公開鍵で、トピックの ARN はシークレットではありません。
 

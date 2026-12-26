@@ -202,18 +202,22 @@ fn meta_words(code: Option<String>, words: String) -> String {
 }
 
 /// What an event of the mail service says of the server's email (`EmailEventRecorder`): a bounce is
-/// its recipient's, with what their mail server answered. None for an email marked as spam, which
-/// arrived. The email was `to` this address.
+/// its recipient's, with what their mail server answered, and so is an email held back because the
+/// service no longer writes to them. None for one marked as spam, which arrived, and for one that
+/// the service gave up, which says nothing for good of the address, or of the server. The email was
+/// `to` this address.
 pub(crate) fn email_report(event: &EmailEvent, to: Option<&str>) -> Option<ServerDeliveryReport> {
     let channel = ServerSendingChannel::Email;
     let said = match event.kind {
         EmailDeliveryEventKind::Delivered => ServerDeliveryReport::delivered(channel),
-        EmailDeliveryEventKind::Bounced => ServerDeliveryReport::not_delivered(
-            channel,
-            DeliveryFailureKind::Recipient,
-            event.bounce_words(),
-        ),
-        EmailDeliveryEventKind::Spam => return None,
+        EmailDeliveryEventKind::Bounced | EmailDeliveryEventKind::HeldBack => {
+            ServerDeliveryReport::not_delivered(
+                channel,
+                DeliveryFailureKind::Recipient,
+                event.failure_words(),
+            )
+        }
+        EmailDeliveryEventKind::GivenUp | EmailDeliveryEventKind::Spam => return None,
     };
     Some(ServerDeliveryReport {
         recipient: to.map(str::to_owned),
@@ -464,15 +468,16 @@ mod tests {
 
     #[test]
     fn a_bounce_is_kept_with_its_recipient_and_spam_says_nothing() {
-        let told = |kind: &str| {
+        let told_of = |record: &str, kind: &str| {
             let posted = json!({
-                "RecordType": kind, "Type": "HardBounce", "Email": "ada@example.com",
+                "RecordType": record, "Type": kind, "Email": "ada@example.com",
                 "Details": "550 5.1.1 No such user",
             });
             let events = email_events::read(DeliveryProvider::Postmark, &posted);
-            assert_eq!(events.len(), 1, "{kind}");
+            assert_eq!(events.len(), 1, "{record} {kind}");
             email_report(&events[0], events[0].recipient.as_deref())
         };
+        let told = |record: &str| told_of(record, "HardBounce");
         let bounced = told("Bounce");
         let bounced = bounced.as_ref();
         let why = "The recipient's mail server refused the email for good: 550 5.1.1 No such user";
@@ -481,6 +486,13 @@ mod tests {
         assert_eq!(recipient, Some("ada@example.com"));
         assert!(told("Delivery").is_some_and(|report| report.failure.is_none()));
         assert_eq!(told("SpamComplaint"), None);
+
+        // An address that the service no longer writes to is not reached either. What it gave up
+        // may arrive there the next time.
+        let held_back = told_of("Bounce", "ManuallyDeactivated");
+        let why = "Postmark did not deliver the email: 550 5.1.1 No such user";
+        assert_eq!(held_back.as_ref().and_then(failure), Some((Recipient, why)));
+        assert_eq!(told_of("Bounce", "SoftBounce"), None);
     }
 
     fn push(phone: Option<&str>, sent_at: i64, code: Option<&str>) -> PushReceiptRead {

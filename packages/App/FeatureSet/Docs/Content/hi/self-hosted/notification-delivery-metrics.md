@@ -139,9 +139,9 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | जब तक SIP वॉइस गेटवे स्थिति न बताए |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | मापा नहीं जाता: रसीद बताती है कि Apple या Google ने पुश लिया या नहीं, कब यह नहीं |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | जब तक Meta स्थिति न बताए |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | जब तक मेल सेवा न बताए |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | जब तक मेल सेवा न बताए |
 
-जो कॉल बजकर रह गई, व्यस्त थी या अस्वीकार हुई, वह `not_answered` है। जो ऐप अब मौजूद नहीं, उसे भेजा पुश `undelivered` है, पढ़ा गया WhatsApp संदेश डिलीवर गिना जाता है, और जो ईमेल हमेशा के लिए बाउंस हुआ, वह `undelivered` है। स्पैम चिह्नित ईमेल केवल शिकायत दर के लिए गिना जाता है: वह पहुँच गया था। `notification.provider.config` केवल किसी प्रोजेक्ट के अपने SMS और कॉल प्रदाता पर SMS और कॉल के लिए `project` होता है।
+जो कॉल बजकर रह गई, व्यस्त थी या अस्वीकार हुई, वह `not_answered` है। जो ऐप अब मौजूद नहीं, उसे भेजा पुश `undelivered` है, पढ़ा गया WhatsApp संदेश डिलीवर गिना जाता है, और जो ईमेल हमेशा के लिए बाउंस हुआ, वह `undelivered` है। जो ईमेल मेल सेवा ने भेजा ही नहीं, या जिसे डिलीवर करने की कोशिश उसने छोड़ दी, वह `failed` है। स्पैम चिह्नित ईमेल केवल शिकायत दर के लिए गिना जाता है: वह पहुँच गया था। `notification.provider.config` केवल किसी प्रोजेक्ट के अपने SMS और कॉल प्रदाता पर SMS और कॉल के लिए `project` होता है।
 
 स्थितियाँ सिर्फ़ वहीं आती हैं जहाँ प्रदाता उन्हें बता सकता है:
 

@@ -242,17 +242,17 @@ OneUptime은 시작할 때 변수를 읽습니다. 숫자가 아닌 포트나 �
 - 온콜 호출로 보낸 이메일이 반송되면 그 호출은 전달되지 않은 것으로 기록됩니다. 그러면 온콜 정책이 다음 단계를 바로 호출할 수 있고, 마지막 호출이 반송된 주소는 더 이상 그 사람에게 닿는 것으로 치지 않습니다. [단계가 사람을 호출하는 방식](/docs/on-call/escalation-rules#단계가-사람을-호출하는-방식)을 참고하세요.
 - **설정 > 알림 > 이메일** 의 **반송 및 스팸 신고** 카드에는 지난 24시간의 반송률과 신고율이 표시됩니다. OneUptime 상태는 Amazon SES가 계정을 검토하는 비율인 신고율 0.1% 초과나 반송률 5%(반송 5건 이상)에서 경고하고, SES가 계정을 일시 중지해 모든 이메일이 실패할 수 있는 0.5%와 10%에서는 고치라고 알려 줍니다.
 
-서버 자체의 메일 서비스만 읽습니다. 프로젝트 자체의 메일 서버나 Microsoft Graph를 통해 보냈거나, 이 설정을 하기 전에 보낸 이메일은 **성공** 으로 남습니다. 메일함이 가득 찬 경우 같은 일시적 반송은 읽지 않습니다. 메일 서비스가 다시 시도하기 때문입니다.
+서버 자체의 메일 서비스만 읽습니다. 프로젝트 자체의 메일 서버나 Microsoft Graph를 통해 보냈거나, 이 설정을 하기 전에 보낸 이메일은 **성공** 으로 남습니다. 메일 서비스가 보내지 않았거나 전달 시도를 그만둔 이메일(메일함이 가득 찼거나 주소가 서비스의 발송 제외 목록에 있는 경우)은 서비스가 알려 준 이유와 함께 **오류** 로 바뀝니다. 반송이 아니라 전달되지 않은 이메일로 세며, 그 온콜 호출도 전달되지 않은 것으로 기록됩니다. 메일 서비스가 아직 시도하는 동안에는 아무것도 바뀌지 않습니다.
 
 설정하려면 카드의 **이벤트 URL** 에서 `https://oneuptime.example.com/api/notification/email/events/sendgrid` 같은 메일 서비스의 주소를 복사한 다음:
 
 | 메일 서비스 | 메일 서비스에서 할 일 | **이메일 이벤트 편집** 에 저장할 것 |
 | --- | --- | --- |
-| Amazon SES | SNS 주제를 만들고, 자격 증명이나 구성 세트의 반송, 신고, 전달 알림을 그 주제로 보내세요. 먼저 여기에 주제의 ARN을 저장한 다음, HTTPS로 주소를 주제에 구독하세요. OneUptime이 구독을 확인합니다. | **Amazon SNS 주제 ARN** 에 넣는 주제의 ARN. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: 주소를 Post URL로 넣고 Delivered, Bounced, Spam Reports를 고른 뒤 **Signed Event Webhook Requests** 를 켜세요. | SendGrid가 보여 주는 **Verification Key**. |
+| Amazon SES | SNS 주제를 만들고, 자격 증명이나 구성 세트의 반송, 신고, 전달 알림을 그 주제로 보내세요. 구성 세트에서는 **Rejects** 도 고르세요. 먼저 여기에 주제의 ARN을 저장한 다음, HTTPS로 주소를 주제에 구독하세요. OneUptime이 구독을 확인합니다. | **Amazon SNS 주제 ARN** 에 넣는 주제의 ARN. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: 주소를 Post URL로 넣고 Delivered, Bounced, Dropped, Spam Reports를 고른 뒤 **Signed Event Webhook Requests** 를 켜세요. | SendGrid가 보여 주는 **Verification Key**. |
 | Mailgun | **Sending > Webhooks**: Delivered Messages, Permanent Failure, Spam Complaints에 주소를 넣으세요. | **HTTP webhook signing key**. |
 | Postmark | 서버의 **Webhooks**: Delivery, Bounce, Spam Complaint에 `https://name:password@oneuptime.example.com/...`처럼 직접 정한 사용자 이름과 비밀번호를 넣은 주소를 넣으세요. | 같은 사용자 이름과 비밀번호. |
-| Resend | **Webhooks**: `email.delivered`, `email.bounced`, `email.complained`에 주소를 넣으세요. | `whsec_`로 시작하는 웹훅의 **Signing Secret**. |
+| Resend | **Webhooks**: `email.delivered`, `email.bounced`, `email.suppressed`, `email.failed`, `email.complained`에 주소를 넣으세요. | `whsec_`로 시작하는 웹훅의 **Signing Secret**. |
 
 저장한 값으로 서명되지 않은 이벤트는 거부되며, 아무것도 저장하지 않은 메일 서비스의 이벤트도 모두 거부됩니다. 서버 로그에 1분에 한 번 그 이유가 나옵니다. Mailgun의 서명 키, Resend의 서명 시크릿, Postmark 비밀번호는 암호화되어 저장됩니다. SendGrid의 확인 키는 공개 키이고, 주제의 ARN은 비밀이 아닙니다.
 

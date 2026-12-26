@@ -101,7 +101,7 @@ Telegram reports nothing after it takes a message, so a Telegram message's **Sen
 
 These tabs say **Success** or **Error**, and an email can say more, as below. **Success** means the mail server accepted the email, the push service accepted the notification, the webhook's address answered that it took the request, or the workspace did what was asked, and a push notification changes to **Error** if the push service reports later that it was not delivered.
 
-Where the server reads its mail service's bounces and spam complaints (see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints)), an email sent through the server's own settings moves on from **Success**: to **Delivered** once the recipient's mail server takes it, to **Bounced** if that server refused it for good, or to **Marked as Spam** if the recipient marked it so. Elsewhere, and for an email sent through your project's own mail server, **Success** is its last status.
+Where the server reads its mail service's bounces and spam complaints (see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints)), an email sent through the server's own settings moves on from **Success**: to **Delivered** once the recipient's mail server takes it, to **Bounced** if that server refused it for good, or to **Marked as Spam** if the recipient marked it so. An email that the mail service did not send, or stopped trying to deliver, moves on to **Error**. Elsewhere, and for an email sent through your project's own mail server, **Success** is its last status.
 
 **View Status Message** says why a message is **Error** or **Bounced**, as **Reason** does on the **Workspace** tab.
 

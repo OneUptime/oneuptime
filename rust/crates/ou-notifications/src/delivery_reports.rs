@@ -233,12 +233,16 @@ pub fn email_event_provider(route: &str) -> DeliveryProvider {
 
 /// How the mail service said an email ended, as OneUptime Health counts it
 /// (`EmailEventRecorder.count`): delivered, bounced for good (never arrived, with the reply
-/// code), or marked as spam (a complaint: it arrived, and has no final status of its own).
-/// `message` is the email's log.
+/// code), not delivered by the mail service itself (which failed, and is no bounce), or marked as
+/// spam (a complaint: it arrived, and has no final status of its own). `message` is the email's
+/// log.
 pub fn count_email_event(event: &EmailEvent, message: ReportedMessage<'_>) {
     let status = match event.kind {
         EmailDeliveryEventKind::Delivered => DeliveryStatus::Delivered,
         EmailDeliveryEventKind::Bounced => DeliveryStatus::Undelivered,
+        EmailDeliveryEventKind::HeldBack | EmailDeliveryEventKind::GivenUp => {
+            DeliveryStatus::Failed
+        }
         EmailDeliveryEventKind::Spam => {
             count_complaint(
                 DeliveryChannel::Email,

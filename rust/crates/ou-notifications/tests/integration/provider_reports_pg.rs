@@ -907,7 +907,7 @@ async fn a_bounce_says_which_address_the_servers_email_does_not_reach() -> TestR
 
 /// The project reads in the log of an email who said that it arrived, and why it did not. What
 /// Postmark tries again, an out-of-office answer and what is said of another address leave the
-/// log and its page as they were.
+/// log and its page as they were, and so does what Postmark gave up after the email arrived.
 #[tokio::test]
 async fn the_log_of_an_email_says_what_became_of_it() -> TestResult {
     let Some(installation) = Installation::new().await? else {
@@ -941,12 +941,6 @@ async fn the_log_of_an_email_says_what_became_of_it() -> TestResult {
             false,
         ),
         (
-            bounce("SoftBounce", ada),
-            "Success",
-            EMAIL_SENT_STATUS_MESSAGE,
-            false,
-        ),
-        (
             bounce("Transient", ada),
             "Success",
             EMAIL_SENT_STATUS_MESSAGE,
@@ -960,6 +954,7 @@ async fn the_log_of_an_email_says_what_became_of_it() -> TestResult {
         ),
         (delivery, "Delivered", arrived, false),
         (bounce("AutoResponder", ada), "Delivered", arrived, false),
+        (bounce("SoftBounce", ada), "Delivered", arrived, false),
         (
             bounce("HardBounce", "ADA@example.com"),
             "Bounced",
@@ -982,8 +977,54 @@ async fn the_log_of_an_email_says_what_became_of_it() -> TestResult {
     Ok(())
 }
 
+/// An email that its mail service took and did not deliver itself, or gave up, is no success and no
+/// bounce: its log says why, and its page says that the email did not arrive.
+#[tokio::test]
+async fn an_email_its_mail_service_did_not_deliver_says_so_in_its_log_and_on_its_page() -> TestResult
+{
+    let Some(installation) = Installation::new().await? else {
+        return Ok(());
+    };
+    for (kind, details, log_says, page_says) in [
+        (
+            "SoftBounce",
+            "smtp;452 4.2.2 Mailbox full",
+            "Postmark did not deliver the email: smtp;452 4.2.2 Mailbox full",
+            "Delivery status: Undelivered. Provider error code: 4.2.2. Provider error: smtp;452 \
+             4.2.2 Mailbox full.",
+        ),
+        (
+            "ManuallyDeactivated",
+            "The address is on the list.",
+            "Postmark did not deliver the email: The address is on the list.",
+            "Delivery status: Undelivered. Provider error: The address is on the list.",
+        ),
+    ] {
+        let [project, user, page] = std::array::from_fn(|_| Uuid::new_v4());
+        seed_page(&installation.pool, project, user, page).await?;
+        let log = installation
+            .emailed(project, kind, Some(page), None)
+            .await?;
+        let event = json!({
+            "RecordType": "Bounce", "Type": kind, "MessageID": kind, "Details": details,
+            "Email": format!("{kind}@example.com"),
+        });
+        // Postmark says again what was not answered in time.
+        for _ in 0..2 {
+            let answer = installation.hears_from_postmark(event.clone()).await?;
+            assert_eq!(answer, StatusCode::OK, "{event}");
+            let says = installation.says_of_email(log, page).await?;
+            let expected =
+                [log_says, page_says].map(|said| (Some("Error".to_owned()), Some(said.to_owned())));
+            assert_eq!(says, expected, "{kind}");
+        }
+    }
+    Ok(())
+}
+
 /// OneUptime Health > Delivery counts what became of an email once, by whose mail server it went
-/// out through: one without a log, such as an invitation, is the server's own.
+/// out through: one without a log, such as an invitation, is the server's own. One that its mail
+/// service gave up is none of the bounces.
 #[tokio::test]
 async fn what_became_of_an_email_is_counted_with_its_log_and_without() -> TestResult {
     let Some(installation) = Installation::new().await? else {
@@ -1012,6 +1053,7 @@ async fn what_became_of_an_email_is_counted_with_its_log_and_without() -> TestRe
         bounce("HardBounce", "theirs"),
         bounce("HardBounce", "invited"),
         bounce("AutoResponder", "away"),
+        bounce("SoftBounce", "full"),
         json!({ "RecordType": "Delivery", "MessageID": "a", "Recipient": "ada@example.com" }),
         json!({ "RecordType": "SpamComplaint", "MessageID": "b", "Email": "bob@example.com" }),
     ] {
@@ -1021,12 +1063,13 @@ async fn what_became_of_an_email_is_counted_with_its_log_and_without() -> TestRe
             assert_eq!(answer, StatusCode::OK, "{event}");
         }
     }
-    let read = ledger.counted(5).await?;
+    let read = ledger.counted(6).await?;
     let counted = counted_fields(&read);
     let expected = [
         "email|project|0|undelivered|smtp:550",
         "email|server|0|complained|",
         "email|server|0|delivered|",
+        "email|server|0|given_up|smtp:550",
         "email|server|0|undelivered|smtp:550",
         "email|server|1|undelivered|smtp:550",
     ];

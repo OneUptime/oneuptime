@@ -139,9 +139,9 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `sip_voice_gateway` | `answered`، `not_answered`، `failed` | تا وقتی درگاه صوتی SIP وضعیت را گزارش کند |
 | `push` | `expo`، `push_relay` | `delivered`، `undelivered`، `failed` | زمان‌سنجی نمی‌شود: رسید می‌گوید آیا Apple یا Google پوش را گرفت، نه اینکه چه زمانی |
 | `whatsapp` | `meta_whatsapp` | `delivered`، `failed` | تا وقتی Meta وضعیت را گزارش کند |
-| `email` | `amazon_ses`، `mailgun`، `postmark`، `resend`، `sendgrid` | `delivered`، `undelivered` | تا وقتی سرویس ایمیل آن را گزارش کند |
+| `email` | `amazon_ses`، `mailgun`، `postmark`، `resend`، `sendgrid` | `delivered`، `undelivered`، `failed` | تا وقتی سرویس ایمیل آن را گزارش کند |
 
-تماسی که زنگ خورد و بی‌پاسخ ماند، اشغال بود یا رد شد `not_answered` است. پوشی به برنامه‌ای که دیگر نیست `undelivered` است، پیامی در WhatsApp که خوانده شد تحویل‌شده به شمار می‌آید، و ایمیلی که برای همیشه برگشت خورد `undelivered` است. ایمیلی که به‌عنوان هرزنامه علامت خورد فقط برای نرخ شکایت شمرده می‌شود: رسیده است. `notification.provider.config` فقط برای پیامک و تماس‌هایی که از ارائه‌دهندهٔ پیامک و تماس خود یک پروژه فرستاده می‌شوند `project` است.
+تماسی که زنگ خورد و بی‌پاسخ ماند، اشغال بود یا رد شد `not_answered` است. پوشی به برنامه‌ای که دیگر نیست `undelivered` است، پیامی در WhatsApp که خوانده شد تحویل‌شده به شمار می‌آید، و ایمیلی که برای همیشه برگشت خورد `undelivered` است. ایمیلی که سرویس ایمیل نفرستاد، یا از تلاش برای تحویل آن دست کشید، `failed` است. ایمیلی که به‌عنوان هرزنامه علامت خورد فقط برای نرخ شکایت شمرده می‌شود: رسیده است. `notification.provider.config` فقط برای پیامک و تماس‌هایی که از ارائه‌دهندهٔ پیامک و تماس خود یک پروژه فرستاده می‌شوند `project` است.
 
 وضعیت‌ها فقط جایی می‌رسند که ارائه‌دهنده بتواند آن‌ها را گزارش کند:
 

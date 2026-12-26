@@ -242,17 +242,17 @@ OneUptime 在啟動時讀取這些變數。如果其中有錯誤，例如不是�
 - 待命呼叫的電子郵件被退信時，該呼叫會被記錄為未送達：待命策略接著可以立即呼叫下一級，而最近幾次呼叫都被退信的地址不再算作能聯絡到此人。請參閱 [各級別如何呼叫人員](/docs/on-call/escalation-rules#各級別如何呼叫人員)。
 - **設定 > 通知 > 電子郵件** 上的 **退信與垃圾郵件投訴** 卡片會顯示過去 24 小時的退信率和投訴率。投訴率超過 0.1% 或退信率達到 5%（至少五封退信）時，OneUptime 健康狀態會發出警告，這是 Amazon SES 審查帳戶的比率；達到 0.5% 和 10% 時則會要求修正，因為在這兩個比率下 SES 可能會暫停該帳戶，屆時每封郵件都會失敗。
 
-只會讀取伺服器自己的郵件服務。透過專案自己的郵件伺服器、透過 Microsoft Graph，或在完成此設定之前傳送的郵件，會維持 **成功**。軟退信（例如信箱已滿）不會被讀取：郵件服務會再試一次。
+只會讀取伺服器自己的郵件服務。透過專案自己的郵件伺服器、透過 Microsoft Graph，或在完成此設定之前傳送的郵件，會維持 **成功**。郵件服務沒有傳送的郵件，或已停止嘗試傳遞的郵件（例如信箱已滿，或地址在其禁止傳送清單中），會變為 **錯誤**，並附上該服務提供的原因。它算作未送達，而不算作退信，其待命呼叫也會被記錄為未送達。郵件服務仍在嘗試期間，一切維持不變。
 
 設定時，請從卡片上的 **事件 URL** 複製該郵件服務的地址，例如 `https://oneuptime.example.com/api/notification/email/events/sendgrid`，然後：
 
 | 郵件服務 | 在郵件服務中 | 在 **編輯電子郵件事件** 下儲存 |
 | --- | --- | --- |
-| Amazon SES | 建立一個 SNS 主題，並將身分或組態集的退信、投訴和傳遞通知傳送到該主題。先在這裡儲存它的 ARN，然後透過 HTTPS 將該地址訂閱到主題：OneUptime 會確認訂閱。 | 主題的 ARN，填入 **Amazon SNS 主題 ARN**。 |
-| SendGrid | **Settings > Mail Settings > Event Webhook**：以該地址作為 Post URL，勾選 Delivered、Bounced 和 Spam Reports，並開啟 **Signed Event Webhook Requests**。 | SendGrid 顯示的 **Verification Key**。 |
+| Amazon SES | 建立一個 SNS 主題，並將身分或組態集的退信、投訴和傳遞通知傳送到該主題。使用組態集時，也請選擇 **Rejects**。先在這裡儲存它的 ARN，然後透過 HTTPS 將該地址訂閱到主題：OneUptime 會確認訂閱。 | 主題的 ARN，填入 **Amazon SNS 主題 ARN**。 |
+| SendGrid | **Settings > Mail Settings > Event Webhook**：以該地址作為 Post URL，勾選 Delivered、Bounced、Dropped 和 Spam Reports，並開啟 **Signed Event Webhook Requests**。 | SendGrid 顯示的 **Verification Key**。 |
 | Mailgun | **Sending > Webhooks**：將該地址用於 Delivered Messages、Permanent Failure 和 Spam Complaints。 | **HTTP webhook signing key**。 |
 | Postmark | 該 Postmark 伺服器的 **Webhooks**：在地址中放入你自己的使用者名稱和密碼，例如 `https://name:password@oneuptime.example.com/...`，用於 Delivery、Bounce 和 Spam Complaint。 | 相同的使用者名稱和密碼。 |
-| Resend | **Webhooks**：該地址，用於 `email.delivered`、`email.bounced` 和 `email.complained`。 | 該 webhook 的 **Signing Secret**，以 `whsec_` 開頭。 |
+| Resend | **Webhooks**：該地址，用於 `email.delivered`、`email.bounced`、`email.suppressed`、`email.failed` 和 `email.complained`。 | 該 webhook 的 **Signing Secret**，以 `whsec_` 開頭。 |
 
 未以你儲存的內容簽署的事件會被拒絕，未儲存任何內容的郵件服務所傳來的每個事件也會被拒絕：伺服器記錄會說明原因，每分鐘一次。Mailgun 的簽署金鑰、Resend 的簽署密鑰和 Postmark 密碼會加密儲存。SendGrid 的驗證金鑰是公開金鑰，主題的 ARN 也不是機密。
 

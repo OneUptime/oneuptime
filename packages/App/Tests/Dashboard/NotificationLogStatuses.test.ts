@@ -424,7 +424,7 @@ describe("every other log", () => {
       PillTone.Success,
     );
     expect(explanationOf(NotificationLogKind.Email, MailStatus.Success)).toBe(
-      "The mail server accepted the email. Where the server reads its mail service's events, it moves to Delivered, Bounced or Marked as Spam; otherwise this is its last status.",
+      "The mail server accepted the email. Where the server reads its mail service's events, it moves to Delivered, Bounced, Marked as Spam or Error; otherwise this is its last status.",
     );
   });
 
@@ -447,6 +447,15 @@ describe("every other log", () => {
     // It arrived: not a failure, but worth a look.
     expect(toneOf(NotificationLogKind.Email, MailStatus.Complained)).toBe(
       PillTone.Warning,
+    );
+  });
+
+  test("email: Error is one that was not sent, or that the mail service did not deliver", () => {
+    expect(toneOf(NotificationLogKind.Email, MailStatus.Error)).toBe(
+      PillTone.Danger,
+    );
+    expect(explanationOf(NotificationLogKind.Email, MailStatus.Error)).toBe(
+      "The email was not delivered. View Status Message says why.",
     );
   });
 

@@ -1,8 +1,9 @@
 //! What a mail service says became of the emails it took, read from the events it posts (Node's
-//! `EmailEventReader`): the recipient's mail server took one, or refused it for good, or the
-//! recipient marked it as spam.
+//! `EmailEventReader`): the recipient's mail server took one, or refused it for good, the service
+//! itself did not send it or stopped trying to, or the recipient marked it as spam.
 //!
-//! Every other event is left out. A bounce that is not for good is one of them: the mail service
+//! A bounce is what the recipient's mail server refused for good, and nothing else: mail services
+//! hold an account to the share of those. Every event that ends nothing is left out: the service
 //! tries again, or the email arrived and the "bounce" is an out-of-office answer. The signature of
 //! an event is checked before.
 
@@ -19,7 +20,7 @@ use crate::email_log::{
     clip_text, js_length, to_email_status_message, EMAIL_DELIVERY_NOT_TRACKED,
     EMAIL_DELIVERY_NOT_TRACKED_IN_SHORT, MAX_EMAIL_STATUS_MESSAGE_LENGTH,
 };
-use crate::router::EmailDeliveryEventKind::{self, Bounced, Delivered, Spam};
+use crate::router::EmailDeliveryEventKind::{self, Bounced, Delivered, GivenUp, HeldBack, Spam};
 
 /// How many events of one post are read: SendGrid posts them in batches.
 const MOST_EVENTS: usize = 1_000;
@@ -37,11 +38,12 @@ pub struct EmailEvent {
     pub message_ids: Vec<String>,
     /// Who it was for.
     pub recipient: Option<String>,
-    /// What the recipient's mail server answered. None for an email that arrived.
+    /// What the recipient's mail server answered, or why the service did not send it. None for an
+    /// email that arrived.
     pub answer: Option<String>,
     /// The status that this answer gives: "5.1.1", else "550".
     pub code: Option<String>,
-    /// Its reply code alone, by which bounces are counted: "550".
+    /// Its reply code alone, by which failures are counted: "550".
     pub reply_code: Option<String>,
     /// When it happened.
     pub at: Option<DateTime<Utc>>,
@@ -113,12 +115,33 @@ fn time(said: &Value, place: &str) -> Option<DateTime<Utc>> {
     }
 }
 
-/// An event of SendGrid's Event Webhook. A bounce that it calls "blocked" is a soft one.
+/// Why SendGrid drops an email to an address that is on one of the account's lists: it bounced
+/// before, is no address, or does not want the account's emails.
+const DROPPED_FOR_THE_ADDRESS: [&str; 4] = [
+    "Bounced Address",
+    "Invalid",
+    "Spam Reporting Address",
+    "Unsubscribed Address",
+];
+
+/// An event of SendGrid's Event Webhook. A bounce that it calls "blocked" is of the email and not
+/// of its address, or of one that it tried for three days. It "drops" what it does not send.
 fn of_sendgrid(event: &Value) -> Option<Written> {
     let said = |place: &str| text(event, place);
-    let kind = match said("/event")?.as_str() {
+    let reason = said("/reason");
+    let is_for_the_address = || {
+        let reason = reason.as_deref().unwrap_or_default();
+        let mut listed = DROPPED_FOR_THE_ADDRESS.iter();
+        listed.any(|listed| listed.eq_ignore_ascii_case(reason))
+    };
+    let what = said("/event")?;
+    let is_dropped = what == "dropped";
+    let kind = match what.as_str() {
         "delivered" => Delivered,
-        "bounce" if said("/type").as_deref() != Some("blocked") => Bounced,
+        "bounce" if said("/type").as_deref() == Some("blocked") => GivenUp,
+        "bounce" => Bounced,
+        "dropped" if is_for_the_address() => HeldBack,
+        "dropped" => GivenUp,
         "spamreport" => Spam,
         _ => return None,
     };
@@ -129,10 +152,27 @@ fn of_sendgrid(event: &Value) -> Option<Written> {
         kind,
         ids: [id, said("/smtp-id")],
         recipient: said("/email"),
-        answer: said("/reason"),
-        codes: [said("/status"), None],
+        answer: reason,
+        // One that was dropped has a status too, which is no mail server's.
+        codes: [said("/status").filter(|_| !is_dropped), None],
         at: time(event, "/timestamp"),
     })
+}
+
+/// What a permanent failure of Mailgun's is. Codes from 600 on are its own: 605 to 607 for an
+/// address on its lists, which it also names in the reason ("suppress-bounce"), and 602 for an
+/// email that it tried for too long.
+fn mailgun_failure(reason: Option<&str>, code: Option<&str>) -> EmailDeliveryEventKind {
+    let is_on_a_list = reason.is_some_and(|reason| reason.starts_with("suppress-"))
+        || matches!(code, Some("605" | "606" | "607"));
+    let is_its_own = code.is_some_and(|code| code.len() == 3 && code.starts_with('6'));
+    if is_on_a_list {
+        HeldBack
+    } else if is_its_own {
+        GivenUp
+    } else {
+        Bounced
+    }
 }
 
 /// One of Mailgun's webhooks. It tries again what did not fail for good.
@@ -141,7 +181,10 @@ fn of_mailgun(body: &Value) -> Option<Written> {
     let said = |place: &str| text(event, place);
     let kind = match said("/event")?.as_str() {
         "delivered" => Delivered,
-        "failed" if said("/severity").as_deref() == Some("permanent") => Bounced,
+        "failed" if said("/severity").as_deref() == Some("permanent") => mailgun_failure(
+            said("/reason").as_deref(),
+            said("/delivery-status/code").as_deref(),
+        ),
         "complained" => Spam,
         _ => return None,
     };
@@ -163,12 +206,15 @@ fn of_mailgun(body: &Value) -> Option<Written> {
 }
 
 /// One of Postmark's webhooks. It calls everything that comes back a bounce, an out-of-office
-/// answer too, and says in `TypeCode` which kind that is, not what the mail server answered.
+/// answer too, and says in `TypeCode` which kind that is, not what the mail server answered. It
+/// has stopped trying what it calls a soft bounce, and tries again what is "transient".
 fn of_postmark(body: &Value) -> Option<Written> {
     let said = |place: &str| text(body, place);
     let kind = match (said("/RecordType")?.as_str(), said("/Type").as_deref()) {
         ("Delivery", _) => Delivered,
         ("Bounce", Some("HardBounce" | "BadEmailAddress")) => Bounced,
+        ("Bounce", Some("ManuallyDeactivated")) => HeldBack,
+        ("Bounce", Some("SoftBounce" | "Blocked" | "DMARCPolicy" | "SMTPApiError")) => GivenUp,
         ("SpamComplaint", _) => Spam,
         _ => return None,
     };
@@ -182,24 +228,76 @@ fn of_postmark(body: &Value) -> Option<Written> {
     })
 }
 
-/// One of Resend's webhooks. Of its kinds of bounces only `Permanent` is for good.
+/// Whether Amazon SES names one of the lists of addresses that it does not write to for the
+/// account. An email held back by one does not count in its bounce rate; one held back by the list
+/// that it keeps for everybody (`Suppressed`) does.
+fn is_on_a_list(sub_type: Option<&str>) -> bool {
+    matches!(
+        sub_type,
+        Some(
+            "OnAccountSuppressionList"
+                | "OnTenantSuppressionList"
+                | "EmailValidationSuppressed"
+                | "UnsubscribedRecipient"
+        )
+    )
+}
+
+/// What a bounce is by the types that Amazon SES gives it, and Resend, which sends through it.
+/// Only `Permanent` is for good. SES tells of the others once it has stopped trying, but gives some
+/// out-of-office answers the same type: those come without an answer of a mail server that the
+/// email failed. `has_failed` is what that says, if there is one. A bounce that ends nothing is
+/// no kind.
+fn bounce_kind(
+    bounce_type: Option<&str>,
+    sub_type: Option<&str>,
+    has_failed: Option<bool>,
+) -> Option<EmailDeliveryEventKind> {
+    if matches!(bounce_type, None | Some("Permanent")) {
+        return Some(if is_on_a_list(sub_type) {
+            HeldBack
+        } else {
+            Bounced
+        });
+    }
+    let is_given_up = match sub_type {
+        Some("AutoReply") => false,
+        Some(
+            "MailboxFull"
+            | "MessageTooLarge"
+            | "ContentRejected"
+            | "AttachmentRejected"
+            | "CustomTimeoutExceeded",
+        ) => has_failed.unwrap_or(true),
+        _ => has_failed.unwrap_or(false),
+    };
+    is_given_up.then_some(GivenUp)
+}
+
+/// One of Resend's webhooks.
 fn of_resend(body: &Value) -> Option<Written> {
     let said = |place: &str| text(body, place);
+    let answer = said("/data/bounce/diagnosticCode/0");
     let kind = match said("/type")?.as_str() {
         "email.delivered" => Delivered,
-        "email.bounced" => match said("/data/bounce/type").as_deref() {
-            None | Some("Permanent") => Bounced,
-            Some(_) => return None,
-        },
+        "email.bounced" => bounce_kind(
+            said("/data/bounce/type").as_deref(),
+            said("/data/bounce/subType").as_deref(),
+            answer.is_some().then_some(true),
+        )?,
+        "email.suppressed" => HeldBack,
+        "email.failed" => GivenUp,
         "email.complained" => Spam,
         _ => return None,
     };
-    let answer = said("/data/bounce/diagnosticCode/0");
     Some(Written {
         kind,
         ids: [said("/data/email_id"), None],
         recipient: said("/data/to/0").or_else(|| said("/data/to")),
-        answer: answer.or_else(|| said("/data/bounce/message")),
+        answer: answer
+            .or_else(|| said("/data/bounce/message"))
+            .or_else(|| said("/data/suppressed/message"))
+            .or_else(|| said("/data/failed/reason")),
         codes: [None, None],
         at: time(body, "/created_at"),
     })
@@ -212,26 +310,44 @@ fn of_amazon_ses(body: &Value) -> Vec<Option<Written>> {
     let message = message.as_ref().unwrap_or(body);
     let said = |place: &str| text(message, place);
     let what = said("/notificationType").or_else(|| said("/eventType"));
-    let (kind, recipients, why, at) = match what.as_deref() {
-        Some("Delivery") => (
-            Delivered,
-            "/delivery/recipients",
+    let what = what.unwrap_or_default();
+    // What it says of all of them: which kind it is, and why.
+    let (recipients, sub_type, why, at) = match what.as_str() {
+        "Delivery" => ("/delivery/recipients", None, None, "/delivery/timestamp"),
+        "Bounce" => {
+            let sub_type = said("/bounce/bounceSubType");
+            let why = sub_type.clone();
+            let recipients = "/bounce/bouncedRecipients";
+            (recipients, sub_type, why, "/bounce/timestamp")
+        }
+        "Complaint" => {
+            let sub_type = said("/complaint/complaintSubType");
+            let why = said("/complaint/complaintFeedbackType").or_else(|| sub_type.clone());
+            let recipients = "/complaint/complainedRecipients";
+            (recipients, sub_type, why, "/complaint/timestamp")
+        }
+        // It took the email, and then did not send it for what is in it.
+        "Reject" => (
+            "/mail/destination",
             None,
-            "/delivery/timestamp",
-        ),
-        Some("Bounce") if said("/bounce/bounceType").as_deref() == Some("Permanent") => (
-            Bounced,
-            "/bounce/bouncedRecipients",
-            said("/bounce/bounceSubType"),
-            "/bounce/timestamp",
-        ),
-        Some("Complaint") => (
-            Spam,
-            "/complaint/complainedRecipients",
-            said("/complaint/complaintFeedbackType"),
-            "/complaint/timestamp",
+            said("/reject/reason"),
+            "/mail/timestamp",
         ),
         _ => return Vec::new(),
+    };
+    let bounce_type = said("/bounce/bounceType").unwrap_or_default();
+    let kind_of = |action: Option<String>, answer: Option<&String>| match what.as_str() {
+        "Delivery" => Some(Delivered),
+        "Bounce" => {
+            // The answer of a mail server that still tries says "delayed".
+            let has_failed = action.map(|action| action.eq_ignore_ascii_case("failed"));
+            let has_failed = has_failed.or_else(|| answer.map(|_| true));
+            bounce_kind(Some(bounce_type.as_str()), sub_type.as_deref(), has_failed)
+        }
+        // SES did not send to an address that complained before.
+        "Complaint" if is_on_a_list(sub_type.as_deref()) => Some(HeldBack),
+        "Complaint" => Some(Spam),
+        _ => Some(GivenUp),
     };
     let ids = [
         said("/mail/messageId"),
@@ -240,11 +356,12 @@ fn of_amazon_ses(body: &Value) -> Vec<Option<Written>> {
     let at = time(message, at).or_else(|| time(message, "/mail/timestamp"));
     let about = |recipient: &Value| {
         let of_theirs = |place: &str| text(recipient, place);
+        let answer = of_theirs("/diagnosticCode");
         Some(Written {
-            kind,
+            kind: kind_of(of_theirs("/action"), answer.as_ref())?,
             ids: ids.clone(),
             recipient: of_theirs("/emailAddress").or_else(|| of_theirs("")),
-            answer: of_theirs("/diagnosticCode").or_else(|| why.clone()),
+            answer: answer.or_else(|| why.clone()),
             codes: [of_theirs("/status"), None],
             at,
         })
@@ -277,7 +394,8 @@ impl EmailEvent {
         // What a mail server answers to an email that it takes is no news.
         let answer = written.answer.filter(|_| written.kind != Delivered);
         let answer = answer.map(|answer| clip_text(&answer, LONGEST_ANSWER));
-        let (code, reply_code) = if written.kind == Bounced {
+        // No mail server was asked about one that was held back.
+        let (code, reply_code) = if matches!(written.kind, Bounced | GivenUp) {
             let texts = written.codes.iter().chain([&answer]).flatten();
             let texts: Vec<&str> = texts.map(String::as_str).collect();
             let reply_code = texts.iter().find_map(|text| smtp_reply_code(text));
@@ -298,10 +416,14 @@ impl EmailEvent {
         })
     }
 
-    /// Why the email bounced (`EmailEventRecorder.getBounceMessage`), with its code once: "550
-    /// 5.1.1 No such user" says "5.1.1" already.
-    pub(crate) fn bounce_words(&self) -> String {
-        const REFUSED: &str = "The recipient's mail server refused the email for good";
+    /// Why the email did not arrive (`EmailEventRecorder.getBounceMessage`), with its code once:
+    /// "550 5.1.1 No such user" says "5.1.1" already.
+    pub(crate) fn failure_words(&self) -> String {
+        let what = if self.kind == Bounced {
+            "The recipient's mail server refused the email for good".to_owned()
+        } else {
+            format!("{} did not deliver the email", service_name(self.service))
+        };
         let answer = self.answer.as_deref().unwrap_or_default();
         let code = self.code.as_deref().unwrap_or_default();
         let said = if answer.contains(code) {
@@ -310,8 +432,8 @@ impl EmailEvent {
             format!("{code} {answer}")
         };
         match said.trim() {
-            "" => format!("{REFUSED}."),
-            said => format!("{REFUSED}: {said}"),
+            "" => format!("{what}."),
+            said => format!("{what}: {said}"),
         }
     }
 
@@ -320,7 +442,7 @@ impl EmailEvent {
     pub(crate) fn log_message(&self, before: &str) -> String {
         let service = service_name(self.service);
         let reported = match self.kind {
-            Bounced => return to_email_status_message(&self.bounce_words()),
+            Bounced | HeldBack | GivenUp => return to_email_status_message(&self.failure_words()),
             Delivered => {
                 format!("{service} reported that the recipient's mail server accepted the email.")
             }
@@ -341,7 +463,7 @@ impl EmailEvent {
         format!("{} {reported}", clip_text(sent, room))
     }
 
-    /// Why it bounced, as OneUptime Health counts it: "smtp:550".
+    /// Why it did not arrive, as OneUptime Health counts it: "smtp:550".
     pub(crate) fn reason(&self) -> Option<String> {
         let reply_code = self.reply_code.as_deref();
         reply_code.and_then(|code| reason::of(ReasonSource::Smtp, code))
@@ -398,9 +520,14 @@ mod tests {
     /// The one bounce that `service` tells of: what it knows the email by, its recipient, the
     /// answer of the mail server and both codes of that.
     fn bounce(service: DeliveryProvider, body: &Value) -> EmailEvent {
+        only(service, body, Bounced)
+    }
+
+    /// The one event that `service` tells of, which is of this kind.
+    fn only(service: DeliveryProvider, body: &Value, kind: EmailDeliveryEventKind) -> EmailEvent {
         let events = read(service, body);
         assert_eq!(events.len(), 1, "{body}");
-        assert_eq!(events[0].kind, Bounced);
+        assert_eq!(events[0].kind, kind, "{body}");
         assert_eq!(events[0].recipient.as_deref(), Some("gone@example.com"));
         events[0].clone()
     }
@@ -424,11 +551,10 @@ mod tests {
                 "smtp-id": "<14c5d75ce93.dfd.64b469@ismtpd-555>",
             },
             {
-                "event": "bounce", "type": "blocked", "email": "full@example.com",
-                "reason": "452 4.2.2 Mailbox full", "sg_message_id": "24c5d75ce93dfd64b469.f",
+                "event": "deferred", "email": "later@example.com", "sg_message_id": "id1.f",
+                "response": "400 try again later", "attempt": "5",
             },
-            { "event": "deferred", "email": "later@example.com", "sg_message_id": "id1.f" },
-            { "event": "dropped", "email": "later@example.com", "sg_message_id": "id2.f" },
+            { "event": "processed", "email": "later@example.com", "sg_message_id": "id2.f" },
             { "event": "open", "email": "open@example.com", "sg_message_id": "id3.f" },
         ]);
         let gone = bounce(service, &posted);
@@ -448,6 +574,37 @@ mod tests {
         assert!(kinds(service, &json!("not a list")).is_empty());
         let many = Value::Array(vec![others[0].clone(); MOST_EVENTS + 1]);
         assert_eq!(kinds(service, &many).len(), MOST_EVENTS);
+    }
+
+    /// What it drops for the address, and for another reason, and what it stopped trying.
+    #[test]
+    fn sendgrid_says_what_it_did_not_deliver_itself() {
+        let service = DeliveryProvider::SendGrid;
+        let of = |event: &str, more: [(&str, &str); 2]| {
+            let mut event = json!({
+                "event": event, "email": "gone@example.com", "sg_message_id": "id1.f",
+            });
+            for (key, value) in more {
+                event[key] = json!(value);
+            }
+            json!([event])
+        };
+        for (reason, kind) in [
+            ("Bounced Address", HeldBack),
+            ("Unsubscribed Address", HeldBack),
+            ("Spam Reporting Address", HeldBack),
+            ("Invalid", HeldBack),
+            ("Invalid SMTPAPI header", GivenUp),
+            ("Recipient List over Package Quota", GivenUp),
+        ] {
+            let body = of("dropped", [("reason", reason), ("status", "5.0.0")]);
+            let dropped = only(service, &body, kind);
+            assert_eq!(said_of(&dropped), [Some(reason), None, None]);
+        }
+        let full = "452 4.2.2 Mailbox full";
+        let blocked = of("bounce", [("type", "blocked"), ("reason", full)]);
+        let blocked = only(service, &blocked, GivenUp);
+        assert_eq!(said_of(&blocked), [Some(full), Some("4.2.2"), Some("452")]);
     }
 
     #[test]
@@ -474,13 +631,37 @@ mod tests {
         );
         assert_eq!(gone.at, at("2024-12-04T08:13:20.500Z"));
 
-        // What Mailgun does not send at all: no mail server answered.
-        let held_back = "Not delivering to previously bounced address";
-        let status = json!({ "code": 605, "message": "", "description": held_back });
-        let gone = bounce(service, &failed("permanent", status));
-        assert_eq!(said_of(&gone), [Some(held_back), None, None]);
         let gone = bounce(service, &failed("permanent", json!({})));
         assert_eq!(said_of(&gone), [Some("bounce"), None, None]);
+
+        // What Mailgun does not send at all, and what it stopped trying: no mail server refused it.
+        for (reason, code, kind, said) in [
+            (
+                "suppress-bounce",
+                605,
+                HeldBack,
+                "Not delivering to previously bounced address",
+            ),
+            (
+                "generic",
+                607,
+                HeldBack,
+                "Not delivering to unsubscribed address",
+            ),
+            (
+                "suppress-complaint",
+                550,
+                HeldBack,
+                "Not delivering to a user who marked your messages as spam",
+            ),
+            ("old", 602, GivenUp, "Too old"),
+        ] {
+            let status = json!({ "code": code, "message": "", "description": said });
+            let mut body = failed("permanent", status);
+            body["event-data"]["reason"] = json!(reason);
+            let not_sent = only(service, &body, kind);
+            assert_eq!(said_of(&not_sent), [Some(said), None, None], "{reason}");
+        }
 
         let other = |event: &str| json!({ "event-data": { "event": event, "recipient": "ada@example.com" } });
         assert_eq!(kinds(service, &other("delivered")), [Delivered]);
@@ -503,16 +684,13 @@ mod tests {
         for kind in [
             "AddressChange",
             "AutoResponder",
-            "Blocked",
             "ChallengeVerification",
-            "DMARCPolicy",
             "DnsError",
-            "ManuallyDeactivated",
+            "InboundError",
             "OpenRelayTest",
-            "SMTPApiError",
-            "SoftBounce",
             "SpamNotification",
             "Subscribe",
+            "TemplateRenderingFailed",
             "Transient",
             "Unconfirmed",
             "Unknown",
@@ -528,6 +706,25 @@ mod tests {
             let codes = [Some("5.1.1"), Some("550")];
             assert_eq!(said_of(&gone), [Some(answer.as_str()), codes[0], codes[1]]);
             assert_eq!(gone.at, at("2026-12-05T10:00:00Z"));
+        }
+        // What it does not send, or stopped trying to: no bounce.
+        for (kind, ended) in [
+            ("ManuallyDeactivated", HeldBack),
+            ("SoftBounce", GivenUp),
+            ("Blocked", GivenUp),
+            ("DMARCPolicy", GivenUp),
+            ("SMTPApiError", GivenUp),
+        ] {
+            let mut body = of_kind(kind);
+            body["Details"] = json!("smtp;452 4.2.2 Mailbox full");
+            let codes = if ended == GivenUp {
+                [Some("4.2.2"), Some("452")]
+            } else {
+                [None, None]
+            };
+            let said = Some("smtp;452 4.2.2 Mailbox full");
+            let not_sent = only(service, &body, ended);
+            assert_eq!(said_of(&not_sent), [said, codes[0], codes[1]], "{kind}");
         }
         let mut in_general = of_kind("HardBounce");
         in_general["Details"] = json!(" ");
@@ -564,6 +761,32 @@ mod tests {
             let body = bounced(json!({ "type": kind, "message": "An out-of-office answer." }));
             assert!(kinds(service, &body).is_empty(), "{kind}");
         }
+        for (kind, sub_type, answer, ended) in [
+            ("Transient", "MailboxFull", None, GivenUp),
+            ("Transient", "General", Some("452 4.2.2 Full"), GivenUp),
+            ("Permanent", "OnAccountSuppressionList", None, HeldBack),
+            ("Permanent", "Suppressed", None, Bounced),
+        ] {
+            let mut told = json!({ "type": kind, "subType": sub_type, "message": "It said so." });
+            if let Some(answer) = answer {
+                told["diagnosticCode"] = json!([answer]);
+            }
+            let not_sent = only(service, &bounced(told), ended);
+            let said = answer.unwrap_or("It said so.");
+            assert_eq!(not_sent.answer.as_deref(), Some(said), "{kind} {sub_type}");
+        }
+        let not_sent = |event: &str, more: Value| {
+            let mut data = json!({ "email_id": "id-1", "to": ["gone@example.com"] });
+            data[event] = more;
+            json!({ "type": format!("email.{event}"), "data": data })
+        };
+        let failed = not_sent("failed", json!({ "reason": "reached_daily_quota" }));
+        let failed = only(service, &failed, GivenUp);
+        assert_eq!(said_of(&failed), [Some("reached_daily_quota"), None, None]);
+        let why = "The address is on the account's suppression list.";
+        let suppressed = json!({ "message": why, "type": "OnAccountSuppressionList" });
+        let suppressed = only(service, &not_sent("suppressed", suppressed), HeldBack);
+        assert_eq!(said_of(&suppressed), [Some(why), None, None]);
         let permanent = json!({
             "type": "Permanent", "subType": "General", "message": "The mail server sent a bounce.",
         });
@@ -584,7 +807,7 @@ mod tests {
         assert_eq!(kinds(service, &delivered), [Delivered]);
         let spam = other("email.complained", json!("ada@example.com"));
         assert_eq!(kinds(service, &spam), [Spam]);
-        for event in ["email.failed", "email.delivery_delayed", "email.clicked"] {
+        for event in ["email.delivery_delayed", "email.sent", "email.clicked"] {
             let body = other(event, json!(["ada@example.com"]));
             assert!(kinds(service, &body).is_empty(), "{event}");
         }
@@ -612,14 +835,24 @@ mod tests {
                 },
             })
         };
-        for (kind, sub_type) in [
-            ("Transient", "AutoReply"),
-            ("Transient", "General"),
-            ("Transient", "MailboxFull"),
-            ("Undetermined", "Undetermined"),
+        // An out-of-office answer, and one of a mail server that still tries.
+        let without_an_answer = json!([{ "emailAddress": "gone@example.com" }]);
+        for (kind, sub_type, action) in [
+            ("Transient", "AutoReply", None),
+            ("Transient", "General", None),
+            ("Undetermined", "Undetermined", None),
+            ("Transient", "General", Some("delayed")),
+            ("Transient", "MailboxFull", Some("delayed")),
         ] {
-            let body = posted(bounced(kind, sub_type));
-            assert!(kinds(service, &body).is_empty(), "{kind} {sub_type}");
+            let mut told = bounced(kind, sub_type);
+            match action {
+                Some(action) => told["bounce"]["bouncedRecipients"][0]["action"] = json!(action),
+                None => told["bounce"]["bouncedRecipients"] = without_an_answer.clone(),
+            }
+            assert!(
+                kinds(service, &posted(told)).is_empty(),
+                "{kind} {sub_type}"
+            );
         }
         let mut permanent = bounced("Permanent", "General");
         let gone = bounce(service, &posted(permanent.clone()));
@@ -630,6 +863,41 @@ mod tests {
         let answer = Some("smtp; 550 5.1.1 user unknown");
         assert_eq!(said_of(&gone), [answer, Some("5.1.1"), Some("550")]);
         assert_eq!(gone.at, at("2026-12-05T10:00:00Z"));
+
+        // What it stopped trying, and what it did not send, which is none of its bounces.
+        for (kind, sub_type, action, ended) in [
+            ("Transient", "General", Some("failed"), GivenUp),
+            ("Transient", "ContentRejected", None, GivenUp),
+            ("Undetermined", "Undetermined", Some("failed"), GivenUp),
+            (
+                "Permanent",
+                "OnAccountSuppressionList",
+                Some("failed"),
+                HeldBack,
+            ),
+            ("Permanent", "UnsubscribedRecipient", None, HeldBack),
+            ("Permanent", "Suppressed", Some("failed"), Bounced),
+        ] {
+            let mut told = bounced(kind, sub_type);
+            if let Some(action) = action {
+                told["bounce"]["bouncedRecipients"][0]["action"] = json!(action);
+            }
+            let not_sent = only(service, &posted(told), ended);
+            let codes = if ended == HeldBack {
+                [None, None]
+            } else {
+                [Some("5.1.1"), Some("550")]
+            };
+            assert_eq!(
+                said_of(&not_sent),
+                [answer, codes[0], codes[1]],
+                "{sub_type}"
+            );
+        }
+        let mut full = bounced("Transient", "MailboxFull");
+        full["bounce"]["bouncedRecipients"] = without_an_answer;
+        let full = only(service, &posted(full), GivenUp);
+        assert_eq!(said_of(&full), [Some("MailboxFull"), None, None]);
 
         // One notification can be about several recipients, and says less of some.
         permanent["bounce"]["bouncedRecipients"] = json!([
@@ -672,8 +940,21 @@ mod tests {
                 "complainedRecipients": [{ "emailAddress": "ada@example.com" }],
             },
         });
-        assert_eq!(kinds(service, &posted(complaint)), [Spam]);
-        for other in ["Reject", "DeliveryDelay", "Open"] {
+        assert_eq!(kinds(service, &posted(complaint.clone())), [Spam]);
+        let mut held_back = complaint;
+        held_back["complaint"]["complaintSubType"] = json!("OnAccountSuppressionList");
+        assert_eq!(kinds(service, &posted(held_back)), [HeldBack]);
+        let rejected = json!({
+            "eventType": "Reject", "reject": { "reason": "Bad content" },
+            "mail": {
+                "messageId": "id-1", "destination": ["gone@example.com"],
+                "timestamp": "2026-12-05T10:00:00.000Z",
+            },
+        });
+        let rejected = only(service, &posted(rejected), GivenUp);
+        assert_eq!(said_of(&rejected), [Some("Bad content"), None, None]);
+        assert_eq!(rejected.at, at("2026-12-05T10:00:00Z"));
+        for other in ["DeliveryDelay", "Send", "Open"] {
             let body = json!({ "eventType": other, "mail": mail });
             assert!(kinds(service, &posted(body)).is_empty(), "{other}");
         }
@@ -746,6 +1027,24 @@ mod tests {
         let said = event(Bounced, Some(&long), Some("5.1.1")).log_message("");
         assert!((498..=500).contains(&js_length(&said)), "{said}");
         assert!(said.ends_with('\u{2026}'), "{said}");
+    }
+
+    #[test]
+    fn the_log_of_an_email_its_mail_service_did_not_deliver_says_why() {
+        for (kind, answer, code, said) in [
+            (HeldBack, Some("Bounced Address"), None, ": Bounced Address"),
+            (
+                GivenUp,
+                Some("452 4.2.2 Mailbox full"),
+                Some("4.2.2"),
+                ": 452 4.2.2 Mailbox full",
+            ),
+            (GivenUp, None, None, "."),
+        ] {
+            let not_sent = event(kind, answer, code);
+            let said = format!("SendGrid did not deliver the email{said}");
+            assert_eq!(not_sent.log_message(EMAIL_SENT_STATUS_MESSAGE), said);
+        }
     }
 
     #[test]

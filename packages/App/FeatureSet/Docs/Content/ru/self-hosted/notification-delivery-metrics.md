@@ -139,9 +139,9 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Пока SIP Voice Gateway не сообщит статус |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Не измеряется: квитанция говорит, принял ли push Apple или Google, но не когда |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Пока Meta не сообщит статус |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Пока почтовый сервис не сообщит статус |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Пока почтовый сервис не сообщит статус |
 
-Звонок, который прозвонил без ответа, был занят или отклонён, — это `not_answered`. Push в приложение, которого больше нет, — это `undelivered`, прочитанное сообщение WhatsApp считается доставленным, а окончательно вернувшееся письмо — это `undelivered`. Письмо, отмеченное как спам, учитывается только в доле жалоб: оно дошло. `notification.provider.config` равен `project` только для SMS и звонков через собственного провайдера SMS и звонков проекта.
+Звонок, который прозвонил без ответа, был занят или отклонён, — это `not_answered`. Push в приложение, которого больше нет, — это `undelivered`, прочитанное сообщение WhatsApp считается доставленным, а окончательно вернувшееся письмо — это `undelivered`. Письмо, которое почтовый сервис не отправил или перестал пытаться доставить, — это `failed`. Письмо, отмеченное как спам, учитывается только в доле жалоб: оно дошло. `notification.provider.config` равен `project` только для SMS и звонков через собственного провайдера SMS и звонков проекта.
 
 Статусы приходят только там, где провайдер может о них сообщить:
 

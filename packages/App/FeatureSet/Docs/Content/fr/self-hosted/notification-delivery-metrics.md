@@ -139,9 +139,9 @@ Un message vers le webhook propre d'un abonné à une page de statut compte une 
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Jusqu'à ce que le SIP Voice Gateway signale le statut |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Non chronométré : un reçu dit si Apple ou Google a pris le push, pas quand |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Jusqu'à ce que Meta signale le statut |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Jusqu'à ce que le service de messagerie signale le statut |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Jusqu'à ce que le service de messagerie signale le statut |
 
-Un appel qui a sonné dans le vide, était occupé ou a été refusé est `not_answered`. Un push vers une application qui n'existe plus est `undelivered`, un message WhatsApp lu compte comme distribué, et un e-mail qui a rebondi définitivement est `undelivered`. Un e-mail signalé comme spam ne compte que pour le taux de plaintes : il est arrivé. `notification.provider.config` vaut `project` uniquement pour les SMS et les appels passés par le propre fournisseur de SMS et d'appels d'un projet.
+Un appel qui a sonné dans le vide, était occupé ou a été refusé est `not_answered`. Un push vers une application qui n'existe plus est `undelivered`, un message WhatsApp lu compte comme distribué, et un e-mail qui a rebondi définitivement est `undelivered`. Un e-mail que le service de messagerie n'a pas envoyé, ou qu'il a cessé d'essayer de livrer, est `failed`. Un e-mail signalé comme spam ne compte que pour le taux de plaintes : il est arrivé. `notification.provider.config` vaut `project` uniquement pour les SMS et les appels passés par le propre fournisseur de SMS et d'appels d'un projet.
 
 Les statuts n'arrivent que là où le fournisseur peut les signaler :
 

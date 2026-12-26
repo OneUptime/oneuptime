@@ -139,9 +139,9 @@ Ett meddelande till en statussidesprenumerants egen webhook räknas en gång, oa
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Tills SIP Voice Gateway rapporterar statusen |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Inte tidsmätt: ett kvitto säger om Apple eller Google tog emot pushen, inte när |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Tills Meta rapporterar statusen |
-| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Tills e-posttjänsten rapporterar det |
+| `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered`, `failed` | Tills e-posttjänsten rapporterar det |
 
-Ett samtal som ringde ut, var upptaget eller avvisades är `not_answered`. En push till en app som inte längre finns är `undelivered`, ett läst WhatsApp-meddelande räknas som levererat, och ett e-postmeddelande som studsade för gott är `undelivered`. Ett e-postmeddelande som markerats som spam räknas bara för klagomålsfrekvensen: det kom fram. `notification.provider.config` är `project` bara för SMS och samtal hos ett projekts egen SMS- och samtalsleverantör.
+Ett samtal som ringde ut, var upptaget eller avvisades är `not_answered`. En push till en app som inte längre finns är `undelivered`, ett läst WhatsApp-meddelande räknas som levererat, och ett e-postmeddelande som studsade för gott är `undelivered`. Ett e-postmeddelande som e-posttjänsten inte skickade, eller slutade försöka leverera, är `failed`. Ett e-postmeddelande som markerats som spam räknas bara för klagomålsfrekvensen: det kom fram. `notification.provider.config` är `project` bara för SMS och samtal hos ett projekts egen SMS- och samtalsleverantör.
 
 Statusar kommer bara där leverantören kan rapportera dem:
 

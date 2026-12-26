@@ -242,17 +242,17 @@ Att en e-posttjänst tar emot ett e-postmeddelande betyder inte att det kommer f
 - När e-postmeddelandet för ett jourlarm studsar skrivs larmet som inte levererat: jourpolicyn kan då larma sin nästa nivå direkt, och en adress vars senaste larm studsade räknas inte längre som att den når personen. Se [Så larmar nivåerna personer](/docs/on-call/escalation-rules#så-larmar-nivåerna-personer).
 - Kortet **Studsar och spamklagomål** på **Inställningar > Notifieringar > E-post** visar andelen studsar och klagomål under de senaste 24 timmarna. OneUptime-hälsa varnar när andelen klagomål passerar 0,1 % eller andelen studsar når 5 % (minst fem studsar), de nivåer där Amazon SES granskar ett konto, och säger att det ska åtgärdas vid 0,5 % och 10 %, där SES kan pausa kontot och all e-post misslyckas.
 
-Bara serverns egen e-posttjänst läses. Ett e-postmeddelande som skickats via ett projekts egen e-postserver, via Microsoft Graph, eller innan det här konfigurerades behåller **Framgång**. En tillfällig studs, till exempel en full brevlåda, läses inte: e-posttjänsten försöker igen.
+Bara serverns egen e-posttjänst läses. Ett e-postmeddelande som skickats via ett projekts egen e-postserver, via Microsoft Graph, eller innan det här konfigurerades behåller **Framgång**. Ett e-postmeddelande som e-posttjänsten inte skickade, eller slutade försöka leverera (en full brevlåda, en adress på tjänstens spärrlista), går över till **Fel**, med tjänstens skäl. Det räknas som inte levererat och inte som en studs, och även dess jourlarm skrivs som inte levererat. Så länge e-posttjänsten fortfarande försöker ändras ingenting.
 
 För att konfigurera det kopierar du e-posttjänstens adress från **Händelse-URL:er** på kortet, till exempel `https://oneuptime.example.com/api/notification/email/events/sendgrid`, och sedan:
 
 | E-posttjänst | I e-posttjänsten | Spara under **Redigera e-posthändelser** |
 | --- | --- | --- |
-| Amazon SES | Skapa ett SNS-ämne och skicka identitetens eller konfigurationsuppsättningens aviseringar om studsar, klagomål och leveranser till det. Spara först dess ARN här och prenumerera sedan adressen på ämnet över HTTPS: OneUptime bekräftar prenumerationen. | Ämnets ARN, i **ARN:er för Amazon SNS-ämnen**. |
-| SendGrid | **Settings > Mail Settings > Event Webhook**: adressen som Post URL, med Delivered, Bounced och Spam Reports, och **Signed Event Webhook Requests** påslaget. | Den **Verification Key** som SendGrid visar. |
+| Amazon SES | Skapa ett SNS-ämne och skicka identitetens eller konfigurationsuppsättningens aviseringar om studsar, klagomål och leveranser till det. Välj även **Rejects** i en konfigurationsuppsättning. Spara först dess ARN här och prenumerera sedan adressen på ämnet över HTTPS: OneUptime bekräftar prenumerationen. | Ämnets ARN, i **ARN:er för Amazon SNS-ämnen**. |
+| SendGrid | **Settings > Mail Settings > Event Webhook**: adressen som Post URL, med Delivered, Bounced, Dropped och Spam Reports, och **Signed Event Webhook Requests** påslaget. | Den **Verification Key** som SendGrid visar. |
 | Mailgun | **Sending > Webhooks**: adressen för Delivered Messages, Permanent Failure och Spam Complaints. | **HTTP webhook signing key**. |
 | Postmark | Serverns **Webhooks**: adressen med ett eget användarnamn och lösenord i, till exempel `https://name:password@oneuptime.example.com/...`, för Delivery, Bounce och Spam Complaint. | Samma användarnamn och lösenord. |
-| Resend | **Webhooks**: adressen, för `email.delivered`, `email.bounced` och `email.complained`. | Webhookens **Signing Secret**, som börjar med `whsec_`. |
+| Resend | **Webhooks**: adressen, för `email.delivered`, `email.bounced`, `email.suppressed`, `email.failed` och `email.complained`. | Webhookens **Signing Secret**, som börjar med `whsec_`. |
 
 En händelse som inte är signerad med det du sparade avvisas, och det gör även varje händelse från en e-posttjänst där inget är sparat: serverns logg säger varför, en gång i minuten. Mailguns signeringsnyckel, Resends signeringshemlighet och Postmarks lösenord lagras krypterade. SendGrids verifieringsnyckel är en publik nyckel, och ett ämnes ARN är ingen hemlighet.
 

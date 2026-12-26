@@ -24,11 +24,11 @@
  *                                                by Svix
  *
  * An event that is not signed with what Settings > Emails saved is refused.
- * One that is: an email delivered, one that bounced for good, one marked as
- * spam, changes the email's row in its project's Email Log (EmailLog), is
- * counted for the server's bounce and complaint rates (EmailReputation),
- * and a bounce keeps the address with the recipients the server's mail
- * service refused (#9217).
+ * One that is: an email delivered, one that bounced for good, one the mail
+ * service did not deliver itself, one marked as spam, changes the email's
+ * row in its project's Email Log (EmailLog), is counted for the server's
+ * bounce and complaint rates (EmailReputation), and a bounce keeps the
+ * address with the recipients the server's mail service refused (#9217).
  *
  * Pure, with no Node or browser APIs: the Admin Dashboard shows the
  * addresses to paste into each mail service from here.
