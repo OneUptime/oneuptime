@@ -340,6 +340,30 @@ pub fn json_number(value: f64) -> serde_json::Value {
         .map_or(serde_json::Value::Null, serde_json::Value::Number)
 }
 
+/// `Buffer.from(text, "base64")`: base64 of either alphabet up to the first `=`, every other
+/// character (a line break, a blank) skipped, the bits left over at its end dropped.
+pub fn base64_bytes(text: &str) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut bits, mut held) = (0u32, 0u32);
+    for c in text.bytes().take_while(|&c| c != b'=') {
+        let sextet = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => continue,
+        };
+        bits = (bits << 6 | u32::from(sextet)) & 0xFFFF;
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            decoded.push((bits >> held).to_le_bytes()[0]);
+        }
+    }
+    decoded
+}
+
 /// JavaScript's `Boolean(value)` for a JSON value.
 pub fn truthy(value: &serde_json::Value) -> bool {
     match value {
@@ -500,6 +524,18 @@ fn is_email_domain(domain: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_is_read_however_it_is_written() {
+        for written in ["QUJDRA==", "QUJDRA", " QU\tJD\r\nRA= =", "QUJDRA==QUJD"] {
+            assert_eq!(base64_bytes(written), b"ABCD", "{written:?}");
+        }
+        assert_eq!(base64_bytes("+/8"), [0xfb, 0xff]);
+        assert_eq!(base64_bytes("-_8"), [0xfb, 0xff]);
+        // A last character alone holds no whole byte.
+        assert_eq!(base64_bytes("QUJDR"), b"ABC");
+        assert!(base64_bytes("=").is_empty());
+    }
 
     #[test]
     fn numbers_are_read_as_number_reads_them() {

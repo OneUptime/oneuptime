@@ -1573,7 +1573,7 @@ mod wave3f_scim_unit_tests {
         );
 
         // token_client_credentials: body-only, missing creds, Basic + body secret conflict,
-        // mismatched body client_id, malformed Basic, node_base64_decode, form_decode.
+        // mismatched body client_id, malformed Basic, form_decode.
         assert!(token_client_credentials(&HeaderMap::new(), &HashMap::new()).is_err());
         let body_params = HashMap::from([
             ("client_id".to_string(), "cid".to_string()),
@@ -1606,7 +1606,6 @@ mod wave3f_scim_unit_tests {
             basic_creds,
             Ok((ref cid, ref csec, true)) if cid == "my id 1" && csec == "sec/ret"
         ));
-        assert!(!node_base64_decode("AZaz09+-/_!=").is_empty());
         assert_eq!(form_decode("a+b%20c").as_deref(), Some("a b c"));
         assert_eq!(form_decode("%ZZ"), None);
         assert_eq!(form_decode("%FF"), None);
