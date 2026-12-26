@@ -7,6 +7,7 @@
 //! [`register_model_hooks`] registers them; the server calls it, as it calls
 //! each crate's, into the one `PgHookRegistry` it hands every `PgService`.
 
+mod cloud_streams;
 mod delete_guards;
 mod monitor_probe_ties;
 mod monitors_of_devices;
@@ -18,6 +19,7 @@ mod team_and_user_hooks;
 mod team_member_hooks;
 mod views_timelines;
 
+pub(crate) use cloud_streams::read_cloud_streams_again;
 pub use delete_guards::*;
 pub use monitor_probe_ties::*;
 pub use monitors_of_devices::*;
@@ -458,6 +460,10 @@ fn register_delete_and_media_hooks_with_cache(
     registry.register_additional(
         "IncomingRequestSecret",
         Arc::new(IncomingRequestSecretGuardHooks::new(cache.clone())),
+    )?;
+    registry.register_additional(
+        "CloudConnection",
+        Arc::new(cloud_streams::CloudStreamHooks::new(cache.clone())),
     )?;
     registry.register_additional(
         "NetworkDeviceDiscoveryScan",

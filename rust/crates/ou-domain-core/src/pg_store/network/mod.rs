@@ -45,6 +45,7 @@ pub(super) use crate::cloud_parity::{
 pub(super) use crate::cloud_reads::added_metric_readers::{readers_of_pg, CloudAddedMetricReaders};
 pub(super) use crate::cloud_reads::collection::{CollectionConnection, CollectionTarget};
 pub(super) use crate::cloud_reads::unreported::{UnreportedConnection, UnreportedTarget};
+pub(super) use crate::hooks::read_cloud_streams_again;
 pub(super) use crate::infra_jobs::connection_reads::{
     configured_read_interval_minutes, CLOUD_DUE_READS,
 };
@@ -726,6 +727,7 @@ impl NetworkInventoryStore for PgCoreStore {
             .await
             .map_err(failed)?;
         tx.commit().await.map_err(failed)?;
+        read_cloud_streams_again(self.cache.as_ref(), &[cid]).await;
         Ok(outcome)
     }
 
@@ -797,7 +799,9 @@ impl NetworkInventoryStore for PgCoreStore {
             .execute(&mut *tx)
             .await
             .map_err(failed)?;
-        tx.commit().await.map_err(failed)
+        tx.commit().await.map_err(failed)?;
+        read_cloud_streams_again(self.cache.as_ref(), &[cid]).await;
+        Ok(())
     }
 
     async fn get_cloud_resource_collection_target(
