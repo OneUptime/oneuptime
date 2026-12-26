@@ -78,7 +78,6 @@ pub mod read_scope;
 pub mod reconciliation;
 pub mod reconciliation_compare;
 pub mod reconciliation_sync;
-pub mod skipped_tables;
 pub mod spend_ingest;
 pub mod staging_comparison;
 pub mod storage_paths;
@@ -95,6 +94,9 @@ pub mod table_usage_jobs;
 pub mod table_usage_matching;
 pub mod trace_job_discovery;
 pub mod watched_tables;
+
+/// The tables a database keeps refusing, remembered alike by the server and by a custom probe.
+pub use ou_data_source_reader::skipped_tables;
 
 use crate::data_observability::metric_rows::MetricWriteError;
 

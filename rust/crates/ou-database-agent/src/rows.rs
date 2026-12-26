@@ -339,6 +339,8 @@ pub fn read_postgres_table_rows(rows: &[Row], is_replica: bool) -> Vec<RawTable>
                 seconds_since_read: None,
                 columns: None,
                 is_change_time_from_data: None,
+                columns_not_read: None,
+                entity_set_name: None,
             })
         })
         .collect()
@@ -410,6 +412,8 @@ pub fn read_mysql_table_rows(rows: &[Row], counters: &HashMap<String, Counters>)
                 seconds_since_read: None,
                 columns: None,
                 is_change_time_from_data: None,
+                columns_not_read: None,
+                entity_set_name: None,
             })
         })
         .collect()
@@ -657,6 +661,8 @@ mod tests {
             seconds_since_read: None,
             columns: None,
             is_change_time_from_data: None,
+            columns_not_read: None,
+            entity_set_name: None,
         };
         let column = |table: &str, name: &str, position: u64| ColumnRow {
             schema: "public".to_string(),

@@ -395,6 +395,107 @@ async fn a_probe_hears_which_dataverse_tables_to_watch_and_which_to_leave_alone(
     Ok(())
 }
 
+/// What the Rust probe writes of a Dataverse environment.
+fn dataverse_report(store: Uuid, tables: &[Value], skipped: &Value, unwatched: &Value) -> Value {
+    json!({
+        "dataStoreId": store.to_string(),
+        "startedAt": "2026-12-24T09:59:58.000Z",
+        "snapshot": {
+            "engine": "dataverse",
+            "collectedAt": "2026-12-24T10:00:00.000Z",
+            "tables": tables,
+            "isComplete": true,
+            "warnings": [],
+            "target": {
+                "databaseName": "contoso", "host": "contoso.crm.dynamics.com", "port": 443,
+            },
+            "secondsSinceStatsReset": null,
+            "skippedTables": skipped,
+            "unwatchedTables": unwatched,
+        }
+    })
+}
+
+/// A table of a Dataverse environment, without `columns` when they were left for later.
+fn dataverse_table(name: &str, columns: Option<&Value>) -> Value {
+    let mut table = json!({
+        "schema": "dbo", "name": name, "kind": "Table", "estimatedRows": 5, "sizeInBytes": null,
+        "writeCount": null, "secondsSinceChange": 60, "readCount": null, "secondsSinceRead": null,
+        "columns": columns, "isChangeTimeFromData": true, "entitySetName": format!("{name}s"),
+    });
+    if columns.is_none() {
+        table["columnsNotRead"] = json!(true);
+    }
+    table
+}
+
+#[tokio::test]
+async fn what_a_probe_says_of_dataverse_is_kept_for_its_next_collection() -> TestResult {
+    let Some(shop) = Shop::open().await? else {
+        return Ok(());
+    };
+    let store = shop.store("Microsoft Dataverse").await?;
+    let ctx = shop.context();
+    let columns =
+        json!([{ "name": "name", "dataType": "string", "isNullable": true, "position": 1 }]);
+    let now = Utc::now();
+    let skipped = json!({
+        "fingerprint": "f1",
+        "tables": [{
+            "table": "msdyn_workorder", "read": "RowCount", "reason": "Access is denied.",
+            "since": now.to_rfc3339(), "refusals": 1,
+            "nextTryAt": (now + Duration::hours(1)).to_rfc3339(),
+        }]
+    });
+    let due = format!(
+        r#"UPDATE "DataStore" SET "nextTableHealthCollectionAt" = now() - interval '1 minute'
+           WHERE _id = '{store}'"#
+    );
+
+    let tables = ["account", "msdyn_workorder"].map(|name| dataverse_table(name, Some(&columns)));
+    let first = dataverse_report(store, &tables, &skipped, &json!([]));
+    let answer = accept_probe_result(&ctx, shop.probe, &first).await?;
+    assert_eq!(answer.map(|answer| answer["tables"].clone()), Ok(json!(2)));
+    shop.run(&due).await?;
+    let work = shop.handed_out().await?;
+    assert_eq!(work.len(), 1, "{work:?}");
+    assert_eq!(work[0]["skippedTables"]["fingerprint"], "f1");
+    let left_alone = &work[0]["skippedTables"]["tables"][0];
+    assert_eq!(left_alone["table"], "msdyn_workorder", "{work:?}");
+    assert_eq!(left_alone["read"], "RowCount");
+
+    // Nothing is refused any more, the work orders are no longer chosen, and the columns were
+    // left for a later collection.
+    let tables = [dataverse_table("account", None)];
+    let unwatched = json!([{ "schema": "dbo", "name": "msdyn_workorder" }]);
+    let second = dataverse_report(store, &tables, &Value::Null, &unwatched);
+    let answer = accept_probe_result(&ctx, shop.probe, &second).await?;
+    assert_eq!(
+        answer.map(|answer| answer["schemaChanges"].clone()),
+        Ok(json!(0))
+    );
+    let known: Value = shop
+        .read(&format!(
+            r#"SELECT jsonb_agg(jsonb_build_array(name, "entitySetName", columns -> 0 ->> 'name',
+                                                  "isDropped", "deletedAt" IS NOT NULL)
+                                ORDER BY name)
+               FROM "DataAsset" WHERE "dataStoreId" = '{store}'"#
+        ))
+        .await?;
+    assert_eq!(
+        known,
+        json!([
+            ["account", "accounts", "name", false, false],
+            ["msdyn_workorder", "msdyn_workorders", "name", false, true],
+        ])
+    );
+    shop.run(&due).await?;
+    let work = shop.handed_out().await?;
+    assert_eq!(work.len(), 1, "{work:?}");
+    assert_eq!(work[0].get("skippedTables"), None, "{work:?}");
+    Ok(())
+}
+
 /// What the Rust probe and a Database Agent write of a collection: `orders` of `rows` rows with
 /// `columns`, a view over it, and `more` tables.
 fn report(store: Uuid, rows: u64, columns: &[&str], more: &[&str], checks: Value) -> Value {

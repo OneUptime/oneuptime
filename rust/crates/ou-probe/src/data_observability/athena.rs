@@ -596,6 +596,8 @@ async fn collect_athena_at(
             seconds_since_read: None,
             columns: None,
             is_change_time_from_data: None,
+            columns_not_read: None,
+            entity_set_name: None,
         });
 
         let storage_cols = info
