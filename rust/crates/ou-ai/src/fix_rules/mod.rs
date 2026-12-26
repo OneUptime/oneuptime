@@ -21,6 +21,7 @@
 
 mod decide_again;
 mod decision;
+mod hourly_starts;
 mod remediation_lanes;
 mod rounds;
 mod try_again;
@@ -65,9 +66,10 @@ use crate::policy_gateway::types::{
 use crate::policy_gateway::PolicyGateway;
 use crate::remediation::{
     post_remediation_feed, start_runbook_execution_in_pg, DEFAULT_VERIFICATION_WINDOW_MINUTES,
-    MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR, MAX_SUGGESTIONS_PER_SUBJECT,
+    MAX_SUGGESTIONS_PER_SUBJECT,
 };
 use decision::{entry, Reason};
+use hourly_starts::StartsLeft;
 use rounds::Target;
 
 /// Why a follow-up round asks first when the fix before it could not be undone.
@@ -978,11 +980,11 @@ impl Subject<'_> {
             self.decided(rule.entry(Reason::RuleHasNoRunbooks));
             return Ok(());
         }
-        // Counted once, before the rule's own: what it starts below counts too.
-        let mut started_in_hour = if rule.is_unattended {
-            rule.started_in_the_last_hour(self.pool).await?
+        // What a rule that fixes without asking still starts this hour.
+        let mut starts_left = if rule.is_unattended {
+            Some(StartsLeft::of(rule, self.pool).await?)
         } else {
-            0
+            None
         };
         for (runbook_id, runbook_name) in &rule.runbooks {
             if self.budget <= 0 {
@@ -993,18 +995,22 @@ impl Subject<'_> {
                 id: *runbook_id,
                 name: runbook_name,
             };
-            let reason = if !rule.is_unattended {
-                self.propose(rule, &runbook, false).await?;
-                Reason::RuleRunbookProposed
-            } else if started_in_hour >= MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR {
-                self.propose(rule, &runbook, true).await?;
-                Reason::RuleRunbookProposedByCircuitBreaker
-            } else {
-                started_in_hour += 1;
+            let may_start = match &mut starts_left {
+                Some(starts_left) => starts_left.take().await,
+                None => false,
+            };
+            let reason = if may_start {
                 if self.start(rule, &runbook).await? {
                     Reason::RuleRunbookStarted
                 } else {
                     Reason::RuleRunbookNotStarted
+                }
+            } else {
+                self.propose(rule, &runbook, rule.is_unattended).await?;
+                if rule.is_unattended {
+                    Reason::RuleRunbookProposedByCircuitBreaker
+                } else {
+                    Reason::RuleRunbookProposed
                 }
             };
             let mut decided = rule.entry(reason);
@@ -1012,6 +1018,9 @@ impl Subject<'_> {
             decided.insert("runbookName".to_string(), json!(runbook.name));
             self.decided(decided);
             self.budget -= 1;
+        }
+        if let Some(mut starts_left) = starts_left {
+            starts_left.end_turn().await;
         }
         Ok(())
     }

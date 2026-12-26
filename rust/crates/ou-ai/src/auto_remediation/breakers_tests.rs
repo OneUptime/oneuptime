@@ -4,7 +4,8 @@ use uuid::Uuid;
 
 use super::{
     evaluate_hold_candidate, find_round_holding_cluster, find_round_holding_resource,
-    HoldCandidateRow, RoundReference, Subject, TargetSlotLock,
+    get_rule_breaker_state, HoldCandidateRow, RoundReference, Subject, SuggestionType,
+    TargetSlotLock,
 };
 use crate::auto_remediation::resource_type::AiResourceType;
 
@@ -334,5 +335,83 @@ async fn find_round_holding_cluster_resource_and_slot_lock_work_on_pg() -> TestR
         r_hold.as_ref().map(|h| h.suggestion_id),
         Some(resource_sugg)
     );
+    Ok(())
+}
+
+/// A rule's fixes that come at the same moment: those before one count for it as though they were
+/// made, so that the earliest go ahead and the later ones ask.
+#[tokio::test]
+async fn a_rules_fixes_under_way_count_for_those_that_came_later() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, _) = project_with_cluster(&pool).await?;
+    let (rule_id, another_rule) = (Uuid::new_v4(), Uuid::new_v4());
+    for rule in [rule_id, another_rule] {
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationRule" ("_id", "version", "projectId", "name", "triggerEntityType")
+               VALUES ($1, 1, $2, 'Restart it', 'Alert')"#,
+        )
+        .bind(rule)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    }
+    // Two came at the same time: the one with the lower id is the earlier.
+    let mut rounds: Vec<RoundReference> = [9, 8, 8, 7, 6]
+        .map(|minutes_old| RoundReference {
+            suggestion_id: Uuid::new_v4(),
+            created_at: Utc::now() - Duration::minutes(minutes_old),
+        })
+        .to_vec();
+    rounds[2].created_at = rounds[1].created_at;
+    rounds.sort_by_key(|round| (round.created_at, round.suggestion_id));
+    let ago = |minutes| (Uuid::new_v4(), Utc::now() - Duration::minutes(minutes));
+    let commands = SuggestionType::CommandPlan;
+    let mcp = SuggestionType::McpToolCalls;
+    let mut fixes = vec![
+        (rule_id, "AutoExecuted", "FullAuto", mcp, ago(30)),
+        // None of these goes ahead on its own this hour, for this rule.
+        (rule_id, "AutoExecuted", "FullAuto", commands, ago(61)),
+        (rule_id, "Planning", "FullAuto", commands, ago(61)),
+        (rule_id, "Planning", "Suggest", commands, ago(20)),
+        (rule_id, "Suggested", "FullAuto", commands, ago(20)),
+        (rule_id, "NoneApplicable", "FullAuto", commands, ago(20)),
+        (another_rule, "Planning", "FullAuto", commands, ago(20)),
+    ];
+    fixes.extend(rounds.iter().map(|round| {
+        let planned = (round.suggestion_id, round.created_at);
+        (rule_id, "Planning", "FullAuto", commands, planned)
+    }));
+    for (rule, status, mode, kind, (id, created_at)) in fixes {
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion"
+                 ("_id", "version", "projectId", "autoRemediationRuleId", "status",
+                  "executionMode", "suggestionType", "createdAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(rule)
+        .bind(status)
+        .bind(mode)
+        .bind(kind.as_str())
+        .bind(created_at)
+        .execute(&pool)
+        .await?;
+    }
+
+    let state = |kind, round| get_rule_breaker_state(&pool, rule_id, kind, round);
+    // The one that is made, and those under way before each.
+    for (before, round) in (1..).zip(&rounds) {
+        let breaker = state(None, Some(*round)).await?;
+        assert_eq!(breaker.auto_executed_in_window, before);
+        assert_eq!(breaker.has_headroom, before < 3, "{before} before it");
+    }
+    assert_eq!(state(None, None).await?.auto_executed_in_window, 1);
+    // Of one kind alone.
+    let last = rounds.last().copied();
+    let of_kind = state(Some(mcp), last).await?;
+    assert_eq!(of_kind.auto_executed_in_window, 1);
+    let of_kind = state(Some(commands), last).await?;
+    assert_eq!(of_kind.auto_executed_in_window, 4);
     Ok(())
 }

@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+use crate::command_rounds::seed_second_incident;
 use crate::plan::{reasons, Answer, ScriptedModel};
 use crate::support::{TestResult, World};
 
@@ -376,6 +377,45 @@ async fn a_rule_that_fixes_without_asking_through_the_servers_it_names_has_the_c
         world.fix_feed().await?,
         ["⚡ **OneUptime AI fixed this through MCP server \"kagent\" without asking** (1 change). Verification is watching the monitors for recovery."]
     );
+    Ok(())
+}
+
+/// Of incidents that come at the same moment, a rule makes the changes of the first three on its
+/// own and proposes those of the later ones, whichever fix is worked out first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rules_fixes_under_way_count_towards_its_hourly_limit() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let fake = FakeServer::start().await?;
+    let server = world.mcp_server(&fake).await?;
+    world.llm_provider().await?;
+    world.mcp_rule("FullAuto", &[server]).await?;
+    let mut fixes = Vec::new();
+    for number in 1..=5 {
+        let incident = seed_second_incident(&world, &format!("Web {number} is down")).await?;
+        let made = evaluate_rules_for_incident(&world.pool, world.project_id, incident).await?;
+        fixes.extend(made.suggestion_ids);
+    }
+    let [first, _, third, fourth, fifth] = fixes[..] else {
+        return Err(format!("one fix for each incident: {fixes:?}").into());
+    };
+    for (number, fix, ends) in [
+        (5, fifth, "Suggested"),
+        (3, third, "AutoExecuted"),
+        (4, fourth, "Suggested"),
+        (1, first, "AutoExecuted"),
+    ] {
+        let (_, run) = world.mcp_fix(fix).await?;
+        let model = ScriptedModel::answering(vec![
+            calls("restart_deployment", json!({"name": "web"})),
+            Answer::Text("**Summary** — Web is wedged.".to_string()),
+        ]);
+        world
+            .work_reaching(run, &model, Some(world.mcp_access()))
+            .await?;
+        let (stored, _) = world.mcp_fix(fix).await?;
+        assert_eq!(stored["status"], json!(ends), "fix {number}");
+    }
+    assert_eq!(fake.calls().len(), 2);
     Ok(())
 }
 

@@ -613,12 +613,8 @@ async fn resource_round_runs_safe_write_blocks_protected_target_and_fixes_resour
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rule_command_lane_policy_gateway_and_daily_budget_exhaustion_work() -> TestResult {
-    let world = ou_testkit::or_skip!(World::new().await?);
-    world.llm_provider().await?;
-
-    // 1) OneUptimeAI rule with Runner + commandAllowlist executes allowlisted Bash command.
+/// An AI rule of incidents that fixes without asking, with commands on a Runner. The Runner's id.
+async fn seed_rule_with_runner(world: &World) -> TestResult<Uuid> {
     let runner_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Runner" (version, "projectId", name, slug, key, "connectionStatus", "lastAlive", "canRunAiCommands")
            VALUES (1, $1, 'ops-runner', $2, $3, 'connected', now(), TRUE) RETURNING "_id""#,
@@ -628,17 +624,26 @@ async fn rule_command_lane_policy_gateway_and_daily_budget_exhaustion_work() -> 
     .bind(format!("key-{}", Uuid::new_v4().simple()))
     .fetch_one(&world.pool)
     .await?;
-
-    let rule_id: Uuid = sqlx::query_scalar(
+    sqlx::query(
         r#"INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType",
                "remediationAction", "executionMode", fixes, "runnerId", "commandAllowlist")
            VALUES (1, $1, 'Restart API via Runner', 'Incident', 'OneUptimeAI', 'FullAuto',
-                   TRUE, $2, '["systemctl restart api-*"]'::jsonb) RETURNING "_id""#,
+                   TRUE, $2, '["systemctl restart api-*"]'::jsonb)"#,
     )
     .bind(world.project_id)
     .bind(runner_id)
-    .fetch_one(&world.pool)
+    .execute(&world.pool)
     .await?;
+    Ok(runner_id)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rule_command_lane_policy_gateway_and_daily_budget_exhaustion_work() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.llm_provider().await?;
+
+    // 1) OneUptimeAI rule with Runner + commandAllowlist executes allowlisted Bash command.
+    let runner_id = seed_rule_with_runner(&world).await?;
 
     let decided =
         evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
@@ -712,7 +717,69 @@ async fn rule_command_lane_policy_gateway_and_daily_budget_exhaustion_work() -> 
             .contains("daily autonomous AI budget"),
         "expected budget rationale: {unqueued}"
     );
-    let _ = rule_id;
+    Ok(())
+}
+
+/// Of incidents that come at the same moment, a rule runs commands for the first three on its own.
+/// A later one asks for approval and says why, also while the first are still being worked out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rules_rounds_under_way_count_towards_its_hourly_limit() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    world.llm_provider().await?;
+    let runner_id = seed_rule_with_runner(&world).await?;
+    let mut fixes = Vec::new();
+    for number in 1..=4 {
+        let incident = seed_second_incident(&world, &format!("API {number} is down")).await?;
+        let decided = evaluate_rules_for_incident(&world.pool, world.project_id, incident).await?;
+        fixes.extend(decided.suggestion_ids);
+    }
+    let [_, _, third, fourth] = fixes[..] else {
+        return Err(format!("one round for each incident: {fixes:?}").into());
+    };
+
+    let model =
+        ScriptedModel::answering(vec![Answer::Text("A restart would help here.".to_string())]);
+    world.work(world.run_of(fourth).await?, &model).await?;
+    assert_eq!(
+        world.fix(fourth).await?["executionMode"],
+        json!("Suggest"),
+        "three came before it"
+    );
+    let said: Vec<String> = sqlx::query_scalar(
+        r#"SELECT f."feedInfoInMarkdown" FROM "IncidentFeed" f
+             JOIN "AutoRemediationSuggestion" s ON s."incidentId" = f."incidentId"
+            WHERE s."_id" = $1"#,
+    )
+    .bind(fourth)
+    .fetch_all(&world.pool)
+    .await?;
+    let why = "AI rule \"Restart API via Runner\" reached its hourly auto-execution limit (3/3)";
+    assert!(said.iter().any(|line| line.contains(why)), "{said:?}");
+
+    let runner_agent = FakeAgent::spawn(
+        world.pool.clone(),
+        world.project_id,
+        "targetAgentId",
+        runner_id,
+        None,
+    );
+    let command = "systemctl restart api-gateway";
+    let model = ScriptedModel::answering(vec![
+        Answer::Tool(
+            "execute_remediation_command",
+            json!({
+                "stepType": "Bash",
+                "runnerId": runner_id.to_string(),
+                "command": command,
+                "rationale": "Restart stuck gateway",
+                "expectedEffect": "Gateway responds 200"
+            }),
+        ),
+        Answer::Text("Restarted api-gateway.".to_string()),
+    ]);
+    world.work(world.run_of(third).await?, &model).await?;
+    assert_eq!(world.fix(third).await?["status"], json!("AutoExecuted"));
+    assert_eq!(runner_agent.ran_scripts(), vec![command]);
     Ok(())
 }
 
