@@ -567,6 +567,36 @@ async fn a_probe_is_held_to_the_rule_of_the_service_that_uses_it() -> TestResult
     Ok(())
 }
 
+/// A client that writes its project's ID in capital letters is answered as one that writes it in
+/// small ones, in the `tenantid` header and in what it creates (#18926).
+#[tokio::test]
+async fn a_projects_id_in_capital_letters_is_the_same_project() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool, &projects_and_people()).await?;
+    seed(&pool, &probes()).await?;
+    let service = service(&pool, true)?;
+    let mut owner = project_owner();
+    owner.tenant_id = Some(PROJECT.to_uppercase());
+    let root = InteractionProps::root();
+    for (table_name, key) in [
+        ("Host", "collectionProbeId"),
+        ("OpenStackCloudConnectionTest", "probeId"),
+        ("PacketCapture", "probeId"),
+    ] {
+        for (props, project) in [(&owner, None), (&root, Some(PROJECT.to_uppercase()))] {
+            for (probe, is_taken) in [(OUR_PROBE, true), (THEIR_PROBE, false)] {
+                let mut data = json!({ key: probe });
+                if let Some(project) = &project {
+                    data["projectId"] = json!(project);
+                }
+                let said = create_check(&service, table_name, data, props).await?;
+                assert_eq!(said.is_ok(), is_taken, "{table_name} {probe}: {said:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_team_member_invites_a_person_not_yet_in_the_project() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -659,6 +689,23 @@ async fn an_update_is_checked_in_each_project_it_writes() -> TestResult {
     assert_eq!(
         create_check(&service, "StatusPageMonitorRule", rule(OTHER_PAGE), &owner).await?,
         Ok(())
+    );
+    // An ID in capital letters is the same page.
+    let mut groups = rule(&OTHER_PAGE.to_uppercase());
+    groups["monitorGroupNamePattern"] = json!(".*");
+    assert_eq!(
+        create_check(&service, "StatusPageMonitorGroupRule", groups, &owner).await?,
+        Ok(())
+    );
+    let monitors = rule(&OTHER_PAGE.to_uppercase());
+    assert_eq!(
+        create_check(&service, "StatusPageMonitorRule", monitors, &owner).await?,
+        Ok(())
+    );
+    let monitors = rule(&PAGE.to_uppercase());
+    assert_eq!(
+        create_check(&service, "StatusPageMonitorRule", monitors, &owner).await?,
+        refused("The group this rule adds monitors to belongs to a different status page. Pick a group on the status page the rule is for.")
     );
     Ok(())
 }
