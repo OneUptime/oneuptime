@@ -728,6 +728,14 @@ async fn the_subscriptions_of_a_project_that_did_not_come_about_are_ended() -> T
     assert!(!is_there("Lost").await?);
     let (payload, tries, held) = the_ending_job(&pool).await?;
     assert_eq!((tries, held), (5, 600.0));
+    // Stripe does not end one of them, each of the three times it is asked: the run fails, so the
+    // queue tries it again.
+    let not_now = vec![refusal(400, "invalid_request_error", None, "Not now."); 3];
+    mock.on("DELETE /subscriptions/sub_lost_metered", not_now.clone());
+    let failed = run(&worker, END_SUBSCRIPTIONS_JOB, payload.clone()).await;
+    let error = failed.err().ok_or("it is still open")?.to_string();
+    let open = "are still open after the project could not be created: sub_lost_metered: ";
+    assert!(error.contains(open), "{error}");
     mock.take_calls();
     let done = run(&worker, END_SUBSCRIPTIONS_JOB, payload).await?;
     assert_eq!(done.records_processed, 2, "{}", done.summary);
@@ -763,13 +771,16 @@ async fn the_subscriptions_of_a_project_that_did_not_come_about_are_ended() -> T
     let last = mock.take_calls().pop().ok_or("Stripe was not asked")?;
     assert_eq!(last.route(), "DELETE /subscriptions/sub_half");
 
-    // No job can be queued: nothing would end them later.
+    // No job can be queued: nothing would end them later. One that Stripe does not end now is
+    // named to the people who run the server.
     let refuses = r#"ALTER TABLE "ou_jobs" ADD CONSTRAINT "refuses" CHECK (false) NOT VALID"#;
     sqlx::query(refuses).execute(&pool).await?;
     mock.on(
         subscribes,
         vec![subscribed("sub_out"), subscribed("sub_out_metered")],
     );
+    mock.on("DELETE /subscriptions/sub_out", not_now);
+    let (logged, _guard) = Logged::start();
     let out = create("Out").await;
     assert!(
         matches!(out, Err(DbError::ServiceUnavailable(_))),
@@ -779,6 +790,9 @@ async fn the_subscriptions_of_a_project_that_did_not_come_about_are_ended() -> T
     let asked = mock.routes();
     let ended = ["sub_out", "sub_out_metered"].map(|id| format!("DELETE /subscriptions/{id}"));
     assert!(asked.ends_with(&ended), "{asked:?}");
+    let told = logged.with("has to be cancelled by hand");
+    let is_named = |line: &String| line.contains("Subscription sub_out is still open");
+    assert!(told.len() == 1 && told.iter().all(is_named), "{told:?}");
     Ok(())
 }
 

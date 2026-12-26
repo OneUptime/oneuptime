@@ -1,12 +1,16 @@
 //! The invoice of a project that has its invoices emailed, as Stripe tells of it, on a live
 //! PostgreSQL (#18868): its emails are jobs of the queue before Stripe is told that this server
-//! has the event, so a mail server or a database that is away for some minutes loses none.
+//! has the event, so a mail server or a database that is away for some minutes loses none. The
+//! invoice of a balance that was recharged is emailed the same way.
 
 #[path = "support/identity.rs"]
 mod identity;
 #[allow(dead_code)]
 #[path = "support/stripe.rs"]
 mod stripe;
+#[allow(dead_code)]
+#[path = "support/stripe_invoices.rs"]
+mod stripe_invoices;
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -14,10 +18,14 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use chrono::Utc;
 use identity::Identities;
+use ou_billing::{
+    BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, InvoiceCharge,
+    InvoiceEmailOptions, MarketplaceBalanceType,
+};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ee::billing::{
-    build_pg_billing_router, sign_stripe_webhook_payload, NotificationBillingMailer,
-    PgBillingApiState, PgBillingStore, StripeBillingProvider,
+    build_pg_billing_router, sign_stripe_webhook_payload, EnterpriseBillingProvider,
+    NotificationBillingMailer, PgBillingApiState, PgBillingStore, StripeBillingProvider,
 };
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -35,12 +43,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use stripe::{reply, MockStripe};
+use stripe_invoices::{Lost, Step, StripeInvoices};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const WEBHOOK_SECRET: &str = "whsec_of_the_endpoint";
+
+/// The queue takes no email.
+const TAKES_NO_EMAIL: &str = r#"ALTER TABLE "ou_jobs" ADD CONSTRAINT "takes_no_email"
+    CHECK ("payload" ->> 'jobName' <> 'Email:SendOwed') NOT VALID"#;
+const TAKES_EMAILS: &str = r#"ALTER TABLE "ou_jobs" DROP CONSTRAINT "takes_no_email""#;
 
 /// The server's mail server: what it took, and whether it is away.
 #[derive(Debug, Clone, Default)]
@@ -83,6 +97,7 @@ impl MailTransports for Outbox {
 struct Cloud {
     _database: TestPgDatabase,
     pool: PgPool,
+    project: Uuid,
     outbox: Outbox,
     mail: Arc<MailService>,
     api: Router,
@@ -93,12 +108,13 @@ impl Cloud {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
+        let project = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "version", "name", "slug",
                    "paymentProviderCustomerId", "financeAccountingEmail")
                VALUES ($1, 1, 'Acme', 'acme', 'cus_acme', 'books@acme.test, finance@acme.test')"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(project)
         .execute(&pool)
         .await?;
         sqlx::query(
@@ -142,6 +158,7 @@ impl Cloud {
         Ok(Some(Self {
             _database: database,
             pool,
+            project,
             outbox,
             mail,
             api: build_pg_billing_router(Arc::new(state), Identities::new().auth()),
@@ -206,13 +223,10 @@ async fn an_invoice_is_emailed_also_when_the_mail_server_was_away_as_stripe_told
 /// Stripe sends an event again until it is told that the server has it.
 #[tokio::test]
 async fn stripe_is_to_tell_of_an_invoice_again_that_could_not_be_queued() -> TestResult {
+    ou_testkit::trace_everything();
     let cloud = ou_testkit::or_skip!(Cloud::new().await?);
     let faults = [
-        (
-            r#"ALTER TABLE "ou_jobs" ADD CONSTRAINT "takes_no_email"
-               CHECK ("payload" ->> 'jobName' <> 'Email:SendOwed') NOT VALID"#,
-            r#"ALTER TABLE "ou_jobs" DROP CONSTRAINT "takes_no_email""#,
-        ),
+        (TAKES_NO_EMAIL, TAKES_EMAILS),
         // Whom the project has its invoices emailed to cannot be read.
         (
             r#"ALTER TABLE "Project" RENAME COLUMN "financeAccountingEmail" TO "away""#,
@@ -228,5 +242,66 @@ async fn stripe_is_to_tell_of_an_invoice_again_that_could_not_be_queued() -> Tes
     }
     assert_eq!(cloud.is_told_of_an_invoice().await?, StatusCode::OK);
     assert_eq!(cloud.queued().await?.len(), 2);
+    Ok(())
+}
+
+/// Somebody who recharges a balance has it once they paid, whatever becomes of the email with the
+/// invoice. It goes to every address the project gives for its invoices, and a word among them
+/// that is no address keeps it from none of the others.
+#[tokio::test]
+async fn a_recharge_is_added_whatever_becomes_of_the_email_of_its_invoice() -> TestResult {
+    ou_testkit::trace_everything();
+    let cloud = ou_testkit::or_skip!(Cloud::new().await?);
+    let stripe = StripeInvoices::default();
+    let calls = StripeBillingProvider::new("sk_test_acme", Some(stripe.serve().await?))?
+        .with_retry_scale_ms(1);
+    let provider = EnterpriseBillingProvider::new(
+        Arc::new(calls),
+        cloud.pool.clone(),
+        Some(Arc::new(NotificationBillingMailer::new(Arc::clone(
+            &cloud.mail,
+        )))),
+        "https://cloud.test",
+    );
+    let project = cloud.project.to_string();
+    let recharge = BalanceRecharge {
+        project_id: &project,
+        balance: MarketplaceBalanceType::Ai,
+        charge: InvoiceCharge {
+            customer_id: "cus_acme",
+            item_text: "AI Balance Recharge",
+            amount_in_usd: 20.0,
+        },
+        email: InvoiceEmailOptions {
+            project_id: Some(&project),
+            send_invoice_by_email: true,
+            recipient_emails: &["books@acme.test", "accounting", "finance@acme.test"],
+        },
+        fills_low_balance: false,
+    };
+    let balance = |cents| -> Result<BalanceRecharged, BillingError> {
+        Ok(BalanceRecharged::Credited {
+            amount_in_cents: 2000,
+            balance_in_cents: cents,
+        })
+    };
+
+    assert_eq!(provider.recharge_balance(recharge).await, balance(2000));
+    assert_eq!(send_queued_emails(&cloud.pool, &cloud.mail).await?, 2);
+    let sent = cloud.outbox.sent.lock().clone();
+    let mut recipients: Vec<&str> = sent.iter().map(|email| email.to.as_str()).collect();
+    recipients.sort_unstable();
+    assert_eq!(recipients, ["books@acme.test", "finance@acme.test"]);
+    for email in &sent {
+        assert!(email.html.contains("20.00 USD"), "{}", email.html);
+    }
+
+    sqlx::query(TAKES_NO_EMAIL).execute(&cloud.pool).await?;
+    assert_eq!(provider.recharge_balance(recharge).await, balance(4000));
+    sqlx::query(TAKES_EMAILS).execute(&cloud.pool).await?;
+    // Stripe took the payment, and does not say what is on its invoice.
+    stripe.loses(Step::Look, Lost::NotDone);
+    assert_eq!(provider.recharge_balance(recharge).await, balance(6000));
+    assert!(cloud.queued().await?.is_empty());
     Ok(())
 }

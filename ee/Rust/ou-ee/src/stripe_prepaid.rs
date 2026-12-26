@@ -319,11 +319,13 @@ impl StripeApi<'_> {
     /// Deletes a draft, its items first: what is left of them would be on the next invoice that
     /// the customer gets.
     async fn delete_draft(&self, path: &str, draft: &Value) -> Result<(), BillingError> {
-        for line in list_data(&draft["lines"]) {
-            if let Some(item) = id_of(&line["invoice_item"]) {
-                let item = format!("/invoiceitems/{}", encode_path_segment(item));
-                self.delete(&item, &[]).await?;
-            }
+        let lines = list_data(&draft["lines"]).iter();
+        let items: Vec<&str> = lines
+            .filter_map(|line| id_of(&line["invoice_item"]))
+            .collect();
+        for item in items {
+            let item = format!("/invoiceitems/{}", encode_path_segment(item));
+            self.delete(&item, &[]).await?;
         }
         self.delete(path, &[]).await?;
         Ok(())

@@ -318,6 +318,35 @@ async fn redeem_a_resellers_code(pool: &PgPool, project: Uuid) -> Result<(), sql
     Ok(())
 }
 
+/// Gives `project` a team of owners, whose accounts have `addresses`.
+async fn insert_owners(
+    pool: &PgPool,
+    project: Uuid,
+    addresses: &[&str],
+) -> Result<(), sqlx::Error> {
+    let team = format!(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug)
+           VALUES ('{project}', 1, '{project}', 'Owners', 'owners');
+           INSERT INTO "TeamPermission" (_id, version, "projectId", "teamId", permission)
+           VALUES ('{project}', 1, '{project}', '{project}', 'ProjectOwner')"#
+    );
+    execute(pool, team).await?;
+    sqlx::query(
+        r#"WITH people AS (
+               INSERT INTO "User" (_id, version, email, slug)
+               SELECT gen_random_uuid(), 1, email, email FROM unnest($2) email RETURNING _id
+           )
+           INSERT INTO "TeamMember"
+               (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           SELECT gen_random_uuid(), 1, $1, $1, _id, true FROM people"#,
+    )
+    .bind(project)
+    .bind(addresses)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Sets columns of a project, as SQL.
 async fn set(pool: &PgPool, project: Uuid, columns: &'static str) -> Result<(), sqlx::Error> {
     let update = format!(r#"UPDATE "Project" SET {columns} WHERE _id = $1"#);
@@ -490,6 +519,29 @@ async fn a_product_that_is_refused_keeps_no_other_from_being_charged() -> TestRe
     assert_eq!((first_keys.len(), second_keys.len()), (1, 1));
     assert_ne!(first_keys, second_keys);
     assert!(claim(&pool, logs).await?.0);
+    Ok(())
+}
+
+/// What was counted before a project's first billing day is waived where a card pays for it. A
+/// reseller has agreed to pay for all of it, so none of a resold project's is.
+#[tokio::test]
+async fn all_that_a_resold_project_used_is_charged() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool, None).await?;
+    let by_card = insert_project(&pool, "cus_by_card", "price_growth_m").await?;
+    let resold = insert_project(&pool, "cus_resold", "price_growth_m").await?;
+    redeem_a_resellers_code(&pool, resold).await?;
+    for (project, customer) in [(by_card, "cus_by_card"), (resold, "cus_resold")] {
+        server.meter(customer)?;
+        owe(&pool, project, ProductType::Logs, 4.0).await?;
+    }
+    let long_before =
+        r#"UPDATE "TelemetryUsageBilling" SET "createdAt" = NOW() - INTERVAL '60 days'"#;
+    execute(&pool, long_before.to_string()).await?;
+    assert_eq!(server.run(this_morning()).await?, 1);
+    let mut logs = server.written();
+    logs.retain(|(item, _)| item.ends_with("_Logs"));
+    assert_eq!(logs, usage_of("cus_resold", &[(ProductType::Logs, 400)]));
     Ok(())
 }
 
@@ -1605,18 +1657,7 @@ impl Spender {
         let columns = r#""meteredBillingStartsAt" = '2026-11-01',
             "financeAccountingEmail" = 'full@pass.test, bills@pass.test, OWNER@pass.test'"#;
         set(pool, project, columns).await?;
-        let owners = format!(
-            r#"INSERT INTO "User" (_id, version, email, slug)
-               VALUES ('{project}', 1, 'Owner@pass.test', 'owner');
-               INSERT INTO "Team" (_id, version, "projectId", name, slug)
-               VALUES ('{project}', 1, '{project}', 'Owners', 'owners');
-               INSERT INTO "TeamPermission" (_id, version, "projectId", "teamId", permission)
-               VALUES ('{project}', 1, '{project}', '{project}', 'ProjectOwner');
-               INSERT INTO "TeamMember"
-                   (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
-               VALUES ('{project}', 1, '{project}', '{project}', '{project}', true)"#
-        );
-        execute(pool, owners).await?;
+        insert_owners(pool, project, &["Owner@pass.test"]).await?;
         Ok(Self {
             server,
             clickhouse,
@@ -1867,6 +1908,44 @@ async fn servers_tell_a_projects_people_once_and_only_when_valkey_answers() -> T
         let owes: u64 = try_join_all(servers).await?.into_iter().sum();
         assert_eq!((owes, owed.emails().await?.len()), (alerts, emails));
     }
+    Ok(())
+}
+
+/// Valkey does not keep that a project's people were told, which a server that runs Node may tell
+/// them again for. They are told all the same, and this server tells them once.
+#[tokio::test]
+async fn people_are_told_once_also_where_valkey_keeps_nothing() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    let project = insert_project(&pool, "cus_unkept", "price_growth_m").await?;
+    spend_much(&pool, project, now).await?;
+    let store = PgBillingStore::new(pool.clone());
+    let (owed, cache) = (owed_mail(&pool), BrokenCache::default());
+    for told in [1, 0] {
+        let alerts = store.owe_telemetry_spend_alerts(project, &cache, now);
+        assert_eq!(alerts.await?, told);
+        assert_eq!(owed.emails().await?, passed_fifty("cus_unkept", now));
+    }
+    Ok(())
+}
+
+/// Two owners whose addresses are the same but for a capital have one mailbox, which gets one
+/// email.
+#[tokio::test]
+async fn owners_with_one_mailbox_get_one_email() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    let project = insert_project(&pool, "cus_shared", "price_growth_m").await?;
+    insert_owners(&pool, project, &["Ada@pass.test", "ada@pass.test"]).await?;
+    spend_much(&pool, project, now).await?;
+    let store = PgBillingStore::new(pool.clone());
+    let (owed, cache) = (owed_mail(&pool), LocalCacheBackend::new(4));
+    let alerts = store.owe_telemetry_spend_alerts(project, &cache, now);
+    assert_eq!(alerts.await?, 1);
+    let emails = owed.emails().await?;
+    let told: Vec<&str> = emails.iter().map(|(to, _)| to.as_str()).collect();
+    assert_eq!(told, ["ada@pass.test", "bills@pass.test"]);
     Ok(())
 }
 

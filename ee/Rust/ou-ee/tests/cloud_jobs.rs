@@ -14,7 +14,7 @@ use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::billing::{
     BillingProvider, PgBillingStore, StripeBillingProvider, SubscriptionStatusRun,
-    SUBSCRIPTION_STATUS_RUN_BUDGET,
+    SUBSCRIPTION_STATUS_PASS_KEY, SUBSCRIPTION_STATUS_RUN_BUDGET,
 };
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
 use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
@@ -299,6 +299,28 @@ async fn no_pass_begins_while_nobody_knows_where_the_last_one_is() -> TestResult
         (0, None)
     );
     assert!(cloud.stripe.calls().is_empty());
+    Ok(())
+}
+
+/// What is kept of the last pass cannot be read as one. That holds no project up: another pass
+/// begins at the first subscription.
+#[tokio::test]
+async fn a_pass_begins_where_what_is_kept_is_none() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let cloud = Cloud::on(pool).await?;
+    let project = cloud.behind("sub_paid").await?;
+    let (kept, an_hour) = ("not a pass".to_string(), Duration::from_secs(3600));
+    let cache = &cloud.cache;
+    cache
+        .set(SUBSCRIPTION_STATUS_PASS_KEY, kept, an_hour)
+        .await?;
+    cloud.lists(&["sub_paid"], false);
+    cloud.says("sub_paid", "active");
+    let run = cloud.run(STATUS_PASS, JobDeadline::none()).await?;
+    assert_eq!(run, (1, None));
+    assert_eq!(cloud.pages_asked_for(), ["status=all&limit=100"]);
+    assert_eq!(cloud.kept(project).await?, "active");
     Ok(())
 }
 

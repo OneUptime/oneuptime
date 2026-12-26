@@ -474,6 +474,8 @@ fn body_contains_project_id(body: &Map<String, Value>) -> bool {
     body.get("projectId").is_some_and(|v| !v.is_null())
 }
 
+/// The answer to a request that `err` kept from its own. Of one that has no words for people it
+/// gives a reference, under which the log says what it was.
 pub(super) fn billing_error_response(err: BillingError, headers: &HeaderMap) -> Response {
     let (status, message) = err.node_answer();
     match message {
@@ -481,19 +483,26 @@ pub(super) fn billing_error_response(err: BillingError, headers: &HeaderMap) -> 
             StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
             text,
         ),
-        None => unexplained(headers),
+        None => {
+            failed_because(&err);
+            unexplained(headers)
+        }
     }
 }
 
+/// The project a request is sent for, by the id it gives.
+pub(super) fn project_of(pid_raw: Option<&str>) -> Result<Uuid, Response> {
+    let id = pid_raw.and_then(|id| Uuid::parse_str(id).ok());
+    id.ok_or_else(|| thrown(StatusCode::BAD_REQUEST, "Project not found"))
+}
+
 /// The project a request is sent for, and its customer at the payment provider, if it has one.
-pub(super) async fn load_project_customer(
+async fn load_project_customer(
     state: &PgBillingApiState,
     pid_raw: Option<&str>,
     headers: &HeaderMap,
 ) -> Result<(Uuid, Option<String>), Response> {
-    let Some(project_id) = pid_raw.and_then(|s| Uuid::parse_str(s).ok()) else {
-        return Err(thrown(StatusCode::BAD_REQUEST, "Project not found"));
-    };
+    let project_id = project_of(pid_raw)?;
     let project = match state.store.get_project_billing(project_id).await {
         Ok(Some(rec)) => rec,
         Ok(None) => return Err(thrown(StatusCode::BAD_REQUEST, "Project not found")),
@@ -1287,21 +1296,15 @@ impl PgNotificationRechargeService {
             return Err(BillingError::BadData("Project not found".to_string()));
         };
         let pid_str = req.project_id.to_string();
-        if marketplace.is_some() {
-            let recharged = provider
+        let recharged = if marketplace.is_some() {
+            provider
                 .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {
                     project_id: &pid_str,
                     balance_type: MarketplaceBalanceType::Ai,
                     amount_in_usd: req.amount_in_usd,
                     is_automatic: req.is_automatic,
                 })
-                .await?;
-            if let BalanceRecharged::Credited {
-                balance_in_cents, ..
-            } = recharged
-            {
-                return Ok(balance_in_cents);
-            }
+                .await?
         } else {
             let cid = customer_id.filter(|s| !s.is_empty()).ok_or_else(|| {
                 BillingError::BadData("Payment Provider customer not found".to_string())
@@ -1325,22 +1328,30 @@ impl PgNotificationRechargeService {
                     }),
                 )
                 .await?;
-        }
+            BalanceRecharged::Charged
+        };
 
-        let added_cents = (req.amount_in_usd * 100.0).round() as i64;
-        let new_balance: i64 = sqlx::query_scalar(
-            r#"UPDATE "Project"
-               SET "aiCurrentBalanceInUSDCents" = COALESCE("aiCurrentBalanceInUSDCents", 0) + $2,
-                   "updatedAt" = NOW()
-               WHERE _id = $1 AND "deletedAt" IS NULL
-               RETURNING "aiCurrentBalanceInUSDCents"::bigint"#,
-        )
-        .bind(req.project_id)
-        .bind(added_cents)
-        .fetch_one(&self.store.pool)
-        .await
-        .map_err(pg_billing_err)?;
-        Ok(new_balance)
+        match recharged {
+            BalanceRecharged::Credited {
+                balance_in_cents, ..
+            } => Ok(balance_in_cents),
+            BalanceRecharged::Charged => {
+                let added_cents = (req.amount_in_usd * 100.0).round() as i64;
+                sqlx::query_scalar(
+                    r#"UPDATE "Project"
+                       SET "aiCurrentBalanceInUSDCents" =
+                               COALESCE("aiCurrentBalanceInUSDCents", 0) + $2,
+                           "updatedAt" = NOW()
+                       WHERE _id = $1 AND "deletedAt" IS NULL
+                       RETURNING "aiCurrentBalanceInUSDCents"::bigint"#,
+                )
+                .bind(req.project_id)
+                .bind(added_cents)
+                .fetch_one(&self.store.pool)
+                .await
+                .map_err(pg_billing_err)
+            }
+        }
     }
 }
 
