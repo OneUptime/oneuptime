@@ -1889,7 +1889,10 @@ async fn notify_data_store_owners_emails_deduplicated_owners_and_lists_unowned_s
         .bind(json!([
             { "type": "Data Store", "value": "data-store:pg:prod/customers-db" },
             { "type": "Data Store", "value": "data-store:s3:analytics-bucket" },
-            { "type": "Data Store", "value": "data-store:s3:orphan-lake" }
+            { "type": "Data Store", "value": "data-store:s3:orphan-lake" },
+            { "type": "User", "value": "Иванов Пётр" },
+            { "type": "User", "value": "山田太郎" },
+            { "type": "Host", "value": "王小明的电脑" }
         ]))
         .execute(&pool)
         .await?;
@@ -1897,7 +1900,10 @@ async fn notify_data_store_owners_emails_deduplicated_owners_and_lists_unowned_s
     let pb = w
         .playbook(
             "Notify store owners",
-            json!([{ "id": "notify-ds", "action": "Notify Data Store Owners", "config": {} }]),
+            json!([
+                { "id": "notify-ds", "action": "Notify Data Store Owners", "config": {} },
+                { "id": "note", "action": "Add Case Note", "config": { "note": "They know." } }
+            ]),
         )
         .await?;
     let run = w.start_on_case(w.case, pb).await?;
@@ -1910,6 +1916,7 @@ async fn notify_data_store_owners_emails_deduplicated_owners_and_lists_unowned_s
         results[0]["message"].as_str(),
         Some("Emailed 2 owners of 2 data stores.")
     );
+    assert_eq!(results[1]["status"], "Succeeded", "{results}");
     let notify_details: Vec<String> = sqlx::query_scalar(
         r#"SELECT COALESCE("moreInformationInMarkdown", '') FROM "SecurityCaseFeed"
            WHERE "securityCaseId" = $1 ORDER BY "createdAt" DESC"#,

@@ -8,7 +8,8 @@
 //! OneUptime itself keeps for a project's security, which it declares, knowing what they hold
 //! by design: those are never scanned, and no check applies to them.
 
-use ou_database_agent::js::utf16_prefix;
+use crate::text_start::strip_prefix_ascii_case;
+use ou_database_agent::js::{js_trim, utf16_prefix};
 use serde_json::{Map, Value};
 
 /// Where a store lives.
@@ -596,6 +597,15 @@ pub fn data_store_entity_value(store_key: &str) -> String {
     format!("{DATA_STORE_ENTITY_PREFIX}{store_key}")
 }
 
+/// The key of the store that `entity_value` names, "data-store:" in any case before it
+/// (`getDataStoreKeyOfEntityValue`). None for whatever else a case is about: a person, a host,
+/// an address, named in any script.
+pub fn data_store_key_of_entity(entity_value: &str) -> Option<&str> {
+    strip_prefix_ascii_case(js_trim(entity_value), DATA_STORE_ENTITY_PREFIX)
+        .map(js_trim)
+        .filter(|key| !key.is_empty())
+}
+
 /// Where a store discovery keeps says it came from (`DataStore.discoveredFrom`).
 pub mod source {
     /// The project's cloud inventory.
@@ -697,6 +707,28 @@ pub fn is_non_production(value: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_store_is_told_from_whatever_else_a_case_is_about_in_any_script() {
+        for (value, key) in [
+            (" data-store: aws:s3:example-store ", "aws:s3:example-store"),
+            ("DATA-STORE:k1", "k1"),
+            ("data-store:売上", "売上"),
+        ] {
+            assert_eq!(data_store_key_of_entity(value), Some(key), "{value}");
+        }
+        for value in [
+            "",
+            "data-store:",
+            "data-store: ",
+            "host:example",
+            "Иванов Пётр",
+            "山田太郎",
+            "王小明的电脑",
+        ] {
+            assert_eq!(data_store_key_of_entity(value), None, "{value}");
+        }
+    }
 
     #[test]
     fn each_source_builds_the_same_key_for_the_same_store() {

@@ -8,6 +8,7 @@ use super::action::PlaybookAction;
 use super::actions::{said, Outcome, StepContext};
 use super::engine::EVENT_RESPONSE_ACTION;
 use super::result::StepStatus;
+use ou_domain_platform::data_security::kinds::data_store_key_of_entity;
 use ou_domain_platform::security_playbook_containment::{
     actions_for_kind, run_data_store_response, ResponseAction,
 };
@@ -21,7 +22,6 @@ use uuid::Uuid;
 
 /// The most data stores one step acts on (`MAX_NOTIFIED_DATA_STORES`).
 const MAX_DATA_STORES: usize = 10;
-const DATA_STORE_ENTITY_PREFIX: &str = "data-store:";
 
 /// Maps a data store response playbook action to its Data Security
 /// [`ResponseAction`].
@@ -33,34 +33,19 @@ pub const fn response_action_of(action: PlaybookAction) -> Option<ResponseAction
     }
 }
 
-fn is_data_store_value(value: &str) -> bool {
-    let trimmed = value.trim();
-    trimmed.len() > DATA_STORE_ENTITY_PREFIX.len()
-        && trimmed
-            .get(..DATA_STORE_ENTITY_PREFIX.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(DATA_STORE_ENTITY_PREFIX))
-}
-
-fn data_store_key_of(value: &str) -> String {
-    let trimmed = value.trim();
-    if is_data_store_value(trimmed) {
-        trimmed[DATA_STORE_ENTITY_PREFIX.len()..].trim().to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
 /// Extracts up to [`MAX_DATA_STORES`] distinct data store keys from a case's
 /// entities (`getCaseDataStoreKeys`).
 pub fn get_case_data_store_keys(entities: &[SecurityEntity]) -> Vec<String> {
-    let mut keys = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
     for entity in entities {
-        if entity.entity_type != ENTITY_DATA_STORE && !is_data_store_value(&entity.value) {
-            continue;
-        }
-        let key = data_store_key_of(&entity.value);
-        if !key.is_empty() && !keys.contains(&key) {
-            keys.push(key);
+        let key = match data_store_key_of_entity(&entity.value) {
+            Some(key) => key,
+            // A store may be on the case by its key alone.
+            None if entity.entity_type == ENTITY_DATA_STORE => entity.value.trim(),
+            None => continue,
+        };
+        if !key.is_empty() && !keys.iter().any(|known| known == key) {
+            keys.push(key.to_owned());
             if keys.len() >= MAX_DATA_STORES {
                 break;
             }
@@ -411,10 +396,14 @@ mod tests {
         );
         assert_eq!(response_action_of(PlaybookAction::AddCaseNote), None);
 
-        assert!(is_data_store_value("data-store:s3://bucket-a"));
-        assert!(!is_data_store_value("data-store:"));
-        assert_eq!(data_store_key_of("DATA-STORE:bucket-a"), "bucket-a");
-        assert_eq!(data_store_key_of("plain-key"), "plain-key");
+        let named = |entity_type: &str, value: &str| {
+            get_case_data_store_keys(&[SecurityEntity::new(entity_type, value)])
+        };
+        assert_eq!(named("Other", "DATA-STORE:bucket-a"), ["bucket-a"]);
+        assert_eq!(named(ENTITY_DATA_STORE, "plain-key"), ["plain-key"]);
+        assert_eq!(named(ENTITY_DATA_STORE, "売上データ"), ["売上データ"]);
+        assert!(named("Host", "plain-key").is_empty());
+        assert!(named("User", "山田太郎").is_empty());
 
         let entities: Vec<SecurityEntity> = (0..12)
             .map(|i| SecurityEntity {

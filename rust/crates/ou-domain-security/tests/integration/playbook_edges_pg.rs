@@ -46,10 +46,7 @@ use ou_domain_security::playbook::lines::{
     playbook_failed, playbook_finished, playbook_started, playbook_step, playbook_stopped,
     value_list, CaseValues, StepName,
 };
-use ou_domain_security::playbook::notify::{
-    data_store_key_of_entity_value, get_case_data_store_keys as notify_store_keys,
-    is_data_store_entity_value,
-};
+use ou_domain_security::playbook::notify::get_case_data_store_keys as notify_store_keys;
 use ou_domain_security::playbook::respond::{
     build_evidence_note_markdown, build_runbook_inputs, describe_runbook_refusal, distinct_values,
     get_evidence_window, EvidenceException, EvidenceReplay, RequestEvidence, RunbookStartRefusal,
@@ -523,13 +520,6 @@ fn pure_helpers_respond_automate_targets_investigate_and_lines() {
     assert!(response_action_of(PlaybookAction::BlockDataStorePublicAccess).is_some());
     assert!(response_action_of(PlaybookAction::RevokeDataStoreSharing).is_some());
     assert!(response_action_of(PlaybookAction::AddCaseNote).is_none());
-    assert!(is_data_store_entity_value("data-store:s3://bucket"));
-    assert!(!is_data_store_entity_value("data-store:"));
-    assert_eq!(
-        data_store_key_of_entity_value("DATA-STORE:s3://b"),
-        "s3://b"
-    );
-    assert_eq!(data_store_key_of_entity_value("plain"), "");
     let ds_ents = vec![
         SecurityEntity {
             entity_type: ENTITY_DATA_STORE.into(),

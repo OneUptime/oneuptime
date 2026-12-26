@@ -11,10 +11,11 @@ use super::engine::EVENT_NOTIFICATION;
 use super::lines::CaseValues;
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_domain_platform::data_security::integrations::owners_to_notify;
+use ou_domain_platform::data_security::kinds::data_store_key_of_entity;
 use ou_domain_platform::security_case_notifications::{
     security_case_summary_markdown, CaseSummary,
 };
-use ou_domain_platform::security_signals::entities::{SecurityEntity, ENTITY_DATA_STORE};
+use ou_domain_platform::security_signals::entities::SecurityEntity;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{user_text, FEED_NOBODY_NAMED};
 use ou_notifications::email_log::EmailAbout;
@@ -31,7 +32,6 @@ use uuid::Uuid;
 /// The most data stores one `Notify Data Store Owners` step emails the owners of
 /// (`MAX_NOTIFIED_DATA_STORES`).
 pub const MAX_NOTIFIED_DATA_STORES: usize = 10;
-const DATA_STORE_ENTITY_PREFIX: &str = "data-store:";
 const DATA_SENSITIVITIES: [&str; 4] = ["Public", "Internal", "Confidential", "Restricted"];
 
 /// How long the mail service is waited on for each email a step sends (`timeoutInMs`).
@@ -474,36 +474,14 @@ fn plural(count: usize, one: &str, other: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { other })
 }
 
-/// Whether `value` carries the `"data-store:"` prefix (`isDataStoreEntityValue`).
-pub fn is_data_store_entity_value(value: &str) -> bool {
-    let trimmed = value.trim();
-    trimmed.len() > DATA_STORE_ENTITY_PREFIX.len()
-        && trimmed[..DATA_STORE_ENTITY_PREFIX.len()].eq_ignore_ascii_case(DATA_STORE_ENTITY_PREFIX)
-}
-
-/// The store key inside a `"data-store:<key>"` entity value, or `""`
-/// (`getDataStoreKeyOfEntityValue`).
-pub fn data_store_key_of_entity_value(value: &str) -> String {
-    if is_data_store_entity_value(value) {
-        value.trim()[DATA_STORE_ENTITY_PREFIX.len()..]
-            .trim()
-            .to_string()
-    } else {
-        String::new()
-    }
-}
-
 /// The keys of the data stores a case names, each once in order, up to
 /// [`MAX_NOTIFIED_DATA_STORES`] (`getCaseDataStoreKeys`).
 pub fn get_case_data_store_keys(entities: &[SecurityEntity]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
-    for entity in entities {
-        if entity.entity_type != ENTITY_DATA_STORE && !is_data_store_entity_value(&entity.value) {
-            continue;
-        }
-        let key = data_store_key_of_entity_value(&entity.value);
-        if !key.is_empty() && !keys.contains(&key) {
-            keys.push(key);
+    let named = entities.iter();
+    for key in named.filter_map(|entity| data_store_key_of_entity(&entity.value)) {
+        if !keys.iter().any(|known| known == key) {
+            keys.push(key.to_string());
             if keys.len() >= MAX_NOTIFIED_DATA_STORES {
                 break;
             }
@@ -688,6 +666,7 @@ fn not_posted(response: &BotPostResponse, channel: &str, product: &str) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_domain_platform::security_signals::entities::ENTITY_DATA_STORE;
 
     #[test]
     fn a_reason_says_no_address() {
@@ -731,6 +710,10 @@ mod tests {
             SecurityEntity {
                 entity_type: "Host".to_string(),
                 value: "web-1".to_string(),
+            },
+            SecurityEntity {
+                entity_type: "User".to_string(),
+                value: "Иванов Пётр".to_string(),
             },
         ];
         assert_eq!(
