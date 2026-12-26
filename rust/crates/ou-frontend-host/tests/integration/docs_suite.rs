@@ -156,8 +156,105 @@ fn english() -> ou_frontend_host::docs::DocsLocaleStrings {
     }
 }
 
+/// A card shows by its icon where it goes, as the nav's groups do (#20447).
+#[tokio::test]
+async fn a_card_has_the_icon_of_where_it_goes() -> TestResult {
+    use ou_frontend_host::docs::views::{docs_nav_icon, DOCS_DEFAULT_ICON};
+    let page = "# Getting Started\n\nWhat OneUptime is.\n\n:::cards\n\
+                - [Website](/docs/monitor/website-monitor#set-it-up): Is it up?\n\
+                - [Port](/docs/monitor/port-monitor): No page of the nav, in its category.\n\
+                - [Paging](/docs/guides/paging): A guide has the icon of its topic.\n\
+                - [Set it up](#set-it-up): Further down.\n\
+                - [GitHub](https://github.com/OneUptime/oneuptime): The source code.\n\
+                - [Sign up](/accounts/register): Not a page of the docs.\n\
+                - No link at all.\n:::\n\n## Set it up\n\nDone.\n";
+    let key = "introduction/getting-started";
+    let engine = engine_with(nav(), &[("en", key, page), ("de", key, page)]);
+    for lang in ["en", "de"] {
+        let html = engine.render_html_page(lang, key, None).await;
+        let html = html.ok_or("no page")?;
+        let icons: Vec<&str> = html
+            .split(r#"<span class="docs-card__icon" aria-hidden="true">"#)
+            .skip(1)
+            .filter_map(|card| card.split_once("</svg></span>")?.0.split_once('>'))
+            .map(|(_, icon)| icon)
+            .collect();
+        let [website, port, paging, section, github, sign_up, no_link] = icons[..] else {
+            return Err(format!("{lang}: {icons:?}").into());
+        };
+        assert_eq!(website, docs_nav_icon("Monitor"), "{lang}");
+        assert_eq!(port, docs_nav_icon("Monitor"), "{lang}");
+        assert_eq!(paging, docs_nav_icon("On-Call"), "{lang}");
+        assert!(section.contains("M7 20l4-16"), "{lang}: {section}");
+        assert!(github.contains("M10 6H6a2"), "{lang}: {github}");
+        assert_eq!(sign_up, DOCS_DEFAULT_ICON, "{lang}");
+        assert_eq!(no_link, DOCS_DEFAULT_ICON, "{lang}");
+    }
+    Ok(())
+}
+
+/// A search engine and a link's preview show what the page says of itself (#20448).
+#[tokio::test]
+async fn a_page_is_described_by_its_first_paragraph() -> TestResult {
+    let described = "# Website Monitor\n\nChecks a **website** & its \
+                     [certificate](/docs/monitor/ssl-certificate-monitor).\n\nMore.\n";
+    let pages = [
+        ("en", "monitor/website-monitor", described),
+        ("en", "monitor/api-monitor", "# API Monitor\n"),
+    ];
+    let words = "The documentation of OneUptime.".to_string();
+    let mut english = english();
+    english.ui.insert("metaDescription".to_string(), words);
+    let engine = engine_in(HashMap::from([("en".to_string(), english)]), nav(), &pages);
+    for (page, description) in [
+        (pages[0].1, "Checks a website &amp; its certificate."),
+        (pages[1].1, "The documentation of OneUptime."),
+    ] {
+        let html = engine.render_html_page("en", page, None).await;
+        let html = html.ok_or("no page")?;
+        for name in [r#"name="description""#, r#"property="og:description""#] {
+            let meta = format!(r#"<meta {name} content="{description}">"#);
+            assert!(html.contains(&meta), "{page}: {meta}");
+        }
+    }
+    Ok(())
+}
+
+/// French writes a space before `?` and `:` that no line breaks at, in the page's frame as in its
+/// text (#20447).
+#[test]
+fn a_french_label_keeps_its_mark_beside_its_last_word() {
+    let locale = |question: &str| ou_frontend_host::docs::DocsLocaleStrings {
+        ui: HashMap::from([("feedbackQuestion".to_string(), question.to_string())]),
+        ..ou_frontend_host::docs::DocsLocaleStrings::default()
+    };
+    let locales = HashMap::from([
+        ("en".to_string(), locale("Was this page helpful ?")),
+        ("fr".to_string(), locale("Cette page est-elle utile ?")),
+        ("de".to_string(), locale("War diese Seite hilfreich ?")),
+    ]);
+    for (lang, words) in [
+        ("fr", "Cette page est-elle utile\u{202F}?"),
+        ("de", "War diese Seite hilfreich ?"),
+        ("es", "Was this page helpful ?"),
+    ] {
+        let key = "ui.feedbackQuestion";
+        let translated = ou_frontend_host::docs::views::translate(&locales, lang, key);
+        assert_eq!(translated, words, "{lang}");
+    }
+}
+
 /// An engine over `pages` (`(lang, "category/page", markdown)`), kept in memory.
 fn engine_with(nav: Vec<DocsNavGroup>, pages: &[(&str, &str, &str)]) -> DocsEngine {
+    engine_in(HashMap::new(), nav, pages)
+}
+
+/// [`engine_with`], in the words of `locales`.
+fn engine_in(
+    locales: HashMap<String, ou_frontend_host::docs::DocsLocaleStrings>,
+    nav: Vec<DocsNavGroup>,
+    pages: &[(&str, &str, &str)],
+) -> DocsEngine {
     let memory_pages = pages
         .iter()
         .map(|(lang, key, md)| ((lang.to_string(), key.to_string()), md.to_string()))
@@ -172,7 +269,7 @@ fn engine_with(nav: Vec<DocsNavGroup>, pages: &[(&str, &str, &str)]) -> DocsEngi
         },
         DocsPlaceholderContext::default(),
         DocsScreenManifest::default(),
-        HashMap::new(),
+        locales,
     )
 }
 
