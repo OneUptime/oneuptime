@@ -7,12 +7,14 @@
 //! one: each run asks it with a few of the events that come next, from all over their page, as a
 //! long row of events it cannot take must not hold up those behind it.
 //!
-//! A run goes no further than all that arrived is stored ([`Storing`]).
+//! A run goes no further than all that arrived is stored ([`Storing`]), and leaves out what arrived
+//! while the destination was turned off ([`TurnedOff`]).
 
 use super::arrivals::{Arrivals, PAGE_SIZE};
 use super::not_sent::{moment, NotSent, MOST_IN_A_ROW};
 use super::send::{DestinationTransport, SendResult, RETRY_DELAYS};
 use super::siems::{self, DestinationSettings, Siem};
+use super::turned_off::TurnedOff;
 use crate::security_arrivals::{iso, read_iso, ArrivalPlace, ReadsSince};
 use crate::security_automatic_response::owners;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -57,9 +59,7 @@ pub(super) struct Destination {
     pub(super) settings: Result<DestinationSettings, String>,
     pub(super) findings_only: bool,
     pub(super) cursor: Option<String>,
-    pub(super) last_attempt_at: Option<DateTime<Utc>>,
-    /// When a run or a person changed it last.
-    pub(super) updated_at: Option<DateTime<Utc>>,
+    pub(super) turned_off: TurnedOff,
     pub(super) last_send_result: Map<String, Value>,
 }
 
@@ -245,6 +245,22 @@ impl Progress {
         result.insert("sentAhead".to_string(), json!(self.sent_ahead));
     }
 
+    /// Goes on from `later`, without what arrived before it.
+    fn go_on_from(&mut self, later: DateTime<Utc>) {
+        self.stopped = std::mem::take(&mut self.stopped).in_window_from(later);
+        self.cursor = later;
+        if self.windows == 0 {
+            self.sent_from = later;
+        }
+    }
+
+    /// Notes what arrived before the place and was not stored when the run passed it.
+    fn note_stored_too_late(&mut self, storing: &Storing, now: DateTime<Utc>) {
+        if let Some(arrived) = self.reads_since.of(storing.passed(self.cursor)) {
+            self.not_sent.stored_too_late(arrived, now);
+        }
+    }
+
     /// Notes what became of events of a page. Returns how many of them are dealt with: behind the
     /// last of those stays the place.
     fn note(
@@ -287,6 +303,8 @@ struct Run<'a> {
     arrivals: Arrivals<'a>,
     progress: &'a mut Progress,
     now: DateTime<Utc>,
+    /// How far what arrived is stored.
+    storing: Storing,
     /// The clock of what arrives: an earlier one while something waits to be stored.
     clock: DateTime<Utc>,
     deadline: Instant,
@@ -302,9 +320,24 @@ impl Run<'_> {
     /// the run stopped.
     async fn send(&mut self, until: DateTime<Utc>) -> Result<(), String> {
         siems::validate_settings(self.settings)?;
-        self.skip_what_is_too_old().await?;
+        let oldest = self.clock - MAX_BACKLOG;
         while self.progress.cursor < until && self.progress.windows < MAX_WINDOWS {
-            let window_end = (self.progress.cursor + WINDOW).min(until);
+            let cursor = self.progress.cursor;
+            let turned_off = &self.destination.turned_off;
+            if let Some(on_again) = turned_off.on_again(cursor) {
+                self.progress.note_stored_too_late(&self.storing, self.now);
+                self.progress.reads_since = ReadsSince::since(on_again);
+                self.progress.go_on_from(on_again);
+                continue;
+            }
+            let on_until = turned_off
+                .next_after(cursor)
+                .map_or(until, |off| off.min(until));
+            if cursor < oldest {
+                self.skip_until(oldest.min(on_until)).await?;
+                continue;
+            }
+            let window_end = (cursor + WINDOW).min(on_until);
             if !self.send_window(window_end).await? {
                 break;
             }
@@ -320,29 +353,18 @@ impl Run<'_> {
     }
 
     /// A destination that fell more than a day behind goes on from a day ago, and says what it was
-    /// not sent for it.
-    async fn skip_what_is_too_old(&mut self) -> Result<(), String> {
-        let oldest = self.clock - MAX_BACKLOG;
+    /// not sent for it: here what arrived until `skipped_until`.
+    async fn skip_until(&mut self, skipped_until: DateTime<Utc>) -> Result<(), String> {
         let cursor = self.progress.cursor;
-        if cursor >= oldest {
-            return Ok(());
+        let after = self.progress.stopped.after.as_ref();
+        let skipped = self.arrivals.arrived(cursor, skipped_until, after).await?;
+        if let Some(old) = skipped {
+            let arrived = (old.from, old.to);
+            self.progress.not_sent.skipped(old.count, arrived, self.now);
         }
-        // One that was turned off all that time and on again was not meant to be sent them.
-        let last_attempt_at = self.destination.last_attempt_at;
-        let was_off =
-            last_attempt_at < Some(oldest) && self.destination.updated_at > last_attempt_at;
-        if !was_off {
-            let after = self.progress.stopped.after.as_ref();
-            if let Some(old) = self.arrivals.arrived(cursor, oldest, after).await? {
-                let arrived = (old.from, old.to);
-                self.progress.not_sent.skipped(old.count, arrived, self.now);
-            }
-            self.count_what_came_late(oldest).await;
-        }
+        self.count_what_came_late(skipped_until).await;
         tracing::warn!(destination_id = %self.destination.id, "SecurityEventForwarder: the destination fell more than a day behind; the events before were not sent");
-        self.progress.stopped = std::mem::take(&mut self.progress.stopped).in_window_from(oldest);
-        self.progress.cursor = oldest;
-        self.progress.sent_from = oldest;
+        self.progress.go_on_from(skipped_until);
         self.progress.skipped_backlog = true;
         Ok(())
     }
@@ -547,15 +569,16 @@ impl Run<'_> {
 
     /// Writes where the run got to, beside what the run before said.
     async fn keep_place(&self) -> Result<(), String> {
-        let mut result = self.destination.last_send_result.clone();
-        self.progress.write_place(&mut result);
+        let mut place = Map::new();
+        self.progress.write_place(&mut place);
         sqlx::query(
-            r#"UPDATE "SecurityEventDestination" SET "cursor" = $2, "lastSendResult" = $3
+            r#"UPDATE "SecurityEventDestination"
+               SET "cursor" = $2, "lastSendResult" = COALESCE("lastSendResult", '{}') || $3
                WHERE "_id" = $1"#,
         )
         .bind(self.destination.id)
         .bind(iso(self.progress.cursor))
-        .bind(Value::Object(result))
+        .bind(Value::Object(place))
         .execute(&self.deps.pool)
         .await
         .map_err(|error| format!("Where the send got to could not be written: {error}"))?;
@@ -597,6 +620,7 @@ pub(super) async fn forward_destination(
                 ),
                 progress: &mut progress,
                 now,
+                storing,
                 clock,
                 deadline,
                 read: 0,
@@ -608,10 +632,7 @@ pub(super) async fn forward_destination(
             failure.map(|failure| failure.chars().take(MAX_ERROR_LENGTH).collect())
         }
     };
-    let passed = storing.passed(progress.cursor);
-    if let Some(arrived) = progress.reads_since.of(passed) {
-        progress.not_sent.stored_too_late(arrived, now);
-    }
+    progress.note_stored_too_late(&storing, now);
     progress.not_sent.tidy(now);
     let siem = match &destination.settings {
         Ok(settings) => settings.siem.title(),
@@ -643,9 +664,15 @@ pub(super) async fn forward_destination(
     }
     progress.write_place(&mut result);
     failing.write(&mut result);
+    // An update may have turned the destination off since the run began: when it was off is the
+    // row's to say, until a run has passed it.
     let written = sqlx::query(
         r#"UPDATE "SecurityEventDestination"
-           SET "cursor" = $2, "lastAttemptAt" = $3, "lastSendResult" = $4, "lastError" = $5,
+           SET "cursor" = $2, "lastAttemptAt" = $3, "lastError" = $5,
+               "lastSendResult" = $4 || jsonb_build_object('turnedOff', jsonb_path_query_array(
+                   COALESCE("lastSendResult", '{}'),
+                   '$.turnedOff[*] ? (!exists (@.to) || @.to > $place)',
+                   jsonb_build_object('place', $2::text))),
                "lastSentAt" = CASE WHEN $6 THEN $3 ELSE "lastSentAt" END, "updatedAt" = $3
            WHERE "_id" = $1"#,
     )

@@ -15,6 +15,7 @@ use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{ClickHouseClient, WalConfig};
 use ou_domain_platform::detection_rule_evaluator::evaluate_due_detection_rules;
+use ou_domain_platform::security_arrivals::iso;
 use ou_domain_platform::security_event_forward::forward_security_events;
 use ou_domain_platform::security_event_forward::send::{
     DestinationAnswer, DestinationRequest, DestinationTransport,
@@ -26,7 +27,7 @@ use ou_workers::stored_telemetry::Storing;
 use ou_workers::waiting_telemetry::Telling;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::{Duration as StdDuration, SystemTime};
@@ -424,19 +425,23 @@ async fn what_is_turned_on_says_nothing_of_the_time_before() -> TestResult {
     let tables = [EVENTS, LOGS, INDICATORS];
     let (_chdb, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
     let world = World::new(pool, clickhouse).await?;
-    let turn_on = async |minutes: i32| {
-        for turned_on in [
-            r#"UPDATE "SecurityLogSource" SET "cursor" = to_char(
-                   (now() - make_interval(mins => $1)) AT TIME ZONE 'UTC',
-                   'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')"#,
-            r#"UPDATE "SecurityEventDestination" SET "cursor" = to_char(
-                   (now() - make_interval(mins => $1)) AT TIME ZONE 'UTC',
-                   'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')"#,
-        ] {
-            let turned_on = sqlx::query(turned_on).bind(minutes);
-            turned_on.execute(&world.pool).await?;
-        }
-        Ok::<_, sqlx::Error>(())
+    // Both were off for three hours before: the logs are read from then on, and the SIEM, whose
+    // events were sent up to when it was turned off, says when that was.
+    let turn_on = async |minutes: i64| {
+        let on_again = Utc::now() - Duration::minutes(minutes);
+        let off = on_again - Duration::hours(3);
+        sqlx::query(r#"UPDATE "SecurityLogSource" SET "cursor" = $1"#)
+            .bind(iso(on_again))
+            .execute(&world.pool)
+            .await?;
+        sqlx::query(
+            r#"UPDATE "SecurityEventDestination" SET "cursor" = $1, "lastSendResult" = $2"#,
+        )
+        .bind(iso(off))
+        .bind(json!({ "turnedOff": [{ "from": iso(off), "to": iso(on_again) }] }))
+        .execute(&world.pool)
+        .await?;
+        Ok::<_, sqlx::Error>(iso(on_again))
     };
     // From when on each says that something was left out: nothing when it says nothing.
     let said = async || {
@@ -465,13 +470,12 @@ async fn what_is_turned_on_says_nothing_of_the_time_before() -> TestResult {
     for _ in 0..2 {
         world.says("stores", 0).await?;
     }
-    turn_on(5).await?;
-    let [_, _, logs_since, siem_since] = world.places().await?;
+    let on_again: DateTime<Utc> = turn_on(5).await?.parse()?;
     for _ in 0..2 {
         world.read_on(Utc::now()).await?;
         let (logs, siem) = said().await?;
-        assert_eq!(logs.parse::<DateTime<Utc>>()?, logs_since);
-        assert_eq!(siem.parse::<DateTime<Utc>>()?, siem_since);
+        assert_eq!(logs.parse::<DateTime<Utc>>()?, on_again);
+        assert_eq!(siem.parse::<DateTime<Utc>>()?, on_again);
     }
     Ok(())
 }

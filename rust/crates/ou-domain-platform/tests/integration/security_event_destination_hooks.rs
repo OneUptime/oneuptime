@@ -2,8 +2,8 @@
 //! Dashboard's form saves and edits one: settings held to the SIEM's entry in the catalog and to
 //! the SIEM's own rules, the addresses typed in them to what the server may reach, credentials
 //! stored encrypted and merged on an edit, what to send one of two, the SIEM fixed, settings
-//! changed one destination at a time, and sending from the moment of saving. Node's
-//! `SecurityEventDestinationService` is the reference.
+//! changed one destination at a time, sending from the moment of saving, and noted on it when it
+//! was turned off. Node's `SecurityEventDestinationService` is the reference.
 
 use async_trait::async_trait;
 use aws_lc_rs::encoding::{AsDer as _, Pkcs8V1Der};
@@ -161,6 +161,32 @@ async fn stored(pool: &PgPool, id: Uuid) -> TestResult<Stored> {
         is_enabled,
         cursor,
     })
+}
+
+/// Up to when a destination's events were sent, and what its last run left.
+async fn last_run(pool: &PgPool, id: Uuid) -> TestResult<(Option<String>, Option<Value>)> {
+    Ok(sqlx::query_as(
+        r#"SELECT "cursor", "lastSendResult" FROM "SecurityEventDestination" WHERE "_id" = $1"#,
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// From when to when a destination says that it was off: to no time while it is.
+async fn off_times(
+    pool: &PgPool,
+    id: Uuid,
+) -> TestResult<Vec<(DateTime<Utc>, Option<DateTime<Utc>>)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT ("off"->>'from')::timestamptz, ("off"->>'to')::timestamptz
+           FROM "SecurityEventDestination",
+               jsonb_array_elements("lastSendResult"->'turnedOff') WITH ORDINALITY AS "noted"("off", "place")
+           WHERE "_id" = $1 ORDER BY "place""#,
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// The credentials a destination holds, as OneUptime reads them back.
@@ -556,6 +582,118 @@ async fn an_edit_keeps_a_key_left_blank_and_holds_the_siem_and_one_destination_a
                 .await
         ),
         DESTINATION_GONE
+    );
+    Ok(())
+}
+
+/// The forwarder goes by it (#20569). Only a switch that turns is noted, whoever turns it and of
+/// however many destinations.
+#[tokio::test]
+async fn when_a_destination_was_off_is_noted_as_it_is_turned_off_and_on_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let service = service(&pool)?;
+    let table = destinations()?;
+    let root = InteractionProps::root();
+    let mut made = Vec::new();
+    for is_on in [true, false] {
+        let mut data = splunk(
+            project,
+            json!({ "hecUrl": HEC }),
+            json!({ "hecToken": "t" }),
+        );
+        data.insert("isEnabled".to_string(), json!(is_on));
+        made.push(id_of(
+            &service.create(table, data, &root, Vec::new()).await?,
+        )?);
+    }
+    let (sends, starts_off) = (made[0], made[1]);
+    let leave = |result: Value| {
+        sqlx::query(
+            r#"UPDATE "SecurityEventDestination" SET "lastSendResult" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(sends)
+        .bind(result)
+        .execute(&pool)
+    };
+    leave(json!({ "sent": 3 })).await?;
+
+    // The edit form's save of one that is on.
+    let before = last_run(&pool, sends).await?;
+    let save = json!({ "isEnabled": true, "sendScope": "all-events" });
+    let admin = security_admin(project);
+    service
+        .update_one_by_id(table, sends, record(save), None, &admin)
+        .await?;
+    assert_eq!(last_run(&pool, sends).await?, before);
+
+    let turn_all = |is_on: bool| {
+        let query = record(json!({ "projectId": project.to_string() }));
+        let data = record(json!({ "isEnabled": is_on }));
+        service.update_by(table, UpdateBy::new(query, data, InteractionProps::root()))
+    };
+    let start = Utc::now() - Duration::milliseconds(1);
+    turn_all(false).await?;
+    let off = off_times(&pool, sends).await?;
+    assert!(
+        matches!(off[..], [(from, None)] if from >= start),
+        "{off:?}"
+    );
+    assert!(off_times(&pool, starts_off).await?.is_empty());
+
+    turn_all(true).await?;
+    let times = off_times(&pool, sends).await?;
+    assert!(
+        matches!(times[..], [(from, Some(to))] if from == off[0].0 && to >= from),
+        "{times:?}"
+    );
+    let since: DateTime<Utc> = sqlx::query_scalar(
+        r#"SELECT "createdAt" FROM "SecurityEventDestination" WHERE "_id" = $1"#,
+    )
+    .bind(starts_off)
+    .fetch_one(&pool)
+    .await?;
+    let times = off_times(&pool, starts_off).await?;
+    assert!(
+        matches!(times[..], [(from, Some(to))] if from == since && to >= start),
+        "{times:?}"
+    );
+
+    // All are on: nothing moves. The rest of the last run is as it was.
+    let after = last_run(&pool, sends).await?;
+    turn_all(true).await?;
+    assert_eq!(last_run(&pool, sends).await?, after);
+    let (cursor, result) = after;
+    assert_eq!(cursor, before.0);
+    assert_eq!(result.map(|result| result["sent"].clone()), Some(json!(3)));
+
+    // One that an older version of OneUptime turned off was on for its last run.
+    let last_attempt = start - Duration::days(2);
+    sqlx::query(
+        r#"UPDATE "SecurityEventDestination"
+           SET "isEnabled" = false, "lastAttemptAt" = $2, "lastSendResult" = NULL WHERE "_id" = $1"#,
+    )
+    .bind(sends)
+    .bind(last_attempt)
+    .execute(&pool)
+    .await?;
+    turn_all(true).await?;
+    let times = off_times(&pool, sends).await?;
+    assert_eq!(times.len(), 1);
+    assert_eq!(
+        times[0].0.timestamp_millis(),
+        last_attempt.timestamp_millis()
+    );
+
+    // No more than a hundred times are kept, the last ones.
+    let once = json!({ "from": "2026-01-01T10:00:00.000Z", "to": "2026-01-01T10:00:01.000Z" });
+    leave(json!({ "turnedOff": vec![once; 120] })).await?;
+    turn_all(false).await?;
+    let times = off_times(&pool, sends).await?;
+    assert_eq!(times.len(), 100);
+    assert!(
+        matches!(times.last(), Some((from, None)) if *from >= start),
+        "{times:?}"
     );
     Ok(())
 }
