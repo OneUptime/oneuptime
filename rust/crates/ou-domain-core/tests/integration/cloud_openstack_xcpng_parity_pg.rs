@@ -238,6 +238,7 @@ async fn finding3_and_4_hooks_preserve_secrets_and_enforce_defaults_and_flags() 
     s2.insert("slug".into(), json!("twilio-backup"));
     s2.insert("providerType".into(), json!("Twilio"));
     s2.insert("usedFor".into(), json!("Calls and SMS"));
+    s2.insert("twilioPrimaryPhoneNumber".into(), json!("+14155550101"));
     s2.insert("isProjectDefault".into(), json!(true));
     let c2 = svc.create(sms_tbl, s2, &root, Vec::new()).await?.record;
     let id2 = Uuid::parse_str(c2["_id"].as_str().ok_or("no _id")?)?;

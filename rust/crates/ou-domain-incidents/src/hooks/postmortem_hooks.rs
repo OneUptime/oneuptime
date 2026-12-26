@@ -25,6 +25,7 @@ use ou_db_pg::{
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, RbacEngine, UpdateBy,
 };
 use ou_model_hooks::feed::{BLUE_500, GRAY_500, GREEN_500};
+use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -708,13 +709,16 @@ fn normalize_action_item_title(value: Option<&Value>) -> Result<String, DbError>
     Ok(trimmed.to_string())
 }
 
-fn read_action_item_status(value: Option<&Value>) -> Result<&'static str, DbError> {
-    match value {
-        None | Some(Value::Null) => Ok("Open"),
-        Some(Value::String(s)) if s == "Open" => Ok("Open"),
-        Some(Value::String(s)) if s == "Done" => Ok("Done"),
-        Some(Value::String(s)) if s == "WontDo" => Ok("WontDo"),
-        _ => refuse("Action item status must be Open, Done, or WontDo."),
+/// The status a write gives an action item (`readActionItemStatus`).
+fn read_action_item_status(value: &Value) -> Result<&'static str, DbError> {
+    match value.as_str() {
+        Some("Open") => Ok("Open"),
+        Some("Done") => Ok("Done"),
+        Some("WontDo") => Ok("WontDo"),
+        _ => refuse(format!(
+            "An action item's status is Open, Done or WontDo, not \"{}\".",
+            js::to_string(value)
+        )),
     }
 }
 
@@ -802,7 +806,10 @@ impl ModelHooks for PostmortemActionItemHooks {
     ) -> Result<OnCreate, DbError> {
         let title = normalize_action_item_title(create_by.data.get("title"))?;
         create_by.data.insert("title".to_string(), json!(title));
-        let status = read_action_item_status(create_by.data.get("status"))?;
+        let status = match create_by.data.get("status") {
+            None | Some(Value::Null) => "Open",
+            Some(status) => read_action_item_status(status)?,
+        };
         create_by.data.insert("status".to_string(), json!(status));
         let _ = read_into_id_column(&mut create_by.data, &["ownerUserId", "ownerUser"], "Owner")?;
         let _ = read_into_id_column(&mut create_by.data, &["monitorId", "monitor"], "Monitor")?;
@@ -886,8 +893,8 @@ impl ModelHooks for PostmortemActionItemHooks {
             let title = normalize_action_item_title(update_by.data.get("title"))?;
             update_by.data.insert("title".to_string(), json!(title));
         }
-        if update_by.data.contains_key("status") {
-            let status = read_action_item_status(update_by.data.get("status"))?;
+        if let Some(status) = update_by.data.get("status") {
+            let status = read_action_item_status(status)?;
             update_by.data.insert("status".to_string(), json!(status));
         }
         let owner_written =
@@ -1157,5 +1164,58 @@ impl ModelHooks for PostmortemActionItemHooks {
             .await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_comment_mentions_people_by_their_ids() {
+        let person = |n: usize| format!("00000000-0000-4000-8000-{n:012x}");
+        let read = |value: Value| {
+            read_mentioned_user_ids(Some(&value)).map_err(|refusal| refusal.to_string())
+        };
+        let twice = json!([person(10), { "_id": person(10).to_uppercase() }]);
+        assert_eq!(read(twice), Ok(vec![person(10)]));
+        assert_eq!(read(Value::Null), Ok(Vec::new()));
+        let no_ids =
+            "Mentioned User IDs must be a list of the IDs of the people the comment mentions.";
+        for written in [
+            json!("text"),
+            json!({}),
+            json!([person(1), "Ada"]),
+            json!([5]),
+        ] {
+            assert_eq!(read(written), Err(no_ids.to_string()));
+        }
+        let everybody = |count: usize| json!((0..count).map(person).collect::<Vec<_>>());
+        assert_eq!(read(everybody(25)).map(|ids| ids.len()), Ok(25));
+        assert_eq!(
+            read(everybody(26)),
+            Err(
+                "A comment mentions at most 25 people. Mention fewer, or post another comment."
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn an_action_item_has_a_status_there_is() {
+        assert_eq!(
+            read_action_item_status(&json!("WontDo")).ok(),
+            Some("WontDo")
+        );
+        for (written, named) in [
+            (Value::Null, "null"),
+            (json!("done"), "done"),
+            (json!(5), "5"),
+        ] {
+            let refused = read_action_item_status(&written).map_err(|refusal| refusal.to_string());
+            let sentence =
+                format!("An action item's status is Open, Done or WontDo, not \"{named}\".");
+            assert_eq!(refused, Err(sentence));
+        }
     }
 }

@@ -773,7 +773,7 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
     good_policy.insert("projectId".to_owned(), json!(project_id.to_string()));
     good_policy.insert("name".to_owned(), json!("Hotline Main"));
     good_policy.insert("slug".to_owned(), json!("hotline-main"));
-    good_policy.insert("greetingLanguage".to_owned(), json!("en-US"));
+    good_policy.insert("greetingLanguage".to_owned(), json!("en"));
     good_policy.insert("repeatPolicyIfNoOneAnswersTimes".to_owned(), json!(2));
     let created_policy = service
         .create(

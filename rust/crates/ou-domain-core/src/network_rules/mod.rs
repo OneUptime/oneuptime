@@ -21,6 +21,7 @@ use ou_db_pg::{
     InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 use ou_model_hooks::rule_patterns::{Matched, RulePatternHooks};
+use ou_model_hooks::service_references::check_import_rule_monitor_template;
 use ou_model_hooks::{js, rule_criteria as criteria, rule_patterns as patterns};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -1343,9 +1344,22 @@ impl ModelHooks for NetworkDeviceAutoImportRuleHooks {
                 .props
                 .normalized_tenant_id()
                 .or_else(|| rule.get("projectId").and_then(relation_id::read));
-            if let (Some(template), Some(project), false, false) =
-                (template, project, is_only_disabling, is_exclusion)
-            {
+            let (Some(template), Some(project), false) = (template, project, is_only_disabling)
+            else {
+                continue;
+            };
+            // One the update names is asked for with the other records it names.
+            if !is_template_written {
+                check_import_rule_monitor_template(
+                    ctx.service,
+                    &template,
+                    Some(&project),
+                    is_exclusion,
+                    &update_by.props,
+                )
+                .await?;
+            }
+            if !is_exclusion {
                 check_monitor_template_for_devices(ctx, &template, &project).await?;
             }
         }
