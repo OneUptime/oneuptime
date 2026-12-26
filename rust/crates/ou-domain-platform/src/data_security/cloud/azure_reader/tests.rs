@@ -1,8 +1,9 @@
 use super::compose::*;
 use super::posture::*;
 use super::*;
+use crate::data_security::cloud::CloudDataSecurityReadResult;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
@@ -33,6 +34,141 @@ fn conn_settings(config: Value, secrets: Value) -> ConnectionSettings {
         config: config.as_object().cloned().unwrap_or_default(),
         secrets: secrets.as_object().cloned().unwrap_or_default(),
     }
+}
+
+/// What a fake Azure was asked: each request's path and body.
+type Asked = Arc<Mutex<Vec<(String, String)>>>;
+
+const SUBSCRIPTION: &str = "11111111-2222-3333-4444-555555555555";
+
+/// Answers as Azure does in either of its clouds: a token, one subscription, and one storage
+/// account in it.
+async fn answer_as_azure(
+    State(asked): State<Asked>,
+    uri: Uri,
+    body: String,
+) -> (StatusCode, String) {
+    let path = uri.path().to_string();
+    let answer = if path.ends_with("/oauth2/v2.0/token") {
+        json!({"access_token": "az-tok", "expires_in": 3600})
+    } else if path.ends_with("/subscriptions") {
+        json!({"value": [
+            {"subscriptionId": SUBSCRIPTION, "displayName": "Prod", "state": "Enabled"},
+        ]})
+    } else if path.ends_with("/providers/Microsoft.ResourceGraph/resources") {
+        json!({"data": [{
+            "id": format!("/subscriptions/{SUBSCRIPTION}/resourceGroups/rg1/providers/Microsoft.Storage/storageAccounts/acct01"),
+            "name": "acct01",
+            "type": "Microsoft.Storage/storageAccounts",
+            "location": "usgovvirginia",
+            "subscriptionId": SUBSCRIPTION,
+            "publicNetworkAccess": "Enabled",
+            "allowBlobPublicAccess": true,
+        }]})
+    } else {
+        json!({"value": [], "properties": {}})
+    };
+    if let Ok(mut asked) = asked.lock() {
+        asked.push((path, body));
+    }
+    (StatusCode::OK, answer.to_string())
+}
+
+/// What a daily read answered, and what the fake Azure was asked for it.
+struct Reading {
+    answer: Result<CloudDataSecurityReadResult, CloudError>,
+    asked: Vec<(String, String)>,
+}
+
+/// The daily read of a connection with this Cloud, against [`answer_as_azure`].
+async fn read_with_cloud(cloud: &str) -> Result<Reading, Box<dyn std::error::Error + Send + Sync>> {
+    let asked = Asked::default();
+    let app = Router::new()
+        .fallback(answer_as_azure)
+        .with_state(Arc::clone(&asked));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let clouds = Clouds::local(&format!("http://{address}"), test_aws_keys())?;
+    let answer = read_azure_data_security(
+        &clouds,
+        &conn_settings(
+            json!({
+                "tenantId": "contoso.onmicrosoft.us",
+                "clientId": "99999999-8888-7777-6666-555555555555",
+                "cloud": cloud,
+            }),
+            json!({"clientSecret": "az-sec"}),
+        ),
+        AzureDataSecurityReadOptions {
+            connected_subscription_ids: vec![],
+            now: Utc::now(),
+            budget: None,
+        },
+    )
+    .await;
+    server.abort();
+    let asked = asked.lock().map_err(|_| "lock")?.clone();
+    Ok(Reading { answer, asked })
+}
+
+/// `usgov` is what the connection's form saves for "Azure Government (US)".
+#[tokio::test]
+async fn the_stores_of_an_azure_government_connection_are_read_from_the_government_cloud(
+) -> TestResult {
+    let Reading { answer, asked } = read_with_cloud("usgov").await?;
+    let read = answer.map_err(|error| error.message)?;
+    assert_eq!(read.stores.len(), 1);
+    assert_eq!(read.stores[0].name, "acct01");
+
+    let (sign_ins, reads): (Vec<_>, Vec<_>) = asked
+        .iter()
+        .partition(|(path, _)| path.ends_with("/oauth2/v2.0/token"));
+    assert!(!sign_ins.is_empty());
+    for (path, form) in sign_ins {
+        assert_eq!(
+            path,
+            "/azure-usgov-login/contoso.onmicrosoft.us/oauth2/v2.0/token"
+        );
+        let scope = url::form_urlencoded::parse(form.as_bytes()).find(|(name, _)| name == "scope");
+        assert_eq!(
+            scope.map(|(_, scope)| scope.into_owned()).as_deref(),
+            Some("https://management.usgovcloudapi.net/.default")
+        );
+    }
+    // The subscriptions, Resource Graph, and what is asked of the account itself.
+    for (path, _) in &reads {
+        assert!(path.starts_with("/azure-usgov/"), "{path}");
+    }
+    for part in [
+        "/azure-usgov/subscriptions",
+        "Microsoft.ResourceGraph",
+        "blobServices/default/containers",
+        "Microsoft.Authorization/roleAssignments",
+    ] {
+        assert!(
+            reads.iter().any(|(path, _)| path.contains(part)),
+            "{part} was not asked: {reads:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_connection_that_names_no_cloud_of_azures_is_refused_and_nothing_is_sent() -> TestResult {
+    for cloud in ["china", "us-government"] {
+        let Reading { answer, asked } = read_with_cloud(cloud).await?;
+        assert_eq!(
+            answer.err().map(|error| error.message),
+            Some(format!(
+                "Cloud must be \"public\" or \"usgov\"; received \"{cloud}\"."
+            ))
+        );
+        assert!(asked.is_empty(), "{asked:?}");
+    }
+    Ok(())
 }
 
 #[test]
