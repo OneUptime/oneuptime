@@ -46,6 +46,7 @@ use ou_domain_incidents::pg::{
 use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::policy_runs::run_starter::RunStarter;
+use ou_domain_incidents::policy_runs::schedule_handoff::ServerUrl;
 use ou_domain_incidents::policy_runs::schedule_roster::ScheduleChangeTeller;
 use ou_domain_incidents::policy_runs::undelivered_level::UndeliveredLevels;
 use ou_domain_incidents::public_note_approvals::PublicNoteAsks;
@@ -136,7 +137,7 @@ impl IncidentsParts {
 pub(crate) struct ScheduleRosters {
     teller: Arc<ScheduleChangeTeller>,
     oncall_store: Arc<dyn OnCallStore>,
-    public_base_url: String,
+    server: ServerUrl,
 }
 
 #[async_trait]
@@ -145,7 +146,7 @@ impl ScheduleRosterRefresher for ScheduleRosters {
         self.teller
             .tell(
                 self.oncall_store.as_ref(),
-                &self.public_base_url,
+                &self.server,
                 project_id,
                 schedule_id,
                 extra_user_ids,
@@ -285,7 +286,7 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
     let schedule_rosters = Arc::new(ScheduleRosters {
         teller: Arc::clone(&schedule_change_teller),
         oncall_store: Arc::clone(&oncall_store) as Arc<dyn OnCallStore>,
-        public_base_url: config.base_url(),
+        server: ServerUrl::new(&config.base_url()),
     });
     let undelivered_levels = Arc::new(UndeliveredLevels::new(
         pool.clone(),

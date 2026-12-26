@@ -34,7 +34,7 @@ use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::schedule_handoff::{
-    EVENT_NEXT_ON_CALL_ROSTER, EVENT_NO_LONGER_ON_CALL_ROSTER, EVENT_ON_CALL_ROSTER,
+    ServerUrl, EVENT_NEXT_ON_CALL_ROSTER, EVENT_NO_LONGER_ON_CALL_ROSTER, EVENT_ON_CALL_ROSTER,
 };
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
@@ -775,9 +775,9 @@ struct TellerAtOnce {
 #[async_trait]
 impl ScheduleRosterRefresher for TellerAtOnce {
     async fn refresh_schedule(&self, project: Uuid, schedule: Uuid, users: &[Uuid]) {
-        let (store, link) = (&self.store, "https://app.example.com");
+        let (store, server) = (&self.store, ServerUrl::new("https://app.example.com"));
         self.teller
-            .tell(store, link, project, schedule, users, Utc::now())
+            .tell(store, &server, project, schedule, users, Utc::now())
             .await;
     }
 }
@@ -1337,6 +1337,17 @@ async fn a_schedule_made_with_people_has_them_on_call_from_the_start() -> TestRe
 /// What was sent since the last look, as (to, subject), sorted, once `expected` are there and no
 /// more come: a notice may go out behind the change it is about.
 async fn told(mailbox: &Mailbox, expected: usize) -> Vec<(String, String)> {
+    let mut sent: Vec<(String, String)> = emails(mailbox, expected)
+        .await
+        .into_iter()
+        .map(|email| (email.to, email.subject))
+        .collect();
+    sent.sort();
+    sent
+}
+
+/// The emails sent since the last look, once `expected` are there and no more come.
+async fn emails(mailbox: &Mailbox, expected: usize) -> Vec<EmailMessage> {
     let (mut seen, mut quiet) = (0, 0);
     for _ in 0..600 {
         let now = mailbox.sent.lock().len();
@@ -1347,12 +1358,102 @@ async fn told(mailbox: &Mailbox, expected: usize) -> Vec<(String, String)> {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let mut sent: Vec<(String, String)> = std::mem::take(&mut *mailbox.sent.lock())
-        .into_iter()
-        .map(|email| (email.to, email.subject))
-        .collect();
+    std::mem::take(&mut *mailbox.sent.lock())
+}
+
+/// Whom each email went to and what it is about, sorted, and all links about on-call in them.
+fn with_links(emails: Vec<EmailMessage>) -> (Vec<(String, String)>, Vec<String>) {
+    let mut links = Vec::new();
+    let mut sent = Vec::new();
+    for email in emails {
+        let hrefs = email.html.split("href=\"").skip(1);
+        let hrefs = hrefs.filter_map(|rest| rest.split('"').next());
+        links.extend(
+            hrefs
+                .filter(|link| link.contains("on-call-duty"))
+                .map(|link| link.replace("&#x3D;", "=").replace("&amp;", "&")),
+        );
+        sent.push((email.to, email.subject));
+    }
     sent.sort();
-    sent
+    (sent, links)
+}
+
+/// #17313: a schedule that is put on a policy, or taken off one, tells whoever that puts on call
+/// at once. Every link of these messages is a page of the Dashboard.
+#[tokio::test]
+async fn the_links_told_of_a_schedule_put_on_a_policy_or_taken_off_it_open() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(&pool, &mailbox);
+    let seeded = seed(&pool, &deps).await?;
+    mailbox.take().await;
+    // Nobody has heard of its layers yet, and on Payments alone Cy covers for Ana.
+    exec(&pool, r#"UPDATE "OnCallDutyPolicySchedule" SET "currentUserIdOnRoster" = NULL, "nextUserIdOnRoster" = NULL, "rosterTurnKey" = NULL WHERE "_id" = $1"#, &[seeded.schedule]).await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "projectId", "overrideUserId",
+               "routeAlertsToUserId", "onCallDutyPolicyId", "startsAt", "endsAt", "version",
+               "createdAt", "updatedAt")
+           SELECT $1, "projectId", $2, $3, "_id", NOW() - INTERVAL '1 hour', NOW() + INTERVAL '1 day',
+               1, NOW(), NOW()
+           FROM "OnCallDutyPolicy""#,
+        &[Uuid::new_v4(), seeded.ana, seeded.cy],
+    )
+    .await?;
+    let (policy, rule, project) = (Uuid::new_v4(), Uuid::new_v4(), seeded.project);
+    exec(&pool, r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt") VALUES ($1, $2, 'Billing', 'billing', 1, NOW(), NOW())"#, &[policy, project]).await?;
+    exec(&pool, r#"INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "projectId", "onCallDutyPolicyId", "name", "order", "escalateAfterInMinutes", "version", "createdAt", "updatedAt") VALUES ($1, $2, $3, 'First line', 1, 10, 1, NOW(), NOW())"#, &[rule, project, policy]).await?;
+    let changes = ScheduleChangeTellerRelay::default();
+    assert!(changes.fill(Arc::new(schedule_teller(&pool, &deps))));
+    let service = hooked_service_telling(&pool, ScheduleRosterRefresherRelay::new(), changes)?;
+    let key = api_key(project);
+    let on_the_dashboard = format!("http://localhost/dashboard/{project}/on-call-duty/");
+    let about = |who: &str, what: &str| (format!("{who}@acme.test"), what.to_string());
+
+    let attached = "OnCallDutyPolicyEscalationRuleSchedule";
+    let row = json!({
+        "projectId": project, "onCallDutyPolicyId": policy, "onCallDutyPolicyEscalationRuleId": rule,
+        "onCallDutyPolicyScheduleId": seeded.schedule,
+    });
+    let row = request(&service, attached, row, json!({}), &key).await?;
+    let (sent, links) = with_links(emails(&mailbox, 4).await);
+    assert_eq!(
+        sent,
+        [
+            about("ana", "You are now on-call for Billing"),
+            about("ana", "You are now on-call for Payments"),
+            about("bob", "You are next on-call for Billing"),
+            about("bob", "You are next on-call for Payments"),
+        ]
+    );
+    for page in ["policies/", "user-overrides?coverStartsAt="] {
+        let page = format!("{on_the_dashboard}{page}");
+        assert!(
+            links.iter().any(|link| link.starts_with(&page)),
+            "{links:?}"
+        );
+    }
+    let mut elsewhere = links;
+    elsewhere.retain(|link| !link.starts_with(&on_the_dashboard));
+    assert!(elsewhere.is_empty(), "{elsewhere:?}");
+
+    let table = find_table(attached).ok_or("the table")?;
+    service.delete_one_by_id(table, row, false, &key).await?;
+    let (sent, links) = with_links(emails(&mailbox, 2).await);
+    assert_eq!(
+        sent,
+        [
+            about("ana", "You are no longer on-call for Payments"),
+            about("cy", "You are now on-call for Payments"),
+        ]
+    );
+    let policy_page = format!("{on_the_dashboard}policies/");
+    assert!(links.len() >= 2, "{links:?}");
+    for link in links {
+        assert!(link.starts_with(&policy_page), "{link}");
+    }
+    Ok(())
 }
 
 /// #18316: a schedule with a layer for the day and one for the night is moved to the other side

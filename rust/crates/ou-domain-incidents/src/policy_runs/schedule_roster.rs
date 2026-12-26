@@ -6,7 +6,8 @@
 use crate::escalation::schedule_layer_inputs;
 use crate::policy_runs::chat_people::PolicyChannels;
 use crate::policy_runs::schedule_handoff::{
-    single_attached_policy_id, tell_schedule_handoff, HandoffDeps, HandoffTurn, StoredRoster,
+    single_attached_policy_id, tell_schedule_handoff, HandoffDeps, HandoffTurn, ServerUrl,
+    StoredRoster,
 };
 use crate::policy_runs::shift_reminders::{propagate_shift_config_change, ShiftReminderDeps};
 use crate::public_note_approvals::PublicNoteAsks;
@@ -550,7 +551,7 @@ impl ScheduleChangeTeller {
     pub async fn tell(
         &self,
         oncall_store: &dyn OnCallStore,
-        public_base_url: &str,
+        server: &ServerUrl,
         project_id: Uuid,
         schedule_id: Uuid,
         user_ids: &[Uuid],
@@ -560,7 +561,7 @@ impl ScheduleChangeTeller {
             pool: &self.pool,
             oncall_store,
             notifications: &self.notifications,
-            public_base_url,
+            public_base_url: server.as_str(),
             locks: &self.locks,
             channels: &self.channels,
             user_groups: self.user_groups.as_ref(),
@@ -588,7 +589,7 @@ impl ScheduleChangeTeller {
     pub(crate) async fn refresh_rosters(
         &self,
         oncall_store: &dyn OnCallStore,
-        public_base_url: &str,
+        server: &ServerUrl,
         schedule_ids: &[Uuid],
         now: DateTime<Utc>,
     ) {
@@ -596,7 +597,7 @@ impl ScheduleChangeTeller {
             pool: &self.pool,
             oncall_store,
             notifications: &self.notifications,
-            public_base_url,
+            public_base_url: server.as_str(),
             locks: &self.locks,
             channels: &self.channels,
             user_groups: self.user_groups.as_ref(),
@@ -616,7 +617,7 @@ impl ScheduleChangeTeller {
     pub async fn tell_overrides(
         &self,
         oncall_store: &dyn OnCallStore,
-        public_base_url: &str,
+        server: &ServerUrl,
         project_id: Uuid,
         people: &OverriddenPeople,
         now: DateTime<Utc>,
@@ -637,13 +638,13 @@ impl ScheduleChangeTeller {
                 return;
             }
         };
-        self.refresh_rosters(oncall_store, public_base_url, &schedules, now)
+        self.refresh_rosters(oncall_store, server, &schedules, now)
             .await;
         let reminders = ShiftReminderDeps {
             pool: &self.pool,
             oncall_store,
             notifications: &self.notifications,
-            public_base_url,
+            public_base_url: server.as_str(),
             cache: None,
         };
         let everyone: Vec<Uuid> = people

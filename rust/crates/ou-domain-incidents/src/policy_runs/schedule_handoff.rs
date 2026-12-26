@@ -32,6 +32,7 @@ use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::{announce_insert, announce_update};
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
@@ -365,6 +366,29 @@ impl HandoffReach {
 
     fn is_still_paged_by(&self, policy_id: Uuid) -> bool {
         self.still_paging.contains(&policy_id)
+    }
+}
+
+/// Where the server is reached, `https://host`: what the links of the messages about on-call
+/// begin with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerUrl(String);
+
+impl ServerUrl {
+    /// The server at `url`: its own address, or that of its Dashboard.
+    pub fn new(url: &str) -> Self {
+        let url = url.trim_end_matches('/');
+        Self(url.strip_suffix("/dashboard").unwrap_or(url).to_string())
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&DashboardUrl> for ServerUrl {
+    fn from(dashboard: &DashboardUrl) -> Self {
+        Self::new(dashboard.as_str())
     }
 }
 
