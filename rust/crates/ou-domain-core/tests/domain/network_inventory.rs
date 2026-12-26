@@ -1411,7 +1411,12 @@ async fn a_discovery_scan_run_is_queued() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "projectId": PROJECT, "scanId": SCAN, "status": "Pending" })
+        json!({
+            "projectId": PROJECT,
+            "scanId": SCAN,
+            "status": "Pending",
+            "runRequestedAt": "2026-01-01T00:00:00.000Z",
+        })
     );
     Ok(())
 }
