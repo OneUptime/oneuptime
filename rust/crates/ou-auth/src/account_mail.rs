@@ -289,6 +289,13 @@ pub enum AccountSecurityEvent {
         /// the log, may be somebody else.
         masked_address: String,
     },
+    /// `ReauthenticationSignedOut`: a session was signed out after too many wrong attempts to
+    /// confirm it was its owner's.
+    SessionSignedOut {
+        /// Whether its owner has a password: a new one signs every device out. One without has
+        /// their organization's admin to turn to.
+        has_password: bool,
+    },
 }
 
 impl AccountSecurityEvent {
@@ -297,7 +304,9 @@ impl AccountSecurityEvent {
     pub const fn is_in_readers_language(&self) -> bool {
         matches!(
             self,
-            Self::BackupCodeUsed { .. } | Self::EmailAddressChanged { .. }
+            Self::BackupCodeUsed { .. }
+                | Self::EmailAddressChanged { .. }
+                | Self::SessionSignedOut { .. }
         )
     }
 }
