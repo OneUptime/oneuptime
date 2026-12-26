@@ -11,7 +11,7 @@ use ou_notifications::saved_telephony::save_server_telephony;
 use tower::ServiceExt as _;
 use url::form_urlencoded;
 
-use super::secret_messages::{project, serve};
+use super::secret_messages::project;
 use super::*;
 
 type BoxError = Box<dyn std::error::Error>;
@@ -21,6 +21,21 @@ const SECRET: &str = "the-secret-of-reports";
 const THEIR_NUMBER: &str = "+15552223333";
 /// How the providers call every message.
 const ITS_ID: &str = "message-1";
+
+/// The fields of what a provider was asked: in JSON, or in a form.
+fn fields_of(asked: &str) -> Value {
+    let form: HashMap<_, _> = form_urlencoded::parse(asked.as_bytes()).collect();
+    serde_json::from_str(asked).unwrap_or_else(|_| json!(form))
+}
+
+/// The path of the address that the provider was given in `field` of what it was asked.
+fn path_in(asked: &Value, field: &str) -> Result<String, String> {
+    let address = asked[field].as_str().ok_or("it was given no address")?;
+    let path = address.split('#').next().unwrap_or_default();
+    let path = path.strip_prefix(PUBLIC_BASE);
+    let path = path.and_then(|path| path.strip_prefix("/notification"));
+    Ok(path.ok_or("the address of another server")?.to_owned())
+}
 
 /// What a provider reports of a message.
 #[derive(Clone, Copy)]
@@ -34,14 +49,8 @@ struct Report {
 impl Report {
     /// Posts it to the address the provider was given when it was `asked` to take the message.
     async fn post(self, app: &Router, asked: &str) -> Result<StatusCode, String> {
-        let form: HashMap<_, _> = form_urlencoded::parse(asked.as_bytes()).collect();
-        let asked = serde_json::from_str(asked).unwrap_or_else(|_| json!(form));
-        let address = asked[self.to].as_str().ok_or("it was given no address")?;
-        let path = address.split('#').next().unwrap_or_default();
-        let path = path.strip_prefix(PUBLIC_BASE);
-        let path = path.and_then(|path| path.strip_prefix("/notification"));
-        let path = path.ok_or("the address of another server")?;
-        let report = Webhook::by(self.provider, SECRET, path, &[self.says])?;
+        let path = path_in(&fields_of(asked), self.to)?;
+        let report = Webhook::by(self.provider, SECRET, &path, &[self.says])?;
         let request = report.request().map_err(|error| error.to_string())?;
         let Ok(answer) = app.clone().oneshot(request).await;
         Ok(answer.status())
@@ -109,8 +118,11 @@ impl World {
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig::default(),
         );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let stand_in = format!("http://{}", listener.local_addr()?);
         let state = NotificationRouterState {
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            twilio_api_base_url_override: Some(stand_in.clone()),
             ..NotificationRouterState::default()
         };
         let state = state.with_pg_stores(pool.clone(), Arc::new(service), None);
@@ -141,7 +153,8 @@ impl World {
                 Ok(Json(answer.lock().clone()))
             }
         }));
-        let stand_in = Url::parse(&format!("http://{}", serve(provider).await?))?;
+        tokio::spawn(async move { axum::serve(listener, provider).await });
+        let stand_in = Url::parse(&stand_in)?;
         Ok(Some(Self {
             _database: database,
             pool,
@@ -335,6 +348,99 @@ async fn how_a_call_ended_is_kept_however_early_it_is_reported() -> Result<(), B
             assert_eq!(paged.says().await?, ended, "{says:?}, early: {is_early}");
         }
     }
+    Ok(())
+}
+
+/// Its provider charges for each check, so a project can switch it off: on the server's account
+/// and on one of its own.
+#[tokio::test]
+async fn a_page_s_call_finds_out_about_voicemail_unless_its_project_switched_that_off(
+) -> Result<(), BoxError> {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    for (provider, own_number) in [
+        ("Twilio", None),
+        ("Telnyx", None),
+        ("Twilio", Some("+15550002222")),
+    ] {
+        save_server_telephony(&world.pool, &through(provider)?).await?;
+        if let Some(number) = own_number {
+            let account = json!({
+                "name": "Our own", "providerType": "Twilio", "isProjectDefault": true,
+                "twilioAccountSID": "AC2", "twilioAuthToken": SECRET,
+                "twilioPrimaryPhoneNumber": number,
+            });
+            let project = world.project.to_string();
+            seed_row(&world.pool, &project, "ProjectCallSMSConfig", account).await?;
+        }
+        for (switch, detects) in [(None, true), (Some(true), true), (Some(false), false)] {
+            sqlx::query(r#"UPDATE "Project" SET "detectVoicemailOnCalls" = $2 WHERE "_id" = $1"#)
+                .bind(world.project)
+                .bind(switch)
+                .execute(&world.pool)
+                .await?;
+            let page = world.page(&world.sender(PUBLIC_BASE), true).await?;
+            let asked = fields_of(&world.asked.lock());
+            let what = format!("{provider}, own: {own_number:?}, switch: {switch:?}");
+            if let Some(number) = own_number {
+                assert_eq!(asked["From"], number, "{what}");
+            }
+            let (log, token, kept): (Uuid, String, Value) = sqlx::query_as(
+                r#"SELECT "_id", "statusCallbackToken", "callData"
+                   FROM "CallLog" WHERE "userOnCallLogTimelineId" = $1"#,
+            )
+            .bind(page.id)
+            .fetch_one(&world.pool)
+            .await?;
+            let is_twilio = provider == "Twilio";
+            let route = if is_twilio { "amd" } else { "telnyx-status" };
+            let own = own_number.map_or("", |_| "?providerConfig=project");
+            let path = format!("/call/{route}-callback/{log}/{token}{own}");
+            let on = |value: &str| detects.then(|| value.to_owned());
+            let check = asked["MachineDetection"].as_str().map(str::to_owned);
+            assert_eq!(check, on("DetectMessageEnd"), "{what}");
+            let reports_to = path_in(&asked, "AsyncAmdStatusCallback").ok();
+            assert_eq!(reports_to, on(&path), "{what}");
+            // Twilio alone is asked to have the call say something else.
+            let for_voicemail = "Disk full. Open OneUptime to respond. Good bye.";
+            let for_voicemail = on(for_voicemail).filter(|_| is_twilio);
+            assert_eq!(
+                kept["voicemailMessage"].as_str(),
+                for_voicemail.as_deref(),
+                "{what}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Voicemail hears what a person would have heard, by the same voice, and the call ends.
+#[tokio::test]
+async fn voicemail_that_answers_a_page_is_left_the_call_s_own_words() -> Result<(), BoxError> {
+    const CALL: &str = "CA0123456789abcdef0123456789abcdef";
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let mut settings = through("Twilio")?;
+    settings["twilioCallVoice"] = json!("Polly.Matthew-Neural");
+    save_server_telephony(&world.pool, &settings).await?;
+    let page = world.page(&world.sender(PUBLIC_BASE), true).await?;
+    let path = path_in(&fields_of(&world.asked.lock()), "AsyncAmdStatusCallback")?;
+    let heard = [
+        ("AccountSid", "AC1"),
+        ("CallSid", CALL),
+        ("AnsweredBy", "machine_end_beep"),
+    ];
+    let request = Webhook::by("Twilio", SECRET, &path, &heard)?.request()?;
+    let Ok(answer) = world.app.clone().oneshot(request).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+
+    let now = fields_of(&world.asked.lock());
+    let say = r#"<Say voice="Polly.Matthew-Neural" language="en-US">Disk full. Open One Uptime to respond. Good bye.</Say><Hangup/></Response>"#;
+    let twiml = now["Twiml"].as_str().unwrap_or_default();
+    assert!(twiml.ends_with(say), "{now}");
+    let left = format!(
+        "Call ID: {CALL}. The call was not answered: it went to voicemail, and a message was left."
+    );
+    let ended = said(("Voicemail", &left), ("Not Answered", &left));
+    assert_eq!(page.says().await?, ended);
     Ok(())
 }
 

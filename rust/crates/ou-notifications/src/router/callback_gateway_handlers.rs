@@ -1,20 +1,18 @@
 //! Twilio status/AMD/incoming-call callbacks and Call & SMS Gateway send/test/callback handlers.
 
-use super::alt_callbacks::{
-    is_call_status_before_outcome, project_call_sms_config_to_alternative_config,
-    provider_kind_db_name,
-};
+use super::alt_callbacks::{project_call_sms_config_to_alternative_config, provider_kind_db_name};
 use super::provider_reports::{
-    count_voicemail, not_taken, overrule_call_report, reported_call, reported_sms,
-    take_call_report, take_sms_report, taken, ProviderReport,
+    count_voicemail, not_taken, reported_call, reported_sms, take_call_report, take_machine_report,
+    take_sms_report, take_voicemail, taken, ProviderReport,
 };
 use super::*;
 use crate::delivery_reports::provider_config_of_query;
 use crate::telephony_config::ServerTelephonyConfig;
 use crate::voice_sms::{
-    build_call_and_sms_gateway_payload, delivery_status_line, verify_gateway_status_callback,
-    verify_twilio_webhook_signature, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallEnd,
-    GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput, TelephonyProviderKind,
+    build_call_and_sms_gateway_payload, delivery_status_line, telephony_failure_reason,
+    verify_gateway_status_callback, verify_twilio_webhook_signature, CallAndSmsGatewayClient,
+    CallAndSmsGatewayEvent, CallEnd, GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,
+    TelephonyError, TelephonyProviderKind, TwilioClient, VoicemailMessage,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
@@ -58,14 +56,13 @@ fn twilio_call_end(reported: &str, seconds: Option<u64>) -> Option<CallEnd> {
 }
 
 /// How a call ended that a machine answered, as Twilio says who did (`getAnsweredByOutcome`).
-/// `None` for a person, and when Twilio could not tell.
+/// `None` for a person, and when Twilio could not tell. A message can be left once the greeting
+/// is over.
 fn end_by_machine(answered_by: &str) -> Option<CallEnd> {
+    let voicemail = |is_message_left| Some(CallEnd::Voicemail { is_message_left });
     match answered_by.trim().to_ascii_lowercase().as_str() {
-        "machine_start" | "machine_end_beep" | "machine_end_silence" | "machine_end_other" => {
-            Some(CallEnd::Voicemail {
-                is_message_left: Some(false),
-            })
-        }
+        "machine_end_beep" | "machine_end_silence" | "machine_end_other" => voicemail(None),
+        "machine_start" => voicemail(Some(false)),
         "fax" => Some(CallEnd::Fax),
         _ => None,
     }
@@ -164,19 +161,18 @@ impl<'a> TwilioReport<'a> {
         provider_config_of_query(self.uri.query())
     }
 
-    /// Passes when Twilio signed it with an account that sends for `project_id`
-    /// (`findTwilioAccountThatSigned`): by the server's own checks
-    /// ([`NotificationRouterState::twilio_status_callback_checks`]), which log and count a refusal
-    /// for OneUptime Health, else with every auth token there is. `Err` is the answer when none
-    /// did, or when they could not be read.
+    /// The account that sends for `project_id` and signed it (`findTwilioAccountThatSigned`): by
+    /// the server's own checks ([`NotificationRouterState::twilio_status_callback_checks`]), which
+    /// log and count a refusal for OneUptime Health, else by every auth token there is. `Err` is
+    /// the answer when none did, or when they could not be read.
     async fn signed(
         &self,
         state: &NotificationRouterState,
-        store: &dyn stores::NotificationDataStore,
+        store: &dyn NotificationDataStore,
         project_id: Option<&str>,
-    ) -> Result<(), Response> {
+    ) -> Result<TwilioSigner, Response> {
         let Self { uri, headers, .. } = *self;
-        let is_signed = if let Some(checks) = &state.twilio_status_callback_checks {
+        let signer = if let Some(checks) = &state.twilio_status_callback_checks {
             // As posted, in order: Twilio signs every value of a parameter posted twice.
             let posted: Vec<(String, String)> = url::form_urlencoded::parse(self.body)
                 .into_owned()
@@ -193,18 +189,26 @@ impl<'a> TwilioReport<'a> {
                 params: &posted,
                 url_secrets: &[self.token],
             };
-            let signed = checks.is_signed(request).await;
-            signed.map_err(DbError::Database)
+            let signer = checks.signed_by(request).await;
+            signer.map_err(DbError::Database)
         } else {
             let tokens = collect_twilio_candidate_auth_tokens(state, store, project_id).await;
             let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
+            let signs = |token: &String| {
+                let token = std::slice::from_ref(token);
+                call_keypad::verify_any_twilio_auth_token(token, headers, &urls, &self.params)
+            };
             tokens.map(|tokens| {
-                call_keypad::verify_any_twilio_auth_token(&tokens, headers, &urls, &self.params)
+                let auth_token = tokens.into_iter().find(signs)?;
+                Some(TwilioSigner {
+                    account_sid: self.filled_param("AccountSid").unwrap_or_default().into(),
+                    auth_token,
+                })
             })
         };
-        match is_signed {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(json_error(
+        match signer {
+            Ok(Some(signer)) => Ok(signer),
+            Ok(None) => Err(json_error(
                 StatusCode::FORBIDDEN,
                 "invalid twilio signature",
             )),
@@ -285,8 +289,8 @@ pub(super) async fn handle_call_status_callback_per_log(
 
 /// `POST /call/amd-callback/{call_log_id}/{token}` (`API/Call.ts`, `#14455` Finding 3): what
 /// Twilio heard answer a call. A machine: the call is `Voicemail`, and its page `Not Answered`,
-/// unless the person answered the page before. To Twilio such a call was answered, and it may
-/// have reported so already.
+/// unless the person answered the page before. Voicemail whose greeting is over gets a short
+/// message, and the call ends with it.
 pub(super) async fn handle_call_amd_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
@@ -301,27 +305,67 @@ pub(super) async fn handle_call_amd_callback(
         (&uri, &headers, &body),
     );
     let project = log.project_id.as_deref();
-    posted.signed(&state, store, project).await?;
+    let signer = posted.signed(&state, store, project).await?;
 
     let Some(end) = end_by_machine(posted.param("AnsweredBy").unwrap_or_default()) else {
         return posted.answer(Ok(()));
     };
-    // Nobody answered one that rang out, was busy or could not be connected.
-    let was = log.status.as_deref();
-    let may_be_so = was == Some("Success") || was == Some(end.log_status());
-    if !may_be_so && !is_call_status_before_outcome(was) {
-        return posted.answer(Ok(()));
-    }
-    if let Some(page) = log.user_on_call_log_timeline_id.as_deref() {
-        match store.is_on_call_timeline_answered(page).await {
-            Ok(false) => {}
-            Ok(true) => return posted.answer(Ok(())),
-            Err(error) => return posted.answer(Err(error)),
-        }
-    }
-    let message = end.line(posted.call_sid());
+    let call_id = posted.call_sid();
+    // Twilio is asked for a call of an account of its own by the call's ID.
+    let asked_for = call_id.filter(|_| !signer.account_sid.is_empty());
+    let end = match end {
+        CallEnd::Voicemail { .. } if asked_for.is_none() => CallEnd::Voicemail {
+            is_message_left: Some(false),
+        },
+        end => end,
+    };
+    let message = end.line(call_id);
     let report = posted.of(end.log_status(), &message);
-    posted.answer(overrule_call_report(store, &log.id, &report).await)
+    let is_taken = match (end, asked_for) {
+        (
+            CallEnd::Voicemail {
+                is_message_left: None,
+            },
+            Some(call_id),
+        ) => leave_voicemail_message(&state, store, &log, &report, (call_id, signer)).await,
+        _ => take_machine_report(store, &log, &report).await,
+    };
+    posted.answer(is_taken)
+}
+
+/// Leaves the message that was kept as the call was placed on the voicemail that answered it, and
+/// writes whether it was left. The account the call went out on signed the report, and has the
+/// call say the message.
+async fn leave_voicemail_message(
+    state: &NotificationRouterState,
+    store: &dyn NotificationDataStore,
+    log: &CallLogCallbackRecord,
+    report: &ProviderReport<'_>,
+    (call_id, account): (&str, TwilioSigner),
+) -> Result<(), DbError> {
+    let kept = store.find_call_log_call_data(&log.id).await?;
+    let message = VoicemailMessage::of_log(kept.as_ref());
+    let twilio = match &state.twilio_client {
+        Some(stand_in) if stand_in.account_sid == account.account_sid => Arc::clone(stand_in),
+        _ => Arc::new(TwilioClient::new(
+            account.account_sid,
+            account.auth_token,
+            String::new(),
+            state.twilio_api_base_url_override.clone(),
+        )),
+    };
+    let leave = async {
+        let Err(error) = twilio.leave_message(call_id, &message).await else {
+            return Some(true);
+        };
+        // Without Twilio's own words, which can name the account.
+        let why = telephony_failure_reason(&error);
+        tracing::warn!(call_log_id = %log.id, ?why, "Twilio left no message on the voicemail that answered a call.");
+        // It may have taken one that it did not answer.
+        let is_known = !matches!(error, TelephonyError::Transport(_));
+        is_known.then_some(false)
+    };
+    take_voicemail(store, log, report, call_id, leave).await
 }
 
 /// Legacy single-segment Twilio delivery-status callback (`/{token}`).
@@ -655,16 +699,15 @@ mod callback_gateway_unit_tests {
         ] {
             assert_eq!(twilio_call_end(reported, Some(9)), end, "{reported}");
         }
-        let voicemail = Some(CallEnd::Voicemail {
-            is_message_left: Some(false),
-        });
+        let voicemail = |is_message_left| Some(CallEnd::Voicemail { is_message_left });
         for (answered_by, end) in [
             ("human", None),
             ("unknown", None),
-            ("machine_start", voicemail),
-            ("machine_end_beep", voicemail),
-            ("machine_end_silence", voicemail),
-            ("machine_end_other", voicemail),
+            // Over its greeting nothing is said.
+            ("machine_start", voicemail(Some(false))),
+            ("machine_end_beep", voicemail(None)),
+            ("machine_end_silence", voicemail(None)),
+            ("machine_end_other", voicemail(None)),
             (" FAX ", Some(CallEnd::Fax)),
             ("", None),
         ] {

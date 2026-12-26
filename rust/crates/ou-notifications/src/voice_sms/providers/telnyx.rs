@@ -1,6 +1,6 @@
 //! Telnyx (Node `Providers/Telnyx/*`).
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::asker::json_headers;
 use super::{missing, object, CallScript, Message, Request};
@@ -70,6 +70,11 @@ fn call(message: &Message<'_>, headers: http::HeaderMap) -> Result<Request, Tele
         language: message.config.locale.as_deref(),
     });
     let callback = message.callback_url();
+    // Found out while the call speaks, for else a person who picks up hears nothing until Telnyx
+    // knows. Unless told not to, Telnyx cuts the call's words off once it does, which are what
+    // the voicemail records.
+    let voicemail = message.voicemail_callback_url();
+    let when_asked = |value: Value| voicemail.map(|_| value);
     let body = object([
         ("To", Some(json!(message.to))),
         ("From", Some(json!(sender))),
@@ -80,6 +85,12 @@ fn call(message: &Message<'_>, headers: http::HeaderMap) -> Result<Request, Tele
             callback.map(|_| "initiated ringing answered completed".into()),
         ),
         ("StatusCallbackMethod", callback.map(|_| "POST".into())),
+        ("MachineDetection", when_asked("DetectMessageEnd".into())),
+        ("AsyncAmd", when_asked(true.into())),
+        ("AsyncAmdStatusCallback", voicemail.map(Into::into)),
+        ("AsyncAmdStatusCallbackMethod", when_asked("POST".into())),
+        ("CancelPlaybackOnMachineDetection", when_asked(false.into())),
+        ("CancelPlaybackOnDetectMessageEnd", when_asked(false.into())),
     ]);
     let url = format!("{API}/texml/calls/{}", path_segment(&application));
     Request::to(&url, headers, Some(body.to_string()))

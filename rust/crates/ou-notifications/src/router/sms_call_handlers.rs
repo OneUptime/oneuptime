@@ -8,8 +8,9 @@ use crate::project_messaging::MessageForProject;
 use crate::project_messaging::{PaidMessagingChannel, SendHeld};
 use crate::secret_messages::MESSAGE_NOT_LOGGED;
 use crate::voice_sms::{
-    build_twiml_for_call, AlternativeProviderConfig, MessageAbout, OutgoingMessage,
-    ProviderDispatchResult, ProviderOwner, Sender, TakenMessage, TwilioSender, TwimlStep,
+    build_speech_attempts, build_twiml_for_call, AlternativeProviderConfig, MessageAbout,
+    OutgoingMessage, ProviderDispatchResult, ProviderOwner, Sender, TakenMessage, TwilioSender,
+    TwimlStep, VoicemailMessage,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
@@ -899,6 +900,25 @@ fn call_words(steps: &[TwimlStep]) -> (String, String) {
     (said.join(" "), asked.join(" "))
 }
 
+/// Whether the provider is asked to find out if voicemail answers the call: of a page, unless its
+/// project or whoever posted it does not want that, and where the provider can say so.
+async fn detects_voicemail(state: &NotificationRouterState, input: &CallMakeInput<'_>) -> bool {
+    let posted = input.body.get("detectVoicemail");
+    let posted = posted.or_else(|| input.body.get("detect_voicemail"));
+    let is_page_s = send_checks::timeline_of(input.body).is_some();
+    let (Some(store), Some(project_id)) = (&state.data_store, input.project_id) else {
+        return false;
+    };
+    if !is_page_s || !hears_back(state) || posted.and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
+    let is_on = store.is_project_voicemail_detection_enabled(project_id);
+    is_on.await.unwrap_or_else(|error| {
+        tracing::warn!(%error, project_id, "Could not read whether a project's calls find out if voicemail answers them, so this one does.");
+        true
+    })
+}
+
 async fn dispatch_alternative_call(
     state: &NotificationRouterState,
     input: &CallMakeInput<'_>,
@@ -976,6 +996,8 @@ async fn dispatch_alternative_call(
         created_log_id = store.create_call_log(&log).await.ok();
     }
     let about = message_about(state, &alt, input.body, input.is_sensitive).await;
+    // Reports to an address of the caller's own never come here.
+    let reports_here = input.explicit_callback.is_none();
     let mut alt = alt.for_message(OutgoingMessage {
         is_call: true,
         public_url: &state.twilio_public_base_url,
@@ -983,9 +1005,9 @@ async fn dispatch_alternative_call(
         about,
         steps: input.steps,
         language: input.language,
+        detects_voicemail: reports_here && detects_voicemail(state, input).await,
     });
-    // Reports to an address of the caller's own never come here.
-    let is_awaited = alt.status_callback_url.is_some() && input.explicit_callback.is_none();
+    let is_awaited = alt.status_callback_url.is_some() && reports_here;
     if input.explicit_callback.is_some() {
         alt.status_callback_url = input.explicit_callback.clone();
     }
@@ -1127,7 +1149,19 @@ async fn dispatch_twilio_call(
     let mut effective_voicemail_callback = input.voicemail_callback.map(str::to_owned);
     let public_base = state.twilio_public_base_url.trim().trim_end_matches('/');
 
-    if let (Some(store), Some(project_id)) = (&state.data_store, input.project_id) {
+    let voice = input.voice.or(sender.account.call_voice.as_deref());
+    let detects_voicemail =
+        effective_voicemail_callback.is_none() && detects_voicemail(state, input).await;
+    let call_data = if detects_voicemail && !input.is_sensitive {
+        let mut speech = build_speech_attempts(input.language, voice, &[]).into_iter();
+        let voice = speech.next().and_then(|speech| speech.voice);
+        let message = VoicemailMessage::of(input.steps, input.language, voice.as_deref());
+        message.kept_with(call_data)
+    } else {
+        call_data
+    };
+
+    if let (Some(store), Some(_)) = (&state.data_store, input.project_id) {
         let cb_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let log = call_log_of(
             input.body,
@@ -1147,44 +1181,11 @@ async fn dispatch_twilio_call(
                     on_project_account,
                 ));
             }
-            if effective_voicemail_callback.is_none()
-                && effective_callback_url.is_some()
-                && !public_base.is_empty()
-                && log.user_on_call_log_timeline_id.is_some()
-            {
-                let body_disables_amd = input
-                    .body
-                    .get("detectVoicemail")
-                    .or_else(|| input.body.get("detect_voicemail"))
-                    .and_then(Value::as_bool)
-                    == Some(false);
-                let amd_enabled = if body_disables_amd {
-                    false
-                } else {
-                    match store
-                        .is_project_voicemail_detection_enabled(project_id)
-                        .await
-                    {
-                        Ok(enabled) => enabled,
-                        Err(err) => {
-                            tracing::warn!(
-                                error = %err,
-                                project_id,
-                                "Failed checking Project.detectVoicemailOnCalls; defaulting to enabled"
-                            );
-                            true
-                        }
-                    }
-                };
-                if amd_enabled {
-                    effective_voicemail_callback =
-                        Some(crate::delivery_reports::with_provider_config(
-                            &format!(
-                                "{public_base}/notification/call/amd-callback/{log_id}/{cb_token}"
-                            ),
-                            on_project_account,
-                        ));
-                }
+            if detects_voicemail {
+                effective_voicemail_callback = Some(crate::delivery_reports::with_provider_config(
+                    &format!("{public_base}/notification/call/amd-callback/{log_id}/{cb_token}"),
+                    on_project_account,
+                ));
             }
             created_log_id = Some(log_id);
         }
@@ -1199,7 +1200,7 @@ async fn dispatch_twilio_call(
             input.to,
             input.steps,
             input.language,
-            input.voice.or(sender.account.call_voice.as_deref()),
+            voice,
             effective_callback_url.as_deref(),
             effective_voicemail_callback.as_deref(),
         )

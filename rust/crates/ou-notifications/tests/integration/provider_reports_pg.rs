@@ -240,6 +240,11 @@ pub(super) struct Installation {
 impl Installation {
     /// One whose own messages go out through Twilio.
     pub(super) async fn new() -> Result<Option<Self>, BoxError> {
+        Self::asking_twilio_at(None).await
+    }
+
+    /// The same, whose Twilio is at `base`.
+    pub(super) async fn asking_twilio_at(base: Option<&str>) -> Result<Option<Self>, BoxError> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -267,6 +272,7 @@ impl Installation {
             whatsapp_app_secret: Some(SECRET.to_owned()),
             whatsapp_statuses: Arc::new(PgWhatsAppStatusStore::new(pool.clone())),
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            twilio_api_base_url_override: base.map(str::to_owned),
             email_event_secrets: EmailEventSecrets {
                 postmark_basic_username: Some("postmark".to_owned()),
                 postmark_basic_password: Some(SECRET.to_owned()),
@@ -322,7 +328,7 @@ impl Installation {
         Ok(Paged { id, page, is_call })
     }
 
-    async fn run(&self, sql: &str) -> TestResult {
+    pub(super) async fn run(&self, sql: &str) -> TestResult {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
             .execute(&self.pool)
             .await?;
