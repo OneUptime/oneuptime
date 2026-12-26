@@ -36,9 +36,8 @@ use crate::openstack::types::{
     OpenStackApiTokenResult, OpenStackCheckFault, OpenStackCheckReport,
     OpenStackCollectionErrorCode, OpenStackCollectionJob, OpenStackCollectionReport,
     OpenStackConnectionTestJob, OpenStackConnectionTestReport, OpenStackLifecycleCheckJob,
-    OpenStackLifecycleRun, OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES,
-    OPENSTACK_PROBE_API_CHECK_CONCURRENCY, OPENSTACK_PROBE_COLLECTION_CONCURRENCY,
-    OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY,
+    OpenStackLifecycleRun, OPENSTACK_PROBE_API_CHECK_CONCURRENCY,
+    OPENSTACK_PROBE_COLLECTION_CONCURRENCY, OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY,
 };
 use crate::openstack::{
     collect_openstack, run_api_check as execute_openstack_api_check,
@@ -860,37 +859,25 @@ impl AgentlessCoordinator {
                     duration_in_ms = report.duration_in_ms,
                     "OpenStack collection finished"
                 );
-                let max_bytes = deps
-                    .max_payload_bytes
-                    .unwrap_or(OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES);
-                for part in split_openstack_collection_report(report, max_bytes) {
-                    match serde_json::to_value(&part) {
-                        Ok(payload) => match client.ingest_openstack_collection(payload).await {
-                            Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
-                                let reason = answer
-                                    .get("reason")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("no reason given");
-                                tracing::warn!(
-                                    openstack_cloud_id = %cloud_id,
-                                    reason = %reason,
-                                    "The collection report of OpenStack cloud was not accepted"
-                                );
-                            }
-                            Ok(_) => {}
-                            Err(err) => {
-                                tracing::warn!(
-                                    openstack_cloud_id = %cloud_id,
-                                    error = %err,
-                                    "failed to report OpenStack collection"
-                                );
-                            }
-                        },
+                for upload in split_openstack_collection_report(report) {
+                    match client.ingest_openstack_collection(upload).await {
+                        Ok(answer) if answer.get("accepted") == Some(&Value::Bool(false)) => {
+                            let reason = answer
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .unwrap_or("no reason given");
+                            tracing::warn!(
+                                openstack_cloud_id = %cloud_id,
+                                reason = %reason,
+                                "The collection report of OpenStack cloud was not accepted"
+                            );
+                        }
+                        Ok(_) => {}
                         Err(err) => {
                             tracing::warn!(
                                 openstack_cloud_id = %cloud_id,
                                 error = %err,
-                                "failed to serialize OpenStack collection report"
+                                "failed to report OpenStack collection"
                             );
                         }
                     }
@@ -3681,7 +3668,7 @@ mod tests {
             clock: Arc::new(SystemOpenStackClock),
             memory: Arc::new(OpenStackCollectorMemory::new()),
             scope_version: "test".to_string(),
-            max_payload_bytes: Some(OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES),
+            max_payload_bytes: None,
             collection_timeout_in_ms: Some(30_000),
             test_timeout_in_ms: Some(30_000),
             request_timeout_in_ms: Some(10_000),

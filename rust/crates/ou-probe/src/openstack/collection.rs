@@ -233,7 +233,7 @@ pub async fn collect_openstack(
 
     let max_payload_bytes = deps
         .max_payload_bytes
-        .unwrap_or(OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES);
+        .unwrap_or(OPENSTACK_COLLECTION_MAX_TOTAL_PAYLOAD_BYTES);
 
     let rolling = build_openstack_rolling_metrics(
         job,
@@ -977,10 +977,12 @@ fn collect_openstack_run_outcomes(
 }
 
 struct OpenStackRollingBuild {
+    /// What goes: of a collection that is too large, only which APIs answered.
     built: OpenStackOtlpBuildResult,
     is_summary: bool,
-    use_no_per_part: bool,
-    estimated_bytes: usize,
+    is_too_large: bool,
+    /// How much the whole of it is.
+    payload_bytes: usize,
     refresh_cycle_in_minutes: Option<u64>,
     first_cycle_ends_at: Option<String>,
 }
@@ -995,7 +997,8 @@ fn build_openstack_rolling_metrics(
     max_payload_bytes: usize,
 ) -> OpenStackRollingBuild {
     let rolling_now = deps.clock.now_ms();
-    let rolling_dps = count_rolling_datapoints(final_inventories);
+    let lists = rolling_lists(regions, final_inventories);
+    let rolling_dps: usize = lists.iter().map(|(_, points)| points).sum();
     let estimated_bytes = rolling_dps.saturating_mul(OPENSTACK_ROLLING_BYTES_PER_DATAPOINT);
     let interval_ms = (job.collection_interval_in_minutes as i64) * 60_000;
     let rolling_key = format!("{credential_key}/rolling-send");
@@ -1009,7 +1012,7 @@ fn build_openstack_rolling_metrics(
     let mut use_no_per_part = false;
     let mut refresh_cycle_in_minutes: Option<u64> = None;
     let mut first_cycle_ends_at: Option<String> = None;
-    let mut rolling_state_for_gate: Option<OpenStackRollingState> = None;
+    let mut rolling_state: Option<OpenStackRollingState> = None;
     let vouches_for_rows: bool;
 
     if !is_summary {
@@ -1025,8 +1028,10 @@ fn build_openstack_rolling_metrics(
         }
     } else {
         let mut rstate = remembered_rolling.unwrap_or_default();
-        let wanted_turns =
-            get_openstack_rolling_turns(rolling_dps, deps.rolling_bytes_per_collection);
+        let wanted_turns = get_openstack_rolling_turns(
+            rstate.count_lists(lists, rolling_now),
+            deps.rolling_bytes_per_collection,
+        );
         let turns_before = rstate.turns;
         let turns = if wanted_turns >= turns_before || wanted_turns * 2 < turns_before {
             wanted_turns
@@ -1039,7 +1044,7 @@ fn build_openstack_rolling_metrics(
         if rolling_now < rstate.first_cycle_ends_at {
             first_cycle_ends_at = Some(iso_ms(rstate.first_cycle_ends_at));
         }
-        rolling_state_for_gate = Some(rstate);
+        rolling_state = Some(rstate);
     }
 
     for reading in readings.iter_mut() {
@@ -1047,24 +1052,48 @@ fn build_openstack_rolling_metrics(
         reading.does_not_vouch_for_rows = !vouches_for_rows;
     }
 
-    let built: OpenStackOtlpBuildResult = if let Some(mut rstate) = rolling_state_for_gate {
+    let mut built = if let Some(rstate) = &mut rolling_state {
         let kept: HashSet<String> = job.options.kept_project_ids.iter().cloned().collect();
-        let mut gate = OpenStackRollingSend::new(&mut rstate, rolling_now, kept);
-        let res = build_openstack_otlp_metrics(readings, &deps.scope_version, Some(&mut gate));
-        deps.memory.remember(rolling_key, rstate, rolling_now);
-        res
+        let mut gate = OpenStackRollingSend::new(rstate, rolling_now, kept);
+        build_openstack_otlp_metrics(readings, &deps.scope_version, Some(&mut gate))
     } else if use_no_per_part {
         let mut gate = NoPerPartSeriesGate;
-        build_openstack_otlp_metrics(readings, &deps.scope_version, Some(&mut gate))
+        let mut built =
+            build_openstack_otlp_metrics(readings, &deps.scope_version, Some(&mut gate));
+        // It is refused, and the card's numbers are of the whole.
+        built.datapoint_count += built.held_back_count;
+        built
     } else {
         build_openstack_otlp_metrics(readings, &deps.scope_version, None)
     };
 
+    let mut payload_bytes = get_openstack_metrics_size_in_bytes(&built.resource_metrics);
+    if use_no_per_part {
+        payload_bytes = payload_bytes.max(estimated_bytes);
+    }
+    let is_too_large = payload_bytes > max_payload_bytes;
+    if is_too_large {
+        // None of the rows goes, and none of them is gone.
+        for reading in readings.iter_mut() {
+            reading.does_not_vouch_for_rows = true;
+        }
+        if let Some(rstate) = &mut rolling_state {
+            openstack_rolling_turn_was_not_sent(rstate, rolling_now);
+        }
+        let mut gate = AvailabilityOnlyGate;
+        built.resource_metrics =
+            build_openstack_otlp_metrics(readings, &deps.scope_version, Some(&mut gate))
+                .resource_metrics;
+    }
+    if let Some(rstate) = rolling_state {
+        deps.memory.remember(rolling_key, rstate, rolling_now);
+    }
+
     OpenStackRollingBuild {
         built,
         is_summary,
-        use_no_per_part,
-        estimated_bytes,
+        is_too_large,
+        payload_bytes,
         refresh_cycle_in_minutes,
         first_cycle_ends_at,
     }
@@ -1111,13 +1140,6 @@ fn finalize_openstack_report(
     if !action_logs.is_empty() {
         report.resource_logs = Some(action_logs);
     }
-
-    let payload_bytes = get_openstack_metrics_size_in_bytes(&inputs.rolling.built.resource_metrics)
-        .max(if inputs.rolling.use_no_per_part {
-            inputs.rolling.estimated_bytes
-        } else {
-            0
-        });
 
     let mut hypervisor_count = 0usize;
     let mut instance_count = 0usize;
@@ -1191,18 +1213,16 @@ fn finalize_openstack_report(
         inputs.deps.clock.now_ms(),
     );
 
-    if payload_bytes > inputs.max_payload_bytes {
-        report.resource_metrics =
-            Some(to_availability_only(&inputs.rolling.built.resource_metrics));
+    report.resource_metrics = Some(inputs.rolling.built.resource_metrics);
+    if inputs.rolling.is_too_large {
         report.status = "Failed".to_string();
         report.error_code = Some(OpenStackCollectionErrorCode::PayloadTooLarge);
         report.error_message = Some(format!(
             "This cloud's collection is {} of metrics, more than the {} a probe sends for one collection. Use the OpenStack agent for this cloud, or let its instances keep counts rather than a series each.",
-            format_size(payload_bytes),
+            format_size(inputs.rolling.payload_bytes),
             format_size(inputs.max_payload_bytes)
         ));
     } else {
-        report.resource_metrics = Some(inputs.rolling.built.resource_metrics);
         apply_collection_outcome(
             report,
             &inputs.summaries,

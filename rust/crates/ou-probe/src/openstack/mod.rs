@@ -25,11 +25,11 @@ use crate::openstack::checks::{
 };
 use crate::openstack::client::{
     get_openstack_rolling_turns, get_openstack_slow_service_every_minutes, gets_to_vouch_for_rows,
-    is_openstack_summary_mode, start_openstack_rolling_cycle, stop_openstack_rolling_cycle,
-    OpenStackClock, OpenStackGetOptions, OpenStackListOptions, OpenStackPaging,
-    OpenStackRollingSend, OpenStackRollingState, OpenStackSendGate, OpenStackServiceClient,
-    OpenStackServiceClientOptions, OpenStackServiceRun, SystemOpenStackClock,
-    OPENSTACK_REQUEST_TIMEOUT_IN_MS, OPENSTACK_ROLLING_BYTES_PER_DATAPOINT,
+    is_openstack_summary_mode, openstack_rolling_turn_was_not_sent, start_openstack_rolling_cycle,
+    stop_openstack_rolling_cycle, OpenStackClock, OpenStackGetOptions, OpenStackListOptions,
+    OpenStackPaging, OpenStackRollingSend, OpenStackRollingState, OpenStackSendGate,
+    OpenStackServiceClient, OpenStackServiceClientOptions, OpenStackServiceRun,
+    SystemOpenStackClock, OPENSTACK_REQUEST_TIMEOUT_IN_MS, OPENSTACK_ROLLING_BYTES_PER_DATAPOINT,
 };
 use crate::openstack::collectors::{
     choose_compute_microversion, collect_bare_metal, collect_compute, collect_container_infra,
@@ -57,8 +57,8 @@ use crate::openstack::keystone::{
     MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS, REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS,
 };
 use crate::openstack::otlp::{
-    build_openstack_otlp_metrics, to_availability_only, OpenStackOtlpBuildResult,
-    OpenStackServiceInventory, OpenStackServiceReading,
+    build_openstack_otlp_metrics, OpenStackOtlpBuildResult, OpenStackServiceInventory,
+    OpenStackServiceReading,
 };
 use crate::openstack::transport::{
     classify_openstack_error, resolve_openstack_url, ClassifiedOpenStackError,
@@ -71,7 +71,7 @@ use crate::openstack::types::{
     OpenStackCollectionSummary, OpenStackConnectionTestJob, OpenStackConnectionTestReport,
     OpenStackConnectionTestSummary, OpenStackCredential, OpenStackLifecycleCheckJob,
     OpenStackLifecycleRun, OpenStackServiceOutcome, OpenStackServiceSummary, OpenStackServiceType,
-    MAX_SUMMARY_WARNINGS, OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES, OPENSTACK_CONNECT_TIMEOUT,
+    MAX_SUMMARY_WARNINGS, OPENSTACK_COLLECTION_MAX_TOTAL_PAYLOAD_BYTES, OPENSTACK_CONNECT_TIMEOUT,
     OPENSTACK_MAX_RESPONSE_BYTES, SERVICES_IN_ORDER,
 };
 use crate::trusted_ca::TrustedCas;
@@ -137,6 +137,8 @@ pub struct OpenStackCollectorDeps {
     pub clock: Arc<dyn OpenStackClock>,
     pub memory: Arc<OpenStackCollectorMemory>,
     pub scope_version: String,
+    /// The most metrics of one collection, where not
+    /// [`OPENSTACK_COLLECTION_MAX_TOTAL_PAYLOAD_BYTES`].
     pub max_payload_bytes: Option<usize>,
     pub collection_timeout_in_ms: Option<i64>,
     pub test_timeout_in_ms: Option<i64>,
@@ -264,107 +266,81 @@ fn login_failure_readings(
     out
 }
 
-fn count_rolling_datapoints(inventories: &[OpenStackInventoryByService]) -> usize {
-    let mut count = 0usize;
-    for inv in inventories {
-        count += inv
-            .compute
-            .as_ref()
-            .and_then(|c| c.servers.as_ref())
-            .map_or(0, Vec::len);
-        count += inv
-            .volume
-            .as_ref()
-            .and_then(|v| v.volumes.as_ref())
-            .map_or(0, Vec::len)
-            * 2;
-        count += inv
-            .volume
-            .as_ref()
-            .and_then(|v| v.snapshots.as_ref())
-            .map_or(0, Vec::len);
-        count += inv
-            .volume
-            .as_ref()
-            .and_then(|v| v.backups.as_ref())
-            .map_or(0, Vec::len);
-        count += inv
-            .network
-            .as_ref()
-            .and_then(|n| n.networks.as_ref())
-            .map_or(0, Vec::len);
-        count += inv
-            .network
-            .as_ref()
-            .and_then(|n| n.subnets.as_ref())
-            .map_or(0, Vec::len);
-        count += inv
-            .network
-            .as_ref()
-            .and_then(|n| n.routers.as_ref())
-            .map_or(0, Vec::len);
-        count += inv
-            .network
-            .as_ref()
-            .and_then(|n| n.floating_ips.as_ref())
-            .map_or(0, Vec::len);
-        count += inv
-            .image
-            .as_ref()
-            .and_then(|i| i.images.as_ref())
-            .map_or(0, Vec::len)
-            * 2;
-        count += inv
-            .identity
-            .as_ref()
-            .and_then(|i| i.projects.as_ref())
-            .map_or(0, Vec::len);
-        count += inv
-            .orchestration
-            .as_ref()
-            .and_then(|o| o.stacks.as_ref())
-            .map_or(0, Vec::len);
-        count += inv
-            .container_infra
-            .as_ref()
-            .and_then(|c| c.clusters.as_ref())
-            .map_or(0, Vec::len)
-            * 3;
-        count += inv
-            .sharev2
-            .as_ref()
-            .and_then(|s| s.shares.as_ref())
-            .map_or(0, Vec::len)
-            * 2;
-        count += inv
-            .load_balancer
-            .as_ref()
-            .and_then(|l| l.load_balancers.as_ref())
-            .map_or(0, Vec::len)
-            * 3;
-        count += inv
-            .load_balancer
-            .as_ref()
-            .and_then(|l| l.members.as_ref())
-            .map_or(0, Vec::len);
-        count += inv
-            .database
-            .as_ref()
-            .and_then(|d| d.instances.as_ref())
-            .map_or(0, Vec::len)
-            * 3;
-        count += inv
-            .dns
-            .as_ref()
-            .and_then(|d| d.zones.as_ref())
-            .map_or(0, Vec::len);
-        count += inv
-            .dns
-            .as_ref()
-            .and_then(|d| d.recordsets.as_ref())
-            .map_or(0, Vec::len);
+/// The lists whose parts take turns in a cycle, as far as this collection read them, each with the
+/// data points that its parts have.
+fn rolling_lists(
+    regions: &[String],
+    inventories: &[OpenStackInventoryByService],
+) -> Vec<(String, usize)> {
+    let mut lists: Vec<(String, usize)> = Vec::new();
+    for (region, inv) in regions.iter().zip(inventories) {
+        let mut add = |name: &str, parts: Option<usize>, points: usize| {
+            lists.extend(parts.map(|parts| (format!("{region}/{name}"), parts * points)));
+        };
+        if let Some(compute) = &inv.compute {
+            add("servers", compute.servers.as_ref().map(Vec::len), 1);
+        }
+        if let Some(volume) = &inv.volume {
+            add("volumes", volume.volumes.as_ref().map(Vec::len), 2);
+            add("snapshots", volume.snapshots.as_ref().map(Vec::len), 1);
+            add("backups", volume.backups.as_ref().map(Vec::len), 1);
+        }
+        if let Some(network) = &inv.network {
+            add("networks", network.networks.as_ref().map(Vec::len), 1);
+            add("subnets", network.subnets.as_ref().map(Vec::len), 1);
+            add("routers", network.routers.as_ref().map(Vec::len), 1);
+            add(
+                "floating IPs",
+                network.floating_ips.as_ref().map(Vec::len),
+                1,
+            );
+        }
+        if let Some(image) = &inv.image {
+            add("images", image.images.as_ref().map(Vec::len), 2);
+        }
+        if let Some(identity) = &inv.identity {
+            add("projects", identity.projects.as_ref().map(Vec::len), 1);
+        }
+        if let Some(orchestration) = &inv.orchestration {
+            add("stacks", orchestration.stacks.as_ref().map(Vec::len), 1);
+        }
+        if let Some(containers) = &inv.container_infra {
+            add("clusters", containers.clusters.as_ref().map(Vec::len), 3);
+        }
+        if let Some(files) = &inv.sharev2 {
+            add("shares", files.shares.as_ref().map(Vec::len), 2);
+        }
+        if let Some(balancing) = &inv.load_balancer {
+            add(
+                "load balancers",
+                balancing.load_balancers.as_ref().map(Vec::len),
+                3,
+            );
+            add("members", balancing.members.as_ref().map(Vec::len), 1);
+        }
+        if let Some(database) = &inv.database {
+            add("databases", database.instances.as_ref().map(Vec::len), 3);
+        }
+        if let Some(dns) = &inv.dns {
+            add("zones", dns.zones.as_ref().map(Vec::len), 1);
+            add("record sets", dns.recordsets.as_ref().map(Vec::len), 1);
+        }
     }
-    count
+    lists
+}
+
+/// Lets through what says whether each API answers, and nothing else.
+struct AvailabilityOnlyGate;
+
+impl OpenStackSendGate for AvailabilityOnlyGate {
+    fn should_send(
+        &mut self,
+        metric_name: &str,
+        _labels: &[(&str, &str)],
+        _value: Option<f64>,
+    ) -> bool {
+        metric_name.ends_with("_up")
+    }
 }
 
 struct NoPerPartSeriesGate;
@@ -910,7 +886,7 @@ mod tests {
     use crate::openstack::types::{
         build_openstack_check_name, build_openstack_check_run_id, get_openstack_check_key,
         OpenStackCollectionOptions, OpenStackLifecycleCheckOptions, OpenStackPresentedCertificate,
-        OSPROFILER_TRACE_HMAC_HEADER, OSPROFILER_TRACE_INFO_HEADER,
+        OpenStackResourceMetrics, OSPROFILER_TRACE_HMAC_HEADER, OSPROFILER_TRACE_INFO_HEADER,
     };
     use crate::test_support::self_signed_localhost_leaf;
     use crate::vmware::tls::describe_der_certificate;
@@ -1085,22 +1061,12 @@ mod tests {
         ])
     }
 
-    fn metric_names_in(resource_metrics: &[Value]) -> HashSet<String> {
-        let mut names = HashSet::new();
-        for rm in resource_metrics {
-            if let Some(sms) = rm.get("scopeMetrics").and_then(Value::as_array) {
-                for sm in sms {
-                    if let Some(ms) = sm.get("metrics").and_then(Value::as_array) {
-                        for m in ms {
-                            if let Some(n) = m.get("name").and_then(Value::as_str) {
-                                names.insert(n.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        names
+    fn metric_names_in(resource_metrics: &[OpenStackResourceMetrics]) -> HashSet<String> {
+        resource_metrics
+            .iter()
+            .flat_map(|entry| &entry.scope_metrics[0].metrics)
+            .map(|metric| metric.name.clone())
+            .collect()
     }
 
     #[tokio::test]

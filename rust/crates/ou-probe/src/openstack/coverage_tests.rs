@@ -31,10 +31,7 @@ use crate::openstack::keystone::{
     OpenStackBackoffMemory, OpenStackCatalogEndpoint, OpenStackCatalogService,
     OpenStackCollectorMemory, OpenStackKeystoneSession, OpenStackToken,
 };
-use crate::openstack::otlp::{
-    build_openstack_otlp_metrics, stable_cinder_service_uuid, to_availability_only,
-    OpenStackServiceInventory, OpenStackServiceReading,
-};
+use crate::openstack::otlp::stable_cinder_service_uuid;
 use crate::openstack::transport::{
     classify_openstack_error, is_swift_recon_request, judge_openstack_certificate,
     read_error_message, resolve_openstack_url, LiveOpenStackTransport, OpenStackApiErrorKind,
@@ -52,8 +49,8 @@ use crate::openstack::types::{
     split_openstack_collection_report, to_openstack_resources_query, OpenStackApiCheckJob,
     OpenStackCollectionErrorCode, OpenStackCollectionJob, OpenStackCollectionOptions,
     OpenStackConnectionTestJob, OpenStackCredential, OpenStackLifecycleCheckJob,
-    OpenStackLifecycleCheckOptions, OpenStackPresentedCertificate, OpenStackServiceOutcome,
-    OpenStackServiceType, SERVICES_IN_ORDER,
+    OpenStackLifecycleCheckOptions, OpenStackMetric, OpenStackPresentedCertificate,
+    OpenStackServiceOutcome, OpenStackServiceType, SERVICES_IN_ORDER,
 };
 use crate::pinned_tls::sha256_fingerprint_der;
 use crate::trusted_ca::TrustedCas;
@@ -833,33 +830,8 @@ impl OpenStackTransport for FullOpenStackCloud {
     }
 }
 
-#[tokio::test]
-async fn collect_and_test_openstack_exercise_all_17_services_rolling_and_errors() -> TestResult {
-    let cloud = FullOpenStackCloud::new();
-    let clock = FakeClock::new(1_700_000_000_000);
-    let memory = Arc::new(OpenStackCollectorMemory::new());
-
-    let make_deps = |max_payload: Option<usize>, summary_limit: Option<usize>| {
-        let cloud = Arc::clone(&cloud);
-        OpenStackCollectorDeps {
-            resolve: Arc::new(|_| {
-                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]) })
-            }),
-            create_transport: Arc::new(move |_, _| cloud.clone()),
-            clock: Arc::clone(&clock) as Arc<dyn OpenStackClock>,
-            memory: Arc::clone(&memory),
-            scope_version: "18.8.0".to_string(),
-            max_payload_bytes: max_payload,
-            collection_timeout_in_ms: Some(60_000),
-            test_timeout_in_ms: Some(60_000),
-            request_timeout_in_ms: Some(10_000),
-            page_size: Some(100),
-            summary_mode_instance_limit: summary_limit,
-            rolling_bytes_per_collection: Some(2_000),
-        }
-    };
-
-    let job = OpenStackCollectionJob {
+fn full_cloud_job() -> OpenStackCollectionJob {
+    OpenStackCollectionJob {
         open_stack_cloud_id: "cloud-1".to_string(),
         cloud_name: "Prod".to_string(),
         auth_url: "https://keystone.cloud.test:5000/v3".to_string(),
@@ -881,7 +853,42 @@ async fn collect_and_test_openstack_exercise_all_17_services_rolling_and_errors(
             instance_series_mode: Some("Automatic".to_string()),
             kept_project_ids: vec!["proj-1".to_string()],
         },
+    }
+}
+
+fn full_cloud_deps(
+    cloud: Arc<dyn OpenStackTransport>,
+    clock: &Arc<FakeClock>,
+    memory: &Arc<OpenStackCollectorMemory>,
+    max_payload: Option<usize>,
+    summary_limit: Option<usize>,
+) -> OpenStackCollectorDeps {
+    OpenStackCollectorDeps {
+        resolve: Arc::new(|_| Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]) })),
+        create_transport: Arc::new(move |_, _| cloud.clone()),
+        clock: clock.clone(),
+        memory: Arc::clone(memory),
+        scope_version: "18.8.0".to_string(),
+        max_payload_bytes: max_payload,
+        collection_timeout_in_ms: Some(60_000),
+        test_timeout_in_ms: Some(60_000),
+        request_timeout_in_ms: Some(10_000),
+        page_size: Some(100),
+        summary_mode_instance_limit: summary_limit,
+        rolling_bytes_per_collection: Some(2_000),
+    }
+}
+
+#[tokio::test]
+async fn collect_and_test_openstack_exercise_all_17_services_rolling_and_errors() -> TestResult {
+    let cloud = FullOpenStackCloud::new();
+    let clock = FakeClock::new(1_700_000_000_000);
+    let memory = Arc::new(OpenStackCollectorMemory::new());
+
+    let make_deps = |max_payload: Option<usize>, summary_limit: Option<usize>| {
+        full_cloud_deps(cloud.clone(), &clock, &memory, max_payload, summary_limit)
     };
+    let job = full_cloud_job();
 
     // Run 1: Full collection across all 17 services!
     let deps1 = make_deps(None, None);
@@ -939,7 +946,7 @@ async fn collect_and_test_openstack_exercise_all_17_services_rolling_and_errors(
     let m2 = serde_json::to_string(&rep2.resource_metrics).unwrap_or_default();
     assert!(m2.contains("openstack_placement_flavor_fits"));
 
-    // Run 3: PayloadTooLarge -> to_availability_only + Failed!
+    // Run 3: PayloadTooLarge -> only which APIs answered + Failed!
     clock.advance(65_000);
     let deps_small = make_deps(Some(50), None);
     let rep_large = collect_openstack(&job, &deps_small).await;
@@ -1073,6 +1080,174 @@ async fn collect_and_test_openstack_exercise_all_17_services_rolling_and_errors(
         test_openstack(&test_job, &deps_bo).await.error_code,
         Some(OpenStackCollectionErrorCode::WrongProjectScope)
     );
+    Ok(())
+}
+
+/// The metrics of a report whose name is wanted.
+fn metrics_named<'a>(
+    report: &'a OpenStackCollectionReport,
+    is_wanted: impl Fn(&str) -> bool + 'a,
+) -> impl Iterator<Item = &'a OpenStackMetric> {
+    let entries = report.resource_metrics.iter().flatten();
+    let metrics = entries.flat_map(|entry| &entry.scope_metrics[0].metrics);
+    metrics.filter(move |metric| is_wanted(&metric.name))
+}
+
+/// Whether the rows that a report does not name may be taken for gone: the series of each API
+/// says it.
+fn vouches_for_rows(report: &OpenStackCollectionReport) -> bool {
+    let is_of_an_api = |name: &str| name.ends_with("_up") && !name.ends_with("_recon_up");
+    let said: HashSet<bool> = metrics_named(report, is_of_an_api)
+        .flat_map(|metric| &metric.gauge.data_points)
+        .map(|point| !point.get().contains("vouches_for_rows"))
+        .collect();
+    assert_eq!(said.len(), 1, "{:?}", report.error_message);
+    said.contains(&true)
+}
+
+/// A cloud with this many instances, whose names are as long as a label gets.
+#[derive(Debug)]
+struct ManyInstances {
+    cloud: Arc<FullOpenStackCloud>,
+    count: usize,
+}
+
+#[async_trait]
+impl OpenStackTransport for ManyInstances {
+    async fn send(
+        &self,
+        request: OpenStackHttpRequest,
+    ) -> Result<OpenStackHttpResponse, OpenStackTransportError> {
+        if !request.url.contains("/servers/detail") {
+            return self.cloud.send(request).await;
+        }
+        let long = "名".repeat(1_000);
+        let server = |at: usize| {
+            json!({
+                "id": format!("srv-{at}"), "status": "ACTIVE", "tenant_id": "proj-1",
+                "name": long, "OS-EXT-SRV-ATTR:instance_name": long,
+                "OS-EXT-SRV-ATTR:hypervisor_hostname": long, "OS-EXT-AZ:availability_zone": long,
+            })
+        };
+        let servers: Vec<Value> = (0..self.count).map(server).collect();
+        Ok(json_http(200, json!({ "servers": servers })))
+    }
+}
+
+/// With the usual limits, which the guide names: 48 MiB an upload and ten uploads a collection.
+#[tokio::test]
+async fn a_collection_larger_than_one_upload_is_whole_in_several() -> TestResult {
+    let count = 4_500;
+    let cloud = Arc::new(ManyInstances {
+        cloud: FullOpenStackCloud::new(),
+        count,
+    });
+    let clock = FakeClock::new(1_700_000_000_000);
+    let memory = Arc::new(OpenStackCollectorMemory::new());
+    let deps = full_cloud_deps(cloud, &clock, &memory, None, None);
+    let report = collect_openstack(&full_cloud_job(), &deps).await;
+    assert_eq!(report.error_message, None);
+    assert_eq!(report.status, "Succeeded");
+
+    let uploads = split_openstack_collection_report(report);
+    assert_eq!(uploads.len(), 2);
+    let mut instances = 0;
+    for (at, upload) in uploads.iter().enumerate() {
+        let metrics = upload.resource_metrics.as_deref().unwrap_or_default();
+        assert!(get_openstack_metrics_size_in_bytes(metrics) <= 48 * 1024 * 1024);
+        instances += metrics_named(upload, |name| name == "openstack_nova_server_status")
+            .map(|metric| metric.gauge.data_points.len())
+            .sum::<usize>();
+        let said = upload.summary.as_ref().map(|said| said.instance_count);
+        assert_eq!(said, (at == 0).then_some(count));
+    }
+    assert_eq!(instances, count);
+
+    let most = OPENSTACK_COLLECTION_MAX_TOTAL_PAYLOAD_BYTES;
+    assert_eq!(
+        (most, format_size(most).as_str()),
+        (10 * 48 * 1024 * 1024, "480 MiB")
+    );
+    Ok(())
+}
+
+/// A cloud whose collection does not go keeps its rows: each API is said to answer, and no row
+/// is said to be gone. The card's numbers are of the whole.
+#[tokio::test]
+async fn a_refused_collection_vouches_for_no_row() -> TestResult {
+    let collect = |max_payload| async move {
+        let clock = FakeClock::new(1_700_000_000_000);
+        let memory = Arc::new(OpenStackCollectorMemory::new());
+        let cloud = FullOpenStackCloud::new();
+        let deps = full_cloud_deps(cloud, &clock, &memory, max_payload, None);
+        collect_openstack(&full_cloud_job(), &deps).await
+    };
+    let (whole, refused) = (collect(None).await, collect(Some(2_000)).await);
+    assert!(vouches_for_rows(&whole));
+    assert!(!vouches_for_rows(&refused));
+
+    assert_eq!(
+        refused.error_code,
+        Some(OpenStackCollectionErrorCode::PayloadTooLarge)
+    );
+    let message = refused.error_message.as_deref().unwrap_or_default();
+    assert!(message.contains("more than the 2 KiB a probe sends for one collection"));
+    let is_about_answers = |name: &str| {
+        ["up", "scrape_samples_scraped", "scrape_duration_seconds"].contains(&name)
+            || name.ends_with("_up")
+    };
+    assert_eq!(
+        metrics_named(&refused, |name| !is_about_answers(name)).count(),
+        0
+    );
+    let numbers = |report: &OpenStackCollectionReport| {
+        let said = report.summary.as_ref();
+        said.map(|said| (said.instance_count, said.volume_count, said.datapoint_count))
+    };
+    assert_eq!(numbers(&refused), numbers(&whole));
+    Ok(())
+}
+
+/// In summary mode each collection has the rows whose turn it is, and those of a refused one
+/// come round again only in the next cycle.
+#[tokio::test]
+async fn after_a_refused_collection_a_cycle_passes_before_one_vouches_again() -> TestResult {
+    let clock = FakeClock::new(1_700_000_000_000);
+    let memory = Arc::new(OpenStackCollectorMemory::new());
+    let cloud = FullOpenStackCloud::new();
+    let job = &full_cloud_job();
+    let collect = |max_payload| {
+        clock.advance(60_000);
+        let deps = full_cloud_deps(cloud.clone(), &clock, &memory, max_payload, Some(1));
+        async move { collect_openstack(job, &deps).await }
+    };
+    let cycle_in_ms = |report: &OpenStackCollectionReport| {
+        let said = report.summary.as_ref();
+        said.and_then(|said| said.refresh_cycle_in_minutes)
+            .map(|minutes| minutes as i64 * 60_000)
+    };
+    let until_one_vouches = || async {
+        for _ in 0..200 {
+            let report = collect(None).await;
+            if cycle_in_ms(&report).is_some() && vouches_for_rows(&report) {
+                return Ok(());
+            }
+        }
+        Err("no collection vouches for its rows")
+    };
+
+    until_one_vouches().await?;
+    let refused_at = clock.now_ms();
+    let refused = collect(Some(2_000)).await;
+    assert_eq!(
+        refused.error_code,
+        Some(OpenStackCollectionErrorCode::PayloadTooLarge)
+    );
+    assert!(!vouches_for_rows(&refused));
+    let cycle = cycle_in_ms(&refused).ok_or("not in summary mode")?;
+    assert!(cycle > 60_000);
+    until_one_vouches().await?;
+    assert!(clock.now_ms() - refused_at > cycle);
     Ok(())
 }
 
@@ -2392,28 +2567,6 @@ async fn transport_keystone_helpers_access_and_split_cover_all_edge_cases() -> T
         .rows
         .is_empty());
 
-    // split_openstack_collection_report: splits oversized single resource and oversized gauge.dataPoints!
-    let big_dps: Vec<Value> = (0..30).map(|i| json!({"asDouble": i as f64, "timeUnixNano": "1000", "attributes": [{"key": "id", "value": {"stringValue": format!("srv-{i:04}-{}", "x".repeat(80))}}]})).collect();
-    let big_report = OpenStackCollectionReport {
-        open_stack_cloud_id: "c1".to_string(),
-        settings_version: 1,
-        collected_at: "2026-01-01T00:00:00.000Z".to_string(),
-        status: "Succeeded".to_string(),
-        error_code: None,
-        error_message: None,
-        presented_certificate: None,
-        summary: None,
-        resource_metrics: Some(vec![
-            json!({"resource": {"attributes": []}, "scopeMetrics": [{"scope": {"name": "s"}, "metrics": [{"name": "m1", "gauge": {"dataPoints": big_dps}}]}]}),
-            json!({"resource": {"attributes": []}, "scopeMetrics": [{"scope": {"name": "s"}, "metrics": [{"name": "m2", "gauge": {"dataPoints": [{"asDouble": 1.0}]}}]}]}),
-        ]),
-        resource_logs: None,
-        duration_in_ms: 10,
-    };
-    let parts = split_openstack_collection_report(big_report, 1500);
-    assert!(parts.len() >= 3);
-    assert!(get_openstack_metrics_size_in_bytes(&[]) == 2);
-
     // access_check helpers, collectors helpers, otlp helpers, poller state
     let b_multi = serde_json::from_value::<serde_json::Map<String, Value>>(
         json!({"items": [{"pid": "p1"}, {"pid": "p2"}]}),
@@ -2488,27 +2641,6 @@ async fn transport_keystone_helpers_access_and_split_cover_all_edge_cases() -> T
         Some("https://s/v1/AUTH_p2")
     );
     assert_eq!(stable_cinder_service_uuid(Some("h"), Some("b")).len(), 36);
-    let avail = to_availability_only(
-        &build_openstack_otlp_metrics(
-            &[OpenStackServiceReading {
-                service: OpenStackServiceType::Identity,
-                region_name: "R1".into(),
-                inventory: Some(OpenStackServiceInventory::Identity(
-                    OpenStackIdentityInventory::default(),
-                )),
-                api_up: Some(true),
-                answered: true,
-                observed_at_ms: 1000,
-                duration_in_ms: 5,
-                refresh_cycle_in_minutes: None,
-                does_not_vouch_for_rows: false,
-            }],
-            "1",
-            None,
-        )
-        .resource_metrics,
-    );
-    assert_eq!(avail.len(), 1);
     let ps = OpenStackPollerState::new();
     let _ = ps.collector_deps(TrustedCas::default(), "1".to_string());
     let _ = ps.check_deps(TrustedCas::default());
