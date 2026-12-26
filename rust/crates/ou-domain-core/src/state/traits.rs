@@ -518,6 +518,12 @@ pub trait ChannelStore: Send + Sync {
         &self,
         record: NotificationChannelRecord,
     ) -> Result<(), DomainError>;
+    /// Writes a channel whose owner has just verified it, and queues the job that gives it its
+    /// default rules where [`Self::create_default_notification_rules_for_channel`] cannot.
+    async fn verify_notification_channel(
+        &self,
+        record: NotificationChannelRecord,
+    ) -> Result<(), DomainError>;
     /// Deletes a verifiable notification channel row by ID & kind.
     async fn delete_notification_channel(
         &self,
@@ -565,7 +571,8 @@ pub trait ChannelStore: Send + Sync {
         &self,
         user_id: &str,
     ) -> Result<Vec<PushDeviceRecord>, DomainError>;
-    /// Inserts or updates a push device, written as given.
+    /// Inserts or updates a push device, written as given, and queues the job that gives one that
+    /// is verified its default rules where nothing else does.
     async fn upsert_push_device(&self, device: PushDeviceRecord) -> Result<(), DomainError>;
     /// Makes a change on a push device while it is still as the change asks: whether it was
     /// written. A device that is written counts as heard from now, even when nothing in it
@@ -581,15 +588,15 @@ pub trait ChannelStore: Send + Sync {
     async fn list_custom_notification_channels(
         &self,
     ) -> Result<Vec<CustomNotificationChannelRecord>, DomainError>;
-    /// Creates default `UserNotificationRule` rows for a newly verified channel
+    /// Creates the project's default `UserNotificationRule` rows for a newly verified channel
     /// (Node's `UserNotificationRuleService.addDefaultNotificationRulesForVerifiedMethod`).
+    /// Where this fails, a job that was queued as the channel was verified does it.
     async fn create_default_notification_rules_for_channel(
         &self,
         project_id: &str,
         user_id: &str,
         kind: VerificationChannelKind,
         channel_id: &str,
-        default_paging_ladder: Option<&Value>,
     ) -> Result<u32, DomainError>;
     /// Auto-verifies matching self-added unverified `UserCall` rows with the same phone number
     /// when a `UserSMS` row is verified (`UserCallService.verifyNumbersProvenBySms`), creating
@@ -600,7 +607,6 @@ pub trait ChannelStore: Send + Sync {
         project_id: &str,
         user_id: &str,
         phone: &str,
-        default_paging_ladder: Option<&Value>,
     ) -> Result<u32, DomainError>;
     /// Computes the Node `AdminNotificationMethodDeletionPreview` for deleting one channel.
     async fn get_notification_method_deletion_impact(

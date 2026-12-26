@@ -666,19 +666,11 @@ pub(super) async fn handle_channel_verify(
     channel.verification_failed_attempts = 0;
     state
         .store
-        .upsert_notification_channel(channel.clone())
+        .verify_notification_channel(channel.clone())
         .await?;
 
-    let default_paging_ladder = state
-        .store
-        .get_project(&channel.project_id)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|p| p.default_paging_ladder);
-
-    // Best-effort creation of default notification rules for the newly verified
-    // channel (Node's `UserNotificationRuleService.addDefaultNotificationRulesForVerifiedMethod`).
+    // It is verified, whatever becomes of its default notification rules (Node's
+    // `UserNotificationRuleService.addDefaultNotificationRulesForVerifiedMethod`).
     if let Err(err) = state
         .store
         .create_default_notification_rules_for_channel(
@@ -686,11 +678,12 @@ pub(super) async fn handle_channel_verify(
             &channel.user_id,
             kind,
             &channel.id,
-            default_paging_ladder.as_ref(),
         )
         .await
     {
-        tracing::error!("Failed to create default notification rules on verify: {err}");
+        tracing::error!(
+            "The default rules of a verified channel could not be written; a job does it: {err}"
+        );
     }
 
     // Verifying an SMS number also verifies self-added UserCall rows with the
@@ -703,7 +696,6 @@ pub(super) async fn handle_channel_verify(
                 &channel.project_id,
                 &channel.user_id,
                 &channel.address,
-                default_paging_ladder.as_ref(),
             )
             .await
         {

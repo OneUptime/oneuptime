@@ -248,7 +248,7 @@ pub async fn handle_telegram_update(
         .add_default_telegram_notification_rules(&claimed)
         .await
     {
-        tracing::error!(error = %err, "Could not add the default notification rules of a verified Telegram method.");
+        tracing::error!(error = %err, "The default rules of a linked Telegram chat could not be written; a job does it.");
     }
 
     send_bot_reply(ctx, &chat_id, VERIFIED_REPLY).await;
