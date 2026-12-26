@@ -6,6 +6,7 @@
 //! - `POST /api/team-member/{id}/resend-invitation` enforces the same per-project (429 +
 //!   `Retry-After`) and global (503) invitation counters.
 
+use super::account_emails_pg::mail_service;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
@@ -85,7 +86,10 @@ async fn team_member_create_enforces_per_project_and_global_invitation_limits() 
     registry.register(
         "TeamMember",
         Arc::new(
-            TeamMemberHooks::with_billing_enabled(false).with_message_limits(Arc::clone(&limits)),
+            TeamMemberHooks::with_billing_enabled(false)
+                .with_message_limits(Arc::clone(&limits))
+                // One that is not sent is not counted.
+                .with_mail_service(mail_service().0),
         ),
     )?;
     let cfg = PgServiceConfig {

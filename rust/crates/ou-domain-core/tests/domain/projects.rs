@@ -1963,6 +1963,8 @@ async fn invite_suggestions_in_a_named_project_are_a_master_administrators() -> 
     Ok(())
 }
 
+const NOT_INVITED: &str = "They are no longer invited to this team. Reload the page to see who is.";
+
 #[tokio::test]
 async fn pending_invitations_are_listed_and_resent() -> TestResult {
     let fx = Fixture::new()?;
@@ -2035,14 +2037,18 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
         (
             MEMBER_MEMBERSHIP,
             StatusCode::BAD_REQUEST,
-            "This user has already accepted the invitation.",
+            "They have joined the project already, so there is no invitation to send again.",
         ),
         (
             "0e000000-0000-4000-8000-0000000000ff",
             StatusCode::NOT_FOUND,
-            "Team member invitation not found.",
+            NOT_INVITED,
         ),
-        ("nope", StatusCode::BAD_REQUEST, "Invalid team member ID."),
+        (
+            "nope",
+            StatusCode::BAD_REQUEST,
+            "Name the invitation to send again by its ID.",
+        ),
     ] {
         fx.post(&format!("/api/team-member/{id}/resend-invitation"))
             .by_owner()
@@ -2068,7 +2074,7 @@ async fn pending_invitations_are_listed_and_resent() -> TestResult {
     .project(OTHER_PROJECT)
     .send()
     .await?
-    .assert_error(StatusCode::NOT_FOUND, "Team member invitation not found.");
+    .assert_error(StatusCode::NOT_FOUND, NOT_INVITED);
     Ok(())
 }
 
