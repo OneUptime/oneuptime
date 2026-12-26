@@ -1799,27 +1799,70 @@ mod tests {
         );
         assert!(static_dns.resolve("missing.example", 443).await.is_err());
 
+        let static_dns = static_dns
+            .with_host("inside.example", vec![IpAddr::from([10, 0, 0, 5])])
+            .with_host("loopback.example", vec![IpAddr::from([127, 0, 0, 1])]);
         let policy = default_webhook_ssrf_policy();
-        for bad_url in [
-            "   ",
-            "not-a-url",
-            "ftp://good.example/hook",
-            "https://user:pass@good.example/hook",
-            "https://missing.example/hook",
-            "http://127.0.0.1/hook",
+        let quiet = SsrfPolicy {
+            opaque_errors: true,
+            ..default_webhook_ssrf_policy()
+        };
+        let private = "points to a private network address and is not allowed.";
+        let local = "points to a private, loopback, or link-local address and is not allowed.";
+        // What each address is refused with, and whether that says what DNS answered.
+        for (url, why, is_of_dns) in [
+            ("   ", "is required.", false),
+            ("not-a-url", "must be a valid http or https URL.", false),
+            (
+                "ftp://good.example/hook",
+                "must use http or https protocol.",
+                false,
+            ),
+            (
+                "https://user:pass@good.example/hook",
+                "must not contain embedded credentials.",
+                false,
+            ),
+            ("http://10.0.0.5/hook", private, false),
+            ("http://[fd00::1]:8080/hook", private, false),
+            ("http://127.0.0.1/hook", local, false),
+            ("http://169.254.169.254/latest/meta-data/", local, false),
+            ("http://localhost:3000/hook", local, false),
+            (
+                "https://missing.example/hook",
+                "hostname could not be resolved via DNS.",
+                true,
+            ),
+            (
+                "https://inside.example/hook",
+                "resolves to a private network address and is not allowed.",
+                true,
+            ),
+            (
+                "https://loopback.example/hook",
+                "resolves to a private, loopback, or link-local address and is not allowed.",
+                true,
+            ),
         ] {
-            assert!(
-                validate_webhook_url(bad_url, &static_dns, &policy)
-                    .await
-                    .is_err(),
-                "expected error for {bad_url}"
-            );
+            let told = if is_of_dns {
+                "could not be reached."
+            } else {
+                why
+            };
+            for (policy, why) in [(&policy, why), (&quiet, told)] {
+                let refused = validate_webhook_url(url, &static_dns, policy).await;
+                let refused = refused.map_err(|error| error.to_string());
+                assert_eq!(
+                    refused,
+                    Err(format!("Agent event webhook URL {why}")),
+                    "{url}"
+                );
+            }
         }
-        assert!(
-            validate_webhook_url("https://good.example/hook", &static_dns, &policy)
-                .await
-                .is_ok()
-        );
+        for policy in [&policy, &quiet] {
+            let public = validate_webhook_url("https://good.example/hook", &static_dns, policy);
+            assert_eq!(public.await, Ok(vec![IpAddr::from([93, 184, 216, 34])]));
+        }
 
         // Broadcaster Debug, Default, builder methods, global limit, replay_after, empty project guards
         let broadcaster = McpEventBroadcaster::default()

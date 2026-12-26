@@ -1568,6 +1568,12 @@ async fn the_member_chooses_a_project_and_may_take_write_away_but_never_add_it()
             "{project}"
         );
     }
+    // What is no ID at all is refused before that, where the member's teams in it are read.
+    let body = json!({"request": read_only, "projectId": "nope", "access": "read"});
+    assert_eq!(
+        reply(consent(&h, "approve", &headers, body).await?),
+        refused("Invalid ID for \"projectId\" in the query: the ObjectID \"nope\". An ID is a UUID, such as \"550e8400-e29b-41d4-a716-446655440000\".")
+    );
     // Upper case is a UUID too, of the same project.
     let body =
         json!({"request": read_only, "projectId": ELIGIBLE.to_uppercase(), "access": "read"});

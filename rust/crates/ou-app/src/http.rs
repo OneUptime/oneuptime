@@ -16,7 +16,7 @@ use axum::http::header::{
     STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::uri::PathAndQuery;
-use axum::http::{HeaderValue, Method, StatusCode, Uri};
+use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -1089,22 +1089,10 @@ async fn no_store_by_default(request: Request, next: Next) -> Response {
     response
 }
 
-/// Node's answer to a request no route takes (`addDefaultRoutes`): for
-/// `GET`, `HEAD`, `POST`, `PUT` and `DELETE`, 404 and
-/// `{"message": "Page not found - <url>"}`; for any other method, Express's
-/// own 404.
-pub fn not_found(method: &Method, uri: &axum::http::Uri) -> Response {
-    if ![
-        Method::GET,
-        Method::HEAD,
-        Method::POST,
-        Method::PUT,
-        Method::DELETE,
-    ]
-    .contains(method)
-    {
-        return StatusCode::NOT_FOUND.into_response();
-    }
+/// Node's answer to a request no route takes (`addDefaultRoutes`): 404 and
+/// `{"message": "Page not found - <url>"}`. For a method the API does not use, such as `PATCH`,
+/// Express answered a page of its own; here it is told the same as any other.
+pub fn not_found(uri: &Uri) -> Response {
     let error = build_error_response(
         ExceptionCode::NotFoundException,
         &format!("Page not found - {uri}"),
@@ -1140,7 +1128,7 @@ mod tests {
     use axum::body::{Body, Bytes};
     use axum::extract::{Path, Query};
     use axum::http::header::{CONNECTION, CONTENT_ENCODING, LOCATION};
-    use axum::http::Request as HttpRequest;
+    use axum::http::{Method, Request as HttpRequest};
     use axum::routing::{get, post, put};
     use http_body_util::BodyExt as _;
     use ou_frontend_host::docs::{
