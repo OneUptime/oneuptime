@@ -1431,7 +1431,7 @@ impl ProbeApiClient {
         }
         if !guard.clock_skew_warned {
             guard.clock_skew_warned = true;
-            tracing::warn!(skew_ms, "{CLOCK_SKEW_WARNING}");
+            tracing::warn!(operator_notice = true, skew_ms, "{CLOCK_SKEW_WARNING}");
         }
     }
 }

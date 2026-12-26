@@ -1109,6 +1109,7 @@ pub(crate) async fn wait_for_schema_readiness_with(
             Err(pending) => {
                 let reason = pending.reason();
                 tracing::warn!(
+                    operator_notice = true,
                     "{reason}. DATABASE_MIGRATION_WAIT_TIMEOUT_MS is 0, so this process starts anyway, on the schema it found; what needs a missing migration fails until it is applied."
                 );
                 Ok(format!(
@@ -1127,6 +1128,7 @@ pub(crate) async fn wait_for_schema_readiness_with(
             Ok(()) => {
                 if logged_at.is_some() {
                     tracing::info!(
+                        operator_notice = true,
                         waited_s = started.elapsed().as_secs(),
                         "The schema migrations this code needs are applied."
                     );

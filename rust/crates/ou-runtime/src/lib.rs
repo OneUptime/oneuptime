@@ -910,7 +910,8 @@ pub fn init_tracing(output: LogOutput) {
 /// Sets up this process's logs once, printed as `output` says ([`log_lines`]), letting through
 /// what the `EnvFilter` `directives` do - and, while a raise holds, more
 /// ([`log_level::apply_raised_log_level`]): they are filtered through the process's
-/// [`log_level::LogLevelSwitch`]. A separate per-layer filtered [`sqlx_slow_query_layer`]
+/// [`log_level::LogLevelSwitch`]. A line with the field `operator_notice` is let through
+/// too, unless nothing is. A separate per-layer filtered [`sqlx_slow_query_layer`]
 /// counts `sqlx::query` slow-statement warnings in `db.client.slow_query.count` even when
 /// `LOG_LEVEL` hides `WARN` lines from stdout. A later call changes nothing.
 ///
@@ -925,7 +926,7 @@ pub fn init_tracing_with_collector(
 ) {
     let writer = BoxMakeWriter::new(move || Printer(output.stream));
     app_metrics::process::starts_now();
-    let (switch, filter) = log_level::LogLevelSwitch::new(directives);
+    let (switch, filter) = log_level::filter_of_lines(directives);
     let lines = log_lines::LogLines::new(
         writer,
         output.json.then_some(output.service),

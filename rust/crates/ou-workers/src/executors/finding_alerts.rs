@@ -1550,6 +1550,7 @@ pub async fn tell_findings(
 
         if sent_through.is_empty() {
             tracing::warn!(
+                operator_notice = true,
                 "Master admins could not be told of what OneUptime Health finds ({}): no channel took the message. It is tried again within the hour.",
                 message.change.name()
             );
@@ -1651,6 +1652,7 @@ pub async fn tell_subjects(
         // The only trace that an outage reached nobody.
         if sent_through.is_empty() {
             tracing::warn!(
+                operator_notice = true,
                 "Master admins could not be told that {} is {}: no channel took the message. It is tried again within the hour.",
                 message.subject.name(),
                 message.condition.name()

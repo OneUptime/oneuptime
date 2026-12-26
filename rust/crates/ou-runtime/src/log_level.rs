@@ -28,6 +28,8 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::level_filters::LevelFilter;
+use tracing_subscriber::filter::{filter_fn, FilterExt as _};
+use tracing_subscriber::layer::Filter;
 use tracing_subscriber::{reload, EnvFilter, Registry};
 
 /// The kinds of service a raise is for (`RAISED_LOG_LEVEL_SERVICES`).
@@ -55,6 +57,27 @@ pub const RAISED_LOG_LEVEL_ANSWER_FIELD: &str = "raisedLogLevel";
 /// binaries (`oneuptime`, `oneuptime_runner`, ...). A directive's target matches every
 /// target it starts.
 const RAISED_TARGETS: [&str; 2] = ["ou_", "oneuptime"];
+
+/// The field that marks a line for whoever runs OneUptime (Node's `OPERATOR_NOTICE`):
+/// `tracing::info!(operator_notice = true, "...")`. Such a line is written at every
+/// `LOG_LEVEL` but OFF: what the docs send people to the log for, as the progress of a
+/// migration or a refused callback. Only for lines that are few by nature: it is no way
+/// around `LOG_LEVEL`. The field itself is written nowhere.
+pub(crate) const OPERATOR_NOTICE: &str = "operator_notice";
+
+/// The switch for the logs of a process, and the filter to put under its lines: it lets
+/// through what the switch does, and the lines marked for the operator ([`OPERATOR_NOTICE`]).
+pub(crate) fn filter_of_lines(directives: &str) -> (LogLevelSwitch, impl Filter<Registry>) {
+    let (switch, filter) = LogLevelSwitch::new(directives);
+    let down_to = match switch.configured_level() {
+        LevelFilter::OFF => LevelFilter::OFF,
+        _ => LevelFilter::INFO,
+    };
+    let marked = filter_fn(move |line| {
+        *line.level() <= down_to && line.fields().field(OPERATOR_NOTICE).is_some()
+    });
+    (switch, filter.or(marked.with_max_level_hint(down_to)))
+}
 
 /// The longest the end timer waits before it looks again (`MAX_END_TIMER_MS`).
 const MAX_END_TIMER: Duration = Duration::from_secs(60 * 60);

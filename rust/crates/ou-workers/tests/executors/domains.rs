@@ -1690,13 +1690,21 @@ async fn runbook_start_scheduled_runs_plans_creates_execution_enqueues_and_reque
     .execute(&pool)
     .await?;
 
+    let log = ou_testkit::CapturedLog::default();
+    let listening = log.listen();
     let requeued = run_job(
         &worker_deps,
         "Runbook:RequeueLostScheduledRuns",
         JobDeadline::none(),
     )
     .await?;
+    drop(listening);
     assert!(requeued.records_processed >= 1);
+    let mut said = log.lines();
+    said.retain(|line| line.contains("run(s) of runbooks were queued again"));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("; 0 failed, "), "{said:?}");
+    assert!(said[0].ends_with(" operator_notice=true"), "{said:?}");
     let requeued_jobs: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "ou_jobs"
            WHERE "queue" = 'Runbook'

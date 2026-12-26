@@ -537,7 +537,7 @@ pub(super) async fn requeue_lost_scheduled_runbooks(
     .await
     .map_err(failed)?;
 
-    let mut handled: u64 = 0;
+    let (mut requeued, mut given_up): (u64, u64) = (0, 0);
     for run in lost_runs {
         if deadline.has_passed() {
             break;
@@ -556,7 +556,7 @@ pub(super) async fn requeue_lost_scheduled_runbooks(
                 reason: &reason,
                 failed_at: now,
             };
-            handled += fail_lost_run(deps, run).await?;
+            given_up += fail_lost_run(deps, run).await?;
             continue;
         }
         // Counted before it is queued, and only while it is as it was read: a run that somebody
@@ -582,14 +582,21 @@ pub(super) async fn requeue_lost_scheduled_runbooks(
             .enqueue(&runbook_execution_job(execution_id, now, Duration::ZERO))
             .await
             .map_err(failed)?;
-        tracing::warn!(
+        tracing::info!(
             %execution_id,
             times = requeue_count + 1,
             "a runbook's run was queued again: its job was lost before a worker took it"
         );
-        handled += 1;
+        requeued += 1;
     }
-    Ok(handled)
+    // The queue lost what it held: one line a pass at most.
+    if requeued + given_up > 0 {
+        tracing::warn!(
+            operator_notice = true,
+            "{requeued} run(s) of runbooks were queued again, because the queue had lost their jobs; {given_up} failed, lost after they were queued again {RUNBOOK_LOST_RUN_MAX_REQUEUES} times or after more than {RUNBOOK_LOST_RUN_MAX_WAIT_HOURS} hours."
+        );
+    }
+    Ok(requeued + given_up)
 }
 
 /// Why a run whose job was lost is not queued again.

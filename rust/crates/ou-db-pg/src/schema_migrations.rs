@@ -223,6 +223,7 @@ impl LockRetries {
         };
         let retry_in_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
         tracing::warn!(
+            operator_notice = true,
             migration = %name,
             attempt = self.attempts + 1,
             retry_in_ms,
@@ -435,6 +436,7 @@ async fn migrate_locked(
     match decide(&state, baseline)? {
         BaselineStep::Apply { from_statement, .. } => {
             tracing::info!(
+                operator_notice = true,
                 from_statement,
                 statements = baseline.statements().len(),
                 "applying the database baseline"
