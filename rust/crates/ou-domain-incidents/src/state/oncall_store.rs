@@ -482,6 +482,16 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(HashMap::new())
     }
 
+    /// What others are told of people, by their ids in lower case. It is for people the project
+    /// paged itself, so it names those who have left the project since too
+    /// (`OnCallPagePassOn.getPersonName`).
+    async fn read_people(
+        &self,
+        _user_ids: &[String],
+    ) -> Result<HashMap<String, PersonInWords>, DomainError> {
+        Ok(HashMap::new())
+    }
+
     /// Resolves user profiles (`_id`, `name`, `email`, `profilePictureId`) for `user_ids`
     /// (`#14397` Finding 4, `#14416` Finding 2).
     async fn resolve_user_profiles(
@@ -634,6 +644,15 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
     ) -> Result<Vec<String>, DomainError> {
         Ok(Vec::new())
     }
+}
+
+/// What others are told of a person, and how that person reads a time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonInWords {
+    /// Their name, or else their email address.
+    pub name: Option<String>,
+    /// The time zone they chose.
+    pub timezone: Option<String>,
 }
 
 /// Summary of a `User` row returned by [`OnCallStore::resolve_user_profiles`].
@@ -1597,6 +1616,37 @@ impl OnCallStore for InMemoryOnCallStore {
             }
         }
         Ok(out)
+    }
+
+    async fn read_people(
+        &self,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, PersonInWords>, DomainError> {
+        let profiles = self.user_profiles.read();
+        let readiness = self.readiness.read();
+        let first_filled = |texts: [&str; 2]| {
+            let mut filled = texts.into_iter().map(str::trim).filter(|t| !t.is_empty());
+            filled.next().map(str::to_string)
+        };
+        let name_of = |id: &str| match profiles.get(id) {
+            Some(profile) => first_filled([
+                profile.name.as_deref().unwrap_or_default(),
+                profile.email.as_deref().unwrap_or_default(),
+            ]),
+            None => readiness
+                .iter()
+                .find(|((_, user_id), _)| user_id == id)
+                .and_then(|(_, person)| first_filled([&person.user_name, &person.user_email])),
+        };
+        Ok(user_ids
+            .iter()
+            .map(|id| {
+                let id = id.to_lowercase();
+                let name = name_of(&id);
+                let timezone = None;
+                (id, PersonInWords { name, timezone })
+            })
+            .collect())
     }
 
     async fn resolve_user_profiles(

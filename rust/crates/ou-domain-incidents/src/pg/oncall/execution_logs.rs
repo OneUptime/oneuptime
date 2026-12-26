@@ -869,6 +869,29 @@ impl PgOnCallStore {
             .collect())
     }
 
+    pub(super) async fn read_people_impl(
+        &self,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, PersonInWords>, DomainError> {
+        let ids: Vec<Uuid> = user_ids.iter().filter_map(|id| uuid_of(id)).collect();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "_id", COALESCE(NULLIF(btrim("name"), ''), NULLIF(btrim("email"), '')),
+                      NULLIF(btrim("timezone"), '')
+               FROM "User" WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, timezone)| (id.to_string(), PersonInWords { name, timezone }))
+            .collect())
+    }
+
     pub(super) async fn resolve_user_profiles_impl(
         &self,
         project_id: &str,

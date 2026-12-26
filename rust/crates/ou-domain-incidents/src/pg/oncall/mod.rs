@@ -41,7 +41,7 @@ pub(super) use crate::state::{
     HolidayCalendarRecord, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
     OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
     PagingLadderKeepCard, PagingLadderSaveResult, PagingLadderSaveStep, PagingLadderStep,
-    ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
+    PersonInWords, ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
     StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
     TestPagePreviewRuleMethod, TestPageUserPagingRules, UserProfileSummary, UserReadinessProfile,
     SCHEDULE_LAYERS_CONFLICT_MESSAGE,
@@ -1077,6 +1077,13 @@ impl OnCallStore for PgOnCallStore {
     ) -> Result<HashMap<String, String>, DomainError> {
         self.resolve_user_display_names_impl(project_id, user_ids)
             .await
+    }
+
+    async fn read_people(
+        &self,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, PersonInWords>, DomainError> {
+        self.read_people_impl(user_ids).await
     }
 
     async fn resolve_user_profiles(
