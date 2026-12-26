@@ -564,7 +564,7 @@ Anmodningen siger `Content-Type: application/json`, men dens brødtekst er ikke 
 
 ## Noter om selvhosting
 
-En monitor, der grupperer efter et felt i indholdet, holder hver anmodning i Valkey, indtil det er dens tur, eller i PostgreSQL på en server uden Valkey. På en selvhostet installation begrænser tre indstillinger det. Med Docker Compose sætter du dem i `config.env`; med Helm under `incomingRequests` i chartets værdier, som giver app- og worker-pods de samme:
+En monitor, der grupperer efter et felt i indholdet, holder hver anmodning i PostgreSQL, indtil det er dens tur. På en selvhostet installation begrænser tre indstillinger det. Med Docker Compose sætter du dem i `config.env`; med Helm under `incomingRequests` i chartets værdier, som giver app- og worker-pods de samme:
 
 | Indstilling | Helm-værdi | Standard | Interval | Hvad den begrænser |
 | --- | --- | --- | --- | --- |
@@ -572,7 +572,7 @@ En monitor, der grupperer efter et felt i indholdet, holder hver anmodning i Val
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` til `512` | De megabyte anmodninger, én monitor lader vente. Derudover springes de ældste ventende over. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` til `1000` | De anmodninger, ét job evaluerer, før monitorens job sættes i kø igen, bag hvert job, der allerede venter. |
 
-Hæv de to første for afsendere, der sender i kraftigere byger, som en core-switch, der går ned og udløser tusindvis af advarsler på én gang, og sænk den anden for en lille Valkey. Når anmodninger springes over, siger kortet **Monitor-resumé**, hvilken grænse der blev nået. En værdi, der ikke er et helt tal i sit interval, bruges ikke: standarden gør, og appen logger en meddelelse, der nævner indstillingen.
+Hæv de to første for afsendere, der sender i kraftigere byger, som en core-switch, der går ned og udløser tusindvis af advarsler på én gang, og sænk den anden for en lille database. Når anmodninger springes over, siger kortet **Monitor-resumé**, hvilken grænse der blev nået. En værdi, der ikke er et helt tal i sit interval, bruges ikke: standarden gør, og appen logger en meddelelse, der nævner indstillingen.
 
 ## Næste trin
 

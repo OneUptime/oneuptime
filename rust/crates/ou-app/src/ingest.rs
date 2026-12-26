@@ -1488,23 +1488,24 @@ pub struct IncomingRequestStores {
 }
 
 impl IncomingRequestStores {
-    /// The stores in Valkey, where there is one. Without, the requests that wait for their turn
-    /// are kept in PostgreSQL, and the rest in this process.
+    /// The requests that wait for their turn are kept in PostgreSQL. The rest is in Valkey, where
+    /// there is one, and otherwise in this process.
     pub fn for_datastores(datastores: &Datastores) -> Self {
+        let pending = match &datastores.left_in_valkey {
+            Some(left) => left.waiting_requests(),
+            None => IncomingRequestPendingStore::postgres(
+                datastores.postgres.clone(),
+                PendingRequestLimits::default(),
+            ),
+        };
         match &datastores.cache {
             Some(valkey) => Self {
-                pending: IncomingRequestPendingStore::valkey(
-                    valkey.client().clone(),
-                    PendingRequestLimits::default(),
-                ),
+                pending,
                 received_at: IncomingRequestReceivedAtStore::valkey(valkey.client().clone()),
                 latest_payload: IncomingRequestLatestPayloadStore::valkey(valkey.client().clone()),
             },
             None => Self {
-                pending: IncomingRequestPendingStore::postgres(
-                    datastores.postgres.clone(),
-                    PendingRequestLimits::default(),
-                ),
+                pending,
                 received_at: IncomingRequestReceivedAtStore::in_memory(),
                 latest_payload: IncomingRequestLatestPayloadStore::in_memory(),
             },

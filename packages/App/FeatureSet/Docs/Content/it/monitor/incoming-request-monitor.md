@@ -564,7 +564,7 @@ La richiesta dichiara `Content-Type: application/json` ma il suo corpo non è un
 
 ## Note per l'installazione self-hosted
 
-Un monitor che raggruppa per un campo del payload tiene ogni richiesta in Valkey finché non arriva il suo turno, o in PostgreSQL su un server senza Valkey. In un'installazione self-hosted, tre impostazioni lo limitano. Con Docker Compose impostatele in `config.env`; con Helm, sotto `incomingRequests` nei valori del chart, che dà le stesse ai pod dell'app e dei worker:
+Un monitor che raggruppa per un campo del payload tiene ogni richiesta in PostgreSQL finché non arriva il suo turno. In un'installazione self-hosted, tre impostazioni lo limitano. Con Docker Compose impostatele in `config.env`; con Helm, sotto `incomingRequests` nei valori del chart, che dà le stesse ai pod dell'app e dei worker:
 
 | Impostazione | Valore Helm | Predefinito | Intervallo | Cosa limita |
 | --- | --- | --- | --- | --- |
@@ -572,7 +572,7 @@ Un monitor che raggruppa per un campo del payload tiene ogni richiesta in Valkey
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | da `1` a `512` | I megabyte di richieste che un monitor tiene in attesa. Oltre, le più vecchie in attesa vengono saltate. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | da `1` a `1000` | Le richieste che un job valuta prima che il job del monitor torni in coda, dietro ogni job già in attesa. |
 
-Alzate le prime due per mittenti che inviano raffiche più forti, come uno switch di core che cade e fa scattare migliaia di avvisi in una volta, e abbassate la seconda per un Valkey piccolo. Quando delle richieste vengono saltate, la scheda **Riepilogo del monitor** dice quale limite è stato raggiunto. Un valore che non è un numero intero nel suo intervallo non viene usato: si usa quello predefinito, e l'app registra un avvertimento che nomina l'impostazione.
+Alzate le prime due per mittenti che inviano raffiche più forti, come uno switch di core che cade e fa scattare migliaia di avvisi in una volta, e abbassate la seconda per un database piccolo. Quando delle richieste vengono saltate, la scheda **Riepilogo del monitor** dice quale limite è stato raggiunto. Un valore che non è un numero intero nel suo intervallo non viene usato: si usa quello predefinito, e l'app registra un avvertimento che nomina l'impostazione.
 
 ## Passi successivi
 

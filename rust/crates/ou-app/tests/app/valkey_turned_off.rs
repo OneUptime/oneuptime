@@ -1,19 +1,21 @@
 //! A Valkey that starts empty, that an update turns off, or that is turned on again: the server
 //! goes on with what may not be lost, and with what was counted (#18704).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use chrono::{TimeDelta, Utc};
 use ou_admin::fleet_processes::{process_seen_now, FLEET_PROCESSES_KEY};
 use ou_app::datastores::Datastores;
+use ou_app::ingest::IncomingRequestStores;
 use ou_app::kept_keys::copied_keys_start;
 use ou_app::left_in_valkey::Approvals;
 use ou_app::valkey_copy::copied_keys_in;
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, CopiedKey, CopiedValue, WholeValue};
 use ou_db_pg::copied_values::COPIED_FROM_KEY;
 use ou_db_pg::node_takeover::{left_in_valkey, NODE_QUEUES_READ};
 use ou_domain_incidents::policy_runs::in_flight::cache_key;
 use ou_mcp::AGENT_WEBHOOK_STORE_NAMESPACE;
+use ou_monitor::incoming_request_stores::IncomingRequestPendingStore;
 use ou_runtime::StartupGate;
 use ou_telemetry::openstack_log_defaults::remembered_key;
 use ou_telemetry_jobs::rum::tombstone::{read_erased_session_ids, write_erasure_tombstones};
@@ -148,7 +150,7 @@ fn the_valkey_of_the_release_before_is_taken_over_before_it_is_removed() -> Test
         };
 
         // Somebody registered a webhook, deleted OpenStack's log filters, erased a session replay
-        // and was asked for an approval.
+        // and was asked for an approval. An Incoming Request monitor got a request.
         let project = Uuid::new_v4().to_string();
         let webhooks = cache_key(AGENT_WEBHOOK_STORE_NAMESPACE, &project);
         let filters = remembered_key(&project);
@@ -172,6 +174,24 @@ fn the_valkey_of_the_release_before_is_taken_over_before_it_is_removed() -> Test
             valkey.set(&key, value, A_WHILE).await?;
         }
         set_all(&valkey, &counts(), "1").await?;
+        let monitor = IncomingRequestPendingStore::get_secret_key_hash(&project);
+        let id = "request-1".to_string();
+        let request = json!({ "secretKey": project }).to_string();
+        for (kind, value) in [
+            ("pending", WholeValue::List(VecDeque::from([id.clone()]))),
+            (
+                "pending-requests",
+                WholeValue::Hash(HashMap::from([(id, request)])),
+            ),
+        ] {
+            let key = format!("incoming-request:{kind}:{monitor}");
+            let text = serde_json::to_string(&value)?;
+            let value = Some(CopiedValue {
+                text,
+                left: A_WHILE,
+            });
+            valkey.take_over(vec![CopiedKey { key, value }]).await?;
+        }
         let check = async |server: &Datastores| -> TestResult {
             let cache = server.cache_backend();
             assert_eq!(cache.get(&webhooks).await?.as_deref(), Some("a webhook"));
@@ -204,11 +224,14 @@ fn the_valkey_of_the_release_before_is_taken_over_before_it_is_removed() -> Test
         let (port, is_open) = way_to_valkey(&services).await?;
         let server = beside(&port).await?;
         check(&server).await?;
+        let requests = IncomingRequestStores::for_datastores(&server).pending;
+        assert!(!requests.has_pending(&monitor).await?);
         let left = server.left_in_valkey.clone().ok_or("it was not found")?;
         assert!(left.found_running().is_some(), "its jobs are taken over");
         let gate = StartupGate::new("OneUptime", "the routes");
         tokio::time::timeout(LIMIT, left.clone().finish(gate)).await?;
         assert_eq!(left_in_valkey(&pool).await?, ["queues"]);
+        assert!(requests.has_pending(&monitor).await?);
         record_marker(&pool, NODE_QUEUES_READ, Utc::now()).await?;
         assert_eq!(left_in_valkey(&pool).await?, [""; 0]);
 
