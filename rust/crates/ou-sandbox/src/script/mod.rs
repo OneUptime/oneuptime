@@ -8,8 +8,7 @@ mod requests;
 mod waiting;
 
 use crate::error::SandboxError;
-use crate::host::{HostRuntime, MemoryTracker};
-use crate::js::DEADLINE_GRACE_MS;
+use crate::host::{HostRuntime, MemoryTracker, DEADLINE_GRACE_MS};
 use doors::Doors;
 use ou_config::js_json::{self, JsValue};
 use ou_js_engine::{Engine, Run, Step, Stopped, Surroundings};

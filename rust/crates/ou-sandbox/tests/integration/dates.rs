@@ -1,6 +1,6 @@
 //! Dates, against Node running the same code as `VMRunner` does, in UTC.
 
-use ou_sandbox::js::date;
+use ou_js_values::date;
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
 use serde_json::{json, Value};
 

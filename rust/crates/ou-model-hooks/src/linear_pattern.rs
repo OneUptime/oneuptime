@@ -16,11 +16,11 @@
 //! flag, Annex B included - and its steps counted as Node's `Program.ts` emits them: for a
 //! pattern compiled without captures, as a scrub rule's is, or with them, as a Grok pattern's
 //! ([`linear_regexp_with_groups`]). Whether it is a regular expression, and what it matches, is
-//! asked of the sandbox's JavaScript `RegExp`.
+//! asked of a JavaScript `RegExp` of our own (`ou-js-regexp`).
 
 use crate::js::trim as js_trim;
-use ou_sandbox::error::SandboxError;
 pub use ou_sandbox::js::regexp::JsRegExp;
+use ou_sandbox::js::regexp::PatternError;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -203,10 +203,10 @@ fn for_sandbox<'a>(pattern: &'a str, source: &[u16]) -> std::borrow::Cow<'a, str
 
 /// `getRegexSyntaxErrorReason`: a `RegExp`'s refusal without its `Invalid regular expression:
 /// /.../flags: ` opening.
-fn syntax_error_reason(error: &SandboxError) -> String {
+fn syntax_error_reason(error: &PatternError) -> String {
     let message = match error {
-        SandboxError::SyntaxError(message) => message.clone(),
-        other => other.to_string(),
+        PatternError::Syntax(message) => message.clone(),
+        PatternError::TooMuchWork => error.to_string(),
     };
     const OPENING: &str = "Invalid regular expression: /";
     let Some(rest) = message.strip_prefix(OPENING) else {
@@ -1148,7 +1148,7 @@ mod tests {
     #[test]
     fn a_reason_is_read_without_its_opening() {
         let reason =
-            |message: &str| syntax_error_reason(&SandboxError::SyntaxError(message.to_string()));
+            |message: &str| syntax_error_reason(&PatternError::Syntax(message.to_string()));
         assert_eq!(
             reason("Invalid regular expression: /(/g: Unterminated group"),
             "Unterminated group"
@@ -1244,6 +1244,6 @@ mod tests {
         assert!(hex_value(Some(b'a' as u16)) == Some(10));
         assert!(hex_value(Some(b'g' as u16)).is_none());
         assert!(hex_value(None).is_none());
-        assert!(!syntax_error_reason(&SandboxError::Timeout { timeout_ms: 100 }).is_empty());
+        assert!(!syntax_error_reason(&PatternError::TooMuchWork).is_empty());
     }
 }
