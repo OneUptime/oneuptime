@@ -782,6 +782,7 @@ pub async fn read_costs(
                 accounts: AccountOutcome::all(&projects, CostState::Failed, Some(message)),
                 warnings: vec![message.to_string()],
                 complete: false,
+                is_too_large: true,
                 ..CostsRead::default()
             })
         }
@@ -794,6 +795,7 @@ pub async fn read_costs(
                 accounts: AccountOutcome::all(&projects, state, Some(&message)),
                 warnings: vec![message],
                 complete: false,
+                is_too_large: error == ReadError::BudgetSpent,
                 ..CostsRead::default()
             })
         }
