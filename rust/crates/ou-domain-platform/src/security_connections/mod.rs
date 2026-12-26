@@ -16,7 +16,7 @@
 //! The products themselves are `ou_security_connectors`.
 
 pub mod blocking_control;
-pub mod cases;
+mod cases;
 pub mod connection;
 pub mod crowdsec_own_address;
 pub mod platform_health;

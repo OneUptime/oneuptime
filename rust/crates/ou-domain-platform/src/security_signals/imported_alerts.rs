@@ -159,6 +159,12 @@ fn alert_markdown(source: AlertSource<'_>, event: &NormalizedEvent) -> String {
     parts.join("\n\n")
 }
 
+/// What an alert is known by: the same however often it is read.
+fn alert_key(source: AlertSource<'_>, event: &NormalizedEvent) -> String {
+    let alert = format!("connection:{}:{}", source.connection_id, event.event_uid);
+    name_to_keep(alert)
+}
+
 /// The detection an alert becomes, `row` being the event as it was stored: one however often the
 /// alert is read again.
 pub fn imported_alert_signal(
@@ -172,8 +178,7 @@ pub fn imported_alert_signal(
         .cloned()
         .unwrap_or_else(|| format!("{} alert", source.product_name));
     let group_value = imported_alert_group_value(event);
-    let alert = format!("connection:{}:{}", source.connection_id, event.event_uid);
-    let fingerprint = name_to_keep(alert);
+    let fingerprint = alert_key(source, event);
     SecurityDetectionSignal {
         project_id: source.project_id,
         source: SOURCE_CONNECTED_PRODUCT.to_string(),
@@ -233,7 +238,8 @@ pub fn risk_of_alerts(
 }
 
 /// What an alert a connection brought in adds to the risk of who it names
-/// (`riskFindingsForImportedAlerts`); `None` for one that adds nothing.
+/// (`riskFindingsForImportedAlerts`), once however often it is read; `None` for one that adds
+/// nothing.
 pub fn imported_alert_risk(
     source: AlertSource<'_>,
     event: &NormalizedEvent,
@@ -241,6 +247,7 @@ pub fn imported_alert_risk(
     let connection = source.connection_id.to_string();
     Some(Observation {
         security_event_connection_id: Some(connection.clone()),
+        firing_key: Some(alert_key(source, event)),
         ..product_alert_risk(
             &format!("connection:{connection}"),
             source.product_name,

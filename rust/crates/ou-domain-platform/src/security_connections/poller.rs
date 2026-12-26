@@ -19,6 +19,7 @@ use super::run::{
 use super::windows::{plan_poll_cursor, run_window, FetchEnding, Progress, RunWindow};
 use super::SecurityConnections;
 use crate::security_data_hooks::common::now;
+use crate::security_entity_risk::recorder::NotedRisk;
 use crate::security_event_dedupe::{
     find_existing_event_uids, lookup_of, DedupeError, DedupeSource, LookupOptions,
 };
@@ -777,10 +778,16 @@ impl Run<'_> {
         }
         // Judged by the project's real-time rules a few seconds from now, once they can be read.
         real_time::screen(&runs.deps.pool, connection.project_id, &rows).await?;
+        // Every finding of the batch, as Node's `recordRisk` reads them, once it holds an alert.
+        let risk = if opens_cases && fresh.iter().any(cases::is_alert) {
+            cases::note_risk(runs, connection, definition, &fresh).await
+        } else {
+            NotedRisk::default()
+        };
         insert_at_once(clickhouse, &rows).await?;
         result.ingested_count += rows.len() as u64;
         if opens_cases {
-            cases::open_cases(runs, &mut line, connection, definition, &fresh).await;
+            cases::open_cases(runs, &mut line, risk).await;
         }
         let times = |pick: fn(String, String) -> String, so_far: Option<String>| {
             fresh
