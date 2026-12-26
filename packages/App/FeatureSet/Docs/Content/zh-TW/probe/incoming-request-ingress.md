@@ -160,7 +160,7 @@ curl -X POST http://probe.internal:3875/heartbeat/YOUR_SECRET_KEY \
 
 | 項目 | 探測器如何處理 |
 | --- | --- |
-| 回應 | 在轉送請求之前，傳回帶空 JSON 物件（`{}`）的 `200`。與 OneUptime 一樣，無論之後發生什麼都會傳回：錯誤的秘密金鑰也會收到它。 服務對 URL 的檢查也會收到它，而 OneUptime 本身會依服務預期的方式回應這種檢查：請把 Slack、Microsoft Graph、Okta 和 Azure Event Grid 指向 OneUptime 本身的 URL。 |
+| 回應 | 在轉送請求之前，傳回帶空 JSON 物件（`{}`）的 `200`。與 OneUptime 一樣，無論之後發生什麼都會傳回：錯誤的秘密金鑰也會收到它。 服務對 URL 的檢查也會收到它，而 OneUptime 本身會依服務預期的方式回應這種檢查：請把 Slack、Microsoft Graph、Okta 和 Azure Event Grid 指向 OneUptime 本身的 URL。 當等待轉送的請求過多時（例如無法連線到 OneUptime），後續請求會收到 `503` 且不會被轉送；探測器記錄每分鐘記下一次其數量。 |
 | 方法 | `POST` 以 `POST` 轉送。`GET` 和 `HEAD` 以 `GET` 轉送。其他方法會從探測器收到 `404`。 |
 | 標頭 | 除逐跳標頭（`Host`、`Connection`、`Content-Length`、`Transfer-Encoding`、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Upgrade`）和 `Content-Encoding` 之外的全部標頭，因為探測器轉送的是未壓縮的本文。探測器會加上 `OneUptime-Probe-Id`。 |
 | 本文 | 最大 50 MB 的 JSON、表單、純文字和 `+json` 本文，與直接傳給 OneUptime 時相同：純文字或 `+json` 本文會依送達時的原樣連同它的 `Content-Type` 一起轉送。同樣地，其他本文到達監測器時為空。 已簽署請求的本文無論是什麼類型，都會逐位元組原樣轉送，因此 OneUptime 驗證簽章時仍然相符。 |

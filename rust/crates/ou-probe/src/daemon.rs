@@ -2140,7 +2140,7 @@ mod tests {
             .ok_or("no synthetic result")?;
         assert_eq!(first["monitorId"]["value"], json!("mon-syn-1"));
         assert_eq!(first["isOnline"], json!(false));
-        assert_eq!(logs.count("probe incoming-request ingress listening"), 1);
+        assert_eq!(logs.count("Probe ingress listener started on port "), 1);
         for could_not in ["could not bind UDP port", "could not listen on TCP port"] {
             assert_eq!(logs.count(could_not), 0);
         }
