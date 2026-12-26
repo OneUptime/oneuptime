@@ -211,6 +211,32 @@ async fn a_message_about_a_new_record_waits_for_its_privacy_rules() -> TestResul
     Ok(())
 }
 
+/// #20126: subscribers were told of an announcement that no status page showed any more.
+#[tokio::test]
+async fn an_announcement_that_is_over_is_told_to_nobody_and_says_so() -> TestResult {
+    let Some(shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    let kind = Kind::AnnouncementCreated;
+    let ends = |at: DateTime<Utc>| json!({ "endAnnouncementAt": at });
+    let over = ends(Utc::now() - ChronoDuration::seconds(10));
+    let announcement = shop
+        .announcement(merged(waiting(kind), over.clone()))
+        .await?;
+    let reason = "This announcement has already ended, so its subscribers were not notified.";
+    is_skipped(&shop, kind, announcement, reason).await?;
+
+    // An update of it is sent, for it is still read at its own link. So is one that is shown.
+    let shown = ends(Utc::now() + ChronoDuration::hours(1));
+    for (kind, with) in [(Kind::AnnouncementUpdated, over), (kind, shown)] {
+        let announcement = shop.announcement(merged(waiting(kind), with)).await?;
+        assert_eq!(shop.told_by(kind).await?.len(), 1, "{kind:?}");
+        let (status, _) = shop.ended(kind, announcement).await?;
+        assert_eq!(status, "Success", "{kind:?}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_maintenance_event_that_is_not_told_of_says_why() -> TestResult {
     let Some(shop) = Subscribed::new().await? else {

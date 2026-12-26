@@ -313,6 +313,17 @@ const formatTime: (date: Date) => string = (date: Date): string => {
   return OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(date);
 };
 
+// Whether an announcement that ends then is over. Ending right now is.
+const hasEnded: (endsAtValue: unknown) => boolean = (
+  endsAtValue: unknown,
+): boolean => {
+  const endsAt: Date | null = toMaintenanceDate(endsAtValue);
+
+  return Boolean(
+    endsAt && endsAt.getTime() <= OneUptimeDate.getCurrentDate().getTime(),
+  );
+};
+
 /*
  * The sentence about when the announcement shows, or null while the window
  * cannot be read: the start is cleared (the field asks for it), or the end
@@ -389,7 +400,8 @@ const isShownNowhere: (
  * stores for it. Switched on, it promises only what the server has said of
  * the pages picked (`reach`, the answer for them; null while it is not
  * known): told, or why not - and nothing while no page is picked or
- * nothing is known.
+ * nothing is known. One that has ended is sent to nobody, whatever the
+ * pages.
  */
 export const getAnnouncementNotificationSummary: (
   values: unknown,
@@ -398,7 +410,12 @@ export const getAnnouncementNotificationSummary: (
   values: unknown,
   reach?: AnnouncementReachResult | null | undefined,
 ): string | null => {
-  if (readRecord(values)[ANNOUNCEMENT_NOTIFY_SUBSCRIBERS_KEY] === false) {
+  const record: Record<string, unknown> = readRecord(values);
+
+  if (
+    record[ANNOUNCEMENT_NOTIFY_SUBSCRIBERS_KEY] === false ||
+    hasEnded(record[ANNOUNCEMENT_ENDS_AT_KEY])
+  ) {
     return ANNOUNCEMENT_SUBSCRIBERS_NOT_NOTIFIED_SUMMARY;
   }
 
@@ -665,10 +682,10 @@ export const ANNOUNCEMENT_ENDS_IN_THE_PAST_ERROR: string = translationKey(
 /*
  * End Showing Announcement At's own check. An announcement that ends before
  * it starts never shows. A new one that has already ended would never show
- * either, while its subscribers were still told about it - so Create asks
- * for an end still to come. An Edit may set an end that has passed: that
- * is how an announcement is taken down. Folded, the section opens by itself
- * to say what is wrong.
+ * either, and nobody would be told about it - so Create asks for an end
+ * still to come. An Edit may set an end that has passed: that is how an
+ * announcement is taken down. Folded, the section opens by itself to say
+ * what is wrong.
  */
 export const getAnnouncementEndsAtError: (
   values: unknown,
@@ -688,14 +705,9 @@ export const getAnnouncementEndsAtError: (
     return translateValidationMessage(ANNOUNCEMENT_ENDS_BEFORE_IT_STARTS_ERROR);
   }
 
-  const endsAt: Date | null = toMaintenanceDate(
-    record[ANNOUNCEMENT_ENDS_AT_KEY],
-  );
-
   if (
     kind === AnnouncementFormKind.Create &&
-    endsAt &&
-    endsAt.getTime() <= OneUptimeDate.getCurrentDate().getTime()
+    hasEnded(record[ANNOUNCEMENT_ENDS_AT_KEY])
   ) {
     return translateValidationMessage(ANNOUNCEMENT_ENDS_IN_THE_PAST_ERROR);
   }
