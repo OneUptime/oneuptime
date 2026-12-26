@@ -18,7 +18,7 @@ use crate::teams_world::{
 
 impl OnCallWorld {
     /// Ada opened a record called `title`.
-    async fn open_called(&self, kind: Kind, title: &str) -> TestResult<Uuid> {
+    pub(crate) async fn open_called(&self, kind: Kind, title: &str) -> TestResult<Uuid> {
         let record = json!({
             "projectId": PROJECT, "title": title,
             kind.severity_column(): kind.severity(Severity::Critical),
@@ -26,26 +26,27 @@ impl OnCallWorld {
         self.create_row(kind.table(), record).await
     }
 
-    /// `place` is the channel of the record.
-    async fn give_channel(&self, kind: Kind, record: Uuid, place: Place) -> TestResult {
-        let channel = json!([{
-            "id": place.id(), "name": "its-channel", "teamId": PLATFORM,
-            "workspaceType": "MicrosoftTeams",
-        }]);
+    /// `channel`, as its workspace names it, is the one of the record.
+    pub(crate) async fn give_channel(
+        &self,
+        kind: Kind,
+        record: Uuid,
+        channel: &Value,
+    ) -> TestResult {
         let table = kind.table();
         let update = format!(
             r#"UPDATE "{table}" SET "postUpdatesToWorkspaceChannels" = $2 WHERE "_id" = $1"#
         );
         sqlx::query(sqlx::AssertSqlSafe(update))
             .bind(record)
-            .bind(channel)
+            .bind(json!([channel]))
             .execute(&self.pool)
             .await?;
         Ok(())
     }
 
     /// The states every project has for maintenance.
-    async fn maintenance_states(&self) -> TestResult {
+    pub(crate) async fn maintenance_states(&self) -> TestResult {
         for (order, name, is) in [
             (1, "Scheduled", "isScheduledState"),
             (2, "Ongoing", "isOngoingState"),
@@ -59,6 +60,14 @@ impl OnCallWorld {
         }
         Ok(())
     }
+}
+
+/// `place` as a record keeps the channel it posts to.
+fn channel_of(place: Place) -> Value {
+    json!({
+        "id": place.id(), "name": "its-channel", "teamId": PLATFORM,
+        "workspaceType": "MicrosoftTeams",
+    })
 }
 
 /// A moment as a card writes one, for Teams to show on each reader's clock.
@@ -219,7 +228,8 @@ async fn an_incident_declared_in_an_alerts_channel_is_linked_to_it() -> TestResu
     let teams = ou_testkit::or_skip!(Teams::new().await?);
     let w = &teams.on_call;
     let alert = w.open_called(Kind::Alert, "Disk is full").await?;
-    w.give_channel(Kind::Alert, alert, WAR_ROOM).await?;
+    w.give_channel(Kind::Alert, alert, &channel_of(WAR_ROOM))
+        .await?;
 
     let form = teams.ask(ADA, WAR_ROOM, "incident").await?;
     let says = said(&form);
@@ -262,7 +272,8 @@ async fn an_incident_is_shown_by_its_number_and_in_its_channel() -> TestResult {
     let teams = ou_testkit::or_skip!(Teams::new().await?);
     let w = &teams.on_call;
     let incident = w.open(Kind::Incident, Severity::Critical, &[]).await?;
-    w.give_channel(Kind::Incident, incident, WAR_ROOM).await?;
+    w.give_channel(Kind::Incident, incident, &channel_of(WAR_ROOM))
+        .await?;
 
     let named = "🚨 #1 · Checkout down\n\nSeverity: Critical · State: Created · Declared {{DATE(";
     let mut card = Value::Null;

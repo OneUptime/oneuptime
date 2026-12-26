@@ -113,7 +113,7 @@ const SLACK_UNAVAILABLE_ERRORS: [&str; 9] = [
 
 /// The query a member's settings page connects their account with
 /// (`CONNECT_ACCOUNT_QUERY_PARAM=CONNECT_ACCOUNT_QUERY_VALUE`).
-const CONNECT_ACCOUNT_QUERY: &str = "connectAccount=true";
+pub(crate) const CONNECT_ACCOUNT_QUERY: &str = "connectAccount=true";
 
 /// The Connect button's action id (`WorkspaceHome.CONNECT_ACTION_ID`).
 pub const CONNECT_ACTION_ID: &str = "ConnectSlackAccount";

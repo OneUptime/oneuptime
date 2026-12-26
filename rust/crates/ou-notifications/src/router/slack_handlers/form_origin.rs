@@ -12,24 +12,26 @@ const MAX_METADATA_LENGTH: usize = 3_000;
 const MARK: &str = "oneuptime";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct FormOrigin {
-    pub(super) channel_id: Option<String>,
-    pub(super) thread_ts: Option<String>,
-    pub(super) project_id: Option<Uuid>,
+pub(crate) struct FormOrigin {
+    pub(crate) channel_id: Option<String>,
+    pub(crate) thread_ts: Option<String>,
+    pub(crate) project_id: Option<Uuid>,
+    /// Whether it was opened from a message that only its presser sees.
+    pub(crate) is_private: bool,
 }
 
 impl FormOrigin {
     /// The metadata of a form about `value`. The bare value when there is nothing to say of
     /// where it was opened, or when that does not fit.
-    pub(super) fn write(&self, value: &str) -> String {
-        let project_id = self.project_id.map(|id| id.to_string());
+    pub(crate) fn write(&self, value: &str) -> String {
         let origin: Map<String, Value> = [
-            ("channelId", self.channel_id.as_ref()),
-            ("threadTs", self.thread_ts.as_ref()),
-            ("projectId", project_id.as_ref()),
+            ("channelId", self.channel_id.as_ref().map(|id| json!(id))),
+            ("threadTs", self.thread_ts.as_ref().map(|ts| json!(ts))),
+            ("projectId", self.project_id.map(|id| json!(id))),
+            ("private", self.is_private.then(|| json!(1))),
         ]
         .into_iter()
-        .filter_map(|(key, text)| Some((key.to_owned(), json!(text?))))
+        .filter_map(|(key, said)| Some((key.to_owned(), said?)))
         .collect();
         if origin.is_empty() {
             return value.to_owned();
@@ -48,7 +50,7 @@ impl FormOrigin {
     }
 
     /// What a submitted form is about, and where it was opened.
-    pub(super) fn read(metadata: &str) -> (String, Self) {
+    pub(crate) fn read(metadata: &str) -> (String, Self) {
         let written = serde_json::from_str::<Map<String, Value>>(metadata)
             .ok()
             .filter(|written| written.get(MARK) == Some(&json!(1)));
@@ -63,6 +65,7 @@ impl FormOrigin {
             channel_id: text("channelId"),
             thread_ts: text("threadTs"),
             project_id: text("projectId").and_then(|id| Uuid::try_parse(&id).ok()),
+            is_private: written.get("private") == Some(&json!(1)),
         };
         (text("value").unwrap_or_default(), origin)
     }
@@ -78,6 +81,7 @@ mod tests {
             channel_id: Some("C0OPS".to_owned()),
             thread_ts: Some("1700000000.000100".to_owned()),
             project_id: Some(Uuid::from_u128(7)),
+            is_private: true,
         };
         let written = origin.write("incident:1");
         assert_eq!(
@@ -88,6 +92,7 @@ mod tests {
                 "channelId": "C0OPS",
                 "threadTs": "1700000000.000100",
                 "projectId": "00000000-0000-0000-0000-000000000007",
+                "private": 1,
             }))
         );
         assert_eq!(
@@ -122,9 +127,13 @@ mod tests {
             );
         }
         // As the Node server wrote one, with a project that is none.
+        let private = FormOrigin {
+            is_private: true,
+            ..FormOrigin::default()
+        };
         assert_eq!(
             FormOrigin::read(r#"{"oneuptime":1,"value":"v","private":1,"projectId":"p"}"#),
-            ("v".to_owned(), FormOrigin::default())
+            ("v".to_owned(), private)
         );
     }
 }

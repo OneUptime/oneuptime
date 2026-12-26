@@ -13,6 +13,7 @@ use axum::http::{Request, StatusCode, Uri};
 use axum::{Json, Router};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::on_call_page::{DomainOnCallPages, OnCallPager};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -33,28 +34,28 @@ use crate::on_call_world::{
     PROJECT, TEAM,
 };
 
-const SERVER: &str = "https://oneuptime.example.com";
+pub(crate) const SERVER: &str = "https://oneuptime.example.com";
 const SIGNING_SECRET: &str = "the-signing-secret";
-const WORKSPACE: &str = "T0ACME";
-const OPS: &str = "C0OPS";
+pub(crate) const WORKSPACE: &str = "T0ACME";
+pub(crate) const OPS: &str = "C0OPS";
 
 /// How long a test waits for what happens behind a request.
 const SOON: Duration = Duration::from_secs(20);
 
 /// What Slack was asked, in order: the method and what it was sent.
 #[derive(Debug, Clone, Default)]
-struct Slack(Arc<Mutex<Vec<(String, Value)>>>);
+pub(crate) struct Slack(Arc<Mutex<Vec<(String, Value)>>>);
 
 impl Slack {
     /// What `method` was sent.
-    fn sent(&self, method: &str) -> Vec<Value> {
+    pub(crate) fn sent(&self, method: &str) -> Vec<Value> {
         let asked = self.0.lock();
         let of_method = asked.iter().filter(|(asked, _)| asked == method);
         of_method.map(|(_, body)| body.clone()).collect()
     }
 
     /// The messages `channel` shows, as they are after their last change.
-    fn shown_in(&self, channel: &str) -> Vec<String> {
+    pub(crate) fn shown_in(&self, channel: &str) -> Vec<String> {
         let mut shown: Vec<(String, String)> = Vec::new();
         for (index, (method, body)) in self.0.lock().iter().enumerate() {
             if body["channel"] != channel {
@@ -139,17 +140,17 @@ where
     }
 }
 
-/// The form to page someone, as Slack was asked to open it.
+/// A form, as Slack was asked to open it.
 #[derive(Debug, Clone)]
-struct Form(Value);
+pub(crate) struct Form(pub(crate) Value);
 
 impl Form {
-    fn fields(&self) -> impl Iterator<Item = &Value> {
+    pub(crate) fn fields(&self) -> impl Iterator<Item = &Value> {
         let blocks = self.0["blocks"].as_array().into_iter().flatten();
         blocks.filter(|block| block["type"] == "input")
     }
 
-    fn labels(&self) -> Vec<&str> {
+    pub(crate) fn labels(&self) -> Vec<&str> {
         self.fields()
             .filter_map(|field| field.pointer("/label/text")?.as_str())
             .collect()
@@ -168,8 +169,8 @@ impl Form {
             .collect()
     }
 
-    /// The form as Slack sends it once `account` picked the options with these labels, wrote
-    /// `message` and pressed Page.
+    /// The form to page someone as Slack sends it once `account` picked the options with these
+    /// labels, wrote `message` and pressed Page.
     fn submitted(&self, account: &str, picked: &[&str], message: &str) -> String {
         let is_picked = |option: &&Value| {
             let label = option.pointer("/text/text").and_then(Value::as_str);
@@ -199,6 +200,11 @@ impl Form {
                 (name(&field["block_id"]), Value::Object(value))
             })
             .collect();
+        self.sent_with(account, &values).to_string()
+    }
+
+    /// The form as Slack sends it from `account`, with `values` in its fields.
+    pub(crate) fn sent_with(&self, account: &str, values: &Map<String, Value>) -> Value {
         json!({
             "type": "view_submission",
             "team": { "id": WORKSPACE },
@@ -209,25 +215,29 @@ impl Form {
                 "state": { "values": values },
             },
         })
-        .to_string()
     }
 }
 
 /// The project and its Slack workspace. Ada's and Bob's accounts are connected, and everybody
 /// in their team owns the project.
-struct Chat {
-    on_call: OnCallWorld,
-    slack: Slack,
+pub(crate) struct Chat {
+    pub(crate) on_call: OnCallWorld,
+    pub(crate) slack: Slack,
     app: Router,
     /// Where Slack takes the answers to a command.
-    answers: String,
+    pub(crate) answers: String,
     /// What Slack sent the server: no two requests are signed at the same second.
     requests: AtomicI64,
 }
 
 impl Chat {
     /// `None` when there is no database to test on.
-    async fn new() -> TestResult<Option<Self>> {
+    pub(crate) async fn new() -> TestResult<Option<Self>> {
+        Self::on_a_server_with("everything").await
+    }
+
+    /// The same on a server that has only these products switched on.
+    pub(crate) async fn on_a_server_with(products: &str) -> TestResult<Option<Self>> {
         let Some(on_call) = OnCallWorld::new().await? else {
             return Ok(None);
         };
@@ -258,7 +268,9 @@ impl Chat {
             pager,
             on_call.run_messages.clone(),
         )));
+        let products = ServerProducts::new(Arc::clone(&service), products, false);
         let state = NotificationRouterState {
+            server_products: Some(products),
             slack_client: Some(Arc::new(client)),
             slack_signing_secret: Some(SIGNING_SECRET.to_string()),
             broken_notice: BrokenNotice {
@@ -294,7 +306,7 @@ impl Chat {
         Ok(Some(chat))
     }
 
-    async fn connect(&self, person: Uuid, account: &str) -> TestResult {
+    pub(crate) async fn connect(&self, person: Uuid, account: &str) -> TestResult {
         let connection = json!({
             "projectId": PROJECT, "userId": person, "workspaceType": "Slack",
             "workspaceUserId": account, "authToken": "xoxp", "miscData": {},
@@ -306,7 +318,12 @@ impl Chat {
     }
 
     /// Sends the server what Slack sends it, signed. What it answers at once.
-    async fn sends(&self, path: &str, content_type: &str, body: String) -> TestResult<Value> {
+    pub(crate) async fn sends(
+        &self,
+        path: &str,
+        content_type: &str,
+        body: String,
+    ) -> TestResult<Value> {
         let at = Utc::now().timestamp() + self.requests.fetch_add(1, Ordering::Relaxed);
         let mut mac = Hmac::<Sha256>::new_from_slice(SIGNING_SECRET.as_bytes())?;
         mac.update(format!("v0:{at}:{body}").as_bytes());
@@ -323,7 +340,12 @@ impl Chat {
     }
 
     /// Runs `/oneuptime {text}` in `channel` as `account`.
-    async fn command(&self, account: &str, channel: &str, text: &str) -> TestResult<Value> {
+    pub(crate) async fn command(
+        &self,
+        account: &str,
+        channel: &str,
+        text: &str,
+    ) -> TestResult<Value> {
         let command = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs([
                 ("team_id", WORKSPACE),
@@ -340,7 +362,7 @@ impl Chat {
         self.sends("/api/slack/command", form, command).await
     }
 
-    /// Submits `form` as Ada, and answers what Slack does with it.
+    /// Submits the form to page someone as Ada, and answers what Slack does with it.
     async fn submit(&self, form: &Form, picked: &[&str], message: &str) -> TestResult<Value> {
         let submission = form.submitted("U0ADA", picked, message);
         self.sends("/api/slack/actions", "application/json", submission)
@@ -348,7 +370,7 @@ impl Chat {
     }
 
     /// What `method` was sent, once it was asked `count` times.
-    async fn sent(&self, method: &str, count: usize) -> TestResult<Vec<Value>> {
+    pub(crate) async fn sent(&self, method: &str, count: usize) -> TestResult<Vec<Value>> {
         until(&format!("{method}, {count} times"), || async {
             let sent = self.slack.sent(method);
             Ok((sent.len() >= count).then_some(sent))
@@ -357,7 +379,7 @@ impl Chat {
     }
 
     /// The form Slack was asked to open as the `count`th.
-    async fn form(&self, count: usize) -> TestResult<Form> {
+    pub(crate) async fn form(&self, count: usize) -> TestResult<Form> {
         let opened = self.sent("views.open", count).await?;
         let last = opened.last().ok_or("no form")?;
         assert_eq!(last["trigger_id"], "the-trigger");
@@ -744,23 +766,26 @@ async fn who_may_not_page_is_told() -> TestResult {
     let chat = ou_testkit::or_skip!(Chat::new().await?);
     let w = &chat.on_call;
     let page = "page <@U0BOB> Checkout is slow";
-    let told = chat.command("U0FAY", OPS, page).await?;
-    let told = told["text"].as_str().unwrap_or_default();
-    assert!(told.contains("connect"), "{told}");
+    chat.command("U0FAY", OPS, page).await?;
+    let told = chat.sent("/answers", 1).await?;
+    assert!(
+        said(&told[0]).starts_with("🔗 Connect your Slack account to page someone. "),
+        "{told:?}"
+    );
 
     // Eve is in the project, and may do nothing there.
     w.team("Guests", &[EVE]).await?;
     chat.connect(EVE, "U0EVE").await?;
     chat.command("U0EVE", OPS, page).await?;
-    let told = chat.sent("/answers", 1).await?;
+    let told = chat.sent("/answers", 2).await?;
     assert!(
-        said(&told[0]).starts_with("You do not have permission to page people."),
+        said(&told[1]).starts_with("You do not have permission to page people."),
         "{told:?}"
     );
     w.settle().await;
     assert_eq!(w.count("Alert").await?, 0);
     assert_eq!(w.count("OnCallDutyPolicyExecutionLog").await?, 0);
-    assert_eq!(chat.slack.sent("/answers").len(), 1);
+    assert_eq!(chat.slack.sent("/answers").len(), 2);
     assert!(chat.slack.sent("views.open").is_empty());
     Ok(())
 }

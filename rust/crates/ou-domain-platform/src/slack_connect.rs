@@ -29,6 +29,7 @@ use chrono::{SecondsFormat, Utc};
 use ou_config::EnvSource;
 use ou_crypto::encrypt as encrypt_secret;
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_notifications::email_templates::ONEUPTIME_PRODUCT_NAME;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::slack_home::{refresh_after_connect, SlackHomeRefreshContext};
 use ou_notifications::workspace_app_health::{is_slack_client_error, SlackExchangeOutcome};
@@ -1301,6 +1302,8 @@ fn refresh_home_after_connect(
         service,
         auth_resolver: state.auth_resolver.clone(),
         slack,
+        product_name: ONEUPTIME_PRODUCT_NAME.to_owned(),
+        dashboard_url: Some(oauth_state::dashboard_client_url(&state.config)),
     };
     ou_runtime::requests::spawn(async move {
         refresh_after_connect(&ctx, project, &slack_user_id).await;

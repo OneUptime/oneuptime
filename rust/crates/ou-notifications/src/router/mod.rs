@@ -59,7 +59,7 @@ mod provider_reports;
 mod push_relay;
 mod seen_deliveries;
 mod send_checks;
-mod slack_handlers;
+pub(crate) mod slack_handlers;
 mod sms_call_handlers;
 pub mod stores;
 mod taken_messages;
@@ -300,6 +300,8 @@ pub struct NotificationRouterState {
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// The messages Microsoft Teams delivered, each answered once.
     pub seen_teams_messages: SeenDeliveries,
+    /// The people and channels in Slack that were said hello to.
+    pub seen_slack_events: SeenDeliveries,
     /// The calls Azure said were answered, each spoken to once.
     pub answered_azure_calls: SeenDeliveries,
     pub email_event_secrets: EmailEventSecrets,
@@ -466,6 +468,7 @@ impl NotificationRouterState {
             product_name: None,
             cache: None,
             seen_teams_messages: SeenDeliveries::default(),
+            seen_slack_events: SeenDeliveries::default(),
             answered_azure_calls: SeenDeliveries::default(),
             email_event_secrets: EmailEventSecrets::default(),
             seen_email_events: SeenDeliveries::default(),

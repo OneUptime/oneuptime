@@ -1,13 +1,10 @@
-//! Slack App Home tab rendering, multi-project choice persistence
-//! (`WorkspaceHomeChoice`), and immediate post-connect refresh
-//! (`SlackHome.refreshAfterConnect`, #15851).
+//! The Home tab of the app in Slack (Node's `SlackHome`). What a Home shows, every chat shares:
+//! [`crate::chat_home`].
 //!
-//! When a person connects their Slack account (either by installing the app or
-//! through "Sign in with Slack"), their Home tab fills in immediately via
-//! `views.publish`, detached from the browser redirect. When their Slack
-//! account belongs to several projects connected to the same workspace, the
-//! project they connected in is remembered in `WorkspaceHomeChoice` so later
-//! `app_home_opened` events open on it too.
+//! It shows one project, and its buttons act there. Somebody who is in several of the projects
+//! their Slack workspace is connected to switches it with a menu: it opens on the project they
+//! switched to last, or connected their account in last (`WorkspaceHomeChoice`). The menu offers
+//! no other project, and what is picked is checked again.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -15,19 +12,50 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use ou_base_api::AuthResolver;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::{find_table, InteractionProps, PgService};
+use ou_markdown::FeedMarkdown;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::chat_commands::{CommandStyle, SLACK_COMMAND};
+use crate::chat_home::{greeting, not_connected_blocks, HomeButtons};
 use crate::chat_members::{
-    count_readable, find_readable, member_in_project, member_props, ChatMember, ChatRefusal,
-    ChatWorkspace, TRY_AGAIN_MESSAGE,
+    connected_projects, member_props, ChatMember, ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
+use crate::chat_reader::{server_address, ChatReader};
+use crate::connect_requests::connect_account_url;
+use crate::router::slack_handlers::form::{option, plain};
+use crate::router::slack_handlers::form_origin::FormOrigin;
 use crate::slack::SlackClient;
+use crate::workspace_bot_posts::{slack_blocks_of, PostBlock};
 
 const SLACK: &str = "Slack";
-const MAX_SWITCH_PROJECT_LABEL_LEN: usize = 75;
+
+/// What the tab's buttons send. The app's shortcuts, and an older app's own commands, open their
+/// forms under the same names.
+pub(crate) const DECLARE_INCIDENT: &str = "/incident";
+pub(crate) const SCHEDULE_MAINTENANCE: &str = "/maintenance";
+pub(crate) const PAGE_SOMEONE: &str = "PageSomeone";
+pub(crate) const WHO_IS_ON_CALL: &str = "ShowOnCall";
+
+/// What the menu that switches the project sends.
+pub(crate) const SWITCH_PROJECT: &str = "SwitchHomeProject";
+
+const BUTTONS: HomeButtons = HomeButtons {
+    declare_incident: DECLARE_INCIDENT,
+    page_someone: PAGE_SOMEONE,
+    schedule_maintenance: Some(SCHEDULE_MAINTENANCE),
+    who_is_on_call: WHO_IS_ON_CALL,
+    refresh: None,
+};
+
+/// The most projects the menu lists: as many as Slack takes.
+const MAX_LISTED_PROJECTS: usize = 100;
+
+/// What somebody is told who may not switch to the project they picked, or no longer may.
+const SWITCH_REFUSED: &str = "⚠️ You can't switch to that project: you're no longer a member of it, or your Slack account isn't connected there.";
 
 /// A project option offered in the Slack Home project switcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +96,10 @@ pub struct SlackHomeRefreshContext {
     /// Slack Web API client (points at `https://slack.com/api` in production
     /// or a fake Slack server in tests).
     pub slack: SlackClient,
+    /// What the installation calls itself.
+    pub product_name: String,
+    /// The Dashboard's address, for the links; none where the server does not know it.
+    pub dashboard_url: Option<String>,
 }
 
 impl fmt::Debug for SlackHomeRefreshContext {
@@ -243,7 +275,7 @@ pub async fn resolve_home_member(
         INNER JOIN "WorkspaceProjectAuthToken" p
           ON p."projectId" = u."projectId"
          AND p."workspaceType" = u."workspaceType"
-         AND p."workspaceProjectId" = $2
+         AND p."workspaceProjectId" = ANY($2)
          AND p."deletedAt" IS NULL
         WHERE u."workspaceType" = $1
           AND u."workspaceUserId" = $3
@@ -253,7 +285,7 @@ pub async fn resolve_home_member(
         "#,
     )
     .bind(workspace.workspace_type())
-    .bind(workspace.id())
+    .bind(workspace.connection_ids())
     .bind(user_id)
     .fetch_all(pool)
     .await
@@ -338,142 +370,133 @@ pub async fn resolve_home_member(
     })
 }
 
-/// A summary of the project as `member` may read it: the open incidents and
-/// alerts they see, and the on-call policies they may read.
-pub async fn summarize_for_member(service: &PgService, member: &ChatMember) -> String {
-    let open = |relation: &str| {
-        let mut query = Map::new();
-        query.insert(relation.to_owned(), json!({ "isResolvedState": false }));
-        query
-    };
-    let open_incidents =
-        count_readable(service, member, "Incident", open("currentIncidentState")).await;
-    let open_alerts = count_readable(service, member, "Alert", open("currentAlertState")).await;
-    let mut select = Map::new();
-    select.insert("name".to_owned(), Value::Bool(true));
-    let mut sort = Map::new();
-    sort.insert("name".to_owned(), json!("ASC"));
-    let policies: Vec<String> = find_readable(
-        service,
-        member,
-        "OnCallDutyPolicy",
-        Map::new(),
-        &select,
-        &sort,
-        10,
-    )
-    .await
-    .into_iter()
-    .filter_map(|row| row.get("name").and_then(Value::as_str).map(str::to_owned))
-    .collect();
-    let policy_line = if policies.is_empty() {
-        "None configured".to_owned()
-    } else {
-        policies.join(", ")
-    };
-    format!(
-        "Open incidents: *{open_incidents}* | Open alerts: *{open_alerts}*\nOn-call policies: {policy_line}"
-    )
+/// What a Home tab is read with.
+pub(crate) struct HomeReader<'a> {
+    pub(crate) pool: &'a PgPool,
+    pub(crate) service: &'a PgService,
+    pub(crate) auth: Option<&'a dyn AuthResolver>,
+    pub(crate) product_name: &'a str,
+    /// The Dashboard's address.
+    pub(crate) dashboard_url: Option<&'a str>,
 }
 
-/// Truncates a Slack `plain_text` label to at most `max_chars` characters.
-fn truncate_plain_text(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_owned();
-    }
-    let keep = max_chars.saturating_sub(1);
-    let prefix: String = text.chars().take(keep).collect();
-    format!("{prefix}…")
+/// A Home tab, as Slack takes it.
+pub(crate) struct HomeTab {
+    /// Its project, whose bot shows it.
+    pub(crate) project_id: Uuid,
+    pub(crate) view: Value,
 }
 
-/// Builds the Slack App Home `view` JSON payload for `views.publish`.
-///
-/// - When `member_project_id` is `Some(pid)`, includes the project's action
-///   buttons (`Declare Incident`, `Who Is On Call`) and, when `choices` names
-///   other projects the person belongs to, a `SwitchHomeProject` select menu.
-/// - Always stamps `private_metadata` with `projectId` when `metadata_project_id`
-///   is known, matching Node's `SlackHome.viewsPublish`.
-pub fn home_view(
-    text: &str,
-    member_project_id: Option<Uuid>,
-    metadata_project_id: Option<Uuid>,
-    choices: &[WorkspaceProjectChoice],
-) -> Value {
-    let mut blocks = vec![json!({
-        "type": "header",
-        "text": { "type": "plain_text", "text": "OneUptime Home" }
-    })];
-
-    if let Some(pid) = member_project_id {
-        let other_choices: Vec<&WorkspaceProjectChoice> =
-            choices.iter().filter(|c| c.project_id != pid).collect();
-        if !other_choices.is_empty() {
-            let shown_name = choices
-                .iter()
-                .find(|c| c.project_id == pid)
-                .map(|c| c.name.as_str())
-                .unwrap_or("Project");
-            let options: Vec<Value> = other_choices
-                .iter()
-                .map(|choice| {
-                    json!({
-                        "text": {
-                            "type": "plain_text",
-                            "text": truncate_plain_text(&choice.name, MAX_SWITCH_PROJECT_LABEL_LEN)
-                        },
-                        "value": choice.project_id.to_string()
-                    })
-                })
-                .collect();
-            blocks.push(json!({
-                "type": "section",
-                "text": { "type": "mrkdwn", "text": format!("*{shown_name}*") },
-                "accessory": {
-                    "type": "static_select",
-                    "action_id": "SwitchHomeProject",
-                    "placeholder": { "type": "plain_text", "text": "Switch project" },
-                    "options": options
+impl HomeReader<'_> {
+    /// Somebody's Home tab, as it is now. `chosen` is the project they switch it to, which is
+    /// kept. None in a workspace that is connected to no project.
+    pub(crate) async fn home_tab(
+        &self,
+        workspace: ChatWorkspace<'_>,
+        slack_user_id: &str,
+        chosen: Option<Uuid>,
+    ) -> Option<HomeTab> {
+        let projects = connected_projects(self.pool, workspace)
+            .await
+            .unwrap_or_default();
+        let first = *projects.first()?;
+        let pool = self.pool;
+        let home = resolve_home_member(pool, self.auth, workspace, slack_user_id, chosen).await;
+        let (project_id, blocks) = match home {
+            Ok(home) => {
+                let project_id = home.member.project_id;
+                let is_switched = chosen == Some(project_id);
+                if is_switched && home.is_in_several_projects {
+                    remember_chosen_project(pool, SLACK, slack_user_id, project_id).await;
                 }
-            }));
+                let is_refused = chosen.is_some() && !is_switched;
+                (project_id, self.home_blocks(&home, is_refused).await)
+            }
+            Err(ChatRefusal::NotConnected) => {
+                let connect_url = self.connect_url(&projects);
+                let blocks = not_connected_blocks(
+                    WorkspaceType::Slack,
+                    self.product_name,
+                    connect_url.as_deref(),
+                );
+                (first, slack_blocks_of(&blocks))
+            }
+            Err(ChatRefusal::Said(why) | ChatRefusal::Unavailable(why)) => {
+                let why = FeedMarkdown::builder().text(&why).build();
+                let blocks = [greeting(None), PostBlock::Markdown(why.into_string())];
+                (first, slack_blocks_of(&blocks))
+            }
+        };
+        let shown = FormOrigin {
+            project_id: Some(project_id),
+            ..FormOrigin::default()
+        };
+        let view = json!({
+            "type": "home",
+            "private_metadata": shown.write(""),
+            "blocks": blocks,
+        });
+        Some(HomeTab { project_id, view })
+    }
+
+    /// Where somebody connects their account in a workspace connected to `projects`. None where
+    /// they are several: nothing tells which is theirs.
+    pub(crate) fn connect_url(&self, projects: &[Uuid]) -> Option<String> {
+        match (projects, self.dashboard_url) {
+            ([only], Some(dashboard_url)) => Some(connect_account_url(
+                dashboard_url,
+                *only,
+                WorkspaceType::Slack,
+            )),
+            _ => None,
         }
     }
 
-    blocks.push(json!({
-        "type": "section",
-        "text": { "type": "mrkdwn", "text": text }
-    }));
-
-    if let Some(pid) = member_project_id {
-        blocks.push(json!({
-            "type": "actions",
-            "elements": [
-                {
-                    "type": "button",
-                    "text": { "type": "plain_text", "text": "Declare Incident" },
-                    "style": "primary",
-                    "action_id": "NewIncident",
-                    "value": pid.to_string()
-                },
-                {
-                    "type": "button",
-                    "text": { "type": "plain_text", "text": "Who Is On Call" },
-                    "action_id": "ShowOnCall",
-                    "value": pid.to_string()
-                }
-            ]
-        }));
-    }
-
-    let mut view = json!({ "type": "home", "blocks": blocks });
-    if let Some(pid) = metadata_project_id.or(member_project_id) {
-        if let Some(obj) = view.as_object_mut() {
-            obj.insert(
-                "private_metadata".to_owned(),
-                json!(json!({ "projectId": pid.to_string() }).to_string()),
-            );
+    /// The Home of a member, with the menu of their other projects beside the name of this one.
+    async fn home_blocks(&self, home: &ResolvedSlackHome, is_switch_refused: bool) -> Vec<Value> {
+        let reader = ChatReader {
+            pool: self.pool,
+            service: self.service,
+            member: &home.member,
+            product_name: self.product_name,
+            base_url: self.dashboard_url.and_then(server_address),
+        };
+        let read = reader.home().await;
+        let mut blocks = slack_blocks_of(&[read.greeting()]);
+        if is_switch_refused {
+            let notice = PostBlock::Markdown(SWITCH_REFUSED.to_owned());
+            blocks.extend(slack_blocks_of(&[notice]));
         }
+        let mut project = slack_blocks_of(read.project_line().as_slice());
+        if let (Some(line), Some(menu)) = (project.first_mut(), project_menu(home)) {
+            line["accessory"] = menu;
+            // Slack keeps what was picked in a menu while its block keeps its id.
+            line["block_id"] = json!(format!("{SWITCH_PROJECT}:{}", Uuid::new_v4()));
+        }
+        blocks.extend(project);
+        let style = CommandStyle::Slack(SLACK_COMMAND);
+        blocks.extend(slack_blocks_of(&read.body(style, BUTTONS)));
+        blocks
     }
-    view
+}
+
+/// The menu that switches the Home to another of their projects. None for somebody in one.
+fn project_menu(home: &ResolvedSlackHome) -> Option<Value> {
+    let options: Vec<Value> = home
+        .choices
+        .iter()
+        .filter(|project| project.project_id != home.member.project_id)
+        .take(MAX_LISTED_PROJECTS)
+        .map(|project| option(&project.name, &project.project_id.to_string()))
+        .collect();
+    (!options.is_empty()).then(|| {
+        json!({
+            "type": "static_select",
+            "action_id": SWITCH_PROJECT,
+            "placeholder": plain("Switch project"),
+            "options": options,
+        })
+    })
 }
 
 /// Reads the project's decrypted Slack bot token and workspace team/org ID via
@@ -522,15 +545,9 @@ async fn project_slack_auth(service: &PgService, project_id: Uuid) -> Option<(St
     Some((bot_token, team_id))
 }
 
-/// Draws the Slack Home tab of somebody who just connected their Slack account
-/// (`SlackHome.refreshAfterConnect`).
-///
-/// - When they are a connected active member in two or more projects of the
-///   workspace, remembers `project_id` in `WorkspaceHomeChoice` so later Home
-///   openings show it too.
-/// - Publishes the Home tab via `views.publish`.
-/// - Never fails or throws: errors are logged at debug level so the OAuth
-///   connection stays completed.
+/// Draws the Home tab of somebody who has just connected their Slack account in `project_id`
+/// (`SlackHome.refreshAfterConnect`): the tab they may have connected from fills in, and opens on
+/// that project from then on. Their account is connected whatever becomes of it.
 pub async fn refresh_after_connect(
     ctx: &SlackHomeRefreshContext,
     project_id: Uuid,
@@ -540,77 +557,28 @@ pub async fn refresh_after_connect(
     if slack_user_id.is_empty() {
         return;
     }
-
     let Some((bot_token, team_id)) = project_slack_auth(&ctx.service, project_id).await else {
-        tracing::debug!(
-            project_id = %project_id,
-            "No Slack bot token found while drawing Slack Home after connect."
-        );
+        tracing::debug!(%project_id, "No Slack bot to draw the Home of somebody who connected with.");
         return;
     };
-
-    let workspace = ChatWorkspace::Slack(&team_id);
-
-    if !team_id.is_empty() {
-        if let Ok(home) = resolve_home_member(
-            &ctx.pool,
-            ctx.auth_resolver.as_deref(),
-            workspace,
-            slack_user_id,
-            Some(project_id),
-        )
-        .await
-        {
-            if home.member.project_id == project_id {
-                if home.is_in_several_projects {
-                    remember_chosen_project(&ctx.pool, SLACK, slack_user_id, project_id).await;
-                }
-                let summary = summarize_for_member(&ctx.service, &home.member).await;
-                let view = home_view(&summary, Some(project_id), Some(project_id), &home.choices);
-                if let Err(err) = ctx
-                    .slack
-                    .views_publish(&bot_token, slack_user_id, &view)
-                    .await
-                {
-                    tracing::debug!(
-                        project_id = %project_id,
-                        error = %err,
-                        "Could not draw the Slack Home of an account just connected."
-                    );
-                }
-                return;
-            }
-        }
-    }
-
-    // Fallback when team_id is empty or the account is not a member of
-    // `project_id` (matches Node's `SlackHome.publish` fallback): draw the
-    // Home for `project_id` alone and remember nothing in WorkspaceHomeChoice.
-    let view = match member_in_project(
-        &ctx.pool,
-        ctx.auth_resolver.as_deref(),
-        workspace,
-        project_id,
-        slack_user_id,
-    )
-    .await
-    {
-        Ok(member) => {
-            let summary = summarize_for_member(&ctx.service, &member).await;
-            home_view(&summary, Some(project_id), Some(project_id), &[])
-        }
-        Err(refusal) => home_view(&refusal.text(workspace), None, Some(project_id), &[]),
+    let reader = HomeReader {
+        pool: &ctx.pool,
+        service: &ctx.service,
+        auth: ctx.auth_resolver.as_deref(),
+        product_name: &ctx.product_name,
+        dashboard_url: ctx.dashboard_url.as_deref(),
     };
-    if let Err(err) = ctx
+    let workspace = ChatWorkspace::Slack(&team_id);
+    let tab = reader.home_tab(workspace, slack_user_id, Some(project_id));
+    let Some(tab) = tab.await else {
+        return;
+    };
+    let published = ctx
         .slack
-        .views_publish(&bot_token, slack_user_id, &view)
-        .await
-    {
-        tracing::debug!(
-            project_id = %project_id,
-            error = %err,
-            "Could not draw the Slack Home of an account just connected."
-        );
+        .views_publish(&bot_token, slack_user_id, &tab.view, None)
+        .await;
+    if let Err(error) = published {
+        tracing::debug!(%project_id, %error, "Could not draw the Home of somebody who connected their Slack account.");
     }
 }
 
@@ -621,72 +589,49 @@ mod tests {
     use axum::{Json, Router};
 
     #[test]
-    fn home_view_includes_metadata_buttons_and_switcher_only_when_applicable() {
-        let p1 = Uuid::new_v4();
-        let p2 = Uuid::new_v4();
-
-        // Single connected project: buttons + private_metadata, no SwitchHomeProject menu.
-        let single = home_view("Open incidents: *1*", Some(p1), Some(p1), &[]);
-        assert_eq!(single["type"], json!("home"));
-        assert_eq!(
-            single["private_metadata"],
-            json!(json!({ "projectId": p1.to_string() }).to_string())
-        );
-        let single_blocks = single["blocks"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        assert_eq!(single_blocks.len(), 3);
-        assert_eq!(single_blocks[2]["type"], json!("actions"));
-
-        // Multiple projects: SwitchHomeProject menu offers only the other project.
-        let choices = vec![
-            WorkspaceProjectChoice {
-                project_id: p1,
-                name: "Prod".to_owned(),
+    fn the_menu_lists_the_other_projects() {
+        let project = |number, name: &str| WorkspaceProjectChoice {
+            project_id: Uuid::from_u128(number),
+            name: name.to_owned(),
+        };
+        let home = |choices: Vec<WorkspaceProjectChoice>| ResolvedSlackHome {
+            member: ChatMember {
+                project_id: Uuid::from_u128(2),
+                user_id: Uuid::from_u128(9),
+                props: InteractionProps::default(),
             },
-            WorkspaceProjectChoice {
-                project_id: p2,
-                name: "Staging".to_owned(),
-            },
-        ];
-        let multi = home_view("Open incidents: *2*", Some(p2), Some(p2), &choices);
-        let multi_blocks = multi["blocks"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        assert_eq!(multi_blocks.len(), 4);
-        assert_eq!(
-            multi_blocks[1]["accessory"]["action_id"],
-            json!("SwitchHomeProject")
-        );
-        assert_eq!(
-            multi_blocks[1]["accessory"]["options"],
-            json!([{
-                "text": { "type": "plain_text", "text": "Prod" },
-                "value": p1.to_string()
-            }])
-        );
+            is_in_several_projects: choices.len() > 1,
+            member_project_ids: choices.iter().map(|choice| choice.project_id).collect(),
+            choices,
+        };
+        assert_eq!(project_menu(&home(Vec::new())), None);
+        assert_eq!(project_menu(&home(vec![project(2, "Staging")])), None);
 
-        // Refused view: keeps metadata_project_id, omits buttons and switcher.
-        let refused = home_view("Not a member.", None, Some(p1), &choices);
+        let long = "x".repeat(80);
+        let both = home(vec![
+            project(1, "Production"),
+            project(2, "Staging"),
+            project(3, &long),
+        ]);
+        let menu = project_menu(&both).unwrap_or_default();
+        assert_eq!(menu["action_id"], "SwitchHomeProject");
+        let offered = |at: usize| {
+            let option = &menu["options"][at];
+            (option["text"]["text"].clone(), option["value"].clone())
+        };
+        assert_eq!(offered(0), (json!("Production"), json!(Uuid::from_u128(1))));
         assert_eq!(
-            refused["private_metadata"],
-            json!(json!({ "projectId": p1.to_string() }).to_string())
+            offered(1),
+            (
+                json!(format!("{}…", "x".repeat(74))),
+                json!(Uuid::from_u128(3))
+            )
         );
-        let refused_blocks = refused["blocks"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        assert_eq!(refused_blocks.len(), 2);
-    }
-
-    #[test]
-    fn truncate_plain_text_respects_slack_char_limit() {
-        assert_eq!(truncate_plain_text("short", 10), "short");
-        assert_eq!(truncate_plain_text("abcdefghijk", 5), "abcd…");
+        assert_eq!(menu["options"].as_array().map(Vec::len), Some(2));
     }
 
     #[tokio::test]
-    async fn slack_home_refresh_after_connect_missing_token_fallback_and_multi_project(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_home_that_cannot_be_drawn_stops_nothing() -> Result<(), Box<dyn std::error::Error>> {
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
@@ -709,6 +654,8 @@ mod tests {
             service: Arc::clone(&svc),
             auth_resolver: None,
             slack: SlackClient::new(&base, false),
+            product_name: "Acme Ops".to_owned(),
+            dashboard_url: None,
         };
 
         // Empty user / missing bot token return cleanly
@@ -723,7 +670,6 @@ mod tests {
         remember_chosen_project(&pool, "Slack", "   ", Uuid::new_v4()).await;
         assert!(load_project_choices(&pool, &[]).await.is_empty());
 
-        // Seed Project + WorkspaceProjectAuthToken -> refresh_after_connect hits fallback (no team_id) & views_publish error logging!
         let project_id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
@@ -746,8 +692,10 @@ mod tests {
         assert_eq!(choices.len(), 1);
         assert_eq!(choices[0].name, "Home Proj");
 
-        // Fallback path -> member_in_project returns NotConnected -> views_publish fails on closed port -> logs debug
+        // Slack refuses the view.
         refresh_after_connect(&ctx, project_id, "U_NOT_CONN").await;
+        let not_kept = get_chosen_project(&pool, "Slack", "U_NOT_CONN", &[project_id]).await;
+        assert_eq!(not_kept, None);
         assert_eq!(
             resolve_home_member(&pool, None, ChatWorkspace::Slack("T_HOME"), "   ", None)
                 .await

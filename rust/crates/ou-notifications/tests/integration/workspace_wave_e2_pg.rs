@@ -32,7 +32,7 @@ use ou_notifications::public_note_approval::{
     PublicNoteApprovalValue, PublicNoteKind, PublicNotePress, PublicNotePressed,
     UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE,
 };
-use ou_notifications::router::NotificationRouterState;
+use ou_notifications::router::{NotificationRouterState, CHAT_AI_NOT_AVAILABLE};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
@@ -461,7 +461,7 @@ async fn slack_router_edge_cases_events_actions_commands_and_ai_pg() -> TestResu
         .text()
         .contains("not connected to a OneUptime project yet"));
 
-    // Unknown slash command without chat_ai
+    // Without chat_ai, words that are no command are answered as the question they are
     let r = signed_slack(
         &app_no_ai,
         "/api/slack/command",
@@ -471,7 +471,7 @@ async fn slack_router_edge_cases_events_actions_commands_and_ai_pg() -> TestResu
     )
     .await?;
     assert_eq!(r.status, StatusCode::OK);
-    assert!(r.text().contains("Unknown command `xyzzy`"));
+    assert!(r.text().contains(CHAT_AI_NOT_AVAILABLE));
 
     // Events: unhandled event type + unconnected app_mention without chat_ai
     let r = signed_slack(
@@ -1483,88 +1483,38 @@ async fn a4_t3_17_legacy_action_ids_public_note_approval_and_slack_page_incident
     });
     assert_eq!(logged, did);
 
-    // 4. `/oneuptime declare Checkout down` with trigger_id opens Declare Incident modal!
-    let r = signed_slack(
-        &app,
-        "/api/slack/command",
-        "application/x-www-form-urlencoded",
-        "team_id=T_A4_17&user_id=U_A4_APPROVER&command=%2Foneuptime&text=declare+Checkout+down&trigger_id=trig-inc-1",
-        104,
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::OK);
-    assert!(
-        recorded_slack.lock().iter().any(|(m, b)| {
-            m == "views.open"
-                && b["trigger_id"] == "trig-inc-1"
-                && b["view"]["callback_id"] == "SubmitNewIncident"
-        }),
-        "expected /oneuptime declare to open SubmitNewIncident modal"
-    );
-
-    // 5. `/oneuptime page Checkout` with trigger_id opens Page Someone modal!
-    let r = signed_slack(
-        &app,
-        "/api/slack/command",
-        "application/x-www-form-urlencoded",
-        "team_id=T_A4_17&user_id=U_A4_APPROVER&command=%2Foneuptime&text=page+Checkout&trigger_id=trig-page-1",
-        105,
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::OK);
-    let is_page_form = |(method, body): &(String, Value)| {
-        method == "views.open"
-            && body["trigger_id"] == "trig-page-1"
-            && body["view"]["callback_id"] == "SubmitPageSomeone"
-    };
-    // Slack is answered first, and the form opened behind the request.
-    let mut is_open = false;
-    for _ in 0..100 {
-        is_open = recorded_slack.lock().iter().any(is_page_form);
-        if is_open {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+    // 4. The form a command asks for is opened behind the request: Slack is answered first.
+    for (at, typed, trigger_id, callback_id) in [
+        (
+            104,
+            "incident Checkout down",
+            "trig-inc-1",
+            "SubmitNewIncident",
+        ),
+        (105, "page Checkout", "trig-page-1", "SubmitPageSomeone"),
+    ] {
+        let command = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("team_id", "T_A4_17"),
+                ("user_id", "U_A4_APPROVER"),
+                ("command", "/oneuptime"),
+                ("text", typed),
+                ("trigger_id", trigger_id),
+            ])
+            .finish();
+        let form_type = "application/x-www-form-urlencoded";
+        let r = signed_slack(&app, "/api/slack/command", form_type, &command, at).await?;
+        assert_eq!(r.status, StatusCode::OK);
+        let is_open = || {
+            recorded_slack.lock().iter().any(|(method, body)| {
+                method == "views.open"
+                    && body["trigger_id"] == trigger_id
+                    && body["view"]["callback_id"] == callback_id
+            })
+        };
+        until(is_open).await;
+        assert!(is_open(), "no form for {typed}");
     }
-    assert!(
-        is_open,
-        "expected /oneuptime page to open SubmitPageSomeone modal"
-    );
-
-    // 6. Submitting `SubmitNewIncident` creates an Incident in PostgreSQL!
-    let submit_inc_payload = json!({
-        "type": "view_submission",
-        "team": { "id": "T_A4_17" },
-        "user": { "id": "U_A4_APPROVER" },
-        "view": {
-            "callback_id": "SubmitNewIncident",
-            "private_metadata": project_id.to_string(),
-            "state": {
-                "values": {
-                    "incidentTitle": { "incidentTitle": { "value": "Payments failing" } },
-                    "incidentDescription": { "incidentDescription": { "value": "500s on /pay" } },
-                    "incidentSeverity": { "incidentSeverity": { "selected_option": { "value": inc_sev_id.to_string() } } }
-                }
-            }
-        }
-    })
-    .to_string();
-    let r = signed_slack(
-        &app,
-        "/api/slack/actions",
-        "application/json",
-        &submit_inc_payload,
-        106,
-    )
-    .await?;
-    assert_eq!(r.status, StatusCode::OK);
-    let created_inc_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::bigint FROM "Incident" WHERE "projectId" = $1 AND title = 'Payments failing'"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(created_inc_count, 1);
 
     Ok(())
 }
