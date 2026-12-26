@@ -404,7 +404,7 @@ fn telephony_configs_redact_secrets_in_debug() {
 
 mod behind_a_proxy {
     use super::*;
-    use crate::credentials_checks::{check_twilio, CredentialsCheckTargets};
+    use crate::credentials_checks::{check_twilio, CredentialsCheckTargets, NETWORK_CHECK_HINT};
     use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy_set_as, THE_PROXY};
 
     /// Whatever OneUptime asks of Twilio goes through the proxy `HTTP_PROXY` names where no other
@@ -428,18 +428,22 @@ mod behind_a_proxy {
                 limit: 1,
             };
             let numbers = twilio.search_available_numbers(&search).await;
-            for error in [text.err(), call.err(), numbers.err()] {
-                let said = error.ok_or("Twilio answered")?.to_string();
-                assert!(
-                    !said.contains("ss:word") && !said.contains("localhost"),
-                    "{said}"
-                );
-            }
+            let errors = [text.err(), call.err(), numbers.err()];
             let targets = CredentialsCheckTargets {
-                twilio: base_url,
+                twilio: base_url.clone(),
                 ..CredentialsCheckTargets::default()
             };
-            check_twilio(&targets, concat!("AC", "test"), "token").await;
+            let checked = check_twilio(&targets, concat!("AC", "test"), "token").await;
+            if base_url == TWILIO {
+                // The log of a text or a call has these words. The test's proxy opens no connection.
+                let refused = "the outbound proxy answered 502 Bad Gateway and did not open a connection to it";
+                for error in errors {
+                    let said = error.map(|error| error.to_string());
+                    assert_eq!(said, Some(format!("Twilio: request failed ({refused}).")));
+                }
+                let said = format!("Twilio could not be reached: {refused}. {NETWORK_CHECK_HINT}");
+                assert_eq!(checked.reason, Some(said));
+            }
             return Ok(());
         }
         const TWILIO: &str = "https://api.twilio.com";

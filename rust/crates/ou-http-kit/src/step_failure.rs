@@ -4,6 +4,7 @@
 
 use crate::client::{PinnedRequestError, Unanswered};
 use crate::tls::{CertificateCheck, CertificateProblem, Failure, NameMismatch};
+use ou_connect::TunnelRefused;
 use std::fmt;
 use std::time::Duration;
 use url::Url;
@@ -91,9 +92,22 @@ pub(crate) fn proxy_refused(words: &str, url: &Url) -> Option<String> {
     } else if why.starts_with("failed to create underlying connection") {
         proxy_not_reached(url)
     } else {
-        let server = server_of(url);
-        format!("The outbound proxy did not open a connection to {server}, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.")
+        proxy_opened_no_connection(None, url)
     })
+}
+
+/// What a request to `url` says when the outbound proxy opened no connection to its server, and
+/// what it answered, where that is known.
+pub(crate) fn proxy_opened_no_connection(refused: Option<TunnelRefused>, url: &Url) -> String {
+    let server = server_of(url);
+    let not_sent = match refused {
+        Some(refused) => {
+            let answer = refused.answer();
+            format!(": it answered {answer}. The request was not sent")
+        }
+        None => ", so the request was not sent".to_string(),
+    };
+    format!("The outbound proxy did not open a connection to {server}{not_sent}. Ask whoever runs this OneUptime server to let the proxy reach that host.")
 }
 
 /// What a request to `url` says when the outbound proxy did not take the login it was given.

@@ -1446,7 +1446,7 @@ async fn a_token_request_the_outbound_proxy_held_back_says_so() -> Result<(), Te
         };
         let asked = request_token(&transport, &config, now(), Duration::from_secs(20)).await;
         let reason = asked.err().map(|error| error.to_string());
-        let expected = "Could not reach the token endpoint: The outbound proxy did not open a connection to 127.0.0.1:8443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.";
+        let expected = "Could not reach the token endpoint: The outbound proxy did not open a connection to 127.0.0.1:8443: it answered 502 Bad Gateway. The request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.";
         assert_eq!(reason.as_deref(), Some(expected));
         return Ok(());
     }

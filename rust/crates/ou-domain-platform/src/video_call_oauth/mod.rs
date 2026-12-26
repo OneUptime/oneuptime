@@ -620,7 +620,7 @@ mod tests {
     async fn a_provider_is_asked_through_the_proxy() -> Result<(), TestError> {
         if is_behind_a_proxy() {
             // An address on the internet. The test's proxy opens no connection to it.
-            let refused = "HTTP request failed: The outbound proxy did not open a connection to 93.184.216.34:443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.";
+            let refused = "HTTP request failed: The outbound proxy did not open a connection to 93.184.216.34:443: it answered 502 Bad Gateway. The request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.";
             for said in asked_at("https://93.184.216.34", SsrfPolicy::default()).await {
                 let said = said.err().ok_or("the proxy let it through")?;
                 assert!(said.contains(refused), "{said}");
