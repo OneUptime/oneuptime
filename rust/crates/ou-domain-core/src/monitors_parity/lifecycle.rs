@@ -334,7 +334,16 @@ pub fn serialize_template_change_view(
             Value::String(aname.clone()),
         );
     }
-    out.insert("isAutoImportRulePointed".to_string(), Value::Bool(false));
+    out.insert(
+        "isAutoImportRulePointed".to_string(),
+        Value::Bool(change.is_auto_import_rule_pointed),
+    );
+    if let Some(left) = change.auto_import_rule_monitors_left_count {
+        out.insert("autoImportRuleMonitorsLeftCount".to_string(), json!(left));
+    }
+    if let Some(reason) = &change.auto_import_rule_error {
+        out.insert("autoImportRuleError".to_string(), json!(reason));
+    }
     if let Some(ms) = change.created_at_ms {
         out.insert("createdAt".to_string(), Value::String(iso_ms(ms)));
     }
@@ -1198,8 +1207,7 @@ mod tests {
             created_at_ms: Some(1_700_000_000_000),
             started_at_ms: Some(1_700_000_001_000),
             completed_at_ms: Some(1_700_000_002_000),
-            retry_count: 0,
-            retry_of_change_id: None,
+            ..MonitorTemplateChangeRecord::default()
         };
         let view = serialize_template_change_view(&change, false);
         assert_eq!(view["retryableCount"], 2);
