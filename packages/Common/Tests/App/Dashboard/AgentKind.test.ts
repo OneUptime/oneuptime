@@ -282,7 +282,7 @@ describe("a placeholder version means 'not reported'", () => {
     );
   });
 
-  test("the Rust Runner falls back to the placeholder without APP_VERSION", () => {
+  test("the Rust Runner reports the release it was built from without APP_VERSION, not the placeholder", () => {
     const runnerRuntime: string = readRepoFile(
       "rust",
       "crates",
@@ -291,9 +291,13 @@ describe("a placeholder version means 'not reported'", () => {
       "runner_runtime",
       "mod.rs",
     );
-    expect(runnerRuntime).toContain('.get("APP_VERSION")');
+    // EnvSource::app_version: APP_VERSION, else the version of the build.
+    expect(runnerRuntime).toContain("let runner_version = env.app_version();");
     expect(runnerRuntime).toContain(
-      `fn default_runner_version() -> String {\n    "${ONEUPTIME_AGENT_PLACEHOLDER_VERSION}".to_string()`,
+      "fn default_runner_version() -> String {\n    BUILD_VERSION.to_string()",
+    );
+    expect(runnerRuntime).not.toContain(
+      `"${ONEUPTIME_AGENT_PLACEHOLDER_VERSION}"`,
     );
   });
 

@@ -120,7 +120,7 @@ describe("Status Page authentication handoff", () => {
 
   it("treats an invalid callback as bad input without logging out a valid session", () => {
     expect(authRouter).toContain(
-      'AuthError::BadData("This sign-in link is not valid or has expired.".to_string())',
+      'let spent = "This sign-in link is not valid or has expired."; AuthError::BadData(match kind { PrivateResourceKind::StatusPage => spent.to_string(),',
     );
     expect(masterPage).not.toContain("PageMap.LOGOUT");
     expect(masterPage).not.toContain("PageMap.PREVIEW_LOGOUT");
