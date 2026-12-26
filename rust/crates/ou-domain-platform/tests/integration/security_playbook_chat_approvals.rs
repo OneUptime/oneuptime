@@ -24,6 +24,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use ou_base_api::pg_auth::props_of_person_in_project;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::workspace_messaging::{PlaybookApproval, WorkspaceMessaging};
 use ou_db_pg::{
     find_table, AuditEmitter, AuditEvent, InteractionProps, PermissionScope, PgService,
@@ -321,8 +322,19 @@ async fn fake_slack() -> Result<(String, Asked), BoxError> {
 }
 
 fn app(world: &World, slack_url: &str, verifier: Option<BotFrameworkTokenVerifier>) -> Router {
+    app_with("everything", world, slack_url, verifier)
+}
+
+/// The same of a server that has only these products switched on.
+fn app_with(
+    products: &str,
+    world: &World,
+    slack_url: &str,
+    verifier: Option<BotFrameworkTokenVerifier>,
+) -> Router {
     let presses =
         PlatformPlaybookApprovalPresses::new(world.pool.clone(), Arc::clone(&world.service));
+    let products = ServerProducts::new(Arc::clone(&world.service), products, false);
     notification_router(Arc::new(
         NotificationRouterState {
             slack_signing_secret: Some(SLACK_SECRET.to_owned()),
@@ -330,6 +342,7 @@ fn app(world: &World, slack_url: &str, verifier: Option<BotFrameworkTokenVerifie
             bot_verifier: verifier.map(Arc::new),
             token_signing_key: Some(TOKEN_SIGNING_KEY.to_owned()),
             playbook_approvals: Some(Arc::new(presses)),
+            server_products: Some(products),
             ..NotificationRouterState::default()
         }
         .with_pg_stores(world.pool.clone(), Arc::clone(&world.service), None),
@@ -876,6 +889,40 @@ async fn a_member_decides_from_microsoft_teams_and_nobody_else_does() -> TestRes
 
 /// #18113: Approve Some's form and the answer to a press are in the language of the account of
 /// whoever pressed, in Slack and in Microsoft Teams.
+/// While Security Events is switched off on the server, a step is decided in no chat: whoever
+/// presses is told so, connected or not, and the run waits on.
+#[tokio::test]
+async fn no_step_is_decided_while_security_events_is_switched_off() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = world(pool).await?;
+    let (slack_url, _asked) = fake_slack().await?;
+    let (key_pair, openid) = bot_keys().await?;
+    let verifier =
+        BotFrameworkTokenVerifier::new(MicrosoftTeamsCloud::Commercial, BOT_APP_ID, Some(openid));
+    let app = app_with("monitors", &world, &slack_url, Some(verifier));
+    let value = world.value();
+    let off = "Security Events is switched off on this server. A server admin can switch it on in Admin Dashboard > Settings > Products. Nothing was deleted.";
+    for person in [ADA, STRANGER] {
+        for action in [APPROVE, VIEW_APPROVE_SOME, REJECT] {
+            let told = press(&app, person, action, &value).await?;
+            assert_eq!(told, off, "{action} by {person}");
+        }
+    }
+    for person in [ADA_TEAMS, "aad-stranger"] {
+        let approve = json!({ "actionId": APPROVE, "actionValue": value });
+        let told = teams_press(&app, &key_pair, person, approve).await?;
+        let off = "Security Events is switched off on this server.";
+        assert!(told.to_string().contains(off), "{person}: {told}");
+    }
+
+    let (status, step) = world.run().await?;
+    assert_eq!(status, "Waiting for Approval");
+    assert!(step.get("approval").is_none(), "{step}");
+    assert!(world.decided_lines().await?.is_empty());
+    assert_eq!(world.queued_runs().await?, 0);
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_form_and_the_answer_are_in_the_language_of_whoever_pressed() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {

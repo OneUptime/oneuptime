@@ -34,7 +34,7 @@ pub(crate) use page::{ChatPage, PagePlace};
 pub(crate) use people::MentionedMember;
 pub(crate) use text::{MentionedGroup, MentionedPerson, PageText, PageToken};
 
-use crate::chat_members::{try_find_readable, ChatRefusal, TRY_AGAIN_MESSAGE};
+use crate::chat_members::{assert_table_is_on, try_find_readable, ChatRefusal, TRY_AGAIN_MESSAGE};
 use crate::chat_reader::{ChatReader, Row};
 use crate::on_call_pages::OnCallPagesRelay;
 
@@ -76,12 +76,7 @@ impl ChatPages<'_> {
 
     /// Whether the member may create rows of the table, and the product it belongs to is on.
     async fn assert_may_create(&self, table_name: &str, action: &str) -> Result<(), ChatRefusal> {
-        if let Some(products) = self.products {
-            products
-                .assert_record_table_is_on(table_name)
-                .await
-                .map_err(|error| ChatRefusal::Said(error.to_string()))?;
-        }
+        assert_table_is_on(self.products, table_name).await?;
         self.reader.assert_may_create(table_name, action)
     }
 

@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::chat_answers::ChatAnswer;
 use crate::chat_members::{
-    connected_projects, create_as_member, member_for_record, member_in_project,
+    assert_table_is_on, connected_projects, create_as_member, member_for_record, member_in_project,
     member_in_workspace, project_of_record, read_as_member, ChatMember, ChatRecordKind,
     ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
@@ -219,7 +219,8 @@ pub(super) struct PublicNoteApprovalPress<'a> {
 }
 
 /// Reads a press as the member the chat account is connected to in the project its value was
-/// signed for, and hands it to what decides public notes.
+/// signed for, and hands it to what decides public notes - while the product of the note's record
+/// is on.
 pub(super) async fn press_public_note_approval(
     state: &NotificationRouterState,
     pool: &PgPool,
@@ -257,7 +258,12 @@ pub(super) async fn press_public_note_approval(
         _ => return said(UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE),
     };
     let (auth, project_id) = (state.auth_resolver.as_deref(), value.project_id);
-    let member = match member_in_project(pool, auth, workspace, project_id, chat_user_id).await {
+    let member = async {
+        let table = value.kind.record_kind().table();
+        assert_table_is_on(state.server_products.as_ref(), table).await?;
+        member_in_project(pool, auth, workspace, project_id, chat_user_id).await
+    };
+    let member = match member.await {
         Ok(member) => member,
         Err(ChatRefusal::NotConnected) => {
             return Err(NotConnected {
@@ -320,9 +326,10 @@ pub(super) enum PlaybookPressed {
 /// A press of Approve, Approve Some… (its button, or its form's submission, `ticked` its boxes
 /// left ticked) or Reject on a playbook step's message, by the chat account `chat_user_id`
 /// (`SlackSecurityPlaybookApprovalActions`, `MicrosoftTeamsSecurityPlaybookApprovalActions`): a
-/// value this installation did not sign is refused before anything is read; the press is then
-/// read as the member the account is connected to in the value's project, which must be
-/// connected to this workspace, and decided by the Security product's own decision.
+/// value this installation did not sign is refused before anything is read, and so is every press
+/// while Security Events is off; the press is then read as the member the account is connected to
+/// in the value's project, which must be connected to this workspace, and decided by the Security
+/// product's own decision.
 pub(super) struct PlaybookApprovalPress<'a> {
     pub(super) workspace: ChatWorkspace<'a>,
     pub(super) chat_user_id: &'a str,
@@ -352,19 +359,17 @@ pub(super) async fn press_playbook_approval(
             ApprovalWords::in_english().answer(&ApprovalAnswer::NotReadable),
         ));
     };
-    let member = match member_in_project(
-        pool,
-        state.auth_resolver.as_deref(),
-        workspace,
-        round.project_id,
-        chat_user_id,
-    )
-    .await
-    {
+    let (auth, project_id) = (state.auth_resolver.as_deref(), round.project_id);
+    let member = async {
+        let table = ChatRecordKind::SecurityCase.table();
+        assert_table_is_on(state.server_products.as_ref(), table).await?;
+        member_in_project(pool, auth, workspace, project_id, chat_user_id).await
+    };
+    let member = match member.await {
         Ok(member) => member,
         Err(ChatRefusal::NotConnected) => {
             return Err(NotConnected {
-                project_id: Some(round.project_id),
+                project_id: Some(project_id),
             })
         }
         Err(refusal) => return Ok(PlaybookPressed::Refused(refusal.text(workspace))),
@@ -685,8 +690,16 @@ pub(super) async fn member_of_press(
     (kind, id): (ChatRecordKind, Uuid),
     action: &str,
 ) -> (Result<ChatMember, ChatRefusal>, Option<Uuid>) {
-    let auth = state.auth_resolver.as_deref();
-    let member = member_for_record(pool, auth, workspace, chat_user_id, kind, id, action).await;
+    let member = member_for_record(
+        pool,
+        state.auth_resolver.as_deref(),
+        state.server_products.as_ref(),
+        workspace,
+        chat_user_id,
+        (kind, id),
+        action,
+    )
+    .await;
     let project_id = match &member {
         Ok(member) => Some(member.project_id),
         Err(ChatRefusal::NotConnected) => {
@@ -735,10 +748,10 @@ pub(super) async fn press_record_move(
         let member = member_for_record(
             pool,
             auth,
+            state.server_products.as_ref(),
             workspace,
             chat_user_id,
-            mv.kind(),
-            record_id,
+            (mv.kind(), record_id),
             &action,
         )
         .await?;

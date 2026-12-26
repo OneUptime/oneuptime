@@ -22,7 +22,7 @@ use ou_crypto::{constant_time_eq_bytes, encrypt as encrypt_secret};
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_notifications::chat_members::{
-    member_props, ChatMember, ChatRecordKind, ChatRefusal, ChatWorkspace,
+    assert_table_is_on, member_props, ChatMember, ChatRecordKind, ChatRefusal, ChatWorkspace,
 };
 use ou_notifications::chat_record_moves::{RecordMove, RecordMoves};
 use ou_notifications::connect_requests::WorkspacePendingActionKind;
@@ -483,6 +483,11 @@ async fn execute_matrix_appservice_command(
             "This Matrix room is not linked to an active OneUptime incident or alert.",
         );
     };
+    let workspace = ChatWorkspace::Matrix(&cfg.homeserver_url);
+    let products = state.server_products.read().clone();
+    if let Err(off) = assert_table_is_on(products.as_ref(), kind.table()).await {
+        return FeedMarkdown::builder().text(&off.text(workspace)).build();
+    }
 
     let user_id: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT "userId" FROM "WorkspaceUserAuthToken"
@@ -519,7 +524,6 @@ async fn execute_matrix_appservice_command(
         user_id,
         props,
     };
-    let workspace = ChatWorkspace::Matrix(&cfg.homeserver_url);
     let service = state
         .hooked_service
         .clone()
