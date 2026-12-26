@@ -1249,19 +1249,20 @@ describeWithCompose("the quickstart against the full install", () => {
     }
   });
 
-  test("probe-1 runs hardened as the full install's: capabilities dropped, no new privileges, the probe's seccomp profile, Chromium's sandbox on", () => {
+  test("probe-1 runs hardened as the full install's: capabilities dropped but the two it uses, the probe's seccomp profile, Chromium's sandbox on", () => {
     const theirs = renderFullInstall().config.services["probe-1"];
     const ours = renderQuickstart().config.services["probe-1"];
 
     expect(ours.cap_drop).toEqual(["ALL"]);
+    expect(ours.cap_add).toEqual(["NET_RAW", "NET_BIND_SERVICE"]);
     expect(ours.cap_add).toEqual(theirs.cap_add);
     expect(ours.cap_drop).toEqual(theirs.cap_drop);
-    expect(ours.security_opt).toEqual([
-      "no-new-privileges:true",
-      `seccomp=./${QUICKSTART_PROFILE}`,
-    ]);
+    // Without no-new-privileges: Docker 25 and older then keep both
+    // capabilities from a program of the probe's user, and it cannot ping
+    // (#17751). The image holds nothing that takes other rights
+    // (ProbeImageRuntime.test.js).
+    expect(ours.security_opt).toEqual([`seccomp=./${QUICKSTART_PROFILE}`]);
     expect(theirs.security_opt).toEqual([
-      "no-new-privileges:true",
       "seccomp=./packages/BrowserRunner/seccomp_profile.json",
     ]);
     expect(ours.privileged).toBeUndefined();

@@ -93,7 +93,7 @@ Docker는 OneUptime의 데이터베이스를 데이터 루트인 `/var/lib/docke
 | 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | `probe-1`이 합성 검사를 넘겨주는 곳으로, `127.0.0.1`에서만 열립니다. 다른 프로그램이 이 포트를 쓰고 있으면 `npm start`가 그렇게 알려 줍니다. 그럴 때는 비어 있는 포트로 설정하세요. |
 | 5140(UDP 및 TCP) | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | 네트워크 디바이스에서 오는 syslog. [네트워크 이벤트](/docs/monitor/network-events)를 참고하세요. |
 | 2055, 4739, 6343(UDP) | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | 네트워크 디바이스에서 오는 NetFlow, IPFIX, sFlow. [네트워크 트래픽](/docs/monitor/network-traffic)을 참고하세요. |
-| 162(UDP) | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP 트랩. 프로브에는 1024 미만 포트에 대한 권한이 없으므로 대부분의 서버에서 이 포트를 열 수 없습니다. `1162`처럼 1024보다 큰 포트를 설정하고 디바이스의 트랩을 그곳으로 보내세요. [네트워크 장치 모니터](/docs/monitor/network-device-monitor)를 참고하세요. |
+| 162(UDP) | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP 트랩. 서버의 다른 프로그램이 이 포트를 쓰고 있으면 `1162`처럼 1024보다 큰 포트를 설정하고 디바이스의 트랩을 그곳으로 보내세요. [네트워크 장치 모니터](/docs/monitor/network-device-monitor)를 참고하세요. |
 
 `probe-1`은 호스트의 네트워크를 사용하므로 서버의 모든 주소에서 syslog, 플로 레코드, SNMP 트랩을 수신합니다. 방화벽에서 네트워크 디바이스만 그 포트에 닿을 수 있게 하세요. 수신기를 닫으려면 `config.env`에서 해당 설정을 `false`로 하고 `npm start`를 실행하세요: `GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED`, `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`(플로 포트 세 개 모두) 또는 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED`. 플로 포트를 `0`으로 설정하면 그 포트만 닫힙니다. 저사양 RAM 오버레이인 `docker-compose.low-ram.yml`은 syslog 수신기와 플로 수집기를 꺼 둡니다.
 

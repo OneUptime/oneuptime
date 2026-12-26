@@ -691,6 +691,38 @@ async fn a_scan_finds_and_names_the_machines_of_a_private_network_with_the_defau
     Ok(())
 }
 
+/// Where a system keeps the answers from fping, it ends as if nobody were there.
+#[tokio::test]
+async fn a_scan_asks_with_ping_where_fping_hears_nobody() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let deaf = write_script(dir.path(), "deaf", "cat >/dev/null; exit 1")?;
+    let deaf = deaf.to_string_lossy().into_owned();
+    let hears = write_script(dir.path(), "hears", "grep -x 127.0.0.1")?;
+    let hosts = ["10.20.30.1".to_string()];
+    let nobody = probe_hosts_fping(&hosts, 1, &hears.to_string_lossy()).await;
+    assert_eq!(nobody, Ok(Some(HashSet::new())));
+    let unheard = probe_hosts_fping(&hosts, 1, &deaf).await.err();
+    assert_eq!(
+        unheard.as_deref(),
+        Some("fping hears nobody, not even this probe itself, so its answers were not used.")
+    );
+
+    // This machine is there: ping finds it, or is said not to work here.
+    let scan = SubnetScanParams {
+        cidr: "127.0.0.1/32".into(),
+        is_snmp_enabled: false,
+        snmp_configs: Vec::new(),
+        max_concurrency_override: 1,
+        snmp_timeout_ms: 100,
+        fping_bin: deaf,
+        force_ping_unavailable_for_tests: false,
+    };
+    let sweep = sweep_subnet(&scan, Arc::default(), |_| {}).await;
+    let found = sweep.map(|sweep| sweep.discovered_hosts.len());
+    assert_ne!(found, Ok(0));
+    Ok(())
+}
+
 /// Projects that do not trust each other share the network a probe OneUptime hosts is in.
 #[tokio::test]
 async fn a_hosted_probe_runs_no_discovery_scan() -> TestResult {

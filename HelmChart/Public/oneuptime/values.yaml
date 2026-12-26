@@ -3147,16 +3147,14 @@ statusPage:
 dashboard:
   cnameRecord:
 
-# Security defaults for the trusted Probe supervisor. The supervisor must start
-# as root so it can assign a different low-privilege UID/GID to each short-lived
-# synthetic worker. These defaults retain only the capabilities needed to
-# prepare/terminate/clean up cross-UID workers and to run ping/traceroute.
-# `allowPrivilegeEscalation: false` sets no_new_privs for the supervisor and all
-# descendants; changing UID/GID through the process API remains permitted by
-# the explicitly retained SETUID/SETGID capabilities.
-# An operator may still override the Probe to run non-root for compatibility;
-# in that mode workers share the Probe UID and retain the separate process and
-# browser-worker boundaries, but not the additional per-execution UID boundary.
+# Security defaults of the probe's container. The probe runs as its image's user,
+# 65532, and not as root. It uses two capabilities, which the program its image
+# starts with hands on to it and to the tools it runs: NET_RAW for ping,
+# traceroute, network discovery and packet captures, and NET_BIND_SERVICE for
+# receivers on ports below 1024, as SNMP traps come to UDP 162. The others are of
+# use only to a probe you run as root (runAsUser: 0). Its pod opens pings and
+# those ports to it as well, for a container runtime that gives a user other than
+# root no capabilities (sysctls, unless its podSecurityContext names some).
 #
 # Kubernetes RuntimeDefault is available without provisioning files on every
 # node, so it is the operational default. RuntimeDefault blocks the
@@ -3188,6 +3186,7 @@ probeContainerSecurityContext:
       - CHOWN
       - DAC_OVERRIDE
       - KILL
+      - NET_BIND_SERVICE
       - NET_RAW
       - SETGID
       - SETUID
@@ -3415,8 +3414,8 @@ probes:
     nodeSelector: {}
     podSecurityContext: {}
     # The service account the probe's pods run as; empty, the namespace's
-    # default. On OpenShift, one with an SCC of its own keeps the probe's root
-    # supervisor (docs/configuration.md, "Pod Security").
+    # default. On OpenShift, one with an SCC of its own lets the probe capture
+    # packets (docs/configuration.md, "Pod Security").
     serviceAccountName: ""
     hostAliases: []
     # Affinity and topology spread for this service only. Each replaces the
@@ -3675,13 +3674,13 @@ browserOpenTelemetryExporter:
 #                  user its image's own processes run as, never root, with the
 #                  RuntimeDefault seccomp profile, no privilege escalation and
 #                  every capability dropped. The probe then pings over
-#                  unprivileged ICMP sockets, and its synthetic workers share
-#                  its user.
+#                  unprivileged ICMP sockets, and captures no packets.
 #   openshift      The same, leaving each pod's user, group and fsGroup to
 #                  OpenShift's restricted-v2 SCC.
 #   gke-autopilot  The same as restricted, for GKE Autopilot.
-# Empty runs the pods as before: the probe as root, with the capabilities
-# probeContainerSecurityContext adds, which Pod Security baseline refuses.
+# Empty runs the pods as before: the probe with the capabilities
+# probeContainerSecurityContext adds, of which Pod Security baseline refuses
+# NET_RAW.
 # A context you set (podSecurityContext, containerSecurityContext or a
 # service's own) is laid over the preset's, key by key. docs/configuration.md
 # ("Pod Security") says what each preset needs of vLLM and of the operators

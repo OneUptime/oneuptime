@@ -163,7 +163,7 @@ tests:
             capabilities:
               drop: ["ALL"]
 
-  - it: runs the probe as its nonroot user, without the supervisor's capabilities, and opens unprivileged ICMP to it
+  - it: runs the probe as its nonroot user, without capabilities, and opens unprivileged ICMP and low ports to it
     template: templates/probe.yaml
     documentSelector:
       path: kind
@@ -183,6 +183,8 @@ tests:
             sysctls:
               - name: net.ipv4.ping_group_range
                 value: "0 2147483647"
+              - name: net.ipv4.ip_unprivileged_port_start
+                value: "0"
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
@@ -614,6 +616,8 @@ tests:
             sysctls:
               - name: net.ipv4.ping_group_range
                 value: "0 2147483647"
+              - name: net.ipv4.ip_unprivileged_port_start
+                value: "0"
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
@@ -672,9 +676,9 @@ tests:
       - notExists:
           path: spec.containers[0].securityContext.runAsUser
 
-  # The SCC docs/configuration.md describes, under "Pod Security", for the
-  # probe's root supervisor: what is set is laid over the preset's.
-  - it: keeps the probe's root supervisor with a service account and contexts of its own
+  # The SCC docs/configuration.md describes, under "Pod Security", for a probe
+  # that captures packets: what is set is laid over the preset's.
+  - it: gives the probe its capabilities with a service account and contexts of its own
     template: templates/probe.yaml
     documentSelector:
       path: kind
@@ -683,11 +687,10 @@ tests:
       platform.preset: openshift
       probes.one.serviceAccountName: oneuptime-probe
       probes.one.podSecurityContext:
-        runAsNonRoot: false
-        runAsUser: 0
+        runAsUser: 65532
       probes.one.containerSecurityContext:
         capabilities:
-          add: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+          add: ["NET_BIND_SERVICE", "NET_RAW"]
     asserts:
       - equal:
           path: spec.template.spec.serviceAccountName
@@ -695,19 +698,21 @@ tests:
       - equal:
           path: spec.template.spec.securityContext
           value:
-            runAsNonRoot: false
-            runAsUser: 0
+            runAsNonRoot: true
+            runAsUser: 65532
             seccompProfile:
               type: RuntimeDefault
             sysctls:
               - name: net.ipv4.ping_group_range
                 value: "0 2147483647"
+              - name: net.ipv4.ip_unprivileged_port_start
+                value: "0"
       - equal:
           path: spec.template.spec.containers[0].securityContext
           value:
             allowPrivilegeEscalation: false
             capabilities:
-              add: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+              add: ["NET_BIND_SERVICE", "NET_RAW"]
               drop: ["ALL"]
 
   # ------------------------------------------------------ what is set wins
@@ -864,17 +869,19 @@ tests:
           value:
             readOnlyRootFilesystem: true
 
-  - it: keeps the probe's root supervisor and its capabilities without a preset
+  - it: keeps the probe's capabilities and names no user for it without a preset
     template: templates/probe.yaml
     documentSelector:
       path: kind
       value: Deployment
     asserts:
       - notExists:
-          path: spec.template.spec.securityContext
+          path: spec.template.spec.securityContext.runAsUser
+      - notExists:
+          path: spec.template.spec.securityContext.runAsNonRoot
       - equal:
           path: spec.template.spec.containers[0].securityContext.capabilities.add
-          value: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_RAW", "SETGID", "SETUID"]
+          value: ["CHOWN", "DAC_OVERRIDE", "KILL", "NET_BIND_SERVICE", "NET_RAW", "SETGID", "SETUID"]
       - notExists:
           path: spec.template.spec.serviceAccountName
 

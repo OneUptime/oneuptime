@@ -817,19 +817,21 @@ Verhoog `probes.<name>.monitorFetchLimit` (bijvoorbeeld naar `50`) en verlaag `p
 
 De sonde kan geen native ICMP-pings versturen, dus vallen pingmonitoren terug of mislukken ze. Een sonde heeft de capability `NET_RAW` nodig, of een `net.ipv4.ping_group_range` die haar gebruiker omvat.
 
+See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 :::tabs
 @tab Docker Compose
 ```bash
 npm run logs -- probe-1
 ```
 
-De sondes `probe-1` en `probe-2` van OneUptime krijgen `NET_RAW`. Een sonde die u zelf draait: voeg `--cap-add NET_RAW` toe aan haar `docker run`, of `cap_add: [NET_RAW]` aan haar Compose-service.
+De sondes `probe-1` en `probe-2` van OneUptime krijgen `NET_RAW`. Noemt de bevinding `no-new-privileges`, dan zijn uw Compose-bestanden ouder dan het image van de sonde: voer `npm run update` uit, dat beide op dezelfde release brengt. Een sonde die u zelf draait: voeg `--cap-add NET_RAW` toe aan haar `docker run`, of `cap_add: [NET_RAW]` aan haar Compose-service.
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-De chart geeft zijn sondes `NET_RAW`. Een Pod Security-admissieniveau of -beleid dat die weghaalt, houdt pings tegen: sta het toe voor de pods van de sonde, of stel de sysctl `net.ipv4.ping_group_range` in op `0 2147483647` in hun pod security context.
+De chart geeft zijn sondes `NET_RAW` en zet de sysctl `net.ipv4.ping_group_range` voor hun pods op `0 2147483647`, zodat ze ook pingen waar een beleid de capability weghaalt. Kan een sonde nog steeds niet pingen, voeg die sysctl dan toe aan `probes.<name>.podSecurityContext.sysctls` in uw Helm-waarden: een lijst die u daar instelt, vervangt die van de chart.
 :::
 
 ### Synthetische browser van sonde

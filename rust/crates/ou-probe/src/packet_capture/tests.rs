@@ -446,16 +446,19 @@ fn a_refused_interface_is_a_capability_to_add() {
         effective_uid: 0,
         cap_eff: Some(0),
         cap_bnd: Some(0),
+        no_new_privs: false,
     });
     assert_eq!(
         describe_capture_tool_failure_for_privileges(stderr, Some(1), "eth0", as_root),
         "The probe is not allowed to capture packets on eth0. Run it with the NET_RAW capability, as the packet capture docs show. tcpdump said: eth0: You don't have permission to perform this capture on that device (socket: Operation not permitted)"
     );
 
+    // The container has the capability, and it does not reach the probe.
     let as_non_root_container = Some(ProcessPrivilegeInfo {
         effective_uid: 65532,
         cap_eff: Some(0),
         cap_bnd: Some(0x0000_0000_a804_25fb),
+        no_new_privs: true,
     });
     assert_eq!(
         describe_capture_tool_failure_for_privileges(
@@ -467,21 +470,20 @@ fn a_refused_interface_is_a_capability_to_add() {
         "The probe is not allowed to capture packets on eth0. Run it with the NET_RAW capability and as root (--user root with Docker, user: root with Docker Compose, or securityContext.runAsUser: 0 with Kubernetes), as the packet capture docs show. tcpdump said: eth0: You don't have permission to perform this capture on that device (socket: Operation not permitted)"
     );
 
-    // Non-root that ALREADY holds effective CAP_NET_RAW should not be told to switch to root.
-    let as_non_root_with_eff_cap = Some(ProcessPrivilegeInfo {
-        effective_uid: 65532,
-        cap_eff: Some(1_u64 << 13),
-        cap_bnd: Some(1_u64 << 13),
-    });
-    assert_eq!(
-        describe_capture_tool_failure_for_privileges(
-            stderr,
-            Some(1),
-            "eth0",
-            as_non_root_with_eff_cap
-        ),
-        "The probe is not allowed to capture packets on eth0. Run it with the NET_RAW capability, as the packet capture docs show. tcpdump said: eth0: You don't have permission to perform this capture on that device (socket: Operation not permitted)"
-    );
+    // A user other than root needs no root where it has the capability already, or where the
+    // capability alone is missing: the image hands it on to tcpdump.
+    for mask in [1_u64 << 13, 0] {
+        let not_held_back = Some(ProcessPrivilegeInfo {
+            effective_uid: 65532,
+            cap_eff: Some(mask),
+            cap_bnd: Some(mask),
+            no_new_privs: false,
+        });
+        assert_eq!(
+            describe_capture_tool_failure_for_privileges(stderr, Some(1), "eth0", not_held_back),
+            "The probe is not allowed to capture packets on eth0. Run it with the NET_RAW capability, as the packet capture docs show. tcpdump said: eth0: You don't have permission to perform this capture on that device (socket: Operation not permitted)"
+        );
+    }
 }
 
 #[test]
@@ -494,6 +496,7 @@ CapInh:\t0000000000000000
 CapPrm:\t0000000000000000
 CapEff:\t0000000000000000
 CapBnd:\t00000000a80425fb
+NoNewPrivs:\t1
 ";
     let parsed = parse_proc_status_privileges(container_non_root);
     assert_eq!(
@@ -502,9 +505,10 @@ CapBnd:\t00000000a80425fb
             effective_uid: 65532,
             cap_eff: Some(0),
             cap_bnd: Some(0x0000_0000_a804_25fb),
+            no_new_privs: true,
         })
     );
-    assert!(parsed.is_some_and(ProcessPrivilegeInfo::is_non_root_without_effective_net_raw));
+    assert!(parsed.is_some_and(ProcessPrivilegeInfo::is_net_raw_out_of_reach));
     assert!(parsed.is_some_and(ProcessPrivilegeInfo::has_bounding_net_raw));
     assert!(!parsed.is_some_and(ProcessPrivilegeInfo::has_effective_net_raw));
 
@@ -515,7 +519,7 @@ CapBnd:\t00000000a80425fb
 ";
     let parsed_root = parse_proc_status_privileges(container_root);
     assert!(parsed_root.is_some_and(ProcessPrivilegeInfo::has_effective_net_raw));
-    assert!(!parsed_root.is_some_and(ProcessPrivilegeInfo::is_non_root_without_effective_net_raw));
+    assert!(!parsed_root.is_some_and(ProcessPrivilegeInfo::is_net_raw_out_of_reach));
 
     assert_eq!(parse_proc_status_privileges("Name:\tonly-name\n"), None);
 }

@@ -817,19 +817,21 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 探测器无法发送原生 ICMP Ping，因此 Ping 监视器会回退到其他方式或失败。探测器需要 `NET_RAW` 能力，或者包含其用户的 `net.ipv4.ping_group_range`。
 
+See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 :::tabs
 @tab Docker Compose
 ```bash
 npm run logs -- probe-1
 ```
 
-OneUptime 的探测器 `probe-1` 和 `probe-2` 已被授予 `NET_RAW`。你自己运行的探测器：在它的 `docker run` 中添加 `--cap-add NET_RAW`，或在它的 Compose 服务中添加 `cap_add: [NET_RAW]`。
+OneUptime 的探测器 `probe-1` 和 `probe-2` 已被授予 `NET_RAW`。如果该结果提到 `no-new-privileges`，说明你的 Compose 文件比探测器的镜像旧：运行 `npm run update`，它会把两者更新到同一版本。你自己运行的探测器：在它的 `docker run` 中添加 `--cap-add NET_RAW`，或在它的 Compose 服务中添加 `cap_add: [NET_RAW]`。
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-chart 会为它的探测器授予 `NET_RAW`。去掉该能力的 Pod Security 准入级别或策略会让 Ping 无法工作：请为探测器的 Pod 允许它，或者在这些 Pod 的安全上下文中把 sysctl `net.ipv4.ping_group_range` 设为 `0 2147483647`。
+chart 会为它的探测器授予 `NET_RAW`，并把其 Pod 的 sysctl `net.ipv4.ping_group_range` 设为 `0 2147483647`，因此即使策略去掉了该能力，它们也能发送 Ping。如果探测器仍然无法发送 Ping，请在 Helm 值的 `probes.<name>.podSecurityContext.sysctls` 中加入这个 sysctl：在那里设置的列表会取代 chart 的列表。
 :::
 
 ### 探测器合成浏览器
