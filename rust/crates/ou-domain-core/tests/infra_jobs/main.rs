@@ -18,5 +18,6 @@ mod due_connection_reads;
 mod gone_connections;
 mod inventory_items;
 mod packet_capture;
+mod scans_of_other_sites;
 mod site_rollups;
 mod support;
