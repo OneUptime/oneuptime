@@ -42,6 +42,8 @@ pub mod scheduler;
 mod starts;
 pub mod summary;
 pub mod target;
+#[cfg(test)]
+pub(crate) mod whole_answers_tests;
 pub mod xml;
 
 use async_trait::async_trait;

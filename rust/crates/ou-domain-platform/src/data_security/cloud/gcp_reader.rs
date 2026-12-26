@@ -1628,9 +1628,10 @@ mod tests {
     use super::*;
     use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
     use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
+    use axum::body::Body;
     use axum::extract::{Path, Query, State};
     use axum::http::StatusCode;
-    use axum::response::IntoResponse;
+    use axum::response::{IntoResponse, Response};
     use axum::routing::{get, post};
     use axum::Router;
     use base64::Engine as _;
@@ -2049,6 +2050,19 @@ mod tests {
         );
     }
 
+    /// An answer whose connection ends after its first words.
+    fn half_an_answer() -> Response {
+        let words = futures::stream::unfold(0, |said| async move {
+            if said == 0 {
+                return Some((Ok(r#"{"assets": ["#), 1));
+            }
+            // What was said is on its way by then.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            (said == 1).then(|| (Err(std::io::Error::other("the connection ends")), 2))
+        });
+        Body::from_stream(words).into_response()
+    }
+
     #[tokio::test]
     async fn read_gcp_data_security_covers_org_search_pagination_policies_warnings_and_budget(
     ) -> TestResult {
@@ -2101,6 +2115,10 @@ mod tests {
                             .lock()
                             .map(|g| (g.assets_status, g.policy_status))
                             .unwrap_or((500, 500));
+                        let status = if ctype == "RESOURCE" { a_code } else { p_code };
+                        if status == 0 {
+                            return half_an_answer();
+                        }
                         if ctype == "RESOURCE" {
                             if a_code != 200 {
                                 return (
@@ -2269,7 +2287,35 @@ mod tests {
         assert!(!res_bad.complete);
         assert!(!res_bad.warnings.is_empty());
 
-        // 3. Exhausted budget
+        // 3. An answer that breaks off is not an empty one: no store is gone, and nobody is known
+        // to be let in by nothing.
+        let named = conn_settings(
+            json!({"projectIds": ["proj-one"]}),
+            json!({"serviceAccountKey": make_sa_json("proj-one")?}),
+        );
+        for (assets_status, policy_status, stores) in [(0, 200, 0), (200, 0, 3)] {
+            {
+                let mut g = st.lock().map_err(|_| "lock")?;
+                g.assets_status = assets_status;
+                g.policy_status = policy_status;
+            }
+            let options = GcpDataSecurityReadOptions {
+                connected_project_ids: vec![],
+                now: Utc::now(),
+                budget: None,
+            };
+            let read = read_gcp_data_security(&clouds, &named, options)
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            assert_eq!(read.stores.len(), stores);
+            assert_eq!(read.complete, assets_status != 0);
+            let told = read.warnings.join(" ");
+            assert!(told.contains("the connection broke off"), "{told}");
+            let bucket = read.stores.first();
+            assert!(bucket.is_none_or(|bucket| !bucket.unread_access.granted_via.is_empty()));
+        }
+
+        // 4. Exhausted budget
         let tiny_budget = ReadBudget::new(0, Duration::from_secs(60));
         let res_budget = read_gcp_data_security(
             &clouds,

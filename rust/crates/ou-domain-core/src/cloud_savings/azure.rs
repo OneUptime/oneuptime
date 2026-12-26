@@ -17,9 +17,9 @@
 //! names its subscriptions changes nothing outside them.
 
 use super::cloud::{
-    capitalized, final_snapshot_name, js_number, js_string, kept_text, number_json, scrub,
-    split_list, text_at, CloudError, ConnectionSettings, Endpoints, FailureKind, StepOutcome,
-    ACTION_TAG_KEY,
+    answer_to, capitalized, final_snapshot_name, js_number, js_string, json_answer, kept_text,
+    number_json, raw_answer_to, scrub, split_list, text_at, Answer, CloudError, ConnectionSettings,
+    Endpoints, FailureKind, RawAnswer, StepOutcome, ACTION_TAG_KEY,
 };
 use super::clouds::{needs, not_made, Clouds, Run, CANNOT_BE_UNDONE};
 use super::plan::{
@@ -167,7 +167,7 @@ pub async fn sign_in_for(
         utf8_percent_encode(&secret, NON_ALPHANUMERIC),
         utf8_percent_encode(scope, NON_ALPHANUMERIC),
     );
-    let response = clouds
+    let request = clouds
         .http
         .post(&url)
         .header(
@@ -175,12 +175,12 @@ pub async fn sign_in_for(
             "application/x-www-form-urlencoded",
         )
         .header(reqwest::header::ACCEPT, "application/json")
-        .body(form)
-        .send()
+        .body(form);
+    let Answer {
+        status, text: body, ..
+    } = answer_to(request)
         .await
         .map_err(|e| CloudError::unreachable("Microsoft Entra ID", "token request", &e))?;
-    let status = response.status().as_u16();
-    let body = response.text().await.unwrap_or_default();
     let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     if !(200..300).contains(&status) {
         let description = parsed
@@ -279,9 +279,8 @@ pub async fn arm_request(
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(payload.clone());
         }
-        let sent = req.send().await;
-        let response = match sent {
-            Ok(response) => response,
+        let answer = match answer_to(req).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if safe_to_repeat && attempt < clouds.attempts {
                     clouds.pause(attempt).await;
@@ -290,15 +289,9 @@ pub async fn arm_request(
                 return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
             }
         };
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
+        let Answer { status, text, .. } = answer;
         if (200..300).contains(&status) {
-            let parsed = if text.trim().is_empty() {
-                json!({})
-            } else {
-                serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}))
-            };
-            return Ok(parsed);
+            return json_answer(PROVIDER_TITLE, step, text.as_bytes());
         }
         if status != 412
             && (status == 429 || (matches!(status, 500 | 502 | 503 | 504) && safe_to_repeat))
@@ -466,8 +459,8 @@ async fn request(
         } else if method == Method::POST {
             builder = builder.body(Vec::<u8>::new());
         }
-        let response = match builder.send().await {
-            Ok(response) => response,
+        let answer = match answer_to(builder).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if attempt < clouds.attempts {
                     clouds.pause(attempt).await;
@@ -476,10 +469,9 @@ async fn request(
                 return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
             }
         };
-        let status = response.status().as_u16();
-        let text = response.text().await.unwrap_or_default();
+        let Answer { status, text, .. } = answer;
         if (200..300).contains(&status) {
-            return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
+            return json_answer(PROVIDER_TITLE, step, text.as_bytes());
         }
         if matches!(status, 429 | 500 | 502 | 503 | 504) && attempt < clouds.attempts {
             clouds.pause(attempt).await;
@@ -1227,7 +1219,7 @@ pub async fn send_azure_http(
     safe_to_repeat: bool,
 ) -> Result<Vec<u8>, CloudError> {
     let mut attempt = 0u32;
-    'retry: loop {
+    loop {
         attempt += 1;
         let mut builder = clouds.http.request(method.clone(), url).bearer_auth(token);
         for (name, value) in extra_headers {
@@ -1238,62 +1230,35 @@ pub async fn send_azure_http(
         } else if method == Method::POST {
             builder = builder.body(Vec::<u8>::new());
         }
-        let mut response = match builder.send().await {
-            Ok(response) => response,
+        let answer = match raw_answer_to(builder, max_body_bytes).await {
+            Ok(answer) => answer,
             Err(error) => {
                 if safe_to_repeat && attempt < clouds.attempts {
                     clouds.pause(attempt).await;
-                    continue 'retry;
+                    continue;
                 }
                 return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
             }
         };
-        let status = response.status().as_u16();
-        let retry_after = response
-            .headers()
+        let RawAnswer {
+            status,
+            headers,
+            bytes,
+        } = answer;
+        if (200..300).contains(&status) {
+            return Ok(bytes);
+        }
+        let retry_after = headers
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(std::time::Duration::from_secs);
-        if (200..300).contains(&status) {
-            return match max_body_bytes {
-                Some(limit) => {
-                    let mut out: Vec<u8> = Vec::new();
-                    while out.len() < limit {
-                        match response.chunk().await {
-                            Ok(Some(chunk)) => {
-                                let remaining = limit.saturating_sub(out.len());
-                                let take = chunk.len().min(remaining);
-                                out.extend_from_slice(&chunk[..take]);
-                                if take < chunk.len() {
-                                    break;
-                                }
-                            }
-                            Ok(None) => break,
-                            Err(error) => {
-                                if safe_to_repeat && attempt < clouds.attempts {
-                                    clouds.pause(attempt).await;
-                                    continue 'retry;
-                                }
-                                return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error));
-                            }
-                        }
-                    }
-                    Ok(out)
-                }
-                None => Ok(response
-                    .bytes()
-                    .await
-                    .map(|b| b.to_vec())
-                    .unwrap_or_default()),
-            };
-        }
-        let text = response.text().await.unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         let throttled = status == 429;
         let transient = matches!(status, 500 | 502 | 503 | 504 | 529);
         if (throttled || (transient && safe_to_repeat)) && attempt < clouds.attempts {
             clouds.pause_as_asked(attempt, retry_after).await;
-            continue 'retry;
+            continue;
         }
         let secrets = [secret, token];
         let error = CloudError::from_status(String::new(), status, scrub(&text, &secrets));
@@ -1347,7 +1312,7 @@ pub async fn send_azure_json(
         safe_to_repeat,
     )
     .await?;
-    Ok(serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    json_answer(PROVIDER_TITLE, step, &bytes)
 }
 
 /// Lists all Azure subscriptions visible to the app (`(subscriptionId, displayName, state)`).
@@ -2277,10 +2242,10 @@ mod tests {
         .await
         .is_ok());
         mock.push(StatusCode::OK, vec![], "not json");
-        assert!(
-            arm_request(&clouds, &settings, Method::GET, "/raw", None, None, "raw")
-                .await
-                .is_ok()
+        let raw = arm_request(&clouds, &settings, Method::GET, "/raw", None, None, "raw").await;
+        assert_eq!(
+            raw.map_err(|error| error.message),
+            Err("Azure raw returned a response that is not a JSON object.".to_string())
         );
         mock.push(StatusCode::SERVICE_UNAVAILABLE, vec![], "busy");
         mock.push(StatusCode::OK, vec![], r#"{"ok":true}"#);

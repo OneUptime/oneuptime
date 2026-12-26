@@ -27,7 +27,9 @@ use super::inventory::{
 };
 use crate::cloud_costs::records::ReadBudget;
 use crate::cloud_savings::azure::{explain_expired_secret, is_guid, sign_in};
-use crate::cloud_savings::cloud::{scrub, split_list, CloudError, ConnectionSettings, FailureKind};
+use crate::cloud_savings::cloud::{
+    answer_to, json_answer, scrub, split_list, Answer, CloudError, ConnectionSettings, FailureKind,
+};
 use crate::cloud_savings::clouds::Clouds;
 use ou_telemetry::discovery::cloud_monitored::{AzureResourceId, MonitoredResource};
 use ou_telemetry::pipelines::trim_js;
@@ -1355,25 +1357,23 @@ impl<'a> Arm<'a> {
                     .body(body.to_string()),
                 None => self.clouds.http.get(url),
             };
-            let response = match request
+            let request = request
                 .bearer_auth(&self.token)
-                .header(reqwest::header::ACCEPT, "application/json")
-                .send()
+                .header(reqwest::header::ACCEPT, "application/json");
+            let Answer {
+                status,
+                headers,
+                text,
+            } = answer_to(request)
                 .await
-            {
-                Ok(response) => response,
-                Err(error) => return Err(CloudError::unreachable(PROVIDER_TITLE, step, &error)),
-            };
-            let status = response.status().as_u16();
-            let retry_after = response
-                .headers()
+                .map_err(|error| CloudError::unreachable(PROVIDER_TITLE, step, &error))?;
+            let retry_after = headers
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.trim().parse::<u64>().ok())
                 .map(std::time::Duration::from_secs);
-            let text = response.text().await.unwrap_or_default();
             if (200..300).contains(&status) {
-                return Ok(serde_json::from_str(&text).unwrap_or(Value::Null));
+                return json_answer(PROVIDER_TITLE, step, text.as_bytes());
             }
             if matches!(status, 429 | 502 | 503 | 504 | 529) && attempt < self.clouds.attempts {
                 self.clouds.pause_as_asked(attempt, retry_after).await;
