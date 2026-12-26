@@ -74,7 +74,7 @@ impl InstallationHealthSource for NextCheck {
 /// What was sent, by whom.
 #[derive(Debug, Default)]
 struct Sent {
-    pushes: Vec<(String, String, String)>,
+    pushes: Vec<(String, String, String, String)>,
     emails: Vec<(String, String, String)>,
 }
 
@@ -84,11 +84,12 @@ struct KeptSenders(Mutex<Sent>);
 
 #[async_trait]
 impl ServerAlertSenders for KeptSenders {
-    async fn push(&self, title: &str, body: &str, click_action: &str) -> bool {
+    async fn push(&self, title: &str, body: &str, click_action: &str, tag: &str) -> bool {
         self.0.lock().await.pushes.push((
             title.to_string(),
             body.to_string(),
             click_action.to_string(),
+            tag.to_string(),
         ));
         false
     }
@@ -461,6 +462,7 @@ async fn master_admins_are_told_what_opened_and_what_cleared() -> TestResult {
     // A push first, which no device took; then each master admin's email.
     let pushes = std::mem::take(&mut senders.0.lock().await.pushes);
     assert_eq!(pushes.len(), 1);
+    let opened = pushes.first().map(|push| push.3.clone());
     // A finding with no page of its own opens OneUptime Health.
     assert_eq!(
         pushes.first().map(|push| push.2.as_str()),
@@ -499,6 +501,9 @@ async fn master_admins_are_told_what_opened_and_what_cleared() -> TestResult {
     }
     let later = cleared_at + Duration::minutes(6);
     assert_eq!(tell(&deps, &senders, later).await?, 1);
+    // In a browser the all-clear takes the place of what it says is over.
+    let pushes = std::mem::take(&mut senders.0.lock().await.pushes);
+    assert_eq!(pushes.first().map(|push| push.3.clone()), opened);
     let emails = senders.take_emails().await;
     let (_, subject, body) = emails.first().cloned().ok_or("an all-clear")?;
     assert_eq!(

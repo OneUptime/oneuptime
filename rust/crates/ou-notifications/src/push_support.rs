@@ -592,10 +592,6 @@ pub const DEFAULT_WEB_PUSH_ICON: &str = "/dashboard/assets/img/OneUptimePNG/1.pn
 /// (`PushNotificationUtil.DEFAULT_BADGE`).
 pub const DEFAULT_WEB_PUSH_BADGE: &str = "/dashboard/assets/img/OneUptimePNG/6.png";
 
-/// Default browser notification tag when no caller sets one
-/// (`PushNotificationService.sendWebPushNotification`).
-pub const DEFAULT_WEB_PUSH_TAG: &str = "oneuptime-notification";
-
 /// Input for sending one push notification to any `UserPush` device type.
 #[derive(Debug, Clone)]
 pub struct DevicePushMessage<'a> {
@@ -609,7 +605,9 @@ pub struct DevicePushMessage<'a> {
     pub volume: Option<f32>,
     pub category_id: Option<&'a str>,
     pub data: BTreeMap<String, String>,
-    /// Browser notification replacement tag (`PushNotificationMessage.tag`).
+    /// Browser notification replacement tag (`PushNotificationMessage.tag`): a browser puts the
+    /// push in the place of the last one with the same tag. Without one it is the title, so that
+    /// what is about something else keeps its place.
     pub tag: Option<&'a str>,
     /// Optional icon URL (`PushNotificationMessage.icon`, defaults to [`DEFAULT_WEB_PUSH_ICON`]).
     pub icon: Option<&'a str>,
@@ -715,10 +713,7 @@ async fn send_through_its_service(
                 .badge
                 .filter(|s| !s.is_empty())
                 .unwrap_or(DEFAULT_WEB_PUSH_BADGE);
-            let tag = msg
-                .tag
-                .filter(|s| !s.is_empty())
-                .unwrap_or(DEFAULT_WEB_PUSH_TAG);
+            let tag = msg.tag.filter(|s| !s.is_empty()).unwrap_or(msg.title);
             let mut payload = json!({
                 "title": msg.title,
                 "body": msg.body,
@@ -888,10 +883,7 @@ async fn send_unified_push_to_device(
         .badge
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_WEB_PUSH_BADGE);
-    let tag = msg
-        .tag
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_WEB_PUSH_TAG);
+    let tag = msg.tag.filter(|s| !s.is_empty()).unwrap_or(msg.title);
     let mut payload = json!({
         "title": msg.title,
         "body": msg.body,

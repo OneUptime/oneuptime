@@ -41,6 +41,7 @@ use crate::executors::owner_notifications::{build_whatsapp_payload, resolve_reso
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::owed_notices::{self, Notice, Telling};
+use crate::owner_words::PUSH_REQUIRE_INTERACTION_VAR;
 use crate::receiving_coverage::{ComesBack, ReceivingCoverage};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
@@ -371,6 +372,7 @@ async fn requests_to_owners(
         if !is_project_owners {
             set("isOwner", "true".to_string());
         }
+        vars.insert(PUSH_REQUIRE_INTERACTION_VAR.to_string(), Value::Bool(true));
         SendUserNotificationRequest {
             project_id,
             user_id,
