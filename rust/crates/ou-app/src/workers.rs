@@ -421,7 +421,11 @@ fn register_core_and_security_executors(
         deps,
         crate::data_observability_desk::watched_table_billing(env, &composition.database),
     );
-    ou_domain_security::register_executors(executors, deps);
+    ou_domain_security::register_executors_with_code_tasks(
+        executors,
+        deps,
+        Arc::clone(&shared.code_tasks),
+    );
     ou_domain_platform::data_security::ai::executor::register_executors_with_code_tasks(
         executors,
         deps,
