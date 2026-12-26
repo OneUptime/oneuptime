@@ -34637,6 +34637,7 @@
   "OneUptime's journald operators": "journald-operators van OneUptime",
   "OneUptime's memory limits": "Geheugenlimieten van OneUptime",
   "OneUptime's probes around the world. They check what is reachable from the internet.": "De sondes van OneUptime over de hele wereld. Ze controleren wat via internet bereikbaar is.",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "De sondes van OneUptime op internet voeren geen detectiescans uit. Kies een eigen sonde in het netwerk dat u wilt scannen.",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}.": "Metingen van OneUptime: CPU 95% van de tijd op of onder {{p95}}, nooit boven {{max}}.",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}, as its host {{host}} read it.": "Metingen van OneUptime: CPU 95% van de tijd op of onder {{p95}}, nooit boven {{max}}, geheugen hoogstens {{memory}}, gelezen door de host {{host}}.",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}.": "Metingen van OneUptime: CPU 95% van de tijd op of onder {{p95}}, nooit boven {{max}}, geheugen hoogstens {{memory}}.",

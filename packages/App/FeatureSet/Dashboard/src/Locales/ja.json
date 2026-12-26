@@ -34637,6 +34637,7 @@
   "OneUptime's journald operators": "OneUptime の journald オペレーター",
   "OneUptime's memory limits": "OneUptime のメモリ上限",
   "OneUptime's probes around the world. They check what is reachable from the internet.": "世界各地にある OneUptime のプローブです。インターネットから到達できるものをチェックします。",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "インターネット上の OneUptime のプローブは検出スキャンを実行しません。スキャンするネットワーク上にある自分のプローブを選択してください。",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}.": "OneUptime の読み取り値: CPU は 95% の時間で {{p95}} 以下、最大でも {{max}}。",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}, as its host {{host}} read it.": "OneUptime の読み取り値: CPU は 95% の時間で {{p95}} 以下、最大でも {{max}}、メモリは最大 {{memory}} (ホスト {{host}} の読み取り)。",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}.": "OneUptime の読み取り値: CPU は 95% の時間で {{p95}} 以下、最大でも {{max}}、メモリは最大 {{memory}}。",

@@ -76,6 +76,7 @@ import {
   SCAN_NO_PROBE_DESCRIPTION,
   getDefaultProbeId,
   getGroupedProbeDropdownOptions,
+  getProbesThatScan,
   hasProjectProbe,
 } from "../../Components/NetworkDevice/ProbeOptions";
 import {
@@ -316,9 +317,10 @@ const getDiscoveryScanFormFields: GetDiscoveryScanFormFieldsFunction = (
        * of existing scans. The Add Device form shares the helper now.
        */
       // The project's own probes first, under their heading.
-      dropdownOptions: getGroupedProbeDropdownOptions(probes, {
-        isOneUptimeCloud: BILLING_ENABLED,
-      }),
+      dropdownOptions: getGroupedProbeDropdownOptions(
+        getProbesThatScan(probes, { isOneUptimeCloud: BILLING_ENABLED }),
+        { isOneUptimeCloud: BILLING_ENABLED },
+      ),
       required: true,
       /*
        * The project's one custom probe, when it has exactly one: a question

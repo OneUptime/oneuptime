@@ -37,6 +37,7 @@ mod site_probe;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use discovery_scan_hooks::HOSTED_PROBE_RUNS_NO_SCAN;
 pub use discovery_scan_hooks::{
     parse_snmp_auth_protocol, parse_snmp_priv_protocol, parse_snmp_security_level,
     NetworkDiscoveryScanHooks, NetworkDiscoveryScanWakeProbeHooks,

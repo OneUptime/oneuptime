@@ -603,7 +603,7 @@ Fai clic su **Esamina i risultati** sulla scansione, scegli gli host da importar
 | Campo | Descrizione | Obbligatorio |
 | --- | --- | --- |
 | Destinazione della scansione | Gli indirizzi da scansionare, in [notazione CIDR o a intervalli di ottetti](#notazione-della-destinazione-della-scansione). | Sì |
-| Sonda | La sonda che esegue la scansione. Deve raggiungere l'intervallo direttamente. Un progetto con esattamente una sonda personalizzata parte da quella. Un progetto senza una sonda propria lo vede indicato, con **Aggiungi una sonda** accanto al campo. | Sì |
+| Sonda | La sonda che esegue la scansione. Deve raggiungere l'intervallo direttamente. Su OneUptime Cloud deve essere una sonda propria: le sonde di OneUptime su Internet non eseguono scansioni. Un progetto con esattamente una sonda personalizzata parte da quella. Un progetto senza una sonda propria lo vede indicato, con **Aggiungi una sonda** accanto al campo. | Sì |
 | Metodo di scansione | **ICMP (ping)** invia il ping a ogni indirizzo dell'intervallo ed elenca ciò che risponde, senza credenziali: una [scansione ICMP](#scansioni-icmp). **SNMP** invia anch'esso il ping, poi chiede a ogni host che risponde il nome e il produttore. Una nuova scansione parte da **ICMP (ping)**; **Modifica** lo cambia in seguito, e la scansione viene rieseguita. | Sì |
 | Credenziali da provare | Il secondo passaggio di una scansione SNMP: gli insiemi di credenziali da provare, in ordine. A ogni host si chiede con ciascun insieme finché uno risponde, quindi aggiungi un insieme per ogni gruppo di dispositivi che condividono versione e community o utente v3. **Aggiungi altre credenziali** ne aggiunge uno. | Quando il metodo è SNMP |
 

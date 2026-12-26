@@ -34637,6 +34637,7 @@
   "OneUptime's journald operators": "Operadores de journald de OneUptime",
   "OneUptime's memory limits": "Límites de memoria de OneUptime",
   "OneUptime's probes around the world. They check what is reachable from the internet.": "Las sondas de OneUptime por todo el mundo. Comprueban lo que se puede alcanzar desde Internet.",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "Las sondas de OneUptime en internet no ejecutan escaneos de descubrimiento. Elige una de tus propias sondas, en la red que quieres escanear.",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}.": "Lecturas de OneUptime: CPU en {{p95}} o menos el 95 % del tiempo, nunca por encima de {{max}}.",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}, as its host {{host}} read it.": "Lecturas de OneUptime: CPU en {{p95}} o menos el 95 % del tiempo, nunca por encima de {{max}}, memoria como máximo al {{memory}}, según su host {{host}}.",
   "OneUptime's readings: 95% of the time its CPU was at or under {{p95}}, and never above {{max}}; its memory peaked at {{memory}}.": "Lecturas de OneUptime: CPU en {{p95}} o menos el 95 % del tiempo, nunca por encima de {{max}}, memoria como máximo al {{memory}}.",

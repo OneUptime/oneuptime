@@ -1253,6 +1253,7 @@
   "People without an account": "जिनका खाता नहीं है",
   "Get one on their first sign-in": "पहली बार साइन इन करने पर खाता पाते हैं",
   "They join the projects attached to this provider. With none attached, they must be invited first.": "वे इस प्रदाता से संलग्न प्रोजेक्ट में शामिल होते हैं। कोई प्रोजेक्ट संलग्न न हो, तो उन्हें पहले आमंत्रित करना होगा।",
+  "OneUptime's probes on the internet do not run discovery scans. Pick one of your own probes, on the network you want to scan.": "इंटरनेट पर मौजूद OneUptime के प्रोब डिस्कवरी स्कैन नहीं चलाते। अपने किसी प्रोब को चुनें, जो उस नेटवर्क पर हो जिसे आप स्कैन करना चाहते हैं।",
   "Must be invited first": "पहले आमंत्रित होना ज़रूरी है",
   "They are turned away until someone invites them to a project.": "जब तक कोई उन्हें किसी प्रोजेक्ट में आमंत्रित न करे, उन्हें लौटा दिया जाता है।",
   "Connection": "कनेक्शन",
