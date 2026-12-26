@@ -48,6 +48,7 @@ mod named_series;
 mod nested_templates;
 mod network_device_logins;
 mod network_device_polls;
+mod one_address_at_two_sites;
 mod openstack_machines;
 mod openstack_parents;
 mod optics;

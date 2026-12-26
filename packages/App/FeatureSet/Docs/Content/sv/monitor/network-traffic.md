@@ -36,7 +36,7 @@ Varje sond kör en flödesinsamlare. Den lyssnar på tre UDP-portar, och varje p
 Sonden avkodar posterna, multiplicerar upp samplade värden igen med samplingsfrekvensen, summerar posterna för en konversation med några sekunders mellanrum och skickar dem till OneUptime. Varje post kopplas till en enhet utifrån adressen enheten skickar den från - för sFlow agentadressen i datagrammet:
 
 1. en enhet som sonden pollar vars värdnamn är den adressen (eller slås upp till den), eller som har den under **Övriga adresser** på sin **Inställningar**-sida;
-2. på din egen (anpassade) sond, vilken enhet som helst i projektet med adressen som värdnamn eller bland sina övriga adresser;
+2. på din egen (anpassade) sond, vilken enhet som helst i projektet med adressen som värdnamn eller bland sina övriga adresser (om platser numrerar sina nätverk likadant, bara en enhet på en plats där sonden pollar enheter eller är standardsond);
 3. annars sparas flödena på din egen sond för nätverkets Trafik-sida, under **Avsändare av flöden**, tills du anger vilken enhet de hör till. En global sond kastar dem.
 
 Flöden sparas i 30 dagar, och en sida visar högst 31 dagar.

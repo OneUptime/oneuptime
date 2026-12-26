@@ -96,7 +96,7 @@ Hver begivenhed har også:
 Alle sonder lytter efter syslog på port 5140, over UDP og over TCP. Over TCP er en besked en linje, eller den har sin længde foran, som RFC 6587 beskriver. Sonden videresender det, den hører, til OneUptime med få sekunders mellemrum, og OneUptime knytter hver besked til en enhed efter den adresse, den kom fra:
 
 1. en enhed, som sonden poller, hvis værtsnavn er den adresse (eller slås op til den), eller som har den under **Andre adresser** på sin **Indstillinger**-side;
-2. på din egen (brugerdefinerede) sonde en hvilken som helst enhed i projektet med den adresse, eller med det værtsnavn, beskeden bærer, når præcis én enhed har det navn;
+2. på din egen (brugerdefinerede) sonde en hvilken som helst enhed i projektet med den adresse (nummererer lokationer deres netværk ens, kun en enhed på en lokation, hvor sonden poller enheder eller er standardsonde), eller med det værtsnavn, beskeden bærer, når præcis én enhed har det navn;
 3. ellers gemmes beskeden på din egen sonde til netværkets Begivenheder-side under **Sender syslog eller SNMP-traps, endnu ikke en enhed**, indtil du siger, hvilken enhed den hører til. En global sonde smider den væk.
 
 En linje fra en ukendt adresse, som ikke har nogen syslog-prioritet og ikke er en begivenhed, regnes for støj og smides væk.
