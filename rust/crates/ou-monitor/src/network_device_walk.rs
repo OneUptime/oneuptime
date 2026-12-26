@@ -369,9 +369,6 @@ pub async fn process_network_device_poll(
                 new_walk_log: new_walk_log.as_ref(),
                 merged_table_snapshot: merged_table_snapshot.as_ref(),
                 merged_transceiver_snapshot: merged_transceiver_snapshot.as_ref(),
-                answers_a_refresh: refresh_asked.is_some_and(|asked_at| {
-                    last_polled.is_none_or(|polled_at| polled_at < asked_at)
-                }),
             },
             &mut result,
         )
@@ -388,6 +385,13 @@ pub async fn process_network_device_poll(
         }
         .record(pool)
         .await;
+        // The first poll since somebody asked to read the device again. The item takes all that
+        // the poll learned, so nothing of it is written after this.
+        let answers_a_refresh = refresh_asked
+            .is_some_and(|asked_at| last_polled.is_none_or(|polled_at| polled_at < asked_at));
+        if answers_a_refresh && result.inventory_updated {
+            copy_refreshed_device(pool, device_id).await;
+        }
     }
 
     // 6. The ports that a criteria names and this poll did not list are judged as well. Neither
@@ -552,8 +556,6 @@ struct NetworkDeviceInventorySyncInput<'a> {
     new_walk_log: Option<&'a Value>,
     merged_table_snapshot: Option<&'a Value>,
     merged_transceiver_snapshot: Option<&'a Value>,
-    /// The first poll since somebody asked to read the device again (`isFirstPollSinceRefresh`).
-    answers_a_refresh: bool,
 }
 
 /// When a device that says how long it has been up was started. It counts hundredths of a second
@@ -607,7 +609,6 @@ async fn sync_network_device_inventory(
         new_walk_log,
         merged_table_snapshot,
         merged_transceiver_snapshot,
-        answers_a_refresh,
     } = *input;
     let (interfaces_total, interfaces_up, interfaces_down) = iface_counts;
     let sys_info = snmp
@@ -790,10 +791,6 @@ async fn sync_network_device_inventory(
                     "The maker of network device {device_id} was not worked out again after its poll: {err}"
                 );
             }
-        }
-
-        if answers_a_refresh {
-            copy_refreshed_device(pool, device_id).await;
         }
 
         // 5. What is plugged into the device, and the MACs its ARP table teaches.
