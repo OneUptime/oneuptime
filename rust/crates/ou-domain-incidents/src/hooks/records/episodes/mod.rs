@@ -1072,13 +1072,10 @@ impl ModelHooks for EpisodeHooks {
             .state_written_by_update()
             .check_move(ctx, &mut update_by)
             .await?;
+        let names = self.episode.names();
+        let is_rule_input_written = writes_rule_input(&update_by.data, &names.severity_keys);
         let needs_rows = has_record_feed_update(&update_by.data)
-            || update_by.data.contains_key("incidentSeverityId")
-            || update_by.data.contains_key("alertSeverityId")
-            || update_by.data.contains_key("title")
-            || update_by.data.contains_key("description")
-            || update_by.data.contains_key("labels")
-            || update_by.data.contains_key("monitors")
+            || is_rule_input_written
             || update_by.data.contains_key("enableReminders");
         if needs_rows {
             let select = columns(&["_id", "projectId"]);
@@ -1086,6 +1083,11 @@ impl ModelHooks for EpisodeHooks {
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
+            if is_rule_input_written && self.postgres.is_some() {
+                queue_pages_with_update(&mut update_by, names.triggered_kind, &rows, |_, _| {
+                    Changed::Details
+                });
+            }
             let pairs: Vec<(String, String)> = rows
                 .iter()
                 .filter_map(|r| {
@@ -1158,17 +1160,9 @@ impl ModelHooks for EpisodeHooks {
             }
         }
 
-        let affects_rules = data.contains_key("incidentSeverityId")
-            || data.contains_key("alertSeverityId")
-            || data.contains_key("title")
-            || data.contains_key("description")
-            || data.contains_key("labels");
-        if affects_rules {
+        let names = self.episode.names();
+        if writes_rule_input(&on_update.update_by.data, &names.severity_keys) {
             if let Some(ref pool) = self.postgres {
-                let kind = match self.episode {
-                    EpisodeRecord::Incident => TriggeredRecordKind::IncidentEpisode,
-                    EpisodeRecord::Alert => TriggeredRecordKind::AlertEpisode,
-                };
                 for &rec_id in updated_ids {
                     let rec_id_str = rec_id.to_string();
                     let proj_str = carried_rows
@@ -1177,23 +1171,15 @@ impl ModelHooks for EpisodeHooks {
                         .map(|(_, p)| p.as_str())
                         .or(on_update.update_by.props.tenant_id.as_deref());
                     if let Some(proj_uuid) = proj_str.and_then(|s| Uuid::parse_str(s).ok()) {
-                        match reevaluate_waiting_runs_on_record_change_with_feed(
-                            pool,
-                            Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
-                            kind,
-                            proj_uuid,
-                            rec_id,
-                        )
-                        .await
-                        {
-                            Ok(started) => self.run_starter.start_in_background(started),
-                            Err(err) => tracing::error!(
-                                episode_id = %rec_id,
-                                project_id = %proj_uuid,
-                                error = %err,
-                                "Failed to re-evaluate waiting on-call runs on episode update"
-                            ),
-                        }
+                        let change = RecordChange {
+                            kind: names.triggered_kind,
+                            project_id: proj_uuid,
+                            record_id: rec_id,
+                            changed: Changed::Details,
+                        };
+                        let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                        page_for_update(feed, &self.run_starter, change, &on_update.update_by)
+                            .await;
                     }
                 }
             }

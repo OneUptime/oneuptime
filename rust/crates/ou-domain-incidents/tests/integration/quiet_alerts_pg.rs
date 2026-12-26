@@ -10,6 +10,7 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
 use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
@@ -144,7 +145,7 @@ impl Grouped {
                 ..PgServiceConfig::default()
             },
         ));
-        let worker = worker(&pool, &service, queue).await?;
+        let worker = worker(&pool, &service, queue, RunStarterRelay::default()).await?;
         Ok(Some(Self {
             _db: db,
             pool,
@@ -256,11 +257,13 @@ impl Grouped {
     }
 }
 
-/// The worker that takes the follow-up jobs of `pool`, as the server runs it.
+/// The worker that takes the follow-up jobs of `pool`, as the server runs it. `run_starter` pages
+/// the runs that a change of a record starts.
 pub(super) async fn worker(
     pool: &PgPool,
     service: &Arc<PgService>,
     queue: Arc<PgQueueBackend>,
+    run_starter: RunStarterRelay,
 ) -> TestResult<WorkerRuntime> {
     let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
     let cache = Arc::new(LocalCacheBackend::new(1_000));
@@ -281,12 +284,15 @@ pub(super) async fn worker(
         .map_err(|err| err.to_string())?;
     let deps = ExecutorDeps::new(pool.clone(), Arc::clone(service), cache)
         .with_env(env)
-        .with_on_call_policy_starter(Arc::new(FollowUpPaging::new(
-            pool.clone(),
-            Arc::clone(service),
-            RecordFeeds::default(),
-            OnCallRunFeedRelay::default(),
-        )));
+        .with_on_call_policy_starter(Arc::new(
+            FollowUpPaging::new(
+                pool.clone(),
+                Arc::clone(service),
+                RecordFeeds::default(),
+                OnCallRunFeedRelay::default(),
+            )
+            .with_run_starter(run_starter),
+        ));
     register_queue_consumers(&worker, &deps);
     Ok(worker)
 }

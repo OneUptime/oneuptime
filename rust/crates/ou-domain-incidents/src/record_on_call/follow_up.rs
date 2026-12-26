@@ -1,5 +1,7 @@
-//! The pages of a new record that its follow-up job starts, where the record's create did not.
+//! The pages of a new record, or of a change of one, that a job starts, where the server that wrote
+//! it did not.
 
+use super::changes::RecordChange;
 use super::quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
 use super::{
     schedule_on_call_policies_for_record, schedule_on_call_policies_of_reopened_episode,
@@ -12,20 +14,29 @@ use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::PgService;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_workers::RecordOnCallPolicyStarter;
+use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Starts the on-call policies of new incidents, alerts and episodes for `RecordCreatedFollowUp`.
+/// Starts the on-call policies of new incidents, alerts and episodes for `RecordCreatedFollowUp`,
+/// and those that a change of one starts for `RecordChangedPaging`.
 #[derive(Debug)]
 pub struct FollowUpPaging {
     pool: PgPool,
     service: Arc<PgService>,
     feeds: RecordFeeds,
     run_feed: OnCallRunFeedRelay,
+    run_starter: super::RunStarterRelay,
 }
 
 impl FollowUpPaging {
+    /// Has `run_starter` page the runs of a change at once.
+    pub fn with_run_starter(mut self, run_starter: super::RunStarterRelay) -> Self {
+        self.run_starter = run_starter;
+        self
+    }
+
     /// Pages for records of `pool`, writing in their feeds through `service` and `feeds`, and
     /// what becomes of their runs through `run_feed`.
     pub fn new(
@@ -39,6 +50,7 @@ impl FollowUpPaging {
             service,
             feeds,
             run_feed,
+            run_starter: super::RunStarterRelay::default(),
         }
     }
 
@@ -152,6 +164,21 @@ impl RecordOnCallPolicyStarter for FollowUpPaging {
     ) -> Result<(), String> {
         let alert = (project_id, alert_id);
         leave_paging_to_episode(&self.service, &self.feeds, &self.pool, alert, None)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    async fn page_for_change(&self, change: &Value) -> Result<(), String> {
+        let change: RecordChange =
+            serde_json::from_value(change.clone()).map_err(|err| err.to_string())?;
+        let feed = crate::paging_feed::PagingFeed::new(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+            self.feeds.dashboard_url.clone(),
+        )
+        .with_workspace_messaging(Arc::clone(&self.feeds.workspace_messaging));
+        change
+            .page(feed.deps(), &self.run_starter)
             .await
             .map_err(|err| err.to_string())
     }

@@ -133,6 +133,7 @@ impl UpdateToWrite<'_> {
             patch,
             m2m_replacements: self.m2m_replacements.clone(),
             list_changes: update_by.list_changes.clone(),
+            job: update_by.jobs.get(&row.id).cloned(),
             writes: (update_by.writes.iter())
                 .map(|writes| (row.id, Arc::clone(writes)))
                 .collect(),
@@ -1117,6 +1118,7 @@ impl PgService {
                 branches,
                 hard_delete,
                 props: props.clone(),
+                jobs: delete_by.jobs.clone(),
             })
             .await;
         let affected = match deleted {
@@ -1596,6 +1598,7 @@ impl PgService {
                 patch,
                 m2m_replacements: Default::default(),
                 list_changes: None,
+                job: None,
                 writes: Vec::new(),
                 props,
             })
