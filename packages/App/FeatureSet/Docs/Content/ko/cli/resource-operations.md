@@ -114,6 +114,8 @@ oneuptime incident get 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 
 표는 레코드의 필드마다 한 행을 보여 주며, 각 값은 60자에서 잘립니다. `-o json`은 값을 자르지 않고 보여 줍니다. 키가 읽을 수 있는 레코드를 가리키지 않는 ID에는 `Not found`가 돌아오고, 명령은 종료 코드 `3`으로 끝납니다.
 
+Secret fields are left out, as in a list. To read one, name it: `oneuptime llm-provider get <id> --fields name,apiKey`.
+
 ## 레코드 만들기
 
 ```bash

@@ -114,6 +114,8 @@ oneuptime incident get 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11
 
 表格為記錄的每個欄位顯示一列，每個值在 60 個字元處截斷；`-o json` 顯示完整的值。如果 ID 指向的不是你的金鑰可讀取的記錄，會傳回 `Not found`，命令以結束代碼 `3` 結束。
 
+Secret fields are left out, as in a list. To read one, name it: `oneuptime llm-provider get <id> --fields name,apiKey`.
+
 ## 建立記錄
 
 ```bash
