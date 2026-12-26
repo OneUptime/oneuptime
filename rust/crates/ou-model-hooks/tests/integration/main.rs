@@ -54,6 +54,7 @@ mod service_reference_hooks;
 mod settings_change_log;
 mod state_guards;
 mod state_list_hooks;
+mod status_page_group_subscribers;
 mod status_page_lists;
 mod status_page_reports;
 mod status_page_subscribers;
