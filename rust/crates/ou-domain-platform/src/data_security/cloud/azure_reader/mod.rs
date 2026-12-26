@@ -39,7 +39,6 @@ pub(super) const ROLE_ASSIGNMENTS_API_VERSION: &str = "2022-04-01";
 
 /// Most stores per read whose per-store ARM details are fetched (`AZURE_MAX_DETAILED_STORES`).
 pub const AZURE_MAX_DETAILED_STORES: usize = 1000;
-pub(super) const MAX_ACCESS_ENTRIES: usize = 500;
 pub(super) const MAX_NAMED_CONTAINERS: usize = 10;
 pub(super) const MAX_PUBLIC_CONTAINER_ENTRIES: usize = 20;
 pub(super) const MAX_WARNING_PLACES: usize = 5;
@@ -305,6 +304,13 @@ pub(super) struct AzureCosmosRoleAssignment {
     pub(super) scope: String,
 }
 
+/// What a list of Azure's holds: all of it only when `is_whole`, as a read follows a long list
+/// only so far.
+pub(super) struct Listed<T> {
+    pub(super) items: Vec<T>,
+    pub(super) is_whole: bool,
+}
+
 pub(super) struct AzureStoreDraft {
     pub(super) resource_type: String,
     pub(super) row: Map<String, Value>,
@@ -314,8 +320,10 @@ pub(super) struct AzureStoreDraft {
     pub(super) read: CloudStoreRead,
     pub(super) server: Option<Map<String, Value>>,
     pub(super) server_key: Option<String>,
-    pub(super) containers: Option<Option<Vec<AzureContainer>>>,
-    pub(super) cosmos_roles: Option<Option<Vec<AzureCosmosRoleAssignment>>>,
+    /// A storage account's containers; none when they were not read.
+    pub(super) containers: Option<Listed<AzureContainer>>,
+    /// Who a Cosmos DB account gave its data roles to; none when that was not read.
+    pub(super) cosmos_roles: Option<Listed<AzureCosmosRoleAssignment>>,
 }
 
 #[derive(Debug)]
@@ -581,7 +589,7 @@ impl<'a> ArmClient<'a> {
         &self,
         first_url: String,
         step: &str,
-    ) -> Result<(Vec<Map<String, Value>>, bool), CallErr> {
+    ) -> Result<Listed<Map<String, Value>>, CallErr> {
         let host_of = |raw: &str| {
             reqwest::Url::parse(raw).ok().and_then(|u| {
                 u.host_str()
@@ -601,11 +609,16 @@ impl<'a> ArmClient<'a> {
                 }
             }
             let next = text_at(body.get("nextLink"));
-            if next.is_empty() || next == url || host_of(&next) != expected_host {
-                return Ok((items, true));
+            let is_whole = next.is_empty();
+            // What follows elsewhere, or where this came from, is not asked for.
+            if is_whole || next == url || host_of(&next) != expected_host {
+                return Ok(Listed { items, is_whole });
             }
             url = next;
         }
-        Ok((items, false))
+        Ok(Listed {
+            items,
+            is_whole: false,
+        })
     }
 }

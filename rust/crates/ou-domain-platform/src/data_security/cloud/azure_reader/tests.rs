@@ -850,6 +850,16 @@ async fn read_azure_data_security_covers_all_store_types_rbac_external_shares_er
         .stores
         .iter()
         .any(|s| s.posture.get("readWarnings").is_some()));
+    let sa = res_warn
+        .stores
+        .iter()
+        .find(|s| s.name == "acct01")
+        .ok_or("missing acct01")?;
+    assert_eq!(sa.posture.get("publicRead"), Some(&Value::Null));
+    assert_eq!(
+        sa.unread_access.granted_via,
+        ["Anonymous access: ", "Role assignment: "]
+    );
 
     // 3. Resource Graph 403 -> early incomplete return with warning
     {

@@ -35,7 +35,7 @@ use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermis
 use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_platform::data_security::access::{
-    sync_read_access, sync_traced_access, AccessEntry, TracedUse,
+    sync_read_access, sync_traced_access, AccessEntry, FoundAccess, TracedUse,
 };
 use ou_domain_platform::data_security::actions::findings::{
     check_judge_finding, check_scrub_finding, execute_judge_finding, prepare_judge_finding,
@@ -1215,8 +1215,10 @@ async fn actions_runner_jobs_access_traced_cloud_scan_reader_flow_and_audit_turn
         last_used_at: Some(t0),
         is_unused: false,
     };
-    sync_read_access(&platform.pool, project_id, &[(s1, vec![entry.clone()])], t0).await;
-    sync_read_access(&platform.pool, project_id, &[(s1, vec![entry])], now).await;
+    for (found, at) in [(vec![entry.clone()], t0), (vec![entry], now)] {
+        let found = FoundAccess::whole(s1, found);
+        sync_read_access(&platform.pool, project_id, &[found], at).await;
+    }
 
     // 4. cloud/runner.rs: account-scoped DataSecurityScan (`last_reads_since` lines 245-258)
     let conn_id = Uuid::new_v4();

@@ -2,13 +2,26 @@
 //! `Types/DataSecurity/DataStorePosture.ts` at `9d77202ce4e`).
 //!
 //! Every fact is three-valued: `true` and `false` are what the cloud said, `null` that the
-//! reader could not tell, and a fact that is absent does not apply to the store's kind.
+//! reader could not tell, and a fact that is absent does not apply to the store's kind. A list
+//! is the same: what is on it, `null` when that could not be read, absent for a kind without it.
 
 use super::kinds::{exposure_check_of, ExposureCheck};
 use serde_json::{Map, Value};
 
 /// The fact that lists a database's own manual snapshots, by id.
 pub const SNAPSHOT_IDS_FACT: &str = "snapshotIds";
+
+/// The facts the reader saw only a part of, by key: what they say is so, and there may be more.
+pub const READ_IN_PART: &str = "factsReadInPart";
+
+/// Named in [`READ_IN_PART`] when the grants read with the posture may not be all there are.
+pub const ACCESS: &str = "access";
+
+/// Named in [`READ_IN_PART`] when it could not be read when an identity of `principal_type` last
+/// used its access.
+pub fn access_uses_of(principal_type: &str) -> String {
+    format!("accessUsesOf{principal_type}")
+}
 
 /// A fact of a store's posture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,20 +66,23 @@ impl Posture {
             .filter(|text| !text.is_empty())
     }
 
-    /// The texts under `key`; none when the fact is absent.
+    /// The texts under `key`; none when the fact is absent, or could not be read.
     pub fn list(&self, key: &str) -> Option<Vec<String>> {
-        self.0.get(key).map(|value| {
-            value
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default()
+        self.0.get(key).and_then(Value::as_array).map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
         })
+    }
+
+    /// Whether what the posture says of `key` is all there is: it was read, and not only in part.
+    pub fn is_whole(&self, key: &str) -> bool {
+        !self.is_null(key)
+            && self
+                .list(READ_IN_PART)
+                .is_none_or(|keys| !keys.iter().any(|in_part| in_part == key))
     }
 
     /// The number under `key`, when there is one.
@@ -141,13 +157,17 @@ pub fn exposure_of(posture: &Posture, kind: Option<&str>) -> &'static str {
     if is("publicNetworkAccess") || is("openToAllAddresses") {
         return exposure::INTERNET_REACHABLE;
     }
-    // Private only when nothing that decides it is missing: the policy side unless public
-    // access is blocked outright, the network side unless public network access is off.
+    // Private only when nothing that decides it is missing: whom it is shared with, the policy
+    // side unless public access is blocked outright, the network side unless public network
+    // access is off.
+    let sharing_unknown = ["sharedWithExternal", "snapshotSharedWith", "snapshotPublic"]
+        .iter()
+        .any(|key| posture.is_null(key));
     let policy_unknown = (posture.is_null("publicRead") || posture.is_null("publicWrite"))
         && posture.fact("blockPublicAccess") != Fact::Is(true);
     let network_unknown = posture.fact("publicNetworkAccess") != Fact::Is(false)
         && (posture.is_null("publicNetworkAccess") || posture.is_null("openToAllAddresses"));
-    if policy_unknown || network_unknown {
+    if sharing_unknown || policy_unknown || network_unknown {
         exposure::UNKNOWN
     } else {
         exposure::PRIVATE
@@ -220,6 +240,22 @@ mod tests {
             ),
             exposure::PRIVATE
         );
+        // Whom it is shared with could not be read: not private, even with public access blocked.
+        for unread in ["sharedWithExternal", "snapshotSharedWith", "snapshotPublic"] {
+            let mut facts = json!({
+                "readAt": at, "publicRead": false, "publicWrite": false, "blockPublicAccess": true
+            });
+            assert_eq!(
+                exposed(facts.clone(), kind::AWS_S3_BUCKET),
+                exposure::PRIVATE
+            );
+            facts[unread] = json!(null);
+            assert_eq!(
+                exposed(facts, kind::AWS_S3_BUCKET),
+                exposure::UNKNOWN,
+                "{unread}"
+            );
+        }
         assert_eq!(
             exposed(json!({}), kind::AWS_S3_BUCKET),
             exposure::NOT_CHECKED
@@ -240,6 +276,24 @@ mod tests {
         assert!((tls_version_number("TLS1_2") - 1.2).abs() < 1e-9);
         assert!((tls_version_number("1.0") - 1.0).abs() < 1e-9);
         assert!(tls_version_number("tls") < 1e-9);
+    }
+
+    #[test]
+    fn a_list_is_three_valued_and_may_be_read_in_part() {
+        let posture = Posture::of(Some(&json!({
+            "none": [], "unread": null, "some": ["eu-west-1"], "factsReadInPart": ["some", ACCESS]
+        })));
+        assert_eq!(posture.list("none"), Some(Vec::new()));
+        assert_eq!(posture.list("unread"), None);
+        assert_eq!(posture.fact("unread"), Fact::Unknown);
+        assert_eq!(posture.list("absent"), None);
+        assert_eq!(posture.fact("absent"), Fact::Absent);
+        for whole in ["none", "absent", access_uses_of("User").as_str()] {
+            assert!(posture.is_whole(whole), "{whole}");
+        }
+        for not_whole in ["unread", "some", ACCESS] {
+            assert!(!posture.is_whole(not_whole), "{not_whole}");
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use crate::support::{at, texts, Harness, TestResult};
 use chrono::Utc;
-use ou_domain_platform::data_security::access::AccessEntry;
+use ou_domain_platform::data_security::access::{AccessEntry, UnreadAccess};
 use ou_domain_platform::data_security::discovery::{
     discover_project, record_cloud_reads, CloudStoreRead, DiscoveryResult,
 };
@@ -309,12 +309,13 @@ async fn a_cloud_read_writes_the_posture_and_who_can_reach_each_store() -> TestR
         name: "invoices".to_string(),
         account_number: "111122223333".to_string(),
         region: Some("us-east-1".to_string()),
-        tags: Map::new(),
+        tags: Some(Map::new()),
         posture: Map::from_iter([
             ("publicRead".to_string(), json!(public)),
             ("readAt".to_string(), json!("2026-12-17T07:59:00.000Z")),
         ]),
         access: readers.iter().map(|principal| reader(principal)).collect(),
+        unread_access: UnreadAccess::default(),
         size_in_bytes: Some(5_000_000_000),
         object_count: Some(12),
         last_activity_at: None,
@@ -371,6 +372,90 @@ async fn a_cloud_read_writes_the_posture_and_who_can_reach_each_store() -> TestR
         .await?
         .iter()
         .any(|(name, _)| name == "DataSecurity:EvaluateProject"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_read_that_could_not_tell_keeps_what_is_known_of_a_store() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let connection = Uuid::new_v4();
+    h.run(&[&format!(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "isEnabled")
+           VALUES ('{connection}', 1, '{{project}}', 'AWS', 'aws', '', true)"#
+    )])
+    .await?;
+    let reader = |principal: &str, granted_via: &str, is_unused: bool| AccessEntry {
+        principal: principal.to_string(),
+        principal_type: "Role".to_string(),
+        access_level: "Read".to_string(),
+        granted_via: granted_via.to_string(),
+        is_unused,
+        ..AccessEntry::default()
+    };
+    let read = |access: Vec<AccessEntry>| CloudStoreRead {
+        kind: kind::AWS_S3_BUCKET,
+        provider_resource_id: "arn:aws:s3:::invoices".to_string(),
+        name: "invoices".to_string(),
+        account_number: "111122223333".to_string(),
+        region: Some("eu-west-1".to_string()),
+        tags: Some(Map::from_iter([("env".to_string(), json!("production"))])),
+        posture: Map::from_iter([("publicRead".to_string(), json!(false))]),
+        access,
+        unread_access: UnreadAccess::default(),
+        size_in_bytes: None,
+        object_count: None,
+        last_activity_at: None,
+    };
+    let record = async |read: CloudStoreRead, day: &str| {
+        record_cloud_reads(&h.deps, h.project, connection, "aws", &[read], at(day)).await
+    };
+    const STORE: &str = r#"SELECT "region", "cloudTags", "environment" FROM "DataStore""#;
+    const READERS: &str = r#"SELECT concat_ws(' ', "principal", "isUnused") AS "reader"
+        FROM "DataStoreAccess" WHERE "deletedAt" IS NULL ORDER BY "principal""#;
+    let known = vec![
+        reader("role/app", "Bucket policy", false),
+        reader("role/old", "IAM policy ReadAll", true),
+        reader("role/web", "IAM policy ReadAll", false),
+    ];
+    record(read(known), "2026-12-01T08:00:00Z").await?;
+    let store = h.read(STORE).await?;
+    assert_eq!(store[0]["region"], "eu-west-1");
+    assert_eq!(store[0]["environment"], "Production");
+    let readers = h.read(READERS).await?;
+    assert_eq!(
+        texts(&readers, "reader"),
+        ["role/app f", "role/old t", "role/web f"]
+    );
+
+    // Neither where it is, nor its tags, nor what IAM grants could be read.
+    let unread = || {
+        let mut unread = read(vec![reader("role/app", "Bucket policy", false)]);
+        unread.region = None;
+        unread.tags = None;
+        unread.unread_access.add(&["IAM policy "]);
+        unread
+    };
+    record(unread(), "2026-12-02T08:00:00Z").await?;
+    assert_eq!(h.read(STORE).await?, store);
+    assert_eq!(h.read(READERS).await?, readers);
+    let posture = h.read(r#"SELECT "posture" FROM "DataStore""#).await?;
+    assert_eq!(
+        posture[0]["posture"]["factsReadInPart"],
+        json!(["access"]),
+        "{posture:?}"
+    );
+
+    // Nobody has seen those grants for a month: they are no longer taken for so.
+    record(unread(), "2027-01-02T08:00:00Z").await?;
+    assert_eq!(texts(&h.read(READERS).await?, "reader"), ["role/app f"]);
+
+    // A read of everything that finds one reader says that there is one.
+    let app = reader("role/app", "Bucket policy", false);
+    record(read(vec![app]), "2027-01-03T08:00:00Z").await?;
+    let posture = h.read(r#"SELECT "posture" FROM "DataStore""#).await?;
+    assert_eq!(posture[0]["posture"].get("factsReadInPart"), None);
     Ok(())
 }
 
