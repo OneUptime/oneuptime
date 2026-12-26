@@ -27,6 +27,7 @@ use ou_db_pg::table_permission::{
 use ou_db_pg::{
     find_table, operational_wildcard_for, DatabaseRequestType, DbError, HeldPermissions,
     InteractionProps, PlanType, RbacEngine, UserType, OPERATIONAL_RESOURCE_WILDCARDS,
+    READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use ou_schema_ir::find_ch_table;
 use ou_wire::ExceptionCode;
@@ -53,9 +54,6 @@ pub const PROJECT_NOT_FOUND_IN_REQUEST: &str = "Project not found in request";
 /// of a caller who is not of the project.
 pub const NOT_AUTHORIZED_FOR_PROJECT: &str =
     "You are not authorized to access this project's data.";
-
-/// `DatabaseCommonInteractionPropsUtil.READ_ONLY_CREDENTIAL_MESSAGE`.
-pub const READ_ONLY_CREDENTIAL: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
 
 /// `PermissionHelper.getTitle` of the permissions the models a route checks
 /// with `assertCanReadTable` or `assertCanCreateTable` accept: what a
@@ -577,7 +575,7 @@ impl Check {
             }
             Self::CanWrite => {
                 if props.is_read_only_credential && !props.is_root {
-                    return Err(not_authorized(READ_ONLY_CREDENTIAL));
+                    return Err(not_authorized(READ_ONLY_CREDENTIAL_MESSAGE));
                 }
                 Ok(())
             }

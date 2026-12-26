@@ -20,7 +20,6 @@ use super::suggestion::Subject;
 use super::DEFAULT_PRODUCT_NAME;
 use crate::hooks::table;
 use crate::pipelines::holds_any_permission;
-use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 
 /// The permissions that start runbook executions, and so decide about fixes
 /// (`RUNBOOK_RUN_PERMISSIONS`).
@@ -182,9 +181,7 @@ impl Person<'_> {
         id: Uuid,
         subject: Option<Subject>,
     ) -> Result<(), DbError> {
-        if self.props.is_read_only_credential {
-            return Err(DbError::Forbidden(READ_ONLY_CREDENTIAL_MESSAGE.to_string()));
-        }
+        self.props.assert_credential_can_write()?;
         let props = self.props_in(project_id);
         let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
         let fixes = table("AutoRemediationSuggestion")?;
@@ -244,9 +241,7 @@ impl Person<'_> {
         project_id: Uuid,
         plan: &CommandPlan,
     ) -> Result<(), DbError> {
-        if self.props.is_read_only_credential {
-            return Err(DbError::Forbidden(READ_ONLY_CREDENTIAL_MESSAGE.to_string()));
-        }
+        self.props.assert_credential_can_write()?;
         let props = self.props_in(project_id);
         let mut asked: HashSet<(&str, Uuid)> = HashSet::new();
         for command in &plan.commands {

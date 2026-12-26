@@ -11,6 +11,15 @@ use std::collections::HashMap;
 use thiserror::Error;
 use uuid::Uuid;
 
+/// What a connection that may only read is told of a change
+/// (`DatabaseCommonInteractionPropsUtil.READ_ONLY_CREDENTIAL_MESSAGE`): only an MCP client is
+/// ever connected that way.
+pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+
+/// What somebody is told whose project asks for single sign-on, and who signed in another way
+/// (`SsoAuthorizationException`): the Dashboard offers the single sign-on by it.
+pub const SSO_REQUIRED_MESSAGE: &str = "SSO Authorization Required";
+
 /// CRUD operation kind evaluated by the permission and query layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DatabaseRequestType {
@@ -595,6 +604,28 @@ impl InteractionProps {
         self.user_tenant_access_permission
             .get(&lower)
             .or_else(|| self.user_tenant_access_permission.get(tenant_id))
+    }
+
+    /// Refuses a change by a connection that may only read, whoever is connected; OneUptime's own
+    /// writes pass (`assertCredentialCanWrite`).
+    pub fn assert_credential_can_write(&self) -> Result<(), DbError> {
+        if self.is_read_only_credential && !self.is_root {
+            return Err(DbError::NotAuthorized(
+                READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses somebody who has yet to sign in with the single sign-on `tenant_id` asks for. A
+    /// request that names one project is refused before it reaches its route; this is for one
+    /// across projects.
+    pub fn assert_sso_signed_in(&self, tenant_id: &str) -> Result<(), DbError> {
+        let access = self.tenant_access(tenant_id);
+        if access.is_some_and(|access| access.is_sso_sign_in_awaited) {
+            return Err(DbError::SsoRequired(SSO_REQUIRED_MESSAGE.to_string()));
+        }
+        Ok(())
     }
 
     /// Returns a cloned `InteractionProps` pinned to a single tenant (for multi-tenant fan-out),

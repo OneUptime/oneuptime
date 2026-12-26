@@ -50,7 +50,6 @@ use crate::pipelines::{AiState, INVESTIGATION_FIXES_NOT_WIRED_MESSAGE};
 use crate::unified_approval::{
     private_record_refusal, reaches_private_record, ApprovalContext, ApprovalError,
 };
-use crate::AiError;
 
 /// What opening a fix pull request is called when a private record refuses it
 /// (`OPEN_CODE_FIX_PULL_REQUEST_ACTION`).
@@ -190,9 +189,9 @@ pub async fn investigation_create_fix_task(
     }
     // The repositories it may be opened in are the person's own in the record's project.
     if project_id != viewer.tenant {
-        return Err(CardError::Ai(AiError::Forbidden(
+        return Err(CardError::NotAuthorized(
             "You are not authorized to access this project's data.".to_string(),
-        )));
+        ));
     }
     let run_id = create_fix_task(
         fixes,
@@ -537,6 +536,7 @@ pub async fn investigation_create_profile_fix_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AiError;
 
     fn body(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap_or_default()

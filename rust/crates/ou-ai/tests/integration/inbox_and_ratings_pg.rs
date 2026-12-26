@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use axum::response::IntoResponse as _;
 use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
@@ -1005,7 +1006,7 @@ async fn ask_ai_ratings_count_the_projects_thumbs_and_what_rated_down_answers_dr
 }
 
 /// Regression test for `#16359` (`R2-T5-02`): `POST /api/unified-approval/decide` must reject
-/// read-only credentials (`mcp:read` delegation tokens with `ProjectOwner`) with 403 Forbidden
+/// read-only credentials (`mcp:read` delegation tokens with `ProjectOwner`) with 422
 /// without altering the suggestion in PostgreSQL, `Person::assert_may_decide` must reject
 /// read-only credentials, and `authenticated_member_context` / approval routes must reject
 /// `is_sso_sign_in_awaited == true`.
@@ -1042,7 +1043,7 @@ async fn unified_approval_rejects_read_only_credential_and_sso_awaited() -> Test
         .await?;
     assert_eq!(pending_resp.status(), StatusCode::OK);
 
-    // Deciding (Approve or Dismiss) with a read-only credential MUST fail with 403 Forbidden.
+    // Deciding (Approve or Dismiss) with a read-only credential MUST fail with 422.
     for action in ["Approve", "Dismiss"] {
         let body = json!({
             "engine": "AutoRemediation",
@@ -1065,8 +1066,8 @@ async fn unified_approval_rejects_read_only_credential_and_sso_awaited() -> Test
             .await?;
         assert_eq!(
             resp.status(),
-            StatusCode::FORBIDDEN,
-            "read-only credential must be denied 403 on decide ({action})"
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "read-only credential must be denied 422 on decide ({action})"
         );
     }
     let status_after: String =
@@ -1102,7 +1103,7 @@ async fn unified_approval_rejects_read_only_credential_and_sso_awaited() -> Test
         .assert_may_decide(Decision::Approve, h.project, fix, None)
         .await;
     assert!(
-        matches!(direct_res, Err(DbError::Forbidden(_))),
+        matches!(direct_res, Err(DbError::NotAuthorized(_))),
         "Person::assert_may_decide must forbid read-only credentials: {direct_res:?}"
     );
 
@@ -1117,8 +1118,10 @@ async fn unified_approval_rejects_read_only_credential_and_sso_awaited() -> Test
         },
     );
     let sso_res = authenticated_member_context(&sso_props, Utc::now());
-    assert!(
-        sso_res.is_err(),
+    let refused = sso_res.err().ok_or("somebody awaited to sign in passed")?;
+    assert_eq!(
+        refused.into_response().status(),
+        StatusCode::NOT_ACCEPTABLE,
         "authenticated_member_context must reject callers with is_sso_sign_in_awaited=true"
     );
 
@@ -1161,10 +1164,10 @@ async fn unified_approval_rejects_read_only_credential_and_sso_awaited() -> Test
                 ))?,
         )
         .await?;
-    assert!(
-        sso_decide.status().is_client_error(),
-        "SSO-awaited caller must be denied on unified-approval/decide: {}",
-        sso_decide.status()
+    assert_eq!(
+        sso_decide.status(),
+        StatusCode::NOT_ACCEPTABLE,
+        "SSO-awaited caller must be denied on unified-approval/decide"
     );
     Ok(())
 }

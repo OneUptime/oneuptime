@@ -285,7 +285,7 @@ async fn a_fix_of_commands_is_approved_only_by_who_may_change_their_cluster() ->
         ])
         .await?;
     let (status, answer) = server.press("approve", fix, &runs_runbooks).await?;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     assert_eq!(
         answer["message"],
         json!("You do not have permission to edit Kubernetes cluster \"production\", so you cannot approve an AI plan that changes it. Ask someone who may edit the cluster to approve it, or dismiss the suggestion.")
@@ -736,7 +736,7 @@ async fn who_may_start_no_runbook_decides_about_no_fix() -> TestResult {
         ),
     ] {
         let (status, answer) = server.press(what, fix, &member).await?;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
         assert_eq!(answer["message"], json!(refusal));
     }
     assert_eq!(world.fix(fix).await?["status"], json!("Suggested"));
@@ -846,7 +846,7 @@ async fn a_fix_is_approved_on_its_card_only_by_who_may_run_its_runbook() -> Test
     let (status, answer) = server.press("approve", fixes.search, &member).await?;
     assert_eq!(
         (status, &answer["message"]),
-        (StatusCode::FORBIDDEN, &json!(RUN_REFUSED))
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!(RUN_REFUSED))
     );
     let (status, answer) = server.press("approve", fixes.payments, &member).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -1299,7 +1299,7 @@ async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> 
     assert_eq!(
         (status, answer["message"].clone()),
         (
-            StatusCode::FORBIDDEN,
+            StatusCode::UNPROCESSABLE_ENTITY,
             json!("You need permission to page on-call policies to page now.")
         )
     );

@@ -37,7 +37,6 @@ pub use pages::ApprovalPage;
 use crate::api::AUTHENTICATION_REQUIRED_MESSAGE;
 use crate::daily_limits::to_iso_string;
 use crate::pipelines::{authenticate_user, AiState};
-use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 use crate::AiError;
 
 /// `GET`, under `/api`: the approvals waiting in the caller's project, options in the query.
@@ -1478,11 +1477,7 @@ impl UnifiedApprovalState {
         source_record_id: &str,
         request: &UnifiedApprovalDecisionRequest,
     ) -> Result<UnifiedApprovalDecisionResult, ApprovalError> {
-        if context.props.is_read_only_credential {
-            return Err(ApprovalError::Ai(AiError::Forbidden(
-                READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
-            )));
-        }
+        context.props.assert_credential_can_write()?;
         let source = self.source(engine).ok_or_else(|| {
             ApprovalError::bad_data(format!(
                 "Approval engine \"{engine}\" is not enabled in this deployment."
@@ -1559,10 +1554,8 @@ pub fn authenticated_member_context(
     let project_id = caller
         .normalized_tenant_id()
         .ok_or_else(|| ApprovalError::bad_data(PROJECT_ID_REQUIRED_MESSAGE))?;
-    if caller
-        .tenant_access(&project_id)
-        .is_none_or(|access| access.is_sso_sign_in_awaited)
-    {
+    caller.assert_sso_signed_in(&project_id)?;
+    if caller.tenant_access(&project_id).is_none() {
         return Err(ApprovalError::not_authorized(NOT_A_PROJECT_MEMBER_MESSAGE));
     }
     Ok(ApprovalContext::new(&project_id, user_id, caller, now))
@@ -1631,11 +1624,7 @@ async fn decide(
 ) -> Result<Json<UnifiedApprovalDecisionResult>, ApprovalError> {
     let body = object_body(body);
     let context = state.authenticated_member(&headers, Some(&body)).await?;
-    if context.props.is_read_only_credential {
-        return Err(ApprovalError::Ai(AiError::Forbidden(
-            READ_ONLY_CREDENTIAL_MESSAGE.to_string(),
-        )));
-    }
+    context.props.assert_credential_can_write()?;
     let (engine, source_record_id, request) = parse_unified_approval_decision_body(&body)?;
     let result = state
         .decide_approval(&context, engine, &source_record_id, &request)

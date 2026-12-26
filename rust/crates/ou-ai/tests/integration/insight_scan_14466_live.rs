@@ -2365,7 +2365,7 @@ async fn deploy_regression_revert_http_route_enforces_permissions_creates_run_is
     .await?;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
-    // 2. Viewer without EditAIInsight -> 403.
+    // 2. Viewer without EditAIInsight -> 422.
     let (st, _) = post_json(
         &app,
         "/api/ai-insight/deploy-regression-revert",
@@ -2374,7 +2374,7 @@ async fn deploy_regression_revert_http_route_enforces_permissions_creates_run_is
         json!({ "insightId": insight_ok }),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
 
     // 3. Invalid codeRepositoryId -> 400 exact Node message.
     let (st, body) = post_json(
