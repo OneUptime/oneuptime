@@ -8,6 +8,7 @@ mod behind_a_proxy;
 mod coverage_live_pg_and_runtime;
 mod coverage_steps_and_integrations;
 mod debug_redaction;
+mod json_text_settings;
 mod live_stores_and_executor;
 mod model_store;
 mod nested_templates;
