@@ -24,6 +24,7 @@ use crate::remediation::{
     is_valid_plan_fingerprint, post_remediation_feed_with_feeds, record_feeds_for_remediation,
     resolve_product_name, PLAN_CHANGED_MESSAGE,
 };
+use crate::run_queue::{send_to_workers, QueuedAiRun};
 use crate::store::{
     AiInsightAction, AiRunRecord, AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate,
 };
@@ -1648,20 +1649,15 @@ pub(super) async fn auto_remediation_round_try_again(
             )));
         }
 
-        if let Err(e) = crate::remediation::enqueue_ou_job(
-            pool,
-            "AIInvestigation",
-            &format!("ai-investigation:{new_run_id}"),
-            json!({
-                "jobName": "RunAIInvestigation",
-                "runId": new_run_id.to_string(),
-                "aiRunId": new_run_id.to_string(),
-                "projectId": pid.to_string(),
-                "runType": run_type,
-            }),
-        )
-        .await
-        {
+        let run = QueuedAiRun {
+            id: new_run_id,
+            project_id: pid,
+            run_type: run_type.to_string(),
+            incident_id: inc_uuid,
+            alert_id: al_uuid,
+            ..QueuedAiRun::default()
+        };
+        if let Err(e) = send_to_workers(pool, &run).await {
             rollback_round_try_again_pg(pool, sid, &existing, last_run_id, new_run_id, true).await;
             return Err(AiError::Internal(format!(
                 "failed to enqueue retry AIRun: {e}"

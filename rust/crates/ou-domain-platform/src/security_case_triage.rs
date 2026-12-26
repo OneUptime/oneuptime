@@ -8,7 +8,7 @@
 
 use chrono::{DateTime, Datelike, Utc};
 use ou_ai::run_queue::send_to_workers;
-use ou_ai::ProjectLlm;
+use ou_ai::{ProjectLlm, QueuedAiRun};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -343,7 +343,14 @@ async fn enqueue_security_case_triage_run(
         .await
         .map_err(|err| format!("could not commit queued security case triage AIRun: {err}"))?;
 
-    if let Err(err) = send_to_workers(pool, run_id, project_id, "Investigation").await {
+    let run = QueuedAiRun {
+        id: run_id,
+        project_id,
+        run_type: "Investigation".to_string(),
+        security_case_id: Some(security_case_id),
+        ..QueuedAiRun::default()
+    };
+    if let Err(err) = send_to_workers(pool, &run).await {
         tracing::error!(
             %run_id,
             %project_id,

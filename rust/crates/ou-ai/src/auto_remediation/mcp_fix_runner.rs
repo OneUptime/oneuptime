@@ -52,8 +52,8 @@ use super::lasting_fix::repositories_of_rule;
 use super::mcp_changes::{capped, persist, policy_target};
 use super::mcp_plan::{change_count, McpCallPlan, MAX_STORED_MCP_RESULT_CHARS};
 use super::plan_runner::{
-    complete_quietly, end_as_error, executed, read_fix, retry, rule_ai_context, signal_brief,
-    PlanningFix,
+    complete_quietly, end_as_error, executed, is_over_by_now, read_fix, retry, rule_ai_context,
+    signal_brief, PlanningFix,
 };
 use super::read_audience::fix_readers;
 use super::round_run::{is_another_runs_round, ExplainNoFixTool, EXPLAIN_NO_FIX_RULE};
@@ -253,6 +253,11 @@ async fn execute_mcp_fix(
         }
         complete_quietly(pool, run_id).await;
         return Ok(executed(run_id, None, 0, 0, 0));
+    }
+    match is_over_by_now(pool, &fix, subject, run_id).await {
+        Ok(false) => {}
+        Ok(true) => return Ok(executed(run_id, None, 0, 0, 0)),
+        Err(error) => return Err(retry(pool, run_id, attempt, &preparing(error)).await),
     }
 
     let ai_name = remediation.ai_name();

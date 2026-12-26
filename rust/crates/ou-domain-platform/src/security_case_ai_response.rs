@@ -24,7 +24,7 @@ use crate::security_data_hooks::security_case_feed::{
 };
 use chrono::{DateTime, Datelike, Duration, Utc};
 use ou_ai::run_queue::send_to_workers;
-use ou_ai::ProjectLlm;
+use ou_ai::{ProjectLlm, QueuedAiRun};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
 use ou_db_pg::{DbError, InteractionProps, PgService, UpdateBy};
@@ -1050,7 +1050,14 @@ pub async fn start_look(
         ResponseNotStartedCode::NotEnqueued
     })?;
 
-    if let Err(error) = send_to_workers(pool, run_id, project_id, "SecurityCaseResponse").await {
+    let run = QueuedAiRun {
+        id: run_id,
+        project_id,
+        run_type: "SecurityCaseResponse".to_string(),
+        security_case_id: Some(case_id),
+        ..QueuedAiRun::default()
+    };
+    if let Err(error) = send_to_workers(pool, &run).await {
         tracing::error!(
             %run_id,
             %project_id,
