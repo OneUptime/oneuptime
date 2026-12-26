@@ -11,8 +11,12 @@ use sqlx::ConnectOptions;
 use std::error::Error;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+#[cfg(unix)]
+use std::path::Path;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::lookup_host;
+#[cfg(unix)]
+use tokio::net::UnixStream;
 
 /// What asks a server for TLS: how long the question is, and what it is known by.
 const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f];
@@ -35,6 +39,12 @@ pub(crate) async fn to_server(
         options.get_host().trim_matches(['[', ']']),
         options.get_port(),
     );
+    // A server of this machine's own, by the folder its socket is in. There is no TLS over it.
+    #[cfg(unix)]
+    if approved.is_none() && host.starts_with('/') {
+        let socket = Path::new(host).join(format!(".s.PGSQL.{port}"));
+        return Ok(Box::new(UnixStream::connect(socket).await?));
+    }
     let addresses: Vec<SocketAddr> = match (approved, way.address) {
         (Some(approved), _) => approved.iter().map(|&at| (at, port).into()).collect(),
         (None, Some(address)) => vec![(address, port).into()],

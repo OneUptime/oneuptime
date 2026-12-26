@@ -3,13 +3,16 @@
 
 use ou_database_agent::catalog::{is_busy, read_postgres_catalog, read_view_lineage_of};
 use ou_database_agent::check_types::asset_kind;
-use ou_database_agent::rows::{assemble_tables, read_check_rows, read_freshness_age, CheckValue};
+use ou_database_agent::reader::run_check;
+use ou_database_agent::rows::{
+    assemble_tables, read_check_rows, read_freshness_age, Cell, CheckValue,
+};
 use ou_database_agent::session::{Param, ReadOnlySession, SessionError};
 use ou_database_agent::statements::{build_check_statement, build_freshness_statement};
 use ou_database_agent::work::{DatabaseAgentCheck, DatabaseAgentEngine};
-use ou_testkit::{block_on_a_server_thread, TestPgDatabase};
+use ou_testkit::{block_on_a_server_thread, or_skip, CancelledOrders, TestPgDatabase};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Error;
 use std::str::FromStr;
 
@@ -215,6 +218,30 @@ async fn a_postgresql_database_is_read_as_node_read_it() -> TestResult {
             .is_some_and(|e| e.0.contains("read-only transaction")),
         "{refused:?}"
     );
+    session.close().await;
+    Ok(())
+}
+
+/// A person's check counts minutes as the database's own client does with the login that runs it.
+/// A time that names its zone is the same moment in each.
+#[tokio::test]
+async fn a_persons_check_counts_minutes_in_the_time_zone_of_its_login() -> TestResult {
+    let orders = or_skip!(CancelledOrders::create().await?);
+    let options = PgConnectOptions::from_str(orders.url().as_str())?;
+    let mut session = ReadOnlySession::open_postgres(options, None, SessionError::from).await?;
+    let mut custom = check("Custom SQL", None);
+    custom.custom_sql = Some(CancelledOrders::QUERY.to_string());
+    let read = run_check(&mut session, &custom, &HashMap::new(), true, &[]).await;
+    assert_eq!(read.error, None);
+    let values: Vec<f64> = read.values.iter().map(|value| value.value).collect();
+    assert_eq!(values, [1.0]);
+
+    let rows = session.rows("SELECT NOW() AS value", &[]).await?;
+    let Cell::Time(moment) = rows[0].get("value") else {
+        return Err("no time".into());
+    };
+    let apart = (chrono::Utc::now() - moment).num_seconds().abs();
+    assert!(apart < 600, "{apart}");
     session.close().await;
     Ok(())
 }

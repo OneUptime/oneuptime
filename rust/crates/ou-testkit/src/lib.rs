@@ -15,6 +15,7 @@
 //! Every database a fixture creates has a name of its own and is dropped when
 //! the fixture is, so suites run side by side against one server.
 
+mod cancelled_orders;
 mod captured_log;
 mod dashboard_routes;
 #[cfg(unix)]
@@ -32,6 +33,7 @@ pub mod tool_schemas;
 mod transaction_pooler;
 mod warnings;
 
+pub use cancelled_orders::CancelledOrders;
 pub use captured_log::CapturedLog;
 pub use dashboard_routes::DashboardRoutes;
 #[cfg(unix)]

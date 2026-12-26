@@ -1563,10 +1563,11 @@ async fn collect_postgres_or_mysql(
     if !waits {
         for check in &work.checks {
             let params: Vec<Param> = check.params.iter().cloned().map(Param::Text).collect();
-            match session.rows(&check.sql, &params).await {
+            let check_type = &check.check_type;
+            match session.rows_of_check(check_type, &check.sql, &params).await {
                 Ok(rows) => {
                     let values: Vec<DataCheckSegmentValue> =
-                        read_check_rows(&check.check_type, check.is_segmented, &rows)
+                        read_check_rows(check_type, check.is_segmented, &rows)
                             .into_iter()
                             .map(Into::into)
                             .collect();
@@ -1576,7 +1577,9 @@ async fn collect_postgres_or_mysql(
                             if values.iter().any(|v| v.value > 0.0) {
                                 let s_params: Vec<Param> =
                                     sample.params.iter().cloned().map(Param::Text).collect();
-                                match session.rows(&sample.sql, &s_params).await {
+                                let reading =
+                                    session.rows_of_check(check_type, &sample.sql, &s_params);
+                                match reading.await {
                                     Ok(sample_rows) => Some(mask_failing_rows(
                                         &sample_rows,
                                         &sample.masked_columns,

@@ -1,7 +1,9 @@
 //! A database of a test's own on real MySQL and MariaDB servers.
 
 use crate::{run_detached, unique_name, TestkitError};
-use sqlx::{AssertSqlSafe, Connection, MySqlConnection};
+use sqlx::mysql::MySqlConnectOptions;
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, MySqlConnection};
+use std::str::FromStr;
 use url::Url;
 
 /// Where tests find MySQL and MariaDB: the URL of each server, with a blank between two.
@@ -16,6 +18,13 @@ pub struct TestMySqlDatabase {
 }
 
 impl TestMySqlDatabase {
+    /// The documentation's query for a SQL monitor: how many orders were cancelled in the last
+    /// five minutes. After [`Self::cancel_orders`] it is one, in the server's time zone.
+    pub const CANCELLED_ORDERS: &'static str = "SELECT COUNT(*) AS cancelled
+FROM orders
+WHERE status = 'CANCELLED'
+  AND created_at > NOW() - INTERVAL 5 MINUTE;";
+
     /// One on each server that `OU_TEST_MYSQL_URLS` names. Without the variable there is none,
     /// and the test passes, whatever `OU_TEST_REQUIRE_SERVICES` says: CI starts these servers
     /// only for the crates that read them.
@@ -57,6 +66,21 @@ impl TestMySqlDatabase {
         execute(&self.url, statement).await
     }
 
+    /// Cancels an order a minute ago and one an hour ago: `created_at` holds the time by the
+    /// server's clock (a DATETIME), `noted_at` the moment (a TIMESTAMP).
+    pub async fn cancel_orders(&self) -> Result<(), TestkitError> {
+        self.execute(
+            "CREATE TABLE orders (status VARCHAR(20), created_at DATETIME, noted_at TIMESTAMP NULL)",
+        )
+        .await?;
+        self.execute(
+            "INSERT INTO orders VALUES
+             ('CANCELLED', NOW() - INTERVAL 1 MINUTE, NOW() - INTERVAL 1 MINUTE),
+             ('CANCELLED', NOW() - INTERVAL 1 HOUR, NOW() - INTERVAL 1 HOUR)",
+        )
+        .await
+    }
+
     /// The whole number that `query` reads.
     pub async fn number(&self, query: &str) -> Result<i64, TestkitError> {
         let mut connection = connect(&self.url).await?;
@@ -79,10 +103,17 @@ impl Drop for TestMySqlDatabase {
     }
 }
 
+/// A session as MySQL's own client has one: in the time zone and the SQL mode of the server.
 async fn connect(url: &str) -> Result<MySqlConnection, TestkitError> {
-    MySqlConnection::connect(url)
-        .await
-        .map_err(TestkitError::MySql)
+    let connecting = async {
+        MySqlConnectOptions::from_str(url)?
+            .timezone(None)
+            .pipes_as_concat(false)
+            .no_engine_substitution(false)
+            .connect()
+            .await
+    };
+    connecting.await.map_err(TestkitError::MySql)
 }
 
 async fn execute(url: &str, statement: &str) -> Result<(), TestkitError> {
