@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Só o que esteve ativo é desenhado.** Uma visão mostra os serviços e os recursos que enviaram dados no intervalo de tempo, e as conexões vistas nele. Ative **Mostrar inativos** para desenhar também os que ficaram em silêncio.
-- **As chamadas são contadas em uma janela recente.** O OneUptime procura chamadas entre serviços a cada 10 minutos, e os números de tráfego cobrem os últimos 15 minutos, não o intervalo de tempo inteiro.
+- **As chamadas são contadas em uma janela recente.** O OneUptime procura chamadas entre serviços a cada 10 minutos, e os números de tráfego cobrem os últimos 15 minutos, não o intervalo de tempo inteiro. Uma conexão sem chamadas nesses minutos continua no mapa, em cinza, e diz isso.
 - **A visão de rede é ao vivo.** Ela mostra os seus dispositivos como estão conectados agora, então não tem intervalo de tempo.
 
 ## Antes de começar

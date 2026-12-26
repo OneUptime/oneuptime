@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Alleen wat actief was, wordt getekend.** Een weergave toont de services en resources die in het tijdsbereik gegevens stuurden, en de verbindingen die daarin werden gezien. Zet **Inactieve tonen** aan om ook de stille te tekenen.
-- **Aanroepen worden geteld over een recent venster.** OneUptime zoekt elke 10 minuten naar aanroepen tussen services, en de verkeerscijfers beslaan de laatste 15 minuten, niet het hele tijdsbereik.
+- **Aanroepen worden geteld over een recent venster.** OneUptime zoekt elke 10 minuten naar aanroepen tussen services, en de verkeerscijfers beslaan de laatste 15 minuten, niet het hele tijdsbereik. Een verbinding zonder aanroepen daarin blijft grijs op de kaart staan en zegt dat erbij.
 - **De netwerkweergave is live.** Ze toont uw apparaten zoals ze nu verbonden zijn, dus ze heeft geen tijdsbereik.
 
 ## Voordat u begint

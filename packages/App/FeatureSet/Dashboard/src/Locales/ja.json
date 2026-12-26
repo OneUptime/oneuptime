@@ -29592,6 +29592,7 @@
   "No call yet": "まだ通話はありません",
   "No calls between services in this time range": "この時間範囲にサービス間の呼び出しはありません",
   "No calls between these services were recorded in the selected time range.": "選択した時間範囲に、これらのサービス間の呼び出しは記録されていません。",
+  "No calls counted in the latest 15 minutes": "過去 15 分間、呼び出しはカウントされていません",
   "No calls observed": "呼び出しは観測されていません",
   "No calls to this policy yet.": "このポリシーへの着信はまだありません。",
   "No cap": "上限なし",

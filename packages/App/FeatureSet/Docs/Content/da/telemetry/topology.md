@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Kun det, der var aktivt, tegnes.** En visning viser de tjenester og ressourcer, der sendte data i tidsintervallet, og de forbindelser, der blev set i det. Slå **Vis inaktive** til for også at tegne de tavse.
-- **Kald tælles over et nyligt vindue.** OneUptime leder efter kald mellem tjenester hvert 10. minut, og trafiktallene dækker de seneste 15 minutter, ikke hele tidsintervallet.
+- **Kald tælles over et nyligt vindue.** OneUptime leder efter kald mellem tjenester hvert 10. minut, og trafiktallene dækker de seneste 15 minutter, ikke hele tidsintervallet. En forbindelse uden kald i dem bliver på kortet, i gråt, og siger det.
 - **Netværksvisningen er live.** Den viser dine enheder, som de er forbundet nu, så den har intet tidsinterval.
 
 ## Før du begynder

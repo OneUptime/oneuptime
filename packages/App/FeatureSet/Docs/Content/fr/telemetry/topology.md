@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 - **Seul ce qui était actif est dessiné.** Une vue montre les services et les ressources qui ont remonté des données dans la période, et les connexions observées pendant celle-ci. Activez **Afficher les inactifs** pour dessiner aussi ceux qui sont restés silencieux.
-- **Les appels sont comptés sur une fenêtre récente.** OneUptime cherche les appels entre services toutes les 10 minutes, et les chiffres de trafic couvrent les 15 dernières minutes, pas toute la période.
+- **Les appels sont comptés sur une fenêtre récente.** OneUptime cherche les appels entre services toutes les 10 minutes, et les chiffres de trafic couvrent les 15 dernières minutes, pas toute la période. Une connexion sans appel pendant ces minutes reste sur la carte, en gris, et l'indique.
 - **La vue réseau est en direct.** Elle montre vos équipements tels qu'ils sont connectés maintenant, elle n'a donc pas de période.
 
 ## Avant de commencer
