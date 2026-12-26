@@ -12,7 +12,7 @@ use super::search_sampler::{
     SearchGetError,
 };
 use super::sql_sampler::{
-    parse_sql_server_connection, quote_mysql_identifier, quote_postgres_identifier,
+    mysql_ro_query, parse_sql_server_connection, quote_mysql_identifier, quote_postgres_identifier,
     quote_sql_server_identifier, sample_database,
 };
 use super::*;
@@ -1205,6 +1205,37 @@ async fn a_cluster_is_held_to_the_cas_of_its_connection() -> Result<(), TestErro
             sample_search_store("OpenSearch", &connection.to_string(), &options, &trusted).await;
         let said = read.err().unwrap_or_default();
         assert_eq!(said.contains("refused the user"), is_reached, "{said}");
+    }
+    Ok(())
+}
+
+/// The login may write.
+#[tokio::test]
+async fn a_real_mysql_is_sampled_one_statement_at_a_time() -> TestResult {
+    for database in ou_testkit::TestMySqlDatabase::on_each_server().await? {
+        database
+            .execute("CREATE TABLE people (`e;mail` VARCHAR(40))")
+            .await?;
+        database
+            .execute("INSERT INTO people VALUES ('ada@example.com'), ('bob@example.com')")
+            .await?;
+        let sampled = sample_database(
+            "mysql",
+            database.url(),
+            &compiled_options(10, 10, 100_000, Vec::new(), 60),
+        )
+        .await?;
+        assert_eq!((sampled.objects_read, sampled.rows_read), (1, 2));
+
+        let mut connection = connect_mysql(&database.url().parse()?).await?;
+        let mut read = async |sql: &str| {
+            let rows = mysql_ro_query(&mut connection, Duration::from_secs(10), sql, &[]).await?;
+            Ok::<_, String>(rows.len())
+        };
+        assert_eq!(read("SELECT `e;mail` FROM people").await?, 2);
+        assert!(read("SELECT 1; SELECT 2").await.is_err());
+        assert!(read("SELECT 1; DELETE FROM people").await.is_err());
+        assert_eq!(database.number("SELECT COUNT(*) FROM people").await?, 2);
     }
     Ok(())
 }

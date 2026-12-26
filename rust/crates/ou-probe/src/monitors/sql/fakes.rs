@@ -585,15 +585,25 @@ async fn serve_mysql(
                 mysql_write(&mut socket, 1, &packets).await?;
             }
             Some(0x16) => {
-                // COM_STMT_PREPARE
+                // COM_STMT_PREPARE: the columns of the statement's answer, or its error.
                 let statement = String::from_utf8_lossy(&command[1..]).into_owned();
+                log.lock().push(format!("<prepare> {statement}"));
+                let columns = match script(&statement) {
+                    Answer::Rows(columns, _) => columns,
+                    Answer::Error(code, message) => {
+                        let error = mysql_error(&code, &message);
+                        mysql_write(&mut socket, 1, &[error]).await?;
+                        continue;
+                    }
+                    Answer::Done | Answer::Unreadable(_) | Answer::Hang => Vec::new(),
+                };
                 let stmt_id = next_stmt_id;
                 next_stmt_id += 1;
                 let num_params = statement.bytes().filter(|&b| b == b'?').count() as u16;
                 prepared.insert(stmt_id, statement);
                 let mut ok = vec![0x00];
                 ok.extend_from_slice(&stmt_id.to_le_bytes());
-                ok.extend_from_slice(&0u16.to_le_bytes());
+                ok.extend_from_slice(&(columns.len() as u16).to_le_bytes());
                 ok.extend_from_slice(&num_params.to_le_bytes());
                 ok.push(0x00);
                 ok.extend_from_slice(&0u16.to_le_bytes());
@@ -603,6 +613,10 @@ async fn serve_mysql(
                     for _ in 0..num_params {
                         packets.push(mysql_col_def(&param_col));
                     }
+                    packets.push(MYSQL_EOF.to_vec());
+                }
+                if !columns.is_empty() {
+                    packets.extend(columns.iter().map(mysql_col_def));
                     packets.push(MYSQL_EOF.to_vec());
                 }
                 mysql_write(&mut socket, 1, &packets).await?;

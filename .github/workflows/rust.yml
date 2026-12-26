@@ -214,6 +214,18 @@ jobs:
           docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 \
             mirror.gcr.io/valkey/valkey:9.1-alpine
 
+      # The databases of a project that the crates of these two parts read.
+      # A test that needs one runs against both
+      # (rust/crates/ou-testkit/src/mysql_database.rs).
+      - name: Start MySQL and MariaDB
+        if: matrix.part == 'domain-platform' || matrix.part == 'others'
+        run: |
+          docker run -d --name ou-test-mysql -p 127.0.0.1:3306:3306 \
+            -e MYSQL_ROOT_PASSWORD=mysql mirror.gcr.io/library/mysql:8.4
+          docker run -d --name ou-test-mariadb -p 127.0.0.1:3307:3306 \
+            -e MARIADB_ROOT_PASSWORD=mysql mirror.gcr.io/library/mariadb:11.8
+          echo "OU_TEST_MYSQL_URLS=mysql://root:mysql@127.0.0.1:3306 mysql://root:mysql@127.0.0.1:3307" >> "$GITHUB_ENV"
+
       # pg_dump, pg_restore and psql, which ou-ops' tests run oneuptime
       # backup and restore with (OU_TEST_PG_TOOLS): the ones in the image of
       # the PostgreSQL above, as backup.sh and restore.sh run them, so they
@@ -299,6 +311,22 @@ jobs:
           docker logs ou-test-postgres | tail -20
           docker logs ou-test-clickhouse | tail -20
           echo "The test servers did not come up in two minutes."
+          exit 1
+
+      # Over TCP: the server that sets the data up answers on a socket alone.
+      - name: Wait for MySQL and MariaDB
+        if: matrix.part == 'domain-platform' || matrix.part == 'others'
+        run: |
+          for attempt in $(seq 1 60); do
+            if docker exec ou-test-mysql mysqladmin ping -h 127.0.0.1 --silent \
+              && docker exec ou-test-mariadb mariadb-admin ping -h 127.0.0.1 --silent; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs ou-test-mysql | tail -20
+          docker logs ou-test-mariadb | tail -20
+          echo "MySQL and MariaDB did not come up in two minutes."
           exit 1
 
       # Every test of the part runs once, instrumented: a failing test fails
