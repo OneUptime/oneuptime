@@ -69315,6 +69315,7 @@
   "{{source}}: {{count}} events that happened from {{from}} to {{to}}_one": "{{source}}: حدث وقع من {{from}} إلى {{to}}، عدده {{count}}",
   "{{spare}} of memory to spare without the largest host": "فائض {{spare}} من الذاكرة دون أكبر مضيف",
   "{{spent}} of {{amount}}": "{{spent}} من {{amount}}",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{spent}} من {{amount}}، من {{start}} إلى {{end}}",
   "{{spent}} of {{amount}} in {{month}}": "{{spent}} من {{amount}} في {{month}}",
   "{{spent}} so far, on course for {{amount}}": "{{spent}} حتى الآن، والمتوقع {{amount}}",
   "{{stage}} failed": "فشلت مرحلة {{stage}}",

@@ -25,6 +25,8 @@ const REPORT_CHANGE_SAME: &str = "The same as {{previous}}";
 const REPORT_PREVIOUS_AMOUNT: &str = "It was {{amount}} {{previous}}.";
 const REPORT_BUDGET: &str = "Budget";
 const REPORT_BUDGET_LINE: &str = "{{spent}} of {{amount}} in {{month}}";
+/// Of a quarter's or a year's budget: its first and its last month.
+const REPORT_BUDGET_MONTHS_LINE: &str = "{{spent}} of {{amount}} from {{start}} to {{end}}";
 const REPORT_SAVINGS: &str = "Savings waiting";
 const REPORT_SAVINGS_PER_MONTH: &str = "{{amount}} a month";
 const REPORT_COMMITMENTS: &str = "Commitments cover";
@@ -279,6 +281,39 @@ fn budget_value(line: &BudgetLine, money: &dyn Fn(f64) -> String, language: &str
     }
 }
 
+/// "$2,500 of $5,000 in November 2026", or of a quarter's or a year's budget "$2,500 of $9,000
+/// from October 2026 to December 2026".
+fn budget_hint(
+    line: &BudgetLine,
+    whole: bool,
+    currency: &str,
+    translator: &ServerTranslator,
+) -> String {
+    let language = translator.language();
+    let spent = format_money(line.spent, currency, false, language);
+    let amount = format_money(line.amount, currency, whole, language);
+    let first_month = format_month(&line.month, language);
+    if line.month == line.last_month {
+        return translator.translate_template(
+            REPORT_BUDGET_LINE,
+            &[
+                ("spent", &spent),
+                ("amount", &amount),
+                ("month", &first_month),
+            ],
+        );
+    }
+    translator.translate_template(
+        REPORT_BUDGET_MONTHS_LINE,
+        &[
+            ("spent", &spent),
+            ("amount", &amount),
+            ("start", &first_month),
+            ("end", &format_month(&line.last_month, language)),
+        ],
+    )
+}
+
 fn row_line(row: &TextRow) -> String {
     match &row.hint {
         Some(hint) => format!("- {}: {} ({hint})", row.name, row.value),
@@ -327,22 +362,17 @@ pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> R
     );
 
     let mut stats: Vec<Stat> = Vec::new();
-    if let Some(budget) = section.budgets.first() {
+    // Under the total, a budget for all of it: a group's is in the list, with its group.
+    let budget_of_all = section
+        .budgets
+        .first()
+        .filter(|budget| budget.group_name.is_none());
+    if let Some(budget) = budget_of_all {
         let whole = budget.amount.fract() == 0.0;
         stats.push(Stat {
             label: translator.translate_text(REPORT_BUDGET),
             value: budget_value(budget, &money, language),
-            hint: Some(translator.translate_template(
-                REPORT_BUDGET_LINE,
-                &[
-                    ("spent", &money(budget.spent)),
-                    (
-                        "amount",
-                        &format_money(budget.amount, currency, whole, language),
-                    ),
-                    ("month", &format_month(&budget.month, language)),
-                ],
-            )),
+            hint: Some(budget_hint(budget, whole, currency, translator)),
         });
     }
     if let Some(savings) = section.savings.as_ref().filter(|savings| savings.count > 0) {
@@ -412,23 +442,19 @@ pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> R
             rows: section.falls.iter().map(line_row).collect(),
         });
     }
-    if section.budgets.len() > 1 {
+    if section.budgets.len() > usize::from(budget_of_all.is_some()) {
         sections.push(TextSection {
             title: translator.translate_text(REPORT_BUDGET),
             rows: section
                 .budgets
                 .iter()
                 .map(|line| TextRow {
-                    name: line.name.clone(),
+                    name: match &line.group_name {
+                        Some(group) if *group != line.name => format!("{} · {group}", line.name),
+                        _ => line.name.clone(),
+                    },
                     value: budget_value(line, &money, language),
-                    hint: Some(translator.translate_template(
-                        REPORT_BUDGET_LINE,
-                        &[
-                            ("spent", &money(line.spent)),
-                            ("amount", &money(line.amount)),
-                            ("month", &format_month(&line.month, language)),
-                        ],
-                    )),
+                    hint: Some(budget_hint(line, false, currency, translator)),
                     tone: None,
                 })
                 .collect(),
@@ -633,6 +659,121 @@ mod tests {
         assert!(text.starts_with("12\u{a0}% "), "{text}");
     }
 
+    fn budget(
+        name: &str,
+        group: Option<&str>,
+        spent: f64,
+        amount: f64,
+        [month, last_month]: [&str; 2],
+    ) -> BudgetLine {
+        BudgetLine {
+            name: name.to_string(),
+            group_name: group.map(str::to_string),
+            amount,
+            spent,
+            month: month.to_string(),
+            last_month: last_month.to_string(),
+            basis: "billed".to_string(),
+        }
+    }
+
+    /// A week's report with nothing but `budgets` to say, as `language` words it.
+    fn written(budgets: Vec<BudgetLine>, language: &str) -> ReportText {
+        let content = ReportContent {
+            report_id: "rep-1".to_string(),
+            report_name: "Weekly cloud costs".to_string(),
+            project_name: "Acme".to_string(),
+            scope: "CostView".to_string(),
+            period: "LastWeek".to_string(),
+            start: "2026-11-16".to_string(),
+            last_day: "2026-11-22".to_string(),
+            previous_start: "2026-11-09".to_string(),
+            previous_last_day: "2026-11-15".to_string(),
+            currency: "USD".to_string(),
+            basis: "billed".to_string(),
+            section: ReportSection {
+                kind: "summary".to_string(),
+                group_id: None,
+                name: "By team".to_string(),
+                total: 1200.0,
+                previous_total: 1000.0,
+                rises: Vec::new(),
+                falls: Vec::new(),
+                groups: None,
+                unallocated: None,
+                budgets,
+                unusual_days: Vec::new(),
+                savings: None,
+                commitments: None,
+            },
+            other_currencies: Vec::new(),
+            converted_currencies: Vec::new(),
+            costs_url: "https://oneuptime.example/dashboard/p/cloud/costs".to_string(),
+            csv: String::new(),
+            csv_file_name: "weekly.csv".to_string(),
+            read_at: "2026-11-23T08:00:00Z".to_string(),
+        };
+        write_report(&content, &ServerTranslator::for_reader(Some(language)))
+    }
+
+    #[test]
+    fn a_budgets_line_says_its_period_and_the_group_it_is_for() {
+        let budgets = vec![
+            budget("Cloud", None, 9500.0, 10000.0, ["2026-10", "2026-12"]),
+            budget("The year", None, 700.0, 1000.0, ["2026-11", "2026-11"]),
+            budget(
+                "Card fees",
+                Some("Payments"),
+                50.0,
+                200.0,
+                ["2026-04", "2027-03"],
+            ),
+            budget("Data", Some("Data"), 150.0, 100.0, ["2026-11", "2026-11"]),
+        ];
+        let text = written(budgets.clone(), "en");
+        let hint = "$9,500 of $10,000 from October 2026 to December 2026";
+        assert_eq!(text.stats.len(), 1);
+        assert_eq!(text.stats[0].value, "95%");
+        assert_eq!(text.stats[0].hint.as_deref(), Some(hint));
+        assert!(text.chat_lines.contains(&format!("Budget: 95% ({hint})")));
+        let rows = |text: &ReportText| -> Vec<(String, String, String)> {
+            text.sections
+                .iter()
+                .flat_map(|section| section.rows.iter())
+                .map(|row| {
+                    let hint = row.hint.clone().unwrap_or_default();
+                    (row.name.clone(), row.value.clone(), hint)
+                })
+                .collect()
+        };
+        let row = |name: &str, value: &str, hint: &str| {
+            (name.to_string(), value.to_string(), hint.to_string())
+        };
+        assert_eq!(
+            rows(&text),
+            [
+                row("Cloud", "95%", hint),
+                row("The year", "70%", "$700.00 of $1,000 in November 2026"),
+                row(
+                    "Card fees · Payments",
+                    "25%",
+                    "$50.00 of $200.00 from April 2026 to March 2027"
+                ),
+                row("Data", "150%", "$150.00 of $100.00 in November 2026"),
+            ]
+        );
+        // A group's budget is never said of the whole: it stands in the list, with its group.
+        let of_a_group = written(budgets[2..3].to_vec(), "en");
+        assert!(of_a_group.stats.is_empty());
+        assert_eq!(rows(&of_a_group).len(), 1);
+        let one = written(budgets[..1].to_vec(), "de");
+        assert!(one.sections.is_empty());
+        assert_eq!(
+            one.stats[0].hint.as_deref(),
+            Some("9.500\u{a0}$ von 10.000\u{a0}$, Oktober 2026 bis Dezember 2026")
+        );
+    }
+
     #[test]
     fn write_report_renders_all_sections_stats_notes_and_languages() {
         assert_eq!(previous_label("LastMonth"), "the month before");
@@ -688,20 +829,14 @@ mod tests {
                     previous_amount: 1200.0,
                 }],
                 budgets: vec![
-                    BudgetLine {
-                        name: "Prod Monthly".to_string(),
-                        spent: 9500.0,
-                        amount: 10000.0,
-                        month: "2026-11".to_string(),
-                        basis: "billed".to_string(),
-                    },
-                    BudgetLine {
-                        name: "Dev Monthly".to_string(),
-                        spent: 200.0,
-                        amount: 0.0,
-                        month: "2026-11".to_string(),
-                        basis: "amortized".to_string(),
-                    },
+                    budget(
+                        "Prod Monthly",
+                        None,
+                        9500.0,
+                        10000.0,
+                        ["2026-11", "2026-11"],
+                    ),
+                    budget("Dev Monthly", None, 200.0, 0.0, ["2026-11", "2026-11"]),
                 ],
                 unusual_days: vec![
                     UnusualDay {

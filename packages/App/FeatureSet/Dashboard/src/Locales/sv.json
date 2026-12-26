@@ -69315,6 +69315,7 @@
   "{{source}}: {{count}} events that happened from {{from}} to {{to}}_one": "{{source}}: {{count}} händelse som hände från {{from}} till {{to}}",
   "{{spare}} of memory to spare without the largest host": "Utan den största värden blir {{spare}} minne över",
   "{{spent}} of {{amount}}": "{{spent}} av {{amount}}",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{spent}} av {{amount}} från {{start}} till {{end}}",
   "{{spent}} of {{amount}} in {{month}}": "{{spent}} av {{amount}} i {{month}}",
   "{{spent}} so far, on course for {{amount}}": "{{spent}} hittills, på väg mot {{amount}}",
   "{{stage}} failed": "{{stage}} misslyckades",

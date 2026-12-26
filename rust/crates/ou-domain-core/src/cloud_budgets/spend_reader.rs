@@ -32,7 +32,7 @@ pub const BUDGET_GROUP_NOT_FOUND: &str = "This budget's cost group was not found
 
 /// What a budget's reads count (`CloudBudgetScopeRead`), with the facts its filter reads.
 /// Whose costs they are and who reads them is the [`AllocationReader`]'s they are read with.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScopeRead {
     /// What it counts.
     pub scope: BudgetScope,

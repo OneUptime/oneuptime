@@ -69315,6 +69315,7 @@
   "{{source}}: {{count}} events that happened from {{from}} to {{to}}_one": "{{source}}: {{from}} から {{to}} までに発生した {{count}} 件のイベント",
   "{{spare}} of memory to spare without the largest host": "最大のホストがなくてもメモリに {{spare}} の余裕",
   "{{spent}} of {{amount}}": "{{amount}} 中 {{spent}}",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{start}}～{{end}}: {{amount}} のうち {{spent}}",
   "{{spent}} of {{amount}} in {{month}}": "{{month}}: {{amount}} のうち {{spent}}",
   "{{spent}} so far, on course for {{amount}}": "これまで {{spent}}、見込み {{amount}}",
   "{{stage}} failed": "{{stage}}: 失敗",

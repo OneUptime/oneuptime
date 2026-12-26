@@ -69315,6 +69315,7 @@
   "{{source}}: {{count}} events that happened from {{from}} to {{to}}_one": "{{source}}: {{count}} событие с {{from}} по {{to}}",
   "{{spare}} of memory to spare without the largest host": "Без самого большого хоста останется {{spare}} памяти",
   "{{spent}} of {{amount}}": "{{spent}} из {{amount}}",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{spent}} из {{amount}} за период {{start}} – {{end}}",
   "{{spent}} of {{amount}} in {{month}}": "{{spent}} из {{amount}} за {{month}}",
   "{{spent}} so far, on course for {{amount}}": "{{spent}} на сегодня, по прогнозу {{amount}}",
   "{{stage}} failed": "{{stage}}: не пройдено",

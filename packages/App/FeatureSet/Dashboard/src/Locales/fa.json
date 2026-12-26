@@ -69315,6 +69315,7 @@
   "{{source}}: {{count}} events that happened from {{from}} to {{to}}_one": "{{source}}: {{count}} رویداد که از {{from}} تا {{to}} رخ داد",
   "{{spare}} of memory to spare without the largest host": "بدون بزرگ‌ترین میزبان هم {{spare}} حافظه اضافه می‌ماند",
   "{{spent}} of {{amount}}": "{{spent}} از {{amount}}",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{spent}} از {{amount}}، از {{start}} تا {{end}}",
   "{{spent}} of {{amount}} in {{month}}": "{{spent}} از {{amount}} در {{month}}",
   "{{spent}} so far, on course for {{amount}}": "{{spent}} تاکنون، پیش‌بینی {{amount}}",
   "{{stage}} failed": "{{stage}} ناموفق بود",

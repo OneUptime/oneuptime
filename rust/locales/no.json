@@ -1006,6 +1006,7 @@
   "{{record}} in {{project}}": "{{record}} i {{project}}",
   "{{record}} in {{project}} is still not resolved": "{{record}} i {{project}} er fortsatt ikke løst",
   "{{record}} is still not resolved": "{{record}} er fortsatt ikke løst",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{spent}} av {{amount}} fra {{start}} til {{end}}",
   "{{spent}} of {{amount}} in {{month}}": "{{spent}} av {{amount}} i {{month}}",
   "{{startDate}} - {{endDate}}": "{{startDate}} – {{endDate}}",
   "{{statusPageName}} - Manage Subscription": "{{statusPageName}} - Administrer abonnement",

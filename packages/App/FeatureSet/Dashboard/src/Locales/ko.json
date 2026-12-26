@@ -69315,6 +69315,7 @@
   "{{source}}: {{count}} events that happened from {{from}} to {{to}}_one": "{{source}}: {{from}}부터 {{to}}까지 발생한 이벤트 {{count}}개",
   "{{spare}} of memory to spare without the largest host": "가장 큰 호스트가 없어도 메모리 {{spare}} 여유",
   "{{spent}} of {{amount}}": "{{amount}} 중 {{spent}}",
+  "{{spent}} of {{amount}} from {{start}} to {{end}}": "{{start}}~{{end}}: {{amount}} 중 {{spent}}",
   "{{spent}} of {{amount}} in {{month}}": "{{month}}: {{amount}} 중 {{spent}}",
   "{{spent}} so far, on course for {{amount}}": "지금까지 {{spent}}, 예상 {{amount}}",
   "{{stage}} failed": "{{stage}} 실패",
