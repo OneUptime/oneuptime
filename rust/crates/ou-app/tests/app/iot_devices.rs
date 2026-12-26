@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use uuid::Uuid;
 
 use crate::alerting_monitors::AlertingMonitors;
@@ -58,6 +59,23 @@ impl Pump {
             return_code: MQTT_CONNACK_ACCEPTED,
         };
         [accepted, MqttPacket::PubAck { packet_id: 1 }].map(|answer| answer.encode())
+    }
+
+    /// Says it over WebSocket, and leaves the connection open.
+    async fn reports_to(
+        &self,
+        url: &str,
+    ) -> TestResult<WebSocketStream<MaybeTlsStream<TcpStream>>> {
+        let mut request = url.into_client_request()?;
+        let headers = request.headers_mut();
+        headers.insert("sec-websocket-protocol", "mqtt".parse()?);
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await?;
+        for (said, heard) in self.says().into_iter().zip(Self::hears()) {
+            socket.send(Message::Binary(said.into())).await?;
+            let answer = socket.next().await.ok_or("an answer")??;
+            assert_eq!(answer.into_data(), heard);
+        }
+        Ok(socket)
     }
 }
 
@@ -114,7 +132,8 @@ fn device_offline() -> ((&'static str, Value), Value) {
 }
 
 /// A device that says nothing of itself but its readings is up. One that lost its connection and
-/// is back, another way, stays up; one whose connection is cut is reported offline (#18031).
+/// is back, another way, stays up; one whose connection is cut is reported offline (#18031). One
+/// whose server stops is not, and what it said last is stored (#18201).
 #[test]
 fn a_device_is_up_while_it_sends_readings_and_offline_once_it_is_cut_off() -> TestResult {
     on_a_stack_of_its_own(|| async {
@@ -177,15 +196,7 @@ fn a_device_is_up_while_it_sends_readings_and_offline_once_it_is_cut_off() -> Te
 
         let (url, _serving) = serve(server.router.clone()).await?;
         let url = url.replacen("http", "ws", 1) + "/mqtt";
-        let mut request = url.into_client_request()?;
-        let headers = request.headers_mut();
-        headers.insert("sec-websocket-protocol", "mqtt".parse()?);
-        let (mut over_web, _) = tokio_tungstenite::connect_async(request).await?;
-        for (said, heard) in pump.says().into_iter().zip(Pump::hears()) {
-            over_web.send(Message::Binary(said.into())).await?;
-            let answer = over_web.next().await.ok_or("an answer")??;
-            assert_eq!(answer.into_data(), heard);
-        }
+        let _over_web = pump.reports_to(&url).await?;
         assert_eq!(ups(1).await?, [1.0]);
         inventory_says(&pool, true).await?;
         assert!(monitors.judge(monitor, &worker).await?.is_empty());
@@ -210,6 +221,14 @@ fn a_device_is_up_while_it_sends_readings_and_offline_once_it_is_cut_off() -> Te
         assert_eq!(ups(4).await?, [1.0, 0.0, 1.0, 0.0]);
         inventory_says(&pool, false).await?;
         assert_eq!(monitors.judge(monitor, &worker).await?, ["Device offline"]);
+
+        // The server stops while the device is back: what it said is stored, and it stays up.
+        let mut over_web = pump.reports_to(&url).await?;
+        let limit = std::time::Duration::from_secs(2);
+        server.routes.drain_background_tasks(limit).await;
+        let ended = tokio::time::timeout(LIMIT, over_web.next()).await?;
+        assert!(!matches!(ended, Some(Ok(Message::Binary(_)))), "{ended:?}");
+        assert_eq!(ups(5).await?, [1.0, 0.0, 1.0, 0.0, 1.0]);
         Ok(())
     })
 }
