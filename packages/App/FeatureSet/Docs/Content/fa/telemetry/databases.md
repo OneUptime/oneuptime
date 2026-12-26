@@ -451,7 +451,7 @@ sudo systemctl enable --now oneuptime-database-agent
 | `ONEUPTIME_AI_DATABASE_USERNAME` | حساب ورود پایش | حساب ورودی از آنِ خود عامل هوش مصنوعی، که هرگاه یکی از این دو تنظیم شده باشد به جای `DATABASE_USERNAME` / `DATABASE_PASSWORD` به کار می‌رود. همان‌طور که هست نوشته می‌شود: برخلاف حساب کالکتور، `$`های آن دوتایی نمی‌شوند |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | گذرواژه آن حساب؛ آن را در نقل‌قول تکی بگذارید |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: پایگاه داده‌ای که عامل به آن وصل می‌شود. MongoDB: پایگاه داده احراز هویت آن حساب |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | یک بسته CA با قالب PEM که در کانتینر mount شده است (`volumes` توضیح‌شده `oneuptime-database-ai-agent` را ببینید)، تا وقتی `DATABASE_TLS_INSECURE=false` است گواهی سرور در برابر آن بررسی شود |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | یک بسته CA با قالب PEM که در کانتینر mount شده است (`volumes` توضیح‌شده `oneuptime-database-ai-agent` را ببینید)، تا وقتی `DATABASE_TLS_INSECURE=false` است گواهی سرور در برابر آن بررسی شود. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | هویت کالکتور | عامل هوش مصنوعی را به‌عنوان پایگاه داده‌ای جز پایگاه داده کالکتور ثبت می‌کند: id آن در OneUptime، یا `<engine>\|<address>:<port>`. آن را خالی بگذارید |
 | `LOG_LEVEL` | `info` | سطح لاگ عامل هوش مصنوعی: `debug`، `info`، `warn` یا `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` به عامل اجازه می‌دهد پایگاه‌های داده این سرور را برای مشاهده‌پذیری داده بخواند؛ هر مقدار دیگری آن را خاموش نگه می‌دارد |

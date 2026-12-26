@@ -85,6 +85,26 @@ async fn within<T, E: Into<SessionError>>(
     }
 }
 
+/// Whether a database answered at the address, though not with a session.
+fn has_answered(error: &sqlx::Error) -> bool {
+    use std::io::ErrorKind::{
+        AddrNotAvailable, ConnectionRefused, HostUnreachable, NetworkDown, NetworkUnreachable,
+        TimedOut,
+    };
+    let sqlx::Error::Io(error) = error else {
+        return true;
+    };
+    !matches!(
+        error.kind(),
+        AddrNotAvailable
+            | ConnectionRefused
+            | HostUnreachable
+            | NetworkDown
+            | NetworkUnreachable
+            | TimedOut
+    )
+}
+
 fn whole_milliseconds(duration: Duration) -> u128 {
     duration.as_millis().max(1000)
 }
@@ -112,7 +132,7 @@ impl ReadOnlySession {
     pub async fn open_postgres(
         options: PgConnectOptions,
         approved: Option<&[IpAddr]>,
-        explain: fn(sqlx::Error) -> SessionError,
+        explain: impl Fn(sqlx::Error) -> SessionError,
     ) -> Result<Self, SessionError> {
         let options = options
             .application_name(APPLICATION_NAME)
@@ -148,7 +168,7 @@ impl ReadOnlySession {
     pub async fn open_mysql(
         options: MySqlConnectOptions,
         approved: Option<&[IpAddr]>,
-        explain: fn(sqlx::Error) -> SessionError,
+        explain: impl Fn(sqlx::Error) -> SessionError,
     ) -> Result<Self, SessionError> {
         let options = options.statement_cache_capacity(0);
         let ways = match approved {
@@ -158,17 +178,27 @@ impl ReadOnlySession {
                 .collect(),
             None => vec![options],
         };
-        let mut connected = Err(SessionError(
-            "No database address to connect to.".to_string(),
-        ));
+        let mut opened = None;
+        // What the first address that answered said. Of the others nobody learns what is wrong.
+        let mut refused = None;
+        let mut failed = SessionError("No database address to connect to.".to_string());
         for options in &ways {
-            let connecting = async { connect_mysql(options).await.map_err(explain) };
-            connected = within(CONNECT_TIMEOUT, "Connecting", connecting).await;
-            if connected.is_ok() {
-                break;
+            let connecting = async { Ok::<_, SessionError>(connect_mysql(options).await) };
+            match within(CONNECT_TIMEOUT, "Connecting", connecting).await {
+                Ok(Ok(connection)) => {
+                    opened = Some(connection);
+                    break;
+                }
+                Ok(Err(error)) if has_answered(&error) => {
+                    refused.get_or_insert_with(|| explain(error));
+                }
+                Ok(Err(error)) => failed = explain(error),
+                Err(timed_out) => failed = timed_out,
             }
         }
-        let mut connection = connected?;
+        let Some(mut connection) = opened else {
+            return Err(refused.unwrap_or(failed));
+        };
         let setup = async {
             connection
                 .execute(sqlx::raw_sql("SET SESSION TRANSACTION READ ONLY"))
@@ -1067,6 +1097,37 @@ mod tests {
             .ssl_mode(MySqlSslMode::Disabled);
         let refused = ReadOnlySession::open_mysql(fail_opts, None, SessionError::from).await;
         assert!(refused.is_err());
+        Ok(())
+    }
+
+    /// A name often has an address where nothing listens. That says nothing of why the database
+    /// lets nobody in, wherever it stands in the list.
+    #[tokio::test]
+    async fn what_an_address_that_answers_says_is_told_and_not_that_another_does_not_listen(
+    ) -> TestResult {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let options = MySqlConnectOptions::new()
+            .port(listener.local_addr()?.port())
+            .username("root")
+            .ssl_mode(MySqlSslMode::Disabled);
+        let database = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                // The error 1129, in the place of a greeting: 26 bytes, the first of the answer.
+                let said = b"\x1a\0\0\0\xff\x69\x04Host 'probe' is blocked";
+                let _ = socket.write_all(said).await;
+            }
+        });
+        let answers = IpAddr::from([127, 0, 0, 1]);
+        let nobody = IpAddr::from([127, 0, 0, 2]);
+        for approved in [[answers, nobody], [nobody, answers]] {
+            let session =
+                ReadOnlySession::open_mysql(options.clone(), Some(&approved), SessionError::from)
+                    .await;
+            let error = session.err().map(|error| error.0).unwrap_or_default();
+            assert!(error.contains("Host 'probe' is blocked"), "{error}");
+        }
+        database.abort();
         Ok(())
     }
 

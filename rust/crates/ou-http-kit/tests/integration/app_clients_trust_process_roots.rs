@@ -6,9 +6,9 @@
 //! made with `Client::builder()` is the argument of `trusting_process_roots`
 //! (or of `trusting_only`, given roots of its own to trust in their place),
 //! or of `ClientTls::onto`, a TLS of its own (as with `node_tls_config`, which
-//! trusts this process's roots), or turns reqwest's roots off at once to trust
-//! only the ones it adds, unless its TLS is set up apart, and is made no other
-//! way.
+//! trusts this process's roots), or of `with_roots`, which is told what to
+//! trust, or turns reqwest's roots off at once to trust only the ones it adds,
+//! unless its TLS is set up apart, and is made no other way.
 //!
 //! Each goes by the one rule of the outbound proxy too (`ProxyConfig::proxy_for`, #18248). Those
 //! two see to it, and a client with a TLS or roots of its own is the argument of
@@ -135,15 +135,17 @@ fn untrusting_clients(place: &str, text: &str) -> Vec<String> {
             let wrapped = ["trusting_process_roots(", "trusting_only("]
                 .iter()
                 .any(|wrap| before.ends_with(wrap));
-            // Its own roots alone: it is given a TLS of its own (`tls.onto(Client::builder())`),
-            // or reqwest's roots are turned off at once.
-            let (before, own_roots) = match before.strip_suffix(".onto(") {
-                Some(before) => {
-                    let is_of_its_name = |at: char| at.is_alphanumeric() || at == '_';
-                    let before = before.trim_end().trim_end_matches(is_of_its_name);
-                    (before.trim_end(), true)
-                }
-                None => (before, after.starts_with(".tls_built_in_root_certs(false)")),
+            // Its own roots alone: it is given a TLS of its own (`tls.onto(Client::builder())`)
+            // or its roots (`with_roots(Client::builder(), ..)`), or reqwest's roots are turned
+            // off at once.
+            let (before, own_roots) = if let Some(before) = before.strip_suffix(".onto(") {
+                let is_of_its_name = |at: char| at.is_alphanumeric() || at == '_';
+                let before = before.trim_end().trim_end_matches(is_of_its_name);
+                (before.trim_end(), true)
+            } else if let Some(before) = before.strip_suffix("with_roots(") {
+                (before.trim_end(), true)
+            } else {
+                (before, after.starts_with(".tls_built_in_root_certs(false)"))
             };
             let by_the_rule = before.ends_with("through_the_outbound_proxy(");
             let is_right = (wrapped || own_roots && by_the_rule) && !chosen_inside
@@ -211,6 +213,7 @@ fn a_client_trusting_reqwests_roots_alone_is_found() {
     for own in [
         "reqwest::Client::builder()\n        .tls_built_in_root_certs(false)",
         "tls\n        .onto(reqwest::Client::builder())",
+        "with_roots(\n        reqwest::Client::builder(),\n        check,\n        &roots,\n    )",
     ] {
         let by_the_rule = format!("let c = through_the_outbound_proxy(\n    {own},\n)\n");
         assert!(untrusting_clients("x/src/a.rs", &by_the_rule).is_empty());

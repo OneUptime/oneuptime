@@ -451,7 +451,7 @@ Its own variables, in the same `.env` (the compose file passes them to the AI ag
 | `ONEUPTIME_AI_DATABASE_USERNAME` | the monitoring login | A login of the AI agent's own, used instead of `DATABASE_USERNAME` / `DATABASE_PASSWORD` when either of these two is set. Written as it is: unlike the collector's login, its `$` are not doubled |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | That login's password; single-quote it |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: the database the agent connects to. MongoDB: the login's authentication database |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | A PEM CA bundle, mounted into the container (see the commented `volumes` of `oneuptime-database-ai-agent`), to verify the server's certificate against when `DATABASE_TLS_INSECURE=false` |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | A PEM CA bundle, mounted into the container (see the commented `volumes` of `oneuptime-database-ai-agent`), to verify the server's certificate against when `DATABASE_TLS_INSECURE=false`. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | the collector's identity | Registers the AI agent as another database than the collector's: its id in OneUptime, or `<engine>\|<address>:<port>`. Leave it empty |
 | `LOG_LEVEL` | `info` | The AI agent's log level: `debug`, `info`, `warn` or `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` lets the agent read this server's databases for Data Observability; anything else leaves it off |

@@ -33,13 +33,10 @@ ou-config.workspace = true
 # and the agent's alike (#11148): builds wherever the agent does.
 ou-database-agent.workspace = true
 ou-db-ch.workspace = true
-# Shared process TLS root trust (OS native roots + SSL_CERT_FILE + NODE_EXTRA_CA_CERTS).
-# Without its feature `openssl`: the agent is built for Windows, macOS and FreeBSD too, and makes its
-# TLS connections with rustls.
+# Its TLS connections and what they trust. Without the feature `openssl`: the agent is built for
+# Windows, macOS and FreeBSD too, and makes them with rustls.
 ou-http-kit.workspace = true
 ou-runtime.workspace = true
-# OS native CA store + SSL_CERT_FILE / SSL_CERT_DIR parity with Go InfrastructureAgent.
-rustls-native-certs.workspace = true
 # The kubectl policy the k8s-ai collector enforces, without the Runner and
 # the server crates it needs: the host agent builds for Windows and macOS too.
 ou-kubectl-policy.workspace = true
@@ -51,7 +48,7 @@ percent-encoding.workspace = true
 rand.workspace = true
 regex-automata.workspace = true
 reqwest.workspace = true
-rustls.workspace = true
+# The PEM files of certificates that its settings name.
 rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -65,15 +62,9 @@ sqlx = { workspace = true, features = ["mysql"] }
 stringprep.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
-# The certificates a Database AI agent's Redis or MongoDB connection trusts when no CA file is
-# given (database_ai::net): Mozilla's, as Node's bundle.
-webpki-roots.workspace = true
-# What such an API's certificate names and when it is valid (direct_http).
-x509-parser.workspace = true
 # The clouds.yaml the OpenStack AI agent shares with the exporter (openstack_ai::clouds).
 yaml-rust2.workspace = true
 
@@ -93,10 +84,14 @@ wmi.workspace = true
 ou-http-kit = { workspace = true, features = ["testing"] }
 # The test PostgreSQL and Valkey the Database AI agent's diagnostics run against.
 ou-testkit.workspace = true
-# Xen Orchestra's certificates in the XCP-ng transport's tests.
+# Servers with every kind of certificate. The agent's own connections stay with rustls.
+ou-tls = { workspace = true, features = ["testing"] }
+# Xen Orchestra's certificates in the XCP-ng transport's tests, and the servers that show them.
 rcgen.workspace = true
+rustls.workspace = true
 tempfile.workspace = true
 # The paused clock of the AI agents' loop (ai_agent): a day of waiting in a moment.
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
 tower.workspace = true
 tracing-subscriber.workspace = true

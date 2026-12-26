@@ -20,7 +20,7 @@ flate2.workspace = true
 futures.workspace = true
 hex.workspace = true
 log.workspace = true
-native-tls.workspace = true
+native-tls = { workspace = true, features = ["openssl"] }
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
@@ -37,8 +37,7 @@ regex-automata.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-# OpenSSL for its connections (ou-tls), in every program that has this crate.
-sqlx = { workspace = true, features = ["tls-native-tls"] }
+sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

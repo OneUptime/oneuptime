@@ -2,15 +2,15 @@
 
 use super::lines::LogSource;
 use super::pods::{parse_pod, K8sPodSummary};
-use crate::framework::{agent_http_builder, AgentError, AgentResult};
+use crate::framework::{agent_http_builder_trusting, AgentError, AgentResult};
+use crate::trust::{agent_roots_and, told};
 use chrono::{DateTime, SecondsFormat};
 use ou_config::EnvSource;
-use ou_http_kit::connecting_within;
+use ou_http_kit::{connecting_within, CertificateCheck};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::Value;
-use std::error::Error;
 use std::fs;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -59,18 +59,6 @@ impl ApiError {
             ..self
         }
     }
-}
-
-/// The text of a request error with all its causes.
-pub(crate) fn told(error: &reqwest::Error) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(error) = cause {
-        text.push_str(": ");
-        text.push_str(&error.to_string());
-        cause = error.source();
-    }
-    text
 }
 
 /// From where on a log is read.
@@ -137,27 +125,23 @@ impl KubernetesApi {
         cluster_ca_path: &str,
         token_path: String,
     ) -> AgentResult<Self> {
+        let cannot_use = |why: String| {
+            AgentError::Http(format!(
+                "cannot use the cluster CA {cluster_ca_path}: {why}"
+            ))
+        };
         let cluster_ca = fs::read(cluster_ca_path).unwrap_or_default();
+        let roots = agent_roots_and(&cluster_ca).map_err(cannot_use)?;
+        let builder = agent_http_builder_trusting(CertificateCheck::of_process(), &roots);
         // No limit for a whole answer: a log that is followed has no end. HTTP/1.1, as an API
         // server lets only about a hundred requests share one HTTP/2 connection, and each
         // followed log is one for as long as its container runs.
-        let builder = connecting_within(agent_http_builder(), CONNECT_WITHIN)
+        let http = connecting_within(builder, CONNECT_WITHIN)
             .http1_only()
             .pool_max_idle_per_host(IDLE_CONNECTIONS)
-            .no_proxy();
-        let http = reqwest::Certificate::from_pem_bundle(&cluster_ca)
-            .and_then(|certificates| {
-                certificates
-                    .into_iter()
-                    .fold(builder, reqwest::ClientBuilder::add_root_certificate)
-                    .build()
-            })
-            .map_err(|e| {
-                let cause = e.source().map(ToString::to_string).unwrap_or_default();
-                AgentError::Http(format!(
-                    "cannot use the cluster CA {cluster_ca_path}: {e}: {cause}"
-                ))
-            })?;
+            .no_proxy()
+            .build()
+            .map_err(|error| cannot_use(told(&error)))?;
         Ok(Self {
             http,
             base,

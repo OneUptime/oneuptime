@@ -74,13 +74,17 @@ impl Roots {
     /// `--use-openssl-ca`: the certificates of the file `SSL_CERT_FILE` and of the folders
     /// `SSL_CERT_DIR` name, or else the system's own. For the start of a program: once a client
     /// has asked for the process's roots, they stay as they are. What is wrong with the file
-    /// `NODE_EXTRA_CA_CERTS` names is the program's to say.
-    pub fn trust_the_systems() {
+    /// `NODE_EXTRA_CA_CERTS` names is returned, for the program to say.
+    pub fn trust_the_systems() -> Option<String> {
+        let mut warning = None;
         PROCESS.get_or_init(|| {
             let found = rustls_native_certs::load_native_certs().certs;
             let found = read_der(found.iter().map(AsRef::as_ref));
-            Self::public().and_new(found).with_nodes_extra().0
+            let (roots, wrong) = Self::public().and_new(found).with_nodes_extra();
+            warning = wrong;
+            roots
         });
+        warning
     }
 
     /// These and the certificates of the file `NODE_EXTRA_CA_CERTS` names, if it is set, and

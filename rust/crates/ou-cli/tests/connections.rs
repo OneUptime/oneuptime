@@ -6,11 +6,14 @@
 use ou_cli::{run_cli, CliExitCode, CliOutput, CliRuntime};
 use ou_config::EnvSource;
 use ou_http_kit::testing::{run_again, CalledServer, TestCa, TestError};
+use ou_tls::testing::{cases, Server, Speaks};
 use std::ffi::OsString;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
+
+const COUNTED: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"count\":3}";
 
 /// Stand-in, as no real server's certificate is one a test's CA signed: serves HTTPS at
 /// 127.0.0.1 with a certificate `ca` signed, answering `POST /api/incident/count` with
@@ -31,7 +34,7 @@ async fn serve(ca: &TestCa) -> Result<(u16, tokio::task::JoinHandle<()>), TestEr
                     let read = tls.read(&mut request).await.unwrap_or_default();
                     let asked = request.get(..read).unwrap_or_default();
                     let answer = if asked.starts_with(b"POST /api/incident/count ") {
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"count\":3}"
+                        COUNTED
                     } else {
                         "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
                     };
@@ -45,6 +48,10 @@ async fn serve(ca: &TestCa) -> Result<(u16, tokio::task::JoinHandle<()>), TestEr
 }
 
 async fn count(port: u16, home: &std::path::Path, extra: &[(&str, &str)]) -> CliOutput {
+    count_at(&format!("https://127.0.0.1:{port}"), home, extra).await
+}
+
+async fn count_at(url: &str, home: &std::path::Path, extra: &[(&str, &str)]) -> CliOutput {
     let mut pairs = vec![("HOME".to_string(), home.display().to_string())];
     pairs.extend(
         extra
@@ -57,7 +64,7 @@ async fn count(port: u16, home: &std::path::Path, extra: &[(&str, &str)]) -> Cli
         "incident",
         "count",
         "--url",
-        &format!("https://127.0.0.1:{port}"),
+        url,
         "--api-key",
         "key",
     ]
@@ -124,6 +131,53 @@ async fn a_company_ca_is_trusted_through_node_extra_ca_certs() -> Result<(), Tes
     assert_eq!(trusted.exit_code, CliExitCode::Success, "{trusted:?}");
     assert_eq!(trusted.stdout, "3");
     assert_eq!(trusted.stderr, "");
+    Ok(())
+}
+
+/// What the CLI advises, by what is wrong with the certificate.
+const ADVICE: [(&str, &str); 4] = [
+    (
+        "unable to verify the first certificate",
+        "If the server signed its certificate itself, put that one in the file.",
+    ),
+    (
+        "is not in the cert's altnames",
+        "Use an address of the server that its certificate names",
+    ),
+    (
+        "certificate has expired",
+        "Renew the server's certificate or, if it is valid today, set the clock",
+    ),
+    (
+        "unsuitable certificate purpose",
+        "Give the server another certificate.",
+    ),
+];
+
+/// The certificate a server made itself counts once its file is named, as the one of its
+/// authority does (#18645). What is refused is said with what to do.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_servers_certificate_is_taken_or_refused_with_what_to_do() -> Result<(), TestError> {
+    let home = tempfile::tempdir()?;
+    let trusted = home.path().join("trusted.pem");
+    let file = trusted.display().to_string();
+    for case in cases()? {
+        let shows = Speaks::Anything.server(&case.certificate, None)?;
+        let server = Server::answering(shows, COUNTED).await?;
+        std::fs::write(&trusted, case.ca.pem()?)?;
+        let url = format!("https://localhost:{}", server.port());
+        let out = count_at(&url, home.path(), &[("NODE_EXTRA_CA_CERTS", &file)]).await;
+        let Some(why) = case.refused else {
+            assert_eq!(out.stdout, "3", "{}: {out:?}", case.kind);
+            continue;
+        };
+        let advice = ADVICE.iter().find(|(words, _)| why.contains(words));
+        let (_, advice) = advice.ok_or(why)?;
+        assert_eq!(out.exit_code, CliExitCode::GeneralError, "{out:?}");
+        for said in ["The server's certificate was not accepted: ", why, advice] {
+            assert!(out.stderr.contains(said), "{}: {out:?}", case.kind);
+        }
+    }
     Ok(())
 }
 

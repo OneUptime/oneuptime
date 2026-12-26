@@ -451,7 +451,7 @@ Dens egne variabler, i samme `.env` (compose-filen sender dem kun til AI-agenten
 | `ONEUPTIME_AI_DATABASE_USERNAME` | overvågningsloginnet | AI-agentens eget login, der bruges i stedet for `DATABASE_USERNAME` / `DATABASE_PASSWORD`, når en af disse to er sat. Skrives, som det er: i modsætning til collectorens login fordobles dets `$` ikke |
 | `ONEUPTIME_AI_DATABASE_PASSWORD` | — | Det logins adgangskode; sæt den i enkelte anførselstegn |
 | `ONEUPTIME_AI_DATABASE_NAME` | `postgres` / `admin` | PostgreSQL: den database, agenten forbinder til. MongoDB: loginnets godkendelsesdatabase |
-| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Et PEM-CA-bundt, monteret i containeren (se de udkommenterede `volumes` for `oneuptime-database-ai-agent`), som serverens certifikat verificeres mod, når `DATABASE_TLS_INSECURE=false` |
+| `ONEUPTIME_AI_DATABASE_CA_FILE` | — | Et PEM-CA-bundt, monteret i containeren (se de udkommenterede `volumes` for `oneuptime-database-ai-agent`), som serverens certifikat verificeres mod, når `DATABASE_TLS_INSECURE=false`. It holds the certificate of the CA that signed the server's, or the server's own where the server made it itself. With this file, a MySQL or MariaDB may show a certificate for any name: the one MySQL makes itself names no host |
 | `ONEUPTIME_AI_AGENT_RESOURCE_NAME` | collectorens identitet | Registrerer AI-agenten som en anden database end collectorens: dens id i OneUptime eller `<engine>\|<address>:<port>`. Lad den være tom |
 | `LOG_LEVEL` | `info` | AI-agentens logniveau: `debug`, `info`, `warn` eller `error` |
 | `ONEUPTIME_DATA_OBSERVABILITY` | — | `true` lader agenten læse serverens databaser for Dataobservabilitet; alt andet lader det være slået fra |

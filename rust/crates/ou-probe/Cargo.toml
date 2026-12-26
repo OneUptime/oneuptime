@@ -25,7 +25,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 md-5.workspace = true
 mongodb.workspace = true
-native-tls.workspace = true
+native-tls = { workspace = true, features = ["openssl"] }
 ou-config.workspace = true
 ou-data-classifier.workspace = true
 ou-data-source-reader.workspace = true
@@ -56,7 +56,7 @@ serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 socket2.workspace = true
-sqlx = { workspace = true, features = ["mysql", "tls-native-tls"] }
+sqlx = { workspace = true, features = ["mysql"] }
 subtle.workspace = true
 thiserror.workspace = true
 tiberius.workspace = true

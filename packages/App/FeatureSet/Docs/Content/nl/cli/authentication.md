@@ -229,7 +229,7 @@ Een omgevingsvariabele of een vlag vervangt de waarde van de context. `env | gre
 :::
 
 :::details Het certificaat van de server werd niet geaccepteerd
-`Error: Request failed to https://... The server's certificate was not accepted` betekent dat de CLI het certificaat dat de server toonde niet vertrouwt: vaak een dat de eigen certificaatautoriteit van je bedrijf heeft ondertekend, of een dat een proxy toont die TLS inspecteert. Zet het certificaat van de autoriteit in een PEM-bestand en stel `NODE_EXTRA_CA_CERTS` in op het pad ervan: de CLI vertrouwt het naast de certificaten van het systeem. `NODE_TLS_REJECT_UNAUTHORIZED=0` zet de controle uit, wat je alleen moet doen om iets uit te proberen.
+`Error: Request failed to https://... The server's certificate was not accepted` betekent dat de CLI het certificaat dat de server toonde niet vertrouwt: vaak een dat de eigen certificaatautoriteit van je bedrijf heeft ondertekend, of een dat een proxy toont die TLS inspecteert. Zet het certificaat van de autoriteit in een PEM-bestand en stel `NODE_EXTRA_CA_CERTS` in op het pad ervan: de CLI vertrouwt het naast de certificaten van het systeem. `NODE_TLS_REJECT_UNAUTHORIZED=0` zet de controle uit, wat je alleen moet doen om iets uit te proberen. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Volgende stappen

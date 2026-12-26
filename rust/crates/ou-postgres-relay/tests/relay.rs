@@ -6,7 +6,6 @@ use ou_postgres_relay::{connect, connect_at};
 use ou_testkit::block_on_a_server_thread;
 #[cfg(feature = "openssl")]
 use ou_testkit::{DatabaseProtocol, TlsDatabase};
-#[cfg(feature = "openssl")]
 use ou_tls::testing::{
     cases, postgres_over_tls, Certificate, Speaks, TestError, Wanted, NO_USER_IS_LET_IN,
     RSA_KEY_EXCHANGE,
@@ -193,22 +192,21 @@ async fn a_clients_own_certificate_is_shown() -> TestResult {
     let refused = refused.ok_or("the server knows nobody without a certificate")?;
     assert!(matches!(refused, sqlx::Error::Tls(_)), "{refused:?}");
     let refused = refused.to_string();
-    let expected = if cfg!(feature = "openssl") {
-        "alert 116, certificate required"
-    } else {
-        "CertificateRequired"
-    };
+    let expected = "alert 116, certificate required";
     assert!(refused.contains(expected), "{refused}");
     Ok(())
 }
 
-/// The certificates people make themselves are taken (#17370), and a server that knows only the
-/// RSA key exchange is reached (#17371), as with Node.
-#[cfg(feature = "openssl")]
+/// The certificates people make themselves are taken (#17370, #18645), and, with OpenSSL, a server
+/// that knows only the RSA key exchange is reached (#17371), as with Node.
 #[tokio::test]
 async fn a_certificate_is_taken_or_refused_as_node_did() -> Result<(), TestError> {
+    let reached: &[Speaks] = match cfg!(feature = "openssl") {
+        true => &[Speaks::Tls13, RSA_KEY_EXCHANGE],
+        false => &[Speaks::Tls13],
+    };
     for case in cases()? {
-        for speaks in [Speaks::Tls13, RSA_KEY_EXCHANGE] {
+        for speaks in reached.iter().copied() {
             let server = postgres_over_tls(speaks, &case.certificate, None).await?;
             let options = options(server.port())
                 .host("localhost")
@@ -228,7 +226,6 @@ async fn a_certificate_is_taken_or_refused_as_node_did() -> Result<(), TestError
 }
 
 /// A CA that cannot be read is told of, and does not leave the public ones trusted in its place.
-#[cfg(feature = "openssl")]
 #[tokio::test]
 async fn a_ca_without_a_certificate_is_told_of() -> Result<(), TestError> {
     let certificate = Certificate::self_signed(Wanted::default())?;

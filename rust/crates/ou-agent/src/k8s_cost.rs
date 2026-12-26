@@ -16,6 +16,7 @@ use crate::framework::{
 };
 use crate::health::CostEngineHealth;
 use crate::otlp::{compute_retry_delay, gzip_bytes, is_retryable_status};
+use crate::trust::told_of_oneuptime;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use ou_config::EnvSource;
@@ -1132,7 +1133,8 @@ impl CostShipper {
                 Err(err) => {
                     if attempt >= self.max_retries {
                         return Err(AgentError::Http(format!(
-                            "cost ingest transport error: {err}"
+                            "cost ingest transport error: {}",
+                            told_of_oneuptime(&err)
                         )));
                     }
                     let delay = compute_retry_delay(

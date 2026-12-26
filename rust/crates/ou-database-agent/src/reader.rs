@@ -16,6 +16,7 @@
 
 use crate::catalog::{is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of};
 use crate::js::utf16_prefix;
+use crate::refused_tls::refused_tls;
 use crate::rows::{assemble_tables, filter_lineage, read_check_rows, read_freshness_age};
 use crate::session::{Param, ReadOnlySession, SessionError};
 use crate::statements::{
@@ -29,6 +30,8 @@ use crate::work::{
     DATABASE_AGENT_MAX_WARNING_LENGTH,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_http_kit::tls_error;
+use ou_resource_policy::database::DatabaseEngine;
 use sqlx::mysql::{MySqlConnectOptions, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use std::collections::{HashMap, HashSet};
@@ -122,6 +125,20 @@ pub async fn open_session(
     login: &DatabaseLogin,
     database_name: Option<&str>,
 ) -> Result<ReadOnlySession, SessionError> {
+    let engine = match settings.engine {
+        DatabaseAgentEngine::Postgresql => DatabaseEngine::PostgreSql,
+        DatabaseAgentEngine::Mysql => DatabaseEngine::MySql,
+    };
+    let explain = |error: sqlx::Error| {
+        let refused = tls_error(&error).and_then(|reason| refused_tls(&reason, engine));
+        match refused {
+            Some(said) => SessionError(format!(
+                "Could not connect to {}: {said}",
+                engine.display_name()
+            )),
+            None => error.into(),
+        }
+    };
     match settings.engine {
         DatabaseAgentEngine::Postgresql => {
             let mut options = PgConnectOptions::new()
@@ -140,7 +157,7 @@ pub async fn open_session(
             if let (DatabaseTlsMode::Verify, Some(ca)) = (settings.tls, &settings.ca_pem) {
                 options = options.ssl_root_cert_from_pem(ca.clone());
             }
-            ReadOnlySession::open_postgres(options, None, SessionError::from).await
+            ReadOnlySession::open_postgres(options, None, explain).await
         }
         DatabaseAgentEngine::Mysql => {
             let mut options = MySqlConnectOptions::new()
@@ -148,10 +165,13 @@ pub async fn open_session(
                 .port(settings.port)
                 .username(&login.username)
                 .password(&login.password)
-                .ssl_mode(match settings.tls {
-                    DatabaseTlsMode::Off => MySqlSslMode::Disabled,
-                    DatabaseTlsMode::Verify => MySqlSslMode::VerifyIdentity,
-                    DatabaseTlsMode::NoVerify => MySqlSslMode::Required,
+                .ssl_mode(match (settings.tls, &settings.ca_pem) {
+                    (DatabaseTlsMode::Off, _) => MySqlSslMode::Disabled,
+                    // The certificate MySQL makes itself names no host, so Node's driver never
+                    // looked at the name. The CA's signature is enough where it is one's own CA.
+                    (DatabaseTlsMode::Verify, Some(_)) => MySqlSslMode::VerifyCa,
+                    (DatabaseTlsMode::Verify, None) => MySqlSslMode::VerifyIdentity,
+                    (DatabaseTlsMode::NoVerify, _) => MySqlSslMode::Required,
                 });
             if let Some(name) = database_name {
                 options = options.database(name);
@@ -159,7 +179,7 @@ pub async fn open_session(
             if let (DatabaseTlsMode::Verify, Some(ca)) = (settings.tls, &settings.ca_pem) {
                 options = options.ssl_ca_from_pem(ca.clone());
             }
-            ReadOnlySession::open_mysql(options, None, SessionError::from).await
+            ReadOnlySession::open_mysql(options, None, explain).await
         }
     }
 }
@@ -460,6 +480,10 @@ mod tests {
     use crate::session::fake_mysql::{spawn, FakeCol, FakeReply, FakeVal};
     use crate::work::DatabaseAgentFreshnessRead;
     use ou_testkit::{FreshMySql, MySqlLogin};
+    use ou_tls::testing::{
+        cases, mysql_over_tls, postgres_over_tls, Certificate, Speaks, TestError, Wanted,
+        NO_USER_IS_LET_IN,
+    };
     use sqlx::postgres::PgConnection;
     use sqlx::{AssertSqlSafe, Connection, Executor};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -526,6 +550,75 @@ mod tests {
             let session = open_session(&settings, &reader, None).await;
             assert!(session.is_ok(), "{account:?}: {:?}", session.err());
             assert_eq!(database.signed_in(), 1);
+        }
+        Ok(())
+    }
+
+    /// What comes of a session with the database on `port` of this machine, which lets nobody in,
+    /// for one who trusts what `ca` signed.
+    async fn why_not(
+        engine: DatabaseAgentEngine,
+        port: u16,
+        ca: &Certificate,
+    ) -> Result<String, TestError> {
+        let reader = login("reader", "a made-up password");
+        let settings = ReaderSettings {
+            engine,
+            host: "localhost".to_string(),
+            port,
+            tls: DatabaseTlsMode::Verify,
+            ca_pem: Some(ca.pem()?.into_bytes()),
+            catalog_login: reader.clone(),
+            checks_login: reader.clone(),
+            runs_checks: true,
+            runs_custom_sql: false,
+        };
+        let ended = open_session(&settings, &reader, Some("app")).await;
+        Ok(ended.err().ok_or("nobody is let in")?.to_string())
+    }
+
+    /// A MySQL 5.7 as Oracle builds it has no elliptic curve, and rustls no other key exchange.
+    #[tokio::test]
+    async fn a_mysql_5_7_is_reached_over_tls() -> Result<(), TestError> {
+        let certificate = Certificate::self_signed(Wanted::default())?;
+        let server = mysql_over_tls(Speaks::MySql57, &certificate, None).await?;
+        let said = why_not(DatabaseAgentEngine::Mysql, server.port(), &certificate).await?;
+        assert!(said.contains(NO_USER_IS_LET_IN), "{said}");
+        Ok(())
+    }
+
+    /// The certificates people make themselves are taken as the AI agent beside this takes them,
+    /// and a refusal says what to do (#18645).
+    #[tokio::test]
+    async fn a_databases_certificate_is_taken_or_refused_with_what_to_do() -> Result<(), TestError>
+    {
+        for engine in [DatabaseAgentEngine::Postgresql, DatabaseAgentEngine::Mysql] {
+            for case in cases()? {
+                let kind = format!("{engine:?}, {}", case.kind);
+                let speaks = Speaks::Tls13;
+                let server = match engine {
+                    DatabaseAgentEngine::Postgresql => {
+                        postgres_over_tls(speaks, &case.certificate, None).await?
+                    }
+                    DatabaseAgentEngine::Mysql => {
+                        mysql_over_tls(speaks, &case.certificate, None).await?
+                    }
+                };
+                let said = why_not(engine, server.port(), &case.ca).await?;
+                // Node's driver for MySQL never looked at the name.
+                let looks_at_names = engine == DatabaseAgentEngine::Postgresql;
+                let is_checked = |words: &&str| looks_at_names || !words.starts_with("Host:");
+                let Some(words) = case.refused.filter(is_checked) else {
+                    assert!(said.contains(NO_USER_IS_LET_IN), "{kind}: {said}");
+                    continue;
+                };
+                assert!(said.starts_with("Could not connect to "), "{kind}: {said}");
+                assert!(
+                    said.contains(": the server's TLS certificate "),
+                    "{kind}: {said}"
+                );
+                assert!(said.contains(words), "{kind}: {said}");
+            }
         }
         Ok(())
     }

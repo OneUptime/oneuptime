@@ -229,7 +229,7 @@ En miljøvariabel eller et flag erstatter kontekstens værdi. `env | grep ONEUPT
 :::
 
 :::details Serverens certifikat blev ikke accepteret
-`Error: Request failed to https://... The server's certificate was not accepted` betyder, at CLI'en ikke stoler på det certifikat, serveren viste: ofte et, som din virksomheds egen certifikatudsteder har signeret, eller et, som en proxy, der inspicerer TLS, viser. Læg udstederens certifikat i en PEM-fil, og sæt `NODE_EXTRA_CA_CERTS` til dens sti: CLI'en stoler på det ved siden af systemets certifikater. `NODE_TLS_REJECT_UNAUTHORIZED=0` slår kontrollen fra, hvilket du kun bør gøre for at prøve noget af.
+`Error: Request failed to https://... The server's certificate was not accepted` betyder, at CLI'en ikke stoler på det certifikat, serveren viste: ofte et, som din virksomheds egen certifikatudsteder har signeret, eller et, som en proxy, der inspicerer TLS, viser. Læg udstederens certifikat i en PEM-fil, og sæt `NODE_EXTRA_CA_CERTS` til dens sti: CLI'en stoler på det ved siden af systemets certifikater. `NODE_TLS_REJECT_UNAUTHORIZED=0` slår kontrollen fra, hvilket du kun bør gøre for at prøve noget af. The file may also hold the server's own certificate, where the server signed that itself. The error says it too when the certificate has expired or is for another name.
 :::
 
 ## Næste skridt
