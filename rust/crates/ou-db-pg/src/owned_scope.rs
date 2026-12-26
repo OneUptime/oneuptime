@@ -16,8 +16,10 @@
 //! locks what the scope would refuse, and learns of a record's owners only what the scope weighs
 //! for this caller.
 
-use crate::metadata::{find_table, operational_wildcard_for, OwnerTableEntry, OwnerTableRegistry};
-use crate::project_references::resolve_reference_id;
+use crate::metadata::{
+    find_table, operational_wildcard_for, parent_list_rule, OwnerTableEntry, OwnerTableRegistry,
+};
+use crate::project_references::{resolve_reference_id, resolve_reference_ids};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{OwnerTables, ScopePredicate};
 use crate::rbac::RbacEngine;
@@ -36,8 +38,12 @@ use uuid::Uuid;
 pub struct OwnedThrough {
     /// The model's table: `"MonitorProbe"`.
     pub table_name: &'static str,
-    /// The column its rows name the record they take their owners from by: `"monitorId"`.
+    /// The column its rows name the record they take their owners from by: `"monitorId"` - or the
+    /// relation listing such records, where a row can have several (`is_list`): `"statusPages"`.
     pub key: &'static str,
+    /// Whether `key` lists the records. A row is reached through any one of them, and is put only
+    /// on ones the caller or their teams own.
+    pub is_list: bool,
     /// The tables of the kinds it takes its owners from: `["Monitor"]`.
     pub parents: &'static [&'static str],
     /// Whether it is an owner table of its parent (`MonitorOwnerUser`), which Node reads off the
@@ -53,6 +59,24 @@ pub struct OwnedThrough {
 }
 
 impl OwnedThrough {
+    /// The same, of a model whose `key` lists the records its rows take their owners from.
+    pub const fn naming_a_list(self) -> Self {
+        Self {
+            is_list: true,
+            ..self
+        }
+    }
+
+    /// The records `row` names as the ones it takes its owners from.
+    pub(crate) fn named_by(&self, row: &Map<String, Value>) -> Vec<String> {
+        let named = row.get(self.key);
+        if self.is_list {
+            named.map(resolve_reference_ids).unwrap_or_default()
+        } else {
+            named.and_then(resolve_reference_id).into_iter().collect()
+        }
+    }
+
     /// The same, with the rows naming the project itself kept for the project (`includeProjectScope`).
     pub const fn including_project_scope(self) -> Self {
         Self {
@@ -75,6 +99,7 @@ macro_rules! declared {
         OwnedThrough {
             table_name: $table,
             key: $key,
+            is_list: false,
             parents: &[$($parent),+],
             is_owner_table: false,
             includes_project_scope: false,
@@ -88,6 +113,7 @@ macro_rules! owner_table {
         OwnedThrough {
             table_name: $table,
             key: $key,
+            is_list: false,
             parents: &[$parent],
             is_owner_table: true,
             includes_project_scope: false,
@@ -97,9 +123,8 @@ macro_rules! owner_table {
 }
 
 /// Every model that takes its owners from another, in the order Node lists its models
-/// (`AllModelTypes`), which is the order `getTablesOwnedThrough` names them in. Held to Node's
-/// models by `RustOwnedThroughGuard.test.ts` (packages/Common), which prints the line a model
-/// given `@OwnedThrough`, or a kind given owner tables, needs here.
+/// (`AllModelTypes`), which is the order `getTablesOwnedThrough` names them in. Whatever is read
+/// through a record with owners belongs here (`what_is_read_through_a_record_with_owners_takes_its_owners_from_one`).
 pub const OWNED_THROUGH: &[OwnedThrough] = &[
     declared!("TeamMember", "teamId", "Team"),
     declared!("TeamPermission", "teamId", "Team"),
@@ -291,6 +316,19 @@ pub const OWNED_THROUGH: &[OwnedThrough] = &[
     declared!("MonitorStatusTimeline", "monitorId", "Monitor"),
     declared!("StatusPageGroup", "statusPageId", "StatusPage"),
     declared!("StatusPageDomain", "statusPageId", "StatusPage"),
+    declared!("StatusPageResource", "statusPageId", "StatusPage"),
+    declared!("StatusPageMonitorRule", "statusPageId", "StatusPage"),
+    declared!("StatusPageMonitorGroupRule", "statusPageId", "StatusPage"),
+    declared!("StatusPageAnnouncement", "statusPages", "StatusPage")
+        .naming_a_list()
+        .including_unattributed(),
+    declared!(
+        "StatusPageAnnouncementTemplate",
+        "statusPages",
+        "StatusPage"
+    )
+    .naming_a_list()
+    .including_unattributed(),
     declared!("StatusPageSubscriber", "statusPageId", "StatusPage"),
     declared!(
         "StatusPageSubscriberNotificationTemplateStatusPage",
@@ -480,8 +518,10 @@ pub const OWNED_THROUGH: &[OwnedThrough] = &[
     declared!("OpenStackCloudFeed", "openStackCloudId", "OpenStackCloud"),
     declared!("VMwareVCenterFeed", "vmwareVCenterId", "VMwareVCenter"),
     declared!("HostFeed", "hostId", "Host"),
+    declared!("HostLogSession", "hostId", "Host"),
     declared!("CloudResourceFeed", "cloudResourceId", "CloudResource"),
     declared!("ServiceFeed", "serviceId", "Service"),
+    declared!("TelemetrySourceMap", "serviceId", "Service"),
     declared!("ServiceAINote", "serviceId", "Service"),
     declared!(
         "OnCallDutyPolicyTimeLog",
@@ -729,6 +769,49 @@ fn owner_tables_of(entry: OwnerTableEntry) -> OwnerTables {
     }
 }
 
+/// The rows of `table`, which names a list of parents (`OwnedThrough::is_list`), that are on one
+/// the caller (`user_id`) or one of `team_ids` owns - and, where the project keeps them, on none.
+fn on_an_owned_parent(
+    table: &PgTableDescriptor,
+    model: &OwnedThrough,
+    user_id: Option<Uuid>,
+    team_ids: &[Uuid],
+) -> ScopePredicate {
+    let Some(list) = parent_list_rule(table) else {
+        return ScopePredicate::False;
+    };
+    let mut reached = Vec::new();
+    if let Some(entry) = OwnerTableRegistry::get(&list.parent_table) {
+        reached.push(ScopePredicate::ParentListReadable {
+            join_table: list.join_table.clone(),
+            child_fk: list.child_fk.clone(),
+            parent_fk: list.parent_fk,
+            parent_table: list.parent_table,
+            parent_predicates: vec![owned_by(entry, user_id, team_ids.to_vec())],
+            on_one: true,
+            is_live: true,
+        });
+    }
+    if model.includes_unattributed {
+        reached.push(ScopePredicate::LinkedToNothing {
+            join_table: list.join_table,
+            source_fk: list.child_fk,
+        });
+    }
+    ScopePredicate::Or(reached)
+}
+
+/// The records of a kind with owners of its own that `user_id` or one of `team_ids` owns.
+fn owned_by(entry: OwnerTableEntry, user_id: Option<Uuid>, team_ids: Vec<Uuid>) -> ScopePredicate {
+    ScopePredicate::OwnedByGrant {
+        owner_user_table: entry.owner_user_table.to_string(),
+        owner_team_table: entry.owner_team_table.to_string(),
+        fk_column: entry.fk_column.to_string(),
+        user_id,
+        grant_team_ids: team_ids,
+    }
+}
+
 /// The records of `table` a grant scoped to Owned reaches, as a condition on its rows (Node's
 /// `OwnedScopePermission.getOwnedRecordsCondition`): the ones the caller (`user_id`) or one of
 /// `team_ids` - the teams of the grant's rows, never the caller's other teams - owns. A kind
@@ -744,6 +827,9 @@ pub fn owned_records_condition(
     team_ids: Vec<Uuid>,
 ) -> ScopePredicate {
     if let Some(model) = owned_through(table.table_name) {
+        if model.is_list {
+            return on_an_owned_parent(table, model, user_id, &team_ids);
+        }
         let project_id = props
             .normalized_tenant_id()
             .and_then(|id| Uuid::parse_str(&id).ok());
@@ -766,13 +852,7 @@ pub fn owned_records_condition(
         };
     }
     match OwnerTableRegistry::get(table.table_name) {
-        Some(entry) => ScopePredicate::OwnedByGrant {
-            owner_user_table: entry.owner_user_table.to_string(),
-            owner_team_table: entry.owner_team_table.to_string(),
-            fk_column: entry.fk_column.to_string(),
-            user_id,
-            grant_team_ids: team_ids,
-        },
+        Some(entry) => owned_by(entry, user_id, team_ids),
         None => ScopePredicate::False,
     }
 }
@@ -896,6 +976,13 @@ pub struct RecordOwners {
     pub team_ids: Vec<String>,
 }
 
+impl RecordOwners {
+    /// Whether the caller or one of the teams asked about owns the record.
+    pub(crate) fn has_any(&self) -> bool {
+        self.is_owned_by_caller || !self.team_ids.is_empty()
+    }
+}
+
 /// JavaScript's `trim()`.
 fn js_trim(text: &str) -> &str {
     ou_config::js::trim(text)
@@ -909,6 +996,12 @@ fn is_valid_uuid(id: &str) -> bool {
             8 | 13 | 18 | 23 => *byte == b'-',
             _ => byte.is_ascii_hexdigit(),
         })
+}
+
+/// The ids a write names, each once, in lower case.
+fn ids_named(ids: &[String]) -> HashSet<String> {
+    let ids = ids.iter().map(|id| js_trim(id).to_lowercase());
+    ids.filter(|id| !id.is_empty()).collect()
 }
 
 /// A key column's value on a row read back, in lower case.
@@ -1024,54 +1117,79 @@ impl PgService {
         Ok(owners)
     }
 
-    /// Whether `parent_id`, the parent a create or an update names for `model`, is one the caller
-    /// may put a record under on grants scoped to Owned (Node's `CreateScopePermission
-    /// .isOwnedParent`): one they or one of `team_ids` own, read in the request's project, one of
-    /// `owned_parent_ids` - a parent they are to own once the create it comes with is saved - or,
-    /// where the model keeps them for the project, the project itself. No parent at all is let
-    /// through only where records of no parent belong to the project.
-    pub(crate) async fn is_owned_parent(
+    /// Of `parent_ids`, the parents a create or an update names for `model`, the ones the caller
+    /// may not put a record under on grants scoped to Owned (Node's `CreateScopePermission
+    /// .isOwnedParent`): neither they nor one of `team_ids` own it, read in the request's project,
+    /// it is none of `owned_parent_ids` - the parents they are to own once the create it comes
+    /// with is saved - and not the project itself, where the model keeps its rows for the project.
+    async fn parents_not_owned(
         &self,
         model: &OwnedThrough,
-        parent_id: Option<String>,
+        parent_ids: &HashSet<String>,
         props: &InteractionProps,
         (team_ids, owned_parent_ids): (&[Uuid], &[String]),
-    ) -> Result<bool, DbError> {
-        let Some(parent_id) = parent_id
-            .map(|id| js_trim(&id).to_lowercase())
-            .filter(|id| !id.is_empty())
-        else {
-            return Ok(model.includes_unattributed);
-        };
-        let pending = owned_parent_ids
-            .iter()
-            .any(|id| js_trim(id).to_lowercase() == parent_id);
-        if pending
-            || model.includes_project_scope
-                && props.normalized_tenant_id() == Some(parent_id.clone())
-        {
-            return Ok(true);
+    ) -> Result<HashSet<String>, DbError> {
+        let mut not_owned = parent_ids.clone();
+        for pending in owned_parent_ids {
+            not_owned.remove(&js_trim(pending).to_lowercase());
+        }
+        let project = props.normalized_tenant_id();
+        if let Some(project) = project.filter(|_| model.includes_project_scope) {
+            not_owned.remove(&project);
         }
         let team_ids: Vec<String> = team_ids.iter().map(Uuid::to_string).collect();
         for kind in model.parents.iter().filter_map(|parent| find_table(parent)) {
-            let owners = self
-                .owners_of(kind, props, &team_ids, std::slice::from_ref(&parent_id))
-                .await?;
-            if owners
-                .get(&parent_id)
-                .is_some_and(|known| known.is_owned_by_caller || !known.team_ids.is_empty())
-            {
-                return Ok(true);
+            if not_owned.is_empty() {
+                break;
             }
+            let asked: Vec<String> = not_owned.iter().cloned().collect();
+            let owners = self.owners_of(kind, props, &team_ids, &asked).await?;
+            not_owned.retain(|id| !owners.get(id).is_some_and(RecordOwners::has_any));
         }
-        Ok(false)
+        Ok(not_owned)
+    }
+
+    /// Whether the caller may put a record under every one of `parent_ids`, which a write names
+    /// for `model`. No parent at all is let through only where records of no parent belong to the
+    /// project.
+    pub(crate) async fn are_owned_parents(
+        &self,
+        model: &OwnedThrough,
+        parent_ids: &[String],
+        props: &InteractionProps,
+        owners: (&[Uuid], &[String]),
+    ) -> Result<bool, DbError> {
+        let named = ids_named(parent_ids);
+        if named.is_empty() {
+            return Ok(model.includes_unattributed);
+        }
+        let not_owned = self.parents_not_owned(model, &named, props, owners).await?;
+        Ok(not_owned.is_empty())
+    }
+
+    /// Whether a record under `parent_ids` is one a grant scoped to Owned reaches: one of them is
+    /// owned, or there is none and the project keeps such records.
+    pub(crate) async fn is_under_an_owned_parent(
+        &self,
+        model: &OwnedThrough,
+        parent_ids: &[String],
+        props: &InteractionProps,
+        team_ids: &[Uuid],
+    ) -> Result<bool, DbError> {
+        let named = ids_named(parent_ids);
+        if named.is_empty() {
+            return Ok(model.includes_unattributed);
+        }
+        let owners = (team_ids, &[][..]);
+        let not_owned = self.parents_not_owned(model, &named, props, owners).await?;
+        Ok(not_owned.len() < named.len())
     }
 
     /// Node's `CreateScopePermission.checkOwnedCreate`, on a record as it will be saved: a caller
     /// every grant of whose to create it is scoped to Owned creates only a record they will own.
     /// A kind whose creator becomes its owner is created only by a person; a model that takes its
-    /// owners from a parent (an owner table's resource among them), only under a parent the
-    /// caller or the teams of those grants own, or one of `owned_parent_ids` (`is_owned_parent`).
+    /// owners from a parent (an owner table's resource among them), only under parents the
+    /// caller or the teams of those grants own, or `owned_parent_ids` (`are_owned_parents`).
     /// On any other model the scope has nothing to narrow. Root and master admin callers are left
     /// alone.
     pub(crate) async fn check_owned_create(
@@ -1100,9 +1218,9 @@ impl PgService {
                 ))),
             };
         };
-        let parent_id = data.get(model.key).and_then(resolve_reference_id);
+        let named = model.named_by(data);
         if self
-            .is_owned_parent(model, parent_id, props, (&team_ids, owned_parent_ids))
+            .are_owned_parents(model, &named, props, (&team_ids, owned_parent_ids))
             .await?
         {
             return Ok(());
@@ -1121,9 +1239,10 @@ impl PgService {
     /// Node's `CreateScopePermission.checkOwnedUpdate`: an update every grant of whose is scoped
     /// to Owned, of a model that takes its owners from a parent, that writes the parent - by its
     /// key or the relation over it - may name only a parent its caller or the teams of those
-    /// grants own (`is_owned_parent`), as a create may. An update that leaves the parent alone, and
-    /// one a grant reaching more than what its holder owns lets through, are not asked. Root and
-    /// master admin callers are left alone.
+    /// grants own (`are_owned_parents`), as a create may. An update that leaves the parent alone,
+    /// and one a grant reaching more than what its holder owns lets through, are not asked. Root
+    /// and master admin callers are left alone. Of a list of parents only the ones it adds are
+    /// asked about (`check_owned_parents_added`).
     pub(crate) async fn check_owned_update(
         &self,
         table: &PgTableDescriptor,
@@ -1133,7 +1252,7 @@ impl PgService {
         if props.is_root || props.is_master_admin {
             return Ok(());
         }
-        let Some(model) = owned_through(table.table_name) else {
+        let Some(model) = owned_through(table.table_name).filter(|model| !model.is_list) else {
             return Ok(());
         };
         let relation = table
@@ -1157,8 +1276,45 @@ impl PgService {
                     .and_then(|name| data.get(name))
                     .and_then(resolve_reference_id)
             });
+        let named: Vec<String> = parent_id.into_iter().collect();
+        self.check_owned_parents(table, model, &named, props, &team_ids)
+            .await
+    }
+
+    /// The same for a model that names a list of parents (`OwnedThrough::is_list`), of the parents
+    /// `added` that an update gives a row: an announcement goes on another page only when its
+    /// editor or the teams of those grants own that page. The ones it is on already may stay.
+    pub(crate) async fn check_owned_parents_added(
+        &self,
+        table: &PgTableDescriptor,
+        added: &[String],
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if props.is_root || props.is_master_admin {
+            return Ok(());
+        }
+        let Some(model) = owned_through(table.table_name).filter(|model| model.is_list) else {
+            return Ok(());
+        };
+        let Some(team_ids) = owned_only_team_ids(table, props, DatabaseRequestType::Update) else {
+            return Ok(());
+        };
+        self.check_owned_parents(table, model, added, props, &team_ids)
+            .await
+    }
+
+    /// Refuses an update that puts a record under one of `named` that is owned by neither the
+    /// caller nor one of `team_ids`.
+    async fn check_owned_parents(
+        &self,
+        table: &PgTableDescriptor,
+        model: &OwnedThrough,
+        named: &[String],
+        props: &InteractionProps,
+        team_ids: &[Uuid],
+    ) -> Result<(), DbError> {
         if self
-            .is_owned_parent(model, parent_id, props, (&team_ids, &[]))
+            .are_owned_parents(model, named, props, (team_ids, &[]))
             .await?
         {
             return Ok(());
@@ -1174,8 +1330,10 @@ impl PgService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metadata::parent_access_rule;
     use crate::props::{PermissionScope, UserPermission, UserTenantAccessPermission, UserType};
     use crate::service::{InMemoryPgExecutor, PgServiceConfig};
+    use ou_schema_ir::pg_tables;
     use std::sync::Arc;
 
     const PROJECT: &str = "b1000000-0000-4000-8000-000000000001";
@@ -1504,6 +1662,47 @@ mod tests {
         Ok(())
     }
 
+    /// What is read through a record with owners takes its owners from one, so a grant scoped to
+    /// Owned keeps to them - but for what only OneUptime writes, which no permission adds,
+    /// changes or deletes.
+    #[test]
+    fn what_is_read_through_a_record_with_owners_takes_its_owners_from_one() {
+        let writes = [
+            DatabaseRequestType::Create,
+            DatabaseRequestType::Update,
+            DatabaseRequestType::Delete,
+        ];
+        for table in pg_tables() {
+            let parent = parent_access_rule(table)
+                .map(|rule| rule.parent_table)
+                .or_else(|| parent_list_rule(table).map(|list| list.parent_table));
+            let is_written = writes
+                .iter()
+                .any(|op| !RbacEngine::table_permissions(table, *op).is_empty());
+            if is_written && parent.is_some_and(|kind| OwnerTableRegistry::has_owner_tables(&kind))
+            {
+                assert!(
+                    owned_through(table.table_name).is_some(),
+                    "{}",
+                    table.table_name
+                );
+            }
+        }
+        // A list names the parents its rows are read through.
+        for model in OWNED_THROUGH.iter().filter(|model| model.is_list) {
+            let list = find_table(model.table_name).and_then(parent_list_rule);
+            assert_eq!(
+                list.map(|list| (list.parent_relation, vec![list.parent_table])),
+                Some((
+                    model.key.to_string(),
+                    model.parents.iter().map(ToString::to_string).collect()
+                )),
+                "{}",
+                model.table_name
+            );
+        }
+    }
+
     /// A refusal names the records a model takes its owners from by its first parent's plural
     /// name, and plain records where it has none to name.
     #[test]
@@ -1513,6 +1712,7 @@ mod tests {
         let orphan = OwnedThrough {
             table_name: "Orphan",
             key: "parentId",
+            is_list: false,
             parents: &[],
             is_owner_table: false,
             includes_project_scope: false,
