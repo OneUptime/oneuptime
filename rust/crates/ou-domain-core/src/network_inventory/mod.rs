@@ -18,6 +18,7 @@ mod fleet;
 mod hosts_and_k8s;
 mod hosts_needing_attention;
 mod latency_matrix;
+mod monitors_of_a_device;
 mod openstack_cloud;
 mod openstack_links;
 mod openstack_notices;
