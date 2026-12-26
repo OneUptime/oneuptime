@@ -1,6 +1,7 @@
 //! `OnCallScheduleTimelineAPI`.
 
 use super::*;
+use crate::schedule_math::SimulationCaps;
 
 // ============================================================================
 // 7. OnCallScheduleTimelineAPI

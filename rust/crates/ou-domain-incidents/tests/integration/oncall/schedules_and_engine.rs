@@ -610,6 +610,38 @@ async fn a_run_waits_for_the_first_schedule_to_begin_its_hours() -> TestResult {
     Ok(())
 }
 
+/// MEMBER is on call from 09:00 to 17:00, THIRD below them around the clock. A page in the last
+/// second before 09:00 reaches one of the two: a policy with one level has nobody else.
+async fn a_page_in_the_second_before_a_layer_takes_over_reaches_somebody() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    let mut schedule = active_hours_schedule(&w, SCHEDULE, &[MEMBER], 9, 17).await?;
+    schedule.covers_only_active_hours = false;
+    let mut below = schedule.layers[0].clone();
+    below.id = Uuid::new_v4().to_string();
+    below.order = 2;
+    below.config.restriction_times = RestrictionTimes::default();
+    for layer_user in &mut below.layer_users {
+        layer_user.id = Uuid::new_v4().to_string();
+        layer_user.user_id = THIRD.to_string();
+    }
+    schedule.layers.push(below);
+    w.store.upsert_schedule(schedule).await?;
+    level_of(&w, RULE_1, 1, &[], &[], &[SCHEDULE], &[]).await?;
+
+    // t0 is 10:00.
+    let nine = t0() + Duration::hours(23);
+    for (before, paged) in [(1001, THIRD), (500, MEMBER), (0, MEMBER)] {
+        w.clock.set(nine - Duration::milliseconds(before));
+        let run = w.start(&Uuid::new_v4().to_string()).await?;
+        assert_eq!(run.status, OnCallDutyPolicyStatus::Executing, "{before}");
+        let pages = w.pages(&run.id).await?;
+        let people: Vec<&str> = pages.iter().map(|page| page.user_id.as_str()).collect();
+        assert_eq!(people, [paged], "{before}");
+    }
+    Ok(())
+}
+
 /// Holidays are whole calendar days evaluated on the layer/schedule timezone clock (#14086).
 async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestResult {
     let w = world().await?;
@@ -1318,6 +1350,7 @@ ou_domain_incidents::twin_tests!(
     a_holiday_calendar_is_read_now_as_the_refresher_reads_it,
     a_level_pages_its_people_its_teams_and_who_is_next_in_rotation,
     a_run_waits_for_the_first_schedule_to_begin_its_hours,
+    a_page_in_the_second_before_a_layer_takes_over_reaches_somebody,
     the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read,
     the_engine_answers_a_run_policy_or_page_it_cannot_find,
     a_pass_on_already_under_way_records_its_person_once,
