@@ -63,9 +63,12 @@ pub const CLOUD_AUDIT_MAX_RECORDS_PER_READ: usize = 10_000;
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 
 /// Returns the ID of `project_id`'s enabled `cloud-audit` `SecurityTelemetrySource`, or `None`
-/// when turned off or unreadable (`CloudAuditSecurityEvents.findEnabledSource`).
-pub async fn find_enabled_source(pool: &PgPool, project_id: Uuid) -> Option<Uuid> {
-    let query = sqlx::query_scalar::<_, Uuid>(
+/// when turned off (`CloudAuditSecurityEvents.findEnabledSource`).
+pub async fn find_enabled_source(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>(
         r#"SELECT "_id"
            FROM "SecurityTelemetrySource"
            WHERE "projectId" = $1
@@ -78,19 +81,7 @@ pub async fn find_enabled_source(pool: &PgPool, project_id: Uuid) -> Option<Uuid
     .bind(project_id)
     .bind(SecurityTelemetrySourceKind::CloudAudit.as_str())
     .fetch_optional(pool)
-    .await;
-
-    match query {
-        Ok(id) => id,
-        Err(error) => {
-            tracing::error!(
-                project_id = %project_id,
-                error = %error,
-                "CloudAuditSecurityEvents: could not tell whether project reads its cloud audit logs."
-            );
-            None
-        }
-    }
+    .await
 }
 
 /// Parses one read's raw cloud audit records into normalized security events stamped `now`
@@ -411,8 +402,10 @@ impl PlatformCloudAuditSink {
 
 #[async_trait]
 impl CloudAuditSink for PlatformCloudAuditSink {
-    async fn find_enabled_source(&self, project_id: Uuid) -> Option<Uuid> {
-        find_enabled_source(&self.deps.pool, project_id).await
+    async fn find_enabled_source(&self, project_id: Uuid) -> Result<Option<Uuid>, String> {
+        find_enabled_source(&self.deps.pool, project_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn store(&self, request: StoreAuditRecords) -> Result<CloudAuditStoreOutcome, String> {
