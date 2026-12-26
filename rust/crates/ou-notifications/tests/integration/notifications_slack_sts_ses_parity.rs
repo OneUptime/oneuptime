@@ -255,7 +255,6 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
         },
     ));
 
-    // Verify ProjectSMTPConfig hook rejects malformed AWS IAM role ARN on create.
     let project_id = Uuid::new_v4();
     let user_id = Uuid::new_v4();
     let now = Utc::now();
@@ -276,21 +275,6 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
     .bind(now)
     .execute(&pool)
     .await?;
-
-    let smtp_table = find_table("ProjectSMTPConfig").ok_or("ProjectSMTPConfig table")?;
-    let mut bad_smtp = serde_json::Map::new();
-    bad_smtp.insert("projectId".to_owned(), json!(project_id.to_string()));
-    bad_smtp.insert("name".to_owned(), json!("Bad SES"));
-    bad_smtp.insert("fromEmail".to_owned(), json!("a@b.example"));
-    bad_smtp.insert("fromName".to_owned(), json!("Acme"));
-    bad_smtp.insert("amazonSesRoleArn".to_owned(), json!("invalid-role-arn"));
-    let bad_res = service
-        .create(smtp_table, bad_smtp, &InteractionProps::root(), Vec::new())
-        .await;
-    assert!(
-        bad_res.is_err(),
-        "Invalid amazonSesRoleArn must be rejected on save"
-    );
 
     // Seed Slack WorkspaceProjectAuthToken via PgService (encrypted authToken).
     let auth_table =

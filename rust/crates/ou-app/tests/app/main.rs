@@ -51,6 +51,7 @@ mod password_rotation;
 mod probe_collections;
 mod probes;
 mod process_settings;
+mod project_mail_server;
 mod public_pages;
 mod realtime;
 mod record_actors_repaired;
