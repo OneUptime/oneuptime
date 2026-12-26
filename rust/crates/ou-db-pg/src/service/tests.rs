@@ -1879,6 +1879,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
             job: None,
             limits: vec![],
             writes: vec![],
+            entries: vec![],
         })
         .await
         .is_err());
@@ -1893,6 +1894,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
             job: None,
             writes: vec![],
             awaited: None,
+            entries: vec![],
             props: root.clone(),
         })
         .await
@@ -1905,6 +1907,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
             hard_delete: false,
             props: root.clone(),
             jobs: vec![],
+            entries: vec![],
             reads: vec![],
         })
         .await

@@ -15,10 +15,11 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::{ClickHouseClient, ClickHouseError};
+use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::session_audit::{SessionAuditEvent, SessionOwner, SignInFailureAuditEvent};
 use ou_db_pg::{
     find_table, AuditEmitter, AuditEvent, AuditUpdate, DbError, HookContext, HookRegistryError,
-    ModelHooks, OnDelete, OnUpdate, PgHookRegistry, SignInSettingsClearedAudit,
+    ModelHooks, OnDelete, OnUpdate, PgHookRegistry, SignInSettingsClearedAudit, ToldChange,
 };
 use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_jobs::{EnqueueJob, PgJobQueue};
@@ -41,6 +42,7 @@ mod branding_help;
 mod columns_in_words;
 pub(crate) mod entry_values;
 mod leaving_entries;
+mod owed_entries;
 mod record_names;
 mod routes;
 mod sessions_that_ran_out;
@@ -546,12 +548,14 @@ impl PgAuditLogRecorder {
         project_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<Option<CachedAuditProjectSettings>, sqlx::Error> {
-        if let Some(cached) = self.project_cache.read().get(&project_id).cloned() {
-            if (now - cached.cached_at).num_seconds() < AUDIT_PROJECT_CACHE_TTL_SECS {
-                return Ok(Some(cached));
-            }
+        let cached = self.project_cache.read().get(&project_id).cloned();
+        let is_fresh = |cached: &CachedAuditProjectSettings| {
+            (now - cached.cached_at).num_seconds() < AUDIT_PROJECT_CACHE_TTL_SECS
+        };
+        if cached.as_ref().is_some_and(is_fresh) {
+            return Ok(cached);
         }
-        let row: Option<(bool, i32, bool, Option<String>)> = sqlx::query_as(
+        let row = sqlx::query_as(
             r#"SELECT "enableAuditLogs", "auditLogsRetentionInDays",
                       "storeSystemEventsInAuditLogs", "planName"
                FROM "Project"
@@ -560,7 +564,12 @@ impl PgAuditLogRecorder {
         )
         .bind(project_id)
         .fetch_optional(&self.pool)
-        .await?;
+        .await;
+        let row: Option<(bool, i32, bool, Option<String>)> = match row {
+            Ok(row) => row,
+            // They hold as they were last read, so that a change has its entry all the same.
+            Err(err) => return cached.map(Some).ok_or(err),
+        };
         let Some((enable, retention, store_system, plan_name)) = row else {
             return Ok(None);
         };
@@ -703,33 +712,16 @@ impl PgAuditLogRecorder {
         update: &AuditUpdate,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
-        let include_columns: Vec<&str> =
-            update.include_columns.iter().map(String::as_str).collect();
-        if include_columns.is_empty()
-            && is_operation_excluded_from_audit(&update.event.table_name, "Update")
-        {
+        let Some(changes) = changes_of(update) else {
             return Ok(false);
-        }
-        let changes = build_redacted_audit_changes_including(
-            "Update",
-            find_table(&update.event.table_name),
-            Some(&update.before),
-            Some(&update.after),
-            &include_columns,
-        );
-        if changes.is_empty() {
-            return Ok(false);
-        }
+        };
         let before = Some(&update.before);
         self.record_event_with_changes(&update.event, before, Map::new(), Some(changes), now)
             .await
     }
 
     /// Records `event`, its changes the ones given, else those between `before` and the record as
-    /// it is now, with the `lists` that no column of it holds. Whoever tells of a change decides
-    /// that it is recorded: the database's writes tell of the tables that have an audit log, and a
-    /// route of what it wants kept of another. An update that comes without its earlier values is
-    /// recorded as made, with no changes: which of the record's values are new, nothing says.
+    /// it is now, with the `lists` that no column of it holds.
     async fn record_event_with_changes(
         &self,
         event: &AuditEvent,
@@ -738,16 +730,40 @@ impl PgAuditLogRecorder {
         given_changes: Option<Vec<Value>>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
+        let entry = self.entry_of(event, None, before, lists, given_changes, now);
+        let Some(entry) = entry.await? else {
+            return Ok(false);
+        };
+        self.write_audit_rows(&[entry]).await?;
+        Ok(true)
+    }
+
+    /// The entry of `event`, as [`Self::record_event_with_changes`] records it, or none where none
+    /// is kept. The record is `row`, where that is given, and else what the database holds.
+    /// Whoever tells of a change decides that it is recorded: the database's writes tell of the
+    /// tables that have an audit log, and a route of what it wants kept of another. An update that
+    /// comes without its earlier values is recorded as made, with no changes: which of the record's
+    /// values are new, nothing says.
+    async fn entry_of(
+        &self,
+        event: &AuditEvent,
+        row: Option<&Map<String, Value>>,
+        before: Option<&Map<String, Value>>,
+        lists: Map<String, Value>,
+        given_changes: Option<Vec<Value>>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Value>, String> {
         let action = normalize_audit_action(&event.operation);
         if given_changes.is_none() && is_operation_excluded_from_audit(&event.table_name, action) {
-            return Ok(false);
+            return Ok(None);
         }
 
         let table = find_table(&event.table_name);
         // Nothing is left to read of a deleted record that came with what it held.
         let is_told = action == "Delete" && before.is_some();
-        let mut current_row = match (table, Uuid::parse_str(&event.record_id).ok()) {
-            (Some(t), Some(rid)) if !is_told => self.fetch_row_snapshot(t, rid).await,
+        let mut current_row = match (row, table, Uuid::parse_str(&event.record_id).ok()) {
+            (Some(row), ..) => Some(row.clone()),
+            (None, Some(t), Some(rid)) if !is_told => self.fetch_row_snapshot(t, rid).await,
             _ => None,
         };
         if let Some(row) = current_row.as_mut() {
@@ -758,20 +774,20 @@ impl PgAuditLogRecorder {
         let is_of_nothing = given_changes.is_none() && before.is_none() && current_row.is_none();
         let has_audit_log = table.is_none_or(|it| it.enable_audit_log);
         if action == "Update" && is_of_nothing && !has_audit_log {
-            return Ok(false);
+            return Ok(None);
         }
 
         // Resolve project scope from caller tenant_id, else fall back to row's `projectId`
         // (so master-admin / root writes with a project in the row are still audited, #14481).
         let Some(project_id) = resolve_event_project_id(event, current_row.as_ref(), before) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(settings) = self
             .load_project_settings(project_id, now)
             .await
             .map_err(gov_err_str)?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let changes = match given_changes {
             Some(changes) => changes,
@@ -779,13 +795,13 @@ impl PgAuditLogRecorder {
         };
         // Skip empty no-op updates when a `before` snapshot was provided.
         if action == "Update" && before.is_some() && changes.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         let effective_settings =
             with_audit_switch_recorded(settings, action, &event.table_name, &changes);
         let is_system = event.actor_type.eq_ignore_ascii_case("System");
         if !self.is_eligible(&effective_settings, is_system, now).await {
-            return Ok(false);
+            return Ok(None);
         }
         let (user_name, user_email) = match event
             .user_id
@@ -806,7 +822,7 @@ impl PgAuditLogRecorder {
         let changes_json = Value::Array(changes).to_string();
         let retention = now + ChronoDuration::days(effective_settings.retention_days);
         let ran_as = WorkflowRunAsColumns::of(event);
-        let row = serde_json::json!({
+        Ok(Some(serde_json::json!({
             "_id": Uuid::now_v7().to_string(),
             "projectId": project_id.to_string(),
             "resourceType": resource_type,
@@ -832,9 +848,7 @@ impl PgAuditLogRecorder {
             "workflowRunAsGiverName": ran_as.giver_name,
             "changes": changes_json,
             "retentionDate": format_ch_datetime(retention),
-        });
-        self.write_audit_rows(&[row]).await?;
-        Ok(true)
+        })))
     }
 
     /// The projects `user_id` is a member of (an accepted invitation) that record audit logs,
@@ -1102,6 +1116,53 @@ impl AuditEmitter for PgAuditLogRecorder {
             tracing::warn!(%err, table = %event.table_name, "AuditLog: failed to record delete event");
         }
     }
+
+    async fn keeps_entry_of(&self, event: &AuditEvent) -> bool {
+        self.keeps(event, Utc::now()).await
+    }
+
+    async fn owed_entry(
+        &self,
+        change: &ToldChange,
+        row: Option<&Map<String, Value>>,
+    ) -> Option<JobWithRecord> {
+        let entry = self.entry_to_come(change, row, Utc::now()).await;
+        entry.unwrap_or_else(|err| {
+            let table = &change.event().table_name;
+            tracing::warn!(%err, %table, "AuditLog: a change goes without its entry, which is recorded after it");
+            None
+        })
+    }
+
+    async fn record(&self, change: ToldChange, owed: Option<JobWithRecord>) {
+        let Some(owed) = owed else {
+            return change.tell(self).await;
+        };
+        if let Err(err) = self.settle(&change, &owed, Utc::now()).await {
+            let table = &change.event().table_name;
+            tracing::warn!(%err, %table, "AuditLog: a change is recorded as it was foreseen, if at all");
+        }
+    }
+}
+
+/// What `update` changed, as its entry tells it. None where it changed nothing the audit trail
+/// tracks, and of a table whose updates it leaves out - unless the write names its columns, as one
+/// does that a person asked for and that records itself.
+fn changes_of(update: &AuditUpdate) -> Option<Vec<Value>> {
+    let include_columns: Vec<&str> = update.include_columns.iter().map(String::as_str).collect();
+    if include_columns.is_empty()
+        && is_operation_excluded_from_audit(&update.event.table_name, "Update")
+    {
+        return None;
+    }
+    let changes = build_redacted_audit_changes_including(
+        "Update",
+        find_table(&update.event.table_name),
+        Some(&update.before),
+        Some(&update.after),
+        &include_columns,
+    );
+    (!changes.is_empty()).then_some(changes)
 }
 
 fn resolve_event_project_id(

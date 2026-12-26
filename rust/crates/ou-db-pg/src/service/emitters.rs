@@ -1,6 +1,7 @@
 //! Lifecycle hooks (`PgHooks`) and Audit, Workflow, and Realtime event emitters.
 
 use super::{PgRow, WorkflowChange};
+use crate::job_with_record::JobWithRecord;
 use crate::metadata::find_column;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, WorkflowRunAsAudit};
 use crate::session_audit::{SessionAuditEvent, SignInFailureAuditEvent};
@@ -319,6 +320,65 @@ pub trait AuditEmitter: Send + Sync {
     async fn record_delete(&self, event: AuditEvent, before: Map<String, Value>) {
         let _ = before;
         self.emit_audit(event).await;
+    }
+
+    /// Whether an entry is kept of the change `event` tells of. Asked before the change is
+    /// written, so that its entry is worked out ahead ([`Self::owed_entry`]) only where there is to
+    /// be one. No, for an emitter that queues nothing.
+    async fn keeps_entry_of(&self, _event: &AuditEvent) -> bool {
+        false
+    }
+
+    /// The job that stores the entry of `change`, which is about to be written. It is queued in the
+    /// transaction that writes the change, so that no record is changed without its entry, and
+    /// waits a little for what the change comes to ([`Self::record`]). `row` is the record a Create
+    /// is about to write.
+    async fn owed_entry(
+        &self,
+        _change: &ToldChange,
+        _row: Option<&Map<String, Value>>,
+    ) -> Option<JobWithRecord> {
+        None
+    }
+
+    /// Records `change`, which is written: by `owed`, where that job was queued with it
+    /// ([`Self::owed_entry`]). Never fails: an entry that cannot be written is logged, and the job
+    /// then stores the one it was queued with.
+    async fn record(&self, change: ToldChange, _owed: Option<JobWithRecord>) {
+        change.tell(self).await;
+    }
+}
+
+/// A change of a record, as the audit log is told of it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToldChange {
+    /// A Create, and the lists the record is made with ([`AuditEmitter::record_create`]).
+    Create(AuditEvent, Map<String, Value>),
+    /// An Update, and the columns it changes ([`AuditEmitter::record_update`]).
+    Update(AuditUpdate),
+    /// A Delete, and what the record held ([`AuditEmitter::record_delete`]).
+    Delete(AuditEvent, Map<String, Value>),
+    /// A change of which no more is known than that it is made ([`AuditEmitter::emit_audit`]).
+    Made(AuditEvent),
+}
+
+impl ToldChange {
+    /// The record, who changes it, and how.
+    pub fn event(&self) -> &AuditEvent {
+        match self {
+            Self::Create(event, _) | Self::Delete(event, _) | Self::Made(event) => event,
+            Self::Update(update) => &update.event,
+        }
+    }
+
+    /// Tells `emitter` of a change that no job was queued with.
+    pub async fn tell<E: AuditEmitter + ?Sized>(self, emitter: &E) {
+        match self {
+            Self::Create(event, lists) => emitter.record_create(event, lists).await,
+            Self::Update(update) => emitter.record_update(update).await,
+            Self::Delete(event, before) => emitter.record_delete(event, before).await,
+            Self::Made(event) => emitter.emit_audit(event).await,
+        }
     }
 }
 

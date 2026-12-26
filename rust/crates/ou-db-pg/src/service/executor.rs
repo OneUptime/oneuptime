@@ -156,6 +156,9 @@ pub struct InsertExecRequest {
     /// What else is written in that transaction, once the row is. The in-memory executor leaves
     /// it.
     pub writes: Vec<Arc<dyn WritesWithRecord>>,
+    /// The entries of the audit log that tell of it, queued in the same transaction. The
+    /// in-memory executor leaves them.
+    pub entries: Vec<JobWithRecord>,
 }
 
 /// What an insert wrote.
@@ -190,6 +193,9 @@ pub struct UpdateExecRequest {
     /// What workflows wait for of it: what it changes is noted there, and the job that starts
     /// them is queued in the same transaction.
     pub(super) awaited: Option<Arc<AwaitedUpdate>>,
+    /// The entries of the audit log that tell of it, queued in the same transaction once a row is
+    /// written. The in-memory executor leaves them.
+    pub entries: Vec<JobWithRecord>,
     /// Caller props.
     pub props: InteractionProps,
 }
@@ -211,6 +217,9 @@ pub struct DeleteExecRequest {
     pub jobs: Vec<JobWithRecord>,
     /// What is found out about other rows in the same transaction.
     pub reads: Vec<Arc<dyn ReadsWithDelete>>,
+    /// The entries of the audit log that tell of it, queued in the same transaction once a row is
+    /// deleted. The in-memory executor leaves them.
+    pub entries: Vec<JobWithRecord>,
 }
 
 /// The list [`PgExecutor::lock_list`] holds for a move: the rows of `table`, not deleted, that hold
@@ -964,6 +973,21 @@ async fn delete_in(tx: &mut TimedTransaction, req: &DeleteExecRequest) -> Result
     deleted.await.map_err(database_error)?
 }
 
+/// Queues the entries of the audit log that tell of a change, in the transaction that writes it.
+/// Each is tried until it is stored.
+async fn queue_entries(
+    tx: &mut TimedTransaction,
+    entries: &[JobWithRecord],
+) -> Result<(), DbError> {
+    for entry in entries {
+        let entry = entry.clone();
+        tx.run(move |conn| Box::pin(async move { entry.queue_until_done_on(conn).await }))
+            .await
+            .map_err(database_error)?;
+    }
+    Ok(())
+}
+
 /// Writes what goes with the row `id`, which `tx` found as `before` and has changed since.
 async fn write_with_record(
     tx: &mut TimedTransaction,
@@ -1134,6 +1158,7 @@ async fn update_in(tx: &mut TimedTransaction, req: &UpdateExecRequest) -> Result
     if let Some(job) = req.job.clone() {
         queue_in(tx, job).await?;
     }
+    queue_entries(tx, &req.entries).await?;
     Ok(ids.len() as u64)
 }
 
@@ -1281,6 +1306,7 @@ impl PgExecutor for SqlxPgExecutor {
                 .await
                 .map_err(database_error)?;
         }
+        queue_entries(&mut tx, &req.entries).await?;
         tx.commit().await.map_err(database_error)?;
         Ok(InsertExecResult {
             row: record,
@@ -1291,7 +1317,10 @@ impl PgExecutor for SqlxPgExecutor {
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
         let changes_no_list =
             req.m2m_replacements.is_empty() && req.list_changes.iter().flatten().next().is_none();
-        let goes_alone = req.writes.is_empty() && req.job.is_none() && req.awaited.is_none();
+        let goes_alone = req.writes.is_empty()
+            && req.job.is_none()
+            && req.awaited.is_none()
+            && req.entries.is_empty();
         if changes_no_list && goes_alone {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
@@ -1320,7 +1349,7 @@ impl PgExecutor for SqlxPgExecutor {
         let refused = |e: sqlx::Error| {
             PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
         };
-        if req.jobs.is_empty() && req.reads.is_empty() {
+        if req.jobs.is_empty() && req.reads.is_empty() && req.entries.is_empty() {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
             let deleted = self.primary.execute_with(move |conn| {
@@ -1335,6 +1364,9 @@ impl PgExecutor for SqlxPgExecutor {
         // Dropped on an error, which ends it at once: none of its locks outlives a failed delete.
         let mut tx = self.primary.begin().await.map_err(database_error)?;
         let deleted = delete_in(&mut tx, req).await?;
+        if deleted > 0 {
+            queue_entries(&mut tx, &req.entries).await?;
+        }
         tx.commit().await.map_err(refused)?;
         Ok(deleted)
     }
