@@ -6,7 +6,7 @@
 
 use crate::agentic::{
     AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner, CancellationProbe,
-    LlmCompletionBackend, NewContextSource, ObservabilityToolExecutor,
+    LlmCompletionBackend, NewContextSource, ObservabilityToolExecutor, RunEnd,
 };
 use crate::ai_context::AiContextActivity;
 use crate::ai_rules::{
@@ -812,6 +812,7 @@ pub async fn run_agentic_investigation(
     // "Incident"`).
     step.run_lane = run_lane;
     step.run_limits = Some(run_limits.clone());
+    step.run_end = RunEnd::WithAnswer;
     step.is_cancelled = Some(Arc::new(RunTaken {
         pool: pool.clone(),
         attempt,
@@ -835,7 +836,13 @@ pub async fn run_agentic_investigation(
 
     let result = match answered {
         Ok(result) if result.cancelled => return Err(ATTEMPT_SUPERSEDED.to_string()),
-        Ok(result) if result.success && !result.content.trim().is_empty() => result,
+        // One that wrote nothing is tried again, unless a limit stopped it: its note stands then.
+        Ok(result)
+            if result.stop_reason.is_some()
+                || (result.success && !result.content.trim().is_empty()) =>
+        {
+            result
+        }
         Ok(result) => {
             let error = result
                 .error_message
@@ -1073,11 +1080,11 @@ async fn finalize_and_post_investigation_report(
     };
     // Only the card of an incident or alert shows a short summary, and only its fix asks how
     // sure the report is of the cause. Nobody reads either of an insight's triage, so the model is
-    // not asked again after one.
+    // not asked again after one, nor about a run whose limit left it nothing to write.
     let reader = services
         .project_llm
         .clone()
-        .filter(|_| subject.is_some())
+        .filter(|_| subject.is_some() && !report.trim().is_empty())
         .map(|llm| ReportReader {
             llm,
             project_id,

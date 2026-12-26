@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_code_host::allowance::EVERY_CODE_REPOSITORY;
@@ -8,9 +9,10 @@ use uuid::Uuid;
 
 use super::*;
 use crate::ai_context::AiContextRule;
+use crate::governance::{AIAgentRunLimits, AIRunLane, AIRunStopReason};
 use crate::investigation::{Attempt, QueuedRunServices};
 use crate::llm::{LLMToolDefinition, StopReason};
-use crate::run_limits::PgAiRunLimitsReader;
+use crate::run_limits::{run_limits_settings_url, AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::store::{LlmLogRecord, LlmLogStatus};
 
@@ -76,8 +78,59 @@ impl ProjectLlm for ScriptedLlm {
                 llm_log_id: Uuid::new_v4(),
                 llm_log: log,
             }),
+            // Asks for one read after another, for as long as it is offered any; "late" takes
+            // longer to ask than the run was given, "spent" spends all its tokens.
+            "late" | "spent" if request.tools.is_some() => {
+                if self.mode == "late" {
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                } else {
+                    log.total_tokens = 5_000;
+                }
+                Ok(AiLogResponse {
+                    content: String::new(),
+                    tool_calls: Some(vec![LLMToolCall {
+                        id: "read".to_string(),
+                        name: "query_monitors".to_string(),
+                        arguments: Map::new(),
+                        arguments_parse_error: None,
+                    }]),
+                    stop_reason: Some(StopReason::ToolUse),
+                    reasoning: None,
+                    llm_log_id: Uuid::new_v4(),
+                    llm_log: log,
+                })
+            }
+            "late" => Ok(AiLogResponse {
+                content: "Checkout was restarted and answers again.".to_string(),
+                tool_calls: None,
+                stop_reason: Some(StopReason::Stop),
+                reasoning: None,
+                llm_log_id: Uuid::new_v4(),
+                llm_log: log,
+            }),
             _ => Err(DbError::BadData("simulated llm failure".to_string())),
         }
+    }
+}
+
+/// The limits of a project, with the links to their settings.
+#[derive(Debug)]
+struct Limits(AIAgentRunLimits);
+
+#[async_trait]
+impl AiRunLimitsSource for Limits {
+    async fn read(&self, _project_id: &str, _lane: Option<AIRunLane>) -> AIAgentRunLimits {
+        self.0.clone()
+    }
+
+    fn settings_url(
+        &self,
+        project_id: &str,
+        reason: AIRunStopReason,
+        limits: &AIAgentRunLimits,
+    ) -> Option<String> {
+        let dashboard = Some("https://oneuptime.example.com/dashboard");
+        run_limits_settings_url(dashboard, project_id, reason, limits)
     }
 }
 
@@ -343,5 +396,72 @@ async fn run_fix_covers_completion_settle_ok_settle_err_empty_llm_error_and_supe
     .await;
     assert!(matches!(end7, FixRunEnd::Ended(ref msg) if msg.contains("could not complete")));
 
+    Ok(())
+}
+
+/// A round of a fix that a limit stops hands its fix what it found and did, with the note that
+/// names the limit; where the limit left it no call to write with, the note alone.
+#[tokio::test]
+async fn a_fix_a_limit_stops_is_settled_with_what_it_found_and_the_note() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" ("version", "name", "slug") VALUES (1, 'Shop', 'shop') RETURNING "_id""#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let half_a_second = AIAgentRunLimits {
+        max_wall_clock_ms: 500,
+        ..AIAgentRunLimits::default()
+    };
+    let few_tokens = AIAgentRunLimits {
+        max_tokens: Some(1_000),
+        ..AIAgentRunLimits::default()
+    };
+    for (mode, limits, found) in [
+        (
+            "late",
+            half_a_second,
+            Some("Checkout was restarted and answers again."),
+        ),
+        ("spent", few_tokens, None),
+    ] {
+        let services = QueuedRunServices {
+            run_limits: Arc::new(Limits(limits)),
+            ..make_services(&pool, mode)
+        };
+        let run_id = seed_run(&pool, project_id, 1).await?;
+        let end = run_fix_case(
+            &services,
+            make_fix_run(
+                &pool,
+                project_id,
+                run_id,
+                Subject::Incident(Uuid::new_v4()),
+                "Brief",
+            ),
+            Attempt::load(&pool, run_id).await?,
+            false,
+        )
+        .await;
+        let FixRunEnd::Completed {
+            analysis: Some(analysis),
+            ..
+        } = end
+        else {
+            return Err(format!("{mode}: {end:?}").into());
+        };
+        let link = format!(
+            "](https://oneuptime.example.com/dashboard/{project_id}/settings/ai-features#LimitsPerRun)._"
+        );
+        let note_at = analysis.find(&link).ok_or_else(|| analysis.clone())?;
+        let found_at = found.map_or(Some(0), |found| analysis.find(found));
+        assert!(found_at.is_some_and(|at| at < note_at), "{analysis}");
+        let run: (String, i32) =
+            sqlx::query_as(r#"SELECT status, "attemptCount" FROM "AIRun" WHERE "_id" = $1"#)
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(run, ("Completed".to_string(), 1), "{mode}");
+    }
     Ok(())
 }
