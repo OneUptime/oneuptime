@@ -1004,7 +1004,7 @@ async fn start_another(server: &Server, jobs: usize) -> TestResult {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    finish_node_work(deps, queue, queued).await;
+    finish_node_work(deps, queue, None, queued).await;
     assert_eq!(server.waiting_jobs().await?.len(), jobs);
     Ok(())
 }

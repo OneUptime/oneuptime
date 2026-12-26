@@ -32,7 +32,7 @@ const DELAYED_SCORE_PER_MS: i64 = 0x1000;
 /// where a job whose lock is held is left.
 ///
 /// Answers how many places it looked at, how many of them it left as they are, and the ids of the
-/// jobs it took. A schedule's next run is left: PostgreSQL has the schedules. So is a marker of
+/// jobs it took. A schedule's next run is left: it is taken over with the schedule. So is a marker of
 /// older releases of BullMQ, and the job that wakes a sleeping workflow run up: sleeping runs are
 /// woken up from PostgreSQL as well.
 const TAKE_SCRIPT: &str = r"
@@ -145,7 +145,7 @@ pub(super) struct NodeQueue<'a> {
 }
 
 impl NodeQueue<'_> {
-    fn key(&self, of: &str) -> String {
+    pub(super) fn key(&self, of: &str) -> String {
         format!("{}:{}:{of}", self.prefix, self.name)
     }
 

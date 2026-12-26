@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 /// Node's queues with scheduled jobs.
-const NODE_SCHEDULE_QUEUES: [&str; 4] = [
+pub(super) const NODE_SCHEDULE_QUEUES: [&str; 4] = [
     "Worker",
     "WorkerCritical",
     "WorkerNotifications",
@@ -106,7 +106,7 @@ impl NodeWorkers {
         }
     }
 
-    async fn try_forget_schedules(&self) -> Result<(), fred::error::Error> {
+    pub(super) async fn try_forget_schedules(&self) -> Result<(), fred::error::Error> {
         let client = self.valkey.client();
         let left: i64 = client.exists(NODE_WORKFLOW_QUEUE_KEY).await?;
         if left == 0 {
@@ -132,12 +132,16 @@ impl NodeWorkers {
     /// A Valkey that does not list its connections, as some managed ones, tells by the key a
     /// worker keeps there; one that does not answer tells of none.
     pub async fn running(&self) -> Option<BTreeSet<String>> {
+        self.try_running().await.unwrap_or_default()
+    }
+
+    /// [`Self::running`], or why Valkey does not answer.
+    pub(super) async fn try_running(&self) -> Result<Option<BTreeSet<String>>, fred::error::Error> {
         match self.connections().await {
-            Ok(connections) => node_releases(&connections, self.database()),
+            Ok(connections) => Ok(node_releases(&connections, self.database())),
             Err(err) => {
                 debug!(error = %err, "Valkey does not list its connections");
-                let is_checked = self.keeps_a_check().await.unwrap_or(false);
-                is_checked.then(BTreeSet::new)
+                Ok(self.keeps_a_check().await?.then(BTreeSet::new))
             }
         }
     }

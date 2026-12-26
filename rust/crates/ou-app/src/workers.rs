@@ -87,7 +87,7 @@ use ou_monitor::telemetry_monitor::{
 use ou_runbook::{PgRunbookServerState, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
-use ou_workers::bullmq_cutover::NodeWorkers;
+use ou_workers::bullmq_cutover::{finish_node_work, NodeWorkers, Schedules};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, JobDictionary, WorkerJobContext};
 use ou_workers::execution::{JobDeadline, PgCronLeaseStore};
@@ -928,9 +928,13 @@ pub(crate) async fn start_with(
         Some(valkey) => deps.with_valkey(valkey),
         None => deps,
     };
-    tokio::spawn(ou_workers::bullmq_cutover::finish_node_work(
+    tokio::spawn(finish_node_work(
         deps,
         queue,
+        Some(Schedules {
+            jobs: runtime.dictionary().active_schedules(),
+            workflows: workflow_executor,
+        }),
         shutting_down(composition.gate.clone()),
     ));
     Ok(BackgroundJobs { runtime, driver })

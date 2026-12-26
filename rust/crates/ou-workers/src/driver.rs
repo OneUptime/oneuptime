@@ -1288,7 +1288,8 @@ impl WorkerRuntime {
 
     /// Queues, of each of `schedules` that runs every minute, the run that fell due first after
     /// `since`, while this server left them to Node's workers: those take no more jobs for as
-    /// long as they finish the last ones. A schedule with fewer runs may have had its run there.
+    /// long as they finish the last ones. A schedule with fewer runs may have had its run there: its
+    /// next time in their queues says ([`crate::bullmq_cutover`]).
     async fn queue_late_runs(&self, schedules: &[Schedule], since: DateTime<Utc>, counts: &Counts) {
         let Some(now) = self.queue_clock.ask(self.queue_backend.as_ref()).await else {
             return;
