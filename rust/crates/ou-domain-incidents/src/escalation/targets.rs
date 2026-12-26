@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::paging_feed::text::{ALREADY_PAGED_TIMELINE_MESSAGE, PASSED_ON_SKIP_MESSAGE};
-use crate::schedule_math::NextInRotation;
+use crate::schedule_math::{off_hours_until, NextInRotation};
 use std::collections::HashMap;
 
 /// The line of a team that nobody has joined
@@ -322,7 +322,8 @@ impl EscalationEngine {
             let target = person_of_schedule(read, through, policy_id, overrides, now);
             if let (Target::Nobody { reason, .. }, Some(read)) = (&target, read) {
                 if *reason == SkipReason::NobodyOnCall {
-                    let begins_at = on_call_hours_begin_at(read, policy_id, overrides, now);
+                    let begins_at =
+                        off_hours_until(read.schedule.covers_only_active_hours, &read.layers, now);
                     resolved.on_call_hours_begin_at = resolved
                         .on_call_hours_begin_at
                         .into_iter()
@@ -528,31 +529,6 @@ fn person_of_schedule(
         }
         None => nobody(SkipReason::NobodyOnCall, through),
     }
-}
-
-/// When a schedule nobody is on call in now is on call again, if it covers its layers' active
-/// hours only and is outside them.
-fn on_call_hours_begin_at(
-    read: &ReadSchedule,
-    policy_id: Option<&str>,
-    overrides: &[UserOverrideRecord],
-    now: DateTime<Utc>,
-) -> Option<DateTime<Utc>> {
-    if !read.schedule.covers_only_active_hours {
-        return None;
-    }
-    read.schedule
-        .roster_off_hours_until
-        .or_else(|| {
-            ScheduleResolution::next_active_start_after(
-                &read.layers,
-                overrides,
-                policy_id,
-                now,
-                Duration::days(14),
-            )
-        })
-        .filter(|begins_at| *begins_at > now)
 }
 
 #[cfg(test)]

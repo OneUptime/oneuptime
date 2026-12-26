@@ -560,7 +560,7 @@ pub struct ScheduleRosterSnapshot {
     /// The roster stores the turn it is in through the hours between a turn's windows
     /// ([`roster_turn_key`]), which a refresh works out from this and the turn it stored.
     pub roster_turn_key: Option<String>,
-    /// When `covers_only_active_hours` is true and nobody is on call now, when active hours next resume.
+    /// Nobody is on call now, and nobody is meant to be until then ([`off_hours_until`]).
     pub roster_off_hours_until: Option<DateTime<Utc>>,
     /// The rotation turn of the next shift, if there is one.
     pub next_turn_key: Option<String>,
@@ -757,19 +757,8 @@ impl ScheduleResolution {
         let roster = roster_state(&shifts, now, Some(window_end));
         let current_shift = roster.current.as_ref();
         let next_shift = roster.next.as_ref();
-        let roster_off_hours_until = if current_shift.is_none() && covers_only_active_hours {
-            next_shift
-                .map(|s| s.start)
-                .or_else(|| {
-                    Self::next_active_start_after(
-                        layers,
-                        overrides,
-                        policy_id,
-                        now,
-                        Duration::days(90),
-                    )
-                })
-                .filter(|t| *t > now)
+        let roster_off_hours_until = if current_shift.is_none() {
+            off_hours_until(covers_only_active_hours, layers, now)
         } else {
             None
         };
@@ -912,29 +901,6 @@ impl ScheduleResolution {
                 )
             })
             .map_or(NextInRotation::Nobody, NextInRotation::Person)
-    }
-
-    /// Computes the next active start timestamp after `at` (used for off-hours hold).
-    pub fn next_active_start_after(
-        layers: &[LayerInput],
-        overrides: &[UserOverrideRecord],
-        policy_id: Option<&str>,
-        at: DateTime<Utc>,
-        lookahead: Duration,
-    ) -> Option<DateTime<Utc>> {
-        let res = Self::resolve(
-            layers,
-            overrides,
-            policy_id,
-            at,
-            at + lookahead,
-            SimulationCaps::calendar_feed(),
-        );
-        res.events
-            .into_iter()
-            .filter(|ev| ev.ends_at > at)
-            .map(|ev| ev.starts_at.max(at))
-            .min()
     }
 
     /// Collects distinct active user IDs across `[window_start, window_end)`.
@@ -1185,4 +1151,47 @@ pub fn schedule_on_call_hours(
         all.extend(layer_active_windows(layer, from, until));
     }
     join_intervals_across(all, ON_CALL_HOURS_SETTLE_SECONDS)
+}
+
+/// The on-call hours that decide whether a schedule is in its off hours at `at`
+/// ([`off_hours_among`]): from a minute before, so that hours that began seconds ago are seen to
+/// begin, and as far ahead as they are looked for.
+pub(crate) fn on_call_hours_around(layers: &[LayerInput], at: DateTime<Utc>) -> Vec<UtcInterval> {
+    let from = at
+        .checked_sub_signed(Duration::seconds(60))
+        .unwrap_or(DateTime::<Utc>::MIN_UTC);
+    let until = at
+        .checked_add_signed(Duration::days(ON_CALL_HOURS_LOOKAHEAD_DAYS))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC);
+    schedule_on_call_hours(layers, from, until)
+}
+
+/// When the off hours of a schedule nobody is on call in at `at` end, by its on-call `hours`
+/// ([`on_call_hours_around`]). `None` inside them, whoever is in the layers: nobody on call then
+/// is a gap. Their first seconds count as off hours until they settle: the engine puts the first
+/// person of a turn on call a second after the hours begin.
+pub(crate) fn off_hours_among(hours: &[UtcInterval], at: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let inside = hours.iter().find(|(start, end)| *start <= at && at < *end);
+    if let Some((start, end)) = inside {
+        let settled_at = *start + Duration::seconds(ON_CALL_HOURS_SETTLE_SECONDS);
+        return (at < settled_at && settled_at < *end).then_some(settled_at);
+    }
+    let starts = hours.iter().map(|(start, _)| *start);
+    starts.filter(|start| at < *start).min()
+}
+
+/// When the off hours of a schedule nobody is on call in at `at` end
+/// (`ScheduleOnCallHours.getOffHoursAt`): it covers only its layers' active hours, `at` is outside
+/// them, and they begin then. `None` when nobody on call is a gap: a schedule that covers around
+/// the clock, one inside its hours, and one whose hours do not come. What its roster, a page, the
+/// preview of who is paged and Setup health go by.
+pub fn off_hours_until(
+    covers_only_active_hours: bool,
+    layers: &[LayerInput],
+    at: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if !covers_only_active_hours {
+        return None;
+    }
+    off_hours_among(&on_call_hours_around(layers, at), at)
 }

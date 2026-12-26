@@ -13,7 +13,8 @@
 use crate::node_dates::dates_in_timezones;
 use crate::policy_runs::chat_people::{with_moments_in, PolicyChannels};
 use crate::policy_runs::chat_text::{self, MomentText, NextPerson, NotPagedPerson};
-use chrono::{DateTime, Utc};
+use crate::schedule_math::ON_CALL_HOURS_SETTLE_SECONDS;
+use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceMention, WorkspaceMessage, WorkspaceRecord, WorkspaceType,
     WorkspaceUpdateKind,
@@ -54,6 +55,8 @@ pub struct Handoff {
     pub previous_user_id: Option<Uuid>,
     /// Who was next.
     pub previous_next_user_id: Option<Uuid>,
+    /// Whether it was in its off hours, and somebody was to be on call as they end.
+    pub was_covered_after_off_hours: bool,
     /// Who is on call now.
     pub current_user_id: Option<Uuid>,
     /// Until when.
@@ -70,6 +73,19 @@ pub struct Handoff {
     pub off_hours_until: Option<DateTime<Utc>>,
     /// Who joined the project, when that is the change.
     pub just_joined: Option<JustJoined>,
+}
+
+/// When the on-call hours that end a schedule's off hours begin with nobody on call: the next shift
+/// starts later than they do, or there is none. `None` when somebody is there, and outside off
+/// hours.
+pub(super) fn gap_after_off_hours(
+    off_hours_until: Option<DateTime<Utc>>,
+    next_starts_at: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    off_hours_until.filter(|until| {
+        let settled_at = *until + Duration::seconds(ON_CALL_HOURS_SETTLE_SECONDS);
+        next_starts_at.is_none_or(|starts_at| starts_at > settled_at)
+    })
 }
 
 /// What a hand-off is to a policy (`OnCallHandoffChange`).
@@ -121,6 +137,11 @@ impl Handoff {
             .filter(|next| self.current_user_id != Some(*next))
     }
 
+    /// When nobody is on call as the off hours end.
+    fn gap_ahead(&self) -> Option<DateTime<Utc>> {
+        gap_after_off_hours(self.off_hours_until, self.next_starts_at)
+    }
+
     /// What the roster's change is to the policy; `None` when it is nothing to tell
     /// (`getChange`).
     fn change(&self, now: DateTime<Utc>) -> Option<Change> {
@@ -149,6 +170,13 @@ impl Handoff {
                 Change::NobodyOnCall
             });
         }
+        // The off hours go on, but now nobody is on call as they end.
+        if self.current_user_id.is_none()
+            && self.was_covered_after_off_hours
+            && self.gap_ahead().is_some()
+        {
+            return Some(Change::OffHours);
+        }
         (self.next_to_name().is_some() && self.previous_next_user_id != self.next_user_id)
             .then_some(Change::NextOnCall)
     }
@@ -159,7 +187,20 @@ impl Handoff {
         use WorkspaceUpdateKind::{NobodyOnCall, OnCallNext, OnCallNow};
         match change {
             Change::NobodyOnCall => vec![Post::new(Line::NobodyOnCall, NobodyOnCall)],
-            Change::OffHours => vec![Post::new(Line::OffHours, NobodyOnCall)],
+            Change::OffHours => {
+                let mut posts = vec![Post::new(Line::OffHours, NobodyOnCall)];
+                // While the off hours go on, a channel told only who is next hears it as ever.
+                if self.previous_user_id.is_none()
+                    && self.next_to_name().is_some()
+                    && self.previous_next_user_id != self.next_user_id
+                {
+                    posts.push(Post {
+                        not_wanted: Some(NobodyOnCall),
+                        ..Post::new(Line::NextOnCall, OnCallNext)
+                    });
+                }
+                posts
+            }
             Change::NobodyPaged => vec![Post::new(Line::NobodyPaged, NobodyOnCall)],
             Change::NextOnCall => vec![Post::new(Line::NextOnCall, OnCallNext)],
             Change::NowOnCall if self.next_to_name().is_none() => {
@@ -223,12 +264,21 @@ fn say(
             handoff.next_starts_at,
             moment,
         ),
-        Line::OffHours => chat_text::off_hours(
-            &policy.with_schedule,
-            handoff.off_hours_until,
-            &named.next,
-            moment,
-        ),
+        Line::OffHours => match handoff.gap_ahead() {
+            Some(until) => chat_text::off_hours_before_a_gap(
+                &policy.with_schedule,
+                until,
+                &named.next,
+                handoff.next_starts_at,
+                moment,
+            ),
+            None => chat_text::off_hours(
+                &policy.with_schedule,
+                handoff.off_hours_until,
+                &named.next,
+                moment,
+            ),
+        },
         Line::NobodyPaged => chat_text::nobody_paged(
             &policy.alone,
             &handoff.schedule_name,
@@ -426,9 +476,10 @@ async fn write_feed_entry(people: &People<'_>, change: Change, policy: &PolicyNa
         return;
     }
     let is_gap = matches!(change, Change::NobodyOnCall | Change::NobodyPaged);
-    let is_gap_ahead = matches!(change, Change::NextOnCall | Change::OffHours)
-        && handoff.next_user_id.is_some()
-        && !handoff.is_next_member;
+    let is_gap_ahead = (change == Change::OffHours && handoff.gap_ahead().is_some())
+        || (matches!(change, Change::NextOnCall | Change::OffHours)
+            && handoff.next_user_id.is_some()
+            && !handoff.is_next_member);
     let color = if is_gap {
         RED_500
     } else if is_gap_ahead {
@@ -568,7 +619,7 @@ async fn post_to_channels(
 mod tests {
     use super::*;
     use crate::policy_runs::chat_text::NotPagedBecause;
-    use chrono::{Duration, TimeZone};
+    use chrono::TimeZone;
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 17, 9, 0, 0)
@@ -591,6 +642,7 @@ mod tests {
             schedule_timezone: None,
             previous_user_id: id(1),
             previous_next_user_id: id(2),
+            was_covered_after_off_hours: false,
             current_user_id: id(2),
             handoff_at: Some(now() + Duration::hours(8)),
             next_user_id: id(3),
@@ -646,6 +698,77 @@ mod tests {
             }),
             None
         );
+    }
+
+    /// Nobody is on call in the off hours, and Cy (3) was to be as they end in an hour.
+    fn off_hours() -> Handoff {
+        let opening = now() + Duration::hours(1);
+        Handoff {
+            previous_user_id: None,
+            previous_next_user_id: id(3),
+            current_user_id: None,
+            handoff_at: None,
+            next_starts_at: Some(opening + Duration::seconds(1)),
+            off_hours_until: Some(opening),
+            was_covered_after_off_hours: true,
+            ..handoff()
+        }
+    }
+
+    #[test]
+    fn a_gap_at_the_end_of_the_off_hours_is_told_once_it_is_known() {
+        let change = |handoff: &Handoff| handoff.change(now());
+        assert_eq!(change(&off_hours()), None);
+        // Cy goes away for the day: nobody is on call as the hours begin.
+        let gap = Handoff {
+            next_starts_at: Some(now() + Duration::hours(25)),
+            ..off_hours()
+        };
+        assert_eq!(change(&gap), Some(Change::OffHours));
+        assert_eq!(gap.posts(Change::OffHours).len(), 1);
+        // It was known already.
+        assert_eq!(
+            change(&Handoff {
+                was_covered_after_off_hours: false,
+                ..gap.clone()
+            }),
+            None
+        );
+        // Everybody goes away: no later shift.
+        let nobody_left = Handoff {
+            next_user_id: None,
+            next_starts_at: None,
+            ..off_hours()
+        };
+        assert_eq!(change(&nobody_left), Some(Change::OffHours));
+        // Somebody else is next then: a channel told only who is next hears that.
+        let another = Handoff {
+            next_user_id: id(4),
+            ..gap
+        };
+        assert_eq!(change(&another), Some(Change::OffHours));
+        let lines: Vec<_> = another
+            .posts(Change::OffHours)
+            .into_iter()
+            .map(|post| (post.line, post.wanted, post.not_wanted))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (Line::OffHours, WorkspaceUpdateKind::NobodyOnCall, None),
+                (
+                    Line::NextOnCall,
+                    WorkspaceUpdateKind::OnCallNext,
+                    Some(WorkspaceUpdateKind::NobodyOnCall)
+                ),
+            ]
+        );
+        // Cy is there after all: no news for the policy.
+        let there = Handoff {
+            was_covered_after_off_hours: false,
+            ..off_hours()
+        };
+        assert_eq!(change(&there), None);
     }
 
     #[test]
