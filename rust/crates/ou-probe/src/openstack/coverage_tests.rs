@@ -55,6 +55,7 @@ use crate::openstack::types::{
 use crate::pinned_tls::sha256_fingerprint_der;
 use crate::trusted_ca::TrustedCas;
 use async_trait::async_trait;
+use ou_openstack::instance_metrics::InstanceMetricsMode;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -850,7 +851,7 @@ fn full_cloud_job() -> OpenStackCollectionJob {
             port_project_ids: vec!["proj-1".to_string()],
             collect_project_limits: true,
             swift_recon_addresses: vec!["10.0.0.9:6200".to_string()],
-            instance_series_mode: Some("Automatic".to_string()),
+            instance_series_mode: InstanceMetricsMode::Automatic,
             kept_project_ids: vec!["proj-1".to_string()],
         },
     }
@@ -1168,6 +1169,42 @@ async fn a_collection_larger_than_one_upload_is_whole_in_several() -> TestResult
         (most, format_size(most).as_str()),
         (10 * 48 * 1024 * 1024, "480 MiB")
     );
+    Ok(())
+}
+
+/// Past the summary size a cloud keeps every instance's series where somebody chose that. The
+/// options are as the server hands them out, and a word that is new to this probe changes
+/// nothing else.
+#[tokio::test]
+async fn a_large_cloud_that_keeps_every_instance_is_collected_whole_each_time() -> TestResult {
+    for word in ["all", "automatic", "selected", "off", "a newer one"] {
+        let clock = FakeClock::new(1_700_000_000_000);
+        let memory = Arc::new(OpenStackCollectorMemory::new());
+        let deps = full_cloud_deps(FullOpenStackCloud::new(), &clock, &memory, None, Some(1));
+        let mut job = full_cloud_job();
+        job.options = serde_json::from_value(json!({
+            "collectPorts": true, "instanceSeriesMode": word, "keptProjectIds": [],
+        }))?;
+        assert!(job.options.collect_ports);
+
+        collect_openstack(&job, &deps).await;
+        clock.advance(60_000);
+        let report = collect_openstack(&job, &deps).await;
+        let said = report.summary.as_ref().ok_or("no summary")?;
+        let is_whole = word == "all";
+        assert_eq!(said.is_summary_mode.is_none(), is_whole, "{word}");
+        assert_eq!(said.refresh_cycle_in_minutes.is_none(), is_whole, "{word}");
+        let sent = |wanted: &'static str| -> usize {
+            metrics_named(&report, move |name| name == wanted)
+                .map(|metric| metric.gauge.data_points.len())
+                .sum()
+        };
+        let has_allocations = sent("openstack_placement_resource_provider_allocations") > 0;
+        assert_eq!(has_allocations, is_whole, "{word}");
+        if is_whole {
+            assert_eq!(sent("openstack_nova_server_status"), 2);
+        }
+    }
     Ok(())
 }
 
@@ -1839,8 +1876,9 @@ async fn client_paging_retries_pacing_runs_and_rolling_send_cover_all_branches()
     assert_eq!(take_read_turn(&[1, 2, 3], 0, 0), (vec![], 0));
     assert_eq!(take_read_turn(&[1, 2, 3, 4], 2, 3), (vec![4, 1], 1));
     assert_eq!(get_openstack_slow_service_every_minutes(1), 5);
-    assert!(is_openstack_summary_mode("Automatic", 6000, None));
-    assert!(!is_openstack_summary_mode("All", 6000, None));
+    let (automatic, all) = (InstanceMetricsMode::Automatic, InstanceMetricsMode::All);
+    assert!(is_openstack_summary_mode(automatic, 6000, None));
+    assert!(!is_openstack_summary_mode(all, 6000, None));
     assert_eq!(get_openstack_rolling_turns(100, Some(0)), 1);
     assert!(get_openstack_rolling_turns(50_000, Some(1000)) == 30);
 
