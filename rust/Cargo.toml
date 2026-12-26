@@ -9,6 +9,7 @@ members = [
     "crates/ou-dsym",
     "crates/ou-i18n",
     "crates/ou-ical",
+    "crates/ou-intl",
     "crates/ou-tz",
     "crates/ou-network-events",
     "crates/ou-tls",
@@ -131,9 +132,15 @@ hickory-resolver = "0.26"
 hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
+# The order of texts in every language, their usual form, and their characters, words and sentences
+# (ou-intl).
+icu_collator = "2"
+icu_locale_core = "2"
+icu_normalizer = "2"
 # Unicode's general categories and scripts, as JavaScript's `\p{L}` and `\p{Script=Han}` read them
 # (the docs reader of ou-frontend-host; already built for url's IDNA).
 icu_properties = "2"
+icu_segmenter = "2"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "http2"] }
 # The pictures an email can carry of an uploaded logo (ou-notifications), of the four kinds that
@@ -268,6 +275,7 @@ ou-http-kit = { version = "18.8.0", path = "crates/ou-http-kit" }
 ou-i18n = { version = "18.8.0", path = "crates/ou-i18n" }
 ou-ical = { version = "18.8.0", path = "crates/ou-ical" }
 ou-ingress = { version = "18.8.0", path = "crates/ou-ingress" }
+ou-intl = { version = "18.8.0", path = "crates/ou-intl" }
 ou-jobs = { version = "18.8.0", path = "crates/ou-jobs" }
 ou-kubectl-policy = { version = "18.8.0", path = "crates/ou-kubectl-policy" }
 ou-resource-policy = { version = "18.8.0", path = "crates/ou-resource-policy" }

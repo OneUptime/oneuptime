@@ -380,6 +380,8 @@ pub enum Expr {
     Object(Vec<ObjEntry>),
     /// Function or arrow expression.
     Function(FnDef),
+    /// A function expression with a name, which only the function itself knows.
+    NamedFunction(FnDef),
     /// Class expression `class Foo extends Bar { ... }`.
     Class(Box<ClassDef>),
     /// Unary operator (`!`, `-`, `+`, `~`, `typeof`, `void`, `delete`).

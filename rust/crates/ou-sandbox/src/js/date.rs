@@ -316,36 +316,6 @@ pub fn utc_string(time: f64) -> String {
     )
 }
 
-/// `date.toLocaleDateString()` in default `en-US` UTC (`M/D/YYYY`).
-pub fn locale_date_string(time: f64) -> String {
-    let Some(p) = parts(time) else {
-        return "Invalid Date".to_string();
-    };
-    format!("{}/{}/{}", p.month + 1, p.day, p.year)
-}
-
-/// `date.toLocaleTimeString()` in default `en-US` UTC (`h:mm:ss AM/PM`).
-pub fn locale_time_string(time: f64) -> String {
-    let Some(p) = parts(time) else {
-        return "Invalid Date".to_string();
-    };
-    let (h12, ampm) = match p.hours {
-        0 => (12, "AM"),
-        1..=11 => (p.hours, "AM"),
-        12 => (12, "PM"),
-        h => (h - 12, "PM"),
-    };
-    format!("{h12}:{:02}:{:02} {ampm}", p.minutes, p.seconds)
-}
-
-/// `date.toLocaleString()` in default `en-US` UTC (`M/D/YYYY, h:mm:ss AM/PM`).
-pub fn locale_string(time: f64) -> String {
-    if time.is_nan() {
-        return "Invalid Date".to_string();
-    }
-    format!("{}, {}", locale_date_string(time), locale_time_string(time))
-}
-
 fn format_display_year(year: i64) -> String {
     if year < 0 {
         format!("-{:04}", -year)

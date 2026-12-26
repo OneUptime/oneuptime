@@ -132,8 +132,9 @@ impl Evaluator {
             }
             if matches!(target, JsValue::Null | JsValue::Undefined) {
                 return Err(SandboxError::RuntimeError(format!(
-                    "TypeError: Cannot read properties of {} (reading '{property}')",
-                    target.to_js_string()
+                    "TypeError: Cannot read properties of {} (reading '{}')",
+                    target.to_js_string(),
+                    written_key(property)
                 )));
             }
             // For arrays with custom function properties (e.g. `arr.customFn()`), or objects/classes/proxies:
@@ -193,7 +194,9 @@ impl Evaluator {
             }
             // For objects and classes, resolve the callable property BEFORE evaluating args
             // (matching V8 evaluation order and `o.f?.()` short-circuiting).
-            if let JsValue::Object(_) | JsValue::Class(_) = &target {
+            if matches!(target, JsValue::Object(_) | JsValue::Class(_))
+                || private_name(property).is_some()
+            {
                 let prop_val = self.get_property_async(&target, property, depth).await?;
                 if optional && matches!(prop_val, JsValue::Null | JsValue::Undefined) {
                     return Ok((JsValue::Undefined, true));
@@ -553,6 +556,8 @@ impl Evaluator {
             .unwrap_or_else(EnvFrame::root);
         let func = Arc::new(JsFunction {
             name: Some(NAME.to_string()),
+            me: None,
+            bound_from: None,
             code: Arc::new(code),
             closure: self.closure_over(&root_env),
             is_arrow: false,
@@ -798,12 +803,7 @@ impl Evaluator {
             JsValue::Native(NativeHandle::NativeMethod(pair))
                 if matches!(pair.0, NativeHandle::IntlNs) =>
             {
-                self.construct_intl_format(&pair.1, &args)?.ok_or_else(|| {
-                    SandboxError::RuntimeError(format!(
-                        "TypeError: Intl.{} is not a constructor",
-                        pair.1
-                    ))
-                })
+                self.construct_intl(&pair.1, &args)
             }
             JsValue::Native(NativeHandle::PromiseNs) => {
                 let executor = args.into_iter().next().unwrap_or(JsValue::Undefined);
@@ -916,7 +916,7 @@ impl Evaluator {
             };
             if let JsValue::Object(cell) = instance {
                 check_nesting_at(&val, 1)?;
-                cell.insert(field_name, val);
+                define_field(cell, field_name, val);
                 self.host.memory.check()?;
             } else {
                 self.set_property_async(instance, &field_name, val, 1, depth + 1)
@@ -1050,6 +1050,11 @@ impl Evaluator {
                 "arguments".to_string(),
                 JsValue::array(all_args.clone()),
             )?;
+        }
+
+        if let Some(itself) = func.me.as_ref().and_then(Weak::upgrade) {
+            let name = itself.name.clone().unwrap_or_default();
+            EnvFrame::define(scope, name, JsValue::Function(itself))?;
         }
 
         let mut arg_iter = all_args.into_iter();
@@ -1281,6 +1286,7 @@ impl Evaluator {
                     };
                     Ok(JsValue::string(format_bigint_radix(*b, radix)))
                 }
+                "toLocaleString" => self.locale_bigint(*b, &args),
                 "valueOf" => Ok(JsValue::BigInt(b)),
                 _ => Err(callee.not_a_function()),
             },
@@ -1290,7 +1296,7 @@ impl Evaluator {
                 _ => Err(callee.not_a_function()),
             },
             JsValue::Bool(b) => match method {
-                "toString" => Ok(JsValue::string(b.to_string())),
+                "toString" | "toLocaleString" => Ok(JsValue::string(b.to_string())),
                 "valueOf" => Ok(JsValue::Bool(b)),
                 _ => Err(callee.not_a_function()),
             },
@@ -1408,15 +1414,7 @@ impl Evaluator {
                     )))
                 }
             },
-            "toLocaleString" => {
-                let locale = args
-                    .first()
-                    .filter(|v| !matches!(v, JsValue::Undefined))
-                    .map(JsValue::to_js_string)
-                    .unwrap_or_else(|| "en-US".to_string());
-                let fmt = build_intl_number_format(locale, args.get(1));
-                Ok(JsValue::string(builtins::format_intl_number(&fmt, n)))
-            }
+            "toLocaleString" => self.locale_number(n, &args),
             "valueOf" => Ok(JsValue::Number(n)),
             _ => Err(callee.not_a_function()),
         }
@@ -1466,6 +1464,8 @@ impl Evaluator {
                 );
                 let bound = Arc::new(JsFunction {
                     name,
+                    me: func.me.clone(),
+                    bound_from: Some(Arc::clone(func.bound_from.as_ref().unwrap_or(func))),
                     code: Arc::clone(&func.code),
                     closure: Arc::clone(&func.closure),
                     is_arrow: func.is_arrow,

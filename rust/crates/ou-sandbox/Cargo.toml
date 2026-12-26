@@ -22,6 +22,8 @@ http.workspace = true
 icu_properties.workspace = true
 md-5.workspace = true
 ou-http-kit.workspace = true
+# `Intl` and the `toLocale…` methods.
+ou-intl.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true

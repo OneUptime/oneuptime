@@ -416,6 +416,7 @@ impl Evaluator {
                         cell.lock()
                             .all_own_keys_cloned()
                             .into_iter()
+                            .filter(|k| private_name(k).is_none())
                             .map(|k| match JsSymbol::from_property_key(&k) {
                                 Some(sym) => JsValue::Symbol(sym),
                                 None => JsValue::string(k),

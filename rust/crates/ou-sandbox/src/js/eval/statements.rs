@@ -828,7 +828,7 @@ impl Evaluator {
             if member.is_static {
                 let (getter, setter) = match member.kind {
                     MemberKind::Method => {
-                        static_obj.insert(member_key, JsValue::Function(func));
+                        static_obj.insert_non_enumerable(member_key, JsValue::Function(func));
                         continue;
                     }
                     MemberKind::Getter => (Some(func), None),
@@ -866,7 +866,7 @@ impl Evaluator {
                     Some(init) => self.eval_expr(init, Arc::clone(&env), depth + 1).await?,
                     None => JsValue::Undefined,
                 };
-                static_obj.insert(field_key, val);
+                define_field(&static_obj, field_key, val);
             } else {
                 instance_fields.push(Arc::clone(field));
             }

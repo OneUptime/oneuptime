@@ -99,8 +99,8 @@ pub enum NativeHandle {
     Generator(Arc<Generator>),
     /// What calling an `async function*` gives.
     AsyncGenerator(Arc<AsyncGenerator>),
-    /// `Intl.DateTimeFormat` or `Intl.NumberFormat` instance.
-    IntlFormat(Arc<IntlFormatter>),
+    /// What a constructor of `Intl` gives.
+    IntlFormat(Arc<IntlObject>),
     /// Built-in global function (`setTimeout`, `clearTimeout`, `sleep`, `parseInt`, etc.).
     BuiltinFn(Builtin),
     /// Bound `resolve` function for `new Promise((resolve, reject) => ...)`.
@@ -164,10 +164,12 @@ impl NativeHandle {
             Self::Iterator(iterator) => format!("[object {}]", iterator.lock().tag),
             Self::Generator(_) => "[object Generator]".to_string(),
             Self::AsyncGenerator(_) => "[object AsyncGenerator]".to_string(),
-            Self::IntlFormat(f) => match f.as_ref() {
-                IntlFormatter::DateTimeFormat { .. } => "[object Intl.DateTimeFormat]".to_string(),
-                IntlFormatter::NumberFormat { .. } => "[object Intl.NumberFormat]".to_string(),
-            },
+            Self::IntlFormat(object) if object.service == "Locale" => object
+                .formatter
+                .call("toString", &[])
+                .map(|tag| tag.to_text())
+                .unwrap_or_default(),
+            Self::IntlFormat(object) => format!("[object Intl.{}]", object.service),
             Self::PromiseResolve(_) | Self::PromiseReject(_) => native(""),
             Self::BuiltinFn(Builtin::Error(name)) => native(name),
             Self::BuiltinFn(Builtin::SetTimeout | Builtin::ClearTimeout | Builtin::Sleep) => {
