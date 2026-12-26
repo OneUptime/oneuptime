@@ -75,6 +75,9 @@ fn escape_xml(value: &str) -> String {
     ou_config::escape::escape_xml(value)
 }
 
+/// The longest entity that is decoded, without its `&` and with its `;`: `#x10FFFF;`.
+const MAX_ENTITY_LENGTH: usize = 9;
+
 /// Decodes XML standard and numeric (`&#x...;`, `&#...;`) character entities.
 pub fn decode_xml_entities(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -82,7 +85,8 @@ pub fn decode_xml_entities(value: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         let after = &rest[amp + 1..];
-        if let Some(semi) = after.find(';') {
+        let mut nearest = after.bytes().take(MAX_ENTITY_LENGTH);
+        if let Some(semi) = nearest.position(|byte| byte == b';') {
             let entity = &after[..semi];
             let decoded_char = if let Some(hex) = entity
                 .strip_prefix("#x")

@@ -2513,3 +2513,13 @@ async fn vmware_b7_covers_production_deps_and_top_level_collect_test_dispatch() 
     assert_eq!(trep.status, "Failed");
     Ok(())
 }
+
+#[test]
+fn a_vcenters_answer_is_read_once_from_start_to_end() {
+    assert_eq!(
+        decode_xml_entities("&#x00010FFFF;&#x000010FFFF; & ;&lt"),
+        "\u{10FFFF}&#x000010FFFF; & ;&lt"
+    );
+    let answer = "&".repeat(8 << 20);
+    assert!(decode_xml_entities(&answer) == answer);
+}

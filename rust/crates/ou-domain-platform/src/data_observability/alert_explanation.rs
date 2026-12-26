@@ -31,6 +31,7 @@ use ou_db_ch::{
     QuerySettings, Statement,
 };
 use ou_db_pg::{DbError, FindBy, InteractionProps, PgService};
+use ou_markdown::links_as_labels;
 use ou_telemetry::otlp_codec::TABLE_CHANGE_EVENT_V1;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -515,34 +516,6 @@ fn clip(text: Option<&str>) -> Option<String> {
     }
 }
 
-/// Replaces markdown links `[label](url)` with `label` (matching `/\[([^\]]*)\]\([^)]*\)/g`).
-fn strip_markdown_links(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(open_bracket) = rest.find('[') {
-        out.push_str(&rest[..open_bracket]);
-        let after_open = &rest[open_bracket + 1..];
-        let Some(close_bracket) = after_open.find(']') else {
-            out.push_str(&rest[open_bracket..]);
-            return out;
-        };
-        let label = &after_open[..close_bracket];
-        let after_bracket = &after_open[close_bracket + 1..];
-        if let Some(after_paren) = after_bracket.strip_prefix('(') {
-            if let Some(close_paren) = after_paren.find(')') {
-                out.push_str(label);
-                rest = &after_paren[close_paren + 1..];
-                continue;
-            }
-        }
-        // Not a valid `[label](url)` link: keep the `[` and keep scanning right after it.
-        out.push('[');
-        rest = after_open;
-    }
-    out.push_str(rest);
-    out
-}
-
 /// Strips bold, inline code, and link syntax from a feed markdown line while preserving escaped
 /// punctuation and underscores inside identifiers (`getFeedLineAsPlainText`).
 pub fn get_feed_line_as_plain_text(markdown: &str) -> String {
@@ -566,9 +539,7 @@ pub fn get_feed_line_as_plain_text(markdown: &str) -> String {
         held.push(ch);
     }
 
-    let stripped = strip_markdown_links(&held)
-        .replace("**", "")
-        .replace('`', "");
+    let stripped = links_as_labels(&held).replace("**", "").replace('`', "");
 
     // Restore `\u{E000}<index>\u{E000}` tokens.
     let mut out = String::with_capacity(stripped.len());
