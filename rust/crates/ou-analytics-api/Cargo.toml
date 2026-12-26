@@ -33,6 +33,7 @@ ou-tz.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
 regex-automata.workspace = true
+regex-syntax.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
