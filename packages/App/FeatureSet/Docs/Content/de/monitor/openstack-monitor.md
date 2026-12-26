@@ -740,7 +740,7 @@ Ein Lifecycle-Lauf meldet einmal alle 30 Minuten, und eine Vorlage liest mehrere
 
 Stille ist keine Erholung. Ein Ergebnis, das älter als zweieinhalb Intervalle ist, wird nicht mehr gemeldet, und auch nichts mehr, sobald die Sonde stoppt, sodass ein offener Vorfall offen bleibt, statt als gelöst zu erscheinen.
 
-While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+Solange Keystone kein Token ausstellt, kann eine Prüfung den Katalog nicht lesen, der die Regionen und Dienste der Cloud nennt. `openstack_check_token_success` ist dann 0 für jede Region, die der Katalog zuletzt nannte, oder, wenn noch keine Prüfung ein Token hatte, für jede Region im Inventar der Cloud. Solange keine Region bekannt ist, ist es eine einzige Reihe ohne `openstack.region.name` und eröffnet einen Vorfall. Ein Dienst, der nicht geantwortet hat, steht weiter auf 0, und ein Zertifikat zählt weiter herunter, sodass offen bleibt, was für sie offen ist, bis eine Prüfung wieder ein Token hat.
 
 ### Auf diesen Serien aufbauen
 
