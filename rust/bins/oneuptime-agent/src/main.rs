@@ -31,11 +31,11 @@ use ou_agent::resource_ai::{
     ResourceAiConfig, ResourceCommandJob,
 };
 use ou_config::EnvSource;
+use ou_runtime::listen::address;
 use serde_json::json;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 #[cfg(not(test))]
 use std::process::ExitCode;
@@ -140,7 +140,8 @@ pub struct AgentCli {
     /// Print validated agent configuration as JSON and exit.
     #[arg(long)]
     pub check_config: bool,
-    /// Optional bind host override for the local health server (default: `HEALTH_HOST` or `0.0.0.0`).
+    /// Optional bind host override for the local health server (default: `HEALTH_HOST`, or every
+    /// address, IPv4 and IPv6; `127.0.0.1` for an AI agent).
     #[arg(long)]
     pub health_host: Option<String>,
     /// Optional bind port override for the local health server (default: `HEALTH_PORT` or `13133`).
@@ -415,7 +416,7 @@ pub(crate) fn config_summary(args: &[OsString], env: &EnvSource) -> Result<Strin
         "checkConfig": cli.check_config,
         "endpoint": runtime.oneuptime_url,
         "healthServerEnabled": !cli.no_health_server && (runtime.health_server_enabled || cli.health_port.is_some() || health_host_override),
-        "healthBind": format!("{}:{}", runtime.health_host, runtime.health_port),
+        "healthBind": address(&runtime.health_host, runtime.health_port),
         "configPath": config_path.display().to_string(),
         "logPath": resolve_log_path(env).display().to_string(),
     })
@@ -633,13 +634,14 @@ pub async fn run_daemon(
     }
 
     let health_handle = if start_health {
-        let bind_str = format!("{}:{}", runtime.health_host, runtime.health_port);
-        let addr: SocketAddr = bind_str
-            .parse()
-            .map_err(|e| format!("invalid health bind address '{bind_str}': {e}"))?;
-        let (bound, handle) = start_health_server(addr, Arc::clone(&health), shutdown.clone())
-            .await
-            .map_err(|e| format!("failed to bind health server at {bind_str}: {e}"))?;
+        let (host, port) = (&runtime.health_host, runtime.health_port);
+        let (bound, handle) =
+            start_health_server(host, port, Arc::clone(&health), shutdown.clone())
+                .await
+                .map_err(|e| {
+                    let bind = address(host, port);
+                    format!("failed to bind health server at {bind}: {e}")
+                })?;
         info!(address = %bound, "started oneuptime-agent health HTTP server");
         Some(handle)
     } else {
