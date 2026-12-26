@@ -557,7 +557,7 @@ pub(crate) fn was_missed_now(before: &Value, now: &Value) -> bool {
 }
 
 /// Writes `patch` into the log `id`, in the transaction `connection` is in: the row before and
-/// after it, unless there is none.
+/// after it, unless there is none. With the end of the call goes how long it lasted.
 pub(crate) async fn write_call_log(
     connection: &mut PgConnection,
     id: Uuid,
@@ -577,6 +577,9 @@ pub(crate) async fn write_call_log(
             "answeredByUserId" = COALESCE($6, log."answeredByUserId"),
             "endedAt" = CASE WHEN $7::timestamptz IS NULL THEN log."endedAt"
                              ELSE GREATEST($7, log."startedAt") END,
+            "callDurationInSeconds" = CASE WHEN $7 IS NULL THEN log."callDurationInSeconds"
+                ELSE COALESCE(EXTRACT(EPOCH FROM GREATEST($7, log."startedAt") - log."startedAt"), 0)::integer
+                END,
             "updatedAt" = NOW()
         FROM (
             SELECT * FROM "IncomingCallLog"

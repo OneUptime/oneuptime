@@ -28,6 +28,9 @@ const AUTH_TOKEN: &str = "missed-calls-token";
 const HOTLINE: &str = "+14155550102";
 const CALLER: &str = "+14155550999";
 const ALICE: &str = "+14155551001";
+/// Gives the logs of earlier calls their duration.
+const EARLIER_CALLS: &str =
+    include_str!("../../../ou-db-pg/migrations/1809358490000-WriteHowLongCallsLasted.sql");
 
 /// Runs the job `payload` names as the worker does, and answers how many it told or ended.
 pub async fn run_by_worker(
@@ -531,6 +534,43 @@ async fn twilio_greets_in_the_voice_that_was_chosen_and_in_the_policys_language(
             .await?;
         let (_, heard) = hotline.call().await?;
         assert!(heard.contains(say), "{voice:?} {language:?}: {heard}");
+    }
+    Ok(())
+}
+
+/// The log says how long a call lasted, from when it came in until it ended (#19277).
+#[tokio::test]
+async fn the_log_says_how_long_a_call_lasted() -> TestResult {
+    let hotline = ou_testkit::or_skip!(Hotline::open().await?);
+    let (answered, _) = hotline.call().await?;
+    let (given_up, _) = hotline.call().await?;
+    let (going_on, _) = hotline.call().await?;
+    hotline
+        .run(r#"UPDATE "IncomingCallLog" SET "startedAt" = "startedAt" - interval '75 seconds'"#)
+        .await?;
+    hotline.rang(answered, "completed", "completed").await?;
+    hotline.rang(given_up, "no-answer", "completed").await?;
+
+    // The second time as the logs of earlier calls, which said nothing of it.
+    for earlier in [false, true] {
+        if earlier {
+            hotline
+                .run(r#"UPDATE "IncomingCallLog" SET "callDurationInSeconds" = 0"#)
+                .await?;
+            hotline.run(EARLIER_CALLS).await?;
+        }
+        for (log, is_over) in [(answered, true), (given_up, true), (going_on, false)] {
+            let (said, was): (i32, Option<i32>) = sqlx::query_as(
+                r#"SELECT "callDurationInSeconds",
+                          round(EXTRACT(EPOCH FROM "endedAt" - "startedAt"))::integer
+                     FROM "IncomingCallLog" WHERE "_id" = $1"#,
+            )
+            .bind(log)
+            .fetch_one(&hotline.pool)
+            .await?;
+            assert_eq!(was.is_some_and(|seconds| seconds >= 75), is_over, "{was:?}");
+            assert_eq!(said, was.unwrap_or(0), "{earlier}");
+        }
     }
     Ok(())
 }
