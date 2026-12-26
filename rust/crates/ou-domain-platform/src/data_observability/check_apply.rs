@@ -7,7 +7,8 @@
 //! twice changes nothing. With prune, a check an earlier apply made that the file no longer names
 //! is deleted; a check a person added by hand never is. Checks are written as the caller, through
 //! the checks' own service, with its checks and hooks; then the alerts of all that were written
-//! are set up together, and those that an earlier apply could not set up.
+//! are set up together, and those that an earlier apply could not set up. A table that the caller's
+//! permissions do not reach is to the apply as one that is not watched, with its checks.
 
 use crate::caller::RequestHeaders;
 use crate::caller_guard::CallerGuard;
@@ -17,6 +18,7 @@ use crate::data_observability::check_rules::{
 };
 use crate::data_observability::js::json_number;
 use crate::data_observability::set_up_on_save::{RecordKind, SettingUp, SET_UP_BY_THE_CALLER};
+use crate::security_data::DATA_OBSERVABILITY_OPERATE;
 use crate::state::PlatformDomainState;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -208,11 +210,28 @@ fn data_check_table() -> Result<&'static ou_schema_ir::PgTableDescriptor, DbErro
     find_table("DataCheck").ok_or_else(|| DbError::Database("Unknown table: DataCheck".to_string()))
 }
 
-/// `readAssets`: the watched tables the file names, and the tables its checks refer to.
+/// Of these tables, the ones that the caller's permissions to change checks reach.
+async fn tables_reached(
+    service: &PgService,
+    ids: &[Uuid],
+    props: &InteractionProps,
+) -> Result<HashSet<Uuid>, DbError> {
+    let table = find_table("DataAsset")
+        .ok_or_else(|| DbError::Database("Unknown table: DataAsset".to_string()))?;
+    let reached = service
+        .ids_reached_by(table, ids, props, DATA_OBSERVABILITY_OPERATE)
+        .await?;
+    Ok(reached.into_iter().collect())
+}
+
+/// `readAssets`: the watched tables the file names, and the tables its checks refer to, as far as
+/// the caller reaches them.
 async fn read_assets(
+    service: &PgService,
     pool: &PgPool,
     project_id: Uuid,
     entries: &[DataCheckManifestEntry],
+    props: &InteractionProps,
 ) -> Result<Vec<Asset>, DbError> {
     let mut keys: Vec<String> = Vec::new();
     for entry in entries {
@@ -235,7 +254,8 @@ async fn read_assets(
     .fetch_all(pool)
     .await
     .map_err(db)?;
-    rows.iter()
+    let mut assets = rows
+        .iter()
         .map(|row| {
             let columns: Option<Value> = row.try_get("columns").map_err(db)?;
             Ok(Asset {
@@ -249,7 +269,11 @@ async fn read_assets(
                 data_store_name: row.try_get("dataStoreName").map_err(db)?,
             })
         })
-        .collect()
+        .collect::<Result<Vec<Asset>, DbError>>()?;
+    let ids: Vec<Uuid> = assets.iter().map(|asset| asset.id).collect();
+    let reached = tables_reached(service, &ids, props).await?;
+    assets.retain(|asset| reached.contains(&asset.id));
+    Ok(assets)
 }
 
 /// `readEngines`: each store's collector engine, by its id.
@@ -365,14 +389,16 @@ async fn read_checks(
 }
 
 /// `readChecksToPrune`: the checks a file made that the file no longer names, labelled with
-/// their table.
+/// their table: those of the tables that the caller reaches.
 async fn read_checks_to_prune(
+    service: &PgService,
     pool: &PgPool,
     project_id: Uuid,
     kept: &HashSet<Uuid>,
+    props: &InteractionProps,
 ) -> Result<Vec<(Uuid, String)>, DbError> {
     let rows = sqlx::query(
-        r#"SELECT c."_id", c."name", a."assetKey"
+        r#"SELECT c."_id", c."name", c."dataAssetId", a."assetKey"
            FROM "DataCheck" c
            LEFT JOIN "DataAsset" a ON a."_id" = c."dataAssetId"
            WHERE c."projectId" = $1 AND c."isManagedByFile" = true AND c."deletedAt" IS NULL
@@ -383,10 +409,17 @@ async fn read_checks_to_prune(
     .fetch_all(pool)
     .await
     .map_err(db)?;
+    let tables = rows
+        .iter()
+        .map(|row| row.try_get("dataAssetId").map_err(db))
+        .collect::<Result<Vec<Option<Uuid>>, DbError>>()?;
+    let ids: HashSet<Uuid> = tables.iter().flatten().copied().collect();
+    let ids: Vec<Uuid> = ids.into_iter().collect();
+    let reached = tables_reached(service, &ids, props).await?;
     let mut removed = Vec::new();
-    for row in &rows {
+    for (row, table) in rows.iter().zip(tables) {
         let id: Uuid = row.try_get("_id").map_err(db)?;
-        if kept.contains(&id) {
+        if kept.contains(&id) || table.is_some_and(|table| !reached.contains(&table)) {
             continue;
         }
         let name: Option<String> = row.try_get("name").map_err(db)?;
@@ -511,7 +544,14 @@ pub async fn apply_data_checks(
         return Ok(result);
     }
 
-    let assets = read_assets(pool, request.project_id, &manifest.checks).await?;
+    let assets = read_assets(
+        service,
+        pool,
+        request.project_id,
+        &manifest.checks,
+        request.props,
+    )
+    .await?;
     let engines = read_engines(pool, &assets).await?;
     let checks = read_checks(pool, request.project_id, &assets).await?;
 
@@ -612,7 +652,7 @@ pub async fn apply_data_checks(
     }
 
     let to_remove = if request.should_prune {
-        read_checks_to_prune(pool, request.project_id, &kept).await?
+        read_checks_to_prune(service, pool, request.project_id, &kept, request.props).await?
     } else {
         Vec::new()
     };
