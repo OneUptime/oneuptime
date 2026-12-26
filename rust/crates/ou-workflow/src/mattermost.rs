@@ -23,6 +23,7 @@ use url::Url;
 
 use crate::chat_webhook::{
     clean_reason, is_not_in_time, seconds, NoAnswer, WebhookPost, ANSWER_TOO_LARGE,
+    WORKFLOW_TIME_MARGIN,
 };
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::js;
@@ -47,8 +48,6 @@ const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_STEP_TIME: Duration = Duration::from_secs(30);
 /// With less than this for it, the step does not start.
 const MIN_STEP_TIME: Duration = Duration::from_secs(2);
-/// Kept back from the workflow's time, so the run can still record the result.
-const WORKFLOW_TIME_MARGIN: Duration = Duration::from_secs(2);
 /// What is kept of the step's time for the request, once the server is looked up.
 const MIN_REQUEST_TIME: Duration = Duration::from_secs(1);
 
