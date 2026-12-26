@@ -862,6 +862,10 @@ pub(super) struct ModelSchemaColumnDto {
     is_system_column: bool,
     can_create: bool,
     can_update: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    example: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    placeholder: Option<&'static str>,
 }
 
 pub(super) async fn handle_model_schema(
@@ -879,8 +883,9 @@ pub(super) async fn handle_model_schema(
 /// Matches Node's `describeColumns` (`packages/App/FeatureSet/Workflow/API/ModelSchema.ts`):
 /// emits `type` (`TableColumnType` string), `title`, `description`, `required`, `hasDefault`,
 /// `isTenantColumn`, `isSystemColumn`, `canCreate`, `canUpdate`, relation descriptors
-/// (`isRelation`, `relatedTableName`, `relatedColumns`, `relationIdColumn`), and linked-record
-/// picker hints (`linkedTableName`, `linkedTitle`), sorted by `title`.
+/// (`isRelation`, `relatedTableName`, `relatedColumns`, `relationIdColumn`), linked-record
+/// picker hints (`linkedTableName`, `linkedTitle`), and what the empty box of a field shows in
+/// gray (`example`, `placeholder`), sorted by `title`.
 pub(super) async fn model_schema(
     state: &WorkflowState,
     table_name: &str,
@@ -1046,6 +1051,11 @@ fn linked_record_for_scalar(
     (None, None)
 }
 
+/// What the empty box of a column without an example says (`@TableColumn({ placeholder })`).
+fn placeholder_of(column: &PgColumnDescriptor) -> Option<&'static str> {
+    (column.name == "masterPassword").then_some("Enter a new master password")
+}
+
 fn describe_schema_columns(
     table: &PgTableDescriptor,
     include_relations: bool,
@@ -1088,6 +1098,8 @@ fn describe_schema_columns(
             is_system_column,
             can_create: !create.is_empty(),
             can_update: !update.is_empty(),
+            example: column.example,
+            placeholder: placeholder_of(column),
         });
     }
 
@@ -1140,6 +1152,8 @@ fn describe_schema_columns(
                 is_system_column: SYSTEM_COLUMN_IDS.contains(&relation.property_name),
                 can_create: !create.is_empty(),
                 can_update: !update.is_empty(),
+                example: None,
+                placeholder: None,
             });
         }
     }
