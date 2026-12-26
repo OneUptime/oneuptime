@@ -5,7 +5,8 @@
 //! - Multi-credential SNMP v1/v2c/v3 (`noAuthNoPriv`/`authNoPriv`/`authPriv`) probing with
 //!   adaptive credential ordering and ICMP-filtered fallback
 //! - Post-sweep Reverse DNS (PTR) enrichment with `/etc/hosts` lookup, primary-server pinning,
-//!   multi-server retry walk, 64-failure breaker, and auto-sized/configurable wall-clock budget
+//!   multi-server retry walk, 64-failure breaker that tries the other servers before it stops the
+//!   pass, and auto-sized/configurable wall-clock budget
 //! - Post-sweep NetBIOS Node Status (NBSTAT, RFC 1002 UDP/137) codec & resolver with private-only
 //!   address policy, global-probe refusal, host cap, paced sends, and retry pass
 //! - Throttled incremental progress uploads (`isPartial: true`, SHA-256 host-list deduplication)
@@ -931,5 +932,7 @@ pub fn order_configs_by_success(
     indexed.into_iter().map(|(_, cfg)| cfg).collect()
 }
 
+#[cfg(test)]
+mod reverse_dns_tests;
 #[cfg(test)]
 mod tests;
