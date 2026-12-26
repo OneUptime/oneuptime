@@ -325,6 +325,15 @@ pub fn isolate_value_for_reader(language: &str, value: &str) -> String {
     format!("\u{2068}{first_line}\u{2069}{rest}")
 }
 
+/// What stands between the items of a list in `language` (`getListSeparator`).
+pub fn list_separator(language: &str) -> &'static str {
+    match language {
+        "ar" | "fa" => "\u{060C} ",
+        "ja" | "zh-CN" | "zh-TW" => "\u{3001}",
+        _ => ", ",
+    }
+}
+
 fn is_url_or_mailto(val: &str) -> bool {
     let lower = val.to_ascii_lowercase();
     lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("mailto:")
@@ -691,6 +700,22 @@ mod tests {
         let es = ServerTranslator::for_reader(Some("es"));
         assert!(!es.translate_plural("1 item", "Status", 1, &[]).is_empty());
         assert_eq!(from_accept_language("de-DE;extra=1;q=0.8"), Some("de"));
+    }
+
+    #[test]
+    fn a_list_has_the_separator_of_its_language() {
+        for (language, separator) in [
+            ("en", ", "),
+            ("de", ", "),
+            ("ko", ", "),
+            ("ar", "\u{060C} "),
+            ("fa", "\u{060C} "),
+            ("ja", "\u{3001}"),
+            ("zh-CN", "\u{3001}"),
+            ("zh-TW", "\u{3001}"),
+        ] {
+            assert_eq!(list_separator(language), separator, "{language}");
+        }
     }
 
     #[test]

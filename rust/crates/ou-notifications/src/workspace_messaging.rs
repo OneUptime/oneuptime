@@ -18,27 +18,24 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, OnCallRunReader, PlaybookApproval, PlaybookApprovalDirectMessage,
-    PlaybookApprovalEmailEvidence, PlaybookApprovalRendered, WorkspaceAccount,
-    WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceEventType,
-    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany,
-    WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
-    WorkspaceType, WorkspaceUpdateKind,
+    PlaybookApprovalRendered, WorkspaceAccount, WorkspaceChannelNameSource,
+    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
+    WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspacePostedMessage,
+    WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::SsrfPolicy;
-use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::handlebars::is_js_space;
+use crate::playbook_approval::message::ApprovalAsk;
 use crate::playbook_approval::{
-    acts_on_entities, decision_buttons, read_run_approval, undo_action_of, word_action_markdown,
-    word_action_text, word_evidence_markdown, word_evidence_text, word_source_markdown,
-    word_target_markdown, word_target_text, word_undo_markdown, word_undo_text, ApprovalEvidence,
-    ApprovalSigningKey, ApprovalSource, ApprovalTargetView, PlaybookApprovalEvidenceReader,
-    Progress, RunApproval, Standing, StoredRun, APPROVE, BUTTON_OPEN_CASE, OPEN_CASE,
+    acts_on_entities, read_run_approval, undo_action_of, ApprovalEvidence, ApprovalSigningKey,
+    ApprovalSource, ApprovalTargetView, ApprovalWords, PlaybookApprovalEvidenceReader, RunApproval,
+    Standing, StoredRun,
 };
 use crate::record_channels::live::{blocks_json, blocks_of, content_hash, find};
 use crate::record_channels::post::{appended_blocks_drawn_in, LivePost};
@@ -46,13 +43,11 @@ use crate::record_channels::record::channels_of;
 use crate::record_channels::RecordChannels;
 use crate::slack::SlackClient;
 use crate::teams::MicrosoftTeamsClient;
-use crate::workspace_bot_posts::{
-    slack_blocks_of, teams_card_of, PostBlock, PostButton, WorkspaceBotPosts,
-};
+use crate::workspace_bot_posts::{slack_blocks_of, teams_card_of, WorkspaceBotPosts};
 use crate::workspace_broken_state::BrokenNotice;
 use crate::workspace_connection::{matrix_credentials, mattermost_credentials};
+use crate::workspace_people;
 use crate::workspace_user_groups::teams::TeamsAppCredentials;
-use crate::{workspace_message_time, workspace_people};
 
 /// How many pages of a channel's messages are read at most.
 pub(crate) const MAX_CHANNEL_HISTORY_PAGES: usize = 10;
@@ -150,17 +145,14 @@ impl LiveWorkspaceMessaging {
         self
     }
 
-    /// A playbook step's approval as its message says it now, for each chat
-    /// (`WorkspaceSecurityPlaybookApproval.getMessage`): where it stands - waiting, approved and
-    /// how the step went, rejected, or no longer waiting - what the step does and to what, and,
-    /// while it waits, the decision buttons, signed. `None` for a run, step or case that is not
-    /// there.
-    async fn playbook_approval_message(
+    /// A playbook step's approval as it stands now (`SecurityPlaybookApprovalReader.read`), for
+    /// its message to be worded for each reader. `None` for a run, step or case that is not there.
+    async fn playbook_approval_ask(
         &self,
         project_id: Uuid,
         run_id: Uuid,
         step_index: u32,
-    ) -> Option<PlaybookApprovalMessage> {
+    ) -> Option<ApprovalAsk> {
         let row = sqlx::query(
             r#"SELECT "securityCaseId", "securityPlaybookId", "securityAutomaticResponsePolicyId",
                       "trigger", "status", "steps", "stepResults", "triggeredByUserId",
@@ -254,10 +246,6 @@ impl LiveWorkspaceMessaging {
             approval.round.security_case_id
         );
 
-        let headline = self
-            .approval_headline(&approval, &case_number, &case_title, &case_url)
-            .await;
-
         // Connection name, when the step acts through a connection.
         let connection_name: Option<String> = match approval.connection_id {
             Some(conn_id) => sqlx::query_scalar::<_, Option<String>>(
@@ -275,176 +263,41 @@ impl LiveWorkspaceMessaging {
             None => None,
         };
 
-        let (target_lines, email_targets, email_left_alone) =
-            self.approval_targets(&approval.targets).await;
-
-        let action_line = word_action_markdown(&approval.action, connection_name.as_deref());
-        let action_section = if target_lines.is_empty() {
-            action_line
-        } else {
-            format!("{action_line}\n{}", target_lines.join("\n"))
+        let decided_by = match &approval.standing {
+            Standing::Approved {
+                decided_by: Some(user_id),
+                ..
+            }
+            | Standing::Rejected {
+                decided_by: Some(user_id),
+                ..
+            } => self.person_name(*user_id).await,
+            _ => String::new(),
         };
-
+        let targets = self.approval_targets(&approval.targets).await;
         let source = self.approval_source(project_id, &approval).await;
-        let source_section = word_source_markdown(&source);
-
         let acts_on = acts_on_entities(&approval.action);
         let evidence = self
             .approval_evidence(project_id, &approval, case_entities.as_ref(), acts_on)
             .await;
-
-        let evidence_lines = word_evidence_markdown(&evidence);
-        let email_evidence = word_evidence_text(&evidence);
         let undo_action = acts_on.then(|| undo_action_of(&approval.action)).flatten();
-        let undo_section = word_undo_markdown(undo_action);
-        let email_action = word_action_text(&approval.action, connection_name.as_deref());
-        let email_undo = word_undo_text(undo_action);
-
-        let mut sections = vec![headline, action_section, source_section];
-        if !evidence_lines.is_empty() {
-            sections.push(
-                evidence_lines
-                    .into_iter()
-                    .map(|line| format!("• {line}"))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
-        }
-        sections.push(undo_section);
-
-        let proposed_count = approval.proposed().len();
-        let is_waiting = approval.standing == Standing::Waiting;
-        let decisions = match (self.approval_signing_key.get(), is_waiting) {
-            (Some(key), true) => decision_buttons(&approval.round, proposed_count, key),
-            _ => Vec::new(),
-        };
-        let note = (!decisions.is_empty()).then(|| {
-            if proposed_count > 1 {
-                "Approve runs this step now, as you. Approve Some lets you leave some out. Reject ends the run.".to_owned()
-            } else {
-                "Approve runs this step now, as you. Reject ends the run.".to_owned()
-            }
-        });
-        let notification_text = format!("Approval needed on {case_number}: {case_title}");
-        Some(PlaybookApprovalMessage {
-            sections,
-            note,
-            is_waiting,
-            decisions,
-            case_id: approval.round.security_case_id,
-            case_url: case_url.clone(),
-            notification_text,
-            email: PlaybookApprovalEmailEvidence {
-                action: email_action,
-                targets: email_targets,
-                left_alone: email_left_alone,
-                evidence: email_evidence,
-                undo: email_undo,
-                approval_url: case_url,
-            },
+        Some(ApprovalAsk {
+            approval,
+            case_number,
+            case_title,
+            case_url,
+            connection_name,
+            decided_by,
+            targets,
+            source,
+            evidence,
+            undo_action,
         })
     }
 
-    async fn approval_headline(
-        &self,
-        approval: &RunApproval,
-        case_number: &str,
-        case_title: &str,
-        case_url: &str,
-    ) -> String {
-        let decided = |kind: &str, decided_by: Option<Uuid>, decided_at: Option<DateTime<Utc>>| {
-            (
-                kind.to_owned(),
-                decided_by,
-                decided_at.unwrap_or_else(Utc::now),
-            )
-        };
-        let decision = match &approval.standing {
-            Standing::Approved {
-                decided_by,
-                decided_at,
-                ..
-            } => Some(decided("Approved", *decided_by, *decided_at)),
-            Standing::Rejected {
-                decided_by,
-                decided_at,
-            } => Some(decided("Rejected", *decided_by, *decided_at)),
-            _ => None,
-        };
-        let person = match decision.as_ref().and_then(|(_, by, _)| *by) {
-            Some(user_id) => self.person_name(user_id).await,
-            None => String::new(),
-        };
-        let by = |at: DateTime<Utc>| {
-            let time = workspace_message_time::time(at).to_string();
-            if person.is_empty() {
-                format!("at {time}")
-            } else {
-                FeedMarkdown::builder()
-                    .lit("by ")
-                    .text(&person)
-                    .lit(" at ")
-                    .lit(&time)
-                    .build()
-                    .to_string()
-            }
-        };
-        match &approval.standing {
-            Standing::Waiting => {
-                let case_link = FeedMarkdown::link(MarkdownArg::Text(case_number), case_url);
-                FeedMarkdown::builder()
-                    .lit("⏸️ **Approval needed on ")
-                    .markdown(&case_link)
-                    .lit(": ")
-                    .text(case_title)
-                    .lit("**")
-                    .build()
-                    .to_string()
-            }
-            Standing::Approved { progress, .. } => {
-                let at = decision.as_ref().map_or_else(Utc::now, |(_, _, at)| *at);
-                let progress = match progress {
-                    Progress::Running => "Running now.".to_owned(),
-                    Progress::Done { completed_at } => format!(
-                        "Done at {}.",
-                        workspace_message_time::time(completed_at.unwrap_or(at))
-                    ),
-                    Progress::Failed {
-                        completed_at,
-                        error,
-                    } => FeedMarkdown::builder()
-                        .lit("Failed at ")
-                        .markdown(&workspace_message_time::time(completed_at.unwrap_or(at)))
-                        .lit(": ")
-                        .text(error)
-                        .build()
-                        .to_string(),
-                    Progress::CancelledBeforeRun => {
-                        "The run was cancelled before this step ran.".to_owned()
-                    }
-                    Progress::StoppedBeforeRun => {
-                        "The run stopped before this step ran.".to_owned()
-                    }
-                };
-                format!("✅ **Approved {}** {progress}", by(at))
-            }
-            Standing::Rejected { .. } => {
-                let at = decision.as_ref().map_or_else(Utc::now, |(_, _, at)| *at);
-                format!("❌ **Rejected {}. Nothing was done.**", by(at))
-            }
-            Standing::NoLongerWaiting {
-                is_run_cancelled: true,
-            } => "⏹️ **No longer waiting for approval: the run was cancelled.**".to_owned(),
-            Standing::NoLongerWaiting { .. } => "⏹️ **No longer waiting for approval.**".to_owned(),
-        }
-    }
-
-    /// Formats every approval target (with reason / state / protectedBy / detail / undoneBy)
-    /// into markdown chat bullets plus plain-text email target and left-alone lists.
-    async fn approval_targets(&self, targets: &[Value]) -> (Vec<String>, Vec<String>, Vec<String>) {
-        let mut target_lines = Vec::with_capacity(targets.len());
-        let mut email_targets = Vec::new();
-        let mut email_left_alone = Vec::new();
+    /// The step's targets as its result stores them, with the name of whoever undid one.
+    async fn approval_targets(&self, targets: &[Value]) -> Vec<ApprovalTargetView> {
+        let mut views = Vec::with_capacity(targets.len());
         for raw_target in targets {
             let text_field = |key: &str| {
                 raw_target
@@ -481,7 +334,6 @@ impl LiveWorkspaceMessaging {
                 .and_then(Value::as_str)
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .map(|dt| dt.with_timezone(&Utc));
-            let is_protected = state == "Protected";
             let view = ApprovalTargetView {
                 value: text_field("value"),
                 reason: text_field("reason"),
@@ -491,20 +343,11 @@ impl LiveWorkspaceMessaging {
                 undone_by_name,
                 undone_at,
             };
-            if view.value.is_empty() {
-                continue;
-            }
-            let formatted =
-                word_target_markdown(&view, &|at| workspace_message_time::time(at).to_string());
-            target_lines.push(format!("• {formatted}"));
-            let plain = word_target_text(&view, &|at| at.format("%Y-%m-%d %H:%M UTC").to_string());
-            if is_protected {
-                email_left_alone.push(plain);
-            } else {
-                email_targets.push(plain);
+            if !view.value.is_empty() {
+                views.push(view);
             }
         }
-        (target_lines, email_targets, email_left_alone)
+        views
     }
 
     /// Source sentence (`SecurityPlaybookApprovalReader.getSource`).
@@ -1036,8 +879,8 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         ) else {
             return 0;
         };
-        let Some(message) = self
-            .playbook_approval_message(project_id, run_id, approval.step_index)
+        let Some(ask) = self
+            .playbook_approval_ask(project_id, run_id, approval.step_index)
             .await
         else {
             return 0;
@@ -1045,9 +888,13 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         let record = WorkspaceRecord::new(
             &approval.project_id,
             WorkspaceEventType::SecurityCase,
-            message.case_id.to_string(),
+            ask.approval.round.security_case_id.to_string(),
         );
-        let blocks = message.blocks();
+        let blocks = ask.blocks(
+            ApprovalWords::in_english(),
+            None,
+            self.approval_signing_key.get(),
+        );
         self.records
             .post_everywhere(
                 &record,
@@ -1071,6 +918,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
     async fn render_playbook_approval(
         &self,
         approval: &PlaybookApproval,
+        languages: &[&str],
     ) -> Option<PlaybookApprovalRendered> {
         let (Ok(project_id), Ok(run_id)) = (
             Uuid::try_parse(&approval.project_id),
@@ -1078,24 +926,34 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         ) else {
             return None;
         };
-        let message = self
-            .playbook_approval_message(project_id, run_id, approval.step_index)
+        let ask = self
+            .playbook_approval_ask(project_id, run_id, approval.step_index)
             .await?;
-        let blocks = message.blocks();
         let message_key = format!(
             "{}{}",
             playbook_approvals_key(&approval.run_id),
             approval.step_index
         );
+        let direct_messages = languages
+            .iter()
+            .map(|&language| {
+                let words = ApprovalWords::in_language(Some(language));
+                let blocks_in =
+                    |workspace| ask.blocks(words, Some(workspace), self.approval_signing_key.get());
+                let slack = blocks_in(WorkspaceType::Slack);
+                PlaybookApprovalDirectMessage {
+                    language: language.to_owned(),
+                    slack_blocks: slack_blocks_of(&slack),
+                    teams_card: teams_card_of(&blocks_in(WorkspaceType::MicrosoftTeams)),
+                    notification_text: ask.notification_text(words),
+                    message_key: message_key.clone(),
+                    content_hash: content_hash(&slack),
+                }
+            })
+            .collect();
         Some(PlaybookApprovalRendered {
-            email: message.email,
-            dm: PlaybookApprovalDirectMessage {
-                slack_blocks: slack_blocks_of(&blocks),
-                teams_card: teams_card_of(&blocks),
-                notification_text: message.notification_text,
-                message_key,
-                content_hash: content_hash(&blocks),
-            },
+            email: ask.email(),
+            direct_messages,
         })
     }
 
@@ -1133,15 +991,17 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             else {
                 continue;
             };
+            // Held while the run is read and drawn: of two passes a moment apart, the newer is
+            // drawn last.
+            let _lock = self.records.lock(&key).await;
             // A step that still waits says what it said: nothing is drawn again.
-            let Some(message) = self
-                .playbook_approval_message(pid, run_uuid, step_index)
+            let Some(ask) = self
+                .playbook_approval_ask(pid, run_uuid, step_index)
                 .await
-                .filter(|message| !message.is_waiting)
+                .filter(|ask| !ask.is_waiting())
             else {
                 continue;
             };
-            let blocks = message.blocks();
             let kept = match find(&self.records.pool, pid, &key, None).await {
                 Ok(kept) => kept,
                 Err(error) => {
@@ -1160,9 +1020,21 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                 else {
                     continue;
                 };
+                // In the language it was sent in; a channel's copy names none, and is in English.
+                let words =
+                    ApprovalWords::in_language(copy.data.get("language").and_then(Value::as_str));
+                let blocks = ask.blocks(words, Some(copy.workspace_type), None);
+                let text = ask.notification_text(words);
                 if let Err(error) = self
                     .records
-                    .update_kept(pid, connection, copy, &blocks, None, &copy.data)
+                    .update_kept(
+                        pid,
+                        connection,
+                        copy,
+                        &blocks,
+                        Some(text.as_str()),
+                        &copy.data,
+                    )
                     .await
                 {
                     tracing::error!(
@@ -1240,60 +1112,6 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
 /// (`forSecurityPlaybookApproval`).
 fn playbook_approvals_key(run_id: &str) -> String {
     format!("SecurityPlaybookApproval:{}:", run_id.to_lowercase())
-}
-
-/// A playbook step's approval message, as [`LiveWorkspaceMessaging::playbook_approval_message`]
-/// draws it.
-struct PlaybookApprovalMessage {
-    sections: Vec<String>,
-    /// Context note below the buttons while the step still waits.
-    note: Option<String>,
-    /// Whether the step still waits: only then are there decision buttons.
-    is_waiting: bool,
-    /// Approve, Approve Some… and Reject, signed: `(title, action id, value)`.
-    decisions: Vec<(&'static str, &'static str, String)>,
-    /// The case the run is on.
-    case_id: Uuid,
-    /// The approval on the case in OneUptime.
-    case_url: String,
-    /// Notification preview text for Slack & Teams DMs.
-    notification_text: String,
-    /// Plain-text rows for the approval email.
-    email: PlaybookApprovalEmailEvidence,
-}
-
-impl PlaybookApprovalMessage {
-    /// What the message says, then its buttons (decisions + Open Case), then its context note.
-    fn blocks(&self) -> Vec<PostBlock> {
-        let mut out: Vec<PostBlock> = self
-            .sections
-            .iter()
-            .map(|section| PostBlock::Markdown(section.clone()))
-            .collect();
-        let mut buttons: Vec<PostButton> = self
-            .decisions
-            .iter()
-            .map(|(title, action_id, value)| PostButton {
-                title: (*title).to_owned(),
-                action_id: (*action_id).to_owned(),
-                value: value.clone(),
-                url: None,
-                is_primary: *action_id == APPROVE,
-            })
-            .collect();
-        buttons.push(PostButton {
-            title: BUTTON_OPEN_CASE.to_owned(),
-            action_id: OPEN_CASE.to_owned(),
-            value: String::new(),
-            url: Some(self.case_url.clone()),
-            is_primary: false,
-        });
-        out.push(PostBlock::Buttons(buttons));
-        if let Some(ref note) = self.note {
-            out.push(PostBlock::Context(note.clone()));
-        }
-        out
-    }
 }
 
 /// `FeedPersonNameRule.getMemberName`: a member's name - trimmed, and none when it holds an
@@ -1509,65 +1327,72 @@ mod workspace_messaging_unit_tests {
             automatic_response_policy_id: None,
         };
 
-        // approval_headline: Failed, CancelledBeforeRun, Rejected
-        let h_fail = live
-            .approval_headline(
-                &make_approval(
-                    Standing::Approved {
-                        decided_by: Some(user_id),
-                        decided_at: Some(Utc::now()),
-                        progress: Progress::Failed {
-                            completed_at: Some(Utc::now()),
-                            error: "WAF timeout".to_owned(),
-                        },
-                    },
-                    None,
-                ),
-                "SC-1",
-                "Suspicious IP",
-                "https://app.test/case/1",
+        // Who decided is named, and how the step went is said, as the run is stored.
+        sqlx::query(
+            r#"INSERT INTO "SecurityPlaybookRun" ("_id", "projectId", "securityCaseId", "playbookName", "trigger", "status", "steps", "currentStepIndex", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, 'Block Attackers', 'Manual', 'Queued', $4, 0, NOW(), NOW(), 1)"#,
+        )
+        .bind(run_id)
+        .bind(project_id)
+        .bind(case_id)
+        .bind(json!([{ "id": "s1", "action": "Block Address" }]))
+        .execute(&pool)
+        .await?;
+        let decided = |decision: &str, by: Option<Uuid>| {
+            json!({
+                "decision": decision,
+                "decidedByUserId": by,
+                "decidedAt": "2026-01-01T10:00:00Z"
+            })
+        };
+        for (status, result, said) in [
+            (
+                "Failed",
+                json!({
+                    "stepId": "s1",
+                    "status": "Failed",
+                    "error": "WAF timeout",
+                    "completedAt": "2026-01-01T10:05:00Z",
+                    "approval": decided("Approved", Some(user_id))
+                }),
+                "Approved by Dana at 10:00 UTC Failed at 10:05 UTC: WAF timeout",
+            ),
+            (
+                "Cancelled",
+                json!({ "stepId": "s1", "approval": decided("Approved", None) }),
+                "Approved by Someone at 10:00 UTC The run was cancelled before this step ran.",
+            ),
+            (
+                "Rejected",
+                json!({ "stepId": "s1", "approval": decided("Rejected", Some(user_id)) }),
+                "Rejected by Dana at 10:00 UTC. Nothing was done.",
+            ),
+        ] {
+            sqlx::query(
+                r#"UPDATE "SecurityPlaybookRun" SET "status" = $2, "stepResults" = $3
+                   WHERE "_id" = $1"#,
             )
-            .await;
-        assert!(h_fail.contains("Failed at"));
-        assert!(h_fail.contains("WAF timeout"));
-
-        let h_cancel = live
-            .approval_headline(
-                &make_approval(
-                    Standing::Approved {
-                        decided_by: None,
-                        decided_at: None,
-                        progress: Progress::CancelledBeforeRun,
-                    },
-                    None,
-                ),
-                "SC-1",
-                "Suspicious IP",
-                "https://app.test/case/1",
-            )
-            .await;
-        assert!(h_cancel.contains("cancelled before this step ran"));
-
-        let h_rej = live
-            .approval_headline(
-                &make_approval(
-                    Standing::Rejected {
-                        decided_by: Some(user_id),
-                        decided_at: Some(Utc::now()),
-                    },
-                    None,
-                ),
-                "SC-1",
-                "Suspicious IP",
-                "https://app.test/case/1",
-            )
-            .await;
-        assert!(h_rej.contains("Rejected by Dana"));
+            .bind(run_id)
+            .bind(status)
+            .bind(json!([result]))
+            .execute(&pool)
+            .await?;
+            let ask = live
+                .playbook_approval_ask(project_id, run_id, 0)
+                .await
+                .ok_or("no approval was read")?;
+            assert_eq!(ask.notification_text(ApprovalWords::in_english()), said);
+        }
 
         // approval_targets with undoneByUserId (found + None)
         let app_obj = make_approval(Standing::Waiting, Some(Uuid::new_v4()));
-        let (md_lines, _, _) = live.approval_targets(&app_obj.targets).await;
-        assert_eq!(md_lines.len(), 2);
+        let undone_by: Vec<Option<String>> = live
+            .approval_targets(&app_obj.targets)
+            .await
+            .into_iter()
+            .map(|target| target.undone_by_name)
+            .collect();
+        assert_eq!(undone_by, [Some("Dana".to_owned()), None]);
 
         // approval_source: started_by user missing from DB -> falls back to Manual Playbook
         let src = live.approval_source(project_id, &app_obj).await;

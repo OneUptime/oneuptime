@@ -587,7 +587,8 @@ impl RecordChannels {
 
     /// Edits a kept message to say `blocks`, or posts it again where somebody deleted it
     /// (`updateKept`). One that says so already is left as it is. Its notification shows `text`,
-    /// or its first words.
+    /// or its first words. A person's own message is edited only in the workspace it was sent
+    /// through, and one they deleted stays deleted.
     pub(crate) async fn update_kept(
         &self,
         project_id: Uuid,
@@ -604,15 +605,34 @@ impl RecordChannels {
             }
             return Ok(());
         }
+        if kept
+            .text("workspaceProjectId")
+            .is_some_and(|workspace| workspace != connection.auth.workspace_project_id.trim())
+        {
+            tracing::debug!(
+                %project_id,
+                workspace = kept.workspace_type.as_str(),
+                "the project is connected to another workspace than a kept message was sent through: it was not updated"
+            );
+            return Ok(());
+        }
         let text = text
             .map(str::to_string)
             .or_else(|| notification_text(blocks));
         let parent = kept.text("parentMessageId");
+        // Where a personal chat of Microsoft Teams is, which no list of the connection's says.
+        let in_chat = kept
+            .text("serviceUrl")
+            .filter(|_| kept.is_chat)
+            .map(|service_url| {
+                let auth = connection.auth.clone();
+                auth.reaching_chat(&kept.channel_id, service_url)
+            });
         let updated = self
             .posts
             .update_message(
                 kept.workspace_type,
-                &connection.auth,
+                in_chat.as_ref().unwrap_or(&connection.auth),
                 &MessagePlace {
                     channel_id: &kept.channel_id,
                     team_id: kept.team_id.as_deref(),
@@ -636,6 +656,9 @@ impl RecordChannels {
                 reason = %refused.reason,
                 "a workspace message could not be updated in place"
             );
+            return Ok(());
+        }
+        if kept.text("directMessageUserId").is_some() {
             return Ok(());
         }
         let channel = [kept.channel_id.clone()];

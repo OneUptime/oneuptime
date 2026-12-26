@@ -35,12 +35,13 @@ use ou_model_hooks::feed::member_name;
 use ou_model_hooks::runbook_access::{is_blocked_from_starting, RUNBOOK_RUN_REFUSED_MESSAGE};
 use ou_notifications::chat_members::{read_as_member, ChatRecordKind, ChatRefusal};
 use ou_notifications::playbook_approval::{
-    action_of, action_title, read_run_approval, target_field, word_action_markdown,
-    word_proposed_target_label, ApprovalAnswer, ApprovalPress, ApproveSomeForm, FormTarget,
-    PlaybookApprovalEvidenceReader, PlaybookApprovalPresses, PressOutcome, RunApproval, Standing,
-    StoredRun, REJECT, SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
+    action_of, action_title, read_run_approval, target_field, ApprovalAnswer, ApprovalPress,
+    ApprovalTargetView, ApprovalWords, ApproveSomeForm, FormTarget, PlaybookApprovalEvidenceReader,
+    PlaybookApprovalPresses, PressOutcome, RunApproval, Standing, StoredRun, REJECT,
+    SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
 };
 use ou_notifications::workspace_message_time;
+use ou_workers::executors::owner_notifications::load_user_language;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -1030,9 +1031,12 @@ impl PlatformPlaybookApprovalPresses {
 #[async_trait]
 impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
     async fn press(&self, press: ApprovalPress<'_>) -> PressOutcome {
-        let refused = |answer: ApprovalAnswer| PressOutcome::Refused(answer.text());
         let round = press.round;
         let member = press.member;
+        // Whoever presses is answered in the language of their account.
+        let language = load_user_language(&self.pool, member.user_id).await;
+        let words = ApprovalWords::in_language(language.as_deref());
+        let refused = |answer: ApprovalAnswer| PressOutcome::Refused(words.answer(&answer));
         let read = match read_approval(&self.pool, round.project_id, round.run_id, round.step_index)
             .await
         {
@@ -1133,15 +1137,19 @@ impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
                 .filter_map(|t| {
                     let value = t.get("value").and_then(Value::as_str)?;
                     let reason = t.get("reason").and_then(Value::as_str);
+                    let target = ApprovalTargetView::proposed(value, reason.unwrap_or_default());
                     Some(FormTarget {
-                        label: word_proposed_target_label(value, reason),
-                        value: value.to_owned(),
+                        label: words.target(&target).text,
+                        value: target.value,
                     })
                 })
                 .collect();
             return PressOutcome::ShowForm(ApproveSomeForm {
                 round: read.round.clone(),
-                action: word_action_markdown(&read.action, connection_name.as_deref()),
+                words,
+                action: words
+                    .action(&read.action, connection_name.as_deref())
+                    .markdown,
                 targets: form_targets,
             });
         }
@@ -1176,14 +1184,11 @@ impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
         )
         .await;
         match decision {
-            Ok(_) => PressOutcome::Decided(
-                if is_reject {
-                    ApprovalAnswer::Rejected
-                } else {
-                    ApprovalAnswer::Approved
-                }
-                .text(),
-            ),
+            Ok(_) => PressOutcome::Decided(words.answer(if is_reject {
+                &ApprovalAnswer::Rejected
+            } else {
+                &ApprovalAnswer::Approved
+            })),
             Err(PlatformError::NotFound(_)) => refused(ApprovalAnswer::NoLongerWaiting),
             Err(PlatformError::BadData(message)) if message == APPROVAL_CHANGED_MESSAGE => {
                 refused(ApprovalAnswer::Changed)

@@ -562,6 +562,19 @@ impl FeedMarkdown {
         MarkdownText(markdown_code_span(value))
     }
 
+    /// Escapes a value for the middle of a line (`textInLine`): for a translated sentence, which
+    /// says only in its own words where the value stands.
+    pub fn text_in_line(value: &str) -> MarkdownText {
+        MarkdownText(escape_sentence_value(
+            value,
+            PlacedValue {
+                place: ValuePlace::Sentence,
+                starts_line: false,
+                in_table_row: false,
+            },
+        ))
+    }
+
     /// Joins items with a plain separator (e.g. `", "`), escaping untrusted items.
     pub fn join(items: &[MarkdownArg<'_>], separator: &str) -> MarkdownText {
         if items.is_empty() {

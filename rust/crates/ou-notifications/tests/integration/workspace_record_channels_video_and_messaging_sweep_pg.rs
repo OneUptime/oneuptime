@@ -3,8 +3,7 @@
 //!   MicrosoftTeams OAuth + AppCredentials, Service Account JWT, missing credentials, HTTP errors,
 //!   SSRF policy pinning, Valkey & PG advisory locks, `keep_sign_ins_alive` + error recording)
 //! - `playbook_approval` (all `action_title`, `acts_on_entities`, `undo_action_of`,
-//!   `word_target_text`, `word_target_markdown`, `word_evidence_*`, `word_source_*`, `word_action_*`,
-//!   `word_undo_*`, `read_press_value`, `targets_digest`)
+//!   `ApprovalWords`, `read_press_value`, `targets_digest`)
 //! - `workspace_messaging` (`LiveWorkspaceMessaging`: `render_playbook_approval`,
 //!   `post_playbook_approval`, `refresh_playbook_approvals` across AI/AutomaticResponse/Person/
 //!   Playbook sources & SecurityDetection/ThreatIntel/NotOwnAddress evidence,
@@ -36,9 +35,7 @@ use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgE
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::playbook_approval::{
     action_title, acts_on_entities, read_press_value, targets_digest, undo_action_of,
-    word_action_markdown, word_action_text, word_evidence_markdown, word_evidence_text,
-    word_source_markdown, word_target_markdown, word_target_text, word_undo_markdown,
-    word_undo_text, ApprovalEvidence, ApprovalSigningKey, ApprovalSource, ApprovalTargetView,
+    ApprovalEvidence, ApprovalSigningKey, ApprovalSource, ApprovalTargetView, ApprovalWords,
     PlaybookApprovalEvidenceReader,
 };
 use ou_notifications::slack::SlackClient;
@@ -590,6 +587,7 @@ async fn playbook_approval_and_workspace_messaging_sweep_pg() -> TestResult {
     let user_a = insert_user(&pool, "Alice Sec", "alice-sec@example.test").await?;
 
     // 1) Exercise ALL `playbook_approval` wording helpers!
+    let words = ApprovalWords::in_english();
     for act in [
         "Assign Case",
         "Set Case Priority",
@@ -636,13 +634,12 @@ async fn playbook_approval_and_workspace_messaging_sweep_pg() -> TestResult {
         assert!(!action_title(act).is_empty());
         let _ = acts_on_entities(act);
         let _ = undo_action_of(act);
-        assert!(!word_action_text(act, Some("Prod WAF")).is_empty());
-        assert!(!word_action_markdown(act, Some("Prod WAF")).is_empty());
-        let _ = word_undo_text(Some(act));
-        let _ = word_undo_markdown(Some(act));
+        let line = words.action(act, Some("Prod WAF"));
+        assert!(line.text.ends_with(", through Prod WAF"));
+        assert!(line.markdown.ends_with(", through Prod WAF"));
+        assert!(!words.undo(Some(act)).text.is_empty());
     }
 
-    let fmt_time = |t: chrono::DateTime<Utc>| t.format("%H:%M UTC").to_string();
     let target_cases = [
         ApprovalTargetView {
             value: "10.0.0.1".into(),
@@ -772,8 +769,9 @@ async fn playbook_approval_and_workspace_messaging_sweep_pg() -> TestResult {
         },
     ];
     for t in &target_cases {
-        assert!(!word_target_text(t, &fmt_time).is_empty());
-        assert!(!word_target_markdown(t, &fmt_time).is_empty());
+        let line = words.target(t);
+        assert!(line.text.starts_with(&format!("{}: ", t.value)));
+        assert!(line.markdown.starts_with(&format!("`{}`: ", t.value)));
     }
 
     let ev_items = [
@@ -788,8 +786,7 @@ async fn playbook_approval_and_workspace_messaging_sweep_pg() -> TestResult {
         ApprovalEvidence::NotOwnAddress(vec!["1.2.3.4".into()]),
         ApprovalEvidence::NoSignedInUser(vec!["1.2.3.4".into()]),
     ];
-    assert_eq!(word_evidence_markdown(&ev_items).len(), 5);
-    assert_eq!(word_evidence_text(&ev_items).len(), 5);
+    assert_eq!(words.evidence(&ev_items).len(), 5);
 
     for src in [
         ApprovalSource::OneUptimeAi,
@@ -821,7 +818,7 @@ async fn playbook_approval_and_workspace_messaging_sweep_pg() -> TestResult {
             trigger: "Manual".into(),
         },
     ] {
-        assert!(!word_source_markdown(&src).is_empty());
+        assert!(!words.source(&src).markdown.is_empty());
     }
     assert!(read_press_value("bad", Some("k")).is_none());
     assert!(read_press_value("spa1.bad.sig", None).is_none());
@@ -1017,11 +1014,14 @@ async fn playbook_approval_and_workspace_messaging_sweep_pg() -> TestResult {
     // Render all 4 source variants & post + refresh playbook approval!
     for rid in [run_ai, run_arp, run_person, run_pb] {
         let rendered = engine
-            .render_playbook_approval(&PlaybookApproval {
-                project_id: project_id.to_string(),
-                run_id: rid.to_string(),
-                step_index: 0,
-            })
+            .render_playbook_approval(
+                &PlaybookApproval {
+                    project_id: project_id.to_string(),
+                    run_id: rid.to_string(),
+                    step_index: 0,
+                },
+                &["en"],
+            )
             .await;
         assert!(
             rendered.is_some(),
