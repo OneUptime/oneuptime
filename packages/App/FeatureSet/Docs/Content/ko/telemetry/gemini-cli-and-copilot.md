@@ -1,6 +1,6 @@
 # Gemini CLI 및 GitHub Copilot
 
-Gemini CLI와 GitHub Copilot은 둘 다 직접 OpenTelemetry를 내보냅니다. OneUptime으로 향하게 하면 모델 호출, 토큰, 비용, 도구 호출이 여러분 앱의 AI 호출과 나란히 [AI / LLM](/docs/telemetry/ai-llm-observability) 에 도착합니다. 두 도구는 비용 배분에서 가장 중요한 점이 다릅니다. Gemini CLI는 모든 레코드에서 사람을 식별하지만 Copilot은 아무도 식별하지 않으므로, 개발자 한 명 한 명을 직접 지정해야 합니다.
+Gemini CLI와 GitHub Copilot은 둘 다 직접 OpenTelemetry를 내보냅니다. OneUptime으로 향하게 하면 모델 호출, 토큰, 비용, 도구 호출이 여러분 앱의 AI 호출과 나란히 [AI / LLM](/docs/telemetry/ai-llm-observability) 에 도착합니다. 두 도구는 비용 배분에서 가장 중요한 점이 다릅니다. Gemini CLI는 로그인한 사람을 식별하지만 Copilot은 아무도 식별하지 않으므로, 개발자 한 명 한 명을 직접 지정해야 합니다.
 
 :::cards
 - [Gemini CLI](#gemini-cli-설정하기): 트레이스와 함께 텔레메트리를 켜고 OneUptime으로 바로 보냅니다.
@@ -23,7 +23,7 @@ flowchart TB
 | | Gemini CLI | GitHub Copilot |
 | --- | --- | --- |
 | 보내는 것 | 트레이스, 메트릭, 로그 | 트레이스, 메트릭, 이벤트(에이전트 기능에서만) |
-| 사람 식별 | 로그인한 경우 `user.email` | 없음: `enduser.id` 와 `user.email` 을 직접 설정 |
+| 사람 식별 | 로그인한 경우 메트릭과 로그 이벤트의 `user.email` | 없음: `enduser.id` 와 `user.email` 을 직접 설정 |
 | 프롬프트 텍스트 | `logPrompts` 를 끄지 않는 한 전송 | `captureContent` 를 켜지 않는 한 전송하지 않음 |
 | 기본 전송 대상 | `http://localhost:4317`, gRPC | `http://localhost:4318`, HTTP |
 
@@ -35,7 +35,7 @@ flowchart TB
 
 ## Gemini CLI 설정하기
 
-Gemini CLI는 트레이스, 메트릭, 로그 이벤트를 보내며, 누군가 로그인해 있으면 모든 레코드에 `user.email` 을 붙입니다. OneUptime은 `user.email` 을 직원으로 읽으므로, 매핑 표도 컴퓨터별 설정도 없이 각 사람의 지출이 표시됩니다.
+Gemini CLI는 트레이스, 메트릭, 로그 이벤트를 보내며, 누군가 Google 계정으로 로그인해 있으면 메트릭과 로그 이벤트에 `user.email` 을 붙입니다. OneUptime은 `user.email` 을 직원으로 읽고, 아무도 식별하지 않는 세션의 호출을 그 세션의 메트릭이 식별하는 사람의 것으로 셉니다. 그래서 매핑 표도 컴퓨터별 설정도 없이 각 사람의 지출이 **사용량** 탭에 표시됩니다.
 
 :::steps
 ### 텔레메트리 켜기
@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | 시작된 세션 |
 | `gemini_cli.lines.changed` | 에이전트가 변경한 줄 |
 
-로그 이벤트에는 `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call`, `gemini_cli.file_operation` 이 있습니다. 모든 레코드에는 `session.id`, `installation.id`, `active_approval_mode`, 그리고 로그인한 경우 `user.email` 이 담깁니다. OneUptime은 `session.id` 를 대화 ID로 읽으므로, Gemini CLI 세션 전체가 트레이스가 몇 개이든 **대화** 아래에 하나의 대화로 표시됩니다.
+로그 이벤트에는 `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call`, `gemini_cli.file_operation` 이 있습니다. 모든 메트릭과 로그 이벤트에는 `session.id`, `installation.id`, `active_approval_mode`, 그리고 로그인한 경우 `user.email` 이 담깁니다. 스팬에는 세션의 ID가 `gen_ai.conversation.id` 로 담기므로, Gemini CLI 세션 전체가 트레이스가 몇 개이든 **대화** 아래에 하나의 대화로 표시됩니다.
 
 이 메트릭들은 일반적인 OpenTelemetry 메트릭입니다. 어느 것이든 대시보드의 차트로 만들거나 [메트릭 모니터](/docs/monitor/metrics-monitor) 로 경고를 받을 수 있습니다.
 
@@ -221,7 +221,7 @@ export OTEL_RESOURCE_ATTRIBUTES="enduser.id=alice@example.com,user.email=alice@e
 | `user.email` | 직원의 이메일. **사용량** 탭에 표시되는 이름 |
 | `team.id`, `team`, `cost_center`, `department` | 팀 또는 비용 센터 |
 
-이것들은 리소스 속성이므로 `resource.enduser.id`, `resource.user.email` 등으로 도착합니다. OneUptime은 신원과 팀의 모든 키를 `resource.` 접두사가 있든 없든 읽습니다. Gemini CLI는 이미 `user.email` 을 보내므로, `OTEL_RESOURCE_ATTRIBUTES` 는 팀을 위해서만 설정하세요.
+이것들은 리소스 속성이므로 `resource.enduser.id`, `resource.user.email` 등으로 도착합니다. OneUptime은 신원과 팀의 모든 키를 `resource.` 접두사가 있든 없든 읽습니다. Gemini CLI는 이미 메트릭에 `user.email` 을 담아 보냅니다. `OTEL_RESOURCE_ATTRIBUTES` 는 팀을 위해, Google 계정 대신 API 키로 쓰는 사람을 위해, 그리고 **호출** 과 **대화** 에서도 사람을 보려고 할 때 설정하세요. 이 두 곳은 호출 자체가 식별하는 사람만 표시합니다.
 
 - 첫 호출 전에 신원을 설정하세요. 신원 없이 도착한 호출은 나중에 귀속시킬 수 없습니다.
 - Copilot의 관리형 설정에는 `resourceAttributes` 를 넣지 마세요. 이 값은 `OTEL_RESOURCE_ATTRIBUTES` 보다 우선해서, 각 컴퓨터에서 설정한 신원을 대체해 버립니다.

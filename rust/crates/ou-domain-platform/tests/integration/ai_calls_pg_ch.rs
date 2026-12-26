@@ -61,10 +61,10 @@ use std::time::Duration as StdDuration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// What the calls are written to, and what is read and written once they are.
-const TABLES: [&str; 6] = [
+pub(crate) const TABLES: [&str; 6] = [
     "SpanItemV3",
     "LogItemV3",
     "MetricItemV3",
@@ -170,7 +170,7 @@ impl Call {
     }
 }
 
-fn key_values(map: &Map<String, Value>) -> Vec<Value> {
+pub(crate) fn key_values(map: &Map<String, Value>) -> Vec<Value> {
     let any_value = |value: &Value| match value {
         Value::Number(number) => json!({ "intValue": number.to_string() }),
         Value::Array(texts) => json!({ "arrayValue": {
@@ -183,9 +183,15 @@ fn key_values(map: &Map<String, Value>) -> Vec<Value> {
         .collect()
 }
 
-/// Sends the calls of each app over OTLP and stores what ingest made of them, as if they had
-/// arrived five minutes ago: the scan for attacks leaves out what came in the last minute.
-async fn send(ch: &ClickHouseClient, project: Uuid, apps: &[(&str, Vec<Call>)]) -> TestResult {
+/// Sends a request to `path` over OTLP and stores the rows of `table` that ingest made of it, as
+/// if they had arrived five minutes ago: the scan for attacks leaves out what came in the last
+/// minute. Says how many there were.
+pub(crate) async fn send_request(
+    ch: &ClickHouseClient,
+    project: Uuid,
+    (path, table): (&str, &str),
+    request: &Value,
+) -> TestResult<usize> {
     let dir = tempfile::tempdir()?;
     let log = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
         WalConfig::new(dir.path()),
@@ -221,6 +227,40 @@ async fn send(ch: &ClickHouseClient, project: Uuid, apps: &[(&str, Vec<Call>)]) 
             Arc::new(LocalCacheBackend::new(1_000)),
         )),
     }));
+    let answer = router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header("content-type", "application/json")
+                .header(HEADER_ONEUPTIME_TOKEN, KEY)
+                .body(Body::from(request.to_string()))?,
+        )
+        .await?;
+    assert_eq!(answer.status(), StatusCode::OK);
+
+    log.flush_all_to_wal().await?;
+    let arrived = format_clickhouse_datetime(Utc::now() - Duration::minutes(5));
+    let mut rows = String::new();
+    for record in log.wal().read_pending().await? {
+        if record.table != table {
+            continue;
+        }
+        for line in record.payload.split(|byte| *byte == b'\n') {
+            if !line.is_empty() {
+                let mut row: Value = serde_json::from_slice(line)?;
+                row["createdAt"] = json!(arrived);
+                rows.push_str(&format!("{row}\n"));
+            }
+        }
+    }
+    ch.insert_json_each_row_bytes(table, rows.as_bytes())
+        .await?;
+    Ok(rows.lines().count())
+}
+
+/// Sends the calls of each app and stores what ingest made of them.
+async fn send(ch: &ClickHouseClient, project: Uuid, apps: &[(&str, Vec<Call>)]) -> TestResult {
     let now = Utc::now();
     let of_each_app: Vec<Value> = apps
         .iter()
@@ -234,39 +274,10 @@ async fn send(ch: &ClickHouseClient, project: Uuid, apps: &[(&str, Vec<Call>)]) 
             })
         })
         .collect();
-    let answer = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/otlp/v1/traces")
-                .header("content-type", "application/json")
-                .header(HEADER_ONEUPTIME_TOKEN, KEY)
-                .body(Body::from(
-                    json!({ "resourceSpans": of_each_app }).to_string(),
-                ))?,
-        )
-        .await?;
-    assert_eq!(answer.status(), StatusCode::OK);
-
-    log.flush_all_to_wal().await?;
-    let arrived = format_clickhouse_datetime(now - Duration::minutes(5));
-    let mut rows = String::new();
-    for record in log.wal().read_pending().await? {
-        if record.table != TABLES[0] {
-            continue;
-        }
-        for line in record.payload.split(|byte| *byte == b'\n') {
-            if !line.is_empty() {
-                let mut row: Value = serde_json::from_slice(line)?;
-                row["createdAt"] = json!(arrived);
-                rows.push_str(&format!("{row}\n"));
-            }
-        }
-    }
+    let request = json!({ "resourceSpans": of_each_app });
+    let stored = send_request(ch, project, ("/otlp/v1/traces", TABLES[0]), &request).await?;
     let sent: usize = apps.iter().map(|(_, calls)| calls.len()).sum();
-    assert_eq!(rows.lines().count(), sent);
-    ch.insert_json_each_row_bytes(TABLES[0], rows.as_bytes())
-        .await?;
+    assert_eq!(stored, sent);
     Ok(())
 }
 
@@ -850,7 +861,7 @@ impl CallerResolver for Owner {
 }
 
 /// What the project's owner is answered about the last hour.
-async fn answer_of(router: &Router, path: &str, mut about: Value) -> TestResult<Value> {
+pub(crate) async fn answer_of(router: &Router, path: &str, mut about: Value) -> TestResult<Value> {
     let hour = |hours: i64| {
         (Utc::now() + Duration::hours(hours)).to_rfc3339_opts(SecondsFormat::Millis, true)
     };
@@ -872,7 +883,7 @@ async fn answer_of(router: &Router, path: &str, mut about: Value) -> TestResult<
     Ok(body)
 }
 
-fn router_of(ch: ClickHouseClient, project: Uuid) -> Router {
+pub(crate) fn router_of(ch: ClickHouseClient, project: Uuid) -> Router {
     analytics_router(Arc::new(AnalyticsApiState::new(
         ch,
         Arc::new(Owner(project)),

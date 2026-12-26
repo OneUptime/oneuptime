@@ -91,6 +91,7 @@ Sådan læses disse nøgler:
 
 - **Hver nøgle læses også med præfikset `resource.`.** OTLP-indtagelse gemmer ressourceattributter under det præfiks, så `OTEL_RESOURCE_ATTRIBUTES=team.id=platform` ankommer som `resource.team.id`. Nøglerne uden præfiks prøves først, så en værdi på spannet slår en værdi på hele processen.
 - **Fanen Forbrug viser en persons e-mail, når kaldet har en, og ellers id'et.** Rækker med samme e-mail lægges sammen, så én udvikler på to maskiner er én række.
+- **Et kald, der ikke navngiver nogen, tælles under den person, sessionens forbrugsmetrikker navngiver.** Gemini CLI sætter `user.email` på sine metrikker og ikke på sine kald, og sessionens ID på begge. Kan din rolle læse traces, men ikke metrikker, tæller fanen Forbrug de kald under **Ikke tildelt**.
 - **En person eller et team, som en rensningsregel skjulte, får aldrig forbrug tilskrevet.** Et kald, hvis e-mail en regel skjulte, vises under sit id, når reglen lod id'et være. Ellers tæller fanen Forbrug det i én række med forbrug, som en rensningsregel skjulte, uanset om reglen skjulte, maskerede eller hashede det.
 - **Identitet læses kun fra AI-kald.** `user.id`, `user.email` og `team.id` er generiske nøgler, som browser- og backend-spans også bærer; kun spans, der allerede er genkendt som AI-kald, får kolonnerne.
 - **Logposter læses ikke for identitet.** Det betyder noget for Codex, som kun sætter `user.email` på sine logs.

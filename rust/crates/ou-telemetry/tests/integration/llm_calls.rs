@@ -655,6 +655,20 @@ fn what_a_call_did_is_decided_by_its_operation_first() -> TestResult {
     Ok(())
 }
 
+/// Gemini CLI has its own words for a model's answer and an agent's run.
+#[test]
+fn gemini_cli_s_words_for_what_a_call_did_are_known() {
+    for (operation, kind) in [
+        ("llm_call", "answer"),
+        ("agent_call", "agent"),
+        ("tool_call", "tool"),
+        ("user_prompt", "other"),
+    ] {
+        let here = LlmCallKind::infer(operation, "gemini-2.5-flash", "", "gemini-cli");
+        assert_eq!(json!(here), kind, "{operation}");
+    }
+}
+
 /// The attribute names in one of Node's lists, each alone on its line there.
 fn names_in(list: &str) -> Vec<String> {
     let names: Vec<String> = CONVENTIONS
