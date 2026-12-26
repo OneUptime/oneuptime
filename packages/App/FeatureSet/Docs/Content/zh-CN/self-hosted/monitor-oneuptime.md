@@ -449,8 +449,8 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | 计数器 | `1` | `telemetry.signal`、`telemetry.surface`、`outcome`、`drop.reason` | 摄取请求，按 `outcome` 区分：`accepted`、`rejected` 或 `error` |
-| `telemetry.ingest.request.duration` | 直方图 | `ms` | `telemetry.signal`、`telemetry.surface`、`outcome` | 应答每个请求所用的时间 |
+| `telemetry.ingest.request.count` | 计数器 | `1` | `telemetry.signal`、`telemetry.surface`、`outcome`、`reason`、`reason.detail`、`drop.reason` | 摄取请求，按 `outcome` 区分：`accepted`、`rejected` 或 `error`。会话回放的分块在不应录制时还可以是 `refused`，在被接受之后丢弃时还可以是 `dropped`。`reason`、`reason.detail` 和 `drop.reason` 说明原因 |
+| `telemetry.ingest.request.duration` | 直方图 | `ms` | `telemetry.signal`、`telemetry.surface`、`outcome`、`reason`、`reason.detail` | 应答每个请求所用的时间 |
 | `telemetry.ingest.request.payload.size` | 直方图 | `By` | `telemetry.signal`、`telemetry.surface` | 每个请求到达时的正文大小，即解压之前的大小 |
 | `telemetry.ingest.bytes` | 计数器 | `By` | `telemetry.signal`、`telemetry.surface` | 收到的字节数，解压之前 |
 | `telemetry.ingest.decoded.bytes` | 计数器 | `By` | `telemetry.signal` | 解压并解码之后读取的字节数 |

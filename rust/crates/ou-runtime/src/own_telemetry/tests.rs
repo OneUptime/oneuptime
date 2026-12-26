@@ -628,6 +628,10 @@ fn traceparent_sampling_propagation_hosts_and_log_queue_full_match_node() {
         ("OTEL_BLRP_MAX_EXPORT_BATCH_SIZE", "512"),
         ("OTEL_BLRP_SCHEDULE_DELAY", "2500"),
         ("OTEL_BLRP_EXPORT_TIMEOUT", "15000"),
+        ("OTEL_BSP_MAX_QUEUE_SIZE", "300000"),
+        ("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "10"),
+        ("OTEL_BSP_SCHEDULE_DELAY", "250"),
+        ("OTEL_BSP_EXPORT_TIMEOUT", "soon"),
     ]);
     let hosts = resolve_trace_propagation_hosts(&|k| env_map.get(k).map(|v| (*v).to_string()));
     assert!(hosts.contains("status.example.com"));
@@ -643,11 +647,22 @@ fn traceparent_sampling_propagation_hosts_and_log_queue_full_match_node() {
         "https://customer.example.org/hook"
     ));
 
-    let limits = LogExportLimits::from_env(&|k| env_map.get(k).map(|v| (*v).to_string()));
+    let limits = ExportLimits::of_logs(&|k| env_map.get(k).map(|v| (*v).to_string()));
     assert_eq!(limits.max_queue_size, 4096);
     assert_eq!(limits.max_export_batch_size, 512);
     assert_eq!(limits.scheduled_delay, Duration::from_millis(2500));
     assert_eq!(limits.export_timeout, Duration::from_millis(15000));
+
+    // Those of the spans are their own, held to their bounds.
+    let limits = ExportLimits::of_spans(&|k| env_map.get(k).map(|v| (*v).to_string()));
+    assert_eq!(limits.max_queue_size, 262_144);
+    assert_eq!(limits.max_export_batch_size, 64);
+    assert_eq!(limits.scheduled_delay, Duration::from_millis(250));
+    assert_eq!(limits.export_timeout, Duration::from_secs(30));
+    let unset = ExportLimits::of_spans(&|_| None);
+    assert_eq!(unset.max_queue_size, 32_768);
+    assert_eq!(unset.max_export_batch_size, 2_048);
+    assert_eq!(unset.scheduled_delay, Duration::from_secs(1));
 
     // Queue-full drop increments otel.sdk.processor.log.processed{error.type="queue_full"}.
     let collector = OwnTelemetryCollector::new();

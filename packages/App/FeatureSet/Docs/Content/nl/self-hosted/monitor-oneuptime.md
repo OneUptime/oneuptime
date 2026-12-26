@@ -449,8 +449,8 @@ De logs, metrics, traces en de rest die OneUptime voor zijn projecten binnenkrij
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | Teller | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | Ingestieverzoeken, per `outcome`: `accepted`, `rejected` of `error` |
-| `telemetry.ingest.request.duration` | Histogram | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | Hoe lang het beantwoorden van elk verzoek duurde |
+| `telemetry.ingest.request.count` | Teller | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | Ingestieverzoeken, per `outcome`: `accepted`, `rejected` of `error`. Een chunk van een sessieherhaling kan ook `refused` zijn, als hij niet opgenomen hoort te worden, of `dropped` nadat hij is geaccepteerd. `reason`, `reason.detail` en `drop.reason` zeggen waarom |
+| `telemetry.ingest.request.duration` | Histogram | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | Hoe lang het beantwoorden van elk verzoek duurde |
 | `telemetry.ingest.request.payload.size` | Histogram | `By` | `telemetry.signal`, `telemetry.surface` | De grootte van de body van elk verzoek zoals die binnenkwam, voordat die wordt gedecomprimeerd |
 | `telemetry.ingest.bytes` | Teller | `By` | `telemetry.signal`, `telemetry.surface` | Ontvangen bytes, voordat ze worden gedecomprimeerd |
 | `telemetry.ingest.decoded.bytes` | Teller | `By` | `telemetry.signal` | Gelezen bytes, eenmaal gedecomprimeerd en gedecodeerd |

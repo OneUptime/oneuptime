@@ -449,8 +449,8 @@ Os logs, as métricas, os traces e o resto que o OneUptime recebe para os projet
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | Contador | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | Requisições de ingestão, por `outcome`: `accepted`, `rejected` ou `error` |
-| `telemetry.ingest.request.duration` | Histograma | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | Quanto tempo cada requisição levou para ser respondida |
+| `telemetry.ingest.request.count` | Contador | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | Requisições de ingestão, por `outcome`: `accepted`, `rejected` ou `error`. Um fragmento de uma reprodução de sessão também pode ser `refused`, quando não deve ser gravado, ou `dropped` depois de aceito. `reason`, `reason.detail` e `drop.reason` dizem por quê |
+| `telemetry.ingest.request.duration` | Histograma | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | Quanto tempo cada requisição levou para ser respondida |
 | `telemetry.ingest.request.payload.size` | Histograma | `By` | `telemetry.signal`, `telemetry.surface` | O tamanho do corpo de cada requisição como chegou, antes de ser descompactado |
 | `telemetry.ingest.bytes` | Contador | `By` | `telemetry.signal`, `telemetry.surface` | Bytes recebidos, antes de serem descompactados |
 | `telemetry.ingest.decoded.bytes` | Contador | `By` | `telemetry.signal` | Bytes lidos, depois de descompactados e decodificados |

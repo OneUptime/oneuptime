@@ -43,31 +43,27 @@ pub const TRACE_PROPAGATION_HOSTS_SETTING: &str = "OPENTELEMETRY_TRACE_PROPAGATI
 pub const TRACES_SAMPLE_RATIO_SETTING: &str = "OPENTELEMETRY_TRACES_SAMPLE_RATIO";
 /// Trace sampling ratio for telemetry ingest requests (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`).
 pub const INGEST_TRACES_SAMPLE_RATIO_SETTING: &str = "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO";
+/// How many of the server's own ended spans wait at most to be sent.
+pub const SPAN_QUEUE_SIZE_SETTING: &str = "OTEL_BSP_MAX_QUEUE_SIZE";
 /// Default trace sampling ratio for telemetry ingest requests (1 in 10, `TraceSampling.ts`).
 pub const DEFAULT_INGEST_TRACES_SAMPLE_RATIO: f64 = 0.1;
 
-/// Bounds for OneUptime's OTLP log export queue (`LogExportQueue.ts`).
+/// How OneUptime's own log lines (`LogExportQueue.ts`) or spans (`SpanExportQueue.ts`) wait to be
+/// sent over OTLP, by OpenTelemetry's own settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LogExportLimits {
-    /// Maximum buffered log records (`OTEL_BLRP_MAX_QUEUE_SIZE`, default 16,384, range 2,048..=262,144).
+pub struct ExportLimits {
+    /// How many wait at most, 2,048..=262,144 (`OTEL_BLRP_MAX_QUEUE_SIZE`, 16,384;
+    /// `OTEL_BSP_MAX_QUEUE_SIZE`, 32,768).
     pub max_queue_size: usize,
-    /// Maximum log records per export batch (`OTEL_BLRP_MAX_EXPORT_BATCH_SIZE`, default 1,024, range 64..=16,384).
+    /// How many are sent at once, 64..=16,384 (`OTEL_BLRP_MAX_EXPORT_BATCH_SIZE`, 1,024;
+    /// `OTEL_BSP_MAX_EXPORT_BATCH_SIZE`, 2,048).
     pub max_export_batch_size: usize,
-    /// Delay between scheduled log exports (`OTEL_BLRP_SCHEDULE_DELAY`, default 1,000 ms, range 100..=60,000).
+    /// How long a few wait for more, 1,000 ms, 100..=60,000 (`OTEL_BLRP_SCHEDULE_DELAY`,
+    /// `OTEL_BSP_SCHEDULE_DELAY`).
     pub scheduled_delay: Duration,
-    /// Timeout per log export request (`OTEL_BLRP_EXPORT_TIMEOUT`, default 30,000 ms, range 1,000..=300,000).
+    /// How long sending them may take, 30,000 ms, 1,000..=300,000 (`OTEL_BLRP_EXPORT_TIMEOUT`,
+    /// `OTEL_BSP_EXPORT_TIMEOUT`).
     pub export_timeout: Duration,
-}
-
-impl Default for LogExportLimits {
-    fn default() -> Self {
-        Self {
-            max_queue_size: 16_384,
-            max_export_batch_size: 1_024,
-            scheduled_delay: Duration::from_millis(1_000),
-            export_timeout: Duration::from_millis(30_000),
-        }
-    }
 }
 
 fn read_bounded_usize(raw: Option<&str>, default: usize, min: usize, max: usize) -> usize {
@@ -83,31 +79,46 @@ fn read_bounded_usize(raw: Option<&str>, default: usize, min: usize, max: usize)
     (parsed.floor() as usize).clamp(min, max)
 }
 
-impl LogExportLimits {
-    /// Reads OTLP log export queue limits using `env_get` (matching `getLogExportLimits` in
-    /// `LogExportQueue.ts`).
-    pub fn from_env(env_get: &dyn Fn(&str) -> Option<String>) -> Self {
+impl ExportLimits {
+    /// Those of the log lines, read with `env_get`.
+    pub fn of_logs(env_get: &dyn Fn(&str) -> Option<String>) -> Self {
+        Self::read(env_get, "OTEL_BLRP", 16_384, 1_024)
+    }
+
+    /// Those of the spans, read with `env_get`.
+    pub fn of_spans(env_get: &dyn Fn(&str) -> Option<String>) -> Self {
+        Self::read(env_get, "OTEL_BSP", 32_768, 2_048)
+    }
+
+    /// The settings that begin with `prefix`, or else `wait` for how many wait and `batch` for how
+    /// many are sent at once.
+    fn read(
+        env_get: &dyn Fn(&str) -> Option<String>,
+        prefix: &str,
+        wait: usize,
+        batch: usize,
+    ) -> Self {
         let max_queue_size = read_bounded_usize(
-            env_get("OTEL_BLRP_MAX_QUEUE_SIZE").as_deref(),
-            16_384,
+            env_get(&format!("{prefix}_MAX_QUEUE_SIZE")).as_deref(),
+            wait,
             2_048,
             262_144,
         );
         let max_export_batch_size = read_bounded_usize(
-            env_get("OTEL_BLRP_MAX_EXPORT_BATCH_SIZE").as_deref(),
-            1_024,
+            env_get(&format!("{prefix}_MAX_EXPORT_BATCH_SIZE")).as_deref(),
+            batch,
             64,
             16_384,
         )
         .min(max_queue_size);
         let scheduled_delay = read_bounded_ms(
-            env_get("OTEL_BLRP_SCHEDULE_DELAY").as_deref(),
+            env_get(&format!("{prefix}_SCHEDULE_DELAY")).as_deref(),
             1_000,
             100,
             60_000,
         );
         let export_timeout = read_bounded_ms(
-            env_get("OTEL_BLRP_EXPORT_TIMEOUT").as_deref(),
+            env_get(&format!("{prefix}_EXPORT_TIMEOUT")).as_deref(),
             30_000,
             1_000,
             300_000,

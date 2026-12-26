@@ -449,8 +449,8 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | カウンター | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | 取り込みのリクエスト。`outcome` は `accepted`、`rejected`、`error` |
-| `telemetry.ingest.request.duration` | ヒストグラム | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | 各リクエストへの応答にかかった時間 |
+| `telemetry.ingest.request.count` | カウンター | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | 取り込みのリクエスト。`outcome` は `accepted`、`rejected`、`error`。セッションリプレイのチャンクは、録画しないときは `refused`、受け入れた後に破棄したときは `dropped` にもなる。理由は `reason`、`reason.detail`、`drop.reason` にある |
+| `telemetry.ingest.request.duration` | ヒストグラム | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | 各リクエストへの応答にかかった時間 |
 | `telemetry.ingest.request.payload.size` | ヒストグラム | `By` | `telemetry.signal`, `telemetry.surface` | 展開する前の、届いたままの各リクエストのボディのサイズ |
 | `telemetry.ingest.bytes` | カウンター | `By` | `telemetry.signal`, `telemetry.surface` | 展開する前の、受信したバイト数 |
 | `telemetry.ingest.decoded.bytes` | カウンター | `By` | `telemetry.signal` | 展開してデコードした後の、読み取ったバイト数 |

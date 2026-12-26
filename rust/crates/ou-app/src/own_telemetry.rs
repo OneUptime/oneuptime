@@ -7,7 +7,8 @@
 //!   `/v1/logs` added), with per-signal headers (`OPENTELEMETRY_EXPORTER_OTLP_HEADERS` over
 //!   `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` over `OTEL_EXPORTER_OTLP_HEADERS`, or none when it is
 //!   `none`), metrics every `OTEL_METRIC_EXPORT_INTERVAL` (a minute) as running totals or deltas,
-//!   logs and traces batched on `OTEL_BLRP_SCHEDULE_DELAY`, and a final flush on shutdown;
+//!   logs and traces in batches as `OTEL_BLRP_*` and `OTEL_BSP_*` say, and a final flush on
+//!   shutdown;
 //! - dynamically to the installation's own Monitor This OneUptime project (`#12833`) when
 //!   `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` is unset (even when `DISABLE_TELEMETRY=true`):
 //!   watches `"GlobalConfig"."selfMonitoring"` and `"TelemetryIngestionKey"` in PostgreSQL every
@@ -33,7 +34,7 @@ use ou_runtime::own_telemetry::{
     otlp_metrics_request_with_attributes, otlp_spans_request, own_telemetry_collector,
     read_bounded_ms, read_otlp_headers, read_prometheus_port, read_trace_sample_ratio,
     resolve_otlp_signal_headers, resolve_trace_propagation_hosts, self_monitoring_change_notify,
-    DeltaTemporality, LogExportLimits, OtlpResourceAttribute, OtlpSignal, OwnTelemetryCollector,
+    DeltaTemporality, ExportLimits, OtlpResourceAttribute, OtlpSignal, OwnTelemetryCollector,
     SelfMonitoringFailureReporter, SelfMonitoringTarget, TracesSampler,
     DEFAULT_INGEST_TRACES_SAMPLE_RATIO, INGEST_TRACES_SAMPLE_RATIO_SETTING,
     NOTHING_EXPORTED_WITHOUT_A_HEADER, NOT_SERVED_WITH_TELEMETRY_OFF, OTLP_ENDPOINT_SETTING,
@@ -242,7 +243,7 @@ pub struct OwnTelemetry {
     pub logs_headers: Vec<(String, String)>,
     /// How often metrics are sent.
     pub interval: Duration,
-    /// The longest one metric/trace send may take.
+    /// The longest sending the metrics may take.
     pub timeout: Duration,
     /// Whether static metrics are sent as deltas rather than running totals.
     pub delta: bool,
@@ -252,8 +253,10 @@ pub struct OwnTelemetry {
     pub ingest_trace_sample_ratio: f64,
     /// The sampler that decides in place of the two (`OTEL_TRACES_SAMPLER`).
     pub traces_sampler: Option<TracesSampler>,
-    /// Bounded OTLP log export queue limits (`OTEL_BLRP_*`).
-    pub log_limits: LogExportLimits,
+    /// How logs wait to be sent (`OTEL_BLRP_*`).
+    pub log_limits: ExportLimits,
+    /// How the spans of traces wait to be sent (`OTEL_BSP_*`).
+    pub span_limits: ExportLimits,
     /// Whether dynamic Monitor This OneUptime (`#12833`) is available (true iff no env endpoint).
     pub self_monitoring_available: bool,
     /// Internal hostnames allowed to receive W3C `traceparent` headers.
@@ -372,9 +375,10 @@ impl OwnTelemetry {
             env.get(INGEST_TRACES_SAMPLE_RATIO_SETTING),
             DEFAULT_INGEST_TRACES_SAMPLE_RATIO,
         );
-        let log_limits = LogExportLimits::from_env(&|k| env.get(k).map(str::to_string));
-        let propagation_hosts =
-            resolve_trace_propagation_hosts(&|k| env.get(k).map(str::to_string));
+        let value_of = |name: &str| env.get(name).map(str::to_string);
+        let log_limits = ExportLimits::of_logs(&value_of);
+        let span_limits = ExportLimits::of_spans(&value_of);
+        let propagation_hosts = resolve_trace_propagation_hosts(&value_of);
 
         Self {
             disabled,
@@ -391,6 +395,7 @@ impl OwnTelemetry {
             ingest_trace_sample_ratio,
             traces_sampler,
             log_limits,
+            span_limits,
             self_monitoring_available,
             propagation_hosts,
             prometheus,
@@ -634,7 +639,7 @@ impl OwnTelemetry {
         }
     }
 
-    /// Flushes up to `self.log_limits.max_export_batch_size` queued trace spans to `/v1/traces`.
+    /// Flushes up to `self.span_limits.max_export_batch_size` queued trace spans to `/v1/traces`.
     pub async fn flush_traces_once(
         &self,
         client: &reqwest::Client,
@@ -645,14 +650,14 @@ impl OwnTelemetry {
         let Some(dest) = self.destination_for(OtlpSignal::Traces, self_monitoring) else {
             return Ok(0);
         };
-        let spans = collector.drain_spans(self.log_limits.max_export_batch_size);
+        let spans = collector.drain_spans(self.span_limits.max_export_batch_size);
         if spans.is_empty() {
             return Ok(0);
         }
         let count = spans.len();
         let payload = otlp_spans_request(&dest.resource, SCOPE, self.service_version(), &spans);
-        match Self::post_otlp_json(client, &dest, OtlpSignal::Traces, self.timeout, &payload).await
-        {
+        let longest = self.span_limits.export_timeout;
+        match Self::post_otlp_json(client, &dest, OtlpSignal::Traces, longest, &payload).await {
             Ok(()) => Ok(count),
             Err(err) => {
                 report_export_error(&dest, OtlpSignal::Traces, &err, failure_reporter);
@@ -766,6 +771,7 @@ impl OwnTelemetry {
         let _measuring = process::measure();
         configure_trace_propagation_hosts(self.propagation_hosts.clone());
         collector.set_log_queue_capacity(self.log_limits.max_queue_size);
+        collector.set_span_queue_size(self.span_limits.max_queue_size);
         collector.set_traces_sampler(self.traces_sampler);
 
         let has_static_otlp =
@@ -819,9 +825,13 @@ impl OwnTelemetry {
             tokio::time::interval_at(tokio::time::Instant::now() + self.interval, self.interval);
         metric_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-        let mut flush_tick = tokio::time::interval(self.log_limits.scheduled_delay);
-        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        flush_tick.tick().await;
+        let mut logs_tick = tokio::time::interval(self.log_limits.scheduled_delay);
+        logs_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        logs_tick.tick().await;
+
+        let mut spans_tick = tokio::time::interval(self.span_limits.scheduled_delay);
+        spans_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        spans_tick.tick().await;
 
         let mut poll_tick = tokio::time::interval(poll_interval);
         poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -936,14 +946,18 @@ impl OwnTelemetry {
                     )
                     .await;
                 }
-                _ = flush_tick.tick() => {
-                    self.flush_logs_and_traces_once(
-                        &client,
-                        &collector,
-                        active_self_monitoring.as_ref(),
-                        &failure_reporter,
-                    )
-                    .await;
+                _ = logs_tick.tick() => {
+                    let to = active_self_monitoring.as_ref();
+                    // A failure is told and counted there.
+                    let _ = self
+                        .flush_logs_once(&client, &collector, to, &failure_reporter)
+                        .await;
+                }
+                _ = spans_tick.tick() => {
+                    let to = active_self_monitoring.as_ref();
+                    let _ = self
+                        .flush_traces_once(&client, &collector, to, &failure_reporter)
+                        .await;
                 }
                 () = collector_notify.notified() => {
                     self.flush_logs_and_traces_once(
@@ -1656,6 +1670,72 @@ mod tests {
             health::LOG_PROCESSED.sum_of(&[("error.type", "export_failed")]),
             fail_before + 1.0
         );
+        Ok(())
+    }
+
+    /// OpenTelemetry's settings of a span exporter say how the spans wait, not those of the logs.
+    #[tokio::test]
+    async fn spans_wait_to_be_sent_as_their_own_settings_say() -> TestResult {
+        let mock = Collector::default();
+        let endpoint = mock.serve().await?;
+        let telemetry = read(&[
+            ("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", endpoint.as_str()),
+            ("OPENTELEMETRY_EXPORTER_OTLP_HEADERS", "none"),
+            ("OTEL_BLRP_SCHEDULE_DELAY", "60000"),
+            ("OTEL_BSP_SCHEDULE_DELAY", "100"),
+            ("OTEL_BSP_MAX_QUEUE_SIZE", "2048"),
+            ("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "64"),
+        ]);
+        let collector = OwnTelemetryCollector::new();
+        let end_a_span = || {
+            collector.push_span(OtlpSpanRecord {
+                trace_id: "77777777777777777777777777777777".into(),
+                span_id: "8888888888888888".into(),
+                parent_span_id: None,
+                name: "a job".into(),
+                kind: 1,
+                start_time_unix_nano: "1700000005000000000".into(),
+                end_time_unix_nano: "1700000005001000000".into(),
+                attributes: Vec::new(),
+                links: Vec::new(),
+                events: Vec::new(),
+                status: OtlpSpanStatus::Unset,
+            });
+        };
+        let runtime = RuntimeState::new("api", "OneUptime", "18.8.0", "dev");
+        let (_routes_tx, routes) = watch::channel(None);
+        let shutdown = ShutdownController::new();
+        let running = tokio::spawn(telemetry.run_with_collector(
+            runtime.clone(),
+            routes,
+            shutdown.subscribe(),
+            collector.clone(),
+            SELF_MONITORING_POLL_INTERVAL,
+            INITIAL_SELF_MONITORING_METRICS_DELAY,
+        ));
+
+        // One alone is sent once it has waited that long.
+        end_a_span();
+        for _ in 0..2_000 {
+            if !mock.trace_requests().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(mock.trace_requests().len(), 1);
+
+        for _ in 0..3_000 {
+            end_a_span();
+        }
+        assert_eq!(collector.pending_spans(), 2_048);
+        shutdown.trigger(runtime.gate());
+        tokio::time::timeout(Duration::from_secs(20), running).await??;
+        let sent = mock.trace_requests();
+        assert!(sent.len() > 2, "{}", sent.len());
+        for (_, request) in sent {
+            let spans = request["resourceSpans"][0]["scopeSpans"][0]["spans"].as_array();
+            assert!(spans.is_some_and(|spans| (1..=64).contains(&spans.len())));
+        }
         Ok(())
     }
 

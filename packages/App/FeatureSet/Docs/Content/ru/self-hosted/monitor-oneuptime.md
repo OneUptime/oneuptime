@@ -449,8 +449,8 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | Счётчик | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | Запросы на приём по `outcome`: `accepted`, `rejected` или `error` |
-| `telemetry.ingest.request.duration` | Гистограмма | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | Сколько времени занял ответ на каждый запрос |
+| `telemetry.ingest.request.count` | Счётчик | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | Запросы на приём по `outcome`: `accepted`, `rejected` или `error`. Фрагмент воспроизведения сеанса может быть ещё `refused`, когда его не нужно записывать, или `dropped`, после того как был принят. `reason`, `reason.detail` и `drop.reason` говорят почему |
+| `telemetry.ingest.request.duration` | Гистограмма | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | Сколько времени занял ответ на каждый запрос |
 | `telemetry.ingest.request.payload.size` | Гистограмма | `By` | `telemetry.signal`, `telemetry.surface` | Размер тела каждого запроса в том виде, в каком оно пришло, до распаковки |
 | `telemetry.ingest.bytes` | Счётчик | `By` | `telemetry.signal`, `telemetry.surface` | Полученные байты до распаковки |
 | `telemetry.ingest.decoded.bytes` | Счётчик | `By` | `telemetry.signal` | Прочитанные байты после распаковки и декодирования |

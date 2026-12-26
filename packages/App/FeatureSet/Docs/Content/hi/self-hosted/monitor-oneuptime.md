@@ -449,8 +449,8 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | काउंटर | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | इंजेशन अनुरोध, `outcome` के हिसाब से: `accepted`, `rejected` या `error` |
-| `telemetry.ingest.request.duration` | हिस्टोग्राम | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | हर अनुरोध का जवाब देने में कितना समय लगा |
+| `telemetry.ingest.request.count` | काउंटर | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | इंजेशन अनुरोध, `outcome` के हिसाब से: `accepted`, `rejected` या `error`। सेशन रीप्ले का कोई चंक `refused` भी हो सकता है, जब उसे रिकॉर्ड नहीं करना है, या स्वीकार होने के बाद `dropped`। `reason`, `reason.detail` और `drop.reason` बताते हैं कि क्यों |
+| `telemetry.ingest.request.duration` | हिस्टोग्राम | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | हर अनुरोध का जवाब देने में कितना समय लगा |
 | `telemetry.ingest.request.payload.size` | हिस्टोग्राम | `By` | `telemetry.signal`, `telemetry.surface` | हर अनुरोध की बॉडी का आकार, जैसी वह आई, डीकंप्रेस होने से पहले |
 | `telemetry.ingest.bytes` | काउंटर | `By` | `telemetry.signal`, `telemetry.surface` | प्राप्त बाइट, डीकंप्रेस होने से पहले |
 | `telemetry.ingest.decoded.bytes` | काउंटर | `By` | `telemetry.signal` | पढ़े गए बाइट, डीकंप्रेस और डिकोड होने के बाद |
