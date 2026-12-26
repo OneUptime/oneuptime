@@ -28,6 +28,7 @@ use ou_db_pg::server_products::{
 };
 use ou_db_pg::{DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, UpdateBy};
 use ou_kubernetes::compliance::cluster_compliance::KubernetesComplianceCluster;
+use ou_telemetry::inventory::storage_array::platforms::{hardware_kinds, unhealthy_statuses};
 use ou_workers::kubernetes_compliance;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -103,6 +104,13 @@ pub const IOT_FLEET: InventoryOwner = InventoryOwner {
     not_found: "IoT Fleet not found",
 };
 
+/// A storage array (`StorageArrayResourceAPI`).
+pub const STORAGE_ARRAY: InventoryOwner = InventoryOwner {
+    table: "StorageArray",
+    invalid_id: "Invalid Storage Array ID",
+    not_found: "Storage Array not found",
+};
+
 /// The platforms whose inventory summary is a count per kind of one table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryPlatform {
@@ -118,6 +126,8 @@ pub enum InventoryPlatform {
     XcpNg,
     /// `POST /iot-device/inventory-summary/:fleetId`.
     IoT,
+    /// `POST /storage-array-resource/inventory-summary/:storageArrayId`.
+    StorageArray,
 }
 
 impl InventoryPlatform {
@@ -130,6 +140,7 @@ impl InventoryPlatform {
             Self::Ceph => CEPH_CLUSTER,
             Self::XcpNg => XCP_NG_POOL,
             Self::IoT => IOT_FLEET,
+            Self::StorageArray => STORAGE_ARRAY,
         }
     }
 }
@@ -274,7 +285,7 @@ fn counts_json(counts: &BTreeMap<String, i64>) -> Value {
 }
 
 // ============================================================================
-// Docker Swarm, Proxmox, VMware, Ceph, XCP-ng and IoT
+// Docker Swarm, Proxmox, VMware, Ceph, XCP-ng, IoT and storage arrays
 // ============================================================================
 
 /// `POST /<platform>/inventory-summary/:id`: the record's inventory counted
@@ -299,6 +310,7 @@ pub(crate) async fn inventory_summary(
         InventoryPlatform::Ceph => ceph_summary(&inventory).await,
         InventoryPlatform::XcpNg => xcp_ng_summary(&inventory).await,
         InventoryPlatform::IoT => iot_summary(&inventory).await,
+        InventoryPlatform::StorageArray => storage_array_summary(&inventory).await,
     }
 }
 
@@ -566,6 +578,53 @@ async fn iot_summary(inventory: &Inventory) -> Result<Value, DomainError> {
         "countsByKind": counts_json(&counts),
         "deviceCount": devices,
         "onlineDeviceCount": online,
+    }))
+}
+
+/// `StorageArrayResourceService.getInventorySummary` and the keys
+/// `StorageArrayResourceAPI` answers. One part can have several rows under one
+/// name, a drive that of its bay and its own, so the parts that need somebody
+/// are counted by their names.
+async fn storage_array_summary(inventory: &Inventory) -> Result<Value, DomainError> {
+    const WHAT: &str = "the storage array's inventory";
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        r#"SELECT "kind", COUNT(*)::bigint
+        FROM "StorageArrayResource"
+        WHERE "projectId" = $1 AND "storageArrayId" = $2 AND "deletedAt" IS NULL
+        GROUP BY "kind""#,
+    )
+    .bind(inventory.project_id)
+    .bind(inventory.owner_id)
+    .fetch_all(&inventory.pool)
+    .await
+    .map_err(read_failed(WHAT))?;
+    let unhealthy: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(DISTINCT LOWER("externalId"))::bigint
+        FROM "StorageArrayResource"
+        WHERE "projectId" = $1 AND "storageArrayId" = $2 AND "deletedAt" IS NULL
+          AND "kind" = ANY($3) AND LOWER(BTRIM("status")) = ANY($4)"#,
+    )
+    .bind(inventory.project_id)
+    .bind(inventory.owner_id)
+    .bind(hardware_kinds())
+    .bind(unhealthy_statuses())
+    .fetch_one(&inventory.pool)
+    .await
+    .map_err(read_failed(WHAT))?;
+    let counts: BTreeMap<String, i64> = rows.into_iter().collect();
+    Ok(json!({
+        "countsByKind": counts_json(&counts),
+        "volumeCount": count_of(&counts, "Volume"),
+        "hostCount": count_of(&counts, "Host"),
+        "podCount": count_of(&counts, "Pod"),
+        "hardwareCount": count_of(&counts, "Hardware"),
+        "driveCount": count_of(&counts, "Drive"),
+        "controllerCount": count_of(&counts, "Controller"),
+        "networkInterfaceCount": count_of(&counts, "NetworkInterface"),
+        "directoryCount": count_of(&counts, "Directory"),
+        "fileSystemCount": count_of(&counts, "FileSystem"),
+        "bucketCount": count_of(&counts, "Bucket"),
+        "unhealthyHardwareCount": unhealthy,
     }))
 }
 

@@ -718,7 +718,7 @@ const INVENTORY_SUMMARIES: [(&str, &str); 7] = [
     ("proxmox-resource", "Invalid Cluster ID"),
     ("vmware-resource", "Invalid vCenter ID"),
     ("ceph-resource", "Invalid Cluster ID"),
-    ("storage-array-resource", "Invalid resource scope ID."),
+    ("storage-array-resource", "Invalid Storage Array ID"),
     (
         "xcp-ng-resource",
         "The XCP-ng pool ID in the address is not a valid ID. Copy it from the pool's page.",
@@ -746,10 +746,9 @@ fn reads_postgres_inventory(uri: &str) -> bool {
         || uri.starts_with("/api/cloud-connection/app-service-site/")
         || uri.starts_with("/api/host-log-session/")
         || (uri.starts_with("/api/cloud-connection/resource-metrics/") && uri.ends_with("/readers"))
-        || INVENTORY_SUMMARIES.iter().any(|(prefix, _)| {
-            *prefix != "storage-array-resource"
-                && uri.starts_with(&format!("/api/{prefix}/inventory-summary/"))
-        })
+        || INVENTORY_SUMMARIES
+            .iter()
+            .any(|(prefix, _)| uri.starts_with(&format!("/api/{prefix}/inventory-summary/")))
 }
 
 // ---------------------------------------------------------------------------
@@ -2779,8 +2778,7 @@ async fn an_openstack_notice_is_previewed_and_turned_on_and_off() -> TestResult 
 // Hypervisors, storage and IoT
 // ---------------------------------------------------------------------------
 
-/// The storage array summary counts the array's inventory; the other
-/// platforms' read their record and inventory in Postgres
+/// The summaries read their record and its inventory in Postgres
 /// (`infra_inventory_pg`), so a store without it holds no such record.
 #[tokio::test]
 async fn the_inventory_summaries_find_no_record_without_its_row() -> TestResult {
@@ -2795,6 +2793,7 @@ async fn the_inventory_summaries_find_no_record_without_its_row() -> TestResult 
             "No XCP-ng pool with this ID is in this project. Check the ID, and that you can see the pool.",
         ),
         ("iot-device", "IoT Fleet not found"),
+        ("storage-array-resource", "Storage Array not found"),
     ] {
         fx.post(&format!(
             "/api/{prefix}/inventory-summary/{}",
@@ -2805,35 +2804,6 @@ async fn the_inventory_summaries_find_no_record_without_its_row() -> TestResult 
         .await?
         .assert_error(StatusCode::NOT_FOUND, not_found);
     }
-    let reply = fx
-        .post(&format!(
-            "/api/storage-array-resource/inventory-summary/{SCOPE}"
-        ))
-        .by_member()
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({
-            "countsByKind": {},
-            "volumeCount": 0,
-            "hostCount": 0,
-            "podCount": 0,
-            "hardwareCount": 0,
-            "driveCount": 0,
-            "controllerCount": 0,
-            "networkInterfaceCount": 0,
-            "directoryCount": 0,
-            "fileSystemCount": 0,
-            "bucketCount": 0,
-            "unhealthyHardwareCount": 0,
-            "projectId": PROJECT,
-            "kind": "storage-array",
-            "scopeId": SCOPE,
-            "totalResources": 0,
-        })
-    );
     Ok(())
 }
 
