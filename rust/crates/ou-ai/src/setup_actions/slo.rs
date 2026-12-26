@@ -610,6 +610,7 @@ impl SetupAction for SetUpSlo {
                     "services".to_string(),
                     "latencyThresholdMs".to_string(),
                 ],
+                ..CardWords::default()
             },
         }
     }

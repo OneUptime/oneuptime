@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::plan_limits::PlanLimits;
-use super::words::Sentence;
+use super::words::{CardWords, Sentence};
 use super::{
     action, arg_bool, arg_optional_number, arg_string_array, check_before_approval, check_gates,
     delete_permissions, execute, read_permissions, setup_action, ActionFailure, ActionResult,
@@ -178,7 +178,6 @@ async fn setup_action_gates_check_before_approval_and_execute_branches() -> Test
         public_origin: None,
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        code_tasks: None,
         enterprise_features: None,
         page: None,
         project_llm: None,
@@ -258,7 +257,7 @@ async fn setup_action_gates_check_before_approval_and_execute_branches() -> Test
 
     // 6. check_before_approval & execute outcome variants
     let good_ctx = mk_ctx(allowed, None);
-    assert!(fake_ok.asks_in_every_mode(&Map::new(), &good_ctx).await);
+    assert!(fake_ok.asks_in_every_mode(&Map::new(), &CardWords::default()));
     assert!(check_before_approval(
         &FakeAction {
             mode: "refuse_check"

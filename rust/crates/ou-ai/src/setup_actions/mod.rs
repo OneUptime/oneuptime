@@ -87,8 +87,6 @@ pub struct SetupActionContext {
     /// Whether it runs outside Ask AI's chat (`isOutsideChat`): an MCP client's, which draws no
     /// card, so what a card offers is said in words.
     pub is_outside_chat: bool,
-    /// Code-task gate and starter for Data Security AI code fixes (`fix_data_security_issue_with_ai`).
-    pub code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
     /// Active Enterprise Edition features (used to gate SCIM Push Groups team locks).
     pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
     /// The page the conversation is about, which an action goes by where its call does not say
@@ -304,12 +302,9 @@ pub trait SetupAction: Send + Sync + std::fmt::Debug {
         self.is_setup_action()
     }
     /// Whether this call asks for the person's approval in every permission mode, Auto-run
-    /// included (`ObservabilityTool.asksInEveryMode`).
-    async fn asks_in_every_mode(
-        &self,
-        _args: &Map<String, Value>,
-        _ctx: &SetupActionContext,
-    ) -> bool {
+    /// included (`ObservabilityTool.asksInEveryMode`), by its arguments and by what its card
+    /// says of it.
+    fn asks_in_every_mode(&self, _args: &Map<String, Value>, _words: &CardWords) -> bool {
         self.is_setup_action()
     }
     /// Its card's title, from its arguments (`buildActionTitle`).

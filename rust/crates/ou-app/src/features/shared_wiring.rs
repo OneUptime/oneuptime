@@ -28,6 +28,7 @@ use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::on_call_duty::DomainOnCallDuty;
 use ou_domain_incidents::policy_runs::run_starter::RunTeller;
+use ou_domain_platform::data_security::actions::ask_ai::AskAiButtons;
 use ou_domain_platform::state::PlatformDomainState;
 use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
 use ou_model_hooks::record_entries::RecordFeeds;
@@ -322,13 +323,13 @@ impl SharedWiring {
         ou_ai::incidents_tool_reads::install_incidents_tool_reader(Arc::new(
             IncidentsAiToolReader::new(Arc::clone(&self.incidents.state)),
         ));
-        crate::ai_startup_backends::install_ai_toolbox_backends_with_data_security(
+        ou_ai::data_security_actions::install_data_security_buttons(Arc::new(AskAiButtons::new(
+            Arc::clone(&self.platform),
+        )));
+        crate::ai_startup_backends::install_ai_toolbox_backends(
             &parts.files.app(),
             parts.datastores.postgres.clone(),
             parts.database.service(),
-            Some(parts.datastores.clickhouse.clone()),
-            Some(Arc::clone(&self.code_tasks)),
-            parts.env,
             parts.blocks_private_addresses(),
             github_app(parts.env).map(Arc::new),
         );
@@ -362,12 +363,8 @@ impl SharedWiring {
                 ou_ai::toolbox::installed_code_write_backend().is_some(),
             ),
             (
-                "responds_on_data_stores",
-                ou_ai::toolbox::installed_data_store_response_backend().is_some(),
-            ),
-            (
-                "decides_data_security_proposals",
-                ou_ai::toolbox::installed_data_security_proposal_backend().is_some(),
+                "presses_data_security_buttons",
+                ou_ai::data_security_actions::data_security_buttons().is_some(),
             ),
         ]
     }

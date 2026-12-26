@@ -7,6 +7,8 @@
 use super::actions::{invalid_action_message, ResponseAction};
 use super::containment::read_issue_containment;
 use super::service::{get_availability, run, RunResponseInput};
+use super::ResponseOutcome;
+use crate::data_security::ai::proposal_actions::Press;
 use crate::security_data::{DS_OPERATE, DS_READ_BY_KEY, DS_READ_ISSUES};
 use crate::served_route::{route, Call};
 use crate::state::PlatformDomainState;
@@ -38,22 +40,25 @@ async fn read_store_for_caller(call: &Call, store_id: Uuid) -> Result<(), DbErro
     Ok(())
 }
 
-async fn assert_updatable_store_for_caller(call: &Call, store_id: Uuid) -> Result<(), DbError> {
+async fn assert_updatable_store_for_caller(
+    press: &Press<'_>,
+    store_id: Uuid,
+) -> Result<(), DbError> {
     let table = find_table("DataStore")
         .ok_or_else(|| DbError::Database("DataStore is not in the schema.".to_string()))?;
     let mut select = serde_json::Map::new();
     select.insert("_id".to_string(), json!(true));
     select.insert("projectId".to_string(), json!(true));
-    let found = call
+    let found = press
         .service
-        .find_one_updatable_by_id(table, store_id, &select, &call.props)
+        .find_one_updatable_by_id(table, store_id, &select, press.props)
         .await?;
     let is_of_project = found
         .as_ref()
         .and_then(|row| row.get("projectId"))
         .and_then(Value::as_str)
         .and_then(|id| Uuid::parse_str(id).ok())
-        == Some(call.project_id);
+        == Some(press.project_id);
     if !is_of_project {
         return Err(DbError::BadData("Data store not found.".to_string()));
     }
@@ -61,7 +66,7 @@ async fn assert_updatable_store_for_caller(call: &Call, store_id: Uuid) -> Resul
 }
 
 async fn read_issue_of_store(
-    call: &Call,
+    press: &Press<'_>,
     store_id: Uuid,
     raw: Option<&Value>,
 ) -> Result<Option<Uuid>, DbError> {
@@ -86,18 +91,68 @@ async fn read_issue_of_store(
         .ok_or_else(|| DbError::Database("DataSecurityIssue is not in the schema.".to_string()))?;
     let mut query = serde_json::Map::new();
     query.insert("_id".to_string(), json!(issue_id.to_string()));
-    query.insert("projectId".to_string(), json!(call.project_id.to_string()));
+    query.insert("projectId".to_string(), json!(press.project_id.to_string()));
     query.insert("dataStoreId".to_string(), json!(store_id.to_string()));
     let mut select = serde_json::Map::new();
     select.insert("_id".to_string(), json!(true));
-    let found = call
+    let found = press
         .service
-        .find_by(table, query, Some(&select), None, 0, 1, &call.props, false)
+        .find_by(table, query, Some(&select), None, 0, 1, press.props, false)
         .await?;
     if found.rows.is_empty() {
         return Err(DbError::BadData("Issue not found.".to_string()));
     }
     Ok(Some(issue_id))
+}
+
+/// What a press of a response button asks for, as it was sent.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RespondAsk<'a> {
+    /// The store.
+    pub(crate) data_store_id: Uuid,
+    /// The response action, by its name.
+    pub(crate) action: Option<&'a str>,
+    /// The issue it is run from, if any.
+    pub(crate) data_security_issue_id: Option<&'a Value>,
+}
+
+/// Runs one response action on a store as the person who pressed, who may change it
+/// (`DataSecurityButtons.respond`): what Fix it from here does, and Ask AI's action.
+pub(crate) async fn respond(
+    press: &Press<'_>,
+    ask: RespondAsk<'_>,
+) -> Result<ResponseOutcome, DbError> {
+    assert_updatable_store_for_caller(press, ask.data_store_id).await?;
+    let action = ask
+        .action
+        .and_then(ResponseAction::parse)
+        .ok_or_else(|| DbError::BadData(invalid_action_message()))?;
+    let issue_id =
+        read_issue_of_store(press, ask.data_store_id, ask.data_security_issue_id).await?;
+    let default_clouds;
+    let clouds: &Clouds = match press.clouds {
+        Some(clouds) => clouds,
+        None => {
+            default_clouds =
+                Clouds::new(Arc::new(EnvSource::from_process_env().unwrap_or_default()))
+                    .map_err(DbError::Database)?;
+            &default_clouds
+        }
+    };
+    run(RunResponseInput {
+        pool: press.pool,
+        service: press.service,
+        clouds,
+        encryption_secret: press.secrets.0,
+        previous_encryption_secret: press.secrets.1,
+        project_id: press.project_id,
+        data_store_id: ask.data_store_id,
+        action,
+        user_id: press.props.user_id.as_deref(),
+        data_security_issue_id: issue_id,
+        now: press.now,
+    })
+    .await
 }
 
 route!(
@@ -118,38 +173,14 @@ route!(
     DS_OPERATE,
     |call| {
         let store_id = call.path_id("Not found.")?;
-        assert_updatable_store_for_caller(&call, store_id).await?;
-        let action = call
-            .body
-            .get("action")
-            .and_then(Value::as_str)
-            .and_then(ResponseAction::parse)
-            .ok_or_else(|| DbError::BadData(invalid_action_message()))?;
-        let issue_id =
-            read_issue_of_store(&call, store_id, call.body.get("dataSecurityIssueId")).await?;
-        let default_clouds;
-        let clouds: &Clouds = match call.clouds.as_deref() {
-            Some(c) => c,
-            None => {
-                default_clouds =
-                    Clouds::new(Arc::new(EnvSource::from_process_env().unwrap_or_default()))
-                        .map_err(DbError::Database)?;
-                &default_clouds
-            }
-        };
-        let outcome = run(RunResponseInput {
-            pool: &call.pool,
-            service: &call.service,
-            clouds,
-            encryption_secret: &call.secrets.0,
-            previous_encryption_secret: call.secrets.1.as_deref(),
-            project_id: call.project_id,
-            data_store_id: store_id,
-            action,
-            user_id: call.props.user_id.as_deref(),
-            data_security_issue_id: issue_id,
-            now: call.now,
-        })
+        let outcome = respond(
+            &call.press(),
+            RespondAsk {
+                data_store_id: store_id,
+                action: call.body.get("action").and_then(Value::as_str),
+                data_security_issue_id: call.body.get("dataSecurityIssueId"),
+            },
+        )
         .await?;
         serde_json::to_value(&outcome).map_err(|e| DbError::Database(e.to_string()))
     }

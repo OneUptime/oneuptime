@@ -3693,30 +3693,6 @@ async fn int_batch_12a_covers_commit_reader_host_memory_lessons_gh_and_closed_po
         assert_eq!(r.status(), expected_code);
         assert_eq!(r.message(), expected_msg);
     }
-    let ai_store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&db)));
-    let usage = AiUsage::new(
-        ai_store.clone(),
-        ai_store.clone(),
-        ai_store.clone(),
-        AiDailyUsageCounter::without_valkey(),
-        false,
-    );
-    let billing = AiBilling::new(
-        ai_store.clone(),
-        RechargeGuard::without_valkey(),
-        false,
-        None,
-    );
-    let auth = Arc::new(InMemoryAuthResolver::new("12a-jwt"));
-    let code_state = Arc::new(CodeTaskApiState::new(
-        Arc::clone(&auth) as Arc<dyn AuthResolver>,
-        Arc::clone(&db),
-        pool.clone(),
-        ai_store.clone(),
-        ai_store.clone(),
-        usage,
-        billing,
-    ));
     let _pg_exec = PgClickHouseToolExecutor::new(
         pool.clone(),
         None,
@@ -3730,8 +3706,7 @@ async fn int_batch_12a_covers_commit_reader_host_memory_lessons_gh_and_closed_po
     )
     .with_cloud_live_reader(Arc::new(StubCloudLiveReader))
     .with_incidents_tool_reader(Arc::new(StubIncidentsReader))
-    .with_code_readers(Arc::new(RepositoryReaders::new(Arc::clone(&db))))
-    .with_code_tasks(Arc::clone(&code_state));
+    .with_code_readers(Arc::new(RepositoryReaders::new(Arc::clone(&db))));
 
     srv.abort();
     Ok(())
@@ -3891,7 +3866,6 @@ async fn int_batch_12b_covers_ask_ai_turn_approvals_and_exception_insight_fix() 
         products: Some(ServerProducts::new(Arc::clone(&db), "incidents", false)),
         public_origin: Some("https://app.example.com".to_string()),
         plan_limits: PlanLimits::default(),
-        code_tasks: None,
         enterprise_features: None,
     };
     assert!(format!("{action_deps:?}").contains("ActionDeps"));

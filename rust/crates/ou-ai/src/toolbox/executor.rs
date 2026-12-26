@@ -3,7 +3,9 @@
 use super::*;
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::ask_ai::carried_records::CarriedRecords;
+use crate::data_security_actions::data_security_action;
 use crate::record_actions::record_action;
+use crate::setup_actions::SetupAction;
 use crate::telemetry_read_scope::TelemetryScope;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -87,18 +89,11 @@ pub struct PgClickHouseToolExecutor {
     pub(super) code_repositories: CodeRepositoryAllowance,
     /// What reads commit history and pull/merge requests for `get_change_details` (`#16581`).
     pub(super) code_commits: Option<Arc<crate::code_host_commits::CodeHostCommits>>,
-    /// Code task starter & gate state for Data Security AI fixes (`fix_data_security_issue_with_ai`).
-    pub(super) code_tasks: Option<Arc<crate::code_task::CodeTaskApiState>>,
     /// What searches/reads OneUptime documentation (`search_docs`, `read_docs`), when not the
     /// process-wide reader installed by `ou-app`.
     pub(super) docs_tool_reader: Option<Arc<dyn crate::docs_tool_reads::DocsToolReader>>,
     /// What writes code changes/pull requests (`open_code_pull_request`, `commit_code_to_branch`).
     pub(super) code_writer: Option<Arc<dyn CodeWriteBackend>>,
-    /// What executes cloud remediation responses on Data Security stores (`respond_on_data_store`).
-    pub(super) data_store_responder: Option<Arc<dyn DataStoreResponseBackend>>,
-    /// What executes and enforces two-person approval on `DataSecurityAiProposal` decisions
-    /// (`decide_data_security_proposal`).
-    pub(super) data_security_proposal_backend: Option<Arc<dyn DataSecurityProposalBackend>>,
     /// When executing on behalf of a viewer, authorizes parent infrastructure resource lookups
     /// through `PgService` under the viewer's `InteractionProps`.
     pub(super) viewer_resource_access:
@@ -204,11 +199,8 @@ impl PgClickHouseToolExecutor {
             code_readers: None,
             code_repositories: EVERY_CODE_REPOSITORY,
             code_commits: None,
-            code_tasks: None,
             docs_tool_reader: None,
             code_writer: None,
-            data_store_responder: None,
-            data_security_proposal_backend: None,
             viewer_resource_access: None,
             live_reads: Arc::default(),
             reads_company_ai_chats: false,
@@ -377,14 +369,6 @@ impl PgClickHouseToolExecutor {
         (service, props)
     }
 
-    /// Starts Data Security AI code-fix tasks through `code_tasks` (running `CodeTaskGate`,
-    /// valid `CodeFixTaskType`, and full task context).
-    #[must_use]
-    pub fn with_code_tasks(mut self, code_tasks: Arc<crate::code_task::CodeTaskApiState>) -> Self {
-        self.code_tasks = Some(code_tasks);
-        self
-    }
-
     /// Searches and reads OneUptime documentation through `reader` rather than the server's.
     #[must_use]
     pub fn with_docs_tool_reader(
@@ -399,27 +383,6 @@ impl PgClickHouseToolExecutor {
     #[must_use]
     pub fn with_code_writer(mut self, writer: Arc<dyn CodeWriteBackend>) -> Self {
         self.code_writer = Some(writer);
-        self
-    }
-
-    /// Executes cloud Data Security store responses through `responder` rather than the server's.
-    #[must_use]
-    pub fn with_data_store_responder(
-        mut self,
-        responder: Arc<dyn DataStoreResponseBackend>,
-    ) -> Self {
-        self.data_store_responder = Some(responder);
-        self
-    }
-
-    /// Executes and enforces two-person approval on Data Security AI proposals through `backend`
-    /// rather than the process-wide installed backend (`A4-T8-02`).
-    #[must_use]
-    pub fn with_data_security_proposal_backend(
-        mut self,
-        backend: Arc<dyn DataSecurityProposalBackend>,
-    ) -> Self {
-        self.data_security_proposal_backend = Some(backend);
         self
     }
 
@@ -570,7 +533,9 @@ impl PgClickHouseToolExecutor {
             "query_data_stores" => self.tool_query_data_stores(args).await,
             "query_data_security_issues" => self.tool_query_data_security_issues(args).await,
             "query_data_store_access" => self.tool_query_data_store_access(args).await,
-            "query_data_security_proposals" => self.tool_query_data_security_proposals(args).await,
+            "query_data_security_proposals" | "draft_data_security_rule" => {
+                self.tool_data_security_read(tool_name, args).await
+            }
             "get_data_table_freshness" | "get_data_table_lineage" => {
                 self.tool_data_observability(tool_name, args).await
             }
@@ -580,7 +545,6 @@ impl PgClickHouseToolExecutor {
             }
             "find_workflow_components" => self.tool_find_workflow_components(args).await,
             "check_workflow_draft" => Ok(Self::tool_check_workflow_draft(args)),
-            "draft_data_security_rule" => self.tool_draft_data_security_rule(args).await,
             "search_docs" | "read_docs" | "find_dashboard_page" => {
                 self.tool_help_navigation(tool_name, args).await
             }
@@ -642,20 +606,12 @@ impl PgClickHouseToolExecutor {
         tool_name: &str,
         args: &Value,
     ) -> Option<Result<ToolExecutionOutcome, String>> {
-        if let Some(action) = record_action(tool_name) {
+        let record_action: Option<&dyn SetupAction> =
+            record_action(tool_name).map(|action| action as &dyn SetupAction);
+        if let Some(action) = record_action.or_else(|| data_security_action(tool_name)) {
             return Some(self.run_setup_action(action, args).await);
         }
         Some(match tool_name {
-            "scrub_data_security_finding" => self.tool_scrub_data_security_finding(args).await,
-            "judge_data_security_finding" => self.tool_judge_data_security_finding(args).await,
-            "change_data_security_issue" => self.tool_change_data_security_issue(args).await,
-            "set_data_store_owners" => self.tool_set_data_store_owners(args).await,
-            "save_data_security_rule" => self.tool_save_data_security_rule(args).await,
-            "respond_on_data_store" => self.tool_respond_on_data_store(args).await,
-            "fix_data_security_issue_with_ai" => {
-                self.tool_fix_data_security_issue_with_ai(args).await
-            }
-            "decide_data_security_proposal" => self.tool_decide_data_security_proposal(args).await,
             "open_code_pull_request" => self.tool_open_code_pull_request(args).await,
             "commit_code_to_branch" => self.tool_commit_code_to_branch(args).await,
             "update_workflow" => self.tool_update_workflow(args).await,
@@ -957,7 +913,8 @@ pub(super) fn ch_time_window(args: &Value, default_minutes: i64) -> (String, Str
 #[cfg(test)]
 mod dispatch_coverage_tests {
     use super::{
-        record_action, ALL_AI_READ_TOOL_NAMES, ALL_AI_WRITE_TOOL_NAMES, RUN_ONLY_AI_TOOL_NAMES,
+        data_security_action, record_action, ALL_AI_READ_TOOL_NAMES, ALL_AI_WRITE_TOOL_NAMES,
+        RUN_ONLY_AI_TOOL_NAMES,
     };
 
     #[test]
@@ -968,8 +925,9 @@ mod dispatch_coverage_tests {
             .chain(ALL_AI_WRITE_TOOL_NAMES.iter())
             .chain(RUN_ONLY_AI_TOOL_NAMES.iter())
             .copied()
-            // An action on a record is found by its name, every other tool is named here.
-            .filter(|name| record_action(name).is_none())
+            // An action on a record or in Data Security is found by its name, every other tool
+            // is named here.
+            .filter(|name| record_action(name).is_none() && data_security_action(name).is_none())
             .filter(|name| !src.contains(&format!("\"{name}\"")))
             .collect();
         assert!(
