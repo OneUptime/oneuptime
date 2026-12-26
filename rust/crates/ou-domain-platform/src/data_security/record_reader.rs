@@ -44,7 +44,7 @@ use chrono::{DateTime, Utc};
 use ou_data_classifier::data_type_catalog::built_in_data_type;
 use ou_database_agent::js::{is_js_uuid, js_trim};
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService, UserType};
 use ou_model_hooks::DashboardUrl;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -1013,7 +1013,8 @@ impl RecordReader<'_> {
             is_automatic_ai_on: is_ai_enabled
                 && project.and_then(|(_, automatic)| automatic) == Some(true),
             can_edit,
-            can_draft: can_edit && is_ai_enabled,
+            // A draft takes a person, whatever an API key may write.
+            can_draft: can_edit && is_ai_enabled && props.user_type != UserType::Api,
         })
     }
 }

@@ -180,35 +180,35 @@ Tout ce que conserve Sécurité des données est un enregistrement de l'API OneU
 | Les propriétaires, les règles de propriétaire et les règles d'étiquettes | `/data-store-owner-user`, `/data-store-owner-team`, `/data-store-owner-rule`, `/data-store-label-rule` |
 | Ce qu'OneUptime AI propose pour un problème, et pourquoi il a agi ou non sur un problème | `/data-security-ai-proposal`, `/data-security-ai-decision` |
 
-Quelques réponses sont calculées à la demande plutôt que stockées. Chacune est un `POST` :
+Quelques réponses sont calculées à la demande plutôt que stockées. Chacune est un `POST`. Une clé API obtient ce que ses autorisations et ses étiquettes lui laissent lire. Ce qui demande une personne, comme approuver un changement que propose OneUptime AI, refuse une clé API et le dit.
 
-| Chemin | Ce qu'il fait |
-| --- | --- |
-| `/data-security/overview` | Les chiffres de la Vue d'ensemble : les magasins de données par sensibilité et par catégorie, les problèmes ouverts par gravité, les problèmes les plus risqués et ceux des 30 derniers jours |
-| `/data-security/compliance` | Le score et les exigences de chaque référentiel |
-| `/data-security/resource-scope` | Les magasins de données d'une ressource - un cluster Kubernetes, un hôte Docker ou Podman, une base de données, un service ou une ressource cloud - et la ressource dont ils suivent les interrupteurs de conformité |
-| `/data-security/resource-compliance` | Les référentiels d'une ressource : leurs scores pour ses magasins de données, et ce qui est désactivé pour elle |
-| `/data-security/record-of-processing` | Le registre des traitements du RGPD, une ligne pour chaque magasin de données qui contient des données personnelles. Un magasin de données que OneUptime conserve pour votre sécurité a un objet `declared` : sa propre finalité, sa conservation et qui peut le lire |
-| `/data-store/<id>/declared` | Ce que le registre dit d'un magasin de données que OneUptime conserve pour votre sécurité : ce qu'il contient, pourquoi, combien de temps et qui peut le lire |
-| `/data-store/<id>/scan-now` | **Analyser maintenant** : échantillonne aussitôt le contenu du magasin de données |
-| `/data-store/<id>/check-now` | **Contrôler maintenant** : relit la configuration du magasin de données et exécute ses contrôles |
-| `/data-store-finding/<id>/scrub` | **Nettoyer** sur une détection de télémétrie |
-| `/data-store-finding/<id>/drop-metric-impact` | Ce que ferait **Abandonner cette métrique** pour une détection dans le nom d'une métrique : combien de métriques elle abandonnerait, et les moniteurs, tableaux de bord, SLO et règles d'enregistrement qui les lisent |
-| `/data-store-finding/<id>/drop-metric` | **Abandonner cette métrique** : une règle de pipeline de métriques qui abandonne définitivement les nouveaux points de données de ces métriques du service. Elle prend `{"confirmDataLoss": true}` |
-| `/data-security-issue/<id>/explain` | **Expliquer avec l'IA** : l'analyse d'un problème par OneUptime AI, telle que **Analyser le problème** la rédige. Elle renvoie l'analyse conservée sur le problème quand rien de ce sur quoi elle repose n'a changé, sinon en rédige une nouvelle ; `{"force": true}` en rédige une nouvelle, comme **Analyser à nouveau** |
-| `/data-security-issue/<id>/analysis` | L'analyse conservée sur le problème, telle que vous pouvez la lire. Elle ne demande jamais rien à OneUptime AI |
-| `/data-security-issue/<id>/fix-with-ai` | **Corriger avec l'IA** sur un problème |
-| `/data-store/<id>/response-actions` | Les actions de réponse que le magasin de données peut effectuer maintenant, et la raison quand il ne le peut pas |
-| `/data-store/<id>/respond` | Une action de réponse sur le magasin de données, comme **Bloquer l'accès public** ou **Activer le versioning**, avec le problème depuis lequel l'action a été lancée |
-| `/data-security-ai-proposal/<id>/approve` | **Approuver** sur une modification proposée par OneUptime AI, qui la fait avec vos propres autorisations. Prend le `expectedPlanFingerprint` de la proposition qui vous a été montrée, et refuse celle qui a changé depuis |
-| `/data-security-ai-proposal/<id>/dismiss` | **Ignorer la proposition**, avec `{"reason": "..."}`, ajouté à la chronologie du problème |
-| `/data-security-ai-proposal/<id>/undo` | **Annuler** sur une modification faite par OneUptime AI : elle est annulée, et le magasin de données est contrôlé à nouveau |
-| `/security-case/<id>/exposure-assessment` | L'évaluation de l'exposition d'un dossier de sécurité, telle que vous pouvez la lire : ce que du code simple établit à partir du magasin de données qu'il concerne, et le compte rendu de OneUptime AI |
-| `/security-case/<id>/exposure-assessment/assess` | **Évaluer cette exposition** : lance l'évaluation du dossier, pour le magasin de données que nomme `{"dataStoreId": "..."}` quand le dossier en concerne plusieurs |
-| `/security-case/<id>/exposure-assessment/draft` | **Rédiger avec OneUptime AI** : OneUptime AI rédige chaque partie qu'aucune personne n'a modifiée. Rien n'est envoyé |
-| `/security-case/<id>/exposure-assessment/edit` | Une partie dans les propres mots d'une personne, comme `{"part": "regulatorNotice", "markdown": "..."}`, qui n'est plus jamais rédigée |
-| `/security-case/<id>/exposure-assessment/people` | Où vivent les personnes concernées par les données, comme `{"places": ["EEA", "GB"]}` ; une liste vide retire la réponse |
-| `/security-case/<id>/exposure-assessment/held-for` | Si votre organisation détient les données pour une autre organisation, `{"forAnother": true}` ou `false` ; `null` retire la réponse |
+| Chemin | Ce qu'il fait | Qui peut l'appeler |
+| --- | --- | --- |
+| `/data-security/overview` | Les chiffres de la Vue d'ensemble : les magasins de données par sensibilité et par catégorie, les problèmes ouverts par gravité, les problèmes les plus risqués et ceux des 30 derniers jours | Une personne ou une clé API |
+| `/data-security/compliance` | Le score et les exigences de chaque référentiel | Une personne ou une clé API |
+| `/data-security/resource-scope` | Les magasins de données d'une ressource - un cluster Kubernetes, un hôte Docker ou Podman, une base de données, un service ou une ressource cloud - et la ressource dont ils suivent les interrupteurs de conformité | Une personne ou une clé API |
+| `/data-security/resource-compliance` | Les référentiels d'une ressource : leurs scores pour ses magasins de données, et ce qui est désactivé pour elle | Une personne ou une clé API |
+| `/data-security/record-of-processing` | Le registre des traitements du RGPD, une ligne pour chaque magasin de données qui contient des données personnelles. Un magasin de données que OneUptime conserve pour votre sécurité a un objet `declared` : sa propre finalité, sa conservation et qui peut le lire | Une personne ou une clé API |
+| `/data-store/<id>/declared` | Ce que le registre dit d'un magasin de données que OneUptime conserve pour votre sécurité : ce qu'il contient, pourquoi, combien de temps et qui peut le lire | Une personne ou une clé API |
+| `/data-store/<id>/scan-now` | **Analyser maintenant** : échantillonne aussitôt le contenu du magasin de données | Une personne ou une clé API |
+| `/data-store/<id>/check-now` | **Contrôler maintenant** : relit la configuration du magasin de données et exécute ses contrôles | Une personne ou une clé API |
+| `/data-store-finding/<id>/scrub` | **Nettoyer** sur une détection de télémétrie | Une personne |
+| `/data-store-finding/<id>/drop-metric-impact` | Ce que ferait **Abandonner cette métrique** pour une détection dans le nom d'une métrique : combien de métriques elle abandonnerait, et les moniteurs, tableaux de bord, SLO et règles d'enregistrement qui les lisent | Une personne ou une clé API |
+| `/data-store-finding/<id>/drop-metric` | **Abandonner cette métrique** : une règle de pipeline de métriques qui abandonne définitivement les nouveaux points de données de ces métriques du service. Elle prend `{"confirmDataLoss": true}` | Une personne |
+| `/data-security-issue/<id>/explain` | **Expliquer avec l'IA** : l'analyse d'un problème par OneUptime AI, telle que **Analyser le problème** la rédige. Elle renvoie l'analyse conservée sur le problème quand rien de ce sur quoi elle repose n'a changé, sinon en rédige une nouvelle ; `{"force": true}` en rédige une nouvelle, comme **Analyser à nouveau** | Une personne |
+| `/data-security-issue/<id>/analysis` | L'analyse conservée sur le problème, telle que vous pouvez la lire. Elle ne demande jamais rien à OneUptime AI | Une personne ou une clé API |
+| `/data-security-issue/<id>/fix-with-ai` | **Corriger avec l'IA** sur un problème | Une personne |
+| `/data-store/<id>/response-actions` | Les actions de réponse que le magasin de données peut effectuer maintenant, et la raison quand il ne le peut pas | Une personne ou une clé API |
+| `/data-store/<id>/respond` | Une action de réponse sur le magasin de données, comme **Bloquer l'accès public** ou **Activer le versioning**, avec le problème depuis lequel l'action a été lancée | Une personne |
+| `/data-security-ai-proposal/<id>/approve` | **Approuver** sur une modification proposée par OneUptime AI, qui la fait avec vos propres autorisations. Prend le `expectedPlanFingerprint` de la proposition qui vous a été montrée, et refuse celle qui a changé depuis | Une personne |
+| `/data-security-ai-proposal/<id>/dismiss` | **Ignorer la proposition**, avec `{"reason": "..."}`, ajouté à la chronologie du problème | Une personne |
+| `/data-security-ai-proposal/<id>/undo` | **Annuler** sur une modification faite par OneUptime AI : elle est annulée, et le magasin de données est contrôlé à nouveau | Une personne |
+| `/security-case/<id>/exposure-assessment` | L'évaluation de l'exposition d'un dossier de sécurité, telle que vous pouvez la lire : ce que du code simple établit à partir du magasin de données qu'il concerne, et le compte rendu de OneUptime AI | Une personne ou une clé API |
+| `/security-case/<id>/exposure-assessment/assess` | **Évaluer cette exposition** : lance l'évaluation du dossier, pour le magasin de données que nomme `{"dataStoreId": "..."}` quand le dossier en concerne plusieurs | Une personne |
+| `/security-case/<id>/exposure-assessment/draft` | **Rédiger avec OneUptime AI** : OneUptime AI rédige chaque partie qu'aucune personne n'a modifiée. Rien n'est envoyé | Une personne |
+| `/security-case/<id>/exposure-assessment/edit` | Une partie dans les propres mots d'une personne, comme `{"part": "regulatorNotice", "markdown": "..."}`, qui n'est plus jamais rédigée | Une personne |
+| `/security-case/<id>/exposure-assessment/people` | Où vivent les personnes concernées par les données, comme `{"places": ["EEA", "GB"]}` ; une liste vide retire la réponse | Une personne |
+| `/security-case/<id>/exposure-assessment/held-for` | Si votre organisation détient les données pour une autre organisation, `{"forAnother": true}` ou `false` ; `null` retire la réponse | Une personne |
 
 Le [fournisseur Terraform](/docs/terraform/index) a une ressource pour chaque sorte d'enregistrement que vous créez - les magasins de données que vous ajoutez vous-même, les types de données personnalisés, les paramètres des contrôles, les paramètres de conformité, les règles de résidence, les règles de propriétaire et d'étiquettes - nommée d'après l'enregistrement, comme `oneuptime_residency_rule`.
 

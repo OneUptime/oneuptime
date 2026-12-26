@@ -180,35 +180,35 @@ Tudo o que a Segurança de dados guarda é um registro da API do OneUptime, lido
 | Proprietários, regras de proprietário e regras de rótulos | `/data-store-owner-user`, `/data-store-owner-team`, `/data-store-owner-rule`, `/data-store-label-rule` |
 | O que o OneUptime AI propõe para um problema, e por que ele agiu ou não em um | `/data-security-ai-proposal`, `/data-security-ai-decision` |
 
-Algumas respostas são calculadas no momento do pedido, em vez de armazenadas. Cada uma é um `POST`:
+Algumas respostas são calculadas no momento do pedido, em vez de armazenadas. Cada uma é um `POST`. Uma chave de API recebe o que as suas permissões e rótulos a deixam ler. O que exige uma pessoa, como aprovar uma alteração que o OneUptime AI propõe, recusa uma chave de API e diz isso.
 
-| Caminho | O que faz |
-| --- | --- |
-| `/data-security/overview` | Os números da Visão geral: repositórios por sensibilidade e categoria, problemas abertos por gravidade, os problemas de maior risco e os últimos 30 dias deles |
-| `/data-security/compliance` | A pontuação e os requisitos de cada estrutura de conformidade |
-| `/data-security/resource-scope` | Os repositórios de dados de um recurso - um cluster do Kubernetes, um host do Docker ou do Podman, um banco de dados, um serviço ou um recurso de nuvem - e de qual recurso eles seguem os interruptores de conformidade |
-| `/data-security/resource-compliance` | As estruturas de conformidade de um recurso: as pontuações delas para os repositórios dele, e o que está desativado para ele |
-| `/data-security/record-of-processing` | O registro das atividades de tratamento do RGPD, uma linha para cada repositório que guarda dados pessoais. Um repositório que o OneUptime guarda para a sua segurança tem um objeto `declared`: a sua própria finalidade e retenção, e quem pode lê-lo |
-| `/data-store/<id>/declared` | O que o registro diz de um repositório que o OneUptime guarda para a sua segurança: o que ele guarda, por quê, por quanto tempo e quem pode lê-lo |
-| `/data-store/<id>/scan-now` | **Varrer agora**: amostra o conteúdo do repositório na hora |
-| `/data-store/<id>/check-now` | **Verificar agora**: lê a configuração do repositório de novo e executa as verificações dele |
-| `/data-store-finding/<id>/scrub` | **Limpar** em uma descoberta de telemetria |
-| `/data-store-finding/<id>/drop-metric-impact` | O que **Descartar esta métrica** descartaria para uma descoberta no nome de uma métrica: quantas métricas, e os monitores, painéis, SLOs e regras de gravação que as leem |
-| `/data-store-finding/<id>/drop-metric` | **Descartar esta métrica**: uma regra de pipeline de métricas que descarta para sempre os novos pontos de dados dessas métricas do serviço. Recebe `{"confirmDataLoss": true}` |
-| `/data-security-issue/<id>/explain` | **Explicar com IA**: a análise de um problema pelo OneUptime AI, como **Analisar problema** a escreve. Ela devolve a análise guardada no problema quando nada em que se baseia mudou e, caso contrário, escreve uma nova; `{"force": true}` escreve uma nova, como **Analisar novamente** |
-| `/data-security-issue/<id>/analysis` | A análise guardada no problema, como você pode lê-la. Ela nunca pergunta ao OneUptime AI |
-| `/data-security-issue/<id>/fix-with-ai` | **Corrigir com IA** em um problema |
-| `/data-store/<id>/response-actions` | Quais ações de resposta o repositório pode receber agora, e por que não |
-| `/data-store/<id>/respond` | Uma ação de resposta no repositório, como **Bloquear acesso público** ou **Ativar o versionamento**, com o problema a partir do qual foi executada |
-| `/data-security-ai-proposal/<id>/approve` | **Aprovar** em uma mudança que o OneUptime AI propõe, que a faz com as suas próprias permissões. Recebe o `expectedPlanFingerprint` da proposta que foi mostrada a você e recusa uma que mudou desde então |
-| `/data-security-ai-proposal/<id>/dismiss` | **Dispensar proposta**, com `{"reason": "..."}`, que vai para a linha do tempo do problema |
-| `/data-security-ai-proposal/<id>/undo` | **Desfazer** em uma mudança que o OneUptime AI fez: ela é revertida, e o repositório é verificado de novo |
-| `/security-case/<id>/exposure-assessment` | A avaliação da exposição de um caso de segurança, como você pode lê-la: o que o código simples calcula sobre o repositório de que o caso trata, e o texto redigido pelo OneUptime AI |
-| `/security-case/<id>/exposure-assessment/assess` | **Avaliar esta exposição**: inicia a avaliação do caso, do repositório que `{"dataStoreId": "..."}` indica quando o caso trata de mais de um |
-| `/security-case/<id>/exposure-assessment/draft` | **Redigir com o OneUptime AI**: o OneUptime AI redige cada parte que nenhuma pessoa editou. Nada é enviado |
-| `/security-case/<id>/exposure-assessment/edit` | Uma parte nas palavras de uma pessoa, como `{"part": "regulatorNotice", "markdown": "..."}`, que nunca é redigida de novo |
-| `/security-case/<id>/exposure-assessment/people` | Onde moram os titulares dos dados, como `{"places": ["EEA", "GB"]}`; uma lista vazia desfaz a resposta |
-| `/security-case/<id>/exposure-assessment/held-for` | Se sua organização guarda os dados para outra organização, `{"forAnother": true}` ou `false`; `null` desfaz a resposta |
+| Caminho | O que faz | Quem pode chamá-lo |
+| --- | --- | --- |
+| `/data-security/overview` | Os números da Visão geral: repositórios por sensibilidade e categoria, problemas abertos por gravidade, os problemas de maior risco e os últimos 30 dias deles | Uma pessoa ou uma chave de API |
+| `/data-security/compliance` | A pontuação e os requisitos de cada estrutura de conformidade | Uma pessoa ou uma chave de API |
+| `/data-security/resource-scope` | Os repositórios de dados de um recurso - um cluster do Kubernetes, um host do Docker ou do Podman, um banco de dados, um serviço ou um recurso de nuvem - e de qual recurso eles seguem os interruptores de conformidade | Uma pessoa ou uma chave de API |
+| `/data-security/resource-compliance` | As estruturas de conformidade de um recurso: as pontuações delas para os repositórios dele, e o que está desativado para ele | Uma pessoa ou uma chave de API |
+| `/data-security/record-of-processing` | O registro das atividades de tratamento do RGPD, uma linha para cada repositório que guarda dados pessoais. Um repositório que o OneUptime guarda para a sua segurança tem um objeto `declared`: a sua própria finalidade e retenção, e quem pode lê-lo | Uma pessoa ou uma chave de API |
+| `/data-store/<id>/declared` | O que o registro diz de um repositório que o OneUptime guarda para a sua segurança: o que ele guarda, por quê, por quanto tempo e quem pode lê-lo | Uma pessoa ou uma chave de API |
+| `/data-store/<id>/scan-now` | **Varrer agora**: amostra o conteúdo do repositório na hora | Uma pessoa ou uma chave de API |
+| `/data-store/<id>/check-now` | **Verificar agora**: lê a configuração do repositório de novo e executa as verificações dele | Uma pessoa ou uma chave de API |
+| `/data-store-finding/<id>/scrub` | **Limpar** em uma descoberta de telemetria | Uma pessoa |
+| `/data-store-finding/<id>/drop-metric-impact` | O que **Descartar esta métrica** descartaria para uma descoberta no nome de uma métrica: quantas métricas, e os monitores, painéis, SLOs e regras de gravação que as leem | Uma pessoa ou uma chave de API |
+| `/data-store-finding/<id>/drop-metric` | **Descartar esta métrica**: uma regra de pipeline de métricas que descarta para sempre os novos pontos de dados dessas métricas do serviço. Recebe `{"confirmDataLoss": true}` | Uma pessoa |
+| `/data-security-issue/<id>/explain` | **Explicar com IA**: a análise de um problema pelo OneUptime AI, como **Analisar problema** a escreve. Ela devolve a análise guardada no problema quando nada em que se baseia mudou e, caso contrário, escreve uma nova; `{"force": true}` escreve uma nova, como **Analisar novamente** | Uma pessoa |
+| `/data-security-issue/<id>/analysis` | A análise guardada no problema, como você pode lê-la. Ela nunca pergunta ao OneUptime AI | Uma pessoa ou uma chave de API |
+| `/data-security-issue/<id>/fix-with-ai` | **Corrigir com IA** em um problema | Uma pessoa |
+| `/data-store/<id>/response-actions` | Quais ações de resposta o repositório pode receber agora, e por que não | Uma pessoa ou uma chave de API |
+| `/data-store/<id>/respond` | Uma ação de resposta no repositório, como **Bloquear acesso público** ou **Ativar o versionamento**, com o problema a partir do qual foi executada | Uma pessoa |
+| `/data-security-ai-proposal/<id>/approve` | **Aprovar** em uma mudança que o OneUptime AI propõe, que a faz com as suas próprias permissões. Recebe o `expectedPlanFingerprint` da proposta que foi mostrada a você e recusa uma que mudou desde então | Uma pessoa |
+| `/data-security-ai-proposal/<id>/dismiss` | **Dispensar proposta**, com `{"reason": "..."}`, que vai para a linha do tempo do problema | Uma pessoa |
+| `/data-security-ai-proposal/<id>/undo` | **Desfazer** em uma mudança que o OneUptime AI fez: ela é revertida, e o repositório é verificado de novo | Uma pessoa |
+| `/security-case/<id>/exposure-assessment` | A avaliação da exposição de um caso de segurança, como você pode lê-la: o que o código simples calcula sobre o repositório de que o caso trata, e o texto redigido pelo OneUptime AI | Uma pessoa ou uma chave de API |
+| `/security-case/<id>/exposure-assessment/assess` | **Avaliar esta exposição**: inicia a avaliação do caso, do repositório que `{"dataStoreId": "..."}` indica quando o caso trata de mais de um | Uma pessoa |
+| `/security-case/<id>/exposure-assessment/draft` | **Redigir com o OneUptime AI**: o OneUptime AI redige cada parte que nenhuma pessoa editou. Nada é enviado | Uma pessoa |
+| `/security-case/<id>/exposure-assessment/edit` | Uma parte nas palavras de uma pessoa, como `{"part": "regulatorNotice", "markdown": "..."}`, que nunca é redigida de novo | Uma pessoa |
+| `/security-case/<id>/exposure-assessment/people` | Onde moram os titulares dos dados, como `{"places": ["EEA", "GB"]}`; uma lista vazia desfaz a resposta | Uma pessoa |
+| `/security-case/<id>/exposure-assessment/held-for` | Se sua organização guarda os dados para outra organização, `{"forAnother": true}` ou `false`; `null` desfaz a resposta | Uma pessoa |
 
 O [provedor do Terraform](/docs/terraform/index) tem um recurso para cada tipo de registro que você cria - repositórios de dados que você mesmo adiciona, tipos de dados personalizados, configurações das verificações, configurações de conformidade, regras de residência, regras de proprietário e de rótulos - com o nome do registro, como `oneuptime_residency_rule`.
 

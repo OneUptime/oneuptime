@@ -437,117 +437,160 @@ pub(crate) const DO_CONNECT: CallerGuard = CallerGuard::thrown(&[
 /// What Data Security refuses a caller without the role with.
 const DATA_SECURITY_REFUSED: &str = "You do not have permission to do this in Data Security.";
 
-/// A Data Security read route: left on while Data Security is off (as Node's
-/// `permissions === READ_PERMISSIONS` does).
-macro_rules! data_security_read_route {
-    ($($permission:literal),+ $(,)?) => {
-        CallerGuard::thrown(&[
-            Check::SignedIn,
-            Check::Member,
-            Check::Permitted(
-                Permissions::Listed(&[$($permission),+]),
-                DATA_SECURITY_REFUSED,
-            ),
-        ])
-    };
-}
-
-/// A Data Security route: a signed-in member who holds one of `$list`,
-/// refused while Data Security is switched off on the server.
-macro_rules! data_security_route {
-    ($($permission:literal),+ $(,)?) => {
-        CallerGuard::thrown(&[
-            Check::SignedIn,
-            Check::ProductOn(ProductKey::DataSecurity),
-            Check::Member,
-            Check::Permitted(
-                Permissions::Listed(&[$($permission),+]),
-                DATA_SECURITY_REFUSED,
-            ),
-        ])
-    };
-}
+/// What a Data Security route that only a person may ask refuses an API key with.
+const TAKES_A_PERSON: &str =
+    "This takes a signed-in person of the project, not an API key. Do it in the dashboard.";
 
 /// `DATA_SECURITY_READ_PERMISSIONS`: who reads the stores.
-pub(crate) const DS_READ: CallerGuard = data_security_read_route!(
+const READ_STORES: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
     "SecurityMember",
     "SecurityViewer",
     "ReadDataStore",
-);
+];
 
 /// `DATA_SECURITY_OPERATE_PERMISSIONS`: who changes the stores.
-pub(crate) const DS_OPERATE: CallerGuard = data_security_route!(
+const CHANGE_STORES: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
     "SecurityMember",
     "EditDataStore",
-);
+];
 
 /// `EXPLAIN_ISSUE_PERMISSIONS`: who reads the issues.
-pub(crate) const DS_READ_ISSUES: CallerGuard = data_security_route!(
+const READ_ISSUES: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
     "SecurityMember",
     "SecurityViewer",
     "ReadDataSecurityIssue",
-);
+];
+
+/// `DROP_METRIC_PERMISSIONS`.
+const DROP_METRICS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "CreateProjectMetricPipelineRule",
+];
+
+/// A Data Security read route: left on while Data Security is off (as Node's
+/// `permissions === READ_PERMISSIONS` does).
+macro_rules! data_security_read_route {
+    ($who:expr) => {
+        CallerGuard::thrown(&[
+            Check::SignedIn,
+            $who,
+            Check::Permitted(Permissions::Listed(READ_STORES), DATA_SECURITY_REFUSED),
+        ])
+    };
+}
+
+/// A Data Security route: `$who` holds one of `$permissions`, refused while
+/// Data Security is switched off on the server.
+macro_rules! data_security_route {
+    ($who:expr, $permissions:expr) => {
+        CallerGuard::thrown(&[
+            Check::SignedIn,
+            Check::ProductOn(ProductKey::DataSecurity),
+            $who,
+            Check::Permitted(Permissions::Listed($permissions), DATA_SECURITY_REFUSED),
+        ])
+    };
+}
+
+/// A person who reads the stores.
+pub(crate) const DS_READ: CallerGuard = data_security_read_route!(Check::Person(TAKES_A_PERSON));
+
+/// A person or an API key that reads the stores.
+pub(crate) const DS_READ_BY_KEY: CallerGuard = data_security_read_route!(Check::Principal);
+
+/// A person who changes the stores.
+pub(crate) const DS_OPERATE: CallerGuard =
+    data_security_route!(Check::Person(TAKES_A_PERSON), CHANGE_STORES);
+
+/// A person or an API key that changes the stores.
+pub(crate) const DS_OPERATE_BY_KEY: CallerGuard =
+    data_security_route!(Check::Principal, CHANGE_STORES);
+
+/// A person who reads the issues.
+pub(crate) const DS_READ_ISSUES: CallerGuard =
+    data_security_route!(Check::Person(TAKES_A_PERSON), READ_ISSUES);
+
+/// A person or an API key that reads the issues.
+pub(crate) const DS_READ_ISSUES_BY_KEY: CallerGuard =
+    data_security_route!(Check::Principal, READ_ISSUES);
 
 /// `DATA_SECURITY_ISSUE_PERMISSIONS`: who works the issues.
 pub(crate) const DS_WORK_ISSUES: CallerGuard = data_security_route!(
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SecurityAdmin",
-    "SecurityMember",
-    "EditDataSecurityIssue",
+    Check::Person(TAKES_A_PERSON),
+    &[
+        "ProjectOwner",
+        "ProjectAdmin",
+        "SecurityAdmin",
+        "SecurityMember",
+        "EditDataSecurityIssue",
+    ]
 );
 
 /// `DATA_SECURITY_SCRUB_PERMISSIONS`: who may scrub a finding's data.
 pub(crate) const DS_SCRUB: CallerGuard = data_security_route!(
-    "ProjectOwner",
-    "ProjectAdmin",
-    "CreateProjectLogScrubRule",
-    "CreateProjectTraceScrubRule",
-    "CreateProjectMetricPipelineRule",
+    Check::Person(TAKES_A_PERSON),
+    &[
+        "ProjectOwner",
+        "ProjectAdmin",
+        "CreateProjectLogScrubRule",
+        "CreateProjectTraceScrubRule",
+        "CreateProjectMetricPipelineRule",
+    ]
 );
 
-/// `DROP_METRIC_PERMISSIONS`.
-pub(crate) const DS_DROP_METRIC: CallerGuard = data_security_route!(
-    "ProjectOwner",
-    "ProjectAdmin",
-    "CreateProjectMetricPipelineRule",
-);
+/// A person who drops a finding's metric.
+pub(crate) const DS_DROP_METRIC: CallerGuard =
+    data_security_route!(Check::Person(TAKES_A_PERSON), DROP_METRICS);
+
+/// A person or an API key that may drop a finding's metric, asking what that would drop.
+pub(crate) const DS_DROP_METRIC_IMPACT: CallerGuard =
+    data_security_route!(Check::Principal, DROP_METRICS);
 
 /// `OCCURRENCE_PERMISSIONS`.
 pub(crate) const DS_OCCURRENCES: CallerGuard = data_security_route!(
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SecurityAdmin",
-    "SecurityMember",
-    "ReadDataStoreFinding",
+    Check::Person(TAKES_A_PERSON),
+    &[
+        "ProjectOwner",
+        "ProjectAdmin",
+        "SecurityAdmin",
+        "SecurityMember",
+        "ReadDataStoreFinding",
+    ]
 );
 
 /// `APPLY_TO_SIMILAR_PERMISSIONS`.
 pub(crate) const DS_SIMILAR: CallerGuard = data_security_route!(
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SecurityAdmin",
-    "SecurityMember",
-    "EditDataStoreFinding",
+    Check::Person(TAKES_A_PERSON),
+    &[
+        "ProjectOwner",
+        "ProjectAdmin",
+        "SecurityAdmin",
+        "SecurityMember",
+        "EditDataStoreFinding",
+    ]
 );
 
 /// `AI_PROPOSAL_PERMISSIONS`.
 pub(crate) const DS_AI_PROPOSAL: CallerGuard = data_security_route!(
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SecurityAdmin",
-    "SecurityMember",
-    "SecurityViewer",
-    "ReadDataSecurityAiProposal",
+    Check::Person(TAKES_A_PERSON),
+    &[
+        "ProjectOwner",
+        "ProjectAdmin",
+        "SecurityAdmin",
+        "SecurityMember",
+        "SecurityViewer",
+        "ReadDataSecurityAiProposal",
+    ]
 );
 
 /// `fix-with-ai` on a Data Security issue: starts a task in Code too.
@@ -555,7 +598,7 @@ pub(crate) const DS_FIX_WITH_AI: CallerGuard = CallerGuard::thrown(&[
     Check::SignedIn,
     Check::ProductOn(ProductKey::DataSecurity),
     Check::ProductOn(ProductKey::Code),
-    Check::Member,
+    Check::Person(TAKES_A_PERSON),
     Check::Permitted(
         Permissions::Listed(&[
             "ProjectOwner",
@@ -577,7 +620,7 @@ const ISSUE_READERS: Permissions =
 pub(crate) const DS_GROUP_FIX_PLAN: CallerGuard = CallerGuard::thrown(&[
     Check::SignedIn,
     Check::ProductOn(ProductKey::DataSecurity),
-    Check::Member,
+    Check::Person(TAKES_A_PERSON),
     Check::Permitted(
         Permissions::Listed(&[
             "ProjectOwner",
@@ -600,7 +643,7 @@ pub(crate) const DS_GROUP_FIX_PLAN: CallerGuard = CallerGuard::thrown(&[
 pub(crate) const DS_GROUP_FIX: CallerGuard = CallerGuard::thrown(&[
     Check::SignedIn,
     Check::ProductOn(ProductKey::DataSecurity),
-    Check::Member,
+    Check::Person(TAKES_A_PERSON),
     Check::Permitted(
         Permissions::Listed(&[
             "ProjectOwner",
@@ -618,23 +661,30 @@ pub(crate) const DS_GROUP_FIX: CallerGuard = CallerGuard::thrown(&[
     ),
 ]);
 
-/// `EXPOSURE_ASSESSMENT_READ_PERMISSIONS`: `/security-case/:id/exposure-assessment`.
+/// `EXPOSURE_ASSESSMENT_READ_PERMISSIONS`: `/security-case/:id/exposure-assessment`, for a person
+/// or an API key.
 pub(crate) static EXPOSURE_ASSESSMENT: CallerGuard = data_security_route!(
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SecurityAdmin",
-    "SecurityMember",
-    "SecurityViewer",
-    "ReadDataStoreFinding",
+    Check::Principal,
+    &[
+        "ProjectOwner",
+        "ProjectAdmin",
+        "SecurityAdmin",
+        "SecurityMember",
+        "SecurityViewer",
+        "ReadDataStoreFinding",
+    ]
 );
 
 /// `EXPOSURE_ASSESSMENT_CHANGE_PERMISSIONS`.
 pub(crate) const DS_ASSESS_EXPOSURE: CallerGuard = data_security_route!(
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SecurityAdmin",
-    "SecurityMember",
-    "EditSecurityCase",
+    Check::Person(TAKES_A_PERSON),
+    &[
+        "ProjectOwner",
+        "ProjectAdmin",
+        "SecurityAdmin",
+        "SecurityMember",
+        "EditSecurityCase",
+    ]
 );
 
 /// `DataSecurityActionAPI`'s run: a person of the project or its API key,
@@ -646,7 +696,7 @@ pub(crate) static DATA_SECURITY_ACTION_RUN: CallerGuard =
 pub(crate) const DESCRIBE_DATA_TYPE: CallerGuard = CallerGuard::thrown(&[
     Check::SignedIn,
     Check::ProductOn(ProductKey::DataSecurity),
-    Check::Member,
+    Check::Person(TAKES_A_PERSON),
     Check::CanCreate(
         "DataSecurityCustomDataType",
         "Describing a data type takes a role that can create data types.",

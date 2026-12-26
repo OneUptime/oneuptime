@@ -15,7 +15,8 @@ use super::group_fix::{GroupFixDesk, GroupFixPart, RunGroupFixOptions};
 use super::issue_groups::{CodeFixState, IssueGroups};
 use super::telemetry::leak_fix::{plan_for_issue, TelemetryLeakFixDeps};
 use crate::security_data::{
-    DS_FIX_WITH_AI, DS_GROUP_FIX, DS_GROUP_FIX_PLAN, DS_READ_ISSUES, DS_WORK_ISSUES,
+    DS_FIX_WITH_AI, DS_GROUP_FIX, DS_GROUP_FIX_PLAN, DS_READ_ISSUES, DS_READ_ISSUES_BY_KEY,
+    DS_WORK_ISSUES,
 };
 use crate::served_route::route;
 use crate::state::PlatformDomainState;
@@ -49,7 +50,7 @@ pub(crate) fn routes() -> Router<Arc<PlatformDomainState>> {
 route!(
     /// `POST /api/data-security-issue/:id/analysis` (`DataSecurityAPI.issueAnalysis`).
     issue_analysis,
-    DS_READ_ISSUES,
+    DS_READ_ISSUES_BY_KEY,
     |call| {
         let issue_id = call.path_id(INVALID_ID_MESSAGE)?;
         let analysis = read_analysis(
