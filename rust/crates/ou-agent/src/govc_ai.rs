@@ -3,14 +3,15 @@
 //! wants, never plain http:// (the agent never sends its vCenter password unencrypted), a user
 //! name or password written into the endpoint dropped (the agent logs in with the variables
 //! only), and the AI login pair only as a whole. How it runs a command is here too; what a person
-//! can do about one that failed is in `failures`.
+//! can do about one that failed is in `failures`, and what the agent sees of its vCenter in
+//! `posture`.
 
 use crate::host_ai::vcenter_endpoint_protected_targets;
 use crate::resource_ai::{
     exec_result_from_capture, never_ran, refusal_prefix, GuardedCommand, ResourceAiConfig,
     ResourceCommandExecutionResult, PROTECTED_TARGETS_ENV,
 };
-use crate::spawn_sandbox::{self, SandboxRequest};
+use crate::spawn_sandbox::{self, SandboxCapture, SandboxRequest};
 use ou_config::EnvSource;
 use ou_resource_policy::govc::govc_inventory_name;
 use ou_resource_policy::ResourceCommandTier;
@@ -18,6 +19,9 @@ use std::path::Path;
 use std::time::Duration;
 
 mod failures;
+mod posture;
+
+pub(crate) use posture::probe_posture;
 
 /// The collector's settings, shared through the same .env.
 pub const VCENTER_ENDPOINT_ENV: &str = "VCENTER_ENDPOINT";
@@ -339,6 +343,26 @@ impl GovcSettings {
     }
 }
 
+/// Runs govc with `args` in the closed environment of these settings.
+async fn run(
+    settings: &GovcSettings,
+    binary: &str,
+    args: &[String],
+    timeout: Duration,
+) -> SandboxCapture {
+    let request = SandboxRequest {
+        binary: binary.to_string(),
+        args: args.to_vec(),
+        private_dirs: vec![GOVMOMI_HOME_DIR_NAME.to_string()],
+        timeout,
+        max_output_bytes: spawn_sandbox::MAX_OUTPUT_BYTES,
+    };
+    let captured = spawn_sandbox::capture(&request, |paths| {
+        settings.environment(paths.job.home(), paths.private_dir(GOVMOMI_HOME_DIR_NAME))
+    });
+    captured.await
+}
+
 /// Runs one command the policy allowed on vCenter, its arguments exactly as judged. When it fails
 /// and a person can do something about that, the error says what.
 pub(crate) async fn execute(
@@ -354,17 +378,7 @@ pub(crate) async fn execute(
             "{refused}: it cannot reach vCenter as configured. {problem}"
         ));
     }
-    let request = SandboxRequest {
-        binary: binary.to_string(),
-        args: guarded.args.clone(),
-        private_dirs: vec![GOVMOMI_HOME_DIR_NAME.to_string()],
-        timeout,
-        max_output_bytes: spawn_sandbox::MAX_OUTPUT_BYTES,
-    };
-    let captured = spawn_sandbox::capture(&request, |paths| {
-        settings.environment(paths.job.home(), paths.private_dir(GOVMOMI_HOME_DIR_NAME))
-    })
-    .await;
+    let captured = run(&settings, binary, &guarded.args, timeout).await;
     let is_change = guarded.tier != ResourceCommandTier::Read;
     let is_out_of_time = captured.timed_out;
     let failure = failures::GovcFailure::of(&captured.stderr);
