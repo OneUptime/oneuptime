@@ -37,7 +37,7 @@ En sond som har förlorat sin egen nätverksanslutning rapporterar inget resulta
 ## Innan du börjar
 
 - **En roll som kan skapa monitorer**: Projektägare, Projektadministratör, Projektmedlem, Monitoradministratör eller Monitormedlem, eller en anpassad roll med behörigheten Create Monitor.
-- **En sond som når webbplatsen.** Projektets standardsonder väljs för varje ny monitor. Om en brandvägg står framför webbplatsen tillåter du [OneUptime Clouds sond-IP-adresser](/docs/configuration/ip-addresses). En webbplats i ett privat nätverk behöver en [anpassad sond](/docs/probe/custom-probe) i det nätverket, som får nå privata adresser: se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access).
+- **En sond som når webbplatsen.** Projektets standardsonder väljs för varje ny monitor. Om en brandvägg står framför webbplatsen tillåter du [OneUptime Clouds sond-IP-adresser](/docs/configuration/ip-addresses). Kontrollerna bär `User-Agent` `OneUptime-Probe/<version>`, så ett botfilter kan släppa in dem på namnet `OneUptime-Probe`. Vilken klient som helst kan skicka det namnet, så gå efter adresserna där du känner till dem. En webbplats i ett privat nätverk behöver en [anpassad sond](/docs/probe/custom-probe) i det nätverket, som får nå privata adresser: se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access).
 
 ## Skapa en webbplatsmonitor
 
@@ -219,7 +219,7 @@ För att ta dig igenom en omstart slår du på **Utvärdera dessa kriterier öve
 :::details Monitorn är offline, men webbplatsen laddas i min webbläsare
 Sonden fick ett annat svar än din webbläsare. Incidentens rotorsak och **Övervakningsloggar** på monitorn visar vad sonden såg. Vanliga orsaker:
 
-- En brandvägg eller ett botfilter blockerar sonderna. Tillåt [OneUptime Clouds sond-IP-adresser](/docs/configuration/ip-addresses).
+- En brandvägg eller ett botfilter blockerar sonderna. Tillåt [OneUptime Clouds sond-IP-adresser](/docs/configuration/ip-addresses). Ett botfilter kan också släppa in kontrollerna på den `User-Agent` de bär, `OneUptime-Probe/<version>`.
 - Webbplatsen nås bara i ditt nätverk. Använd en [anpassad sond](/docs/probe/custom-probe) inuti det.
 - Certifikatet är självsignerat eller från en privat certifikatutfärdare. Slå på **Tillåt självsignerade certifikat**, eller övervaka certifikatet separat med en [SSL-certifikatmonitor](/docs/monitor/ssl-certificate-monitor).
 :::

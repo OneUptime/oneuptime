@@ -210,6 +210,7 @@ pub use ou_admin::health_actions::MigrationsRunner;
 /// Health > Processes (#14998): the `oneuptime` binary says so. And how one
 /// ends on an error ([`record_fatal_end`]).
 pub use ou_admin::process_registry::{record_this_process, FatalEnd};
+pub use ou_admin::server_setup_backups::changed_command_notice;
 
 /// Says that this server process ends on `error`, and how: its boot failed or
 /// it crashed. The record goes to the Valkey `env` names, or, without one, to

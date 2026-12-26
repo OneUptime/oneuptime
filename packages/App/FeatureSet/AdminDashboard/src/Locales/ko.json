@@ -6606,6 +6606,7 @@
   "Logs are loaded on demand. Click {{button}} to fetch every OneUptime process's recent warnings and errors, and the datastores' logs.": "로그는 요청할 때 불러옵니다. 모든 OneUptime 프로세스의 최근 경고와 오류, 데이터스토어의 로그를 가져오려면 {{button}}을(를) 클릭하세요.",
   "Backed up, as your Kubernetes backups reported.": "Kubernetes 백업이 보고한 대로 백업되었습니다.",
   "Your backups reported that the last one failed. Your backup tool says why: kubectl get backups.postgresql.cnpg.io lists the chart's CloudNativePG backups, with the error of each one that failed.": "마지막 백업이 실패했다고 백업이 보고했습니다. 이유는 백업 도구에서 확인하세요. kubectl get backups.postgresql.cnpg.io를 실행하면 차트의 CloudNativePG 백업 목록이 실패한 백업마다 오류와 함께 표시됩니다.",
+  "From OneUptime 18.8 on, your backups report with another command: in your backup jobs and in Velero's hook, change node scripts/backup-check-in.js to oneuptime backup-check-in.": "OneUptime 18.8부터 백업은 다른 명령으로 보고합니다. 백업 작업과 Velero 훅에서 node scripts/backup-check-in.js 명령을 oneuptime backup-check-in 명령으로 바꾸세요.",
   "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}, and {{fewer}}.": "글로벌 프로브 {{probe}}이(가) {{time}} 이후 보고하지 않았습니다. {{unchecked}}. 또한 {{fewer}}.",
   "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}.": "글로벌 프로브 {{probe}}이(가) {{time}} 이후 보고하지 않았습니다. {{unchecked}}.",
   "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.": "글로벌 프로브 {{probe}}이(가) {{time}} 이후 보고하지 않았습니다. {{fewer}}.",

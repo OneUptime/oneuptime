@@ -37,7 +37,7 @@ Una sonda che ha perso la propria connessione di rete non riporta alcun risultat
 ## Prima di iniziare
 
 - **Un ruolo che può creare monitor**: Proprietario del progetto, Amministratore del progetto, Membro del progetto, Amministratore dei monitor o Membro dei monitor, oppure un ruolo personalizzato con il permesso Create Monitor.
-- **Una sonda che raggiunga il sito.** Le sonde predefinite del vostro progetto vengono scelte per ogni nuovo monitor. Se un firewall protegge il sito, consentite gli [indirizzi IP delle sonde di OneUptime Cloud](/docs/configuration/ip-addresses). Un sito su una rete privata ha bisogno di una [sonda personalizzata](/docs/probe/custom-probe) in quella rete, autorizzata a raggiungere indirizzi privati: vedete [Accesso alla rete privata](/docs/self-hosted/private-network-access).
+- **Una sonda che raggiunga il sito.** Le sonde predefinite del vostro progetto vengono scelte per ogni nuovo monitor. Se un firewall protegge il sito, consentite gli [indirizzi IP delle sonde di OneUptime Cloud](/docs/configuration/ip-addresses). I controlli portano lo `User-Agent` `OneUptime-Probe/<version>`, quindi un filtro anti-bot può lasciarli passare in base al nome `OneUptime-Probe`. Qualsiasi client può inviare quel nome, quindi affidati agli indirizzi dove li conosci. Un sito su una rete privata ha bisogno di una [sonda personalizzata](/docs/probe/custom-probe) in quella rete, autorizzata a raggiungere indirizzi privati: vedete [Accesso alla rete privata](/docs/self-hosted/private-network-access).
 
 ## Creare un monitor di sito web
 
@@ -219,7 +219,7 @@ Per superare un riavvio, attivate **Valuta questo criterio su un periodo di temp
 :::details Il monitor è offline, ma il sito si carica nel mio browser
 La sonda ha ricevuto una risposta diversa da quella del vostro browser. La causa principale dell'incidente, e **Log di monitoraggio** sul monitor, mostrano cosa ha visto la sonda. Cause comuni:
 
-- Un firewall o un filtro anti-bot blocca le sonde. Consentite gli [indirizzi IP delle sonde di OneUptime Cloud](/docs/configuration/ip-addresses).
+- Un firewall o un filtro anti-bot blocca le sonde. Consentite gli [indirizzi IP delle sonde di OneUptime Cloud](/docs/configuration/ip-addresses). Un filtro anti-bot può lasciar passare i controlli anche in base allo `User-Agent` che portano, `OneUptime-Probe/<version>`.
 - Il sito è raggiungibile solo dalla vostra rete. Usate una [sonda personalizzata](/docs/probe/custom-probe) al suo interno.
 - Il certificato è autofirmato o di un'autorità privata. Attivate **Consenti certificati autofirmati**, oppure sorvegliate il certificato a parte con un [monitor certificato SSL](/docs/monitor/ssl-certificate-monitor).
 :::

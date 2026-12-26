@@ -35,7 +35,7 @@ En sonde, der har mistet sin egen netværksforbindelse, rapporterer intet result
 ## Før du starter
 
 - **En rolle, der kan oprette monitorer**: Projektejer, Projektadministrator, Projektmedlem, Monitoradministrator eller Monitormedlem eller en brugerdefineret rolle med tilladelsen Create Monitor.
-- **En sonde, der kan nå API'et.** Dit projekts standardsonder vælges for hver ny monitor. Står der en firewall foran API'et, så tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). En API på et privat netværk har brug for en [brugerdefineret sonde](/docs/probe/custom-probe) i det netværk, som må nå private adresser: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
+- **En sonde, der kan nå API'et.** Dit projekts standardsonder vælges for hver ny monitor. Står der en firewall foran API'et, så tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Tjekkene bærer `User-Agent` `OneUptime-Probe/<version>`, medmindre monitoren sætter sin egen, så et botfilter kan lukke dem ind på navnet `OneUptime-Probe`. Enhver klient kan sende det navn, så gå efter adresserne, hvor du kender dem. En API på et privat netværk har brug for en [brugerdefineret sonde](/docs/probe/custom-probe) i det netværk, som må nå private adresser: se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
 - **Legitimationsoplysninger som monitorhemmeligheder.** Har API'et brug for en nøgle eller et token, så gem det først som en [monitorhemmelighed](/docs/monitor/monitor-secrets), så monitoren kun indeholder en henvisning til den.
 
 ## Opret en API-monitor
@@ -232,7 +232,7 @@ For at komme igennem en genstart skal du slå **Evaluér disse kriterier over en
 ## Fejlfinding
 
 :::details API'et svarer på mine anmodninger, men monitoren er offline
-Sonden fik et andet svar end dig. Hændelsens grundårsag og **Overvågningslogs** på monitoren viser, hvad sonden så. Tjek, at sonden sender det, API'et forventer: metoden, headeren `Authorization`, brødteksten. En firewall eller en hastighedsbegrænser foran API'et kan også blokere sonderne: tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses).
+Sonden fik et andet svar end dig. Hændelsens grundårsag og **Overvågningslogs** på monitoren viser, hvad sonden så. Tjek, at sonden sender det, API'et forventer: metoden, headeren `Authorization`, brødteksten. En firewall eller en hastighedsbegrænser foran API'et kan også blokere sonderne: tillad [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Et botfilter kan også lukke tjekkene ind på den `User-Agent`, de bærer, `OneUptime-Probe/<version>`.
 :::
 
 :::details Monitoren sender `{{monitorSecrets.NAME}}` bogstaveligt

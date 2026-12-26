@@ -28,6 +28,7 @@ use ou_admin::admin_self_monitoring::{
 };
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
+use ou_admin::server_setup_backups::changed_command_notice;
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::{CacheBackend, DistributedLock, ValkeyCacheBackend};
@@ -1961,6 +1962,38 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
         pg_backup.as_ref().and_then(|v| v["sizeInBytes"].as_u64()),
         Some(1048576)
     );
+
+    // Kubernetes backups that last reported to a release that ran on Node.js need another
+    // command, and the migrate Job's log says which, until they report with it (#18753).
+    let told = json!({ "at": "2026-12-01T03:00:00.000Z", "succeeded": true, "sizeInBytes": null, "source": "kubernetes" });
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "backupScriptLastRun" = $1"#)
+        .bind(told)
+        .execute(&pool)
+        .await?;
+    let notice = changed_command_notice(&pool).await;
+    assert!(notice.is_some_and(|notice| notice.contains("oneuptime backup-check-in")));
+    // `oneuptime backup-check-in succeeded` and the chart's hourly report say no size.
+    let no_size = json!({ "succeeded": true, "source": "kubernetes" });
+    let no_number = json!({ "succeeded": true, "sizeInBytes": "2 GB", "source": "kubernetes" });
+    for report in [no_size, no_number] {
+        let (status, _, body) = send(
+            &router,
+            Method::POST,
+            "/api/admin/health/backup-run",
+            &[("clusterkey", "test-cluster-key")],
+            Some(report),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["succeeded"], true);
+    }
+    let kept: Value = sqlx::query_scalar(r#"SELECT "backupScriptLastRun" FROM "GlobalConfig""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(kept["source"], "kubernetes");
+    assert_eq!(kept["sizeInBytes"], Value::Null);
+    assert_eq!(kept["release"], ou_config::BUILD_VERSION);
+    assert_eq!(changed_command_notice(&pool).await, None);
 
     // 4. POST /api/admin/health/host-checks
     let (st_hc_bad, _, _) = send(

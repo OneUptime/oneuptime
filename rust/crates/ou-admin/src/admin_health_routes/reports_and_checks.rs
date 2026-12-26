@@ -387,24 +387,12 @@ pub(crate) async fn handle_post_backup_run(
         );
     };
 
-    let size_in_bytes = match parsed.get("sizeInBytes") {
-        Some(Value::Number(n)) => match n.as_u64() {
-            Some(v) => Some(v),
-            None => {
-                return bad_data(
-                    &headers,
-                    "Say how the backup went: succeeded, true or false, and the size of the dump in bytes.",
-                );
-            }
-        },
-        Some(Value::Null) | None if !succeeded => None,
-        _ => {
-            return bad_data(
-                &headers,
-                "Say how the backup went: succeeded, true or false, and the size of the dump in bytes.",
-            );
-        }
-    };
+    // A size that is not a whole number of bytes is left out, and so is any size of a run that
+    // failed (`readBackupScriptCheckIn`). A Kubernetes install's backups seldom know theirs.
+    let size_in_bytes = parsed
+        .get("sizeInBytes")
+        .and_then(Value::as_u64)
+        .filter(|_| succeeded);
 
     let finished_at = match parsed.get("finishedAt") {
         Some(Value::String(raw)) => match DateTime::parse_from_rfc3339(raw) {
@@ -453,7 +441,7 @@ pub(crate) async fn handle_post_backup_run(
         None => state.last_backup_run(),
     };
 
-    let (run_at, record) = build_backup_script_run_record(
+    let (run_at, mut record) = build_backup_script_run_record(
         &parsed,
         succeeded,
         size_in_bytes,
@@ -462,6 +450,8 @@ pub(crate) async fn handle_post_backup_run(
         previous.as_ref(),
         now,
     );
+    // The release that took it. One before 18.8.0 named none, and had another command for this (#18753).
+    record["release"] = json!(state.app_version());
 
     if is_kept_backup_run_newer(previous.as_ref(), run_at, now) {
         if let Some(prev) = previous {

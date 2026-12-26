@@ -4129,6 +4129,21 @@ async fn the_setup_checklist_says_how_the_servers_backups_stand() -> TestResult 
 
     // Ten days old: out of date.
     let ten_days_ago = before_now(&fx, chrono::Duration::days(10));
+    // Reported with the command of a release that ran on Node.js, and not since (#18753).
+    for (release, is_changed) in [(Value::Null, json!(true)), (json!("18.8.0"), Value::Null)] {
+        configure(&fx, |cfg| {
+            cfg.backup_script_last_run = Some(json!({
+                "at": ten_days_ago,
+                "succeeded": true,
+                "source": "kubernetes",
+                "release": release,
+            }));
+        })
+        .await?;
+        let row = checklist_row(&fx, "backups").await?;
+        assert_eq!(row["status"], "stale", "{row}");
+        assert_eq!(row["isBackupCommandChanged"], is_changed, "{row}");
+    }
     configure(&fx, |cfg| {
         cfg.backup_script_last_run = Some(json!({ "at": ten_days_ago, "succeeded": true }));
     })
