@@ -579,6 +579,7 @@ mod tests {
     use super::*;
     use crate::pg_governance::PgGovernanceStore;
     use ou_config::EnvSource;
+    use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
     use serde_json::json;
     use std::time::Instant;
 
@@ -797,6 +798,35 @@ mod tests {
         let starts = "Webhook host 10.0.0.1 is not allowed: ";
         assert!(refused.message.starts_with(starts), "{refused:?}");
         assert!(!refused.retryable, "{refused:?}");
+        Ok(())
+    }
+
+    /// A batch goes through the outbound proxy, and to a host in `NO_PROXY` directly. What the
+    /// proxy refused is told as that (#17553).
+    #[tokio::test]
+    async fn a_batch_is_sent_through_the_outbound_proxy() -> Result<(), TestError> {
+        if is_behind_a_proxy() {
+            let records = records_of(&node()?["rows"], 3);
+            let to = |url: &str| Export::new("webhook", json!({ "url": url }), json!({}));
+            let away = to("https://93.184.216.34/audit");
+            let refused = failure(away.destination().deliver(&records, false).await)?;
+            assert_eq!(refused.message, "Could not reach the webhook endpoint: HTTP request failed: The outbound proxy did not open a connection to 93.184.216.34:443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host. Check the URL. It is retried automatically.");
+            let near = Service::start().await?;
+            for url in ["http://93.184.216.34/audit", near.url.as_str()] {
+                let export = to(url);
+                let sent = export.destination().deliver(&records, false).await;
+                sent.map_err(|error| error.message)?;
+            }
+            assert_eq!(near.take_asked().len(), 1);
+            return Ok(());
+        }
+        let test = "audit_export::delivery::tests::a_batch_is_sent_through_the_outbound_proxy";
+        let asked = run_behind_a_proxy(test, "127.0.0.1").await?;
+        let expected = [
+            "CONNECT 93.184.216.34:443",
+            "POST http://93.184.216.34/audit",
+        ];
+        assert_eq!(asked, expected);
         Ok(())
     }
 
