@@ -42,7 +42,7 @@ use crate::cloud_ai::run::{system_now_ms, tokio_sleep, CloudSleep};
 use crate::cloud_ai::USER_AGENT_PREFIX;
 use crate::posture::RawProbe;
 use crate::resource_ai::{
-    redact_output, refusal_prefix, GuardedCommand, ResourceAiConfig,
+    await_identity, redact_output, refusal_prefix, GuardedCommand, ResourceAiConfig,
     ResourceCommandExecutionResult, XO_READ_TOKEN_ENV, XO_WRITE_TOKEN_ENV,
 };
 use executor::{
@@ -841,11 +841,6 @@ pub async fn resolve_pool_id_with(env: &EnvSource, runtime: &XoRuntime) -> Resul
     ))
 }
 
-/// How long the agent waits before asking Xen Orchestra again which pool it serves: doubling
-/// from the first wait to the last, for as long as it runs (`IDENTITY_RETRY_*_MS`).
-pub const IDENTITY_RETRY_INITIAL: Duration = Duration::from_secs(5);
-pub const IDENTITY_RETRY_MAX: Duration = Duration::from_secs(300);
-
 // ---- Posture -------------------------------------------------------------------------------
 
 /// What the agent's posture says of Xen Orchestra (`probePosture`): where it is and how the
@@ -1080,35 +1075,9 @@ pub async fn await_pool_id(
     env: &EnvSource,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Option<String> {
-    let mut wait = IDENTITY_RETRY_INITIAL;
-    let mut attempts: u32 = 1;
-    loop {
-        match resolve_pool_id(config, env).await {
-            Ok(pool) => {
-                tracing::info!(
-                    "{XCP_NG_POOL_ID_ENV} is not set; serving the XCP-ng pool \"{pool}\", the one Xen Orchestra shows {XO_READ_TOKEN_ENV} (after {attempts} attempts)."
-                );
-                return Some(pool);
-            }
-            Err(problem) => {
-                tracing::warn!(
-                    error = %problem,
-                    "{XCP_NG_POOL_ID_ENV} is not set, and the agent could not ask Xen Orchestra which pool it serves. It asks again, less and less often, until it can."
-                );
-            }
-        }
-        tokio::select! {
-            () = tokio::time::sleep(wait) => {}
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
-                    return None;
-                }
-            }
-        }
-        if *shutdown.borrow() {
-            return None;
-        }
-        attempts += 1;
-        wait = (wait * 2).min(IDENTITY_RETRY_MAX);
-    }
+    let unknown = format!("{XCP_NG_POOL_ID_ENV} is not set, and the agent could not ask Xen Orchestra which pool it serves.");
+    let ask = || resolve_pool_id(config, env);
+    let (pool, attempts) = await_identity(&unknown, shutdown, ask).await?;
+    tracing::info!("{XCP_NG_POOL_ID_ENV} is not set; serving the XCP-ng pool \"{pool}\", the one Xen Orchestra shows {XO_READ_TOKEN_ENV} (after {attempts} attempts).");
+    Some(pool)
 }

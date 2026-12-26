@@ -68,8 +68,6 @@ pub fn sha256_hex(secret: &str) -> String {
 pub const CLOUD_AI_AGENT_KEY_MAX_LENGTH: usize = 128;
 /// Required hex length of the random secret portion of a Cloud AI Agent key.
 const CLOUD_AI_AGENT_KEY_SECRET_LENGTH: usize = 64;
-/// Lifetime of a pending Cloud AI Agent key before it expires (24 hours).
-const CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_HOURS: i64 = 24;
 
 /// Successful authentication of a `ouca_<cloudAccountId>_<64-hex>` Cloud AI Agent key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +80,9 @@ pub struct CloudAiAgentAuthResult {
     pub provider: String,
     /// Cloud provider's native account identifier.
     pub account_id: String,
+    /// The SHA-256 the account keeps of the key; none for a key only this server's memory knows
+    /// ([`RunbookServerState::add_cloud_ai_agent_key`]).
+    pub key_hash: Option<String>,
 }
 
 /// Parses a `ouca_<cloudAccountId>_<64-lowercase-hex>` Cloud AI Agent key (`CloudAiAgentKey.ts`).
@@ -141,8 +142,9 @@ pub fn deterministic_resource_uuid(
 pub const DATABASE_SERVER_RESOURCE_TYPE: &str = "DatabaseServer";
 
 /// How the row of each type of resource an AI agent serves is found by what the agent calls it
-/// (Node's `findOrCreateByIdentity`): the name or identifier its telemetry reports, and a cloud
-/// account by its cloud and id.
+/// (Node's `findOrCreateByIdentity`): the name or identifier its telemetry reports. A cloud
+/// account is not among them: its agent registers for an account that is there, or not at all
+/// ([`crate::cloud_account_agent`]).
 const AGENT_RESOURCE_STATEMENTS: &[(&str, &str)] = &[
     (
         "Host",
@@ -179,18 +181,6 @@ const AGENT_RESOURCE_STATEMENTS: &[(&str, &str)] = &[
     (
         "XcpNgPool",
         r#"SELECT "_id" FROM "XcpNgPool" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND (LOWER("poolIdentifier") = LOWER($2) OR LOWER("name") = LOWER($2)) ORDER BY (LOWER("poolIdentifier") = LOWER($2)) DESC NULLS LAST, "createdAt" ASC LIMIT 1"#,
-    ),
-    (
-        "AwsAccount",
-        r#"SELECT "_id" FROM "CloudAccount" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "provider" = 'aws' AND "accountId" = $2 ORDER BY "createdAt" ASC LIMIT 1"#,
-    ),
-    (
-        "AzureSubscription",
-        r#"SELECT "_id" FROM "CloudAccount" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "provider" = 'azure' AND LOWER("accountId") = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#,
-    ),
-    (
-        "GoogleCloudProject",
-        r#"SELECT "_id" FROM "CloudAccount" WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "provider" = 'gcp' AND "accountId" = $2 ORDER BY "createdAt" ASC LIMIT 1"#,
     ),
 ];
 
@@ -1057,5 +1047,6 @@ impl PgRunbookServerState {
 
 mod agents_and_secrets;
 mod ai_agent_settings;
+mod cloud_account_agents;
 mod in_cluster_runners;
 mod runners_and_jobs;

@@ -4,7 +4,7 @@
 use super::ai_access_status::{
     build_k8s_ai_access_status_mem, build_k8s_ai_access_status_pg,
     build_resource_ai_access_status_mem, build_resource_ai_access_status_pg,
-    invalidate_k8s_agent_auth_cache, invalidate_resource_agent_auth_cache, iso_ms,
+    invalidate_k8s_agent_auth_cache, invalidate_resource_agent_auth_cache,
     notify_runner_job_pending, K8sResolvedTarget,
 };
 use super::ai_access_types::{
@@ -27,6 +27,7 @@ use ou_cache::LockLease;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_model_hooks::resource_ai_access::agent_keys::AccountAgentKeys;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -1564,30 +1565,13 @@ pub(super) async fn resource_ai_reset_agent(
             )));
         };
 
-        sqlx::query(
-            r#"UPDATE "ResourceAiAgent"
-               SET "keyHash" = NULL,
-                   "connectionStatus" = 'disconnected',
-                   "version" = "version" + 1,
-                   "updatedAt" = now()
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(agent_id)
-        .bind(pid)
-        .execute(pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?;
-
-        invalidate_resource_agent_auth_cache(&state, &agent_id.to_string()).await;
-
-        let table = kind.table_name();
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+        // The account's keys first and both at once, as a registration takes them: one on its way
+        // meanwhile finds its key revoked, or is ended by this.
         if kind.is_cloud_account() {
-            let revoked = json!({
-                "current": Value::Null,
-                "pending": [],
-                "isOwnKeyRequired": true,
-                "revokedAt": iso_ms(Utc::now()),
-            });
             sqlx::query(
                 r#"UPDATE "CloudAccount"
                    SET "aiAgentKeys" = $3,
@@ -1598,11 +1582,32 @@ pub(super) async fn resource_ai_reset_agent(
             )
             .bind(rid)
             .bind(pid)
-            .bind(revoked)
-            .execute(pool)
+            .bind(AccountAgentKeys::revoked(Utc::now()).to_stored())
+            .execute(&mut *tx)
             .await
             .map_err(|e| DomainError::Internal(e.to_string()))?;
-        } else if let Some(sql) = sql_stamp_reset_at(table) {
+        }
+        sqlx::query(
+            r#"UPDATE "ResourceAiAgent"
+               SET "keyHash" = NULL,
+                   "connectionStatus" = 'disconnected',
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(agent_id)
+        .bind(pid)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+        invalidate_resource_agent_auth_cache(&state, &agent_id.to_string()).await;
+
+        let table = kind.table_name();
+        if let Some(sql) = sql_stamp_reset_at(table) {
             sqlx::query(sql)
                 .bind(rid)
                 .bind(pid)

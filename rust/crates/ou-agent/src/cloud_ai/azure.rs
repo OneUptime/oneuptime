@@ -14,7 +14,7 @@
 //! proxy.
 
 use super::http::{
-    is_header_safe, is_platform_host, parse_json_object, read_object, read_string,
+    is_header_safe, is_platform_host, parse_json_object, read_array, read_object, read_string,
     shorten_cloud_text, CloudHttpMethod, CloudTransportError,
 };
 use super::run::{show_cloud_id, CloudApiError, CloudCommandRun, CloudError, CloudSend};
@@ -511,12 +511,47 @@ pub(crate) async fn read_subscription(
     env: &EnvSource,
     subscription_id: &str,
 ) -> Result<Subscription, CloudError> {
+    let path = format!("/subscriptions/{subscription_id}");
+    let (own_principal_id, answer) = read_as_itself(run, env, &path).await?;
+    Ok(Subscription {
+        name: read_string(answer.json.as_ref(), "displayName").map(str::to_string),
+        state: read_string(answer.json.as_ref(), "state").map(str::to_string),
+        own_principal_id,
+    })
+}
+
+/// The one subscription the agent's own identity can read (`resolveSubscription`).
+pub(super) async fn only_subscription(
+    run: &CloudCommandRun,
+    env: &EnvSource,
+) -> Result<String, CloudError> {
+    let (_, answer) = read_as_itself(run, env, "/subscriptions").await?;
+    let subscriptions = read_array(answer.json.as_ref(), "value").iter();
+    let ids: Vec<&str> = subscriptions
+        .filter_map(|one| read_string(one.as_object(), "subscriptionId"))
+        .filter(|id| !id.is_empty())
+        .collect();
+    match ids.as_slice() {
+        [id] => Ok(id.to_lowercase()),
+        ids => Err(CloudError::Failed(format!(
+            "the agent's managed identity can read {} subscriptions, so it cannot tell which one it serves. Set AZURE_SUBSCRIPTION_ID.",
+            ids.len()
+        ))),
+    }
+}
+
+/// What Azure Resource Manager says at `path`, a subscription or all of them, read with the
+/// agent's own identity, whose object id comes first.
+async fn read_as_itself(
+    run: &CloudCommandRun,
+    env: &EnvSource,
+    path: &str,
+) -> Result<(Option<String>, ArmAnswer), CloudError> {
     let token = own_token(run, env).await?;
     let identity = describe_identity(env);
     let missing = |permission: &str| {
         format!("The agent's identity ({identity}) lacks {permission} on the subscription.")
     };
-    let path = format!("/subscriptions/{subscription_id}");
     let answer = arm_request(
         run,
         &ArmClient {
@@ -526,7 +561,7 @@ pub(crate) async fn read_subscription(
         },
         ArmRequest {
             method: CloudHttpMethod::Get,
-            path: &path,
+            path,
             api_version: Some(SUBSCRIPTIONS_API_VERSION),
             query: &[],
             body: None,
@@ -534,11 +569,7 @@ pub(crate) async fn read_subscription(
         },
     )
     .await?;
-    Ok(Subscription {
-        name: read_string(answer.json.as_ref(), "displayName").map(str::to_string),
-        state: read_string(answer.json.as_ref(), "state").map(str::to_string),
-        own_principal_id: token.principal_id,
-    })
+    Ok((token.principal_id, answer))
 }
 
 /// `cloud whoami` on Azure (`AzureCloud.whoami`): the subscription, who the agent signs in as,

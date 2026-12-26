@@ -164,23 +164,12 @@ pub async fn probe_posture_with(
             ..RawProbe::default()
         };
     };
-    let settings = parse_cloud_agent_settings(env, provider);
     let account = account_id(config, provider);
-    let command = match parse_cloud_command(provider, &["cloud".to_string(), "whoami".to_string()])
-    {
-        Ok(command) => command,
+    let run = match look(provider, env, runtime) {
+        Ok(run) => run,
         Err(problem) => return could_not_check(config, env, &problem),
     };
-    // Each call within its own short budget, the look within the posture's.
-    let budget = u64::try_from(DEFAULT_PROBE_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
-    let mut run = CloudCommandRun::new(
-        runtime,
-        command,
-        settings.clone(),
-        budget.saturating_add(CLOUD_RUN_HEADROOM_MS),
-        false,
-    );
-    run.max_call_ms = CLOUD_PROBE_CALL_TIMEOUT_MS;
+    let settings = run.settings.clone();
     let mut details: Vec<(String, Value)> = vec![
         detail("cloudProvider", provider.key()),
         detail("cloudAccountId", text_or_null(&account)),
@@ -231,6 +220,25 @@ pub async fn probe_posture_with(
         details,
         protected_targets: protected_targets(config, env),
     }
+}
+
+/// The calls of one look: each within its own short budget, all within the posture's.
+pub(super) fn look(
+    provider: CloudProvider,
+    env: &EnvSource,
+    runtime: CloudRuntime,
+) -> Result<CloudCommandRun, String> {
+    let command = parse_cloud_command(provider, &["cloud".to_string(), "whoami".to_string()])?;
+    let budget = u64::try_from(DEFAULT_PROBE_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+    let mut run = CloudCommandRun::new(
+        runtime,
+        command,
+        parse_cloud_agent_settings(env, provider),
+        budget.saturating_add(CLOUD_RUN_HEADROOM_MS),
+        false,
+    );
+    run.max_call_ms = CLOUD_PROBE_CALL_TIMEOUT_MS;
+    Ok(run)
 }
 
 /// One of the posture's facts.
@@ -318,6 +326,16 @@ async fn probe_aws(
     ));
     details.push(detail("awsRegion", option_or_null(region.as_deref())));
     outcome
+}
+
+/// The account the agent's own credentials are of (`resolveAccount`).
+pub(super) async fn signed_in_account(
+    run: &CloudCommandRun,
+    env: &EnvSource,
+) -> Result<String, super::run::CloudError> {
+    detect_ecs_task(run, env).await;
+    let caller = caller_identity(run, env, "", agent_aws_region(env).as_deref()).await?;
+    Ok(caller.account)
 }
 
 /// The base credentials' identity, asked once per set of credentials (`callerIdentity`).

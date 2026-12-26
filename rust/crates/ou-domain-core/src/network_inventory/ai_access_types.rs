@@ -32,13 +32,6 @@ pub(super) const RESOURCE_AI_AGENT_AUTH_CACHE_PREFIX: &str = "resource-ai-agent:
 /// Alive window (minutes) for AI agents and Runners.
 pub(super) const AI_AGENT_ONLINE_WINDOW_MINUTES: i64 = 5;
 
-/// Lifetime of a newly minted pending Cloud AI agent key (24 hours, matching
-/// `CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_MS`).
-pub(super) const CLOUD_AI_AGENT_PENDING_KEY_LIFETIME_HOURS: i64 = 24;
-
-/// Maximum pending Cloud AI agent keys retained per account.
-pub(super) const CLOUD_AI_AGENT_MAX_PENDING_KEYS: usize = 5;
-
 /// Maximum accounts listed or keyed per AWS Organization call.
 pub(super) const CLOUD_ORGANIZATION_MAX_ACCOUNTS: usize = 500;
 

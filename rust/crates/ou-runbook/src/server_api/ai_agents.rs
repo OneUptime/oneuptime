@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::agent_posture::{stored_cluster_posture, stored_posture};
+use crate::cloud_account_agent::{CloudAgent, Refused};
 use crate::engine::RunnerConnectionStatus;
 use crate::governance::{generate_webhook_secret_key, RunnerJobResult};
 use crate::pg_store::{
@@ -18,6 +19,7 @@ use axum::{
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_model_hooks::resource_ai_access;
 use ou_model_hooks::resource_ai_access::settings::Place;
+use ou_resource_policy::cloud_catalog::CloudProvider;
 use ou_resource_policy::types::AiResourceType;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -692,15 +694,17 @@ pub(super) fn unknown_database_server(pinned: &str) -> String {
     format!("DATABASE_SERVER_ID \"{shown}\" is not a database in this project. Copy the id from the database's page in OneUptime, or unset DATABASE_SERVER_ID to register the database by its endpoint.")
 }
 
-/// The row of the resource a registering agent serves (Node's `resolveResource`): the one whose
-/// id it was given, or the one its identity names; none while OneUptime has not seen it - the
-/// agent is tied to it at a heartbeat once it has ([`PgRunbookStore::tie_agent_to_resource`]).
+/// The row of the resource a registering agent serves (Node's `resolveResource`): the one its
+/// identity names, or for a database the one whose id it was given; none while OneUptime has not
+/// seen it - the agent is tied to it at a heartbeat once it has
+/// ([`PgRunbookStore::tie_agent_to_resource`]). An id any other agent sends is not asked: where
+/// it runs decides what it serves. A cloud account's is [`cloud_account_of_agent`].
 pub(super) async fn resource_row_of_agent(
     store: &PgRunbookStore,
     project_id: Uuid,
     resource_type: &str,
     resource_identifier: &str,
-    explicit: Option<Uuid>,
+    pinned: Option<Uuid>,
 ) -> Result<Option<Uuid>, Response> {
     let failed = |error: PgRunbookStoreError| {
         tracing::error!(
@@ -715,7 +719,7 @@ pub(super) async fn resource_row_of_agent(
         )
     };
     if resource_type == DATABASE_SERVER_RESOURCE_TYPE {
-        let pinned = explicit.or_else(|| Uuid::parse_str(resource_identifier).ok());
+        let pinned = pinned.or_else(|| Uuid::parse_str(resource_identifier).ok());
         if let Some(pinned) = pinned.map(|id| id.to_string()) {
             return match store
                 .find_agent_resource(project_id, resource_type, &pinned)
@@ -734,9 +738,6 @@ pub(super) async fn resource_row_of_agent(
             };
         }
     }
-    if explicit.is_some() {
-        return Ok(explicit);
-    }
     store
         .find_agent_resource(project_id, resource_type, resource_identifier)
         .await
@@ -754,7 +755,7 @@ pub(super) async fn register_resource_ai_agent_inner(
             Ok(v) => v,
             Err(resp) => return resp,
         };
-    let (project_id, cloud_auth) = match state
+    let (project_id, own_key) = match state
         .resolve_registration_auth(&headers, RegistrationSurface::ResourceAiAgent)
         .await
     {
@@ -792,7 +793,7 @@ pub(super) async fn register_resource_ai_agent_inner(
         );
     };
     // A Cloud AI agent's key connects a Cloud AI agent, and nothing else.
-    if cloud_auth.is_some() && !parsed_type.is_cloud() {
+    if own_key.is_some() && !parsed_type.is_cloud() {
         return registration_refused(
             "resource_type_invalid",
             &format!(
@@ -803,113 +804,79 @@ pub(super) async fn register_resource_ai_agent_inner(
     }
     let resource_type = parsed_type.info().wire_name;
 
-    let resource_identifier_owned: String = match body
-        .get("resourceIdentifier")
-        .or_else(|| body.get("hostIdentifier"))
-        .or_else(|| body.get("hostName"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(ident) => ident.to_string(),
-        None => match cloud_auth.as_ref() {
-            Some(ca) => ca.account_id.clone(),
-            None => {
-                return json_error(StatusCode::BAD_REQUEST, "resourceIdentifier is required.");
-            }
-        },
+    let text = |fields: &[&str]| {
+        let sent = fields.iter().find_map(|field| body.get(*field));
+        let text = sent.and_then(Value::as_str).map(str::trim);
+        text.filter(|text| !text.is_empty())
     };
-    let resource_identifier = resource_identifier_owned.as_str();
-    let resource_name = body
-        .get("resourceName")
-        .or_else(|| body.get("hostName"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(resource_identifier)
-        .to_string();
-
-    // Determine explicit resource UUID (CloudAccount key binds to its own cloudAccountId).
-    let body_resource_id = body
-        .get("resourceId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s.trim()).ok());
-    let explicit_resource_id = if let Some(ref ca) = cloud_auth {
-        if let Some(req_rid) = body_resource_id {
-            if req_rid != ca.cloud_account_id {
-                return json_error(
-                    StatusCode::FORBIDDEN,
-                    "This Cloud AI agent key only registers its own cloud account.",
-                );
-            }
-        }
-        Some(ca.cloud_account_id)
-    } else {
-        body_resource_id
-    };
-
-    // The row of the resource the agent names, so its page shows it and what it may serve is
-    // known: a database an agent was given by its id must be the project's.
-    let explicit_resource_id = if cloud_auth.is_some() {
-        explicit_resource_id
-    } else if let Some(ref store) = state.pg_store {
-        match resource_row_of_agent(
-            store,
-            project_id,
-            resource_type,
-            resource_identifier,
-            explicit_resource_id,
-        )
-        .await
-        {
-            Ok(found) => found,
-            Err(refusal) => return refusal,
-        }
-    } else {
-        explicit_resource_id
-    };
-
-    let prev_key = body
-        .get("previousAgentKey")
-        .and_then(Value::as_str)
-        .filter(|key| !key.is_empty());
-    let version = body
-        .get("agentVersion")
-        .and_then(Value::as_str)
-        .filter(|version| !version.is_empty())
-        .map(ToOwned::to_owned);
+    let reported = text(&["resourceIdentifier", "hostIdentifier", "hostName"]);
+    let pinned = text(&["resourceId"]).and_then(|id| Uuid::parse_str(id).ok());
+    let version = text(&["agentVersion"]);
     let now = Utc::now();
 
-    // Node's ResourceAiAgentService.register: one agent per resource,
-    // re-keyed in place, so the key it held stops letting anyone in;
-    // PostgreSQL-first read + 40s silent reconnect takeover (#14471).
-    let existing = if let Some(ref store) = state.pg_store {
-        match store
-            .find_resource_ai_agent(
+    // What the agent serves, and for a cloud account the hash of the account's own key it came
+    // with. A key that only this server's memory knows names its account by itself.
+    let is_known_key = own_key.as_ref().is_none_or(|key| key.key_hash.is_some());
+    let cloud = CloudProvider::of(parsed_type).filter(|_| is_known_key);
+    let (resource_identifier, resource_id, account) = match (&state.pg_store, cloud) {
+        (Some(store), Some(cloud)) => {
+            let runs_in = reported.unwrap_or_default().to_lowercase();
+            let agent = CloudAgent {
                 project_id,
-                resource_type,
-                resource_identifier,
-                explicit_resource_id,
-            )
-            .await
-        {
-            Ok(found) => found,
-            Err(err) => {
-                tracing::error!(
-                    project_id = %project_id,
-                    resource_type = %resource_type,
-                    resource_identifier = %resource_identifier,
-                    error = %err,
-                    "failed to query existing Resource AI agent in PostgreSQL"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to load Resource AI agent registration.",
-                );
+                kind: parsed_type,
+                cloud,
+                runs_in: &runs_in,
+                meant_for: own_key.as_ref().map(|key| key.cloud_account_id).or(pinned),
+                has_own_key: own_key.is_some(),
+                version,
+            };
+            match cloud_account_of_agent(store, &agent).await {
+                Ok((id, identifier)) => (identifier, Some(id), Some(id)),
+                Err(refusal) => return refusal,
             }
         }
-    } else {
-        state
+        (store, _) => {
+            let Some(reported) = reported else {
+                return json_error(StatusCode::BAD_REQUEST, "resourceIdentifier is required.");
+            };
+            let row = match (&own_key, store) {
+                (Some(key), _) => Ok(Some(key.cloud_account_id)),
+                (None, None) => Ok(pinned),
+                (None, Some(store)) => {
+                    resource_row_of_agent(store, project_id, resource_type, reported, pinned).await
+                }
+            };
+            match row {
+                Ok(row) => (reported.to_string(), row, None),
+                Err(refusal) => return refusal,
+            }
+        }
+    };
+    let resource_name = text(&["resourceName", "hostName"])
+        .unwrap_or(&resource_identifier)
+        .to_string();
+
+    // Node's ResourceAiAgentService.register: one agent per resource, re-keyed in place, so the
+    // key it held stops letting anyone in; PostgreSQL-first read + 40s silent reconnect takeover
+    // (#14471).
+    let existing = match &state.pg_store {
+        Some(store) => {
+            let found = store
+                .find_resource_ai_agent(
+                    project_id,
+                    resource_type,
+                    &resource_identifier,
+                    resource_id,
+                )
+                .await;
+            match found {
+                Ok(found) => found,
+                Err(error) => {
+                    return storage_failed(&error, "Failed to load Resource AI agent registration.")
+                }
+            }
+        }
+        None => state
             .resource_ai_agents
             .read()
             .values()
@@ -918,120 +885,123 @@ pub(super) async fn register_resource_ai_agent_inner(
                     && a.resource_type == resource_type
                     && a.resource_identifier == resource_identifier
             })
-            .cloned()
+            .cloned(),
     };
-    if let Some(mut ex) = existing {
-        let continuity = prev_key.is_some_and(|pk| PgRunbookStore::verify_agent_key(pk, &ex.key));
-        let silent_takeover = is_silent_takeover_allowed(ex.last_alive, now);
-        if ex.connection_status == RunnerConnectionStatus::Connected
-            && !continuity
-            && !silent_takeover
-        {
-            return json_error_with_retry_after(
-                StatusCode::FORBIDDEN,
-                json!({
-                    "message": format!(
-                        "Another resource AI agent for the {resource_type} \"{resource_identifier}\" is online. If it is the one this agent replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for {AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS} seconds (a container that was removed with rm -f, killed or crashed); the agent retries on its own. If it lasts, make sure only one resource AI agent is installed for \"{resource_identifier}\"."
-                    ),
-                    "reason": "previous_instance_online",
-                    "retryAfterSeconds": REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
-                }),
-                REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
-            );
-        }
-        let agent_key = generate_webhook_secret_key();
-        ex.key = sha256_hex(&agent_key);
-        ex.resource_identifier = resource_identifier.to_string();
-        ex.resource_name = resource_name.clone();
-        ex.connection_status = RunnerConnectionStatus::Connected;
-        ex.last_alive = Some(now);
-        if version.is_some() {
-            ex.version = version;
-        }
-        let resource_id = if let Some(ref store) = state.pg_store {
-            match store
-                .upsert_resource_ai_agent(&ex, &agent_key, explicit_resource_id)
-                .await
+    let is_first = existing.is_none();
+    let named = format!("{resource_type} \"{resource_identifier}\"");
+    let mut agent = match existing {
+        Some(agent) => {
+            let previous_key = body.get("previousAgentKey").and_then(Value::as_str);
+            let continuity =
+                previous_key.is_some_and(|key| PgRunbookStore::verify_agent_key(key, &agent.key));
+            if agent.connection_status == RunnerConnectionStatus::Connected
+                && !continuity
+                && !is_silent_takeover_allowed(agent.last_alive, now)
             {
-                Ok(rid) => rid,
-                Err(err) => {
-                    tracing::error!(
-                        agent_id = %ex.id,
-                        project_id = %project_id,
-                        resource_type = %resource_type,
-                        resource_identifier = %resource_identifier,
-                        error = %err,
-                        "failed to persist rotated Resource AI agent key in PostgreSQL"
-                    );
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to save Resource AI agent registration.",
-                    );
+                return previous_agent_online(&named, &resource_identifier);
+            }
+            agent
+        }
+        None => {
+            if let Some(store) = &state.pg_store {
+                let may_be_created =
+                    assert_agent_may_be_created(store, AiAgentTable::Resource, project_id, &named);
+                if let Err(refusal) = may_be_created.await {
+                    return refusal;
                 }
             }
-        } else {
-            explicit_resource_id.unwrap_or_else(|| {
-                deterministic_resource_uuid(project_id, resource_type, resource_identifier)
-            })
-        };
-        state.upsert_resource_ai_agent(ex.clone());
-        let reported = body.get("posture").unwrap_or(&Value::Null);
-        take_resource_agent_report(&state, &ex, Some(reported), false).await;
-        return resource_ai_agent_identity(ex.id, &agent_key, resource_id, &resource_name);
-    }
-
-    if let Some(ref store) = state.pg_store {
-        let named = format!("{resource_type} \"{resource_identifier}\"");
-        if let Err(refusal) =
-            assert_agent_may_be_created(store, AiAgentTable::Resource, project_id, &named).await
-        {
-            return refusal;
-        }
-    }
-    let agent_id = Uuid::new_v4();
-    let agent_key = generate_webhook_secret_key();
-    let created = RegisteredResourceAiAgent {
-        id: agent_id,
-        project_id,
-        resource_type: resource_type.to_string(),
-        resource_identifier: resource_identifier.to_string(),
-        resource_name: resource_name.clone(),
-        key: sha256_hex(&agent_key),
-        connection_status: RunnerConnectionStatus::Connected,
-        last_alive: Some(now),
-        version,
-    };
-    let resource_id = if let Some(ref store) = state.pg_store {
-        match store
-            .upsert_resource_ai_agent(&created, &agent_key, explicit_resource_id)
-            .await
-        {
-            Ok(rid) => rid,
-            Err(err) => {
-                tracing::error!(
-                    agent_id = %agent_id,
-                    project_id = %project_id,
-                    resource_type = %resource_type,
-                    resource_identifier = %resource_identifier,
-                    error = %err,
-                    "failed to persist new Resource AI agent in PostgreSQL"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to save Resource AI agent registration.",
-                );
+            RegisteredResourceAiAgent {
+                id: Uuid::new_v4(),
+                project_id,
+                resource_type: resource_type.to_string(),
+                resource_identifier: String::new(),
+                resource_name: String::new(),
+                key: String::new(),
+                connection_status: RunnerConnectionStatus::Connected,
+                last_alive: None,
+                version: None,
             }
         }
-    } else {
-        explicit_resource_id.unwrap_or_else(|| {
-            deterministic_resource_uuid(project_id, resource_type, resource_identifier)
-        })
     };
-    state.upsert_resource_ai_agent(created.clone());
+    let agent_key = generate_webhook_secret_key();
+    agent.key = sha256_hex(&agent_key);
+    agent.resource_identifier = resource_identifier;
+    agent.resource_name = resource_name;
+    agent.connection_status = RunnerConnectionStatus::Connected;
+    agent.last_alive = Some(now);
+    agent.version = version.map(ToOwned::to_owned).or(agent.version);
+
+    let own_key = own_key.and_then(|key| key.key_hash);
+    let saved = match (&state.pg_store, account) {
+        (Some(store), Some(account)) => {
+            let saved = store.save_cloud_agent(&agent, account, own_key.as_deref(), now);
+            match saved.await {
+                Ok(true) => Ok(account),
+                // Its key was replaced or revoked while it registered, or one was asked for.
+                Ok(false) if own_key.is_some() => {
+                    return json_error(StatusCode::UNAUTHORIZED, CLOUD_AI_AGENT_KEY_REFUSED_MESSAGE)
+                }
+                Ok(false) => {
+                    let refused = Refused::own_key_required(account);
+                    return registration_refused(refused.reason, &refused.message);
+                }
+                Err(error) => Err(error),
+            }
+        }
+        (Some(store), None) => {
+            store
+                .upsert_resource_ai_agent(&agent, &agent_key, resource_id)
+                .await
+        }
+        (None, _) => Ok(resource_id.unwrap_or_else(|| {
+            deterministic_resource_uuid(project_id, resource_type, &agent.resource_identifier)
+        })),
+    };
+    let resource_id = match saved {
+        Ok(resource_id) => resource_id,
+        Err(error) => {
+            return storage_failed(&error, "Failed to save Resource AI agent registration.")
+        }
+    };
+    state.upsert_resource_ai_agent(agent.clone());
     // A registration that says nothing of itself keeps a posture that allows nothing.
-    let reported = body.get("posture").unwrap_or(&Value::Null);
-    take_resource_agent_report(&state, &created, Some(reported), true).await;
-    resource_ai_agent_identity(agent_id, &agent_key, resource_id, &resource_name)
+    let posture = body.get("posture").unwrap_or(&Value::Null);
+    take_resource_agent_report(&state, &agent, Some(posture), is_first).await;
+    resource_ai_agent_identity(agent.id, &agent_key, resource_id, &agent.resource_name)
+}
+
+/// The id of the cloud account `agent` connects, and the id its cloud gives it; or the refusal,
+/// which the account the agent was meant for keeps.
+async fn cloud_account_of_agent(
+    store: &PgRunbookStore,
+    agent: &CloudAgent<'_>,
+) -> Result<(Uuid, String), Response> {
+    let accounts = store
+        .accounts_of_cloud_agent(agent)
+        .await
+        .map_err(|error| {
+            storage_failed(&error, "Failed to load the resource this AI agent serves.")
+        })?;
+    match agent.account(&accounts) {
+        Ok(account) => Ok((account.id, account.account_id.clone())),
+        Err(refused) => {
+            store.note_refused_cloud_agent(agent, &refused).await;
+            Err(registration_refused(refused.reason, &refused.message))
+        }
+    }
+}
+
+/// What an agent is told while another one of its resource `named` is online.
+fn previous_agent_online(named: &str, resource_identifier: &str) -> Response {
+    json_error_with_retry_after(
+        StatusCode::FORBIDDEN,
+        json!({
+            "message": format!("Another resource AI agent for the {named} is online. If it is the one this agent replaces, this agent takes its place as soon as it signs off, or once it has sent nothing for {AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS} seconds (a container that was removed with rm -f, killed or crashed); the agent retries on its own. If it lasts, make sure only one resource AI agent is installed for \"{resource_identifier}\"."),
+            "reason": "previous_instance_online",
+            "retryAfterSeconds": REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+        }),
+        REGISTRATION_REFUSAL_RETRY_AFTER_SECS,
+    )
 }
 
 pub(super) fn resource_ai_agent_identity(
