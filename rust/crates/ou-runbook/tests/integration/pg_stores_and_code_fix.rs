@@ -1837,9 +1837,14 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
     let k8s_cluster_uuid =
         Uuid::parse_str(k8s_reg["clusterId"].as_str().ok_or("no clusterId UUID")?)?;
 
-    // Verify Postgres-first + 40s silent takeover even when in-memory cache still holds fresh timestamp.
+    // Verify Postgres-first + 40s silent takeover even when in-memory cache still holds fresh timestamp:
+    // the agent answered nothing since another one was refused its place.
     sqlx::query(
-        r#"UPDATE "KubernetesAiAgent" SET "lastAliveAt" = NOW() - INTERVAL '60 seconds' WHERE "_id" = $1"#,
+        r#"UPDATE "KubernetesAiAgent"
+           SET "lastAliveAt" = NOW() - INTERVAL '60 seconds',
+               "lastRefusedRegistrationAt" = NOW() - INTERVAL '45 seconds',
+               "lastRefusedRegistrationReason" = 'previous_instance_online'
+           WHERE "_id" = $1"#,
     )
     .bind(k8s_agent_id)
     .execute(&pool)
