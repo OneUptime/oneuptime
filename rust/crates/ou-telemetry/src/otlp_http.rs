@@ -84,7 +84,7 @@ use crate::service_resolution::{
     ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver, RUM_APPLICATION_ENTITY_TYPE,
     SERVICE_ENTITY_TYPE,
 };
-pub(super) use crate::span_repair::apply_span_repairs;
+pub(super) use crate::span_repair::{apply_span_repairs, is_openstack_span, repair_request};
 pub(super) use crate::special_logs::{
     apply_special_log_parsers, is_openstack_log_record, K8sSnapshotDedupCache,
 };

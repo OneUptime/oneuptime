@@ -233,9 +233,8 @@ pub use service_resolution::{
 pub use span_repair::{
     apply_obi_span_semantics, apply_span_repairs, build_session_trace_state_member,
     is_obi_node_inspector_span, is_obi_span, normalize_obi_receiving_side_messaging_span_kind,
-    parse_session_trace_state, repair_openstack_span, ParsedSessionTraceState, SessionTraceState,
-    MAX_TRACE_STATE_LENGTH, MAX_TRACE_STATE_MEMBERS, OSLO_MESSAGING_SCOPE_NAME,
-    OSLO_MIDDLEWARE_SCOPE_NAME, OSPROFILER_DRIVER_SCOPE_NAME, SESSION_TRACE_STATE_KEY,
+    parse_session_trace_state, repair_request, ParsedSessionTraceState, SessionTraceState,
+    MAX_TRACE_STATE_LENGTH, MAX_TRACE_STATE_MEMBERS, SESSION_TRACE_STATE_KEY,
 };
 pub use special_logs::{
     any_value_to_otlp_json, apply_special_log_parsers, is_genai_json_text_attribute,

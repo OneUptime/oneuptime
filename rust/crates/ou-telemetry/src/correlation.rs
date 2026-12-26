@@ -5,6 +5,7 @@
 //! `MessagingEntityKeys.ts` and `OpenStackTraceEntityKeys.ts` byte-for-byte.
 
 use crate::otlp_codec::{MetricItemV3, SpanItemV3};
+use crate::span_repair::OPENSTACK_PART_ATTRIBUTES;
 use ou_config::js::trim as js_trim;
 use ou_databases::endpoint::{instance_name as database_instance_name, CallerContext};
 use ou_databases::resolver::{
@@ -537,25 +538,14 @@ fn is_js_space(character: char) -> bool {
 // 3. OpenStackTraceEntityKeys
 // ============================================================================
 
-/// Mapping of OpenStack OSProfiler span attribute keys to resource kind slugs.
-const OPENSTACK_RESOURCE_ATTRS: &[(&str, &str)] = &[
-    ("openstack.instance.id", "instance"),
-    ("openstack.volume.id", "volume"),
-    ("openstack.network.id", "network"),
-    ("openstack.router.id", "router"),
-    ("openstack.port.id", "port"),
-    ("openstack.image.id", "image"),
-    ("openstack.snapshot.id", "snapshot"),
-    ("openstack.subnet.id", "subnet"),
-];
-
 fn non_empty_attr<'a>(attrs: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
     let text = js_trim(attrs.get(key)?);
     (!text.is_empty()).then_some(text)
 }
 
-/// Per-request OpenStack trace entity key extractor for spans carrying
-/// `openstack.cloud.name` (or `resource.openstack.cloud.name`).
+/// The keys of the parts of an OpenStack cloud that its spans name, for the pages of an instance,
+/// a volume or a network to find them by. Only the resource of a span says which cloud it is of,
+/// and the span of an agent that names none has no key.
 #[derive(Debug)]
 pub struct OpenStackTraceEntityKeys {
     project_id: String,
@@ -573,17 +563,15 @@ impl OpenStackTraceEntityKeys {
         }
     }
 
-    /// Appends `openstack.resource` keys to a span row; returns count of keys added.
+    /// Appends the keys to a span of an OpenStack cloud's, as it is stored; returns how many.
     pub fn append_to_span(&mut self, span: &mut SpanItemV3) -> usize {
-        let Some(cloud_name) = non_empty_attr(&span.attributes, "openstack.cloud.name")
-            .or_else(|| non_empty_attr(&span.attributes, "resource.openstack.cloud.name"))
-            .map(ToString::to_string)
-        else {
+        let cloud_name = non_empty_attr(&span.attributes, "resource.openstack.cloud.name");
+        let Some(cloud_name) = cloud_name.map(ToString::to_string) else {
             return 0;
         };
 
         let mut to_add = Vec::new();
-        for &(attr_key, kind) in OPENSTACK_RESOURCE_ATTRS {
+        for (kind, attr_key) in OPENSTACK_PART_ATTRIBUTES {
             if let Some(id) = non_empty_attr(&span.attributes, attr_key) {
                 if !is_scrubbed_or_loopback(id) {
                     let memo_key = (cloud_name.clone(), kind.to_string(), id.to_string());
