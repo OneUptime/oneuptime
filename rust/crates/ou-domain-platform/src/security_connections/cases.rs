@@ -4,13 +4,14 @@
 //! most severe first. Sign-ins and other events stay events. Every alert, whatever its severity,
 //! adds to the risk of the user and host it names.
 //!
-//! An alert is put in the line for its case ([`put_in_line`]) before its event is stored, and the
-//! cases are opened after that ([`open_cases`]): an alert that is stored is brought by no later
-//! poll, and is no longer lost when the server stops in between (#18795).
+//! An alert is put in the line for its case ([`put_in_line`]) and its risk is written
+//! ([`note_risk`]) before its event is stored, and the cases are opened after that
+//! ([`open_cases`]): an alert that is stored is brought by no later poll, and is no longer lost
+//! when the server stops in between (#18795, #19185).
 
 use super::connection::Connection;
 use super::SecurityConnections;
-use crate::security_entity_risk::recorder::EntityRisk;
+use crate::security_entity_risk::recorder::{EntityRisk, NotedRisk};
 use crate::security_signals::imported_alerts::{
     case_minimum_severity, imported_alert_risk, imported_alert_signal, is_at_least_severity,
     risk_of_alerts, severity_rank, AlertSource, IMPORTED_ALERT_CLASS_UIDS,
@@ -36,7 +37,8 @@ pub(super) fn line_of<'a>(
     ThreatLine::of(&runs.deps, connection.project_id, source)
 }
 
-fn is_alert(event: &NormalizedEvent) -> bool {
+/// Whether `event` is what a product calls an alert.
+pub(super) fn is_alert(event: &NormalizedEvent) -> bool {
     IMPORTED_ALERT_CLASS_UIDS.contains(&event.class_uid)
 }
 
@@ -75,21 +77,16 @@ pub(super) async fn put_in_line(
     line.add(threats).await
 }
 
-/// Opens the cases of the alerts in `line`, and records the risk that `events` add, now that they
-/// are stored. What cannot be opened now opens later, and never fails the poll.
+/// Opens the cases of the alerts in `line`, and those that the `risk` they added raises, now that
+/// they are stored. What cannot be opened now opens later, and never fails the poll.
 pub(super) async fn open_cases(
     runs: &SecurityConnections,
     line: &mut ThreatLine<'_>,
-    connection: &Connection,
-    definition: &ConnectorDefinition,
-    events: &[NormalizedEvent],
+    risk: NotedRisk,
 ) {
     line.open_cases(Instant::now() + LONGEST_RUN).await;
-    // After the cases, so a risk that reaches the threshold joins theirs: every finding of the
-    // batch, as Node's `recordRisk` reads them, once it holds an alert.
-    if events.iter().any(is_alert) {
-        record_risk(runs, connection, definition, events).await;
-    }
+    // After theirs, so that a risk that reaches the threshold joins them.
+    EntityRisk::new(runs.deps.clone()).raise(risk).await;
 }
 
 fn source_of<'a>(
@@ -125,14 +122,15 @@ fn is_from_before(
 
 /// Every finding of `events`, at any severity, adds to the risk of the user, host and workload it
 /// names (`recordRisk`, `riskFindingsForImportedAlerts`): the product judged it, and one below the
-/// connection's Open Cases From still says something about who it names. Never fails: what cannot
-/// be recorded is logged.
-pub async fn record_risk(
+/// connection's Open Cases From still says something about who it names. Written before `events`
+/// are stored; one whose storing fails comes again, and counts once. Never fails: what cannot be
+/// written is logged.
+pub(super) async fn note_risk(
     runs: &SecurityConnections,
     connection: &Connection,
     definition: &ConnectorDefinition,
     events: &[NormalizedEvent],
-) {
+) -> NotedRisk {
     let source = source_of(connection, definition);
     let findings: Vec<&NormalizedEvent> = events
         .iter()
@@ -142,5 +140,5 @@ pub async fn record_risk(
         imported_alert_risk(source, event)
     });
     // One call, as Node's recordRisk made it: the project's risk under its lock once.
-    EntityRisk::new(runs.deps.clone()).record(findings).await;
+    EntityRisk::new(runs.deps.clone()).note(findings).await
 }

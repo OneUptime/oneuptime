@@ -29,6 +29,7 @@ use super::connection::Connection;
 use super::crowdsec_own_address::signals_of_bans;
 use super::poller::{insert_at_once, new_events_of, NewEvents};
 use super::SecurityConnections;
+use crate::security_entity_risk::recorder::NotedRisk;
 use ou_security::connector_normalizers::{crowdsec, neuvector};
 use ou_security::event_normalizer::SecurityEventFormat;
 use ou_security::normalized_event::NormalizedEvent;
@@ -241,23 +242,27 @@ impl SecurityConnections {
         }
         // Judged by the project's real-time rules a few seconds from now, once they can be read.
         real_time::screen(&self.deps.pool, project_id, &rows).await?;
+        let mut risk = NotedRisk::default();
+        if connection.is_enabled {
+            if detections.iter().any(cases::is_alert) {
+                risk = cases::note_risk(self, &connection, definition, &detections).await;
+            }
+            // Vulnerability and compliance findings (a NeuVector CVE scan report) open no case of
+            // their own, but add to the risk of what they are about, so CVE risk combines with
+            // runtime detections (`RISK_ONLY_FINDING_CLASS_UIDS`).
+            let risk_only: Vec<NormalizedEvent> = fresh
+                .iter()
+                .filter(|event| {
+                    [2002, 2003].contains(&event.class_uid) && !is_detection_of(provider, event)
+                })
+                .cloned()
+                .collect();
+            risk = risk.and(cases::note_risk(self, &connection, definition, &risk_only).await);
+        }
         insert_at_once(clickhouse, &rows).await?;
 
         if connection.is_enabled {
-            cases::open_cases(self, &mut line, &connection, definition, &detections).await;
-        }
-        // Vulnerability and compliance findings (a NeuVector CVE scan report) open no case of their
-        // own, but add to the risk of what they are about, so CVE risk combines with runtime
-        // detections (`RISK_ONLY_FINDING_CLASS_UIDS`).
-        let risk_only: Vec<NormalizedEvent> = fresh
-            .iter()
-            .filter(|event| {
-                [2002, 2003].contains(&event.class_uid) && !is_detection_of(provider, event)
-            })
-            .cloned()
-            .collect();
-        if !risk_only.is_empty() && connection.is_enabled {
-            cases::record_risk(self, &connection, definition, &risk_only).await;
+            cases::open_cases(self, &mut line, risk).await;
         }
 
         // When the last of them arrived; the alerts are kept whether or not it can be noted.
