@@ -317,6 +317,13 @@ fn sla_status_str(status: IncidentSlaStatus) -> &'static str {
     }
 }
 
+/// How old a missed resolution deadline may be for an SLA whose response was late as well.
+///
+/// The versions before this one looked no more at such an SLA, so an installation can hold
+/// incidents whose deadline passed weeks before its update. They show it; their owners are not
+/// called about all of them in the update's first minute.
+const LATE_RESOLUTION_IS_NEWS_FOR: ChronoDuration = ChronoDuration::hours(24);
+
 /// Moves an SLA on from the status it was read in, and queues the notice of the deadline it
 /// `missed` in the same transaction: the incident shows it at once, and its owners are told
 /// whatever happens to the server next. `false` when another run was first, or it was resolved.
@@ -464,7 +471,11 @@ pub async fn check_sla_breaches(
 
                 // Each breach is told of, as Node's job told of it: the response deadline's, then
                 // the resolution deadline's (`sendBreachNotification`).
-                let missed = check.breach_type.map(|breach_type| {
+                let is_old_news = sla_rec.status == IncidentSlaStatus::ResponseBreached
+                    && resolution_deadline
+                        .is_some_and(|deadline| now - deadline > LATE_RESOLUTION_IS_NEWS_FOR);
+                let to_tell = check.breach_type.filter(|_| !is_old_news);
+                let missed = to_tell.map(|breach_type| {
                     let (breach_type, deadline) = match breach_type {
                         IncidentSlaBreachType::Response => {
                             (SlaBreachType::Response, response_deadline)
