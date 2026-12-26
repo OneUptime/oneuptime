@@ -147,6 +147,7 @@ fn pure_code_reads_helpers_cover_errors_frames_lists_and_range_caps() {
         hosted_at: crate::change_code::CodeRepositoryType::Git,
         repository_url: None,
         main_branch_name: None,
+        description: None,
         github_app_installation_id: None,
     };
     assert!(

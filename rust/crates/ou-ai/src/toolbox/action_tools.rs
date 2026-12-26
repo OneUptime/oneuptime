@@ -9,8 +9,7 @@ use crate::evidence_for_viewer::resource_table;
 use crate::judged_command::JudgedCommand;
 use crate::setup_actions::words::Sentence;
 use chrono::{Duration as ChronoDuration, Utc};
-use ou_db_pg::{find_table, DbError};
-use ou_schema_ir::PgTableDescriptor;
+use ou_db_pg::DbError;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
@@ -37,11 +36,6 @@ pub(crate) fn ai_resource_type_table(resource_type: &str) -> Option<&'static str
         });
     }
     resource_table(resource_type)
-}
-
-/// Looks up a PostgreSQL table descriptor from the generated schema IR.
-pub(super) fn pg_table(name: &'static str) -> Result<&'static PgTableDescriptor, String> {
-    find_table(name).ok_or_else(|| format!("Unknown database table '{name}'."))
 }
 
 /// Formats a `DbError` cleanly without losing authorization or validation reasons.

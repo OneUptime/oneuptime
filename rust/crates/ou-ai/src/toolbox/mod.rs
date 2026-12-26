@@ -12,7 +12,6 @@ mod executor;
 mod find_dashboard_page;
 mod metadata;
 mod pg_ops_reads;
-mod pg_security_and_data_reads;
 mod pg_tools;
 mod pg_viewer_reads;
 mod profile_tools;

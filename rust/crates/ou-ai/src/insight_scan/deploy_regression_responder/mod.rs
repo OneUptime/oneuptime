@@ -315,6 +315,7 @@ impl LoadedRepository {
             hosted_at: self.provider(),
             repository_url: self.repository_url.clone(),
             main_branch_name: self.main_branch_name.clone(),
+            description: None,
             github_app_installation_id: self.github_app_installation_id.clone(),
         }
     }

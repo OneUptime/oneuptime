@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 
 use ou_ai::playbook_steps_in_words;
+use ou_ai::read_widgets::{Column, ReadCard, ReadWidget, Shown};
+use ou_ai::setup_actions::words::{list, term, text as said, PluralTemplate, Sentence};
 use ou_db_pg::PgRow;
 use ou_model_hooks::state_order::{
     reached_built_in, to_state_list_row, StateListRow, SECURITY_CASE_STATUS,
@@ -17,6 +19,7 @@ use super::super::read::{
     any_of, contains, moment_text, object, part, plain, text, value_of, Page, Reader,
 };
 use super::super::serialize::{serialize_rows, Row, Serialized, KEEP_OBSERVABLES};
+use super::super::shown::{cells_with, counted, figure, named};
 use super::super::ToolOutput;
 use crate::caller::parse_node_uuid;
 
@@ -26,6 +29,32 @@ const MAX_DETECTIONS: u32 = 20;
 const MOST_VALUES: u32 = 200;
 /// The mark of the status that closes a case, whatever the project calls it.
 const CLOSED: &str = "isClosedStatus";
+/// How many detections a case has (`AI_TOOL_CITATION_PLURALS.detections`).
+const DETECTIONS: PluralTemplate = PluralTemplate {
+    one: "{{count}} detection",
+    other: "{{count}} detections",
+};
+/// What OneUptime AI makes of a case, as its page says it (`AI_READ_SECURITY_VERDICTS`).
+const AI_VERDICTS: [(&str, &str); 4] = [
+    ("Likely Malicious", "Likely Malicious"),
+    ("Likely Benign", "Likely Benign"),
+    ("Likely False Positive", "Likely False Positive"),
+    ("Inconclusive", "Inconclusive"),
+];
+/// What a case can be about (`SecurityEntityType`), the last for what is none of the others.
+const ENTITY_KINDS: [&str; 10] = [
+    "User",
+    "Host",
+    "IP Address",
+    "Domain",
+    "URL",
+    "File Hash",
+    "Process",
+    "Data Store",
+    "Container",
+    OTHER_KIND,
+];
+const OTHER_KIND: &str = "Other";
 
 /// Which cases a list is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,12 +88,29 @@ impl Which {
                 ToolError::bad_data(format!("status must be one of: {words}."))
             })
     }
+
+    /// The list as it is cited: `count` of them, all about `entity` when one is asked about.
+    fn label(self, entity: Option<&str>, count: u64) -> Sentence {
+        let mut values = vec![("count", figure(count))];
+        values.extend(entity.map(|entity| ("entity", said(entity))));
+        let template = match (self, entity.is_some()) {
+            (Self::Open, false) => "Security cases (open) - {{count}} found",
+            (Self::Open, true) => "Security cases (open, about {{entity}}) - {{count}} found",
+            (Self::Closed, false) => "Security cases (closed) - {{count}} found",
+            (Self::Closed, true) => "Security cases (closed, about {{entity}}) - {{count}} found",
+            (Self::All, false) => "Security cases (all) - {{count}} found",
+            (Self::All, true) => "Security cases (all, about {{entity}}) - {{count}} found",
+        };
+        Sentence::of(template, values)
+    }
 }
 
 /// What the project calls the statuses and priorities of its cases, and which statuses close one.
 /// Read as OneUptime itself: a case says both on its page to everybody who may read it.
 struct CaseValues {
     statuses: Vec<StateListRow>,
+    /// Each status's own colour, by its id.
+    colors: HashMap<String, String>,
     priorities: HashMap<String, String>,
 }
 
@@ -72,7 +118,7 @@ impl CaseValues {
     async fn of_the_project(read: Reader<'_>) -> Result<Self, ToolError> {
         let page = Page::first(MOST_VALUES);
         let mut status = object(json!({
-            "_id": true, "name": true, "order": true, "createdAt": true,
+            "_id": true, "name": true, "order": true, "createdAt": true, "color": true,
         }));
         for built_in in SECURITY_CASE_STATUS.built_ins {
             status.insert(built_in.flag.to_owned(), json!(true));
@@ -93,15 +139,18 @@ impl CaseValues {
                 page,
             ),
         )?;
+        let by_id = |rows: &[PgRow], column: &str| -> HashMap<String, String> {
+            rows.iter()
+                .filter_map(|row| Some((text(row, "_id")?, text(row, column)?)))
+                .collect()
+        };
         Ok(Self {
+            colors: by_id(&statuses, "color"),
             statuses: statuses
                 .iter()
                 .map(|row| to_state_list_row(&SECURITY_CASE_STATUS, row))
                 .collect(),
-            priorities: priorities
-                .iter()
-                .filter_map(|row| Some((text(row, "_id")?, text(row, "name")?)))
-                .collect(),
+            priorities: by_id(&priorities, "name"),
         })
     }
 
@@ -133,6 +182,84 @@ impl CaseValues {
     fn priority(&self, record: &PgRow, key: &str) -> Option<&str> {
         self.priorities.get(&text(record, key)?).map(String::as_str)
     }
+}
+
+/// A case as it is drawn (`getSecurityCaseCardWords`): where it stands in the project's own
+/// words, with the status's colour, how much fired on it and whom it is about.
+fn card(case: &PgRow, values: &CaseValues) -> ReadCard {
+    let status = values
+        .status(case, "securityCaseStatusId")
+        .filter(|name| !name.is_empty());
+    let priority = values.priority(case, "securityCasePriorityId");
+    let fired = value_of(case, "detectionCount").as_i64().unwrap_or(0);
+    let about = named_entities(case);
+    // Without a status the colour would stand beside the priority.
+    let color = status
+        .and_then(|_| text(case, "securityCaseStatusId"))
+        .and_then(|id| values.colors.get(&id).cloned());
+    ReadCard {
+        title: "Security case".to_owned(),
+        heading: name_of(case),
+        kind: "Security case",
+        line: [status, priority]
+            .into_iter()
+            .flatten()
+            .map(|name| json!(name).into())
+            .collect(),
+        facts: vec![
+            (term("Detections").into(), figure(fired).into()),
+            (
+                term("Entities").into(),
+                match about.is_empty() {
+                    true => Shown::Data(json!("-")),
+                    false => list(about).into(),
+                },
+            ),
+        ],
+        status_color: color,
+    }
+}
+
+/// Whom a case is about, each by its kind's word: "IP Address: 198.51.100.7".
+fn named_entities(case: &PgRow) -> Vec<Sentence> {
+    let listed = plain(case, "entities").and_then(Value::as_array);
+    listed
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter_map(|entity| {
+            let value = text(entity, "value").filter(|value| !value.trim().is_empty())?;
+            let kind = text(entity, "type");
+            let kind = ENTITY_KINDS
+                .into_iter()
+                .find(|known| kind.as_deref() == Some(*known))
+                .unwrap_or(OTHER_KIND);
+            Some(Sentence::of(
+                "{{type}}: {{value}}",
+                vec![("type", term(kind)), ("value", said(value))],
+            ))
+        })
+        .collect()
+}
+
+/// The cases of a list, under an answer. What a project calls a status and a priority is data.
+fn cases_shown(rows: &[Row]) -> ReadWidget {
+    let columns = [
+        Column::text("case", "Case"),
+        Column::text("title", "Title"),
+        Column::text("status", "Status"),
+        Column::text("priority", "Priority"),
+        Column::text("aiVerdict", "AI Verdict"),
+    ];
+    let cells = cells_with(rows, &columns, |key, value| match key {
+        "aiVerdict" => named(value, &AI_VERDICTS),
+        _ => value.into(),
+    });
+    let title = Sentence::of(
+        "Security cases ({{count}})",
+        vec![("count", figure(rows.len()))],
+    );
+    ReadWidget::table(&title, &columns, cells)
 }
 
 /// Whom a record is about, each with what it is: `User: ana, IP Address: 198.51.100.7`.
@@ -310,10 +437,19 @@ async fn one_case(read: Reader<'_>, id: &str, page: Page) -> Result<ToolOutput, 
         ),
         false => "Detections: not readable with your permissions.".to_owned(),
     };
-    let counted = match (hidden.is_empty(), total) {
-        (true, 1) => " (1 detection)".to_owned(),
-        (true, _) => format!(" ({total} detections)"),
-        (false, _) => String::new(),
+    let called = said(name_of(&case));
+    let label = match hidden.is_empty() {
+        true => {
+            let detections = counted(DETECTIONS, usize::try_from(total).unwrap_or(usize::MAX));
+            Sentence::of(
+                "Security case {{case}} ({{detections}})",
+                vec![("case", called), ("detections", detections)],
+            )
+        }
+        false => Sentence::of(
+            "{{kind}} {{name}}",
+            vec![("kind", term("Security case")), ("name", called)],
+        ),
     };
     Ok(ToolOutput::of(
         Serialized {
@@ -322,9 +458,10 @@ async fn one_case(read: Reader<'_>, id: &str, page: Page) -> Result<ToolOutput, 
             redaction_count: case_told.redaction_count + fired_told.redaction_count,
             is_truncated: case_told.is_truncated || fired_told.is_truncated,
         },
-        format!("Security case {}{counted}", name_of(&case)),
+        label,
         CitationTarget::page("SecurityCaseView").with("securityCaseId", id),
-    ))
+    )
+    .showing(Some(card(&case, &values).into())))
 }
 
 /// The cases about `entity`: those that detections about it are gathered in, and those that name
@@ -367,10 +504,6 @@ pub(super) async fn query_security_cases(
     if let Some(entity) = entity {
         query.insert("filterGroups".to_owned(), about(entity));
     }
-    let which = match entity {
-        Some(entity) => format!("{}, about {entity}", which.word()),
-        None => which.word().to_owned(),
-    };
     let cases = read
         .records(
             "SecurityCase",
@@ -411,12 +544,10 @@ pub(super) async fn query_security_cases(
     result.text = page.saying_which_rows(rows.len(), total, &result.text);
     Ok(ToolOutput::of(
         result,
-        format!(
-            "Security cases ({which}) - {}",
-            Page::count_words(rows.len(), total)
-        ),
+        which.label(entity, total),
         CitationTarget::page("SecurityCases"),
-    ))
+    )
+    .showing((!rows.is_empty()).then(|| cases_shown(&rows))))
 }
 
 /// `query_security_playbooks`: the playbooks that are on, by name, each with what starts it and
@@ -464,9 +595,9 @@ pub(super) async fn query_security_playbooks(
     result.text = page.saying_which_rows(rows.len(), total, &result.text);
     Ok(ToolOutput::of(
         result,
-        format!(
-            "Security playbooks that are on ({})",
-            Page::count_words(rows.len(), total)
+        Sentence::of(
+            "Security playbooks that are on ({{count}})",
+            vec![("count", figure(total))],
         ),
         CitationTarget::page("SecurityPlaybooks"),
     ))

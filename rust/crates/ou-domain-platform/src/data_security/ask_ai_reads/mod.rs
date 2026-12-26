@@ -13,6 +13,9 @@ mod stores;
 
 use super::ai::input::{DataTypeNamer, CUSTOM_DATA_TYPE_ID_PREFIX};
 use async_trait::async_trait;
+use ou_ai::read_widgets::shown::cells_with;
+use ou_ai::read_widgets::{Column, ReadLabel, ReadWidget, Shown};
+use ou_ai::setup_actions::words::{term, Sentence};
 use ou_ai::shared_tool_reads::{
     not_allowed, product_is_off, SharedRead, SharedToolReader, NOT_READ_HERE,
 };
@@ -31,6 +34,47 @@ use uuid::Uuid;
 const MOST_OWN_DATA_TYPES: u32 = 10_000;
 /// The most rows one answer gives.
 const MOST_ROWS: u32 = 50;
+
+/// Data Security's words in a table, as its pages say them (`AI_READ_DATA_SECURITY_TERMS`): how
+/// sensitive and how exposed a store is, an issue's severity and status, how much an access
+/// allows, and the kinds of store that are OneUptime's own telemetry. A cloud's kind of store is
+/// a product's name: data.
+const WORDS: [&str; 25] = [
+    "Restricted",
+    "Confidential",
+    "Internal",
+    "Public",
+    "Other accounts",
+    "Internet reachable",
+    "Private",
+    "Unknown",
+    "Not checked yet",
+    "Can't be checked",
+    "Critical",
+    "High",
+    "Medium",
+    "Low",
+    "Resolved",
+    "Accepted",
+    "Not an issue",
+    "Read",
+    "Write",
+    "Admin",
+    "Logs",
+    "Traces",
+    "Exceptions",
+    "Session Replays",
+    "AI Conversations",
+];
+/// The columns that hold one of them.
+const WORD_COLUMNS: [&str; 6] = [
+    "kind",
+    "sensitivity",
+    "exposure",
+    "severity",
+    "status",
+    "level",
+];
 
 /// The reads of Data Security, on a server that may have the product switched off.
 #[derive(Debug, Clone, Default)]
@@ -283,25 +327,39 @@ impl Told {
 /// What a read found.
 #[derive(Debug)]
 struct Answer {
-    label: String,
+    /// What was read, as its source says it.
+    label: Sentence,
     told: Told,
     row_count: usize,
     /// The dashboard's page that shows it.
     target: Value,
+    /// What is shown of it under an answer.
+    widget: Option<ReadWidget>,
 }
 
 impl Answer {
-    /// The `rows` of one page of `total`, called `label` with how many there are.
-    fn page_of(label: &str, page: Page, rows: &[Row], total: u64, target: Value) -> Self {
+    /// The `rows` of one page of `total`.
+    fn page_of(label: Sentence, page: Page, rows: &[Row], total: u64, target: Value) -> Self {
         let mut told = Told::rows(rows);
         told.text = page.saying_which_rows(rows.len(), total, &told.text);
         told.is_truncated |= total > rows.len() as u64;
         Self {
-            label: format!("{label} - {}", Page::count_words(rows.len(), total)),
+            label,
             told,
             row_count: rows.len(),
             target,
+            widget: None,
         }
+    }
+
+    /// With its rows as a table under the answer, which opens the page that shows them all.
+    fn with_table(mut self, title: &Sentence, columns: &[Column], rows: &[Row]) -> Self {
+        if !rows.is_empty() {
+            let cells = cells_with(rows, columns, in_words);
+            let table = ReadWidget::table(title, columns, cells);
+            self.widget = Some(table.opening(self.target.clone()));
+        }
+        self
     }
 
     /// The answer after a sentence naming what of it whoever asks may not read.
@@ -312,7 +370,11 @@ impl Answer {
 
     /// As the model reads it: what was read, then what was found.
     fn told(self) -> ToolExecutionOutcome {
-        let label = ToolResultSerializer::redact_and_omit_embedded_data(&self.label, HIDE_ALL).text;
+        let called = ReadLabel::from(self.label);
+        let label =
+            ToolResultSerializer::redact_and_omit_embedded_data(called.text(), HIDE_ALL).text;
+        // Words that say what the label may not show are left out with it.
+        let words = called.words().filter(|_| label == called.text());
         ToolExecutionOutcome {
             success: true,
             text: format!("{label}\n{}", self.told.text),
@@ -320,12 +382,28 @@ impl Answer {
             error_message: None,
             details: Some(ReadDetails {
                 label,
+                words,
                 target: Some(self.target),
                 redaction_count: self.told.redaction_count,
                 is_truncated: self.told.is_truncated,
-                ..ReadDetails::default()
+                widget: self.widget.as_ref().map(ReadWidget::to_json),
             }),
         }
+    }
+}
+
+/// The cell of the column `key`: a word of Data Security's in the reader's language, a name as
+/// it is.
+fn in_words(key: &str, value: Value) -> Shown {
+    let said = value.as_str().filter(|_| WORD_COLUMNS.contains(&key));
+    let word = match (key, said) {
+        // The bare word is what a button does.
+        ("status", Some("Open")) => Some("Open (status)"),
+        (_, said) => WORDS.into_iter().find(|word| Some(*word) == said),
+    };
+    match word {
+        Some(word) => term(word).into(),
+        None => value.into(),
     }
 }
 
