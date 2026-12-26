@@ -179,7 +179,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 ## विधि हटाएँ
 
-विधि की पंक्ति पर **हटाएं** क्लिक करें। विधि हटाने से उसे इस्तेमाल करने वाला हर ऑन-कॉल नियम भी हट जाता है, इसलिए डायलॉग पहले उन नियमों को गिनता है, और हर उस गंभीरता का नाम बताता है जो हटाने के बाद बिना किसी नियम के रह जाएगी।
+विधि की पंक्ति पर **हटाएं** क्लिक करें। विधि हटाने से उसे इस्तेमाल करने वाला हर ऑन-कॉल नियम भी हट जाता है, इसलिए डायलॉग पहले उन नियमों को गिनता है, और हर उस गंभीरता का नाम बताता है जो हटाने के बाद बिना किसी नियम के रह जाएगी। It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
 
 ## समस्या निवारण
 

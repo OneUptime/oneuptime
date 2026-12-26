@@ -358,14 +358,11 @@ async fn authorize_admin_method_manage(
     headers: &HeaderMap,
     qp: HashMap<String, String>,
     payload: Option<Map<String, Value>>,
-    require_write: bool,
     permission_message: &str,
 ) -> Result<(InteractionProps, String), DomainError> {
     let props = authenticate(state, headers, HashMap::new(), qp, payload).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    if require_write {
-        assert_credential_can_write(&props)?;
-    }
+    assert_credential_can_write(&props)?;
     assert_authenticated_project_member(&props, &project_id)?;
     assert_permitted_in_project(
         &props,
@@ -374,6 +371,30 @@ async fn authorize_admin_method_manage(
         permission_message,
     )?;
     Ok((props, project_id))
+}
+
+/// The project and the user of a request that reads about `user_id`'s methods, which they may
+/// make themselves, and otherwise who holds one of `permissions`.
+async fn authorize_method_read(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+    user_id: &str,
+    permissions: &[&str],
+    permission_message: &str,
+) -> Result<(String, String), DomainError> {
+    let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_member(&props, &project_id)?;
+    let target_uid = parse_uuid(user_id, "Invalid user ID.")?;
+    let is_self = props
+        .user_id
+        .as_deref()
+        .is_some_and(|uid| uid.eq_ignore_ascii_case(&target_uid));
+    if !is_self {
+        assert_permitted_in_project(&props, &project_id, permissions, permission_message)?;
+    }
+    Ok((project_id, target_uid))
 }
 
 fn escape_html_text(value: &str) -> String {
@@ -776,22 +797,15 @@ pub(super) async fn admin_list_notification_methods(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_member(&props, &project_id)?;
-    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
-    let is_self = props
-        .user_id
-        .as_deref()
-        .is_some_and(|uid| uid.eq_ignore_ascii_case(&target_uid));
-    if !is_self {
-        assert_permitted_in_project(
-            &props,
-            &project_id,
-            ADMIN_METHOD_READ_PERMISSIONS,
-            "Only Project Owners or Admins can manage another user's notification methods.",
-        )?;
-    }
+    let (project_id, target_uid) = authorize_method_read(
+        &state,
+        &headers,
+        qp,
+        &user_id,
+        ADMIN_METHOD_READ_PERMISSIONS,
+        "Only Project Owners or Admins can manage another user's notification methods.",
+    )
+    .await?;
     if !state
         .store
         .is_active_project_member(&project_id, &target_uid)
@@ -905,7 +919,6 @@ pub(super) async fn admin_add_notification_method(
         &headers,
         qp,
         Some(payload.clone()),
-        true,
         "Only Project Owners or Admins can add notification methods for another user.",
     )
     .await?;
@@ -1044,16 +1057,15 @@ pub(super) async fn admin_notification_method_deletion_impact(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let (_, project_id) = authorize_admin_method_manage(
+    let (project_id, target_uid) = authorize_method_read(
         &state,
         &headers,
         qp,
-        None,
-        false,
+        &user_id,
+        ADMIN_METHOD_MANAGE_PERMISSIONS,
         "Only Project Owners or Admins can inspect deletion impact.",
     )
     .await?;
-    let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let mid = parse_uuid(&method_id, "Invalid method ID.")?;
     let admin_kind = AdminMethodKind::parse(&method_type)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
@@ -1108,7 +1120,6 @@ pub(super) async fn admin_resend_notification_method_code(
         &headers,
         qp,
         None,
-        true,
         "Only Project Owners or Admins can resend verification codes for another user.",
     )
     .await?;
@@ -1212,7 +1223,6 @@ pub(super) async fn admin_update_notification_method(
         &headers,
         qp,
         Some(payload.clone()),
-        true,
         "Only Project Owners or Admins can update notification methods.",
     )
     .await?;
@@ -1369,7 +1379,6 @@ pub(super) async fn admin_delete_notification_method(
         &headers,
         qp,
         None,
-        true,
         "Only Project Owners or Admins can delete notification methods.",
     )
     .await?;
