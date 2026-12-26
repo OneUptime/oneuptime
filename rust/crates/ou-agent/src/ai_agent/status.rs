@@ -3,11 +3,14 @@
 
 use super::ingest::{IngestOutcomeKind, IngestResponse};
 use super::session::AgentIdentity;
-use super::AiAgent;
-use crate::resource_ai::AgentAiFixesMode;
+use super::{stopped, AiAgent};
+use crate::health::HealthState;
+use crate::resource_ai::{AgentAiFixesMode, AgentAiSettings};
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::watch;
+use tracing::{error, info};
 
 /// What `/status` holds of an AI agent, next to what it holds of every agent. What is not known
 /// yet, or does not apply to the kind of agent, is `null`.
@@ -50,6 +53,25 @@ pub struct AiAgentStatus {
     pub ai_settings_configured: Option<bool>,
     /// When its last command ended.
     pub last_job_at: Option<String>,
+    /// What the agent of a Kubernetes cluster says besides.
+    #[serde(flatten)]
+    pub cluster: Option<ClusterStatus>,
+}
+
+/// Where the agent of a Kubernetes cluster runs, and what it may change there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterStatus {
+    pub cluster_name: Option<String>,
+    /// Whether it runs as a pod of the cluster, with a ServiceAccount.
+    pub in_cluster: Option<bool>,
+    /// Whether it may cordon, drain and taint nodes.
+    pub allow_node_operations: Option<bool>,
+    /// The namespaces it may change; an empty list stands for the whole cluster.
+    pub write_namespaces: Option<Vec<String>>,
+    /// The namespace of its own pod.
+    pub pod_namespace: Option<String>,
+    pub kubectl_version: Option<String>,
 }
 
 /// This moment, as the server writes times.
@@ -98,7 +120,45 @@ impl AiAgentStatus {
         self.ai_investigation = ai["investigation"].as_bool();
         self.ai_fixes = fixes.map(|fixes| fixes.setting().to_string());
         self.ai_settings_configured = ai["isConfigured"].as_bool();
+        self.cluster = text("clusterIdentifier").map(|cluster| ClusterStatus {
+            cluster_name: Some(cluster),
+            in_cluster: posture["inCluster"].as_bool(),
+            allow_node_operations: posture["allowNodeOperations"].as_bool(),
+            write_namespaces: list("writeNamespaces"),
+            pod_namespace: text("podNamespace"),
+            kubectl_version: text("kubectlVersion"),
+        });
     }
+}
+
+/// Says what keeps an agent from starting, and stays up without doing anything
+/// (`stayMisconfigured`): one that ended would start over and over again. `why` says so for the
+/// kind of agent.
+pub(crate) async fn stay_misconfigured(
+    agent: &str,
+    why: &str,
+    problems: Vec<String>,
+    health: &HealthState,
+    stop: &mut watch::Receiver<bool>,
+) {
+    for problem in &problems {
+        error!("{problem}");
+    }
+    error!("The {agent} cannot start until the settings above are fixed. It stays up ({why}) but does nothing.");
+    health.set_phase("misconfigured");
+    health.note_ai_agent(|status| status.config_problems = problems);
+    stopped(stop).await;
+    health.set_phase("stopping");
+}
+
+/// Says how far OneUptime AI may go on this `noun`, and who says so.
+pub(crate) fn say_what_ai_may_do(settings: &AgentAiSettings, noun: &str, set_by: &str) {
+    info!(
+        investigation = if settings.investigation { "on" } else { "off" },
+        fixes = settings.fixes.setting(),
+        %set_by,
+        "What OneUptime AI may do on this {noun}"
+    );
 }
 
 impl AiAgent {
