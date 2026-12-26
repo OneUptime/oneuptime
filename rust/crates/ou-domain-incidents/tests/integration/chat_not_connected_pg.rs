@@ -202,7 +202,7 @@ async fn a_test_page_to_a_chat_that_is_not_connected_says_where_to_connect_it() 
     let text = message["blocks"][0]["text"]["text"].as_str();
     let text = text.ok_or_else(|| format!("no text: {message}"))?;
     assert!(
-        text.starts_with("🚨 *OneUptime On-Call Page* (Acme)\n"),
+        text.starts_with("🧪 *TEST page from OneUptime*\n"),
         "{text}"
     );
     Ok(())

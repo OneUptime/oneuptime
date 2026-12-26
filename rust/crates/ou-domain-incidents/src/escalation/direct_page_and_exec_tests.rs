@@ -482,14 +482,18 @@ async fn execution_engine_covers_working_hours_holds_schedule_wake_resume_and_pa
                 is_test_page: true,
             },
             true,
-            Some("Alert".to_string()),
-            Some(Uuid::new_v4().to_string()),
+            TestRun {
+                record_kind: "Alert".to_string(),
+                severity_id: Some(Uuid::new_v4().to_string()),
+                sent_by_user_id: Some(ack_user.clone()),
+            },
         )
         .await;
     assert!(test_exec.is_ok());
     if let Ok((log, outcome)) = test_exec {
         assert!(log.walks_escalation);
         assert_eq!(log.test_page_record_kind.as_deref(), Some("Alert"));
+        assert_eq!(log.started_by_user_id.as_ref(), Some(&ack_user));
         assert!(outcome.claimed);
 
         // 4. resume_level with LocalCacheBackend & first_user_ids + missing rule fallback
@@ -715,8 +719,11 @@ async fn execution_engine_covers_undelivered_level_fallback_empty_level_and_give
                 is_test_page: true,
             },
             true,
-            Some("Incident".to_string()),
-            None,
+            TestRun {
+                record_kind: "Incident".to_string(),
+                severity_id: None,
+                sent_by_user_id: None,
+            },
         )
         .await;
     assert!(started_test.is_ok());
