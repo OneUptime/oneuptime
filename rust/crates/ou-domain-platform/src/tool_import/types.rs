@@ -402,6 +402,8 @@ note_codes!(
     StatusPageBrandingLeftOut,
     StatusPageResourceNotSupported,
     StatusPageMonitorLeftOut,
+    StatusPagePartAdded,
+    StatusPagePartByHand,
     StatusPageSubscriberChoiceNeedsPlan,
     StatusPageGroupsNeedPlan,
     StatusPageGroupsNotAllowed,

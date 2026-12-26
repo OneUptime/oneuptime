@@ -12,6 +12,7 @@ import {
   TOOL_IMPORT_KIND_TERMS,
   TOOL_IMPORT_KIND_TITLES,
   TOOL_IMPORT_MONITOR_TYPE_LABELS,
+  TOOL_IMPORT_NEW_PARTS_LABEL,
   TOOL_IMPORT_NOTE_TEMPLATES,
   TOOL_IMPORT_OUTCOME_COUNTS,
   TOOL_IMPORT_OUTCOME_LABELS,
@@ -170,7 +171,7 @@ describe("every code and enum the import sends has words", () => {
     }
   });
 
-  test("what an earlier import could not finish is called unfinished, not new", () => {
+  test("what goes on where an earlier import stopped is called unfinished, and what gets more says so", () => {
     const item: ToolImportPlanItem = {
       key: "OnCallSchedule:primary",
       kind: ToolImportResourceKind.OnCallSchedule,
@@ -186,9 +187,26 @@ describe("every code and enum the import sends has words", () => {
     const existingRecordId: string = "3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d";
 
     expect(getToolImportActionLabel(item)).toBe("New");
-    expect(getToolImportActionLabel({ ...item, existingRecordId })).toBe(
-      "Unfinished",
-    );
+    expect(
+      getToolImportActionLabel({
+        ...item,
+        existingRecordId,
+        notes: [{ code: ToolImportNoteCode.UnfinishedIsCompleted }],
+      }),
+    ).toBe("Unfinished");
+    expect(
+      getToolImportActionLabel({
+        ...item,
+        kind: ToolImportResourceKind.StatusPage,
+        existingRecordId,
+        notes: [
+          {
+            code: ToolImportNoteCode.StatusPagePartAdded,
+            values: { name: "Payments" },
+          },
+        ],
+      }),
+    ).toBe("New parts");
     expect(
       getToolImportActionLabel({
         ...item,
@@ -320,6 +338,7 @@ describe("every sentence is a key the locales have", () => {
     ...valuesOf(TOOL_IMPORT_KIND_DESCRIPTIONS),
     ...valuesOf(TOOL_IMPORT_ACTION_LABELS),
     TOOL_IMPORT_UNFINISHED_LABEL,
+    TOOL_IMPORT_NEW_PARTS_LABEL,
     ...valuesOf(TOOL_IMPORT_OUTCOME_LABELS),
     ...valuesOf(TOOL_IMPORT_STATUS_LABELS),
     ...(Object.values(TOOL_IMPORT_FIELD_TYPE_LABELS) as Array<string>),
