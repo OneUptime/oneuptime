@@ -23,10 +23,12 @@
 //! [`ModelPermissions`] constant and runtime lookup is generated from the IR
 //! rather than hand-written.
 
-use crate::metadata::{find_table, OPERATIONAL_RESOURCE_WILDCARDS};
+use crate::metadata::{
+    find_column, find_table, is_excluded_for_read, OPERATIONAL_RESOURCE_WILDCARDS,
+};
 use crate::owned_scope::narrows_records;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, UserPermission, UserType};
-use crate::rbac::{HeldPermissions, RbacEngine};
+use crate::rbac::{effective_column_permissions, HeldPermissions, RbacEngine};
 use ou_schema_ir::{
     permission_display_title, permission_title, table_permissions as ir_table_permissions,
     PgTableDescriptor, TablePermissionsDescriptor,
@@ -578,6 +580,31 @@ pub fn check_model_permissions(
     Ok(())
 }
 
+/// Whether the caller may read `columns` of the model, and not only its records: a model keeps
+/// some of its columns from people who read the rest (`@ColumnAccessControl`). A read through
+/// `PgService` is held to that by itself; a route with a statement of its own asks here before
+/// it answers with such a column. Which records the caller reaches is asked apart. No column the
+/// model does not have is read, and root and a master admin read every one.
+pub fn may_read_columns(
+    table: &PgTableDescriptor,
+    columns: &[&str],
+    props: &InteractionProps,
+) -> bool {
+    let read = DatabaseRequestType::Read;
+    if check_model_permissions(&ModelPermissions::for_table(table), props, read).is_err() {
+        return false;
+    }
+    let held = held_of(props);
+    columns.iter().all(|name| {
+        find_column(table, name).is_some_and(|column| {
+            props.is_root
+                || props.is_master_admin
+                || is_excluded_for_read(name)
+                || held.reads_column(table, &effective_column_permissions(table, column, read))
+        })
+    })
+}
+
 /// Node's `CommonAPI.assertCanReadTable` and `assertCanCreateTable`
 /// (`assertCanOperateOnTable`), for a route that acts as OneUptime once the
 /// caller is let through: an allow row for one of the model's permissions
@@ -927,6 +954,50 @@ mod tests {
 
     fn labels(ids: &[&str]) -> Vec<String> {
         ids.iter().map(ToString::to_string).collect()
+    }
+
+    /// What a Runner job ran and printed is kept from Viewers, who read the job. Asking across
+    /// projects at once changes nothing about it.
+    #[test]
+    fn a_column_is_read_by_those_its_own_list_names() -> TestResult {
+        let job = find_table("RunnerJob").ok_or("RunnerJob")?;
+        let reads =
+            |columns: &[&str], props: &InteractionProps| may_read_columns(job, columns, props);
+        let told = ["_id", "createdAt", "status", "exitCode", "errorMessage"];
+
+        for name in ["ProjectMember", "RunbookViewer", "ReadRunbookExecution"] {
+            let reader = user(vec![allow(name)]);
+            assert!(reads(&told, &reader), "{name}");
+            assert!(reads(&["payload", "script", "output"], &reader), "{name}");
+        }
+
+        let viewer = user(vec![allow("Viewer")]);
+        let mut across = viewer.clone();
+        across.is_multi_tenant_request = true;
+        for props in [&viewer, &across] {
+            assert!(reads(&told, props));
+            for column in ["payload", "script", "output"] {
+                assert!(!reads(&[column], props), "{column}");
+                assert!(!reads(&["status", column], props), "{column}");
+            }
+        }
+
+        // Neither where a block takes a reader of the column away, nor without a read of jobs,
+        // nor a column there is not.
+        let blocked = user(vec![
+            allow("Viewer"),
+            allow("RunbookViewer"),
+            block("ReadRunbookExecution", None),
+        ]);
+        assert!(!reads(&["payload"], &blocked));
+        assert!(!reads(&["status"], &user(vec![allow("IncidentViewer")])));
+        assert!(!reads(&["commandText"], &user(vec![allow("ProjectOwner")])));
+
+        let mut root = InteractionProps::for_user(U1, Some(P1));
+        root.is_root = true;
+        assert!(reads(&["payload", "script"], &root));
+        assert!(!reads(&["commandText"], &root));
+        Ok(())
     }
 
     /// A write refused for a column is told from any other bad data, by the words every such

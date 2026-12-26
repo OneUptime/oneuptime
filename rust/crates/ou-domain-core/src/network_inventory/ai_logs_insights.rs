@@ -16,7 +16,9 @@ use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::table_permission::{check_table_level_permissions, ModelPermissions};
+use ou_db_pg::table_permission::{
+    check_table_level_permissions, may_read_columns, ModelPermissions,
+};
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -186,8 +188,63 @@ struct ScopeJobRow {
     exit_code: Option<i32>,
     error_message: Option<String>,
     payload: Option<Value>,
+    script: Option<String>,
     created_at: DateTime<Utc>,
     completed_at: Option<DateTime<Utc>>,
+}
+
+/// The columns of a Runner job that say what it ran, which fewer people read than the job (not a
+/// Viewer).
+const COMMAND_TEXT_COLUMNS: [&str; 2] = ["payload", "script"];
+
+impl ScopeJobRow {
+    /// What the job ran, the way its runner shows it (`getJobCommand`).
+    fn command(&self) -> Option<&str> {
+        let instructions = self.payload.as_ref();
+        let named = |key: &str| instructions.and_then(|payload| payload.get(key)?.as_str());
+        [
+            named("displayCommand"),
+            named("command"),
+            self.script.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|text| !text.trim().is_empty())
+    }
+
+    /// The job as one of the failed commands a page lists (`AiActivityFailedCommand`): what it
+    /// ran only `with_text`, for whoever may read it.
+    fn to_failed_command(&self, with_text: bool) -> Value {
+        let mut row = Map::new();
+        row.insert("id".to_string(), json!(self.id.to_string()));
+        row.insert(
+            "at".to_string(),
+            json!(iso_ms(self.completed_at.unwrap_or(self.created_at))),
+        );
+        if let Some(command) = with_text.then(|| self.command()).flatten() {
+            row.insert(
+                "command".to_string(),
+                json!(clip_chars(command, AI_INSIGHTS_COMMAND_MAX_CHARS)),
+            );
+        }
+        if let Some(code) = self.exit_code {
+            row.insert("exitCode".to_string(), json!(code));
+        }
+        if let Some(error) = self
+            .error_message
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+        {
+            row.insert(
+                "errorMessage".to_string(),
+                json!(clip_chars(error, AI_LOGS_RATIONALE_MAX_CHARS)),
+            );
+        }
+        if let Some(origin) = &self.origin {
+            row.insert("origin".to_string(), json!(origin));
+        }
+        Value::Object(row)
+    }
 }
 
 async fn load_scope_jobs(
@@ -201,7 +258,8 @@ async fn load_scope_jobs(
         ScopeTarget::K8sCluster(cid) => {
             sqlx::query(
                 r#"SELECT "_id", "aiRunId", "autoRemediationSuggestionId", "origin", "status",
-                          "stepId", "exitCode", "errorMessage", "payload", "createdAt", "completedAt"
+                          "stepId", "exitCode", "errorMessage", "payload", "script",
+                          "createdAt", "completedAt"
                    FROM "RunnerJob"
                    WHERE "projectId" = $1
                      AND "kubernetesClusterId" = $2
@@ -221,7 +279,8 @@ async fn load_scope_jobs(
             let norm = kind.as_str().to_ascii_lowercase();
             sqlx::query(
                 r#"SELECT "_id", "aiRunId", "autoRemediationSuggestionId", "origin", "status",
-                          "stepId", "exitCode", "errorMessage", "payload", "createdAt", "completedAt"
+                          "stepId", "exitCode", "errorMessage", "payload", "script",
+                          "createdAt", "completedAt"
                    FROM "RunnerJob"
                    WHERE "projectId" = $1
                      AND "resourceId" = $2
@@ -262,6 +321,7 @@ async fn load_scope_jobs(
             exit_code: row.try_get("exitCode").ok().flatten(),
             error_message: row.try_get("errorMessage").ok().flatten(),
             payload: row.try_get("payload").ok().flatten(),
+            script: row.try_get("script").ok().flatten(),
             created_at,
             completed_at: row.try_get("completedAt").ok().flatten(),
         });
@@ -1464,6 +1524,8 @@ async fn build_ai_insights_pg(
     );
 
     let can_read_jobs = caller_can_read_table("RunnerJob", props);
+    let can_read_text = find_table("RunnerJob")
+        .is_some_and(|jobs| may_read_columns(jobs, &COMMAND_TEXT_COLUMNS, props));
     let failed_job_ids: Vec<Uuid> = non_test_jobs
         .iter()
         .filter(|j| {
@@ -1497,43 +1559,7 @@ async fn build_ai_insights_pg(
         }
         failed_commands += 1;
         if failed_command_list.len() < AI_INSIGHTS_MAX_FAILED_COMMANDS {
-            let mut row = Map::new();
-            row.insert("id".to_string(), json!(job.id.to_string()));
-            row.insert(
-                "at".to_string(),
-                json!(iso_ms(job.completed_at.unwrap_or(job.created_at))),
-            );
-            if can_read_jobs {
-                if let Some(cmd) = job
-                    .payload
-                    .as_ref()
-                    .and_then(|p| p.get("displayCommand").or_else(|| p.get("command")))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    row.insert(
-                        "command".to_string(),
-                        json!(clip_chars(cmd, AI_INSIGHTS_COMMAND_MAX_CHARS)),
-                    );
-                }
-            }
-            if let Some(code) = job.exit_code {
-                row.insert("exitCode".to_string(), json!(code));
-            }
-            if let Some(err) = job
-                .error_message
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                row.insert(
-                    "errorMessage".to_string(),
-                    json!(clip_chars(err, AI_LOGS_RATIONALE_MAX_CHARS)),
-                );
-            }
-            if let Some(origin) = &job.origin {
-                row.insert("origin".to_string(), json!(origin));
-            }
-            failed_command_list.push(Value::Object(row));
+            failed_command_list.push(job.to_failed_command(can_read_text));
         }
     }
 
