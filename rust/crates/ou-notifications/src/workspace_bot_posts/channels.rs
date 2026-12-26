@@ -11,8 +11,8 @@ use uuid::Uuid;
 use super::{
     encode, is_mattermost_id, is_teams_message_gone, matrix_message, matrix_server,
     mattermost_channel, mattermost_post, mattermost_server, organization_not_added_message_for,
-    slack_inputs, slack_workspace_not_added_for, teams_card, teams_thread_of, MattermostSigning,
-    PostBlock, ServerError, WorkspaceBotPosts,
+    slack_inputs, slack_workspace_not_added_for, teams_card, teams_of_bot, teams_thread_of,
+    BotOfConnection, MattermostSigning, PostBlock, ServerError, WorkspaceBotPosts,
 };
 use crate::slack::{build_slack_blocks, SlackError};
 use crate::teams::TeamsError;
@@ -330,8 +330,11 @@ impl WorkspaceBotPosts {
                 if server.team_id.as_ref() != Some(&team_id) {
                     return Err(ChannelRefused::because("OneUptime's bot may not create channels in the Mattermost team this rule names. Add the bot to that team in Mattermost, or choose another team in the rule, then try again."));
                 }
-                let is_out_of_team = self
-                    .mattermost_teams_of_bot(&server)
+                let bot = BotOfConnection {
+                    posts: self,
+                    server: &server,
+                };
+                let is_out_of_team = teams_of_bot(&bot)
                     .await
                     .is_ok_and(|teams| !teams.contains(&team_id));
                 Err(ChannelRefused::because(if is_out_of_team {
