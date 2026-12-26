@@ -172,6 +172,7 @@ impl Case {
                 project: (!self.of_server).then_some(about_project),
                 is_sensitive: false,
                 links: self.links.clone(),
+                in_language: None,
             },
             steps: &steps,
             language: self.language.as_deref().unwrap_or_default(),

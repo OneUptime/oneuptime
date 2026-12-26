@@ -2731,8 +2731,6 @@ async fn zero_cost_billed_messages_are_held_back_as_low_balance_when_balance_is_
             &[TwimlStep::Say {
                 message: "Zero-cost call".to_owned(),
             }],
-            "en-US",
-            None,
             &about,
         )
         .await;

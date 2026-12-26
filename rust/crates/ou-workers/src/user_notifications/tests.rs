@@ -36,6 +36,7 @@ mod chat_titles;
 mod failed_pages;
 mod secret_messages;
 mod senders;
+mod spoken_calls;
 mod workspace_dm_refusals;
 
 #[derive(Debug, Default)]
@@ -1050,8 +1051,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15551230001",
                 "Alert",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(proj),
                     user_on_call_log_timeline_id: Some(tl_call),
@@ -1080,7 +1079,7 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
     );
     assert!(
         !bad_disp
-            .make_call("+15551230001", "x", &steps, "en", None, &err_about)
+            .make_call("+15551230001", "x", &steps, &err_about)
             .await
             .sent
     );
@@ -1105,8 +1104,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             "+15551230002",
             "Alert",
             &steps,
-            "en",
-            None,
             &NotificationAbout {
                 project_id: Some(ok_proj),
                 ..NotificationAbout::default()
@@ -1161,8 +1158,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             "+15552223333",
             "custom twilio call",
             &steps,
-            "en",
-            None,
             &NotificationAbout {
                 project_id: Some(ok_proj),
                 project_call_sms_config_id: Some(tw_ok_cfg),
@@ -1210,8 +1205,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223333",
                 "fail call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     project_call_sms_config_id: Some(tw_fail_cfg),
@@ -1253,8 +1246,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             "+15552223333",
             "x",
             &steps,
-            "en",
-            None,
             &NotificationAbout {
                 project_id: Some(ok_proj),
                 project_call_sms_config_id: Some(incomplete_cfg),
@@ -1303,8 +1294,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223334",
                 "plivo call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     project_call_sms_config_id: Some(plivo_cfg),
@@ -1339,8 +1328,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223335",
                 "sip call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     project_call_sms_config_id: Some(sip_cfg),
@@ -1384,8 +1371,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
             "+15552223336",
             "gw call",
             &steps,
-            "en",
-            None,
             &NotificationAbout {
                 project_id: Some(ok_proj),
                 ..NotificationAbout::default()
@@ -1418,8 +1403,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223336",
                 "gw fail",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     ..NotificationAbout::default()
@@ -1473,8 +1456,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223337",
                 "srv plivo call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     ..NotificationAbout::default()
@@ -1506,8 +1487,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223337",
                 "srv sip call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     ..NotificationAbout::default()
@@ -1556,8 +1535,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223338",
                 "srv twilio call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout {
                     project_id: Some(ok_proj),
                     ..NotificationAbout::default()
@@ -1595,8 +1572,6 @@ async fn live_sms_and_call_gates_providers_gateway_alt_and_log_cas(
                 "+15552223339",
                 "env call",
                 &steps,
-                "en",
-                None,
                 &NotificationAbout::default(),
             )
             .await
@@ -1998,26 +1973,37 @@ async fn live_push_whatsapp_telegram_webhook_and_email_branches(
             .sent
     );
 
-    // Incomplete WhatsApp & missing Telegram credentials (GlobalConfig exists with NULLs)
-    let tl_inc = seed_timeline(&pool, ok_proj, user_id, "Sending", "inc").await?;
-    let wa_inc = dispatcher
-        .send_whatsapp(
-            "+15551112222",
-            "tpl_alert",
-            "en",
-            "Alert {{1}}",
-            &wa_order,
-            &wa_vars,
-            "Alert Incident #1",
-            &NotificationAbout {
-                project_id: Some(ok_proj),
-                user_on_call_log_timeline_id: Some(tl_inc),
-                ..NotificationAbout::default()
-            },
+    // Missing WhatsApp & Telegram credentials (GlobalConfig exists with NULLs), then half of
+    // WhatsApp's
+    for (number_id, why) in [(None, "not configured"), (Some("PHONE"), "incomplete")] {
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "metaWhatsAppPhoneNumberId" = $2 WHERE "_id" = $1"#,
         )
-        .await;
-    assert!(!wa_inc.sent);
-    assert!(wa_inc.status_message.contains("incomplete"));
+        .bind(GLOBAL_CONFIG_ID)
+        .bind(number_id)
+        .execute(&pool)
+        .await?;
+        let tl_inc = seed_timeline(&pool, ok_proj, user_id, "Sending", "inc").await?;
+        let wa_inc = dispatcher
+            .send_whatsapp(
+                "+15551112222",
+                "tpl_alert",
+                "en",
+                "Alert {{1}}",
+                &wa_order,
+                &wa_vars,
+                "Alert Incident #1",
+                &NotificationAbout {
+                    project_id: Some(ok_proj),
+                    user_on_call_log_timeline_id: Some(tl_inc),
+                    ..NotificationAbout::default()
+                },
+            )
+            .await;
+        assert!(!wa_inc.sent);
+        let said = &wa_inc.status_message;
+        assert!(said.contains(why), "{said}");
+    }
 
     let tl_tg_inc = seed_timeline(&pool, ok_proj, user_id, "Sending", "tg-inc").await?;
     let tg_inc = dispatcher

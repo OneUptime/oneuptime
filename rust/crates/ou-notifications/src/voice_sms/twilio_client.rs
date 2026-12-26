@@ -659,9 +659,9 @@ impl TwilioClient {
     /// completes (`#rc=3&rp=ct,5xx` retry fragment added); and, given
     /// `voicemail_callback_url`, answering-machine detection run alongside the call
     /// (`DetectMessageEnd`, `AsyncAmd`), whose answer is posted there, so the person
-    /// who picks up hears the call at once. If Twilio rejects the TwiML/voice/SSML on
-    /// the initial call, falls back down through [`build_speech_attempts`] to the
-    /// account's default English `<Say>` (`#14108`).
+    /// who picks up hears the call at once. Without a voice of OneUptime's it speaks in the
+    /// account's default one. A call whose voice or SSML Twilio refuses is asked for in the next
+    /// of its ways of speaking ([`build_speech_attempts`]).
     pub async fn make_call(
         &self,
         to: &str,
@@ -671,40 +671,16 @@ impl TwilioClient {
         status_callback_url: Option<&str>,
         voicemail_callback_url: Option<&str>,
     ) -> Result<String, TelephonyError> {
-        let initial_twiml = build_twiml_for_call(steps, language, preferred_voice);
-        match self
-            .post_call_twiml(
-                to,
-                initial_twiml.clone(),
-                status_callback_url,
-                voicemail_callback_url,
-            )
-            .await
-        {
-            Ok(sid) => Ok(sid),
-            Err(initial_err) if is_twilio_twiml_or_voice_error(&initial_err) => {
-                let attempts = build_speech_attempts(language, preferred_voice, &[]);
-                let mut last_err = initial_err;
-                for attempt in attempts {
-                    let twiml = build_twiml_for_call_with_speech(steps, &attempt);
-                    if twiml == initial_twiml {
-                        continue;
-                    }
-                    match self
-                        .post_call_twiml(to, twiml, status_callback_url, voicemail_callback_url)
-                        .await
-                    {
-                        Ok(sid) => return Ok(sid),
-                        Err(err) if is_twilio_twiml_or_voice_error(&err) => {
-                            last_err = err;
-                        }
-                        Err(err) => return Err(err),
-                    }
-                }
-                Err(last_err)
-            }
-            Err(err) => Err(err),
-        }
+        self.make_call_with_speech_fallback(
+            to,
+            steps,
+            language,
+            preferred_voice,
+            &[],
+            status_callback_url,
+            voicemail_callback_url,
+        )
+        .await
     }
 
     /// Searches the numbers of a country that take calls (`TwilioCallProvider

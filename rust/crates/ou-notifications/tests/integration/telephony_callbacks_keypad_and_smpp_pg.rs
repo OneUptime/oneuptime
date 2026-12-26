@@ -31,6 +31,7 @@ use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_delivery_ledger::DeliveryConfig;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_i18n::ServerTranslator;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::TelegramClient;
 use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
@@ -377,24 +378,28 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
     // The subject is the title in the email too.
     assert_eq!(ver_email.subject, "Verify this email address");
     assert_eq!(ver_email.vars["subject"], "Verify this email address");
+    let in_english = ServerTranslator::plain(None);
     assert_eq!(
-        build_channel_verification_sms(" 654321 "),
+        build_channel_verification_sms(in_english, " 654321 "),
         "This message is from OneUptime. Your verification code is 654321"
     );
     assert_eq!(
-        build_incoming_call_number_verification_sms(" 654321 "),
+        build_incoming_call_number_verification_sms(in_english, " 654321 "),
         "This message is from OneUptime. Your verification code for incoming call routing is 654321"
     );
-    // A call says the code three times.
-    let (plain_call, steps) = build_channel_verification_call("9876");
+    // A call says the code three times, a digit at a time.
+    let (plain_call, steps) = build_channel_verification_call(in_english, "9876");
     let said: Vec<&str> = steps
         .iter()
         .filter_map(|step| match step {
-            TwimlStep::Say { message } => Some(message.as_str()),
+            TwimlStep::SaySpoken { message, code, .. } => {
+                assert_eq!(code.as_deref(), Some("9  8  7  6"));
+                Some(message.as_str())
+            }
             _ => None,
         })
         .collect();
-    let the_code = "Your verification code is 9  8  7  6";
+    let the_code = "Your verification code is 9  8  7  6.";
     assert_eq!(
         said,
         [

@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 /// What the start of a page reads and writes, besides its record, before anything of it goes
 /// out.
-const OF_A_START: [&str; 16] = [
+const OF_A_START: [&str; 15] = [
     "UserOnCallLog",
     "GlobalConfig",
     "Project",
@@ -31,7 +31,6 @@ const OF_A_START: [&str; 16] = [
     "UserTelegram",
     "UserWebhook",
     "UserNotificationRule",
-    "User",
     "UserOnCallLogTimeline",
 ];
 
