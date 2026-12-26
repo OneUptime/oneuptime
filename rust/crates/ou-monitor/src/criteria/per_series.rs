@@ -328,6 +328,8 @@ struct CriteriaOverSeries<'a> {
     /// it says why it is not met by, or of the first.
     result: Option<MonitorEvaluationCriteriaResult>,
     hits: Vec<SeriesHit>,
+    /// Which conditions each of these met, in their order.
+    conditions_met: Vec<Vec<bool>>,
     /// The series it was in effect for until they met its recovery condition on this check.
     recovered: Vec<String>,
     /// Why it is met although the check has no series at all, when it is.
@@ -355,6 +357,7 @@ fn criteria_of_step<'a>(input: &PerSeriesStepInput<'a>) -> Vec<CriteriaOverSerie
                 result: (!is_active)
                     .then(|| not_met_result(criteria, "Skipped: outside configured active hours.")),
                 hits: Vec::new(),
+                conditions_met: Vec::new(),
                 recovered: Vec::new(),
                 met_without_series: None,
                 waits: None,
@@ -367,6 +370,9 @@ fn criteria_of_step<'a>(input: &PerSeriesStepInput<'a>) -> Vec<CriteriaOverSerie
 impl CriteriaOverSeries<'_> {
     /// Takes down what the criteria made of one more series: `hit` when the series met it.
     fn add(&mut self, judged: JudgedCriteria, hit: Option<SeriesHit>) {
+        if hit.is_some() {
+            self.conditions_met.push(judged.result.conditions_met());
+        }
         let says_more = hit.is_some() || (judged.is_undecided && !self.is_undecided);
         let says_more = says_more || self.is_first_reason(&judged.result);
         if self.result.is_none() || (says_more && self.hits.is_empty()) {
@@ -432,7 +438,8 @@ impl CriteriaOverSeries<'_> {
             verdict.met.push(met);
         }
         let criteria = Arc::new(self.criteria.clone());
-        let matches = self.hits.into_iter().map(|hit| PerSeriesMatch {
+        let hits = self.hits.into_iter().zip(self.conditions_met);
+        let matches = hits.map(|(hit, conditions_met)| PerSeriesMatch {
             criteria_id: self.id.clone(),
             criteria: Arc::clone(&criteria),
             fingerprint: hit.fingerprint,
@@ -440,6 +447,7 @@ impl CriteriaOverSeries<'_> {
             attributes: hit.attributes,
             context: hit.context,
             root_cause: hit.root_cause,
+            conditions_met,
         });
         verdict.series_matches.extend(matches);
     }

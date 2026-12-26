@@ -61,15 +61,16 @@ fn unit_scale(raw: &str) -> Option<(UnitFamily, f64)> {
     }
 }
 
-/// The unit a value in `unit` is reckoned in: seconds of any length of time, bytes of any size.
-pub(crate) fn unit_family_base(unit: &str) -> Option<&'static str> {
-    let (family, _) = unit_scale(unit)?;
-    Some(match family {
+/// The base unit that `unit` is a multiple of, and how many of it one is: 1,000 `B` for a `kB`.
+pub(crate) fn scale_of_unit(unit: &str) -> Option<(&'static str, f64)> {
+    let (family, factor) = unit_scale(unit)?;
+    let base = match family {
         UnitFamily::Bytes => "B",
         UnitFamily::Time => "sec",
         UnitFamily::Percent => "%",
         UnitFamily::Bits => "bit",
-    })
+    };
+    Some((base, factor))
 }
 
 /// Converts `value` from `from_unit` to `to_unit` when both belong to the same unit family.
@@ -219,103 +220,125 @@ pub struct MetricForecastInput<'a> {
     pub arrival: Option<MetricSeriesArrival>,
 }
 
-impl MetricForecastInput<'_> {
-    pub(crate) fn is_above(&self) -> bool {
-        self.filter_type == "Forecast Above"
-    }
+/// Where the trend of a series is headed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MetricForecast {
+    /// Where the trend says the metric is now.
+    pub(crate) now: f64,
+    /// Where it says it is at the end of the horizon.
+    pub(crate) projected: f64,
+    /// Below 0 when it falls.
+    pub(crate) change_per_day: f64,
+    /// How long until it crosses the threshold: 0 when it is past it, `None` when it is flat or
+    /// heads away.
+    pub(crate) reaches_threshold_in_ms: Option<f64>,
+    /// How many data points the trend was fitted to.
+    pub(crate) samples: usize,
+    pub(crate) window_ms: i64,
+    /// How far ahead it looks.
+    pub(crate) horizon_hours: f64,
+    /// Whether it is about a rise above the threshold, and not a fall below it.
+    pub(crate) is_above: bool,
 }
 
-/// The line through the data points of a series.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MetricTrend {
-    /// Where it is at the end of the window.
-    pub current: f64,
-    /// Where it is at the end of the horizon.
-    pub projected: f64,
-    /// How much it rises in an hour: below 0 when it falls.
-    pub per_hour: f64,
+impl MetricForecast {
+    /// The trend of the points, followed to the end of the horizon. `None` when their data is too
+    /// short or too old to say.
+    pub(crate) fn of(input: &MetricForecastInput<'_>) -> Option<Self> {
+        let MetricForecastInput {
+            window_start_ms,
+            window_end_ms,
+            horizon_hours,
+            threshold,
+            ..
+        } = *input;
+        if !threshold.is_finite() || !horizon_hours.is_finite() || horizon_hours <= 0.0 {
+            return None;
+        }
+        let mut pts: Vec<(i64, f64)> = input
+            .points
+            .iter()
+            .copied()
+            .filter(|(_, v)| v.is_finite())
+            .collect();
+        if pts.len() < 3 {
+            return None;
+        }
+        pts.sort_by_key(|(t, _)| *t);
+
+        let oldest_ms = pts[0].0;
+        let newest_ms = pts[pts.len() - 1].0;
+        let window_ms = (window_end_ms - window_start_ms).max(1) as f64;
+        let history_ms = (newest_ms - oldest_ms) as f64;
+        if history_ms < MINIMUM_HISTORY_SHARE * window_ms {
+            return None;
+        }
+
+        // Stale, its data stopped coming: older than 5% of the window, or than three data points.
+        let stale_after_ms = (0.05 * window_ms).max((3 * input.data_point_ms.max(1_000)) as f64);
+        let is_stale = match input.arrival {
+            // Data that comes in batches may also go one and a half batches without a new one.
+            Some(arrival) => {
+                let interval = arrival.arrival_interval_ms.unwrap_or(0.0);
+                arrival.since_newest_arrival_ms > stale_after_ms.max(interval * REPORTING_TOLERANCE)
+            }
+            None => {
+                let reference = input.monitor_newest_data_point_ms.unwrap_or(window_end_ms);
+                (reference - newest_ms) as f64 > stale_after_ms
+            }
+        };
+        if is_stale {
+            return None;
+        }
+
+        let n = pts.len() as f64;
+        let mean_t = pts.iter().map(|(t, _)| *t as f64).sum::<f64>() / n;
+        let mean_v = pts.iter().map(|(_, v)| *v).sum::<f64>() / n;
+        let mut cov = 0.0;
+        let mut var = 0.0;
+        for (t, v) in &pts {
+            let dt = *t as f64 - mean_t;
+            cov += dt * (*v - mean_v);
+            var += dt * dt;
+        }
+        if var <= 0.0 {
+            return None;
+        }
+        let slope = cov / var;
+        let value_at = |ms: f64| mean_v + slope * (ms - mean_t);
+        let now = value_at(window_end_ms as f64);
+        let projected = value_at(window_end_ms as f64 + horizon_hours * HOUR_IN_MS);
+        let is_above = input.filter_type == "Forecast Above";
+        let is_past = (is_above && now > threshold) || (!is_above && now < threshold);
+        let is_heading_there = (is_above && slope > 0.0) || (!is_above && slope < 0.0);
+        let reaches_threshold_in_ms = match (is_past, is_heading_there) {
+            (true, _) => Some(0.0),
+            (false, true) => Some((threshold - now) / slope),
+            (false, false) => None,
+        };
+        projected.is_finite().then_some(Self {
+            now,
+            projected,
+            change_per_day: slope * (24.0 * HOUR_IN_MS),
+            reaches_threshold_in_ms,
+            samples: pts.len(),
+            window_ms: (window_end_ms - window_start_ms).max(0),
+            horizon_hours,
+            is_above,
+        })
+    }
 }
 
 /// Evaluates `Forecast Above` / `Forecast Below`: the trend of the points when it is past the
 /// threshold at the end of the horizon.
-pub fn evaluate_metric_forecast(input: &MetricForecastInput<'_>) -> Option<MetricTrend> {
-    let MetricForecastInput {
-        window_start_ms,
-        window_end_ms,
-        horizon_hours,
-        threshold,
-        filter_type,
-        ..
-    } = *input;
-    if !threshold.is_finite() || !horizon_hours.is_finite() || horizon_hours <= 0.0 {
-        return None;
-    }
-    let mut pts: Vec<(i64, f64)> = input
-        .points
-        .iter()
-        .copied()
-        .filter(|(_, v)| v.is_finite())
-        .collect();
-    if pts.len() < 3 {
-        return None;
-    }
-    pts.sort_by_key(|(t, _)| *t);
-
-    let oldest_ms = pts[0].0;
-    let newest_ms = pts[pts.len() - 1].0;
-    let window_ms = (window_end_ms - window_start_ms).max(1) as f64;
-    let history_ms = (newest_ms - oldest_ms) as f64;
-    if history_ms < MINIMUM_HISTORY_SHARE * window_ms {
-        return None;
-    }
-
-    // Stale, its data stopped coming: older than 5% of the window, or than three data points.
-    let stale_after_ms = (0.05 * window_ms).max((3 * input.data_point_ms.max(1_000)) as f64);
-    let is_stale = match input.arrival {
-        // Data that comes in batches may also go one and a half batches without a new one.
-        Some(arrival) => {
-            let interval = arrival.arrival_interval_ms.unwrap_or(0.0);
-            arrival.since_newest_arrival_ms > stale_after_ms.max(interval * REPORTING_TOLERANCE)
-        }
-        None => {
-            let reference = input.monitor_newest_data_point_ms.unwrap_or(window_end_ms);
-            (reference - newest_ms) as f64 > stale_after_ms
-        }
-    };
-    if is_stale {
-        return None;
-    }
-
-    let n = pts.len() as f64;
-    let mean_t = pts.iter().map(|(t, _)| *t as f64).sum::<f64>() / n;
-    let mean_v = pts.iter().map(|(_, v)| *v).sum::<f64>() / n;
-    let mut cov = 0.0;
-    let mut var = 0.0;
-    for (t, v) in &pts {
-        let dt = *t as f64 - mean_t;
-        cov += dt * (*v - mean_v);
-        var += dt * dt;
-    }
-    if var <= 0.0 {
-        return None;
-    }
-    let per_ms = cov / var;
-    let at = |time_ms: f64| mean_v + per_ms * (time_ms - mean_t);
-    let window_end_ms = window_end_ms as f64;
-    let trend = MetricTrend {
-        current: at(window_end_ms),
-        projected: at(window_end_ms + horizon_hours * HOUR_IN_MS),
-        per_hour: per_ms * HOUR_IN_MS,
-    };
-    if !trend.projected.is_finite() {
-        return None;
-    }
-    let is_met = match filter_type {
-        "Forecast Above" => trend.projected > threshold,
-        "Forecast Below" => trend.projected < threshold,
+pub fn evaluate_metric_forecast(input: &MetricForecastInput<'_>) -> Option<MetricForecast> {
+    let forecast = MetricForecast::of(input)?;
+    let is_met = match input.filter_type {
+        "Forecast Above" => forecast.projected > input.threshold,
+        "Forecast Below" => forecast.projected < input.threshold,
         _ => false,
     };
-    is_met.then_some(trend)
+    is_met.then_some(forecast)
 }
 
 // ============================================================================
