@@ -2,11 +2,11 @@
 //!
 //! An event the SIEM refused waits here and is sent again: after five minutes, then less and less
 //! often, up to once an hour, for a week, as somebody may put the SIEM's mapping right meanwhile.
-//! While it has taken none after them, the SIEM refuses every event: the destination is failing,
-//! and once many were refused in a row the rest keep their place. An event refused for a week is
-//! left out, and so is one that as many wait beside as are kept. What arrived more than a day
-//! before it could be sent is skipped. Both are said on the destination for a week, whatever the
-//! runs after them do.
+//! A SIEM that refused several in a row, and has taken none after them, refuses every event: the
+//! destination is failing, and once many were refused in a row the rest keep their place. An event
+//! refused for a week is left out, and so is one that as many wait beside as are kept. What arrived
+//! more than a day before it could be sent is skipped. Both are said on the destination for a week,
+//! whatever the runs after them do.
 
 use super::send::describe_text;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -16,6 +16,9 @@ use serde_json::{json, Map, Value};
 
 /// How many events in a row a SIEM refuses before those after them keep their place.
 pub(super) const MOST_IN_A_ROW: usize = 50;
+/// How many it refuses in a row before it is said to refuse every event: fewer may be refused for
+/// what they are, where hardly any arrive.
+const FEWEST_IN_A_ROW: usize = 5;
 /// The most events that wait of a destination whose SIEM takes others.
 const MOST_WAITING: usize = 200;
 /// How many of them are kept with their name and the SIEM's reason.
@@ -303,22 +306,32 @@ impl NotSent {
 
     /// That the SIEM refuses every event, when it does: why the destination is failing.
     pub(super) fn refuses_every_event(&self, siem: &str) -> Option<String> {
+        if self.in_a_row() < FEWEST_IN_A_ROW {
+            return None;
+        }
         let first = self.row().next()?;
         let since = moment(first.refused_at);
         let first = first.words();
         Some(format!("{siem} has refused every event since {since}. OneUptime keeps its place and sends them again. The first is {first}"))
     }
 
-    /// What was not sent while the SIEM took others, as **View Error** says it: empty when
-    /// nothing was.
+    /// What was not sent, but for the events of a SIEM that refuses every one, as **View Error**
+    /// says it: empty when nothing was.
     pub(super) fn words(&self, siem: &str) -> String {
         let mut said = Vec::new();
-        let alone = || self.waiting.iter().filter(|event| event.took_others);
-        if let Some(first) = alone().next() {
+        let is_short_row = self.in_a_row() < FEWEST_IN_A_ROW;
+        let refused = || {
+            let waiting = self.waiting.iter();
+            waiting.filter(move |event| event.took_others || is_short_row)
+        };
+        if let Some(first) = refused().next() {
             let (refused_at, first) = (moment(first.refused_at), first.words());
-            said.push(match alone().count() {
-                1 => format!("{siem} refused 1 event at {refused_at} and took others. OneUptime sends it again, for up to 7 days. It is {first}"),
-                count => format!("{siem} refused {count} events, the first at {refused_at}, and took others. OneUptime sends them again, for up to 7 days. The first is {first}"),
+            let took_others = refused().any(|event| event.took_others);
+            said.push(match (refused().count(), took_others) {
+                (1, true) => format!("{siem} refused 1 event at {refused_at} and took others. OneUptime sends it again, for up to 7 days. It is {first}"),
+                (1, false) => format!("{siem} refused 1 event at {refused_at}. OneUptime sends it again, for up to 7 days. It is {first}"),
+                (count, true) => format!("{siem} refused {count} events, the first at {refused_at}, and took others. OneUptime sends them again, for up to 7 days. The first is {first}"),
+                (count, false) => format!("{siem} refused {count} events, the first at {refused_at}. OneUptime sends them again, for up to 7 days. The first is {first}"),
             });
         }
         if let Some(all) = &self.left_out {
@@ -476,6 +489,50 @@ mod tests {
         // The others' time had come as well: they are tried before any of them is left out.
         assert_eq!(full.waiting.len(), MOST_WAITING);
         assert_eq!(full.left_out.map(|all| all.count), Some(50));
+    }
+
+    /// The only events of a quiet project may be refused for what they are: they are named, and
+    /// nobody is told that the SIEM takes none.
+    #[test]
+    fn a_few_refused_events_do_not_say_that_the_siem_refuses_every_one() {
+        let mut kept = NotSent::default();
+        assert!(kept.refused(&record(0), "It does not map.", at(1)));
+        assert_eq!(kept.refuses_every_event("Splunk"), None);
+        assert_eq!(
+            kept.words("Splunk"),
+            "Splunk refused 1 event at 2024-10-04 00:01 UTC. OneUptime sends it again, for up to 7 days. It is \"Sign-in number 0\", which arrived at 2024-10-04 00:00 UTC: It does not map."
+        );
+        assert!(kept.refused(&record(1), "It does not map.", at(2)));
+        assert_eq!(kept.refuses_every_event("Splunk"), None);
+        let words = kept.words("Splunk");
+        assert!(
+            words.starts_with("Splunk refused 2 events, the first at 2024-10-04 00:01 UTC. OneUptime sends them again"),
+            "{words}"
+        );
+
+        // One is taken, and the next few are refused.
+        kept.took_one(at(3));
+        for id in 2..1 + FEWEST_IN_A_ROW {
+            assert!(kept.refused(&record(id), "It does not map.", at(4)));
+        }
+        assert_eq!(kept.refuses_every_event("Splunk"), None);
+        let words = kept.words("Splunk");
+        assert!(
+            words.starts_with(
+                "Splunk refused 6 events, the first at 2024-10-04 00:01 UTC, and took others. "
+            ),
+            "{words}"
+        );
+
+        // One more is every event since: those before it are said beside.
+        assert!(kept.refused(&record(9), "It is closed.", at(5)));
+        assert!(kept
+            .refuses_every_event("Splunk")
+            .is_some_and(|said| said
+                .starts_with("Splunk has refused every event since 2024-10-04 00:04 UTC. ")));
+        let words = kept.words("Splunk");
+        assert!(words.starts_with("Splunk refused 2 events, "), "{words}");
+        assert_eq!(kept.count(), 7);
     }
 
     #[test]
