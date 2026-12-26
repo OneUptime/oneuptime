@@ -13,7 +13,7 @@ mod page_call;
 mod page_facts;
 pub(crate) mod test_page_facts;
 mod undelivered;
-mod unusable;
+pub(crate) mod unusable;
 mod waiting;
 mod webhook_page;
 pub(crate) mod without_rule;
@@ -31,6 +31,7 @@ pub(crate) use waiting::{waits_for_its_next_try, DueAgain, NOT_KNOWN_YET, NOT_SE
 
 use crate::escalation::{ON_CALL_PAGE_SENT_STATUS_MESSAGE, TEST_PAGE_RULES_RAN_MESSAGE};
 use crate::page_links::short_link_url;
+use crate::paging_feed::channels::OnCallPageChannel;
 use crate::paging_feed::text::STEP_NOTIFICATION_SENT;
 use crate::paging_feed::PagingFeed;
 use crate::pg::pg_err;
@@ -1398,6 +1399,22 @@ impl DispatchChannel {
             NotificationChannel::Telegram => Self::Telegram,
             NotificationChannel::Webhook => Self::Webhook,
             NotificationChannel::CustomChannel => Self::CustomChannel,
+        }
+    }
+
+    pub(crate) const fn from_page_channel(channel: OnCallPageChannel) -> Self {
+        match channel {
+            OnCallPageChannel::Push => Self::Push,
+            OnCallPageChannel::Email => Self::Email,
+            OnCallPageChannel::Slack => Self::Slack,
+            OnCallPageChannel::MicrosoftTeams => Self::MicrosoftTeams,
+            OnCallPageChannel::Mattermost => Self::Mattermost,
+            OnCallPageChannel::Sms => Self::Sms,
+            OnCallPageChannel::Call => Self::Call,
+            OnCallPageChannel::WhatsApp => Self::WhatsApp,
+            OnCallPageChannel::Telegram => Self::Telegram,
+            OnCallPageChannel::Webhook => Self::Webhook,
+            OnCallPageChannel::CustomChannel => Self::CustomChannel,
         }
     }
 
