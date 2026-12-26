@@ -15,6 +15,7 @@
 
 use super::*;
 use crate::deps::ScheduleRosterRefresherRelay;
+use crate::schedules_due::{leave_due, BY_ID};
 use crate::weekly_windows::{
     hold_windows_to_their_days, spells_two_types, unread_keys, RestrictionTimes, RestrictionType,
     WrittenWindowsCheck,
@@ -216,7 +217,7 @@ fn read_count(written: &Value) -> Option<i64> {
 
 /// Has who is on call in `schedule_id` worked out again and its people told, `extra_user_ids`
 /// (those the change names) among them, and what is kept of its calendar feeds dropped. Never
-/// fails: what goes wrong is logged.
+/// fails: what goes wrong is logged, and left for the next hand-off ([`leave_due`]).
 ///
 /// `refresher` does it at once where the server has one. Without one, the change is left due
 /// for the worker that tells the changes held for the API
@@ -250,8 +251,9 @@ async fn refresh_schedule_roster_via_refresher_or_fallback(
             tracing::error!(
                 schedule_id = %schedule_id,
                 error = %err,
-                "A change to the layers of an on-call schedule could not be told; the next change to them, or its next hand-off, tells it"
+                "A change to the layers of an on-call schedule could not be told; the next run of the job that hands schedules over tells it"
             );
+            leave_due(pool, None, BY_ID, &[schedule_id], Utc::now()).await;
             return;
         }
     };
@@ -414,11 +416,14 @@ impl LayerChanges {
             sqlx::query_as(schedules_of).bind(ids).fetch_all(pool).await;
         match changed {
             Ok(changed) => self.tell(ctx, props, changed).await,
-            Err(err) => tracing::error!(
-                table = ctx.table.table_name,
-                error = %err,
-                "Could not read the on-call schedules a change to their layers is in; nobody is told of it"
-            ),
+            Err(err) => {
+                tracing::error!(
+                    table = ctx.table.table_name,
+                    error = %err,
+                    "Could not read the on-call schedules a change to their layers is in; the next run of the job that hands schedules over tells it"
+                );
+                leave_due(pool, None, schedules_of, ids, Utc::now()).await;
+            }
         }
     }
 }

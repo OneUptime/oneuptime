@@ -11,6 +11,7 @@ use ou_model_hooks::resource_defaults::{
 };
 use ou_model_hooks::{ScheduleRosterRefresher, ScheduleRosterRefresherRelay};
 use serde_json::{json, Value};
+use sqlx::AssertSqlSafe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
@@ -528,6 +529,46 @@ async fn an_update_of_several_schedules_tells_each_of_them_once() -> TestResult 
         .collect();
     expected.sort_unstable();
     assert_eq!(told, expected);
+    Ok(())
+}
+
+/// The job that hands schedules over finds the schedule due as soon as the database answers again,
+/// and tells the change; its calendars are drawn again.
+#[tokio::test]
+async fn a_change_whose_schedule_cannot_be_read_is_left_to_the_job_that_hands_over() -> TestResult {
+    let (world, refreshes) = ou_testkit::or_skip!(world_that_tells().await?);
+    let [changed, other] = [schedule(&world, None).await?, schedule(&world, None).await?];
+    let layer = stored_layer(&world, changed, around_the_clock()).await?;
+    let person = stored_person(&world, changed, layer, world.owner, 1).await?;
+    let rename = async |from: &str, to: &str| {
+        let sql = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
+        sqlx::query(AssertSqlSafe(sql)).execute(&world.pool).await
+    };
+    rename(LAYER, "Away").await?;
+    let data = json!({"createdByUserId": world.owner});
+    world
+        .update(PERSON, &[person], data, &InteractionProps::root())
+        .await?;
+    rename("Away", LAYER).await?;
+    assert_eq!(refreshes.take(), []);
+
+    let hands_over_at = async |schedule: Uuid| -> TestResult<Option<DateTime<Utc>>> {
+        let at = sqlx::query_scalar(
+            r#"SELECT "rosterHandoffAt" FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+        );
+        Ok(at.bind(schedule).fetch_one(&world.pool).await?)
+    };
+    let left_due = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(at) = hands_over_at(changed).await? {
+                return TestResult::Ok(at);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    assert!(left_due.await?? <= Utc::now());
+    assert_eq!(due(&world, changed).await?, (None, 1));
+    assert_eq!(hands_over_at(other).await?, None);
     Ok(())
 }
 

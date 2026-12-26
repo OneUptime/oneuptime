@@ -15,12 +15,13 @@ use ou_domain_incidents::policy_runs::schedule_handoff::{
 };
 use ou_domain_incidents::policy_runs::schedule_roster::run_refresh_handoff_time;
 use ou_domain_incidents::policy_runs::shift_materializer::attached_policies;
+use ou_domain_incidents::state::DomainError;
 use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::UserNotificationService;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-const NOBODY: [(String, String); 0] = [];
+pub(crate) const NOBODY: [(String, String); 0] = [];
 const NONE: [&str; 0] = [];
 
 /// What ends the on-call time that servers before this one left open, once, as they are updated.
@@ -28,7 +29,7 @@ const END_TIME_LEFT_OPEN: &str =
     include_str!("../../../ou-db-pg/migrations/1809357715000-EndOnCallTimeOfArchivedPolicies.sql");
 
 /// Archives `policy`, or puts it back in service.
-async fn archive(w: &OnCallWorld, policy: Uuid, is_archived: bool) -> TestResult {
+pub(crate) async fn archive(w: &OnCallWorld, policy: Uuid, is_archived: bool) -> TestResult {
     w.change(
         "OnCallDutyPolicy",
         policy,
@@ -38,7 +39,7 @@ async fn archive(w: &OnCallWorld, policy: Uuid, is_archived: bool) -> TestResult
 }
 
 /// Has each of `people` emailed at once when a shift of theirs begins, comes next or ends.
-async fn hear_of_shifts(w: &OnCallWorld, people: &[Uuid]) -> TestResult {
+pub(crate) async fn hear_of_shifts(w: &OnCallWorld, people: &[Uuid]) -> TestResult {
     w.hear_of_policies(people).await?;
     for person in people {
         let settings = format!(
@@ -52,12 +53,15 @@ async fn hear_of_shifts(w: &OnCallWorld, people: &[Uuid]) -> TestResult {
     Ok(())
 }
 
-fn told(person: &str, subject: &str) -> (String, String) {
+pub(crate) fn told(person: &str, subject: &str) -> (String, String) {
     (person.to_string(), subject.to_string())
 }
 
-/// Runs the job that hands schedules over, at `now`. Whom it emailed what.
-async fn hand_over(w: &OnCallWorld, now: DateTime<Utc>) -> TestResult<Vec<(String, String)>> {
+/// Runs a job that tells people of their shifts. Whom it emailed what.
+pub(crate) async fn run(
+    w: &OnCallWorld,
+    job: impl AsyncFn(&HandoffDeps<'_>) -> Result<u64, DomainError>,
+) -> TestResult<Vec<(String, String)>> {
     let before = w.mail.sent().len();
     let workers = w.workers();
     let handoff = HandoffDeps {
@@ -69,11 +73,22 @@ async fn hand_over(w: &OnCallWorld, now: DateTime<Utc>) -> TestResult<Vec<(Strin
         channels: &PolicyChannels::from_executor_deps(&workers),
         user_groups: None,
     };
-    run_refresh_handoff_time(&handoff, now, &|| false).await?;
+    job(&handoff).await?;
     notices_on_their_way::finish().await;
     let mut sent = w.mail.sent().split_off(before);
     sent.sort();
     Ok(sent)
+}
+
+/// Runs the job that hands schedules over, at `now`. Whom it emailed what.
+pub(crate) async fn hand_over(
+    w: &OnCallWorld,
+    now: DateTime<Utc>,
+) -> TestResult<Vec<(String, String)>> {
+    run(w, async |deps: &HandoffDeps<'_>| {
+        run_refresh_handoff_time(deps, now, &|| false).await
+    })
+    .await
 }
 
 /// Whose on-call time runs, for which policy and through what.
@@ -95,7 +110,7 @@ async fn on_call_time(w: &OnCallWorld) -> TestResult<Vec<String>> {
 }
 
 /// The first name of whoever is on call in `schedule`, as its hand-offs keep it.
-async fn on_call_in(w: &OnCallWorld, schedule: Uuid) -> TestResult<Option<String>> {
+pub(crate) async fn on_call_in(w: &OnCallWorld, schedule: Uuid) -> TestResult<Option<String>> {
     Ok(sqlx::query_scalar(
         r#"SELECT (SELECT split_part("name", ' ', 1) FROM "User" WHERE "_id" = "currentUserIdOnRoster")
            FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
@@ -428,6 +443,8 @@ async fn a_schedule_follows_the_overrides_of_the_one_policy_in_service_that_page
         archive(&w, old, is_archived).await?;
         assert_eq!(on_call_in(&w, nights).await?.as_deref(), Some(on_call));
     }
+    w.delete("OnCallDutyPolicy", old).await?;
+    assert_eq!(on_call_in(&w, nights).await?.as_deref(), Some("Dan"));
     Ok(())
 }
 
