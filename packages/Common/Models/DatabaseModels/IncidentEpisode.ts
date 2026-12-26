@@ -1108,7 +1108,7 @@ export default class IncidentEpisode extends BaseModel {
     required: false,
     title: "Grouping Key",
     description:
-      "Key used for grouping incidents into this episode. Generated from groupByFields of the matching rule. When a private incident opened the episode, its title is in the key only as a keyed hash.",
+      "Key used for grouping incidents into this episode. Generated from the Group By settings of the matching rule. When a private incident opened the episode, its title is in the key only as a keyed hash.",
     serverOwned: ServerOwned.Always,
   })
   public groupingKey?: string = undefined;

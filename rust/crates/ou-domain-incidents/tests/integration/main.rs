@@ -51,6 +51,7 @@ mod gateway_keys_pg;
 mod grouping_by_service_and_resource_pg;
 mod grouping_rule_episodes_pg;
 mod grouping_rule_waits_pg;
+mod grouping_rules_asked_pg;
 mod holiday_calendar_refresh_pg;
 mod incident_sla_states_pg;
 mod incidents;
