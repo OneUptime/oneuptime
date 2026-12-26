@@ -18,6 +18,8 @@ pub mod data_security;
 mod database_certificate_tests;
 mod device_poll_places;
 pub mod discovery;
+#[cfg(test)]
+mod docs_tests;
 pub mod host;
 pub mod ingress;
 pub mod interface_addresses;
@@ -45,6 +47,7 @@ pub(crate) mod test_support;
 pub mod trusted_ca;
 pub(crate) mod unreadable;
 pub mod vmware;
+mod watched_body;
 pub mod wire;
 pub mod xcp_ng;
 

@@ -88,6 +88,9 @@ pub(crate) fn what_it_means(stalled_at: &str) -> &'static str {
         STALL_TLS_HANDSHAKE => {
             "TCP connected, but TLS did not finish: often a device in between that looks into TLS, or a certificate that this probe does not trust."
         }
+        STALL_REQUEST_SEND => {
+            "Connected, but the request was never fully written: the far end stopped reading."
+        }
         STALL_WAITING_FOR_RESPONSE => {
             "The request was delivered and nothing came back. The network of this probe is fine: look at the OneUptime server, its load balancer and its reverse proxy."
         }
@@ -458,10 +461,14 @@ impl ProbeRecentProblemsTracker {
     }
 
     /// Builds the `recentLogLines` payload for a global probe's `/alive` check-in
-    /// (`CheckInLogLineSender`, `#12827`). Returns `None` when there are no new lines.
+    /// (`CheckInLogLineSender`, `#12827`). Returns `None` when there are no new lines, and where
+    /// `PROBE_SEND_RECENT_LOGS` keeps them in the probe's own log.
     pub fn read_fleet_log_lines_for_check_in(&self, hostname: &str) -> Option<CheckInLogLines> {
         let mut guard = self.state.lock();
         guard.in_flight_fleet_seq = None;
+        if !guard.enabled {
+            return None;
+        }
 
         let new_entries: Vec<&StoredLogLine> = guard
             .lines
@@ -1135,20 +1142,13 @@ mod tests {
     }
 
     #[test]
-    fn sends_nothing_when_disabled_but_still_tracks_global_fleet_logs(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn sends_nothing_when_disabled() {
         let now = Utc::now();
         let tracker = ProbeRecentProblemsTracker::new(false, None);
         tracker.record_log(ProbeRecentLogLevel::Error, "boom", now);
         assert!(tracker.read_for_check_in("inst-1", "host", now).is_none());
-        let fleet = tracker
-            .read_fleet_log_lines_for_check_in("global-host")
-            .ok_or("global fleet logs should still be available when recentProblems is disabled")?;
-        assert_eq!(fleet.hostname, "global-host");
-        assert_eq!(fleet.lines.len(), 1);
-        assert_eq!(fleet.lines[0].level, "ERROR");
-        assert_eq!(fleet.lines[0].message, "boom");
-        Ok(())
+        let of_a_global_probe = tracker.read_fleet_log_lines_for_check_in("global-host");
+        assert!(of_a_global_probe.is_none());
     }
 
     #[tokio::test]
