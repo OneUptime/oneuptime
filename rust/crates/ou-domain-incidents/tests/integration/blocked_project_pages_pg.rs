@@ -248,3 +248,42 @@ async fn no_page_of_a_blocked_project_leaves_the_server_and_the_log_says_so() ->
     assert!(paths.is_empty(), "{paths:?}");
     Ok(())
 }
+
+/// Push is turned off for the whole server (#17958): only the push of the page is not sent, and
+/// its line says why. Turned on again, the next page is pushed.
+#[tokio::test]
+async fn no_page_is_pushed_while_push_is_turned_off_and_the_log_says_so() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (address, requests) = outside().await?;
+    let turn_push_off = |is_off: bool| {
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "disablePushNotifications")
+               VALUES ($1, 1, $2)
+               ON CONFLICT ("_id") DO UPDATE SET "disablePushNotifications" = $2"#,
+        )
+        .bind(Uuid::nil())
+        .bind(is_off)
+        .execute(&pool)
+    };
+    let left = || {
+        let mut paths = std::mem::take(&mut *requests.lock());
+        paths.sort();
+        paths
+    };
+
+    turn_push_off(true).await?;
+    let lines = page_ada(&pool, &address, false).await?;
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    let not_sent: Vec<_> = lines
+        .iter()
+        .filter(|(status, _)| status != "Sent")
+        .collect();
+    let why = "Push notification not sent: Push notifications are turned off on this server. Your administrator can turn them on in the Admin Dashboard, under Settings > Push Notifications.";
+    assert_eq!(not_sent, [&("Error".to_string(), why.to_string())]);
+    assert_eq!(left(), ["/channel", "/webhook"]);
+
+    turn_push_off(false).await?;
+    page_ada(&pool, &address, false).await?;
+    assert_eq!(left(), ["/channel", "/push", "/webhook"]);
+    Ok(())
+}
