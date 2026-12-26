@@ -48782,7 +48782,7 @@
   "Telemetry added": "Telemetria adicionada",
   "Telemetry and Schedule": "Telemetria e agendamento",
   "Telemetry arrives in this project, but no monitor alerts on it.": "Chegam dados de telemetria neste projeto, mas nenhum monitor alerta sobre eles.",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "A telemetria é contada nos orçamentos de hoje à medida que chega, descomprimida. Quando um orçamento diário se esgota, esse sinal é recusado até o orçamento ser redefinido em {{resetsAt}}.",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "A telemetria é contada nos orçamentos de hoje pelo tamanho em que é armazenada, assim como o uso. Quando um orçamento diário se esgota, esse sinal é recusado até o orçamento ser redefinido em {{resetsAt}}.",
   "Telemetry from here is kept for its own retention, not the project's. Your plan does not include retention overrides: you can remove this one, but setting one again needs the {{planName}} plan.": "A telemetria daqui é mantida com a sua própria retenção, não a do projeto. Seu plano não inclui substituições de retenção: você pode remover esta, mas para definir outra é preciso o plano {{planName}}.",
   "Telemetry ingest": "Ingestão de telemetria",
   "Telemetry ingestion is stopped on this server (DISABLE_TELEMETRY_INGESTION), so nothing new reaches it.": "A ingestão de telemetria está parada neste servidor (DISABLE_TELEMETRY_INGESTION), então nada novo chega até ele.",

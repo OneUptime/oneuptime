@@ -54,7 +54,7 @@ pub const USAGE_BYTES: &str = TELEMETRY_USAGE_METRIC_NAMES[0];
 /// The series' description, as the metric catalog shows it
 /// (`TelemetryUsageMetricTypeUtil.getDescription`).
 pub fn metric_description() -> String {
-    format!("Telemetry bytes a service or resource sent in {USAGE_BUCKET_MINUTES}\u{a0}minutes, decompressed, counted as they arrived, as ingestion budgets count them. One series per signal and resource: filter on the signal, resourceType and resourceName attributes. Written every {USAGE_BUCKET_MINUTES}\u{a0}minutes while the project publishes its usage as metrics, and only for what sent anything. Not counted as usage, nor billed.")
+    format!("Telemetry bytes a service or resource sent in {USAGE_BUCKET_MINUTES}\u{a0}minutes, at the size they are stored in, as ingestion budgets count them. One series per signal and resource: filter on the signal, resourceType and resourceName attributes. Written every {USAGE_BUCKET_MINUTES}\u{a0}minutes while the project publishes its usage as metrics, and only for what sent anything. Not counted as usage, nor billed.")
 }
 
 /// The buckets finished by `now` that may still be kept, oldest first
@@ -424,6 +424,7 @@ mod tests {
         );
         assert_eq!(rows.len(), 3, "{rows:?}");
         let checkout = &rows[0];
+        assert!(metric_description().contains("at the size they are stored in"));
         assert_eq!(checkout["name"], "oneuptime.telemetry.usage.bytes");
         assert_eq!(checkout["value"], 4_096);
         assert_eq!(checkout["metricPointType"], "Sum");

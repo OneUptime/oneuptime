@@ -27,8 +27,8 @@ flowchart TB
 - **پنج سیگنال.** لاگ‌ها، ترِیس‌ها، متریک‌ها، پروفایل‌ها و رویدادهای امنیتی هر کدام بودجهٔ خودشان را دارند. بازپخش‌های نشست محدودیت‌های جداگانهٔ خودشان را دارند: [بازپخش نشست](/docs/telemetry/session-replay) را ببینید.
 - **بودجه کل ترکیبی اختیاری.** مدیر نمونه می‌تواند یک بودجه روزانه و محدودیت نرخ واحد برای همه سیگنال‌ها در **بودجه کل پیش‌فرض** یا **بودجه کل برای این پروژه** تعیین کند (به صورت ردیف **همه سیگنال‌ها** نمایش داده شده و با `signal` `total` منتشر می‌شود).
 - **تقسیم سیگنال توسط مدیر پروژه.** مالکان پروژه و مدیران پروژه می‌توانند سیگنال‌های جداگانه را درون بودجه روزانه پروژه در **بودجه‌های سیگنال** در صفحه مصرف محدود کنند تا یک سیگنال پرحجم کل بودجه پروژه را مصرف نکند.
-- **بایت‌ها پس از بازگشایی فشرده‌سازی شمرده می‌شوند.** هر درخواست اندازهٔ بدنه‌اش را پس از بازگشایی می‌شمارد، پس فشرده کردن آن چیزی را که شمرده می‌شود تغییر نمی‌دهد. هر GB برابر 1024³ بایت است، و هر MB برابر 1024² بایت.
-- **آنچه می‌رسد شمرده می‌شود، نه آنچه ذخیره می‌شود.** تله‌متری‌ای که یک [فیلتر حذف](/docs/telemetry/drop-filters-and-scrub-rules) بعداً حذف می‌کند هم شمرده می‌شود، پس یک بودجه ممکن است عددی بیشتر از صفحهٔ [مصرف تله‌متری](/docs/telemetry/usage) نشان دهد، که آنچه را ذخیره شده می‌شمارد.
+- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
+- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
 - **آخرین درخواست کامل ذخیره می‌شود.** درخواستی که وقتی بودجه هنوز جا دارد برسد، به‌طور کامل ذخیره می‌شود، پس یک بودجهٔ تمام‌شده ممکن است کمی بیش از ۱۰۰٪ نشان دهد.
 - **تا وقتی بودجه‌ای تعیین نشود، هیچ چیز محدود نمی‌شود.** هر نصب بدون هیچ بودجه‌ای آغاز می‌شود، و پروژه‌ای که بودجه ندارد اصلاً شمرده نمی‌شود.
 - **تغییرات ظرف یک دقیقه به همهٔ سرورها می‌رسند.**
@@ -51,6 +51,8 @@ flowchart TB
 ### تعیین بودجه‌های روزانه
 
 در کارت **بودجه‌های روزانه پیش‌فرض**، روی **ویرایش بودجه‌های روزانه پیش‌فرض** کلیک کنید، برای هر سیگنالی که می‌خواهید محدود کنید تعداد GB را وارد کنید، مانند **لاگ‌ها (GB در روز)**، و روی **ذخیره تغییرات** کلیک کنید. برای بدون محدودیت، سیگنال را خالی بگذارید.
+
+To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
 
 ### تعیین محدودیت‌های نرخ، در صورت نیاز
 
@@ -201,7 +203,7 @@ This project's daily logs ingestion budget of 10 GB is used up, so OneUptime is 
 ## عیب‌یابی
 
 :::details یک collector هنگام صادر کردن داده 403 را لاگ می‌کند
-بودجهٔ روزانهٔ پروژه یا کلید برای آن سیگنال تمام شده است، و collector آنچه را نمی‌تواند بفرستد تا بازنشانی بودجه دور می‌اندازد. **استفاده‌شده امروز** را در صفحهٔ مصرف ببینید. از مدیر نمونه بخواهید بودجهٔ پروژه را افزایش دهد، یا کمتر بفرستید: فیلتر حذف اینجا کمکی نمی‌کند، چون تله‌متری را پس از شمرده شدن حذف می‌کند.
+بودجهٔ روزانهٔ پروژه یا کلید برای آن سیگنال تمام شده است، و collector آنچه را نمی‌تواند بفرستد تا بازنشانی بودجه دور می‌اندازد. **استفاده‌شده امروز** را در صفحهٔ مصرف ببینید. از مدیر نمونه بخواهید بودجهٔ پروژه را افزایش دهد، کمتر بفرستید، یا یک فیلتر حذف اضافه کنید تا رکوردهای بی‌اهمیت ذخیره نشوند.
 :::
 
 :::details تله‌متری یک تیم دیگر نمی‌رسد، و هیچ فرستنده‌ای خطایی لاگ نمی‌کند
@@ -213,7 +215,7 @@ This project's daily logs ingestion budget of 10 GB is used up, so OneUptime is 
 :::
 
 :::details استفاده‌شده امروز بیشتر از عددی است که صفحهٔ مصرف تله‌متری نشان می‌دهد
-یک بودجه تله‌متری را هنگام رسیدن و پس از بازگشایی فشرده‌سازی می‌شمارد، از جمله آنچه فیلترهای حذف بعداً حذف می‌کنند. صفحهٔ مصرف آنچه را ذخیره شده می‌شمارد، آن هم روز بعد.
+Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
 :::
 
 :::details بودجه‌ها می‌گویند شمارش‌های امروز خوانده نشد

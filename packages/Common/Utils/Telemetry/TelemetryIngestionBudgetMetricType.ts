@@ -117,7 +117,7 @@ class TelemetryIngestionBudgetMetricTypeUtil {
 
     switch (metricType) {
       case TelemetryIngestionBudgetMetricType.UsedBytes:
-        return `Telemetry bytes counted against the daily ingestion budget since the budget day started, decompressed, as they arrived. ${everyInterval}, ${perScope}.`;
+        return `Telemetry bytes counted against the daily ingestion budget since the budget day started, at the size they are stored in. ${everyInterval}, ${perScope}.`;
       case TelemetryIngestionBudgetMetricType.UsedPercent:
         return `The bytes counted today as a percent of the daily ingestion budget, rounded down to 0.01. At 100 or more, the signal is refused until the budget resets. ${everyInterval}, ${perScope}.`;
       case TelemetryIngestionBudgetMetricType.DroppedBytes:

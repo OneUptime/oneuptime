@@ -48782,7 +48782,7 @@
   "Telemetry added": "जोड़ी गई टेलीमेट्री",
   "Telemetry and Schedule": "टेलीमेट्री और शेड्यूल",
   "Telemetry arrives in this project, but no monitor alerts on it.": "इस प्रोजेक्ट में टेलीमेट्री आ रही है, पर कोई मॉनिटर उस पर अलर्ट नहीं करता।",
-  "Telemetry counted against today's budgets as it arrives, decompressed. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "टेलीमेट्री आते ही, डीकंप्रेस किए गए आकार में, आज के बजट में गिनी जाती है। दैनिक बजट ख़त्म होते ही वह सिग्नल तब तक अस्वीकार होता है, जब तक बजट {{resetsAt}} पर रीसेट नहीं हो जाता।",
+  "Telemetry counted against today's budgets at the size it is stored in, as usage is. Once a daily budget is used up, that signal is refused until the budget resets at {{resetsAt}}.": "टेलीमेट्री आज के बजट में उसी आकार में गिनी जाती है जिसमें वह स्टोर होती है, जैसे उपयोग। दैनिक बजट ख़त्म होते ही वह सिग्नल तब तक अस्वीकार होता है, जब तक बजट {{resetsAt}} पर रीसेट नहीं हो जाता।",
   "Telemetry from here is kept for its own retention, not the project's. Your plan does not include retention overrides: you can remove this one, but setting one again needs the {{planName}} plan.": "यहाँ की टेलीमेट्री प्रोजेक्ट के नहीं, बल्कि अपने स्वयं के धारण के अनुसार रखी जाती है। आपके प्लान में धारण ओवरराइड शामिल नहीं हैं: आप इसे हटा सकते हैं, लेकिन फिर से सेट करने के लिए {{planName}} प्लान चाहिए।",
   "Telemetry ingest": "टेलीमेट्री इनजेस्ट",
   "Telemetry ingestion is stopped on this server (DISABLE_TELEMETRY_INGESTION), so nothing new reaches it.": "इस सर्वर पर टेलीमेट्री इंजेशन रुका हुआ है (DISABLE_TELEMETRY_INGESTION), इसलिए इसमें कुछ भी नया नहीं आता।",
