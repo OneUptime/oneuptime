@@ -105,6 +105,7 @@ mod router_wave_a_pg;
 mod router_wave_f2_pg;
 mod router_whatsapp_admin;
 mod router_workspace_endpoints;
+mod secrets_from_files_pg;
 mod server_credentials_checks;
 mod server_email_credentials_checks;
 mod server_providers_pg;
