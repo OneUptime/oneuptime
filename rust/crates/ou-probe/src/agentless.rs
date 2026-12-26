@@ -69,7 +69,6 @@ use crate::xcp_ng::{
     XcpNgCollectorState, XCP_NG_PROBE_COLLECTION_CONCURRENCY,
 };
 use chrono::{SecondsFormat, Utc};
-use futures::stream::{self, StreamExt};
 use parking_lot::Mutex;
 #[cfg(test)]
 use serde_json::json;
@@ -80,6 +79,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
+use tracing::instrument::WithSubscriber;
 
 /// Maximum upload attempts for an OpenStack lifecycle check report (`REPORT_ATTEMPTS` in
 /// `FetchOpenStackChecks.ts`).
@@ -118,13 +118,15 @@ impl Drop for RunningSetGuard {
     }
 }
 
-/// Starts `work`, the collection or the test that `what` names in the log. An error in the
-/// probe's own code ends nothing else.
+/// Starts `work`, the scan, the collection or the test that `what` names in the log. An error in
+/// the probe's own code ends nothing else.
 fn start(what: String, work: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
     let work = unreadable::part(work);
-    tokio::spawn(unreadable::checking(what, async move {
+    let work = unreadable::checking(what, async move {
         work.await;
-    }))
+    });
+    // What it warns of is shown on the probe's page, as all that the probe logs.
+    tokio::spawn(work.with_current_subscriber())
 }
 
 /// Tracks in-flight auxiliary & agentless jobs across a `ProbeDaemon` instance.
@@ -135,6 +137,7 @@ pub struct AgentlessCoordinator {
     pending_work: ProbePendingWorkGate,
     server_busy: ServerBusyTracker,
     running_discovery_scans: Arc<Mutex<BTreeSet<String>>>,
+    discovery_tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
     packet_captures: PacketCaptures,
     data_security_in_progress: Arc<AtomicBool>,
     running_host_ids: Arc<Mutex<BTreeSet<String>>>,
@@ -190,6 +193,7 @@ impl AgentlessCoordinator {
             pending_work,
             server_busy,
             running_discovery_scans: Arc::default(),
+            discovery_tasks: Arc::default(),
             packet_captures,
             data_security_in_progress: Arc::new(AtomicBool::new(false)),
             running_host_ids: Arc::default(),
@@ -242,10 +246,25 @@ impl AgentlessCoordinator {
         Ok(self.packet_captures.poll_once(now_ms).await)
     }
 
-    /// Polls `POST /probe/discovery-scan/list`, runs full Node-parity subnet discovery scans
-    /// (CIDR + octet ranges up to 32,768 hosts, `fping`/`ping` pre-sweep, multi-credential SNMP
-    /// v1/v2c/v3, reverse DNS, NetBIOS NBSTAT, incremental progress uploads, and scan deadlines),
-    /// and posts progress + final results to `POST /probe/discovery-scan/result`.
+    /// Waits for the discovery scans that run.
+    pub(crate) async fn wait_for_discovery_scans(&self) {
+        loop {
+            let scans = std::mem::take(&mut *self.discovery_tasks.lock());
+            if scans.is_empty() {
+                break;
+            }
+            for scan in scans {
+                let _ = scan.await;
+            }
+        }
+    }
+
+    /// Polls `POST /probe/discovery-scan/list` and starts the full Node-parity subnet discovery
+    /// scans it hands out (CIDR + octet ranges up to 32,768 hosts, `fping`/`ping` pre-sweep,
+    /// multi-credential SNMP v1/v2c/v3, reverse DNS, NetBIOS NBSTAT, incremental progress uploads,
+    /// and scan deadlines), as many at once as `PROBE_DISCOVERY_MAX_CONCURRENT_SCANS` says. Each
+    /// runs in a task of its own, for up to 90 minutes, and posts its progress and final results
+    /// to `POST /probe/discovery-scan/result`. Returns how many it started.
     pub async fn poll_discovery_scans_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
         if !self.is_agentless_allowed() {
             return Ok(0);
@@ -283,33 +302,28 @@ impl AgentlessCoordinator {
             Err(err) => return Err(err),
         };
 
-        let mut claimed: Vec<(String, Value)> = Vec::new();
+        let mut tasks = self.discovery_tasks.lock();
+        tasks.retain(|scan| !scan.is_finished());
+        let mut started = 0;
         for (scan_id, scan) in read_discovery_scans(&body) {
-            let mut guard = self.running_discovery_scans.lock();
-            if guard.len() >= max_concurrent || !guard.insert(scan_id.clone()) {
-                continue;
-            }
-            claimed.push((scan_id, scan));
-        }
-
-        let count = claimed.len();
-        let overrides = DiscoveryRunOverrides::default();
-        stream::iter(claimed)
-            .for_each_concurrent(max_concurrent, |(scan_id, scan)| {
-                let config = self.config.clone();
-                let client = self.client.clone();
-                let running_set = Arc::clone(&self.running_discovery_scans);
-                let overrides = overrides.clone();
-                async move {
-                    let _running_guard = RunningSetGuard::new(running_set, scan_id.clone());
-                    execute_and_report_discovery_scan(
-                        &config, &client, &scan_id, &scan, &overrides,
-                    )
-                    .await;
+            {
+                let mut running = self.running_discovery_scans.lock();
+                if running.len() >= max_concurrent || !running.insert(scan_id.clone()) {
+                    continue;
                 }
-            })
-            .await;
-        Ok(count)
+            }
+            let running = Arc::clone(&self.running_discovery_scans);
+            let running = RunningSetGuard::new(running, scan_id.clone());
+            let (config, client) = (self.config.clone(), self.client.clone());
+            tasks.push(start(format!("Discovery scan {scan_id}"), async move {
+                let _running = running;
+                let overrides = DiscoveryRunOverrides::default();
+                execute_and_report_discovery_scan(&config, &client, &scan_id, &scan, &overrides)
+                    .await;
+            }));
+            started += 1;
+        }
+        Ok(started)
     }
 
     /// Returns the host IDs currently being collected by this coordinator.
@@ -1762,6 +1776,7 @@ mod tests {
 
         let _ = coord.report_packet_capture_capability_once().await?;
         assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 1);
+        coord.wait_for_discovery_scans().await;
         assert_eq!(coord.poll_host_work_once(1_000).await?, 2);
         coord.wait_for_host_tasks().await;
         let search_url = target_base.clone();
