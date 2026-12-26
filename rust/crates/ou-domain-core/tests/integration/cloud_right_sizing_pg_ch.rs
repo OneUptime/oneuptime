@@ -29,7 +29,8 @@ use ou_cache::LocalCacheBackend;
 use ou_db_ch::{testing::fresh_clickhouse_tables, ClickHouseClient};
 use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::cloud_costs::right_sizing::{
-    run_right_sizing, RightSizingWriteResult, CLOUD_RIGHT_SIZING_RECOMMENDATION_PREFIX,
+    RightSizingRun, RightSizingWriteResult, CLOUD_RIGHT_SIZING_RECOMMENDATION_PREFIX,
+    CLOUD_RIGHT_SIZING_RESOURCES_PER_PAGE,
 };
 use ou_domain_core::cloud_costs::savings::SAVINGS_SOURCE_ONEUPTIME;
 use ou_domain_core::cloud_savings::aws::AwsKeys;
@@ -44,6 +45,7 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 use uuid::Uuid;
 
 type AnyError = Box<dyn std::error::Error + Send + Sync>;
@@ -475,6 +477,32 @@ async fn insert_daily_costs(
         .insert_json_each_row_bytes("CloudCostV1", rows.join("\n").as_bytes())
         .await?;
     Ok(())
+}
+
+/// OneUptime's own right-sizing of a connection, with time for all its resources.
+async fn run_right_sizing(
+    pool: &PgPool,
+    clickhouse: Option<&ClickHouseClient>,
+    project_id: Uuid,
+    connection_id: Uuid,
+    provider: &str,
+    account_rows: &HashMap<String, Uuid>,
+    now: DateTime<Utc>,
+) -> RightSizingWriteResult {
+    RightSizingRun {
+        pool,
+        clickhouse,
+        project_id,
+        connection_id,
+        provider,
+        account_rows,
+        now,
+        resources_per_page: CLOUD_RIGHT_SIZING_RESOURCES_PER_PAGE,
+        after: None,
+        until: Instant::now() + std::time::Duration::from_secs(120),
+    }
+    .run()
+    .await
 }
 
 async fn load_recommendations(pool: &PgPool, project_id: Uuid) -> Result<Vec<Value>, AnyError> {
@@ -1415,6 +1443,105 @@ async fn clickhouse_distribution_point_types_stale_markers_and_update_in_place()
     assert_eq!(no_ch, RightSizingWriteResult::default());
     assert_eq!(load_recommendations(&pool, project_id).await?.len(), 1);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn resources_are_sized_page_by_page_and_the_next_run_goes_on_where_one_stopped() -> TestResult
+{
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) =
+        or_skip!(fresh_clickhouse_tables(&["MetricItemV3", "CloudCostV1"]).await?);
+
+    let now = Utc::now();
+    let project_id = create_project(&pool).await?;
+    let account_id = create_account(&pool, project_id, "aws", AWS_ACCOUNT).await?;
+    let connection_id = create_connection(&pool, project_id, "aws", json!({}), json!({})).await?;
+    let account_rows = HashMap::from([(AWS_ACCOUNT.to_string(), account_id)]);
+    // Five machines far too large for what they do.
+    let mut metrics = Vec::new();
+    for index in 1..=5 {
+        let instance = format!("i-{index:016}");
+        let arn = format!("arn:aws:ec2:us-east-1:{AWS_ACCOUNT}:instance/{instance}");
+        let attributes = json!({"InstanceId": instance, "cloud.region": "us-east-1"});
+        create_resource(
+            &pool,
+            project_id,
+            connection_id,
+            "aws",
+            "AWS::EC2::Instance",
+            &instance,
+            AWS_ACCOUNT,
+            "us-east-1",
+            &arn,
+            json!({"InstanceType": "m5.2xlarge"}),
+            attributes.clone(),
+            false,
+        )
+        .await?;
+        metrics.extend(metric_series(
+            project_id,
+            "amazonaws.com/aws/ec2/cpuutilization",
+            attributes,
+            now,
+            240,
+            300,
+            |_| 10.0,
+        ));
+        insert_daily_costs(
+            &clickhouse,
+            project_id,
+            account_id,
+            connection_id,
+            "aws",
+            AWS_ACCOUNT,
+            &arn,
+            "USD",
+            now,
+            10,
+            8.0,
+        )
+        .await?;
+    }
+    insert_metrics(&clickhouse, &metrics).await?;
+
+    let run = RightSizingRun {
+        pool: &pool,
+        clickhouse: Some(&clickhouse),
+        project_id,
+        connection_id,
+        provider: "aws",
+        account_rows: &account_rows,
+        now,
+        resources_per_page: 2,
+        after: None,
+        until: Instant::now() + std::time::Duration::from_secs(120),
+    };
+    // A run whose time is over sizes one page, and the next goes on behind it. What the ones
+    // before it kept stays.
+    let mut after = None;
+    for (kept, together) in [(2, 2), (2, 4), (1, 5)] {
+        let short = RightSizingRun {
+            after,
+            until: Instant::now(),
+            ..run
+        }
+        .run()
+        .await;
+        assert_eq!((short.kept, short.removed), (kept, 0), "{short:?}");
+        assert_eq!(
+            load_recommendations(&pool, project_id).await?.len(),
+            together
+        );
+        after = short.stopped_after;
+        assert_eq!(after.is_some(), together < 5, "{short:?}");
+    }
+
+    // With time, one run comes to all of them.
+    let whole = run.run().await;
+    assert_eq!((whole.judged, whole.kept), (5, 5), "{whole:?}");
+    assert_eq!((whole.removed, whole.stopped_after), (0, None), "{whole:?}");
+    assert_eq!(load_recommendations(&pool, project_id).await?.len(), 5);
     Ok(())
 }
 

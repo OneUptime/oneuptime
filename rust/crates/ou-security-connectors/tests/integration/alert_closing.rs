@@ -294,7 +294,7 @@ async fn closes_each_alert_through_legacy_update_alert_with_a_bearer_token() -> 
 }
 
 #[tokio::test]
-async fn each_alert_once_trimmed_and_no_more_than_one_case_closes() -> Outcome {
+async fn each_alert_once_trimmed_and_none_left_out() -> Outcome {
     let fake = chronicle(ok())?;
     let many: Vec<String> = (0..SOURCE_ALERTS_PER_CLOSE_LIMIT + 50)
         .map(|index| format!("de_{index}"))
@@ -302,7 +302,7 @@ async fn each_alert_once_trimmed_and_no_more_than_one_case_closes() -> Outcome {
     let mut ids: Vec<&str> = vec![" de_a ", "de_a", ""];
     ids.extend(many.iter().map(String::as_str));
     fake.close(&ids, &Pauses::default()).await?;
-    assert_eq!(fake.updates().len(), SOURCE_ALERTS_PER_CLOSE_LIMIT);
+    assert_eq!(fake.updates().len(), 1 + many.len());
     assert_eq!(fake.alert_ids()[0], "de_a");
 
     let none = chronicle(ok())?;

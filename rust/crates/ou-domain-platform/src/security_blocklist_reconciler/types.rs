@@ -47,8 +47,9 @@ pub const SECURITY_BLOCKLIST_PENDING_WATCH_IN_MS: i64 = 15 * 60 * 1000;
 /// Full sweep period across all projects: 10 minutes (`SECURITY_BLOCKLIST_SWEEP_MINUTES`).
 pub const SECURITY_BLOCKLIST_SWEEP_MINUTES: i64 = 10;
 
-/// Most active blocks read per project per pass (`SECURITY_BLOCKLIST_MAX_ACTIVE_BLOCKS`).
-pub const SECURITY_BLOCKLIST_MAX_ACTIVE_BLOCKS: i64 = 20_000;
+/// How many blocks, or places that hold them, one statement of a pass reads. A pass goes on until
+/// none is left.
+pub const SECURITY_BLOCKLIST_ROWS_PER_PAGE: usize = 5_000;
 
 /// Page size for project queueing (`SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE`).
 pub const SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE: i64 = 1_000;

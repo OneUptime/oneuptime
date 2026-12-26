@@ -19,6 +19,9 @@ use ou_db_pg::{
 };
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_domain_platform::security_automatic_response::decide::{DecideJob, DECIDE_JOB};
+use ou_domain_platform::security_automatic_response::recorder::{
+    record_blocks_taking_hold, HoldSweep,
+};
 use ou_domain_platform::security_case_ingest::{record_detections, SecurityDetectionSignal};
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_security::playbook::engine::RUN_PLAYBOOK_JOB;
@@ -32,7 +35,7 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
-use ou_workers::execution::JobDeadline;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -597,6 +600,24 @@ impl World {
         Ok(id)
     }
 
+    /// The block holds at Cloudflare from now on.
+    async fn holds_at_cloudflare(&self, block: Uuid) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "SecurityBlockEnforcement" ("_id", "version", "projectId",
+                   "securityBlockId", "destinationKey", "provider", "destinationName", "state",
+                   "appliedAt", "lastConfirmedAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, 'Cloudflare', 'Cloudflare', 'Applied', NOW(), NOW(),
+                       NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.project)
+        .bind(block)
+        .bind(format!("Cloudflare:{}", Uuid::new_v4()))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// A server span of the project's app, `hours_ago`, from `address`, naming `user`.
     async fn request(&self, address: &str, user: &str, hours_ago: i64) -> TestResult {
         let time = Utc::now() - ChronoDuration::hours(hours_ago);
@@ -1087,18 +1108,7 @@ async fn a_block_that_took_hold_is_said_on_the_case_and_one_never_made_fails() -
     let held = w
         .action(policy, ATTACKER, ("Blocked", false, 0), (Some(block), None))
         .await?;
-    sqlx::query(
-        r#"INSERT INTO "SecurityBlockEnforcement" ("_id", "version", "projectId", "securityBlockId",
-               "destinationKey", "provider", "destinationName", "state", "appliedAt",
-               "lastConfirmedAt", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, $3, $4, 'Cloudflare', 'Cloudflare', 'Applied', NOW(), NOW(), NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(w.project)
-    .bind(block)
-    .bind(format!("Cloudflare:{}", Uuid::new_v4()))
-    .execute(&w.pool)
-    .await?;
+    w.holds_at_cloudflare(block).await?;
     // A run that failed before it made its block, 40 minutes ago.
     let run = Uuid::new_v4();
     sqlx::query(
@@ -1190,6 +1200,68 @@ async fn a_block_that_took_hold_is_said_on_the_case_and_one_never_made_fails() -
     )
     .await?;
     assert_eq!(w.lines().await?.len(), 1);
+    Ok(())
+}
+
+/// A block that holds nowhere keeps no place in front of the others, and a sweep goes on until no
+/// record is left, however few one statement reads (#17772).
+#[tokio::test]
+async fn a_block_that_holds_nowhere_stands_in_front_of_no_other() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+    let policy = w.policy("PasswordGuessing", "On").await?;
+    let mut blocks: Vec<Uuid> = Vec::new();
+    for (address, minutes) in [
+        ("198.51.100.1", 90),
+        ("198.51.100.2", 80),
+        ("198.51.100.3", 70),
+    ] {
+        let block = w.block(address, minutes).await?;
+        w.action(
+            policy,
+            address,
+            ("Blocked", false, minutes),
+            (Some(block), None),
+        )
+        .await?;
+        blocks.push(block);
+    }
+    w.action(policy, "198.51.100.4", ("Blocked", false, 60), (None, None))
+        .await?;
+    // The oldest holds nowhere yet.
+    w.holds_at_cloudflare(blocks[1]).await?;
+    w.holds_at_cloudflare(blocks[2]).await?;
+
+    // A sweep whose time is over settles nothing, and says how many it left.
+    let over = JobDeadline::none();
+    over.end(DeadlineReason::Timeout("time is up".to_string()));
+    assert_eq!(
+        record_blocks_taking_hold(&w.deps, Utc::now(), &over, 1).await?,
+        HoldSweep { held: 0, left: 3 }
+    );
+    let time = JobDeadline::none();
+    assert_eq!(
+        record_blocks_taking_hold(&w.deps, Utc::now(), &time, 1).await?,
+        HoldSweep { held: 2, left: 0 }
+    );
+    let lines = w.lines().await?;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let never_made: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "SecurityAutomaticResponseAction"
+           WHERE "value" = '198.51.100.4' AND "outcome" = 'Failed'"#,
+    )
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(never_made, 1);
+
+    // Once it holds, the oldest is said on its case too.
+    w.holds_at_cloudflare(blocks[0]).await?;
+    assert_eq!(
+        record_blocks_taking_hold(&w.deps, Utc::now(), &time, 1).await?,
+        HoldSweep { held: 1, left: 0 }
+    );
+    assert_eq!(w.lines().await?.len(), 3);
     Ok(())
 }
 
