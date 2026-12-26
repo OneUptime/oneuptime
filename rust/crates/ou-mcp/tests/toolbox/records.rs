@@ -828,5 +828,34 @@ async fn a_runbook_says_what_each_step_does_and_how_its_runs_went() -> TestResul
         )
         .await?;
     assert_eq!(theirs["data"], json!("(no rows found)"));
+
+    // An approval that is written after a step is said where a run asks for it.
+    let older = make(
+        &pool,
+        "Runbook",
+        PROJECT_A,
+        json!({
+            "name": "Fail over", "isEnabled": true,
+            "steps": [
+                { "id": "a", "order": 1, "type": "Bash", "title": "Check", "requireApproval": true },
+                { "id": "b", "order": 2, "type": "Bash", "title": "Fail over", "requireApproval": true },
+            ],
+        }),
+    )
+    .await?;
+    let one = mcp
+        .read(member, "query_runbooks", json!({ "runbookId": older }))
+        .await?;
+    let rows = lines(&one);
+    assert_eq!(
+        field(&rows, "title"),
+        ["Check", "Fail over", "Approve the result"],
+        "{one}"
+    );
+    assert_eq!(field(&rows, "requireApprovalBeforeRunning"), ["true"]);
+    assert!(
+        rows[2].contains("requireApprovalBeforeRunning=true"),
+        "{one}"
+    );
     Ok(())
 }

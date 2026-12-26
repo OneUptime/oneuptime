@@ -112,6 +112,7 @@ pub mod runbook;
 pub mod runbook_access;
 pub mod runbook_execution;
 pub mod runbook_rule;
+pub mod runbook_run_steps;
 pub mod runbook_step_ids;
 pub mod runbook_variable;
 pub mod runner;

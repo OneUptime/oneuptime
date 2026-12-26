@@ -5,13 +5,11 @@
 use crate::run_audit_tests::audit_log_of;
 use chrono::{DateTime, Utc};
 use ou_db_pg::InteractionProps;
-use ou_runbook::engine::{
-    get_runbook_step_wait, move_approvals_before_their_steps, EngineError, ManualStepAction,
-    RunbookStepWait, APPROVAL_AFTER_LAST_STEP_TITLE,
-};
+use ou_runbook::engine::{get_runbook_step_wait, EngineError, ManualStepAction, RunbookStepWait};
 use ou_runbook::{
-    Runbook, RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus, RunbookStep,
-    RunbookStepExecutionStatus, RunbookStepType, RunbookTriggerType, StartRunbookRequest,
+    read_runbook_steps, Runbook, RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus,
+    RunbookStep, RunbookStepExecutionStatus, RunbookStepType, RunbookTriggerType,
+    StartRunbookRequest,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -232,12 +230,12 @@ fn auto_step(id: &str, order: Option<i64>) -> RunbookStep {
 }
 
 #[test]
-fn move_approvals_before_their_steps_rewrites_legacy_post_step_flags() {
+fn an_approval_after_a_step_is_read_as_one_before_the_next() {
     let mut s1 = auto_step("step-1", Some(1));
     s1.require_approval = true;
     let mut s2 = auto_step("step-2", Some(2));
     s2.require_approval = true;
-    let moved = move_approvals_before_their_steps(&[s1, s2]);
+    let moved = read_runbook_steps(Some(&json!([s1, s2])));
     assert_eq!(moved.len(), 3);
     assert!(!moved[0].require_approval);
     assert!(!moved[0].require_approval_before_running);
@@ -245,7 +243,7 @@ fn move_approvals_before_their_steps_rewrites_legacy_post_step_flags() {
     assert!(moved[1].require_approval_before_running);
     assert_eq!(moved[2].id, "step-2-approval");
     assert_eq!(moved[2].step_type, RunbookStepType::Manual);
-    assert_eq!(moved[2].name, APPROVAL_AFTER_LAST_STEP_TITLE);
+    assert_eq!(moved[2].name, "Approve the result");
 }
 
 #[tokio::test]
@@ -261,7 +259,7 @@ async fn pre_step_approval_pauses_before_running_and_allows_skipping_later_auto_
     let mut s2 = auto_step("s2", Some(2));
     s2.require_approval_before_running = true;
     let s3 = auto_step("s3", Some(3));
-    let rb = runbook(project_id, vec![s3, s1, s2]);
+    let rb = runbook(project_id, read_runbook_steps(Some(&json!([s3, s1, s2]))));
     engine.upsert_runbook(rb.clone());
 
     let started = engine

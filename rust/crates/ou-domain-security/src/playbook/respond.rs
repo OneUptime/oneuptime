@@ -2,9 +2,9 @@
 //! `SecurityCaseEvidence`):
 //!
 //! - **Post a status page announcement**: posts the step's announcement on the named status pages.
-//! - **Run a runbook**: snapshots the runbook's steps (moving legacy after-step approvals before
-//!   their guarded steps), builds case inputs (withholding protected users and hosts), creates a
-//!   `RunbookExecution` (`SecurityPlaybook` trigger), and queues `Runbook:Execute`.
+//! - **Run a runbook**: snapshots the runbook's steps as any run takes them, builds case inputs
+//!   (withholding protected users and hosts), creates a `RunbookExecution` (`SecurityPlaybook`
+//!   trigger), and queues `Runbook:Execute`.
 //! - **Preserve the evidence**: keeps events behind the case's detections on the Evidence page,
 //!   pins session replays (`RumSessionPin`) of the case's traced requests, and adds a
 //!   `SecurityCaseNote` listing traces, replays, and exceptions.
@@ -39,6 +39,7 @@ use ou_domain_platform::security_signals::entities::{
     ENTITY_IP_ADDRESS, ENTITY_PROCESS, ENTITY_URL, ENTITY_USER,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::runbook_run_steps::new_step_executions;
 use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -205,117 +206,6 @@ pub fn build_runbook_inputs(
     }
 
     RunbookCaseInputs { inputs, withheld }
-}
-
-/// Moves legacy after-step `requireApproval` flags to `requireApprovalBeforeRunning` on the next
-/// step, or appends a final Manual approval step (`moveApprovalsBeforeTheirSteps`).
-pub fn build_runbook_step_executions(steps: Option<&Value>) -> Vec<Value> {
-    let list: Vec<Map<String, Value>> = steps
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|item| item.as_object().cloned())
-        .collect();
-    if list.is_empty() {
-        return Vec::new();
-    }
-
-    let order_of = |step: &Map<String, Value>| -> i64 {
-        step.get("order")
-            .and_then(|v| {
-                v.as_i64()
-                    .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-            })
-            .unwrap_or(0)
-    };
-    let can_require_approval = |step: &Map<String, Value>| -> bool {
-        step.get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|t| !t.is_empty() && t != "Manual")
-    };
-    let has_approval_after = |step: &Map<String, Value>| -> bool {
-        can_require_approval(step) && step.get("requireApproval") == Some(&Value::Bool(true))
-    };
-
-    let mut run_order: Vec<usize> = (0..list.len()).collect();
-    run_order.sort_by(|&a, &b| order_of(&list[a]).cmp(&order_of(&list[b])).then(a.cmp(&b)));
-
-    let mut approved_before: HashSet<usize> = HashSet::new();
-    let mut approved_after_last = false;
-    for (pos, &idx) in run_order.iter().enumerate() {
-        if !has_approval_after(&list[idx]) {
-            continue;
-        }
-        match run_order.get(pos + 1).copied() {
-            None => approved_after_last = true,
-            Some(next_idx) => {
-                if can_require_approval(&list[next_idx]) {
-                    approved_before.insert(next_idx);
-                }
-            }
-        }
-    }
-
-    let mut transformed: Vec<Map<String, Value>> = list
-        .iter()
-        .enumerate()
-        .map(|(idx, step)| {
-            let mut copy = step.clone();
-            copy.remove("requireApproval");
-            if approved_before.contains(&idx) {
-                copy.insert("requireApprovalBeforeRunning".to_string(), json!(true));
-            }
-            copy
-        })
-        .collect();
-
-    if approved_after_last {
-        let last_id = run_order
-            .last()
-            .and_then(|&idx| list[idx].get("id"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let taken: HashSet<String> = list
-            .iter()
-            .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
-            .collect();
-        let base = match last_id {
-            Some(id) => format!("{id}-approval"),
-            None => "approval-after-last-step".to_string(),
-        };
-        let mut final_id = base.clone();
-        let mut suffix = 2usize;
-        while taken.contains(&final_id) {
-            final_id = format!("{base}-{suffix}");
-            suffix += 1;
-        }
-        let highest = list.iter().map(order_of).max().unwrap_or(-1);
-        let next_order = (highest + 1).max(i64::try_from(list.len()).unwrap_or(0));
-        transformed.push(Map::from_iter([
-            ("id".to_string(), json!(final_id)),
-            ("order".to_string(), json!(next_order)),
-            ("type".to_string(), json!("Manual")),
-            ("title".to_string(), json!("Approve the result")),
-            (
-                "description".to_string(),
-                json!("Check what the steps above did, then mark this step complete to finish the run."),
-            ),
-            ("config".to_string(), json!({})),
-        ]));
-    }
-
-    transformed.sort_by_key(order_of);
-    transformed
-        .into_iter()
-        .map(|step| {
-            json!({
-                "step": Value::Object(step),
-                "status": "Pending",
-            })
-        })
-        .collect()
 }
 
 /// One traced request behind a security case (`SecurityCaseRequestEvidence`).
@@ -631,7 +521,7 @@ impl StepContext<'_> {
             )));
         }
         let steps_json: Option<Value> = row.try_get("steps").ok().flatten();
-        let step_executions = build_runbook_step_executions(steps_json.as_ref());
+        let step_executions = new_step_executions(steps_json.as_ref());
         if step_executions.is_empty() {
             return Ok(Outcome::failed(describe_runbook_refusal(
                 RunbookStartRefusal::NoSteps,
@@ -1493,24 +1383,6 @@ mod tests {
     }
 
     #[test]
-    fn move_approvals_before_their_steps_handles_middle_and_last_steps() {
-        let steps = json!([
-            { "id": "s1", "order": 1, "type": "Bash", "requireApproval": true },
-            { "id": "s2", "order": 2, "type": "Bash", "requireApproval": true }
-        ]);
-        let execs = build_runbook_step_executions(Some(&steps));
-        assert_eq!(execs.len(), 3);
-        assert!(execs[0]["step"].get("requireApproval").is_none());
-        assert_eq!(
-            execs[1]["step"]["requireApprovalBeforeRunning"],
-            json!(true)
-        );
-        assert_eq!(execs[2]["step"]["id"], json!("s2-approval"));
-        assert_eq!(execs[2]["step"]["type"], json!("Manual"));
-        assert_eq!(execs[2]["step"]["title"], json!("Approve the result"));
-    }
-
-    #[test]
     fn evidence_note_renders_traces_replays_and_exceptions() {
         let project_id = Uuid::new_v4();
         let app_id = Uuid::new_v4();
@@ -1559,9 +1431,6 @@ mod tests {
         ] {
             assert!(!describe_runbook_refusal(refusal, "Contain Host").is_empty());
         }
-        assert!(build_runbook_step_executions(None).is_empty());
-        assert!(build_runbook_step_executions(Some(&json!("not-array"))).is_empty());
-        assert!(build_runbook_step_executions(Some(&json!([123]))).is_empty());
 
         assert_eq!(cut("a\0b\0c", 10), "abc");
         assert_eq!(cut("abcdefghij", 5), "abcd…");

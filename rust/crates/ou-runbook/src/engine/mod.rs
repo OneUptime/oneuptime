@@ -28,6 +28,7 @@ use ou_http_kit::{
     outbound_user_agent, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
     StepCaVariable, StepCertificateCheck, StepRequest, TlsOptions,
 };
+use ou_model_hooks::runbook_run_steps::steps_of_a_run;
 use ou_model_hooks::runbook_step_ids::saved_step_id;
 use ou_model_hooks::runner_job_timeout::{
     describe_seconds, RunnerJobTimeoutKind, TimedOutRunnerJob, GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS,
@@ -288,16 +289,6 @@ pub enum ManualStepAction {
     Skip,
 }
 
-/// Title of the Manual step synthesized when a legacy runbook had `requireApproval` on its last step.
-pub const APPROVAL_AFTER_LAST_STEP_TITLE: &str = "Approve the result";
-/// Description of that synthesized Manual step.
-pub const APPROVAL_AFTER_LAST_STEP_DESCRIPTION: &str =
-    "Check what the steps above did, then mark this step complete to finish the run.";
-/// Suffix appended to the last step's ID for the synthesized trailing Manual step.
-pub const APPROVAL_AFTER_LAST_STEP_ID_SUFFIX: &str = "-approval";
-/// Fallback ID when the last step has an empty ID.
-pub const APPROVAL_AFTER_LAST_STEP_FALLBACK_ID: &str = "approval-after-last-step";
-
 /// Why a run is waiting on a step in `WaitingForManualStep` (Node's `RunbookStepWait`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunbookStepWait {
@@ -322,95 +313,6 @@ pub fn step_requires_approval_before_running(step: &RunbookStep) -> bool {
 /// Returns `true` when `step` carries the legacy post-step `requireApproval` flag.
 pub fn has_approval_after_step(step: &RunbookStep) -> bool {
     can_step_type_require_approval(&step.step_type) && step.require_approval
-}
-
-/// Computes the deterministic ID for a Manual approval step appended after the last step.
-pub fn get_approval_after_last_step_id(last_step_id: &str, taken_ids: &[String]) -> String {
-    let base = if last_step_id.trim().is_empty() {
-        APPROVAL_AFTER_LAST_STEP_FALLBACK_ID.to_string()
-    } else {
-        format!("{last_step_id}{APPROVAL_AFTER_LAST_STEP_ID_SUFFIX}")
-    };
-    let mut id = base.clone();
-    let mut number = 2usize;
-    while taken_ids.iter().any(|existing| existing == &id) {
-        id = format!("{base}-{number}");
-        number += 1;
-    }
-    id
-}
-
-/// Rewrites legacy post-step `requireApproval` flags into pre-step `requireApprovalBeforeRunning`
-/// on the next step in run order (or appends a trailing Manual `"Approve the result"` step when
-/// the last step carries `requireApproval`), matching Node's `moveApprovalsBeforeTheirSteps`.
-pub fn move_approvals_before_their_steps(steps: &[RunbookStep]) -> Vec<RunbookStep> {
-    if steps.is_empty() {
-        return Vec::new();
-    }
-    let mut run_order: Vec<usize> = (0..steps.len()).collect();
-    run_order.sort_by(|&a, &b| {
-        let ord_a = steps[a].order.unwrap_or(0);
-        let ord_b = steps[b].order.unwrap_or(0);
-        ord_a.cmp(&ord_b).then_with(|| a.cmp(&b))
-    });
-
-    let mut approved_before: HashSet<usize> = HashSet::new();
-    let mut is_approved_after_last = false;
-
-    for (pos, &idx) in run_order.iter().enumerate() {
-        if !has_approval_after_step(&steps[idx]) {
-            continue;
-        }
-        if let Some(&next_idx) = run_order.get(pos + 1) {
-            if can_step_type_require_approval(&steps[next_idx].step_type) {
-                approved_before.insert(next_idx);
-            }
-        } else {
-            is_approved_after_last = true;
-        }
-    }
-
-    let mut read: Vec<RunbookStep> = steps
-        .iter()
-        .enumerate()
-        .map(|(idx, step)| {
-            let mut copy = step.clone();
-            copy.require_approval = false;
-            if approved_before.contains(&idx) {
-                copy.require_approval_before_running = true;
-            }
-            copy
-        })
-        .collect();
-
-    if is_approved_after_last {
-        if let Some(&last_idx) = run_order.last() {
-            let taken_ids: Vec<String> = steps.iter().map(|s| s.id.clone()).collect();
-            let highest = steps
-                .iter()
-                .map(|s| s.order.unwrap_or(0))
-                .max()
-                .unwrap_or(-1);
-            let next_order = (highest + 1).max(steps.len() as i64);
-            let id = get_approval_after_last_step_id(&steps[last_idx].id, &taken_ids);
-            read.push(RunbookStep {
-                id,
-                name: APPROVAL_AFTER_LAST_STEP_TITLE.to_string(),
-                step_type: RunbookStepType::Manual.into(),
-                script: String::new(),
-                payload: json!({ "description": APPROVAL_AFTER_LAST_STEP_DESCRIPTION }),
-                runner_id: None,
-                claim_timeout_ms: None,
-                timeout_in_ms: DEFAULT_STEP_TIMEOUT_MS,
-                continue_on_error: false,
-                order: Some(next_order),
-                require_approval_before_running: false,
-                require_approval: false,
-            });
-        }
-    }
-
-    read
 }
 
 /// Returns why the run is waiting on `step_exec`, or `None` when it is not paused for a person.
@@ -467,7 +369,8 @@ pub struct RunbookStep {
     pub order: Option<i64>,
     /// Pause the execution for human approval before running this step (`requireApprovalBeforeRunning`).
     pub require_approval_before_running: bool,
-    /// Legacy post-step approval flag (`requireApproval`), rewritten by `move_approvals_before_their_steps`.
+    /// Pause after this step for an approval (`requireApproval`). Only a run that was started
+    /// before approvals moved to the step they guard has it ([`read_runbook_steps`]).
     pub require_approval: bool,
 }
 
@@ -575,16 +478,13 @@ impl<'de> Deserialize<'de> for RunbookStep {
     }
 }
 
-/// The steps a runbook's stored `steps` hold. A step is whatever a save, an import or an older
-/// version wrote: it is read as it stands and judged when its run reaches it, so that one odd
-/// step keeps no other from running. What is no object is no step, and `steps` that are no list
-/// hold none.
+/// The steps a runbook's stored `steps` hold, as a run takes them ([`steps_of_a_run`]). A step is
+/// whatever a save, an import or an older version wrote: it is read as it stands and judged when
+/// its run reaches it, so that one odd step keeps no other from running.
 pub fn read_runbook_steps(saved: Option<&Value>) -> Vec<RunbookStep> {
-    saved
-        .and_then(Value::as_array)
+    steps_of_a_run(saved)
         .into_iter()
-        .flatten()
-        .filter_map(RunbookStep::read)
+        .filter_map(|step| RunbookStep::read(&Value::Object(step)))
         .collect()
 }
 
@@ -847,7 +747,7 @@ pub struct Runbook {
     pub is_webhook_enabled: bool,
     /// 43-char base64url webhook secret key (never exposed on standard reads).
     pub webhook_secret_key: Option<String>,
-    /// Ordered steps.
+    /// Its steps as a run takes them ([`read_runbook_steps`]).
     pub steps: Vec<RunbookStep>,
     /// Optional next scheduled run timestamp for `Runbook:StartScheduledRuns`.
     pub next_scheduled_run_at: Option<DateTime<Utc>>,
