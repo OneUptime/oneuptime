@@ -1,16 +1,13 @@
 //! Historical TypeORM migration handlers for incident custom field variable
 //! keys, legacy incident forms, and security case legacy value references.
 
+use crate::key_from_name::CUSTOM_FIELD_KEY;
 use crate::schema_migrations::MigrationAttemptError;
 use chrono::{DateTime, Utc};
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use unicode_normalization::char::is_combining_mark;
-use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-const CUSTOM_FIELD_VARIABLE_KEY_MAX_LENGTH: usize = 64;
-const CUSTOM_FIELD_VARIABLE_KEY_FALLBACK: &str = "field";
 const CUSTOM_FIELD_BACKFILL_BATCH_SIZE: usize = 500;
 const FORM_FIELD_LABEL_MAX_LENGTH: usize = 200;
 const FORM_FIELD_HELP_TEXT_MAX_LENGTH: usize = 1000;
@@ -18,86 +15,6 @@ const FORM_FIELD_HELP_TEXT_MAX_LENGTH: usize = 1000;
 // ============================================================================
 // 4. AddIncidentCustomFieldCreateAndNotificationSettings1795800000000
 // ============================================================================
-
-fn transliterate_special_letter(ch: char) -> Option<&'static str> {
-    match ch {
-        'ß' | 'ẞ' => Some("ss"),
-        'æ' | 'Æ' => Some("ae"),
-        'œ' | 'Œ' => Some("oe"),
-        'ø' | 'Ø' => Some("o"),
-        'đ' | 'Đ' | 'ð' | 'Ð' => Some("d"),
-        'þ' | 'Þ' => Some("th"),
-        'ł' | 'Ł' => Some("l"),
-        'ı' => Some("i"),
-        'ħ' | 'Ħ' => Some("h"),
-        'ŧ' | 'Ŧ' => Some("t"),
-        'ŋ' | 'Ŋ' => Some("ng"),
-        'ĸ' => Some("k"),
-        _ => None,
-    }
-}
-
-pub(crate) fn transliterate_to_ascii(text: &str) -> String {
-    let mut expanded = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if let Some(rep) = transliterate_special_letter(ch) {
-            expanded.push_str(rep);
-        } else {
-            expanded.push(ch);
-        }
-    }
-    expanded
-        .nfkd()
-        .filter(|ch| !is_combining_mark(*ch))
-        .collect()
-}
-
-fn trim_key_to_length(key: &str, max_len: usize) -> String {
-    let cut: String = key.chars().take(max_len).collect();
-    cut.trim_end_matches('_').to_string()
-}
-
-pub(crate) fn make_custom_field_variable_key_base(name: &str) -> String {
-    let ascii = transliterate_to_ascii(name);
-    let mut words = String::with_capacity(ascii.len());
-    let mut prev_sep = true;
-    for ch in ascii.chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
-            words.push(lower);
-            prev_sep = false;
-        } else if !prev_sep {
-            words.push('_');
-            prev_sep = true;
-        }
-    }
-    let words = words.trim_matches('_');
-    let trimmed = trim_key_to_length(words, CUSTOM_FIELD_VARIABLE_KEY_MAX_LENGTH);
-    if trimmed.is_empty() {
-        CUSTOM_FIELD_VARIABLE_KEY_FALLBACK.to_string()
-    } else {
-        trimmed
-    }
-}
-
-pub(crate) fn generate_custom_field_variable_key(name: &str, taken: &HashSet<String>) -> String {
-    let base = make_custom_field_variable_key_base(name);
-    if !taken.contains(&base) {
-        return base;
-    }
-    for suffix in 2..=(taken.len() + 2) {
-        let ending = format!("_{suffix}");
-        let max_prefix = CUSTOM_FIELD_VARIABLE_KEY_MAX_LENGTH.saturating_sub(ending.len());
-        let candidate = format!("{}{}", trim_key_to_length(&base, max_prefix), ending);
-        if !taken.contains(&candidate) {
-            return candidate;
-        }
-    }
-    format!(
-        "{CUSTOM_FIELD_VARIABLE_KEY_FALLBACK}_{}",
-        taken.len().saturating_add(2)
-    )
-}
 
 /// Backfills missing `"IncidentCustomField"."variableKey"` values directly on a
 /// live [`sqlx::PgPool`] (used by both the historical schema migration
@@ -141,7 +58,7 @@ pub(crate) async fn backfill_incident_custom_field_variable_keys(
             continue;
         }
         let taken = taken_by_project.entry(project_id).or_default();
-        let generated = generate_custom_field_variable_key(name.as_deref().unwrap_or(""), taken);
+        let generated = CUSTOM_FIELD_KEY.unused_key_from(name.as_deref().unwrap_or(""), taken);
         taken.insert(generated.clone());
         assignments.push((id, generated));
     }
@@ -840,45 +757,6 @@ pub(crate) async fn convert_security_case_value_references(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn custom_field_variable_keys_transliterate_and_dedupe_like_ts() {
-        assert_eq!(
-            make_custom_field_variable_key_base("Expected Resolution"),
-            "expected_resolution"
-        );
-        assert_eq!(
-            make_custom_field_variable_key_base("  Café — Größe (EU) "),
-            "cafe_grosse_eu"
-        );
-        assert_eq!(
-            make_custom_field_variable_key_base("Æther Øresund Þór Łódź"),
-            "aether_oresund_thor_lodz"
-        );
-        assert_eq!(make_custom_field_variable_key_base("!!!"), "field");
-        assert_eq!(make_custom_field_variable_key_base("影响"), "field");
-
-        let mut taken = HashSet::new();
-        let k1 = generate_custom_field_variable_key("Impact", &taken);
-        assert_eq!(k1, "impact");
-        taken.insert(k1);
-        let k2 = generate_custom_field_variable_key("Impact", &taken);
-        assert_eq!(k2, "impact_2");
-        taken.insert(k2);
-        let k3 = generate_custom_field_variable_key("Impact", &taken);
-        assert_eq!(k3, "impact_3");
-
-        // Long names trim cleanly with room for _2 without dangling underscore.
-        let long_name = format!("{}_end", "a".repeat(62));
-        let mut taken_long = HashSet::new();
-        let first_long = generate_custom_field_variable_key(&long_name, &taken_long);
-        assert!(first_long.len() <= CUSTOM_FIELD_VARIABLE_KEY_MAX_LENGTH);
-        assert!(!first_long.ends_with('_'));
-        taken_long.insert(first_long);
-        let second_long = generate_custom_field_variable_key(&long_name, &taken_long);
-        assert!(second_long.len() <= CUSTOM_FIELD_VARIABLE_KEY_MAX_LENGTH);
-        assert!(second_long.ends_with("_2"));
-    }
 
     #[test]
     fn legacy_incident_form_conversion_preserves_order_and_settings() {

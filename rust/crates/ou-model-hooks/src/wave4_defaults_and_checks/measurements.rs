@@ -13,9 +13,9 @@
 //! - `on_before_delete`: refuses deleting built-in (`isSystemDefined == true`) measurements.
 
 use super::extract_str;
-use super::key_from_name::KeyFormat;
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_db_pg::key_from_name::MEASUREMENT_KEY;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     relation_id, CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
@@ -24,16 +24,6 @@ use ou_db_pg::{
 use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
-
-/// `MEASUREMENT_KEY_MAX_LENGTH` (`Common/Types/Measurement/MeasurementKey.ts`).
-const MEASUREMENT_KEY_MAX_LENGTH: usize = 50;
-
-/// `MEASUREMENT_KEY_FORMAT` (`Common/Types/Measurement/MeasurementKey.ts`).
-const MEASUREMENT_KEY: KeyFormat = KeyFormat {
-    separator: '-',
-    max_length: MEASUREMENT_KEY_MAX_LENGTH,
-    fallback: "measurement",
-};
 
 /// Anchor type for entering a specific state.
 const STATE_ENTERED_ANCHOR: &str = "State Entered";
@@ -130,7 +120,7 @@ pub(super) fn validate_measurement_key(key: &str) -> Result<(), DbError> {
         ));
     }
     let bytes = key.as_bytes();
-    let valid_len = (1..=MEASUREMENT_KEY_MAX_LENGTH).contains(&bytes.len());
+    let valid_len = (1..=MEASUREMENT_KEY.max_length).contains(&bytes.len());
     let valid_first = bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit();
     let valid_rest = bytes[1..]
         .iter()

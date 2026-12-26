@@ -196,3 +196,25 @@ async fn a_recording_rule_its_writer_may_not_read_is_not_named() -> TestResult {
     assert_eq!(refused, "Another recording rule of this project already has the output metric name latency. Give this rule another one, so that the numbers of the two rules do not mix.");
     Ok(())
 }
+
+/// The form shows the metric while the rule's name is typed; a rule made over the API writes the
+/// same one (#18683).
+#[tokio::test]
+async fn a_rule_without_a_metric_name_writes_the_one_the_form_shows() -> TestResult {
+    let api = ou_testkit::or_skip!(Api::start().await?);
+    for ((table, path, _), (name, metric)) in KINDS.into_iter().zip([
+        ("Fréquence des erreurs", "frequence_des_erreurs"),
+        ("错误率", "recording_rule"),
+        ("Частота ошибок", "recording_rule_2"),
+    ]) {
+        let id = api
+            .added(path, json!({ "name": name, "definition": {} }))
+            .await?;
+        assert_eq!(
+            api.saved(table, id, "outputMetricName").await?,
+            metric,
+            "{name}"
+        );
+    }
+    Ok(())
+}
