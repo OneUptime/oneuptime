@@ -187,8 +187,8 @@ pub struct DedupedRecords {
     /// The record of each match that has one now, newly opened or not. One that somebody deleted
     /// is none, and none is opened in its place.
     pub open: Vec<OpenRecord>,
-    /// Why each of the others has none.
-    pub unwritten: Vec<Failure>,
+    /// The fingerprint of each of the others, and why it has none.
+    pub unwritten: Vec<(String, Failure)>,
 }
 
 impl DedupedRecords {
@@ -271,9 +271,12 @@ pub async fn open_deduped_records(
         Ok(read) => read,
         Err(error) => {
             tracing::error!(%project_id, %error, "{log_label}: none of the {kind:?} records is opened");
+            let unwritten = matches
+                .iter()
+                .map(|m| (m.fingerprint.clone(), Failure::from(error.clone())));
             return DedupedRecords {
                 open: Vec::new(),
-                unwritten: vec![Failure::from(error); matches.len()],
+                unwritten: unwritten.collect(),
             };
         }
     };
@@ -333,7 +336,7 @@ pub async fn open_deduped_records(
                 );
                 let failure = Failure::of_write(&what, &error);
                 tracing::error!(%project_id, error = %failure, "{log_label}");
-                done.unwritten.push(failure);
+                done.unwritten.push((m.fingerprint.clone(), failure));
             }
         }
     }

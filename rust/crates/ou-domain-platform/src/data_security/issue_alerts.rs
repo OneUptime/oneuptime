@@ -5,19 +5,36 @@
 //!
 //! A Critical issue can raise an alert, which pages whoever is on call until somebody
 //! acknowledges it. The alert is about the issue, so it ends with it: nobody is paged for an
-//! exposure that is closed. Its security case and its incident stay as they are. Best effort: an
-//! alert that cannot be resolved is logged, and the issue's own change stands.
+//! exposure that is closed. Its security case and its incident stay as they are.
+//!
+//! What closes an issue that has an alert queues a job in the same transaction
+//! ([`EndsItsAlert`], [`jobs_of_deleted_issues`]), and the job resolves the alert. One that cannot
+//! be resolved is tried again for a quarter of an hour, and then the issue's timeline says so
+//! (#18835). An issue that is open again by then keeps its alert.
 
 use super::checks::NO_OWNER;
-use super::feed::{write_issue_line, IssueLine, GREEN_500};
+use super::feed::{write_issue_line, IssueLine, GREEN_500, RED_500};
+use super::opened_issues::{MOST_ISSUES, TRIED_AGAIN_AFTER_MS};
+use super::reconciler::status;
+use crate::security_data_hooks::common::{id_of, text_of};
 use crate::security_event_alerting::{unresolved_state_ids, SecurityRecordKind};
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::writes_with_record::WritesWithRecord;
+use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, PostgresErrorTranslator};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_workers::queues::QueueName;
+use ou_workers::JOB_BACKOFF_DELAY_FIELD;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::collections::HashMap;
+use std::time::Duration;
 use uuid::Uuid;
+
+/// Resolves the alerts of issues that are no longer open.
+pub const ISSUES_CLOSED_JOB: &str = "DataSecurity:IssuesClosed";
 
 /// The most open alerts one resolution reads (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: i64 = 10_000;
@@ -32,7 +49,8 @@ pub fn issue_fingerprint(issue_id: Uuid) -> String {
 }
 
 /// An issue that is no longer open (`ClosedDataSecurityIssue`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClosedIssue {
     /// The issue.
     pub issue_id: Uuid,
@@ -40,39 +58,196 @@ pub struct ClosedIssue {
     pub why: String,
 }
 
-/// `resolveForClosedIssues`: resolves the open alerts of the issues that closed, and says so on
-/// each issue's timeline unless the timeline is gone with it. How many it resolved.
-pub async fn resolve_for_closed_issues(
-    service: &PgService,
-    pool: &PgPool,
-    project_id: Uuid,
-    issues: &[ClosedIssue],
-    note_on_issue: bool,
-) -> u64 {
-    if issues.is_empty() {
-        return 0;
-    }
-    match resolve(service, pool, project_id, issues, note_on_issue).await {
-        Ok(resolved) => resolved,
-        Err(error) => {
-            tracing::error!("DataSecurity: could not resolve the alerts of closed issues in project {project_id}: {error}");
-            0
+/// Issues that closed, as the job that resolves their alerts is told of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuesClosed {
+    /// The project.
+    pub project_id: Uuid,
+    /// The issues.
+    pub issues: Vec<ClosedIssue>,
+}
+
+impl IssuesClosed {
+    fn job(&self, name: impl std::fmt::Display) -> JobWithRecord {
+        let mut payload = json!({ "jobName": ISSUES_CLOSED_JOB, "data": self });
+        payload[JOB_BACKOFF_DELAY_FIELD] = json!(TRIED_AGAIN_AFTER_MS);
+        JobWithRecord {
+            queue: QueueName::Worker.as_str(),
+            idempotency_key: format!("data-security-issues-closed-{name}"),
+            payload,
+            held_for: Duration::ZERO,
         }
     }
 }
 
-async fn resolve(
+/// Queues, in the transaction that closes an issue, the job that resolves its alert, if it has
+/// one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EndsItsAlert {
+    /// Why it closes, finishing "the issue is no longer open: ...".
+    pub(crate) why: &'static str,
+}
+
+#[async_trait]
+impl WritesWithRecord for EndsItsAlert {
+    fn columns(&self) -> &'static [&'static str] {
+        &["_id", "projectId", "dataStoreId", "status", "alertId"]
+    }
+
+    async fn write(
+        &self,
+        connection: &mut PgConnection,
+        before: &PgRow,
+        after: &PgRow,
+    ) -> Result<(), DbError> {
+        let (was, is) = (text_of(before, "status"), text_of(after, "status"));
+        let id = |column: &str| Uuid::parse_str(&id_of(after, column)?).ok();
+        let (Some(issue_id), Some(project_id), Some(store_id), Some(_)) =
+            (id("_id"), id("projectId"), id("dataStoreId"), id("alertId"))
+        else {
+            return Ok(());
+        };
+        if was == is || is == Some(status::OPEN) {
+            return Ok(());
+        }
+        let why = self.why.to_string();
+        let closed = IssuesClosed {
+            project_id,
+            issues: vec![ClosedIssue { issue_id, why }],
+        };
+        let job = closed.job(store_id);
+        job.gather_on(connection, &["data", "issues"], MOST_ISSUES)
+            .await
+            .map_err(|error| {
+                PostgresErrorTranslator::translate_sqlx(&error, Some("DataSecurityIssue"))
+            })
+    }
+}
+
+/// The jobs that resolve the alerts of `issues`, which go with their stores, for the delete that
+/// takes them.
+pub(crate) fn jobs_of_deleted_issues(
+    project_id: Uuid,
+    issues: &[Uuid],
+    why: &str,
+) -> Vec<JobWithRecord> {
+    let most = usize::try_from(MOST_ISSUES).unwrap_or(1);
+    let job_of = |issues: &[Uuid]| {
+        let closed = issues.iter().map(|&issue_id| ClosedIssue {
+            issue_id,
+            why: why.to_string(),
+        });
+        let closed = IssuesClosed {
+            project_id,
+            issues: closed.collect(),
+        };
+        closed.job(Uuid::new_v4())
+    };
+    issues.chunks(most).map(job_of).collect()
+}
+
+/// Runs the job: resolves the open alerts of the issues that are not open, and says so on the
+/// timeline of each that is there still. How many it resolved.
+///
+/// # Errors
+///
+/// When an alert could not be resolved and may be with another try. On the last one its issue's
+/// timeline says so.
+pub(super) async fn run(
+    service: &PgService,
+    pool: &PgPool,
+    closed: &IssuesClosed,
+    is_last_try: bool,
+) -> Result<u64, String> {
+    let ids: Vec<Uuid> = closed.issues.iter().map(|issue| issue.issue_id).collect();
+    // The issues that are there still, and whether each is open.
+    let there: Vec<(Uuid, bool)> = sqlx::query_as(
+        r#"SELECT issue."_id", issue."status" = $2 AND store."_id" IS NOT NULL
+           FROM "DataSecurityIssue" issue
+           LEFT JOIN "DataStore" store
+             ON store."_id" = issue."dataStoreId" AND store."deletedAt" IS NULL
+           WHERE issue."_id" = ANY($1) AND issue."deletedAt" IS NULL"#,
+    )
+    .bind(&ids)
+    .bind(status::OPEN)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let there: HashMap<Uuid, bool> = there.into_iter().collect();
+    let by_fingerprint: HashMap<String, &ClosedIssue> = closed
+        .issues
+        .iter()
+        .filter(|issue| there.get(&issue.issue_id) != Some(&true))
+        .map(|issue| (issue_fingerprint(issue.issue_id), issue))
+        .collect();
+    if by_fingerprint.is_empty() {
+        return Ok(0);
+    }
+    let project_id = closed.project_id;
+    let (mut resolved, mut failed) = (0, None);
+    for (alert_id, fingerprint) in open_alerts(service, pool, project_id, &by_fingerprint).await? {
+        let Some(issue) = by_fingerprint.get(&fingerprint).copied() else {
+            continue;
+        };
+        let (event_type, color, line) = match resolve(
+            service, pool, project_id, alert_id, &issue.why,
+        )
+        .await
+        {
+            Ok(()) => {
+                resolved += 1;
+                let line = FeedMarkdown::template(
+                    &[
+                        "Its alert was resolved, so nobody is paged for it any more: ",
+                        ".",
+                    ],
+                    &[MarkdownArg::Text(&issue.why)],
+                );
+                ("AlertResolved", GREEN_500, line)
+            }
+            // Somebody resolved it a moment before: the alert is where this would put it.
+            Err(DbError::BadData(message)) if message == ALREADY_THERE => continue,
+            Err(error) => {
+                tracing::error!("DataSecurity: could not resolve alert {alert_id} of project {project_id}: {error}");
+                let is_refused = error.is_refusal();
+                if !is_refused {
+                    failed = Some(error);
+                    if !is_last_try {
+                        continue;
+                    }
+                }
+                let line = FeedMarkdown::template(
+                    &["OneUptime could not resolve this issue's alert. Resolve it yourself, so that nobody is paged for it any more."],
+                    &[],
+                );
+                ("AlertRaised", RED_500, line)
+            }
+        };
+        if there.contains_key(&issue.issue_id) {
+            let line = IssueLine {
+                event_type,
+                color,
+                markdown: line.as_str(),
+            };
+            write_issue_line(service, project_id, issue.issue_id, line, None).await;
+        }
+    }
+    match failed {
+        Some(error) => Err(format!("An alert could not be resolved: {error}")),
+        None => Ok(resolved),
+    }
+}
+
+/// The alerts of the project that are open and about one of the issues: each one's id and its
+/// issue's fingerprint.
+async fn open_alerts(
     service: &PgService,
     pool: &PgPool,
     project_id: Uuid,
-    issues: &[ClosedIssue],
-    note_on_issue: bool,
-) -> Result<u64, String> {
-    let by_fingerprint: HashMap<String, &ClosedIssue> = issues
-        .iter()
-        .map(|issue| (issue_fingerprint(issue.issue_id), issue))
-        .collect();
-    let fingerprints: Vec<String> = by_fingerprint.keys().cloned().collect();
+    by_fingerprint: &HashMap<String, &ClosedIssue>,
+) -> Result<Vec<(Uuid, String)>, String> {
+    let fingerprints: Vec<&str> = by_fingerprint.keys().map(String::as_str).collect();
     // Open: above the project's resolved state.
     let open_states: Vec<Uuid> =
         unresolved_state_ids(service, SecurityRecordKind::Alert, project_id)
@@ -80,7 +255,7 @@ async fn resolve(
             .iter()
             .filter_map(|id| Uuid::parse_str(id).ok())
             .collect();
-    let alerts: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+    sqlx::query_as(
         r#"SELECT "_id", "seriesFingerprint" FROM "Alert"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
              AND "seriesFingerprint" = ANY($2) AND "currentAlertStateId" = ANY($3)
@@ -92,11 +267,18 @@ async fn resolve(
     .bind(LIMIT_PER_PROJECT)
     .fetch_all(pool)
     .await
-    .map_err(|e| e.to_string())?;
-    if alerts.is_empty() {
-        return Ok(0);
-    }
-    let resolved_state: Uuid = sqlx::query_scalar(
+    .map_err(|error| error.to_string())
+}
+
+/// Resolves one alert, saying why its issue is no longer open.
+async fn resolve(
+    service: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+    alert_id: Uuid,
+    why: &str,
+) -> Result<(), DbError> {
+    let resolved_state: Option<Uuid> = sqlx::query_scalar(
         r#"SELECT "_id" FROM "AlertState"
            WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
            ORDER BY "order" ASC LIMIT 1"#,
@@ -104,62 +286,27 @@ async fn resolve(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| e.to_string())?
-    .ok_or("the project has no resolved alert state")?;
-    let timelines =
-        find_table("AlertStateTimeline").ok_or("the AlertStateTimeline table is unknown")?;
-    let mut resolved = 0;
-    for (alert_id, fingerprint) in alerts {
-        let Some(issue) = fingerprint.and_then(|key| by_fingerprint.get(&key).copied()) else {
-            continue;
-        };
-        let timeline = Map::from_iter([
-            ("projectId".to_string(), json!(project_id.to_string())),
-            ("alertId".to_string(), json!(alert_id.to_string())),
-            ("alertStateId".to_string(), json!(resolved_state.to_string())),
-            (
-                "rootCause".to_string(),
-                json!(format!(
-                    "Resolved by Data Security, as the issue it was raised for is no longer open: {}.",
-                    issue.why
-                )),
-            ),
-        ]);
-        match service
-            .create(timelines, timeline, &InteractionProps::root(), Vec::new())
-            .await
-        {
-            Ok(_) => resolved += 1,
-            // Somebody resolved it a moment before: the alert is where this would put it.
-            Err(DbError::BadData(message)) if message == ALREADY_THERE => continue,
-            Err(error) => {
-                tracing::error!("DataSecurity: could not resolve alert {alert_id} of project {project_id}: {error}");
-                continue;
-            }
-        }
-        if note_on_issue {
-            let line = FeedMarkdown::template(
-                &[
-                    "Its alert was resolved, so nobody is paged for it any more: ",
-                    ".",
-                ],
-                &[MarkdownArg::Text(&issue.why)],
-            );
-            write_issue_line(
-                service,
-                project_id,
-                issue.issue_id,
-                IssueLine {
-                    event_type: "AlertResolved",
-                    color: GREEN_500,
-                    markdown: line.as_str(),
-                },
-                None,
-            )
-            .await;
-        }
-    }
-    Ok(resolved)
+    .map_err(|error| PostgresErrorTranslator::translate_sqlx(&error, Some("AlertState")))?;
+    let resolved_state = resolved_state
+        .ok_or_else(|| DbError::BadData("The project has no resolved alert state.".to_string()))?;
+    let timelines = find_table("AlertStateTimeline")
+        .ok_or_else(|| DbError::Database("No table is named AlertStateTimeline.".to_string()))?;
+    let root_cause = format!(
+        "Resolved by Data Security, as the issue it was raised for is no longer open: {why}."
+    );
+    let timeline = Map::from_iter([
+        ("projectId".to_string(), json!(project_id.to_string())),
+        ("alertId".to_string(), json!(alert_id.to_string())),
+        (
+            "alertStateId".to_string(),
+            json!(resolved_state.to_string()),
+        ),
+        ("rootCause".to_string(), json!(root_cause)),
+    ]);
+    service
+        .create(timelines, timeline, &InteractionProps::root(), Vec::new())
+        .await
+        .map(drop)
 }
 
 /// `DataSecurityAiProposals.onIssuesClosed`: what OneUptime AI made for an issue is proven by

@@ -24,7 +24,7 @@ flowchart TB
     issue --> flows["Workflows die<br/>problemen volgen"]
 ```
 
-Elk hiervan draait wanneer een evaluatie een probleem opent, of opnieuw opent. Elk gebeurt naar beste vermogen: het probleem is al open en staat al op zijn tijdlijn, dus een integratie die mislukt, wordt gelogd en overgeslagen, en nooit opnieuw geprobeerd tot een tweede zaak of een tweede oproep. Wat elk ervan deed, wordt in de **Tijdlijn** van het probleem geschreven, en de pagina van het probleem linkt naar de zaak, de waarschuwing en het incident die erdoor zijn gestart.
+Elk hiervan draait wanneer een evaluatie een probleem opent, of opnieuw opent, en geen ervan wacht tot de andere opslagen van het project zijn gecontroleerd. Wat een probleem in gang zet, wordt samen met het probleem geschreven: als de database net dan niet antwoordt of de server opnieuw start, probeert OneUptime het een kwartier lang opnieuw. De zaak, de waarschuwing, het incident en de e-mail komen één keer, telkens als het probleem opent, en niet een tweede keer omdat iemand er intussen een heeft opgelost of verwijderd. De waarschuwing van een probleem dat sluit, wordt op dezelfde manier opgelost. Wat elk ervan deed, en wat niet lukte, wordt in de **Tijdlijn** van het probleem geschreven, en de pagina van het probleem linkt naar de zaak, de waarschuwing en het incident die erdoor zijn gestart.
 
 | Instelling | Standaard | Wat het doet |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Gegevensbeveiliging lost een incident nooit op, ook niet zodra zijn probleem is 
 
 De eigenaren van een opslag zijn personen en teams, op de pagina **Eigenaren** van de opslag. Voor hen is een probleem bedoeld: zij krijgen de e-mail, en **Niemand is eigenaar van deze gevoelige opslag** faalt op een gevoelige opslag die er geen heeft.
 
-Met **Eigenaren op de hoogte stellen** aan stuurt elke evaluatie die problemen op een opslag opent, zijn eigenaren één e-mail - de personen die eigenaar zijn, en de leden van de teams die eigenaar zijn, tot 50 - met als titel hoeveel nieuwe problemen de opslag heeft, zoals "Data Security: 2 new issues on orders-db". De e-mail somt de ernst en de titel van elk nieuw probleem en de gevoeligheid van de opslag op, en linkt naar de opslag. Hij bevat nooit een voorbeeld.
+Met **Eigenaren op de hoogte stellen** aan stuurt elke evaluatie die problemen op een opslag opent, zijn eigenaren één e-mail - de personen die eigenaar zijn, en de leden van de teams die eigenaar zijn, tot 50 - met als titel hoeveel nieuwe problemen de opslag heeft, zoals "Data Security: 2 new issues on orders-db". De e-mail somt de ernst en de titel van elk nieuw probleem en de gevoeligheid van de opslag op, en linkt naar de opslag. Hij bevat nooit een voorbeeld. De **Tijdlijn** van het probleem zegt naar hoeveel van de eigenaren de e-mail ging.
 
 Zolang OneUptime AI zelf aan nieuwe problemen werkt, wacht de e-mail op de analyse, tot 10 minuten, en geeft elk geanalyseerd probleem twee extra regels: het oordeel en waarom, en de kortste weg naar opgelost. Elke eigenaar krijgt de regels die hij mag lezen: een eigenaar die het probleem niet mag lezen, krijgt er geen, en een regel die berust op iets wat hij niet mag lezen, wordt weggelaten.
 

@@ -4,6 +4,7 @@
 
 mod ai;
 mod ai_docs_types;
+mod closed_issues;
 mod cloud_responses;
 mod discovery;
 mod entity_criticality;

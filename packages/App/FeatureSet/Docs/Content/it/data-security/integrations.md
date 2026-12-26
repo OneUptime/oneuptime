@@ -24,7 +24,7 @@ flowchart TB
     issue --> flows["I flussi di lavoro che<br/>osservano<br/>i problemi"]
 ```
 
-Ognuna di queste viene eseguita quando una valutazione apre un problema, o lo riapre. Ognuna è best effort: il problema è già aperto e nella sua cronologia, quindi un'integrazione non riuscita viene registrata e saltata, mai ritentata fino a creare un secondo caso o una seconda chiamata. Ciò che ha fatto ognuna viene scritto nella **Cronologia** del problema, e la pagina del problema rimanda al caso, all'avviso e all'incidente che ha avviato.
+Ognuna di queste viene eseguita quando una valutazione apre un problema, o lo riapre, e nessuna attende che gli altri archivi del progetto siano controllati. Ciò che un problema avvia viene scritto insieme al problema: se proprio in quel momento il database non risponde o il server si riavvia, OneUptime riprova per un quarto d'ora. Il caso, l'avviso, l'incidente e l'email arrivano una volta a ogni apertura del problema, e non una seconda volta perché nel frattempo qualcuno ne ha risolto o eliminato uno. L'avviso di un problema che si chiude viene risolto allo stesso modo. Ciò che ha fatto ognuna, e ciò che non è stato possibile fare, viene scritto nella **Cronologia** del problema, e la pagina del problema rimanda al caso, all'avviso e all'incidente che ha avviato.
 
 | Impostazione | Predefinito | Cosa fa |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Sicurezza dei dati non risolve mai un incidente, nemmeno quando il suo problema 
 
 I proprietari di un archivio sono persone e team, nella pagina **Proprietari** dell'archivio. Sono i destinatari di un problema: ricevono l'email, e **Questo archivio sensibile non ha un proprietario** non viene superato su un archivio sensibile che non ne ha.
 
-Con **Notifica ai proprietari** attivo, ogni valutazione che apre problemi su un archivio invia ai suoi proprietari un'unica email - alle persone che lo possiedono, e ai membri dei team che lo possiedono, fino a 50 - intitolata con il numero di nuovi problemi dell'archivio, come «Data Security: 2 new issues on orders-db». Elenca la gravità e il titolo di ogni nuovo problema e la sensibilità dell'archivio, e rimanda all'archivio. Non contiene mai un campione.
+Con **Notifica ai proprietari** attivo, ogni valutazione che apre problemi su un archivio invia ai suoi proprietari un'unica email - alle persone che lo possiedono, e ai membri dei team che lo possiedono, fino a 50 - intitolata con il numero di nuovi problemi dell'archivio, come «Data Security: 2 new issues on orders-db». Elenca la gravità e il titolo di ogni nuovo problema e la sensibilità dell'archivio, e rimanda all'archivio. Non contiene mai un campione. La **Cronologia** del problema dice a quanti dei proprietari è stata inviata l'email.
 
 Finché OneUptime AI lavora da sola sui nuovi problemi, l'email attende la sua analisi, fino a 10 minuti, e dà a ogni problema analizzato due righe in più: il suo verdetto e perché, e la via più breve verso la correzione. Ogni proprietario riceve le righe che può leggere: un proprietario che non può leggere il problema non ne riceve, e una riga che si basa su qualcosa che non può leggere viene omessa.
 
