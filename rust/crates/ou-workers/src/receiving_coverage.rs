@@ -11,7 +11,8 @@
 //! - `TelemetryIngestBacklog.ts`: oldest waiting/running ingest job timestamp
 //!   on `"ou_jobs"` (`Telemetry` & `MonitorIngest`);
 //! - `ReceivingCoverage.ts`: per-process cached combination of all three
-//!   sources with fail-open semantics;
+//!   sources. When one of them cannot be read, nobody knows how long anything
+//!   was silent for OneUptime, so nothing is called silent (#17766);
 //! - `ReceivingSilence.ts`: silence measurement and human-readable root cause
 //!   wording used by Incoming Request, Incoming Email, and Server checks.
 
@@ -23,6 +24,7 @@ use sqlx::{PgPool, Row};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// How often every ingress process records a receiving heartbeat (30 s).
 pub const RECEIVING_HEARTBEAT_INTERVAL_MS: i64 = 30_000;
@@ -57,6 +59,8 @@ pub const INGEST_QUEUES_READ_BY_CHECKS: [&str; 2] = ["Telemetry", "MonitorIngest
 const LEDGER_CACHE_TTL_MS: i64 = 15_000;
 const BACKLOG_CACHE_TTL_MS: i64 = 10_000;
 const MAX_PERIODS_PER_READ: i64 = 10_000;
+/// How often the log says that it cannot be read.
+const SAID_EVERY: Duration = Duration::from_secs(60);
 
 /// Why OneUptime was not receiving data during a gap (`ReceivingGapReason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -722,11 +726,17 @@ struct CachedBacklog {
 struct CoverageCache {
     ledger: Option<CachedLedgerGaps>,
     backlog: Option<CachedBacklog>,
+    /// When the log last said that it could not be read.
+    said_unread_at: Option<Instant>,
 }
 
 /// Combines the receiving heartbeat ledger, ingest-loss ledger, and live
-/// `ou_jobs` ingest backlog with per-process short-TTL caching and fail-open
-/// error handling (`ReceivingCoverage.ts`).
+/// `ou_jobs` ingest backlog with per-process short-TTL caching
+/// (`ReceivingCoverage.ts`).
+///
+/// After an outage of OneUptime itself everything seems silent, so an error is no "never away"
+/// (#17766): who asks calls nothing silent then, and asks again in its next run. It is not kept
+/// either, and the log says it, once a minute.
 #[derive(Clone)]
 pub struct ReceivingCoverage {
     pool: PgPool,
@@ -778,15 +788,15 @@ impl ReceivingCoverage {
         starts_at: DateTime<Utc>,
         ends_at: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> Vec<ReceivingGap> {
-        let (mut ledger_gaps, backlog_gap) = tokio::join!(
+    ) -> Result<Vec<ReceivingGap>, sqlx::Error> {
+        let (mut ledger_gaps, backlog_gap) = tokio::try_join!(
             self.get_ledger_gaps(starts_at, ends_at, now),
             self.get_backlog_gap(now)
-        );
+        )?;
         if let Some(gap) = backlog_gap {
             ledger_gaps.push(gap);
         }
-        clip_gaps(&ledger_gaps, starts_at, ends_at)
+        Ok(clip_gaps(&ledger_gaps, starts_at, ends_at))
     }
 
     /// How many milliseconds of `[from, to)` OneUptime was receiving.
@@ -795,9 +805,9 @@ impl ReceivingCoverage {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> i64 {
-        let gaps = self.get_gaps(from, to, now).await;
-        get_receiving_ms(&gaps, from, to)
+    ) -> Result<i64, sqlx::Error> {
+        let gaps = self.get_gaps(from, to, now).await?;
+        Ok(get_receiving_ms(&gaps, from, to))
     }
 
     /// Whole receiving minutes between `from` and `to` (order-independent,
@@ -807,9 +817,9 @@ impl ReceivingCoverage {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> i64 {
+    ) -> Result<i64, sqlx::Error> {
         let (start, end) = if from <= to { (from, to) } else { (to, from) };
-        self.get_receiving_ms(start, end, now).await / 60_000
+        Ok(self.get_receiving_ms(start, end, now).await? / 60_000)
     }
 
     /// Instant before which a resource has been silent for at least
@@ -818,23 +828,37 @@ impl ReceivingCoverage {
         &self,
         silence_in_minutes: i64,
         now: DateTime<Utc>,
-    ) -> DateTime<Utc> {
+    ) -> Result<DateTime<Utc>, sqlx::Error> {
         let receiving_ms = silence_in_minutes.max(0) * 60_000;
         let starts_at =
             now - ChronoDuration::milliseconds(receiving_ms + MAX_RECEIVING_LOOKBACK_EXTENSION_MS);
-        let gaps = self.get_gaps(starts_at, now, now).await;
-        get_receiving_window_start(&gaps, now, receiving_ms, None)
+        let gaps = self.get_gaps(starts_at, now, now).await?;
+        Ok(get_receiving_window_start(&gaps, now, receiving_ms, None))
+    }
+
+    /// [`Self::get_silence_cutoff`] for what is written down as it comes in, as the heartbeats
+    /// of probes, Runners and AI agents are. They wait in no queue, so one that is behind
+    /// explains nothing of their silence.
+    pub async fn get_heartbeat_cutoff(
+        &self,
+        silence_in_minutes: i64,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, sqlx::Error> {
+        let receiving_ms = silence_in_minutes.max(0) * 60_000;
+        let starts_at =
+            now - ChronoDuration::milliseconds(receiving_ms + MAX_RECEIVING_LOOKBACK_EXTENSION_MS);
+        let gaps = self.get_ledger_gaps(starts_at, now, now).await?;
+        Ok(get_receiving_window_start(&gaps, now, receiving_ms, None))
     }
 
     /// Whether something that a server had received by `at` still waits to be stored.
-    pub(crate) async fn is_storing_what_came_by(
+    pub async fn is_storing_what_came_by(
         &self,
         at: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> bool {
-        self.read_backlog(now)
-            .await
-            .is_some_and(|oldest| oldest < at)
+    ) -> Result<bool, sqlx::Error> {
+        let oldest = self.read_backlog(now).await?;
+        Ok(oldest.is_some_and(|oldest| oldest < at))
     }
 
     /// Plans whether a telemetry monitor check over `window_in_ms` can be judged
@@ -844,13 +868,14 @@ impl ReceivingCoverage {
         window_in_ms: i64,
         now: DateTime<Utc>,
         window_ends_at: Option<DateTime<Utc>>,
-    ) -> TelemetryEvaluationPlan {
+    ) -> Result<TelemetryEvaluationPlan, sqlx::Error> {
         let now_ms = now.timestamp_millis();
         let window_ends_at_ms = window_ends_at
             .map(|dt| dt.timestamp_millis().min(now_ms))
             .unwrap_or(now_ms);
 
-        let backlog_since_ms = self.read_backlog(now).await.map(|dt| dt.timestamp_millis());
+        let backlog_since = self.read_backlog(now).await?;
+        let backlog_since_ms = backlog_since.map(|since| since.timestamp_millis());
         let is_ingest_behind = backlog_since_ms
             .is_some_and(|since| window_ends_at_ms - since > INGEST_BACKLOG_ALLOWANCE_MS);
 
@@ -864,7 +889,7 @@ impl ReceivingCoverage {
         let ledger_gaps = clip_gaps(
             &self
                 .get_ledger_gaps(window_start, evaluate_until, now)
-                .await,
+                .await?,
             window_start,
             evaluate_until,
         );
@@ -876,21 +901,21 @@ impl ReceivingCoverage {
             if evaluate_until_ms - gap.ends_at.timestamp_millis()
                 < TELEMETRY_EVALUATION_MAX_DEFERRAL_MS
             {
-                return TelemetryEvaluationPlan {
+                return Ok(TelemetryEvaluationPlan {
                     evaluate: false,
                     evaluate_until,
                     is_ingest_behind,
                     deferred_because: Some(gap.reason),
-                };
+                });
             }
         }
 
-        TelemetryEvaluationPlan {
+        Ok(TelemetryEvaluationPlan {
             evaluate: true,
             evaluate_until,
             is_ingest_behind,
             deferred_because: None,
-        }
+        })
     }
 
     async fn get_ledger_gaps(
@@ -898,9 +923,9 @@ impl ReceivingCoverage {
         starts_at: DateTime<Utc>,
         ends_at: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> Vec<ReceivingGap> {
+    ) -> Result<Vec<ReceivingGap>, sqlx::Error> {
         if ends_at <= starts_at {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let now_ms = now.timestamp_millis();
         let horizon_start = now - ChronoDuration::milliseconds(RECEIVING_LEDGER_CACHE_HORIZON_MS);
@@ -912,22 +937,22 @@ impl ReceivingCoverage {
                     if now_ms >= cached.read_at_ms
                         && now_ms - cached.read_at_ms < self.ledger_cache_ttl_ms
                     {
-                        return clip_gaps(&cached.gaps, starts_at, ends_at);
+                        return Ok(clip_gaps(&cached.gaps, starts_at, ends_at));
                     }
                 }
             }
-            let gaps = self.fetch_ledger_gaps(horizon_start, now, now).await;
+            let gaps = self.fetch_ledger_gaps(horizon_start, now, now).await?;
             if self.ledger_cache_ttl_ms > 0 {
                 self.cache.lock().ledger = Some(CachedLedgerGaps {
                     read_at_ms: now_ms,
                     gaps: gaps.clone(),
                 });
             }
-            return clip_gaps(&gaps, starts_at, ends_at);
+            return Ok(clip_gaps(&gaps, starts_at, ends_at));
         }
 
-        let gaps = self.fetch_ledger_gaps(starts_at, ends_at, now).await;
-        clip_gaps(&gaps, starts_at, ends_at)
+        let gaps = self.fetch_ledger_gaps(starts_at, ends_at, now).await?;
+        Ok(clip_gaps(&gaps, starts_at, ends_at))
     }
 
     async fn fetch_ledger_gaps(
@@ -935,44 +960,31 @@ impl ReceivingCoverage {
         starts_at: DateTime<Utc>,
         ends_at: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> Vec<ReceivingGap> {
-        let receiving = match read_receiving_ledger(&self.pool, starts_at, ends_at).await {
-            Ok(read) => gaps_from_periods(&read.periods, read.latest_receiving_at, now),
-            Err(err) => {
-                tracing::debug!(
-                    error = %err,
-                    "ReceivingCoverage: could not read InstanceReceivingPeriod; failing open"
-                );
-                Vec::new()
-            }
-        };
-        let loss = match read_ingest_loss_periods(&self.pool, starts_at, ends_at).await {
-            Ok(periods) => periods,
-            Err(err) => {
-                tracing::debug!(
-                    error = %err,
-                    "ReceivingCoverage: could not read InstanceIngestLossPeriod; failing open"
-                );
-                Vec::new()
-            }
-        };
-        with_loss_gaps(&receiving, &loss)
+    ) -> Result<Vec<ReceivingGap>, sqlx::Error> {
+        let ledger = read_receiving_ledger(&self.pool, starts_at, ends_at).await;
+        let ledger = ledger.inspect_err(|error| self.say_unread(error))?;
+        let loss = read_ingest_loss_periods(&self.pool, starts_at, ends_at).await;
+        let loss = loss.inspect_err(|error| self.say_unread(error))?;
+        let receiving = gaps_from_periods(&ledger.periods, ledger.latest_receiving_at, now);
+        Ok(with_loss_gaps(&receiving, &loss))
     }
 
-    async fn get_backlog_gap(&self, now: DateTime<Utc>) -> Option<ReceivingGap> {
+    async fn get_backlog_gap(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ReceivingGap>, sqlx::Error> {
+        let allowance = ChronoDuration::milliseconds(INGEST_BACKLOG_ALLOWANCE_MS);
         let since = self.read_backlog(now).await?;
-        let since_ms = since.timestamp_millis();
-        if now.timestamp_millis() - since_ms <= INGEST_BACKLOG_ALLOWANCE_MS {
-            return None;
-        }
-        Some(ReceivingGap {
-            starts_at: since,
-            ends_at: now,
-            reason: ReceivingGapReason::CatchingUp,
-        })
+        Ok(since
+            .filter(|since| now - *since > allowance)
+            .map(|since| ReceivingGap {
+                starts_at: since,
+                ends_at: now,
+                reason: ReceivingGapReason::CatchingUp,
+            }))
     }
 
-    async fn read_backlog(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    async fn read_backlog(&self, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
         let now_ms = now.timestamp_millis();
         if self.backlog_cache_ttl_ms > 0 {
             let cached = self.cache.lock().backlog.clone();
@@ -980,27 +992,34 @@ impl ReceivingCoverage {
                 if now_ms >= cached.read_at_ms
                     && now_ms - cached.read_at_ms < self.backlog_cache_ttl_ms
                 {
-                    return cached.oldest_waiting_since;
+                    return Ok(cached.oldest_waiting_since);
                 }
             }
         }
-        let oldest = match oldest_waiting_ingest_job(&self.pool, now).await {
-            Ok(ts) => ts,
-            Err(err) => {
-                tracing::debug!(
-                    error = %err,
-                    "ReceivingCoverage: could not read ou_jobs ingest backlog; failing open"
-                );
-                None
-            }
-        };
+        let oldest = oldest_waiting_ingest_job(&self.pool, now).await;
+        let oldest = oldest.inspect_err(|error| self.say_unread(error))?;
         if self.backlog_cache_ttl_ms > 0 {
             self.cache.lock().backlog = Some(CachedBacklog {
                 read_at_ms: now_ms,
                 oldest_waiting_since: oldest,
             });
         }
-        oldest
+        Ok(oldest)
+    }
+
+    /// Says why nothing is called silent, once in [`SAID_EVERY`]: every monitor asks.
+    fn say_unread(&self, error: &sqlx::Error) {
+        let mut cache = self.cache.lock();
+        let is_said = |at: Instant| at.elapsed() < SAID_EVERY;
+        if cache.said_unread_at.is_some_and(is_said) {
+            return;
+        }
+        cache.said_unread_at = Some(Instant::now());
+        drop(cache);
+        tracing::warn!(
+            %error,
+            "it could not be read when OneUptime itself was not receiving, so nothing is called silent or offline until it can"
+        );
     }
 }
 
@@ -1019,36 +1038,23 @@ impl ReceivingSilence {
         last_heard_at: DateTime<Utc>,
         now: DateTime<Utc>,
         threshold_in_minutes: f64,
-    ) -> MeasuredSilence {
+    ) -> Result<MeasuredSilence, sqlx::Error> {
         let wall_minutes =
             (now.timestamp_millis() - last_heard_at.timestamp_millis()).abs() / 60_000;
 
-        if (wall_minutes as f64) < threshold_in_minutes {
-            return MeasuredSilence {
-                wall_minutes,
-                receiving_minutes: wall_minutes,
-                not_receiving_minutes: 0,
-            };
-        }
-
-        let Some(cov) = coverage else {
-            return MeasuredSilence {
-                wall_minutes,
-                receiving_minutes: wall_minutes,
-                not_receiving_minutes: 0,
-            };
+        let is_long = wall_minutes as f64 >= threshold_in_minutes;
+        let receiving_minutes = match coverage.filter(|_| is_long) {
+            Some(coverage) => coverage
+                .get_receiving_minutes(last_heard_at, now, now)
+                .await?
+                .min(wall_minutes),
+            None => wall_minutes,
         };
-
-        let receiving_minutes = cov
-            .get_receiving_minutes(last_heard_at, now, now)
-            .await
-            .min(wall_minutes);
-
-        MeasuredSilence {
+        Ok(MeasuredSilence {
             wall_minutes,
             receiving_minutes,
             not_receiving_minutes: wall_minutes - receiving_minutes,
-        }
+        })
     }
 
     /// Formats the root-cause sentence matching Node's `ReceivingSilence.describe`.
@@ -1068,10 +1074,54 @@ impl ReceivingSilence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::testing::fresh_pool;
+    use ou_testkit::CapturedLog;
+    use sqlx::AssertSqlSafe;
+    use std::error::Error;
 
     fn ts(minutes: i64) -> DateTime<Utc> {
         let base = DateTime::from_timestamp_millis(1_775_000_000_000).unwrap_or_else(Utc::now);
         base + ChronoDuration::minutes(minutes)
+    }
+
+    /// What cannot be read is an error, never "OneUptime was not away", and it is read anew when
+    /// it is asked for again. The log says why nothing is called silent, once.
+    #[tokio::test]
+    async fn what_cannot_be_read_is_an_error_and_is_read_again() -> Result<(), Box<dyn Error>> {
+        let Some((_database, pool)) = fresh_pool().await? else {
+            return Ok(());
+        };
+        let now = Utc::now();
+        let three_hours_ago = now - ChronoDuration::hours(3);
+        record_receiving_heartbeat_at(&pool, three_hours_ago).await?;
+        record_receiving_heartbeat_at(&pool, now).await?;
+        let coverage = ReceivingCoverage::new(pool.clone());
+        let log = CapturedLog::default();
+        let listening = log.listen();
+        for table in [
+            "InstanceReceivingPeriod",
+            "InstanceIngestLossPeriod",
+            "ou_jobs",
+        ] {
+            let away = format!(r#"ALTER TABLE "{table}" RENAME TO "Away""#);
+            sqlx::query(AssertSqlSafe(away)).execute(&pool).await?;
+            for _ in 0..2 {
+                let since = coverage.get_silence_cutoff(5, now).await;
+                assert!(since.is_err(), "{table}: {since:?}");
+                let silence =
+                    ReceivingSilence::measure(Some(&coverage), three_hours_ago, now, 5.0).await;
+                assert!(silence.is_err(), "{table}: {silence:?}");
+            }
+            let back = format!(r#"ALTER TABLE "Away" RENAME TO "{table}""#);
+            sqlx::query(AssertSqlSafe(back)).execute(&pool).await?;
+        }
+        assert!(coverage.get_silence_cutoff(5, now).await? < three_hours_ago);
+        drop(listening);
+
+        let lines = log.lines();
+        let said = |line: &&String| line.contains("nothing is called silent or offline");
+        assert_eq!(lines.iter().filter(said).count(), 1, "{lines:?}");
+        Ok(())
     }
 
     #[test]

@@ -16,13 +16,14 @@ use ou_telemetry_jobs::entity_jobs::{
     PRUNE_STALE_ENTITIES_JOB,
 };
 use ou_telemetry_jobs::liveness_sweeps::{
-    compute_receiving_silence_cutoff, link_apps_to_their_cloud_resources, prune_unseen_apps,
-    CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB,
-    MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
+    link_apps_to_their_cloud_resources, prune_unseen_apps, CLOUD_CLEANUP_JOB,
+    DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB, MESSAGE_QUEUE_CLEANUP_JOB,
+    RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
 };
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::execution::JobDeadline;
+use ou_workers::receiving_coverage::ReceivingCoverage;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -480,7 +481,8 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     .bind(now)
     .execute(&pool)
     .await?;
-    let cutoff = compute_receiving_silence_cutoff(&pool, 15, now).await;
+    let coverage = ReceivingCoverage::new(pool.clone());
+    let cutoff = coverage.get_silence_cutoff(15, now).await?;
     assert!(
         cutoff < now - Duration::minutes(30),
         "cutoff {cutoff} must skip the 20m downtime gap"
