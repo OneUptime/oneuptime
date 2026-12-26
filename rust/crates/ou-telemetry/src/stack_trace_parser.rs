@@ -12,7 +12,7 @@ use crate::apple_crash_report::{
 use crate::exception::StackFrame;
 use crate::js_pattern::JsPattern;
 use crate::swift_demangle::js_trim;
-use ou_config::js::{is_whitespace, utf16_len};
+use ou_config::js::{is_whitespace, utf16_len, utf16_prefix};
 use regex_automata::meta::Regex;
 use serde::Serialize;
 use serde_json::Value;
@@ -809,23 +809,65 @@ fn parse_browser(lines: &[&str]) -> Vec<StackFrame> {
 /// Go, Ruby, C#, PHP, Firefox/Safari), keeping the parser with the strictly largest
 /// number of frames (ties keep the earlier parser, matching Node's `StackTraceParser`).
 pub fn parse_stack_trace_all_languages(stack_trace: &str) -> Vec<StackFrame> {
+    read_frames(stack_trace).0
+}
+
+/// The same frames, the one that threw first: Python alone writes that one last.
+pub fn parse_stack_trace_innermost_first(stack_trace: &str) -> Vec<StackFrame> {
+    let (mut frames, are_pythons) = read_frames(stack_trace);
+    if are_pythons {
+        frames.reverse();
+    }
+    frames
+}
+
+/// What Python writes above its frames, and what each of them starts with.
+const PYTHON_TRACEBACK_HEADER: &str = "Traceback (most recent call last)";
+const PYTHON_FRAME_START: &str = "  File \"";
+
+/// As much of a stack trace as so many UTF-16 units hold of where it was thrown: its start, or
+/// of a Python traceback the lines down to its last frame and what follows that one.
+pub fn innermost_part(stack_trace: &str, units: usize) -> &str {
+    if !stack_trace.starts_with(PYTHON_TRACEBACK_HEADER) || utf16_len(stack_trace) <= units {
+        return utf16_prefix(stack_trace, units);
+    }
+    // The message after the last frame can be longer than all of it.
+    let last_frame = stack_trace.rfind(PYTHON_FRAME_START).unwrap_or(0);
+    let end = last_frame + utf16_prefix(&stack_trace[last_frame..], units / 2).len();
+    let mut taken = 0;
+    let cut = stack_trace[..end]
+        .char_indices()
+        .rev()
+        .find(|(_, character)| {
+            taken += character.len_utf16();
+            taken > units
+        });
+    let whole_line = cut.map_or(0, |(cut, _)| {
+        let line_end = stack_trace[cut..end].find('\n');
+        line_end.map_or(cut, |line_end| cut + line_end + 1)
+    });
+    &stack_trace[whole_line..end]
+}
+
+/// The frames of a stack trace in its own order, and whether they are Python's.
+fn read_frames(stack_trace: &str) -> (Vec<StackFrame>, bool) {
     let lines: Vec<&str> = stack_trace.split('\n').map(js_trim).collect();
     let each_line = |read: fn(&str) -> Option<StackFrame>| -> Vec<StackFrame> {
         lines.iter().filter_map(|line| read(line)).collect()
     };
-    let mut best = parse_apple(&lines);
-    for frames in [
-        each_line(read_v8_frame),
-        each_line(read_python_frame),
-        each_line(read_java_frame),
-        parse_go(&lines),
-        each_line(read_ruby_frame),
-        each_line(read_csharp_frame),
-        each_line(read_php_frame),
-        parse_browser(&lines),
+    let mut best = (parse_apple(&lines), false);
+    for (frames, are_pythons) in [
+        (each_line(read_v8_frame), false),
+        (each_line(read_python_frame), true),
+        (each_line(read_java_frame), false),
+        (parse_go(&lines), false),
+        (each_line(read_ruby_frame), false),
+        (each_line(read_csharp_frame), false),
+        (each_line(read_php_frame), false),
+        (parse_browser(&lines), false),
     ] {
-        if frames.len() > best.len() {
-            best = frames;
+        if frames.len() > best.0.len() {
+            best = (frames, are_pythons);
         }
     }
     best
@@ -1054,6 +1096,47 @@ bad2@https://app.example/noext:10";
         assert_eq!(b_frames[1].file_name, "self-hosted");
         assert_eq!(b_frames[2].line_number, Some(5));
         assert!(parse_stack_trace_all_languages("only@[native code]").is_empty());
+    }
+
+    #[test]
+    fn a_python_traceback_is_read_from_its_end() {
+        let functions = |trace: &str| -> Vec<String> {
+            let frames = parse_stack_trace_innermost_first(trace).into_iter();
+            frames.map(|frame| frame.function_name).collect()
+        };
+        let calls =
+            "  File \"/app/middleware.py\", line 5, in call\n    return next()\n".repeat(50);
+        let threw =
+            "  File \"/app/pay.py\", line 42, in charge\n    raise Declined(why)\nDeclined: ";
+        let traceback = |message: &str| {
+            format!("Traceback (most recent call last):\n  File \"/app/main.py\", line 7, in <module>\n{calls}{threw}{message}")
+        };
+        let short = traceback("é");
+        assert_eq!(functions(&short)[..2], ["charge", "call"]);
+        assert_eq!(
+            functions(&short).last().map(String::as_str),
+            Some("<module>")
+        );
+        assert_eq!(innermost_part(&short, 10_000), short);
+
+        // Whole lines, whatever length the message has.
+        for message in ["é".to_string(), "é".repeat(5_000)] {
+            let traceback = traceback(&message);
+            let part = innermost_part(&traceback, 1_000);
+            assert!((900..=1_000).contains(&utf16_len(part)), "{part}");
+            assert!(
+                part.starts_with("  File") || part.starts_with("    return"),
+                "{part}"
+            );
+            assert!(part.contains(threw), "{part}");
+            assert_eq!(functions(part)[..2], ["charge", "call"]);
+        }
+
+        // The others write the frame that threw first.
+        let javascript =
+            "Error: é\n    at charge (/app/pay.js:42:7)\n    at main (/app/main.js:7:1)";
+        assert_eq!(functions(javascript), ["charge", "main"]);
+        assert_eq!(innermost_part(javascript, 8), "Error: é");
     }
 
     #[test]
