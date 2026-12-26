@@ -47,7 +47,7 @@ async fn a_message_step_that_can_never_work_stops_the_run_and_names_the_setting(
         (SLACK_STEP, "webhook-url", elsewhere.as_str(), "Slack Incoming Webhook URL must start with https://hooks.slack.com/services/"),
         (TEAMS_STEP, "text", "", "Message Text is required for Send Message to Teams."),
         (TEAMS_STEP, "webhook-url", "", "Provide either a Connected Teams Channel or a Teams Incoming Webhook URL."),
-        (TEAMS_STEP, "webhook-url", elsewhere.as_str(), "Teams Incoming Webhook URL must be an https URL on office.com, office365.com, logic.azure.com or environment.api.powerplatform.com"),
+        (TEAMS_STEP, "webhook-url", elsewhere.as_str(), "Teams Incoming Webhook URL must be an https URL on office.com, office365.com, logic.azure.com, environment.api.powerplatform.com, logic.azure.us, environment.api.gov.powerplatform.microsoft.us, environment.api.high.powerplatform.microsoft.us or environment.api.appsplatform.us"),
         (DISCORD_STEP, "text", " ", "Message Text is required for Send Message to Discord."),
         (DISCORD_STEP, "webhook-url", "", "Discord Incoming Webhook URL is required for Send Message to Discord."),
         (DISCORD_STEP, "webhook-url", elsewhere.as_str(), "Discord Incoming Webhook URL must start with https://discord.com/api/webhooks/ or https://discordapp.com/api/webhooks/"),
