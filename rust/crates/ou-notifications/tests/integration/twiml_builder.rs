@@ -3,6 +3,7 @@
 //! `CallService.generateFittedTwiml` fits it.
 
 use ou_markdown::{utf16_len, MAX_CALL_TWIML_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
+use ou_notifications::voice_sms::CallSentence;
 use ou_notifications::{build_twiml_for_call, TwimlStep};
 
 const DOC_START: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Response>"#;
@@ -75,6 +76,65 @@ fn prompt_without_no_input_words_says_nothing_after_it() {
     let blank = twiml(&[gather(5, Some("   "))]);
     assert!(none.ends_with("</Gather></Response>"));
     assert_eq!(blank, none);
+}
+
+/// Whoever wakes up from the call hears what matters most a second time, and a key is taken from
+/// the first word on.
+#[test]
+fn what_matters_most_is_said_again_before_the_question_is_asked_again() {
+    let sentence = |text: &str| CallSentence {
+        text: text.to_owned(),
+        ..CallSentence::default()
+    };
+    let steps = [
+        TwimlStep::SayAndAsk {
+            sentences: vec![
+                sentence("This is a call from Acme."),
+                CallSentence {
+                    record_number: Some("INC-42".to_owned()),
+                    is_repeated: true,
+                    ..sentence("A new incident has been created: INC-42.")
+                },
+                CallSentence {
+                    is_after_question: true,
+                    is_repeated: true,
+                    ..sentence("Checkout is down.")
+                },
+                CallSentence {
+                    is_after_question: true,
+                    ..sentence("Alice Kim says: Please look.")
+                },
+            ],
+            question: "Press 1 to acknowledge.".to_owned(),
+            action_url: "https://oneuptime.example/keypad?t=1&a=ack".to_owned(),
+            timeout_seconds: 10,
+            no_input_message: "You did not press a key. Good bye.".to_owned(),
+        },
+        TwimlStep::Hangup,
+    ];
+    let said = |sentences: &[&str]| {
+        let sentences = sentences.iter().map(|text| format!("{SAY}{text}</Say>"));
+        sentences.collect::<String>()
+    };
+    let first = said(&[
+        "This is a call from Acme.",
+        "A new incident has been created: I N C 42.",
+        "Press 1 to acknowledge.",
+        "Checkout is down.",
+        "Alice Kim says: Please look.",
+    ]);
+    let again = said(&[
+        "A new incident has been created: I N C 42.",
+        "Checkout is down.",
+        "Press 1 to acknowledge.",
+    ]);
+    let no_key = said(&["You did not press a key. Good bye."]);
+    assert_eq!(
+        twiml(&steps),
+        format!(
+            "{DOC_START}<Gather input=\"dtmf\" numDigits=\"1\" timeout=\"10\" action=\"https://oneuptime.example/keypad?t=1&amp;a=ack\" method=\"POST\" finishOnKey=\"\">{first}<Pause length=\"5\"/>{again}</Gather>{no_key}<Hangup/></Response>"
+        )
+    );
 }
 
 #[test]

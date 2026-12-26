@@ -313,6 +313,16 @@ fn signed(
     Ok(Request { headers, ..request })
 }
 
+/// Whether Azure reads out a call in `language`: it has a voice for it, and the settings choose
+/// none of another language.
+pub(super) fn has_voice_for(config: &AlternativeProviderConfig, language: &str) -> bool {
+    // "de-DE-KatjaNeural" speaks German.
+    let spoken_by = |voice: &str| voice.split('-').next().map(str::to_lowercase);
+    let theirs = voice_for(language);
+    let chosen = config.saved.setting("callVoice");
+    theirs != voice_for("en") && chosen.is_none_or(|voice| spoken_by(&voice) == spoken_by(theirs))
+}
+
 /// The voice that speaks a language (Node `LANGUAGE_TO_AZURE_NEURAL_VOICE`).
 fn voice_for(language: &str) -> &'static str {
     let language = language.trim().to_lowercase();

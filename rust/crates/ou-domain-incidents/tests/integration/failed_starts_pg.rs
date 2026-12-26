@@ -15,7 +15,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// What the start of a page reads and writes, besides its record, before anything of it goes
-/// out.
+/// out. The person's language is not among it: a page goes out in English when it cannot be read.
 const OF_A_START: [&str; 15] = [
     "UserOnCallLog",
     "GlobalConfig",
