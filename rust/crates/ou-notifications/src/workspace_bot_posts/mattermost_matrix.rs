@@ -2,7 +2,7 @@ use super::*;
 use crate::another_try::{AnotherTry, NotSent};
 use crate::no_answer::not_reached;
 use crate::smtp_egress::SystemResolver;
-use crate::tries::{asked_wait, Failure, NotDone, Tries, WayOut};
+use crate::tries::{asked_wait, Failure, NotDone, WayOut};
 use crate::webhook_target::{
     allowed_webhook_target, MATRIX_HOMESERVER_ADDRESS, MATTERMOST_SERVER_ADDRESS,
 };
@@ -12,22 +12,6 @@ use reqwest::StatusCode;
 
 /// How much of an answer of a project's own chat server is read, in MB.
 const MAX_ANSWER_MB: usize = 8;
-
-/// The ends of the addresses where a second request changes nothing more: whoever is in a channel
-/// is not added to it again, and two people have one direct message channel.
-const ENDS_THE_SAME_TWICE: [&str; 4] = ["/members", "/channels/direct", "/invite", "/leave"];
-
-/// When a call of a project's own chat server is made again. A message to a Matrix room goes out
-/// under an id of its own, with a PUT: the room has it once however often it is sent.
-fn tries_of(method: &Method, path: &str) -> Tries {
-    let ends_the_same =
-        *method != Method::POST || ENDS_THE_SAME_TWICE.iter().any(|end| path.ends_with(end));
-    if ends_the_same {
-        WayOut::OwnChatRequest.tries()
-    } else {
-        WayOut::OwnChatPost.tries()
-    }
-}
 
 /// The JSON in what a Mattermost or Matrix server answered: null in an empty answer, and none in
 /// one that is something else, such as a web page.
@@ -224,7 +208,8 @@ impl CheckedMattermostServer {
             body,
             resolved_ips: self.addresses.clone(),
         };
-        tries_of(&call.method, path)
+        WayOut::to_own_chat(&call.method, path)
+            .tries()
             .run(|| call_pinned_server(policy, &call))
             .await
             .map_err(|not_done| NotSent {
@@ -270,7 +255,7 @@ impl WorkspaceBotPosts {
     // ----------------------------------------------------------- Mattermost
 
     /// One call to a project's Mattermost or Matrix server, with full DNS-pinned SSRF enforcement,
-    /// made again while the server is away ([`tries_of`]).
+    /// made again while the server is away ([`WayOut::to_own_chat`]).
     pub(crate) async fn call_server(
         &self,
         workspace_type: WorkspaceType,
@@ -281,7 +266,8 @@ impl WorkspaceBotPosts {
         body: Option<&Value>,
     ) -> Result<Value, ServerError> {
         let ask = || self.ask_server(workspace_type, &method, server_url, path, token, body);
-        let answered = tries_of(&method, path).run(ask).await;
+        let tries = WayOut::to_own_chat(&method, path).tries();
+        let answered = tries.run(ask).await;
         answered.map_err(|not_done| not_done.error)
     }
 

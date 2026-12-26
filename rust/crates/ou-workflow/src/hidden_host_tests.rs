@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock};
 use ou_config::EnvSource;
 use ou_http_kit::WEBHOOK_PRIVATE_NETWORK_HINT;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
+use ou_notifications::tries::WayOut;
 use ou_sandbox::PinnedHttpBridge;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -107,6 +108,7 @@ async fn said(
                     policy: &policy,
                     dns_lookup: dns.as_ref(),
                     user_agent: "OneUptime-Test",
+                    tries: WayOut::OwnChatPost.tries(),
                 };
                 let url = "https://db.internal.example.com/hooks/3fd8pjcne7ry5bauiz8kpfo3hy";
                 let args = object(json!({ "webhook-url": url, "text": "Deploy finished" }));

@@ -15,7 +15,6 @@ use base64::Engine as _;
 use chrono::Utc;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::slack::SlackClient;
-use ou_notifications::tries::{Tries, WayOut};
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workflow::{
     serialize_step_trace, ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore,
@@ -415,10 +414,7 @@ fn on_this_machine() -> LiveIntegrationBackend {
         .with_ssrf_policy(policy)
         .with_dns_lookup(Arc::new(Loopback))
         .with_enforce_provider_hosts(false)
-        .with_chat_webhook_tries(Tries {
-            first_wait: Duration::from_millis(1),
-            ..WayOut::ChatPost.tries()
-        })
+        .with_chat_first_wait(Duration::from_millis(1))
 }
 
 /// The same, of a step with the settings `args`, on `backend`.
