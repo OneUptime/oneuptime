@@ -99,6 +99,7 @@ pub(crate) mod investigation_cluster_access;
 pub(crate) mod investigation_context;
 mod investigation_coverage;
 pub mod investigation_engine;
+pub mod investigation_facts;
 pub mod investigation_fix;
 pub mod investigation_grading;
 pub mod investigation_impact;

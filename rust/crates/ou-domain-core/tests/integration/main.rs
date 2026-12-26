@@ -75,6 +75,7 @@ mod notification_method_tests_pg;
 mod notification_rule_emails_pg;
 mod openstack_capacity_pg_ch;
 mod openstack_installation;
+mod openstack_investigation_pg;
 mod openstack_links_pg;
 mod openstack_notices_pg;
 mod openstack_notices_send_pg;

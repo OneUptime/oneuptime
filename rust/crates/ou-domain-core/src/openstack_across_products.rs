@@ -54,7 +54,7 @@ pub(crate) struct KubernetesNodeRow {
     pub(crate) cluster_id: String,
     pub(crate) cluster_name: String,
     cluster_identifier: Option<String>,
-    node_name: String,
+    pub(crate) node_name: String,
     pub(crate) instance_id: String,
 }
 

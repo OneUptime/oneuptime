@@ -50,6 +50,7 @@ use crate::datastores::Datastores;
 use crate::edition::Edition;
 use crate::enterprise::{EnterpriseBranding, EnterpriseContext};
 use crate::incidents::{IncidentsParts, PublicNoteApprovers};
+use crate::investigation_facts::ServerInvestigationFacts;
 use crate::platform::PlatformFormFollowUpStateChangeNotifier;
 use crate::AppFiles;
 
@@ -332,6 +333,13 @@ impl SharedWiring {
         }
         ou_ai::change_code::install_code_host_commits(Arc::clone(&self.code_commits));
         ou_ai::code_reads::install_repository_readers(Arc::new(self.repository_readers.clone()));
+        ou_ai::investigation_facts::install_investigation_facts(Arc::new(
+            ServerInvestigationFacts {
+                service: parts.database.service(),
+                pool: parts.datastores.postgres.clone(),
+                clickhouse: parts.datastores.clickhouse.clone(),
+            },
+        ));
         ou_ai::remediation::install_record_feeds(RecordFeeds::new(
             DashboardUrl::from_env(parts.env),
             Arc::new(parts.database.workspace_messaging()),
@@ -368,6 +376,10 @@ impl SharedWiring {
             (
                 "reads_repositories",
                 ou_ai::code_reads::installed_repository_readers().is_some(),
+            ),
+            (
+                "tells_investigations",
+                ou_ai::investigation_facts::installed_investigation_facts().is_some(),
             ),
             (
                 "tells_record_feeds",

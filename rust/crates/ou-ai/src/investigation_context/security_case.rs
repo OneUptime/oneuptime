@@ -3,14 +3,19 @@
 //! attack. Its title and what it is about were written by a rule, a connected product or the
 //! attacker, so they are quoted. A case that names a record one of the incident's readers may not
 //! see is left out.
+//!
+//! Without having declared the incident, an open case may still name a host or a cluster that the
+//! incident affects: those are told as well ([`crate::investigation_facts`]).
 
 use std::fmt::Write as _;
 
 use ou_db_pg::{DbError, PgRow};
 use serde_json::{json, Map, Value};
 
+use super::linked_infrastructure::KINDS;
 use super::{of_related, Reads, Subject};
 use crate::ai_memory::{id_at, read_or_nothing, text_at, MemoryReader, MemorySubjectKind};
+use crate::investigation_facts::{installed_investigation_facts, NamingSecurityCase};
 use crate::prompt_text::field;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 
@@ -55,6 +60,57 @@ pub(super) async fn section(reads: &Reads<'_>, subject: &Subject) -> Result<Stri
     )
     .await?;
     Ok(write(&cases))
+}
+
+/// The open cases that name what the incident affects; empty for an alert, and where none does.
+pub(super) async fn naming_section(reads: &Reads<'_>, subject: &Subject) -> Result<String, String> {
+    let facts = installed_investigation_facts();
+    let Some(facts) = facts.filter(|_| subject.kind == MemorySubjectKind::Incident) else {
+        return Ok(String::new());
+    };
+    let cases = facts.security_cases_naming(subject.id, reads.audience);
+    Ok(write_naming(&cases.await?))
+}
+
+/// `buildNamingSection`.
+fn write_naming(cases: &[NamingSecurityCase]) -> String {
+    if cases.is_empty() {
+        return String::new();
+    }
+    let mut text = "\n\n## Open security cases naming what this incident affects\nThese open security cases name a host or cluster this incident affects: the outage may be an attack's impact, or the attack may explain it. Read them with query_security_cases (securityCaseId).".to_string();
+    for case in cases {
+        let or_unknown = |name: &Option<String>| {
+            let name = name.as_deref().filter(|name| !name.is_empty());
+            name.map_or_else(|| "unknown".to_string(), quoted)
+        };
+        let named: Vec<String> = case
+            .resources
+            .iter()
+            .map(|resource| {
+                let mut kinds = KINDS.iter();
+                let kind = kinds.find(|kind| kind.model == resource.kind);
+                format!(
+                    "the {} {} (resourceId \"{}\")",
+                    kind.map_or("resource", |kind| kind.in_sentence),
+                    quoted(&resource.name),
+                    resource.id
+                )
+            })
+            .collect();
+        let _ = write!(
+            text,
+            "\n- {} (securityCaseId \"{}\") {} - status {}, priority {}, naming {}.",
+            Some(case.number.as_str())
+                .filter(|number| !number.is_empty())
+                .unwrap_or("Security case"),
+            case.id,
+            quoted(&case.title),
+            or_unknown(&case.status_name),
+            or_unknown(&case.priority_name),
+            named.join(", ")
+        );
+    }
+    text
 }
 
 /// `buildContextSection`.

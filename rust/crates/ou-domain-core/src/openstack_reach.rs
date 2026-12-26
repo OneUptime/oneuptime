@@ -819,6 +819,10 @@ pub struct FoundPart {
     pub name: Option<String>,
     /// Its region.
     pub region_name: Option<String>,
+    /// The hypervisor it runs on, or this one.
+    pub(crate) hypervisor_name: Option<String>,
+    /// The machine that a service's worker runs on.
+    pub(crate) worker_host: Option<String>,
 }
 
 /// What an alert or incident on a part takes with it, and whose it is
@@ -1261,11 +1265,17 @@ pub async fn alert_context_full(
                     read_busiest_instances(pool, ch, project_id, cloud_id, hv, now).await;
             }
         }
+        let worker_host = part.facts.as_ref().and_then(|facts| facts.get("host"));
+        let worker_host = worker_host.and_then(Value::as_str);
+        let worker_host = worker_host.filter(|host| !host.is_empty());
+        let worker_host = worker_host.map(ToString::to_string);
         context.part = Some(FoundPart {
             kind: part.kind,
             external_id: candidate.external_id,
             name: part.name.filter(|name| !name.is_empty()),
             region_name: part.region_name.filter(|region| !region.is_empty()),
+            hypervisor_name: part.hypervisor_name.filter(|name| !name.is_empty()),
+            worker_host,
         });
         break;
     }

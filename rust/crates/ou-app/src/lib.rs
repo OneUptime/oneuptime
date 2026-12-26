@@ -57,6 +57,7 @@ pub mod identity;
 pub mod import_query;
 pub mod incidents;
 pub mod ingest;
+pub mod investigation_facts;
 pub mod kept_keys;
 pub mod keys;
 pub mod licensing;

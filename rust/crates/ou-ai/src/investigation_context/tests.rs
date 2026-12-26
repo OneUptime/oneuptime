@@ -3,6 +3,7 @@
 use chrono::{DateTime, Duration};
 use ou_db_pg::PgRow;
 use serde_json::{json, Value};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::changes::{in_order, openstack_impact, rollouts_to_undo, Relation};
@@ -42,6 +43,7 @@ fn incident(row: Value) -> Subject {
         root_cause: None,
         created_at: DateTime::UNIX_EPOCH + Duration::days(20_000),
         monitors: Vec::new(),
+        monitor_steps: Vec::new(),
         labels: Vec::new(),
         services: Vec::new(),
         slos: Vec::new(),
@@ -49,6 +51,7 @@ fn incident(row: Value) -> Subject {
         series: None,
         series_labels: Value::Null,
         covered: Vec::new(),
+        openstack: OnceCell::new(),
     }
 }
 
@@ -156,16 +159,56 @@ fn what_changed_on_the_records_infrastructure_comes_first() {
             (Relation::Other, "change 1"),
         ]
     );
-    // No telemetry says what a cloud's own event did: one that failed there is a suspect.
-    let suspects: Vec<&str> = changes
-        .iter()
-        .filter(|(relation, change)| {
-            openstack_impact(change, *relation)
-                .is_some_and(|impact| impact.verdict == ChangeImpactVerdict::Suspect)
-        })
-        .map(|(_, change)| change.titles[0].as_str())
-        .collect();
-    assert_eq!(suspects, ["change 5"]);
+}
+
+/// No telemetry says what a cloud's own event did: one that happened to the part the record is
+/// about is a suspect, and one that failed on its cloud.
+#[test]
+fn what_happened_to_the_part_the_record_is_about_is_a_suspect() {
+    let subject = incident(json!({ "openStackClouds": [related(22, "cloud", json!({}))] }));
+    let event = |id: u128, cloud: u128, part: &str, status: &str| {
+        let says = json!({
+            "oneuptime.resource.id": Uuid::from_u128(cloud), "cloud.resource_id": part,
+            "oneuptime.change.source": "openstack", "oneuptime.change.status": status,
+        });
+        recorded(&subject, id, -10, None, says)
+    };
+    let events: Vec<RecordedChange> = [
+        event(1, 22, "compute-01/nova-compute", "succeeded"),
+        event(2, 22, "instance-1", "failed"),
+        event(3, 22, "nova-compute", "started"),
+        event(4, 22, "compute", "succeeded"),
+        event(5, 23, "instance-9", "failed"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let changes = in_order(&events, &subject);
+    let suspects = |part_id: Option<&str>| {
+        let mut suspects: Vec<(&str, String)> = changes
+            .iter()
+            .filter_map(|(relation, change)| {
+                let impact = openstack_impact(change, *relation, part_id)?;
+                let is_suspect = impact.verdict == ChangeImpactVerdict::Suspect;
+                is_suspect.then(|| (change.titles[0].as_str(), impact.reasons.join("; ")))
+            })
+            .collect();
+        suspects.sort_unstable();
+        suspects
+    };
+    let failed = (
+        "change 2",
+        "it failed on the cloud this is about".to_string(),
+    );
+    let happened = |change| (change, "it happened to the part this is about".to_string());
+    assert_eq!(suspects(None), std::slice::from_ref(&failed));
+    assert_eq!(suspects(Some("instance-7")), std::slice::from_ref(&failed));
+    // The row of a worker holds its region before the id that the events know it by.
+    assert_eq!(
+        suspects(Some("RegionOne/compute-01/nova-compute")),
+        [happened("change 1"), failed.clone(), happened("change 3")]
+    );
+    assert_eq!(suspects(Some("instance-1")), [happened("change 2")]);
 }
 
 #[test]

@@ -114,7 +114,7 @@ pub mod security_event_rows;
 mod security_event_scope;
 pub mod security_event_store_once;
 pub mod security_hunts;
-mod security_incident_security;
+pub mod security_incident_security;
 mod security_log_line_check;
 pub mod security_log_scan;
 pub mod security_own_load_balancers;
