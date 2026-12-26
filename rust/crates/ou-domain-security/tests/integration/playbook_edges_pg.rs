@@ -2231,9 +2231,15 @@ async fn live_pg_engine_run_hooks_escalate_containment_and_block_edges() -> Test
         PlaybookAction::SendWebhook,
         json!({ "url": format!("http://127.0.0.1:{wh_port}/hook") }),
     )?;
-    let wh_400 = execute(&ctx_for(&deps_wh, &ai_run, &s_wh, &case_row)).await;
+    // A run of the playbook: what a webhook is signed with is its step's in there.
+    let hold_run = Run {
+        id: hold_run2_id,
+        is_one_step: false,
+        ..ai_run.clone()
+    };
+    let wh_400 = execute(&ctx_for(&deps_wh, &hold_run, &s_wh, &case_row)).await;
     assert_eq!(wh_400.status, StepStatus::Failed);
-    let wh_200 = execute(&ctx_for(&deps_wh, &ai_run, &s_wh, &case_row)).await;
+    let wh_200 = execute(&ctx_for(&deps_wh, &hold_run, &s_wh, &case_row)).await;
     assert_eq!(wh_200.status, StepStatus::Succeeded);
     let _ = wh_server.await;
 

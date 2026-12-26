@@ -65,9 +65,10 @@ jest.mock(
   () => {
     return {
       __esModule: true,
-      default: () => {
+      default: (props: { playbookId: { toString: () => string } }) => {
         return React.createElement("div", {
           "data-testid": "security-playbook-steps",
+          "data-playbook-id": props.playbookId.toString(),
         });
       },
     };
@@ -316,6 +317,15 @@ describe("a playbook's page", () => {
       field("Last Run")!.getElement!(neverRan),
     );
     expect(never).toHaveTextContent("Never");
+  });
+
+  test("its steps are those of this playbook, whose webhooks' secrets they show", async () => {
+    await renderPage();
+
+    expect(screen.getByTestId("security-playbook-steps")).toHaveAttribute(
+      "data-playbook-id",
+      PLAYBOOK_ID,
+    );
   });
 
   test("a rules filter that cannot be saved says so in its card, and the page stays", async () => {

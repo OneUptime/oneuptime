@@ -438,8 +438,17 @@ async fn read_public_schema(pool: &PgPool) -> Result<HashMap<String, HashSet<Str
     Ok(existing)
 }
 
-/// Discovers encrypted tables/columns declared in `ou_schema_ir::PG_TABLES` that
-/// actually exist in the connected PostgreSQL database.
+/// The tables of the server's own that keep a value encrypted, each with the column: in no
+/// model, so not in `ou_schema_ir::PG_TABLES`.
+const OWN_ENCRYPTED_COLUMNS: [(&str, &str); 1] = [
+    // What the webhooks of playbooks are signed with
+    // (`ou_domain_platform::security_playbook_webhook`).
+    ("ou_playbook_webhook_secrets", "secret"),
+];
+
+/// Discovers the encrypted tables/columns declared in `ou_schema_ir::PG_TABLES`, and the
+/// server's own ([`OWN_ENCRYPTED_COLUMNS`]), that actually exist in the connected PostgreSQL
+/// database.
 fn discover_encrypted_tables_in(
     existing: &HashMap<String, HashSet<String>>,
 ) -> Vec<EncryptedTableSpec> {
@@ -479,6 +488,24 @@ fn discover_encrypted_tables_in(
                 columns: cols,
                 has_name: db_cols.contains("name"),
                 has_project_id: db_cols.contains("projectId"),
+            });
+        }
+    }
+    for (table, column) in OWN_ENCRYPTED_COLUMNS {
+        if existing
+            .get(table)
+            .is_some_and(|db_cols| db_cols.contains(column))
+        {
+            specs.push(EncryptedTableSpec {
+                table: table.to_string(),
+                columns: vec![EncryptedColumnSpec {
+                    column: column.to_string(),
+                    is_json: false,
+                    is_object_id: false,
+                    lookup_hash_column: None,
+                }],
+                has_name: false,
+                has_project_id: false,
             });
         }
     }
