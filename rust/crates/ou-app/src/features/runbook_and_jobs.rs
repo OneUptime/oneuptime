@@ -452,7 +452,6 @@ impl AiBackedRunbookStepExecutor {
         );
         req.max_tokens = max_tokens;
         req.temperature = Some(temperature);
-        req.protect_request_parameters = true;
         req.request_timeout_in_ms = Some(step.timeout_in_ms.max(10_000));
         req.enable_observability_toolbox = enable_toolbox;
         if enable_toolbox {

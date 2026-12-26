@@ -810,3 +810,33 @@ pub(super) struct ProviderAnswer {
     pub(super) stop_reason: StopReason,
     pub(super) usage: Option<LLMUsage>,
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST;
+
+    /// The English guide on LLM providers.
+    const GUIDE: &str =
+        include_str!("../../../../../packages/App/FeatureSet/Docs/Content/en/ai/llm-provider.md");
+
+    /// By which name a model takes the limit of its answer is the provider's to say, the limit
+    /// itself is the request's: the guide does not name it.
+    #[test]
+    fn the_guide_names_every_parameter_that_a_protected_request_carries() -> Result<(), String> {
+        let (_, rest) = GUIDE
+            .split_once("only the parameters that say how the model answers: ")
+            .ok_or("the guide says nothing of these requests")?;
+        let (list, _) = rest
+            .split_once(", and `options`")
+            .ok_or("the guide's list has no end")?;
+        let mut named: BTreeSet<&str> = list.split('`').skip(1).step_by(2).collect();
+        named.insert("max_completion_tokens");
+        let carried: BTreeSet<&str> = PROTECTED_ADDITIONAL_PARAMETER_ALLOWLIST
+            .into_iter()
+            .collect();
+        assert_eq!(named, carried);
+        Ok(())
+    }
+}

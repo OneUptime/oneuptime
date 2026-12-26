@@ -379,7 +379,9 @@ pub struct AgenticStepRunRequest {
     pub request_timeout_in_ms: Option<u64>,
     /// Each model call's retries; the provider client's default when left out.
     pub request_retries: Option<u32>,
-    /// Whether the request's parameters are sent as given, never adapted.
+    /// Only the provider's Additional Parameters that say how the model writes its answer are
+    /// sent, and the caller's temperature and limit win over them: for a call with which the
+    /// provider may look nothing up and keep nothing.
     pub protect_request_parameters: bool,
     /// Whether the provider's words are kept when a model call fails (default `true`): not for a
     /// prompt that holds what only some of the project may read, which a provider may quote.
