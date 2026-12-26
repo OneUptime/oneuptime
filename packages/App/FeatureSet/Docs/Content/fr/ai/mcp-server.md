@@ -503,6 +503,8 @@ Les autres outils `list_`, des incidents, des moniteurs et de tout autre type d'
 
 Les outils `get_` et `list_` prennent un tableau `select` facultatif de noms de champs. Par défaut, tous les champs lisibles reviennent sauf les plus lourds (colonnes JSON, texte très long et HTML), qu'il faut demander dans `select`. Un état, un statut ou une sévérité revient avec son nom à côté de son ID : le `currentIncidentState` d'un incident sous la forme `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, son `incidentSeverity` avec son `name`, l'état et la sévérité d'une alerte de la même façon, et le `currentMonitorStatus` d'un moniteur avec l'indication qu'il est opérationnel ou hors ligne. Un agent peut ainsi dire, avec `list_incidents` seul, quels incidents sont encore ouverts et quelle est la sévérité de chacun.
 
+Secret fields, such as a workflow's `webhookSecretKey` or a monitor's `incomingRequestSecretKey`, are left out too. A tool answers one only when `select` names it, and only to a caller who may read it. `oneuptime_describe_resource` marks them `secret`.
+
 Les outils de liste paginent avec `limit` (10 par défaut, 100 au plus) et `skip`, et chaque réponse de liste dit exactement ce qu'elle a renvoyé :
 
 ```json

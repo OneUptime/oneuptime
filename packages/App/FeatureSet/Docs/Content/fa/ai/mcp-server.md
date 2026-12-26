@@ -503,6 +503,8 @@ The **`trigger_workflow`** tool runs a workflow, as **Run Workflow** in its Buil
 
 ابزارهای `get_` و `list_` آرایهٔ اختیاری `select` از نام فیلدها را می‌گیرند. به‌طور پیش‌فرض همهٔ فیلدهای خواندنی برمی‌گردند جز فیلدهای سنگین (ستون‌های JSON، متن بسیار طولانی و HTML)، که باید در `select` خواسته شوند. وضعیت و شدت همراه با نامشان در کنار شناسه برمی‌گردند: `currentIncidentState` یک حادثه به صورت `{"_id": ..., "name": "Resolved", "isResolvedState": true}`، `incidentSeverity` آن همراه با `name`، وضعیت و شدت یک هشدار هم به همین شکل، و `currentMonitorStatus` یک مانیتور همراه با اینکه در حال کار است یا آفلاین. بنابراین عامل فقط با `list_incidents` می‌تواند بگوید کدام حادثه‌ها هنوز باز هستند و هر کدام چقدر شدید است.
 
+Secret fields, such as a workflow's `webhookSecretKey` or a monitor's `incomingRequestSecretKey`, are left out too. A tool answers one only when `select` names it, and only to a caller who may read it. `oneuptime_describe_resource` marks them `secret`.
+
 ابزارهای فهرست با `limit` (به‌طور پیش‌فرض ۱۰ و حداکثر ۱۰۰) و `skip` صفحه‌بندی می‌کنند، و هر پاسخ فهرست دقیقاً می‌گوید چه چیزی برگردانده است:
 
 ```json

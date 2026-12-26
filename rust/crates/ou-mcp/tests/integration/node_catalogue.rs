@@ -43,6 +43,11 @@ const TOOLS_NOBODY_MAY_USE: [&str; 13] = [
     "delete_warehouse_job",
 ];
 
+fn is_kept_secret(table: &str, column: &str) -> bool {
+    let column = find_pg_table(table).and_then(|table| table.find_column(column));
+    column.is_some_and(PgColumnDescriptor::is_kept_secret)
+}
+
 /// The fields `table` has gained since Node's server.
 fn new_fields(node: &Value, table: &str) -> Vec<&'static str> {
     let known = node["columns"][table].as_array();
@@ -51,22 +56,34 @@ fn new_fields(node: &Value, table: &str) -> Vec<&'static str> {
     fields.iter().copied().filter(|name| is_new(name)).collect()
 }
 
-/// A tool as the server lists it, without the fields its record has gained since Node's.
-fn as_node_knew_it(mut tool: Value, new_fields: &[&str]) -> Value {
+/// What a tool says of its `select`, "Omit for all but description, customFields.", without the
+/// fields that are new.
+fn without(words: &str, is_new: impl Fn(&str) -> bool) -> String {
+    let named = words.strip_prefix("Omit for all but ");
+    let Some(named) = named.and_then(|named| named.strip_suffix('.')) else {
+        return words.to_owned();
+    };
+    let known: Vec<&str> = named.split(", ").filter(|name| !is_new(name)).collect();
+    match known.is_empty() {
+        true => "Omit for all.".to_owned(),
+        false => format!("Omit for all but {}.", known.join(", ")),
+    }
+}
+
+/// A tool of `table` as the server lists it, without the fields its record has gained since
+/// Node's, and without saying that a read leaves its secrets out: Node's answered them.
+fn as_node_knew_it(mut tool: Value, table: &str, new_fields: &[&str]) -> Value {
     let schema = &mut tool["inputSchema"];
     let fields = schema.get_mut("properties").and_then(Value::as_object_mut);
     if let Some(fields) = fields {
         fields.retain(|name, _| !new_fields.contains(&name.as_str()));
-        // "Omit for all but description, customFields."
         if let Some(Value::String(words)) = fields
             .get_mut("select")
             .and_then(|select| select.get_mut("description"))
         {
-            for name in new_fields {
-                *words = words
-                    .replace(&format!(", {name}"), "")
-                    .replace(&format!("{name}, "), "");
-            }
+            *words = without(words, |name| {
+                new_fields.contains(&name) || is_kept_secret(table, name)
+            });
         }
     }
     if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
@@ -126,7 +143,7 @@ fn every_tool_is_described_as_node_described_it() -> TestResult {
         }
         let tool = catalog.find_tool(name).ok_or(name)?;
         let table = tool.table_name.as_deref().unwrap_or_default();
-        let tool = as_node_knew_it(tool.to_mcp_wire_json(), &new_fields(&node, table));
+        let tool = as_node_knew_it(tool.to_mcp_wire_json(), table, &new_fields(&node, table));
         for told in ["title", "description", "inputSchema", "annotations"] {
             if tool[told] != wanted[told] {
                 differences.push(format!(
@@ -283,24 +300,36 @@ async fn resources_are_found_and_listed_as_node_did() -> TestResult {
     Ok(())
 }
 
-/// What Node told of `table` and this server does not: nobody sorts by a secret, nobody reads or
-/// writes the language of a service, and no list of records is compared with one value.
+/// What Node told of `table`, as this server tells it: nobody sorts by a secret, a read leaves it
+/// out unless it is named, nobody reads or writes the language of a service, and no list of
+/// records is compared with one value.
 fn described_here(mut wanted: Value, table: &str) -> Value {
     let of_a_list = wanted.pointer_mut("/operatorsByType/Entity Array");
     if let Some(operators) = of_a_list.and_then(Value::as_array_mut) {
         operators.retain(|operator| operator != "EqualTo");
     }
-    let record = find_pg_table(table);
-    let column = |name: &str| record.and_then(|record| record.find_column(name));
     if let Some(fields) = wanted.get_mut("fields").and_then(Value::as_object_mut) {
         for (name, field) in fields.iter_mut() {
-            if column(name).is_some_and(PgColumnDescriptor::holds_a_secret) {
-                field.as_object_mut().map(|field| field.remove("sort"));
+            let Some(field) = field
+                .as_object_mut()
+                .filter(|_| is_kept_secret(table, name))
+            else {
+                continue;
+            };
+            field.remove("sort");
+            if !field.contains_key("writeOnly") {
+                field.insert("secret".to_owned(), json!(true));
             }
         }
         if table == "Service" {
             fields.remove("serviceLanguage");
         }
+    }
+    if let Some(Value::String(words)) = wanted.pointer_mut("/usage/select") {
+        *words = words.replace(
+            "those marked large, which",
+            "those marked large or secret, which",
+        );
     }
     wanted
 }

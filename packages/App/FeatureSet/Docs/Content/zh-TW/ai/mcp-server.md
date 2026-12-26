@@ -503,6 +503,8 @@ The **`trigger_workflow`** tool runs a workflow, as **Run Workflow** in its Buil
 
 `get_` 和 `list_` 工具接受一個選用的欄位名稱陣列 `select`。根據預設，除了較重的欄位（JSON、很長的文字和 HTML 欄）之外，所有可讀取的欄位都會傳回，較重的欄位必須在 `select` 中要求。狀態和嚴重性會在 ID 旁附帶名稱一起傳回：事件的 `currentIncidentState` 傳回為 `{"_id": ..., "name": "Resolved", "isResolvedState": true}`，其 `incidentSeverity` 附帶 `name`，警示的狀態和嚴重性也是如此，監測器的 `currentMonitorStatus` 則說明它是正常運作還是離線。因此，代理程式僅憑 `list_incidents` 就能說出哪些事件仍未解決，以及每個事件有多嚴重。
 
+Secret fields, such as a workflow's `webhookSecretKey` or a monitor's `incomingRequestSecretKey`, are left out too. A tool answers one only when `select` names it, and only to a caller who may read it. `oneuptime_describe_resource` marks them `secret`.
+
 清單工具使用 `limit`（預設 10，最多 100）和 `skip` 分頁，每個清單回應都會準確說明它傳回了什麼：
 
 ```json

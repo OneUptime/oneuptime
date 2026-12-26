@@ -503,6 +503,8 @@ The **`trigger_workflow`** tool runs a workflow, as **Run Workflow** in its Buil
 
 Инструменты `get_` и `list_` принимают необязательный массив `select` с именами полей. По умолчанию возвращаются все читаемые поля, кроме тяжёлых (столбцы JSON, очень длинного текста и HTML), которые нужно запрашивать в `select`. Состояние, статус или уровень серьёзности возвращается со своим названием рядом с ID: `currentIncidentState` инцидента — в виде `{"_id": ..., "name": "Resolved", "isResolvedState": true}`, его `incidentSeverity` — со своим `name`, состояние и уровень серьёзности оповещения — так же, а `currentMonitorStatus` монитора — с указанием, работает ли он или недоступен. Поэтому агент уже по одному `list_incidents` может сказать, какие инциденты ещё открыты и насколько серьёзен каждый из них.
 
+Secret fields, such as a workflow's `webhookSecretKey` or a monitor's `incomingRequestSecretKey`, are left out too. A tool answers one only when `select` names it, and only to a caller who may read it. `oneuptime_describe_resource` marks them `secret`.
+
 Инструменты перечисления листают с помощью `limit` (по умолчанию 10, не больше 100) и `skip`, и каждый ответ перечисления точно сообщает, что он вернул:
 
 ```json

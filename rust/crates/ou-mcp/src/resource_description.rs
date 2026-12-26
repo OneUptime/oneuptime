@@ -193,6 +193,9 @@ impl Fields {
             if is_large(table, column) {
                 field["large"] = json!(true);
             }
+            if column.is_kept_secret() {
+                field["secret"] = json!(true);
+            }
         }
         self.told.insert(column.name.to_string(), field);
     }
@@ -316,7 +319,7 @@ fn usage(
         return usage;
     };
     usage["sort"] = json!("Pass {\"<field>\": \"ASC\" or \"DESC\"}, or {\"<field>\": {\"direction\": \"DESC\", \"nulls\": \"LAST\"}} to say where records with no value go (FIRST or LAST). A relation marked sort sorts by one of the fields its sortBy names: {\"<relation>\": {\"<field>\": \"ASC\"}}. Use fields marked sort.");
-    let select = "Pass an array of field names. Omit it for all readable fields, except those marked large, which come back only when selected.";
+    let select = "Pass an array of field names. Omit it for all readable fields, except those marked large or secret, which come back only when selected.";
     usage["select"] = match fields.names_related_records {
         true => json!(format!("{select} A relation marked comesBackWith comes back with those fields of its record beside its ID, such as its name, whenever it or the field holding its ID is selected.")),
         false => json!(select),

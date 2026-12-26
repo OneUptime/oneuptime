@@ -14,7 +14,7 @@ mod field_flags;
 
 use field_flags::{
     action_spec_for_path, all_column_names, field_access, is_api_excluded_for_permissions,
-    is_readable_field, is_secret_column, related_cli_resource_name, SELECTABLE_WITHOUT_READ_RULE,
+    is_readable_field, related_cli_resource_name, SELECTABLE_WITHOUT_READ_RULE,
 };
 pub use field_flags::{
     build_custom_role_delete_choices, cli_field_flags, coerce_field_value, describe_person_email,
@@ -924,7 +924,7 @@ pub fn extract_disallowed_select_column(msg: &str) -> Option<String> {
 /// Whether `column` is groupable in `count-by-group`, matching `isCountByGroupColumn`
 /// (`packages/Common/Types/Database/CountByGroup.ts`).
 pub fn is_count_by_group_column(col: &PgColumnDescriptor) -> bool {
-    if col.name == "_id" || col.unique || is_secret_column(col) {
+    if col.name == "_id" || col.unique || col.is_kept_secret() {
         return false;
     }
     matches!(
