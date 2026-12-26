@@ -653,6 +653,39 @@ fn a_running_scan_says_its_step_and_how_far_that_is() {
     }
 }
 
+/// A switch refuses each of two sets of credentials with another error.
+#[tokio::test]
+async fn of_two_equally_common_snmp_errors_each_scan_quotes_the_same() -> Result<(), BoxError> {
+    let agent = SnmpAgent::holding(Vec::new()).await?;
+    agent.refuse(|asked| match asked.community.as_deref() {
+        Some("old") => Some((5, 0)),
+        _ => Some((16, 0)),
+    });
+    let mut snmp_configs = sets(&["Old", "New"]);
+    snmp_configs[0].community = "old".to_string();
+    for set in &mut snmp_configs {
+        set.port = agent.address.port();
+    }
+    let params = SubnetScanParams {
+        cidr: "127.0.0.1/32".to_string(),
+        is_snmp_enabled: true,
+        snmp_configs,
+        max_concurrency_override: 0,
+        snmp_timeout_ms: 2_500,
+        fping_bin: "fping".to_string(),
+        force_ping_unavailable_for_tests: true,
+    };
+    for _ in 0..10 {
+        let result = sweep_subnet(&params, Arc::default(), |_| {}).await?;
+        assert_eq!(result.snmp_error_host_count, 1);
+        assert_eq!(
+            result.most_common_snmp_error.as_deref(),
+            Some("SNMP agent returned error-status 16 at index 0")
+        );
+    }
+    Ok(())
+}
+
 /// Of two hosts that drop ping one is a switch, and the other never answers.
 #[tokio::test]
 async fn a_scan_tells_each_second_what_it_is_waiting_for() -> Result<(), BoxError> {
