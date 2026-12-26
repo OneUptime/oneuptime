@@ -25,7 +25,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::job_with_record::JobWithRecord;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -235,6 +235,17 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.upsert_subscriber_full(subscriber).await,
             None => self.memory.upsert_subscriber_full(subscriber).await,
+        }
+    }
+
+    async fn update_subscriber(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+        changed: &Map<String, Value>,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.update_subscriber(subscriber, changed).await,
+            None => self.memory.update_subscriber(subscriber, changed).await,
         }
     }
 

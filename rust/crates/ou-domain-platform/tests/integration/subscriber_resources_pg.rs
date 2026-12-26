@@ -7,6 +7,8 @@ use axum::http::{Method, StatusCode};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DbError, InteractionProps};
 use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::time::Duration;
 use uuid::Uuid;
 
 type Subscription = (Vec<Uuid>, Option<Value>, bool);
@@ -92,6 +94,21 @@ impl Picks {
         .fetch_all(&self.page.pool)
         .await?)
     }
+}
+
+/// Waits until somebody waits for the row that this test holds.
+async fn until_one_waits(pool: &PgPool) -> TestResult {
+    for _ in 0..500 {
+        let waits = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        );
+        if waits.fetch_one(pool).await? {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Err("nobody waited for the subscription".into())
 }
 
 fn refusal(resource: &str) -> String {
@@ -187,5 +204,45 @@ async fn a_resource_the_page_does_not_show_is_refused_in_the_words_the_team_gets
     let added = page.team.create(table, cy, &root, Vec::new()).await;
     let refused = DbError::BadData(refusal(&elsewhere.to_string()));
     assert_eq!(added.err(), Some(refused));
+    Ok(())
+}
+
+/// The page saves what a visitor follows. The address and the language that the team saves in the
+/// same moment stay as they are, and what the page does not name does too (#19599).
+#[tokio::test]
+async fn a_save_leaves_what_else_is_saved_about_the_subscription_in_the_same_moment() -> TestResult
+{
+    let picks = ou_testkit::or_skip!(picks().await?);
+    let pool = &picks.page.pool;
+    let shop = picks.resource(picks.page.id).await?;
+    let first = json!({ "statusPageResources": [shop], "statusPageEventTypes": ["Incident"] });
+    let saved = picks.save(&first).await?;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text()?);
+
+    let mut team = pool.begin().await?;
+    sqlx::query(
+        r#"UPDATE "StatusPageSubscriber"
+           SET "subscriberEmail" = 'ann@example.org', "language" = 'de'"#,
+    )
+    .execute(&mut *team)
+    .await?;
+    let team_is_done = async {
+        until_one_waits(pool).await?;
+        TestResult::Ok(team.commit().await?)
+    };
+    let everything = json!({ "isSubscribedToAllResources": true, "statusPageResources": [] });
+    let (saved, ()) = tokio::try_join!(picks.save(&everything), team_is_done)?;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text()?);
+
+    let kept: (String, Option<String>, bool) = sqlx::query_as(
+        r#"SELECT "subscriberEmail", "language", "isSubscribedToAllResources"
+           FROM "StatusPageSubscriber""#,
+    )
+    .fetch_one(pool)
+    .await?;
+    let team_saved = ("ann@example.org".to_string(), Some("de".to_string()), true);
+    assert_eq!(kept, team_saved);
+    let followed: Subscription = (Vec::new(), Some(json!(["Incident"])), false);
+    assert_eq!(picks.subscriptions().await?, [followed]);
     Ok(())
 }

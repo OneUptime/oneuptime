@@ -250,6 +250,16 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         self.upsert_subscriber(subscriber.record).await
     }
 
+    /// Saves of `subscriber` what `changed` holds, by the names of the columns: what else was saved
+    /// about the subscription since it was read stays. A store in memory takes all of it.
+    async fn update_subscriber(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+        _changed: &Map<String, Value>,
+    ) -> StoreResult<()> {
+        self.upsert_subscriber_full(subscriber).await
+    }
+
     /// Confirms the subscription that waits with `code`, in a single statement: whether this
     /// call did it.
     async fn confirm_subscriber(&self, subscriber_id: &str, code: &str) -> StoreResult<bool> {

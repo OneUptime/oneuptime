@@ -26,6 +26,8 @@ const ADA: &str = "@ada_l:matrix.example.com";
 pub(crate) struct ChatServer {
     pub(crate) address: String,
     asked: Arc<Mutex<Vec<(String, Value)>>>,
+    /// Whom it names as the owner of a token.
+    bot: Arc<Mutex<Value>>,
     /// The server may be asked at an address of this machine for as long as these live.
     _reachable: [EnvVarGuard; 2],
 }
@@ -34,11 +36,13 @@ impl ChatServer {
     pub(crate) async fn start() -> TestResult<Self> {
         let asked: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
         let keep = Arc::clone(&asked);
+        let bot = Arc::new(Mutex::new(json!("@oneuptime:matrix.example.com")));
+        let named = Arc::clone(&bot);
         let router = Router::new().fallback(move |uri: Uri, body: Bytes| {
             let sent = serde_json::from_slice(&body).unwrap_or_default();
             keep.lock().push((uri.path().to_owned(), sent));
             let answer = json!({
-                "user_id": "@oneuptime:matrix.example.com",
+                "user_id": *named.lock(),
                 "displayname": "Ada",
                 "joined_rooms": [ROOM],
                 "room_id": "!direct:matrix.example.com",
@@ -52,11 +56,17 @@ impl ChatServer {
         Ok(Self {
             address,
             asked,
+            bot,
             _reachable: [
                 EnvVarGuard::set("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true"),
                 EnvVarGuard::set("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
             ],
         })
+    }
+
+    /// Names `bot` as the owner of a token from now on.
+    fn name_the_bot(&self, bot: Value) {
+        *self.bot.lock() = bot;
     }
 
     /// What it was asked at `path` since the last look.
@@ -401,5 +411,38 @@ async fn a_wrong_address_or_token_is_named_before_anything_is_sent() -> TestResu
     .await?;
     assert_eq!(response.status, StatusCode::OK);
     assert_eq!(response.json()?["homeserverUrl"], json!(address));
+    Ok(())
+}
+
+/// Another web server answers too, but names no account the token belongs to: it is no homeserver
+/// (#19601).
+#[tokio::test]
+async fn an_address_that_names_no_matrix_account_is_not_connected() -> TestResult {
+    let homeserver = ChatServer::start().await?;
+    let router = common::router(Arc::new(PlatformDomainState::in_memory()));
+    let (user, project) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let headers = user_headers(&user, &project);
+    let entered = json!({ "homeserverUrl": homeserver.address, "accessToken": "syt_bot" });
+    for route in ["/api/matrix/test", "/api/matrix/connect"] {
+        for named in [json!(null), json!(""), json!("oneuptime"), json!(7)] {
+            homeserver.name_the_bot(named.clone());
+            let response = send_json(&router, Method::POST, route, &headers, &entered).await?;
+            assert_eq!(
+                (response.status, response.json()?),
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!({ "message": "The server at this address did not say which Matrix account the access token belongs to. Check that it is the address of your Matrix homeserver." })
+                ),
+                "{route} where {named} is named"
+            );
+        }
+        homeserver.name_the_bot(json!("@oneuptime:matrix.example.com"));
+        let response = send_json(&router, Method::POST, route, &headers, &entered).await?;
+        assert_eq!(response.status, StatusCode::OK, "{:?}", response.json());
+        assert_eq!(
+            response.json()?["botUserId"],
+            json!("@oneuptime:matrix.example.com")
+        );
+    }
     Ok(())
 }

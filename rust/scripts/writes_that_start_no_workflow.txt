@@ -403,6 +403,7 @@ rust/crates/ou-domain-platform/src/pg_store.rs
 
 rust/crates/ou-domain-platform/src/pg_subscribers.rs
   pg_upsert_subscriber_full: INSERT StatusPageSubscriber - its callers tell of it with emit_subscriber_hooks
+  pg_update_subscriber: UPDATE StatusPageSubscriber - its caller tells of it with emit_subscriber_hooks
   pg_soft_delete_subscriber: DELETE StatusPageSubscriber - its caller tells of it with emit_subscriber_hooks
   pg_atomic_unsubscribe_subscriber: UPDATE StatusPageSubscriber - its caller tells of it with emit_subscriber_hooks
   pg_confirm_subscriber: UPDATE StatusPageSubscriber - its caller tells of it with emit_subscriber_hooks
