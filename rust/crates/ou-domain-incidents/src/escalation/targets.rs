@@ -169,9 +169,28 @@ pub(super) struct ResolvedTargets {
     targets: Vec<Target>,
     /// Which of the people they name are members of the project; none when it could not be read.
     members: Option<HashSet<String>>,
-    /// Until when the first of the page's schedules that are in their off hours is on call
-    /// again.
-    pub(super) off_hours: Option<PagingHold>,
+    /// Of the page's schedules that are in their off hours, the one whose on-call hours begin
+    /// first.
+    pub(super) off_hours: Option<OffHours>,
+}
+
+/// A schedule in its off hours: nobody is meant to be on call in it now.
+#[derive(Debug)]
+pub(super) struct OffHours {
+    pub(super) schedule_name: String,
+    /// Until its on-call hours begin.
+    pub(super) hold: PagingHold,
+}
+
+impl OffHours {
+    /// Of two, the one whose on-call hours begin first.
+    fn earlier(self, other: Self) -> Self {
+        if other.hold.until < self.hold.until {
+            other
+        } else {
+            self
+        }
+    }
 }
 
 impl ResolvedTargets {
@@ -347,22 +366,58 @@ impl EscalationEngine {
                 if *reason == SkipReason::NobodyOnCall {
                     let off_hours =
                         off_hours_until(read.schedule.covers_only_active_hours, &read.layers, now)
-                            .map(|until| PagingHold {
-                                until,
-                                waits_for: WaitsFor::OnCallHours,
-                                timezone: read.schedule.timezone.clone(),
+                            .map(|until| OffHours {
+                                schedule_name: read.schedule.name.clone(),
+                                hold: PagingHold {
+                                    until,
+                                    waits_for: WaitsFor::OnCallHours,
+                                    timezone: read.schedule.timezone.clone(),
+                                },
                             });
                     resolved.off_hours = resolved
                         .off_hours
                         .into_iter()
                         .chain(off_hours)
-                        .reduce(PagingHold::earlier);
+                        .reduce(OffHours::earlier);
                 }
             }
             resolved.targets.push(target);
         }
         resolved.members = self.members_among(project_id, &resolved.targets).await;
         Ok(resolved)
+    }
+
+    /// Of the schedules that `rules`, the levels of `policy`, page, the one in its off hours whose
+    /// on-call hours begin first (`OnCallPolicyOffHours.getFirstToBegin`).
+    pub(super) async fn first_off_hours(
+        &self,
+        policy: &OnCallPolicyRecord,
+        rules: &[EscalationRuleRecord],
+        overrides: &[UserOverrideRecord],
+        now: DateTime<Utc>,
+    ) -> Result<Option<OffHours>, DomainError> {
+        let mut first: Option<OffHours> = None;
+        for rule in rules {
+            let schedules = NamedTargets {
+                schedule_ids: &rule.schedule_ids,
+                next_in_rotation_schedule_ids: &rule.next_in_rotation_schedule_ids,
+                ..NamedTargets::default()
+            };
+            let level = self
+                .resolve_targets(
+                    &policy.project_id,
+                    Some(&policy.id),
+                    schedules,
+                    overrides,
+                    now,
+                )
+                .await?;
+            first = first
+                .into_iter()
+                .chain(level.off_hours)
+                .reduce(OffHours::earlier);
+        }
+        Ok(first)
     }
 
     /// The project's schedules among those a page names, by id.
