@@ -1061,6 +1061,91 @@ async fn episode_cascade_auto_resolve_custom_states_and_inactivity() -> TestResu
     Ok(())
 }
 
+/// An episode's first state is part of the message about the episode itself. A state that
+/// OneUptime changes is left to the job that tells subscribers, which says why it sends nothing.
+#[test]
+fn a_state_of_an_episode_says_why_subscribers_are_not_told_pg() -> TestResult {
+    on_a_deep_stack(a_state_of_an_episode_says_why_subscribers_are_not_told)
+}
+
+async fn a_state_of_an_episode_says_why_subscribers_are_not_told() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+    let root = InteractionProps::root();
+    let create = |name: &'static str, row: Value| {
+        let (service, root) = (&service, &root);
+        async move {
+            let row = service.create(table(name)?, obj(row), root, Vec::new());
+            id_of(&row.await?.record)
+        }
+    };
+    // Hidden from status pages, as an episode is unless somebody shows it.
+    let episode = json!({ "projectId": p.project_id, "title": "Regional outage" });
+    let episode = create("IncidentEpisode", episode).await?;
+    let left_out_by_a_person = json!({
+        "projectId": p.project_id,
+        "incidentEpisodeId": episode,
+        "incidentStateId": p.inc_ack,
+        "shouldStatusPageSubscribersBeNotified": false,
+    });
+    create("IncidentEpisodeStateTimeline", left_out_by_a_person).await?;
+
+    let rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentGroupingRule"
+           ("_id", "version", "projectId", "name", "priority", "isEnabled",
+            "enableInactivityTimeout", "inactivityTimeoutMinutes")
+           VALUES ($1, 1, $2, 'Inactivity Rule', 1, TRUE, TRUE, 10)"#,
+    )
+    .bind(rule)
+    .bind(p.project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "IncidentEpisode"
+           SET "incidentGroupingRuleId" = $2,
+               "lastIncidentAddedAt" = NOW() - INTERVAL '30 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(episode)
+    .bind(rule)
+    .execute(pool)
+    .await?;
+    let deps = build_executor_deps(pool, build_service(pool)?);
+    let resolved = run_domain_job(&deps, "IncidentEpisode:ResolveInactiveEpisodes").await?;
+    assert_eq!(resolved, 1);
+
+    let states: Vec<(Uuid, bool, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "incidentStateId", "shouldStatusPageSubscribersBeNotified",
+                  "subscriberNotificationStatus"::text, "subscriberNotificationStatusMessage"
+           FROM "IncidentEpisodeStateTimeline"
+           WHERE "incidentEpisodeId" = $1
+           ORDER BY "startsAt", "createdAt""#,
+    )
+    .bind(episode)
+    .fetch_all(pool)
+    .await?;
+    let skipped = |state: Uuid, why: &str| (state, false, "Skipped".to_string(), Some(why.into()));
+    let expected = vec![
+        skipped(
+            p.inc_created,
+            "The episode's first state is part of its created notification, so it is not sent to subscribers on its own.",
+        ),
+        skipped(
+            p.inc_ack,
+            "Notifications skipped as subscribers are not to be notified for this incident episode state change.",
+        ),
+        (p.inc_resolved, true, "Pending".to_string(), None),
+    ];
+    assert_eq!(states, expected);
+    Ok(())
+}
+
 // ============================================================================
 // #14418: Cross-replica PG advisory lock concurrency test
 // ============================================================================
