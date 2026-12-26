@@ -3,6 +3,7 @@
 //! Dashboard then reads through the CRUD API - every model call through the project's AI
 //! service (`ProjectLlm`) with the provider asked for, never the server's static provider.
 
+mod addresses_shown;
 mod mcp_changes;
 mod pull_requests;
 mod workflow_changes;
