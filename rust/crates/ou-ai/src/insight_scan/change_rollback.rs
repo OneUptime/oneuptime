@@ -11,7 +11,7 @@
 //! `wasAutoExecuted = false`).
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
+use ou_db_ch::{quote_clickhouse_string, ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_kubectl_policy::kubectl_write_scope::{
     get_refusal as get_write_scope_refusal, KubectlWriteScopeInput,
     KubectlWriteScopeNamespaceSource, KubectlWriteScopeRefusal, KubectlWriteScopeRefusalCode,
@@ -61,6 +61,18 @@ pub struct KubernetesRollbackTarget {
     pub kubernetes_cluster_id: String,
     pub namespace: String,
     pub deployment_name: String,
+}
+
+impl KubernetesRollbackTarget {
+    /// The condition on `ChangeEventV1` that keeps the changes of a Deployment of this name, so
+    /// that the most rows a read takes leaves none of them out.
+    pub(crate) fn changes_of_deployment(&self) -> String {
+        format!(
+            "trimBoth(attributes['k8s.namespace.name']) = {} AND trimBoth(attributes['k8s.deployment.name']) = {}",
+            quote_clickhouse_string(&self.namespace),
+            quote_clickhouse_string(&self.deployment_name)
+        )
+    }
 }
 
 /// Resolution result for [`read_kubernetes_rollback_target`].
@@ -284,6 +296,22 @@ pub fn find_later_change_of_deployment<'a>(
                 && change.fields.status.as_deref() != Some("cancelled")
         })
         .min_by_key(|change| change.time)
+}
+
+/// Why a rollout is not undone any more once its Deployment changed again.
+pub(crate) fn changed_again(target: &KubernetesRollbackTarget, later: &RecordedChange) -> String {
+    let title = if later.title.trim().is_empty() {
+        later.event_type.as_str()
+    } else {
+        later.title.as_str()
+    };
+    format!(
+        "Deployment {}/{} changed again after this change: {} at {}. kubectl rollout undo goes back one revision, so it would now undo that change, not this one. Read the rollout history with run_kubectl and, if a rollback is still the fix, propose the revision to go back to.",
+        target.namespace,
+        target.deployment_name,
+        quoted_untrusted_line(title, MAX_QUOTED_TEXT_LENGTH),
+        later.time.to_rfc3339_opts(SecondsFormat::Millis, true)
+    )
 }
 
 /// Human-readable rationale and expected effect for the approval card
@@ -909,22 +937,11 @@ async fn resolve_kubernetes_target_detailed(
         }
     };
 
-    let later_changes = read_changes_since(ch, project_id, rollout.time, now).await?;
+    let later_changes = read_later_changes(ch, project_id, &target, now).await?;
     if let Some(later) = find_later_change_of_deployment(&target, &later_changes) {
-        let later_title = if later.title.trim().is_empty() {
-            later.event_type.as_str()
-        } else {
-            later.title.as_str()
-        };
-        let later_iso = later.time.to_rfc3339_opts(SecondsFormat::Millis, true);
         return Ok(DetailedTarget::Refused {
             is_not_kubernetes_rollout: false,
-            refusal: format!(
-                "Deployment {}/{} changed again after this change: {} at {later_iso}. kubectl rollout undo goes back one revision, so it would now undo that change, not this one. Read the rollout history with run_kubectl and, if a rollback is still the fix, propose the revision to go back to.",
-                target.namespace,
-                target.deployment_name,
-                quoted_untrusted_line(later_title, MAX_QUOTED_TEXT_LENGTH),
-            ),
+            refusal: changed_again(&target, later),
         });
     }
 
@@ -1031,12 +1048,14 @@ async fn find_rollout_recorded_with(
     Ok(rollouts.into_iter().next())
 }
 
-async fn read_changes_since(
+/// The changes of the target's Deployment recorded since the one to undo.
+async fn read_later_changes(
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
-    since: DateTime<Utc>,
+    target: &KubernetesRollbackTarget,
     now: DateTime<Utc>,
 ) -> Result<Vec<RecordedChange>, String> {
+    let since = target.change.time;
     if now <= since {
         return Ok(Vec::new());
     }
@@ -1050,6 +1069,8 @@ async fn read_changes_since(
     stmt.push_param(ChParamType::DateTime64, clickhouse_time(since));
     stmt.push_sql(" AND time <= ");
     stmt.push_param(ChParamType::DateTime64, clickhouse_time(now));
+    stmt.push_sql(" AND ");
+    stmt.push_sql(&target.changes_of_deployment());
     stmt.push_sql(" ORDER BY time ASC LIMIT ");
     stmt.push_param(ChParamType::UInt64, MAX_LATER_CHANGES_READ.to_string());
 

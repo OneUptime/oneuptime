@@ -582,30 +582,34 @@ async fn covers_live_pg_ch_cluster_status_and_propose_kubernetes_rollback() -> T
         Some(KubernetesExecutorKind::Runner)
     );
 
-    // 5. Later change on same Deployment -> SupersededByLaterChange!
-    let later_change_id = Uuid::new_v4();
-    let later_row = format!(
-        "{}\n",
+    // 5. Later change on same Deployment -> SupersededByLaterChange, however many other changes
+    // were recorded between them.
+    let rollout = |deployment: &str, minutes: i64| {
         json!({
-            "_id": later_change_id.to_string(),
+            "_id": Uuid::new_v4().to_string(),
             "projectId": project_id.to_string(),
             "primaryEntityId": svc_id.to_string(),
             "primaryEntityType": "OpenTelemetry",
-            "time": precise(now - Duration::minutes(1)),
+            "time": precise(now - Duration::minutes(minutes)),
             "eventType": "deployment",
-            "title": "Rollout api v3",
+            "title": format!("Rollout {deployment} v3"),
             "attributes": {
                 "oneuptime.kubernetes.cluster.id": cluster_id.to_string(),
                 "k8s.namespace.name": "prod",
-                "k8s.deployment.name": "api",
+                "k8s.deployment.name": deployment,
                 "version": "v3"
             },
             "retentionDate": to_sec(now + Duration::days(30)),
             "createdAt": to_sec(now),
         })
-    );
+        .to_string()
+    };
+    let mut rollouts: Vec<String> = (0..=MAX_LATER_CHANGES_READ)
+        .map(|number| rollout(&format!("worker-{number}"), 3))
+        .collect();
+    rollouts.push(rollout("api", 1));
     clickhouse
-        .insert_json_each_row_bytes("ChangeEventV1Local", later_row.as_bytes())
+        .insert_json_each_row_bytes("ChangeEventV1Local", rollouts.join("\n").as_bytes())
         .await?;
     let res_superseded = propose_kubernetes_rollback(
         &pool,
@@ -623,6 +627,11 @@ async fn covers_live_pg_ch_cluster_status_and_propose_kubernetes_rollback() -> T
     assert_eq!(
         res_superseded.status,
         KubernetesRollbackProposalStatus::Refused
+    );
+    let refusal = res_superseded.refusal.unwrap_or_default();
+    assert!(
+        refusal.contains("Deployment prod/api changed again after this change"),
+        "{refusal}"
     );
 
     // 6. Namespace not in writeNamespaces -> Refused!

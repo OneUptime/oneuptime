@@ -336,10 +336,13 @@ impl PgClickHouseToolExecutor {
         let later_query = ChSelectQuery::new(
             "_id, time, eventType, title, primaryEntityId, attributes",
             "ChangeEventV1",
-            vec![format!(
-                "time > parseDateTime64BestEffort('{}', 9, 'UTC')",
-                ch_escape(&since_iso)
-            )],
+            vec![
+                format!(
+                    "time > parseDateTime64BestEffort('{}', 9, 'UTC')",
+                    ch_escape(&since_iso)
+                ),
+                target.changes_of_deployment(),
+            ],
             format!("ORDER BY time ASC LIMIT {MAX_LATER_CHANGES_READ}"),
         );
         let later_rows = self.run_ch_select(&later_query).await?;
