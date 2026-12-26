@@ -36,6 +36,13 @@ pub enum SandboxError {
         /// Attempted allocation size in bytes.
         attempted_bytes: usize,
     },
+    /// The script waited as long as it may for memory that others held, and
+    /// got none.
+    #[error("The script waited {waited_seconds} seconds for memory that other scripts hold, and got none. Run it again later. A script that holds no more than 2 MB does not wait.")]
+    NoMemoryLeft {
+        /// How long it waited.
+        waited_seconds: u64,
+    },
     /// Script failed to parse.
     #[error("SyntaxError: {0}")]
     SyntaxError(String),

@@ -254,6 +254,8 @@ Fönstret är rullande: varje körning som projektet registrerar, manuellt eller
 
 Körmotorn kontrollerar tidsfristen före och efter varje block och markerar en körning som har dragit över tiden som **Tidsgränsen överskreds** så snart kontrollen återkommer. Den kan inte avbryta ett block mitt i, så block som väntar på nätverket har egna tidsgränser: en förfrågan från Generate Text with AI ger upp efter högst 60 sekunder, och en OAuth 2.0-tokenförfrågan efter 20. Väntan vid ett **Paus**-block räknas inte mot en körnings tid: körningen läggs åt sidan och får 2 nya minuter när den vaknar.
 
+Ett **Kör egen JavaScript**-block kan använda upp till 128 MB minne. Ett skript som behöver mer än 2 MB tar resten från det som servern har för alla skript, 512 MB. När andra skript använder det väntar det tills de är klara. Väntan räknas inte mot blockets 5 sekunder, men den räknas mot körningens 2 minuter.
+
 ## Gräns för att anropa andra arbetsflöden
 
 Komponenten **Kör ett annat arbetsflöde** låter ett arbetsflöde starta ett annat. För att förhindra loopar där arbetsflöde A startar B, som startar A igen, avvisas en kedja av arbetsflöden som startar varandra när den skulle gå tillbaka till ett arbetsflöde som redan finns i den, eller gå djupare än 10 arbetsflöden. Blocket **Kör ett annat arbetsflöde** tar då sin utgång **Fel**, och felet visar kedjan.

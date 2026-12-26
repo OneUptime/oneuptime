@@ -50,6 +50,8 @@ pub struct CustomCodeOptions {
     pub totp_secrets: BTreeMap<String, TotpSecretSpec>,
     /// Optional refusal hint appended when a private network address is blocked.
     pub private_network_hint: Option<String>,
+    /// The monitor's project, if known: projects share what memory there is for scripts.
+    pub project_id: Option<String>,
 }
 
 impl Default for CustomCodeOptions {
@@ -62,6 +64,7 @@ impl Default for CustomCodeOptions {
             trusted_cas: TrustedCas::default(),
             totp_secrets: BTreeMap::new(),
             private_network_hint: None,
+            project_id: None,
         }
     }
 }
@@ -151,6 +154,7 @@ async fn run_script(
         http_bridge: None,
         totp_provider: Some(totp_provider),
         private_network_hint: options.private_network_hint.clone().unwrap_or_default(),
+        project_id: options.project_id.clone(),
         trust_roots,
     };
 
@@ -162,7 +166,9 @@ async fn run_script(
         unreadable::note("the script engine stopped without a result");
     }
     let issuer = totp_shared.lock();
-    let waited_during_run_ms = issuer.waited_in_ms().saturating_sub(waited_before_run_ms);
+    // For a one-time code, and for memory that other scripts held.
+    let waited_during_run_ms =
+        issuer.waited_in_ms().saturating_sub(waited_before_run_ms) + sandbox_result.waited_ms;
     let elapsed_ms =
         (start.elapsed().as_secs_f64() * 1000.0 - waited_during_run_ms as f64).max(0.0);
 
