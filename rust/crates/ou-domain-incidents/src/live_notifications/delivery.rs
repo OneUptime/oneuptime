@@ -3,8 +3,12 @@
 
 use super::on_its_way::OnItsWay;
 use super::{
-    fit, page_facts::PageFacts, strip_duplicate_page_prefix, DispatchChannel, DispatchTargetMethod,
-    LiveNotificationDispatcher, LoadedPageRow, PageContent, PushLogEntry, GLOBAL_CONFIG_ID,
+    fit,
+    page_facts::PageFacts,
+    strip_duplicate_page_prefix,
+    webhook_page::{self, PageLinks},
+    DispatchChannel, DispatchTargetMethod, LiveNotificationDispatcher, LoadedPageRow, PageContent,
+    PushLogEntry, GLOBAL_CONFIG_ID,
 };
 use crate::call_keypad::{sign_keypad_token as sign_on_call_keypad_jwt, CallKeypadPrompt};
 use crate::custom_channel_actions::{
@@ -759,38 +763,15 @@ impl LiveNotificationDispatcher {
         target: &DispatchTargetMethod,
     ) -> Result<String, NotSent> {
         let page = ctx.page;
-        let content = ctx.content;
-        let event_name = if page.is_test_page {
-            "on-call.testPage.created"
-        } else if page.incident_id.is_some() {
-            "on-call.incident.created"
-        } else if page.alert_id.is_some() {
-            "on-call.alert.created"
-        } else if page.incident_episode_id.is_some() {
-            "on-call.incidentEpisode.created"
-        } else if page.alert_episode_id.is_some() {
-            "on-call.alertEpisode.created"
-        } else {
-            "on-call.page"
+        let event_name = webhook_page::event_of(page);
+        let test_severity = self.severity_of_test(page).await;
+        let links = PageLinks {
+            view: &ctx.view_link,
+            acknowledge: &ctx.ack_link,
+            escalate: &ctx.pass_on_link,
         };
-        let payload = json!({
-            "eventType": event_name,
-            "projectId": page.project_id.to_string(),
-            "projectName": content.project_name,
-            "executionLogId": page.execution_log_id.to_string(),
-            "userId": page.user_id.to_string(),
-            "userOnCallLogTimelineId": ctx.timeline_id_str,
-            "title": ctx.clean_title,
-            "recordNumber": content.record_number,
-            "severity": content.severity_name,
-            "state": content.state_name,
-            "viewUrl": ctx.view_link,
-            "acknowledgeUrl": ctx.ack_link,
-            "escalateUrl": ctx.pass_on_link,
-            "isObserverPage": content.is_observer_page,
-            "isTestPage": page.is_test_page,
-            "message": ctx.message,
-        });
+        let payload =
+            webhook_page::body_of(page, ctx.content, links, test_severity.as_deref(), ctx.now);
         let out = ctx
             .channel_dispatcher
             .send_webhook(
@@ -802,6 +783,29 @@ impl LiveNotificationDispatcher {
             )
             .await;
         out.result()
+    }
+
+    /// What the severity a test page is for is called.
+    async fn severity_of_test(&self, page: &LoadedPageRow) -> Option<String> {
+        let severity_id = page.test_page_severity_id?;
+        let table = match page.test_page_record_kind.as_deref() {
+            Some("Alert") => "AlertSeverity",
+            _ => "IncidentSeverity",
+        };
+        let name: Result<Option<Option<String>>, sqlx::Error> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "name" FROM "{table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            )))
+            .bind(severity_id)
+            .fetch_optional(&self.pool)
+            .await;
+        match name {
+            Ok(name) => name.flatten(),
+            Err(error) => {
+                tracing::error!(%severity_id, %error, "Could not read the severity of a test page for its webhook");
+                None
+            }
+        }
     }
 
     /// Delivers an on-call page to an installation `CustomNotificationChannel` (HTTP or MQTT)
