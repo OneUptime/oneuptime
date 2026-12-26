@@ -1353,20 +1353,16 @@ fn anonymous_401_readonly_422_and_edition_master_admin_rules(
             None
         )
         .is_ok());
+    // It is told what to do about it, in the words every route has for it.
+    let told = DbError::NotAuthorized("This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.".to_string());
+    assert_eq!(told.http_status(), 422);
     for write_op in [DatabaseRequestType::Update, DatabaseRequestType::Delete] {
-        let werr = rbac
-            .check_query_permissions(incident, &Map::new(), None, None, &ro, write_op, None)
-            .err()
-            .ok_or("expected 422")?;
-        assert_eq!(werr.http_status(), 422);
+        let refused =
+            rbac.check_query_permissions(incident, &Map::new(), None, None, &ro, write_op, None);
+        assert_eq!(refused.err().as_ref(), Some(&told));
     }
-    assert_eq!(
-        rbac.check_create_permission(incident, &Map::new(), &ro, vec![])
-            .err()
-            .ok_or("expected 422")?
-            .http_status(),
-        422
-    );
+    let refused = rbac.check_create_permission(incident, &Map::new(), &ro, vec![]);
+    assert_eq!(refused.err(), Some(told));
 
     // 3. MasterAdmin bypasses RBAC, STILL enforces EditionPermissions on Create/Update
     let mut ma = InteractionProps::master_admin(Some(U1));

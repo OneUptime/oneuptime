@@ -178,19 +178,19 @@ pub async fn provider_to_test(
         .ok_or_else(|| AiError::BadData(PROJECT_ID_REQUIRED_MESSAGE.to_string()))?;
     let is_api_key = props.user_type == UserType::Api;
     if (props.user_id.is_none() && !is_api_key) || props.tenant_access(&project_id).is_none() {
-        return Err(AiError::Forbidden(
+        return Err(AiError::NotAuthorized(
             NOT_AUTHORIZED_FOR_PROJECT_DATA_MESSAGE.to_string(),
         ));
     }
 
     // `CommonAPI.assertPermittedInProject`.
     if !holds_any_of(props, &project_id, llm_provider_update_permissions()) {
-        return Err(AiError::Forbidden(llm_provider_test_refusal_message()));
+        return Err(AiError::NotAuthorized(llm_provider_test_refusal_message()));
     }
 
     let provider = store.provider_by_id(id).await?.ok_or_else(not_found)?;
     let Some(owner) = provider.project_id else {
-        return Err(AiError::Forbidden(
+        return Err(AiError::NotAuthorized(
             LLM_PROVIDER_TEST_GLOBAL_PROVIDER_MESSAGE.to_string(),
         ));
     };
@@ -199,16 +199,9 @@ pub async fn provider_to_test(
     }
     // `findOneUpdatableById`: the provider's update rule, on this row - a credential issued for
     // reading only is refused as an edit of it would be.
-    if props.is_read_only_credential {
-        return Err(AiError::Forbidden(READ_ONLY_CREDENTIAL_MESSAGE.to_string()));
-    }
+    props.assert_credential_can_write()?;
     Ok(provider)
 }
-
-/// What a credential issued for reading only is told when it asks for a change (the update
-/// rule's refusal, `ou_db_pg::rbac`).
-pub(crate) const READ_ONLY_CREDENTIAL_MESSAGE: &str =
-    "This credential has read-only access and cannot perform write operations.";
 
 /// One prompt of a test (`TestPrompt`): with the tool or without it, to the Model Name or to the
 /// Fast Model Name.

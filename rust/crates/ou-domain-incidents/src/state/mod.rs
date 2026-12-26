@@ -303,9 +303,7 @@ pub fn parse_uuid(raw: &str, msg: &str) -> Result<String, DomainError> {
 pub const AUTHENTICATION_REQUIRED_MESSAGE: &str =
     "Authentication required. Please sign in to access this resource.";
 
-/// What refusing a read-only credential's write says (`DatabaseCommonInteractionPropsUtil`):
-/// in Node only an MCP client connected with read-only access holds one.
-pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+pub use ou_db_pg::READ_ONLY_CREDENTIAL_MESSAGE;
 
 /// `ScheduleLayersSave.CONFLICT_MESSAGE`: a save of a schedule's layers made to layers that
 /// changed after the caller read them.

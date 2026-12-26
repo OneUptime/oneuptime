@@ -70,7 +70,6 @@ use crate::production_review::ask::{
 use crate::production_review::queue::{ProductionReviewRequest, ReviewedHost};
 use crate::production_review::report::ProductionReviewTrigger;
 use crate::production_review::task_context::{reviewed_pull_request, ProductionReviewTaskContext};
-use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
 
 /// `CODE_TASK_BUSY_MESSAGE`.
 pub const CODE_TASK_BUSY_MESSAGE: &str =
@@ -218,11 +217,8 @@ async fn changer(
     }
     match assert_authenticated_project_member(&props) {
         Ok(project_id) => {
-            if props.is_read_only_credential {
-                return Err(next_err(
-                    &DbError::Forbidden(READ_ONLY_CREDENTIAL_MESSAGE.to_string()),
-                    &props,
-                ));
+            if let Err(refused) = props.assert_credential_can_write() {
+                return Err(next_err(&refused, &props));
             }
             Ok((props, project_id, body))
         }

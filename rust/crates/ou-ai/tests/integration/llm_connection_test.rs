@@ -1403,7 +1403,7 @@ async fn a_saved_connection_is_tested_only_in_its_project_and_by_its_providers_c
         json!({ "connectionId": anthropic.to_string() }),
     )
     .await?;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{result}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{result}");
     assert_eq!(
         result["message"],
         json!("You are not authorized to access this project's data.")
@@ -1417,7 +1417,7 @@ async fn a_saved_connection_is_tested_only_in_its_project_and_by_its_providers_c
     .await?;
     assert_eq!(
         (status, &unknown["message"]),
-        (StatusCode::FORBIDDEN, &result["message"])
+        (StatusCode::UNPROCESSABLE_ENTITY, &result["message"])
     );
 
     // A provider no catalog lists is not tested: the form is told which providers there are.
@@ -1957,7 +1957,7 @@ async fn read_now_and_the_schedule_queue_one_read_per_connection() -> RouteResul
         json!("This connection is turned off. Turn it on to read it.")
     );
     let (status, body) = post_read_now(&route, route.project_b, &route.owner_b, enabled).await?;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 
     // The schedule claims what is due once: the enabled connection, whose read waits already,
     // and its next read is moved on; the one turned off is not read.

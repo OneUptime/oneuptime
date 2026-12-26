@@ -157,7 +157,7 @@ use ou_base_api::session_token::is_uuid_text;
 use ou_base_api::{authenticate_request, AuthRequestInput, MASTER_API_KEY_AUDIT_NAME};
 use ou_config::js;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
-use ou_db_pg::{DbError, InteractionProps, UserType};
+use ou_db_pg::{DbError, InteractionProps, UserType, READ_ONLY_CREDENTIAL_MESSAGE};
 use ou_runtime::requests::{answer_error, answer_unexplained};
 use ou_wire::{ErrorField, ExceptionCode, HEADER_API_KEY};
 use serde_json::{Map, Value};
@@ -542,10 +542,6 @@ pub const USER_SESSION_REQUIRED_MESSAGE: &str = "A logged-in user session is req
 /// `assertAuthenticatedProjectPrincipal`).
 pub const NOT_AUTHORIZED_FOR_PROJECT_MESSAGE: &str =
     "You are not authorized to access this project's data.";
-
-/// What a read-only MCP client is told when it writes (Node's
-/// `DatabaseCommonInteractionPropsUtil.READ_ONLY_CREDENTIAL_MESSAGE`).
-pub const READ_ONLY_CREDENTIAL_MESSAGE: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
 
 /// What a read-only project API key is told when it writes. Node has no
 /// read-only API keys (only an MCP grant can be read-only), so this one is

@@ -9,7 +9,6 @@ use uuid::Uuid;
 use super::store::{ExternalMcpServerStore, StoredMcpServer};
 use crate::provider_test::{
     holds_any_of, NOT_AUTHORIZED_FOR_PROJECT_DATA_MESSAGE, PROJECT_ID_REQUIRED_MESSAGE,
-    READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use crate::AiError;
 
@@ -76,21 +75,19 @@ pub async fn server_to_test(
             .ok_or_else(|| AiError::BadData(PROJECT_ID_REQUIRED_MESSAGE.to_string()))?;
         let is_api_key = props.user_type == UserType::Api;
         if (props.user_id.is_none() && !is_api_key) || props.tenant_access(&project_id).is_none() {
-            return Err(AiError::Forbidden(
+            return Err(AiError::NotAuthorized(
                 NOT_AUTHORIZED_FOR_PROJECT_DATA_MESSAGE.to_string(),
             ));
         }
         // `CommonAPI.assertPermittedInProject`.
         if !holds_any_of(props, &project_id, update_permissions()) {
-            return Err(AiError::Forbidden(
+            return Err(AiError::NotAuthorized(
                 external_mcp_server_test_refusal_message(),
             ));
         }
         // `findOneUpdatableById`'s update rule (`getUpdatableQuery`): a credential issued for
         // reading only is refused as an edit would be, whichever server it names.
-        if props.is_read_only_credential {
-            return Err(AiError::Forbidden(READ_ONLY_CREDENTIAL_MESSAGE.to_string()));
-        }
+        props.assert_credential_can_write()?;
     }
     let not_found = || AiError::BadData(EXTERNAL_MCP_SERVER_NOT_FOUND_MESSAGE.to_string());
     let Some(store) = store else {

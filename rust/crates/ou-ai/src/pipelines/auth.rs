@@ -173,16 +173,19 @@ pub(crate) async fn identify_caller(
         .map_err(|refusal| AiError::from(refusal.error))
 }
 
+/// What somebody is told who is not of the project they ask about.
+fn not_in_project() -> AiError {
+    AiError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string())
+}
+
 pub(super) fn authorize_project(
     props: &InteractionProps,
     target_project_id: &str,
     access: PipelineAccess,
 ) -> Result<(), AiError> {
     if props.is_root || props.is_master_admin {
-        if access.is_write() && props.is_read_only_credential {
-            return Err(AiError::Forbidden(
-                "Read-only credentials cannot perform write operations.".to_string(),
-            ));
+        if access.is_write() {
+            props.assert_credential_can_write()?;
         }
         return Ok(());
     }
@@ -190,24 +193,16 @@ pub(super) fn authorize_project(
     if props.user_type == UserType::Api {
         if let Some(key_tenant) = props.normalized_tenant_id() {
             if !key_tenant.eq_ignore_ascii_case(target_project_id) {
-                return Err(AiError::Forbidden(
-                    NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-                ));
+                return Err(not_in_project());
             }
         }
     }
-    let Some(tenant_access) = props
-        .tenant_access(target_project_id)
-        .filter(|a| !a.is_sso_sign_in_awaited)
-    else {
-        return Err(AiError::Forbidden(
-            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-        ));
-    };
-    if access.is_write() && props.is_read_only_credential {
-        return Err(AiError::Forbidden(
-            "Read-only credentials cannot perform write operations.".to_string(),
-        ));
+    props.assert_sso_signed_in(target_project_id)?;
+    if props.tenant_access(target_project_id).is_none() {
+        return Err(not_in_project());
+    }
+    if access.is_write() {
+        props.assert_credential_can_write()?;
     }
     let required: &[&str] = match access {
         PipelineAccess::Read => AI_PIPELINE_READ_PERMISSIONS,
@@ -215,9 +210,8 @@ pub(super) fn authorize_project(
         // The route reads its record with the person's own permissions.
         PipelineAccess::MemberRead | PipelineAccess::MemberWrite => return Ok(()),
     };
-    let _ = tenant_access;
     if !holds_any_permission(props, target_project_id, required) {
-        return Err(AiError::Forbidden(
+        return Err(AiError::NotAuthorized(
             "You do not have permission to perform this AI action in this project.".to_string(),
         ));
     }
@@ -237,11 +231,7 @@ pub(crate) fn require_authorized_project_id(
     };
     let caller_tid = props.normalized_tenant_id();
     let project_id = match (body_pid, caller_tid) {
-        (Some(bp), Some(ct)) if !bp.eq_ignore_ascii_case(&ct) => {
-            return Err(AiError::Forbidden(
-                NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-            ));
-        }
+        (Some(bp), Some(ct)) if !bp.eq_ignore_ascii_case(&ct) => return Err(not_in_project()),
         (Some(bp), _) => bp,
         (None, Some(ct)) => ct,
         (None, None) => return Err(AiError::BadData("projectId is required".to_string())),
@@ -262,9 +252,7 @@ pub(crate) fn authorize_resource_project(
     };
     if let Some(bp) = body.and_then(|b| opt_str(b, "projectId")) {
         if !bp.eq_ignore_ascii_case(resource_project_id) {
-            return Err(AiError::Forbidden(
-                NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-            ));
+            return Err(not_in_project());
         }
     }
     authorize_project(props, resource_project_id, access)
