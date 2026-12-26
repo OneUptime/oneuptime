@@ -62,6 +62,8 @@ impl ModelHooks for RecordHooks {
             self.record == Record::Incident && is_postmortem_written_by(&update_by.data);
         let sev_keys = severity_keys_for(self.record);
         let sev_written = is_present(&update_by.data, &sev_keys);
+        let monitor_written =
+            self.record == Record::Alert && is_present(&update_by.data, &MONITOR_KEYS);
         let labels_written = update_by.data.contains_key("labels");
         let is_rule_input_written = writes_rule_input(&update_by.data, &sev_keys);
         let reminders_written = update_by.data.contains_key("enableReminders");
@@ -81,6 +83,9 @@ impl ModelHooks for RecordHooks {
             select.extend(columns(&["_id", "projectId"]));
             if sev_written {
                 select.insert(sev_keys[0].to_string(), json!(true));
+            }
+            if monitor_written {
+                select.extend(columns(&["monitorId", "isCreatedAutomatically"]));
             }
             if labels_written {
                 select.insert("labels".to_string(), json!({"_id": true}));
@@ -105,6 +110,9 @@ impl ModelHooks for RecordHooks {
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
+            if monitor_written {
+                keep_monitor_of_raised_alerts(&update_by.data, &before)?;
+            }
             if (is_rule_input_written || reminders_written) && self.postgres.is_some() {
                 let kind = self.record.triggered_kind();
                 queue_pages_with_update(&mut update_by, kind, &before, |data, row| {
@@ -1564,8 +1572,7 @@ fn is_analytics_update_written(record: Record, data: &PgRow) -> bool {
         Record::Alert => {
             data.contains_key("createdAt")
                 || data.contains_key("impactStartedAt")
-                || data.contains_key("monitorId")
-                || data.contains_key("monitor")
+                || is_present(data, &MONITOR_KEYS)
         }
     }
 }
