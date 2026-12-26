@@ -1,8 +1,6 @@
 //! Full wire-format decoders & OTLP translators for compatible observability protocols:
 //! - Prometheus Remote Write 1.0 (`prometheus.WriteRequest`) and 2.0 (`io.prometheus.write.v2.Request`)
 //!   including native histograms (exponential & custom-bucket), exemplars, and metric metadata
-//! - Datadog Series v1/v2 (JSON + protobuf `MetricPayload`) and Sketches (protobuf `SketchPayload` + JSON)
-//! - Datadog Traces (protobuf `AgentPayload` + `IdxTracerPayload`, MessagePack v0.3/v0.4/v0.5, JSON)
 //! - Sentry Envelopes & Store (error events with stacktraces, transactions + child spans, logs,
 //!   check-ins, user feedback, standalone spans)
 
@@ -15,13 +13,11 @@ use ou_telemetry::otlp_codec::{
     OtlpMetricsRequest, OtlpResource, ResourceMetrics, ScopeMetrics,
 };
 use ou_telemetry::unpacked::{attributes_bytes, Unpacked, UnpackedTooLarge};
+pub use sentry::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::RangeInclusive;
 
-mod datadog;
 mod sentry;
-pub use datadog::*;
-pub use sentry::*;
 
 // ============================================================================
 // 1. Prometheus Remote Write 1.0 & 2.0 + Native Histograms

@@ -796,6 +796,19 @@ impl<'a> ProtoReader<'a> {
         self.part(bytes)
     }
 
+    /// Gives `read` the number and the wire type of each field of this message, whose value it
+    /// has to read or to skip.
+    pub fn each_field(
+        mut self,
+        mut read: impl FnMut(&mut Self, u32, u8) -> Result<(), WireCodecError>,
+    ) -> Result<(), WireCodecError> {
+        while self.has_remaining() {
+            let (field, wire_type) = self.read_tag()?;
+            read(&mut self, field, wire_type)?;
+        }
+        Ok(())
+    }
+
     /// Skips an unknown field according to its wire type.
     pub fn skip_field(&mut self, wire_type: u8) -> Result<(), WireCodecError> {
         match wire_type {
