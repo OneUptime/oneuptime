@@ -18,6 +18,7 @@
 //! supervisor starts it again.
 
 use crate::app_metrics::health::{self, FaultClass};
+use crate::hidden_values::without_values_kept_out;
 use chrono::{DateTime, Utc};
 use ou_log_redaction::redact_log_string;
 use parking_lot::Mutex;
@@ -84,7 +85,9 @@ pub fn stop_on_panic() {
             let at = info.location().map(ToString::to_string);
             let place = at.clone();
             let place = place.unwrap_or_else(|| "a place it does not say".to_string());
-            let shown = redact_log_string(&said);
+            // Now: what they are kept out for may be over when the panic is logged.
+            let hidden = without_values_kept_out(&said);
+            let shown = redact_log_string(hidden.as_ref().unwrap_or(&said));
             if shown == said {
                 write(info);
             } else {
@@ -96,7 +99,7 @@ pub fn stop_on_panic() {
             };
             // A thread that is ending keeps nothing more.
             let _ = PANICKED_AT.try_with(|kept| kept.set(at));
-            note(program, said, place);
+            note(program, hidden.unwrap_or(said), place);
         }));
     });
 }
