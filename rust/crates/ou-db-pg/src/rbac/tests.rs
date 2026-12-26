@@ -1271,6 +1271,63 @@ fn a_protected_column_hidden_under_a_composite_key_reaches_no_sql(
     Ok(())
 }
 
+/// Asking whether a protected column is filled in is not guessing at its value: a reader
+/// of the column may ask it, on the record and through a relation, so the Subscribers page
+/// can list webhook subscribers by `subscriberWebhook: NotNull` (#20487). Comparing the
+/// value stays refused, and so does asking at all for anybody who may not read the column.
+#[test]
+fn a_reader_may_ask_whether_a_protected_column_is_filled_in(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let subscriber = find_table("StatusPageSubscriber").ok_or("StatusPageSubscriber")?;
+    let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let owner_held = RbacEngine::held_permissions_for(&owner, Some(P1));
+    let check = |query: Value, props: &InteractionProps, held: &HeldPermissions| {
+        rbac.check_query_columns_permission(subscriber, &object(query), props, held)
+    };
+
+    for filled in ["NotNull", "IsNull"] {
+        check(
+            json!({ "subscriberWebhook": { "_type": filled } }),
+            &owner,
+            &owner_held,
+        )?;
+        // Through a relation: the status page's hashed master password, which an owner reads.
+        check(
+            json!({ "statusPage": { "masterPassword": { "_type": filled } } }),
+            &owner,
+            &owner_held,
+        )?;
+    }
+    // A filter that compares the value itself stays refused, however it is dressed.
+    for comparing in [
+        json!({ "_type": "StartsWith", "value": "https://" }),
+        json!({ "_type": "NotNull", "value": "https://" }),
+        json!("https://example.com/hook"),
+    ] {
+        assert!(
+            check(json!({ "subscriberWebhook": comparing }), &owner, &owner_held).is_err(),
+            "{comparing}"
+        );
+    }
+    assert!(check(
+        json!({ "statusPage": { "masterPassword": { "_type": "EqualTo", "value": "x" } } }),
+        &owner,
+        &owner_held
+    )
+    .is_err());
+    // Anybody who may not read the column may not ask whether it is filled in either.
+    let outsider = user_with_perms(P1, vec![UserPermission::allow("ReadIncident")]);
+    let outsider_held = RbacEngine::held_permissions_for(&outsider, Some(P1));
+    assert!(check(
+        json!({ "subscriberWebhook": { "_type": "NotNull" } }),
+        &outsider,
+        &outsider_held
+    )
+    .is_err());
+    Ok(())
+}
+
 #[test]
 fn anonymous_401_readonly_422_and_edition_master_admin_rules(
 ) -> Result<(), Box<dyn std::error::Error>> {
