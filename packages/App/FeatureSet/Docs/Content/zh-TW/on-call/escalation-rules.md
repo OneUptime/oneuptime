@@ -272,7 +272,7 @@ flowchart TB
 
 上報規則是 `/api/on-call-duty-policy-escalation-rule` 資源；規則所呼叫的人員、團隊和排程是 `/api/on-call-duty-policy-escalation-rule-user` 、 `-team` 和 `-schedule` 資源。
 
-- 不帶 `name` 建立的規則會像在儀表板中一樣以其級別命名：成為策略第三級的規則命名為 **Level 3** 。Terraform 的上報規則資源仍然需要名稱。
+- 不帶 `name` 建立的規則會像在儀表板中一樣以其級別命名：成為策略第三級的規則命名為 **Level 3** 。
 - `escalateAfterInMinutes` 在儀表板之外沒有預設值。不帶它建立的規則不會等待：此級別執行後會立即呼叫下一級。請明確設定它——儀表板建議的值是 30。
 - 在 `miscDataProps` 中帶 `onCallSchedules` 、 `teams` 或 `users` （ID 清單）建立的規則會取得這些回應者，儀表板的 **通知** 選擇器就是這樣傳送它們的。不帶它們建立的規則，在你透過上述資源新增回應者之前不會呼叫任何人。
 - 在 `miscDataProps` 中帶 `nextInRotationSchedules` （待命排程 ID 清單）建立的規則，會呼叫其中每個待命排程輪換中的下一個人。在 `-schedule` 資源上， `pageNextInRotation` 設為 `true` 的列作用相同；此值在建立該列時設定。

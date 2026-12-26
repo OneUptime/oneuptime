@@ -272,7 +272,7 @@ La tarjeta de cada regla tiene **Editar regla**, y un menú **⋯** con las dem�
 
 Las reglas de escalado son el recurso `/api/on-call-duty-policy-escalation-rule`; las personas, los equipos y las programaciones que avisa una regla son los recursos `/api/on-call-duty-policy-escalation-rule-user`, `-team` y `-schedule`.
 
-- Una regla creada sin `name` se llama según su nivel, como en el panel: **Level 3** para una regla que pasa a ser el tercer nivel de su política. El recurso de reglas de escalado de Terraform sigue exigiendo un nombre.
+- Una regla creada sin `name` se llama según su nivel, como en el panel: **Level 3** para una regla que pasa a ser el tercer nivel de su política.
 - `escalateAfterInMinutes` no tiene valor por defecto fuera del panel. Una regla creada sin él no espera: el siguiente nivel recibe el aviso en cuanto este se ha ejecutado. Defínelo explícitamente: 30 es lo que sugiere el panel.
 - Una regla creada con `onCallSchedules`, `teams` o `users` (listas de identificadores) en sus `miscDataProps` recibe esos destinatarios; así es como los envía el selector **Notificar** del panel. Una regla creada sin ellos no avisa a nadie hasta que añadas destinatarios mediante los recursos anteriores.
 - Una regla creada con `nextInRotationSchedules` (una lista de identificadores de programaciones) en sus `miscDataProps` avisa a la siguiente persona de la rotación de cada una de esas programaciones. En el recurso `-schedule`, una fila con `pageNextInRotation` a `true` hace lo mismo; se fija al crear la fila.

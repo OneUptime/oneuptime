@@ -696,9 +696,14 @@ pub(super) fn check_required_fields(
     row: &mut PgRow,
     props: &InteractionProps,
 ) -> Result<(), DbError> {
-    // As the model declares them: of several fields left out, the first of the form is named.
+    // As the model declares them: of several fields left out, the first of the form is named. One
+    // that OneUptime makes from the others, such as a name, is not what is missing.
     let declared = table.field_order().iter();
-    for col in declared.filter_map(|name| table.find_column(name)) {
+    let mut declared: Vec<_> = declared
+        .filter_map(|name| table.find_column(name))
+        .collect();
+    declared.sort_by_key(|col| col.default_on_create);
+    for col in declared {
         if falls_back_to_its_default(col) && matches!(row.get(col.name), Some(Value::Null)) {
             row.remove(col.name);
             continue;

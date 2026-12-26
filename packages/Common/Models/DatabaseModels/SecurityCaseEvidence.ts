@@ -203,6 +203,7 @@ export default class SecurityCaseEvidence extends BaseModel {
   @ColumnAccessControl(editableColumnAccess)
   @TableColumn({
     required: true,
+    isDefaultValueColumn: true,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
     title: "Name",

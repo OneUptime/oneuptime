@@ -272,7 +272,7 @@ La carte de chaque règle propose **Modifier la règle**, et un menu **⋯** ave
 
 Les règles d'escalade sont la ressource `/api/on-call-duty-policy-escalation-rule` ; les personnes, équipes et plannings qu'une règle alerte sont les ressources `/api/on-call-duty-policy-escalation-rule-user`, `-team` et `-schedule`.
 
-- Une règle créée sans `name` porte le nom de son niveau, comme dans le tableau de bord : **Level 3** pour une règle qui devient le troisième niveau de sa politique. La ressource Terraform des règles d'escalade exige toujours un nom.
+- Une règle créée sans `name` porte le nom de son niveau, comme dans le tableau de bord : **Level 3** pour une règle qui devient le troisième niveau de sa politique.
 - `escalateAfterInMinutes` n'a pas de valeur par défaut en dehors du tableau de bord. Une règle créée sans cette valeur n'attend pas : le niveau suivant est alerté dès que celui-ci s'est exécuté. Définissez-la explicitement — 30 est la valeur que propose le tableau de bord.
 - Une règle créée avec `onCallSchedules`, `teams` ou `users` (des listes d'identifiants) dans ses `miscDataProps` reçoit ces intervenants ; c'est ainsi que le sélecteur **Notifier** du tableau de bord les envoie. Une règle créée sans eux n'alerte personne tant que vous n'ajoutez pas d'intervenants via les ressources ci-dessus.
 - Une règle créée avec `nextInRotationSchedules` (une liste d'identifiants de plannings) dans ses `miscDataProps` alerte la personne suivante de la rotation de chacun de ces plannings. Sur la ressource `-schedule`, une ligne dont `pageNextInRotation` vaut `true` fait de même ; cette valeur est fixée à la création de la ligne.
