@@ -14,7 +14,6 @@ use ou_domain_core::{
     InMemoryCoreStore, NotificationChannelRecord, NotificationDeletionImpact, PushDeviceChange,
     PushDeviceRecord, TelegramChannelRecord, TestableChannelRecord, VerificationChannelKind,
 };
-use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -278,6 +277,16 @@ impl ChannelStore for TwinStore {
         }
     }
 
+    async fn verify_notification_channel(
+        &self,
+        record: NotificationChannelRecord,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.verify_notification_channel(record).await,
+            None => self.memory().verify_notification_channel(record).await,
+        }
+    }
+
     async fn delete_notification_channel(
         &self,
         kind: VerificationChannelKind,
@@ -421,27 +430,18 @@ impl ChannelStore for TwinStore {
         user_id: &str,
         kind: VerificationChannelKind,
         channel_id: &str,
-        default_paging_ladder: Option<&Value>,
     ) -> Result<u32, DomainError> {
         match self.pg().await? {
             Some(pg) => {
                 pg.create_default_notification_rules_for_channel(
-                    project_id,
-                    user_id,
-                    kind,
-                    channel_id,
-                    default_paging_ladder,
+                    project_id, user_id, kind, channel_id,
                 )
                 .await
             }
             None => {
                 self.memory()
                     .create_default_notification_rules_for_channel(
-                        project_id,
-                        user_id,
-                        kind,
-                        channel_id,
-                        default_paging_ladder,
+                        project_id, user_id, kind, channel_id,
                     )
                     .await
             }
@@ -453,26 +453,15 @@ impl ChannelStore for TwinStore {
         project_id: &str,
         user_id: &str,
         phone: &str,
-        default_paging_ladder: Option<&Value>,
     ) -> Result<u32, DomainError> {
         match self.pg().await? {
             Some(pg) => {
-                pg.verify_matching_call_numbers_for_sms(
-                    project_id,
-                    user_id,
-                    phone,
-                    default_paging_ladder,
-                )
-                .await
+                pg.verify_matching_call_numbers_for_sms(project_id, user_id, phone)
+                    .await
             }
             None => {
                 self.memory()
-                    .verify_matching_call_numbers_for_sms(
-                        project_id,
-                        user_id,
-                        phone,
-                        default_paging_ladder,
-                    )
+                    .verify_matching_call_numbers_for_sms(project_id, user_id, phone)
                     .await
             }
         }

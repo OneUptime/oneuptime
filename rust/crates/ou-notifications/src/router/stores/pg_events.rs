@@ -2,6 +2,7 @@
 //! a digit pressed on an on-call page, and what became of an email.
 
 use chrono::{DateTime, Utc};
+use ou_auth::way_to_be_paged::WayToBePaged;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::DeliveryConfig;
 use sqlx::Row;
@@ -15,6 +16,7 @@ use crate::telegram_updates::{
     is_valid_verification_token_shape, is_verification_token_expired,
     mint_unusable_verification_value, TelegramVerificationOutcome,
 };
+use crate::user_notification_rule_defaults::VerifiedNotificationMethod;
 
 use super::*;
 
@@ -59,6 +61,7 @@ impl PgNotificationDataStore {
         // Compare-and-set: of two chats that send one leaked link at once, only the
         // statement that still finds the code, unverified, binds the row - and burns the
         // code in the same statement, so it can never be used again.
+        let mut write = self.pool.begin().await.map_err(db)?;
         let updated = sqlx::query(
             r#"UPDATE "UserTelegram"
                SET "isVerified" = TRUE, "telegramChatId" = $2, "verificationCode" = $3,
@@ -79,12 +82,19 @@ impl PgNotificationDataStore {
         .bind(code)
         .bind(project_id)
         .bind(user_id)
-        .execute(&self.pool)
+        .execute(&mut *write)
         .await
         .map_err(db)?;
         if updated.rows_affected() != 1 {
             return Ok(TelegramVerificationOutcome::AlreadyClaimed);
         }
+        let way = WayToBePaged {
+            project_id,
+            user_id,
+            method: VerifiedNotificationMethod::Telegram(id),
+        };
+        way.queue_on(&mut write).await.map_err(db)?;
+        write.commit().await.map_err(db)?;
         let claimed = sqlx::query(
             r#"SELECT "isVerified", "telegramChatId" FROM "UserTelegram"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,

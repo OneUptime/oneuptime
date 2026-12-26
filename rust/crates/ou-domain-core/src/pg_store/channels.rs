@@ -30,14 +30,11 @@ use crate::state::{
 };
 use crate::DomainError;
 use async_trait::async_trait;
-use ou_notifications::user_notification_rule_defaults::{
-    add_default_notification_rules_for_verified_method_with_options, DefaultLadderSource,
-    VerifiedNotificationMethod,
-};
+use ou_auth::way_to_be_paged::WayToBePaged;
+use ou_notifications::user_notification_rule_defaults::VerifiedNotificationMethod;
 use rand::RngCore;
-use serde_json::Value;
 use sqlx::postgres::PgRow;
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -247,7 +244,8 @@ const CHANGE_PUSH: &str = r#"
       "criticalAlertVolume" = COALESCE($8, "criticalAlertVolume"),
       "version" = "version" + 1, "updatedAt" = now()
     WHERE "_id" = $1 AND "deletedAt" IS NULL AND ($9::text IS NULL OR "deviceToken" = $9)
-      AND ($10::boolean IS NULL OR "isVerified" = $10)"#;
+      AND ($10::boolean IS NULL OR "isVerified" = $10)
+    RETURNING "projectId", "userId""#;
 
 /// A digest no code makes, for a row with no live code
 /// (`VerificationCode.generateUnusableHash`).
@@ -332,6 +330,46 @@ const fn verified_method_for_kind(
         VerificationChannelKind::WhatsApp => Some(VerifiedNotificationMethod::WhatsApp(channel_id)),
         VerificationChannelKind::IncomingCallNumber => None,
     }
+}
+
+/// The verified channel, if a rule can name one of its kind.
+fn verified_channel(
+    project_id: &str,
+    user_id: &str,
+    kind: VerificationChannelKind,
+    channel_id: &str,
+) -> Option<WayToBePaged> {
+    Some(WayToBePaged {
+        project_id: id_of(project_id)?,
+        user_id: id_of(user_id)?,
+        method: verified_method_for_kind(kind, id_of(channel_id)?)?,
+    })
+}
+
+async fn write_channel(
+    conn: &mut PgConnection,
+    record: &NotificationChannelRecord,
+) -> Result<(), DomainError> {
+    let code = record
+        .verification_code_digest
+        .clone()
+        .unwrap_or_else(unusable_digest);
+    sqlx::query(sqlx::AssertSqlSafe(upsert_verifiable(record.kind)))
+        .bind(required_id(&record.id)?)
+        .bind(required_id(&record.project_id)?)
+        .bind(optional_id(Some(&record.user_id))?)
+        .bind(&record.address)
+        .bind(record.is_verified)
+        .bind(code)
+        .bind(record.verification_code_expires_at_ms.and_then(super::at))
+        .bind(i32::try_from(record.verification_failed_attempts).unwrap_or(i32::MAX))
+        .bind(record.verification_code_sent_at_ms.and_then(super::at))
+        .bind(SYSTEM_ACTOR)
+        .bind(record.is_added_by_admin)
+        .execute(conn)
+        .await
+        .map_err(failed)?;
+    Ok(())
 }
 
 /// The table of a workspace or webhook channel, and what is read of a row for a test: where the
@@ -431,26 +469,21 @@ impl ChannelStore for PgCoreStore {
         &self,
         record: NotificationChannelRecord,
     ) -> Result<(), DomainError> {
-        let code = record
-            .verification_code_digest
-            .clone()
-            .unwrap_or_else(unusable_digest);
-        sqlx::query(sqlx::AssertSqlSafe(upsert_verifiable(record.kind)))
-            .bind(required_id(&record.id)?)
-            .bind(required_id(&record.project_id)?)
-            .bind(optional_id(Some(&record.user_id))?)
-            .bind(&record.address)
-            .bind(record.is_verified)
-            .bind(code)
-            .bind(record.verification_code_expires_at_ms.and_then(super::at))
-            .bind(i32::try_from(record.verification_failed_attempts).unwrap_or(i32::MAX))
-            .bind(record.verification_code_sent_at_ms.and_then(super::at))
-            .bind(SYSTEM_ACTOR)
-            .bind(record.is_added_by_admin)
-            .execute(self.pool())
-            .await
-            .map_err(failed)?;
-        Ok(())
+        let mut conn = self.pool().acquire().await.map_err(failed)?;
+        write_channel(&mut conn, &record).await
+    }
+
+    async fn verify_notification_channel(
+        &self,
+        record: NotificationChannelRecord,
+    ) -> Result<(), DomainError> {
+        let mut write = self.pool().begin().await.map_err(failed)?;
+        write_channel(&mut write, &record).await?;
+        let (project, user) = (&record.project_id, &record.user_id);
+        if let Some(verified) = verified_channel(project, user, record.kind, &record.id) {
+            verified.queue_on(&mut write).await.map_err(failed)?;
+        }
+        write.commit().await.map_err(failed)
     }
 
     async fn delete_notification_channel(
@@ -629,10 +662,13 @@ impl ChannelStore for PgCoreStore {
     }
 
     async fn upsert_push_device(&self, device: PushDeviceRecord) -> Result<(), DomainError> {
+        let (id, project_id) = (required_id(&device.id)?, required_id(&device.project_id)?);
+        let user = optional_id(Some(&device.user_id))?;
+        let mut write = self.pool().begin().await.map_err(failed)?;
         sqlx::query(UPSERT_PUSH)
-            .bind(required_id(&device.id)?)
-            .bind(required_id(&device.project_id)?)
-            .bind(optional_id(Some(&device.user_id))?)
+            .bind(id)
+            .bind(project_id)
+            .bind(user)
             .bind(&device.device_token)
             .bind(&device.platform)
             .bind(&device.device_name)
@@ -641,10 +677,19 @@ impl ChannelStore for PgCoreStore {
             .bind(&device.critical_alert_sound)
             .bind(device.critical_alert_volume)
             .bind(SYSTEM_ACTOR)
-            .execute(self.pool())
+            .execute(&mut *write)
             .await
             .map_err(failed)?;
-        Ok(())
+        if let Some(user_id) = user.filter(|_| device.is_verified) {
+            let method = VerifiedNotificationMethod::Push(id);
+            let verified = WayToBePaged {
+                project_id,
+                user_id,
+                method,
+            };
+            verified.queue_on(&mut write).await.map_err(failed)?;
+        }
+        write.commit().await.map_err(failed)
     }
 
     async fn change_push_device(
@@ -655,7 +700,8 @@ impl ChannelStore for PgCoreStore {
         let Some(id) = id_of(id) else {
             return Ok(false);
         };
-        let done = sqlx::query(CHANGE_PUSH)
+        let mut write = self.pool().begin().await.map_err(failed)?;
+        let changed: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(CHANGE_PUSH)
             .bind(id)
             .bind(change.device_token)
             .bind(change.platform)
@@ -666,10 +712,20 @@ impl ChannelStore for PgCoreStore {
             .bind(change.critical_alert_volume)
             .bind(change.only_with_token)
             .bind(change.only_while_verified)
-            .execute(self.pool())
+            .fetch_optional(&mut *write)
             .await
             .map_err(failed)?;
-        Ok(done.rows_affected() > 0)
+        if let (true, Some((project_id, Some(user_id)))) = (change.gives_default_rules, changed) {
+            let method = VerifiedNotificationMethod::Push(id);
+            let verified = WayToBePaged {
+                project_id,
+                user_id,
+                method,
+            };
+            verified.queue_on(&mut write).await.map_err(failed)?;
+        }
+        write.commit().await.map_err(failed)?;
+        Ok(changed.is_some())
     }
 
     async fn delete_push_device(&self, id: &str) -> Result<bool, DomainError> {
@@ -715,26 +771,14 @@ impl ChannelStore for PgCoreStore {
         user_id: &str,
         kind: VerificationChannelKind,
         channel_id: &str,
-        default_paging_ladder: Option<&Value>,
     ) -> Result<u32, DomainError> {
-        let (Some(project), Some(user), Some(channel)) =
-            (id_of(project_id), id_of(user_id), id_of(channel_id))
-        else {
+        let Some(verified) = verified_channel(project_id, user_id, kind, channel_id) else {
             return Ok(0);
         };
-        let Some(method) = verified_method_for_kind(kind, channel) else {
-            return Ok(0);
-        };
-        add_default_notification_rules_for_verified_method_with_options(
-            self.pool(),
-            None,
-            project,
-            user,
-            method,
-            DefaultLadderSource::Provided(default_paging_ladder),
-        )
-        .await
-        .map_err(|err| DomainError::Internal(err.to_string()))
+        verified
+            .give_rules(self.pool(), None)
+            .await
+            .map_err(|err| DomainError::Internal(err.to_string()))
     }
 
     async fn verify_matching_call_numbers_for_sms(
@@ -742,7 +786,6 @@ impl ChannelStore for PgCoreStore {
         project_id: &str,
         user_id: &str,
         phone: &str,
-        default_paging_ladder: Option<&Value>,
     ) -> Result<u32, DomainError> {
         let target_digits = phone_digits(phone);
         if target_digits.is_empty() {
@@ -778,6 +821,7 @@ impl ChannelStore for PgCoreStore {
             if !is_self_added || phone_digits(&call_phone) != target_digits {
                 continue;
             }
+            let mut write = self.pool().begin().await.map_err(failed)?;
             sqlx::query(
                 r#"UPDATE "UserCall" SET
                      "isVerified" = true,
@@ -790,18 +834,19 @@ impl ChannelStore for PgCoreStore {
             )
             .bind(call_id)
             .bind(unusable_digest())
-            .execute(self.pool())
+            .execute(&mut *write)
             .await
             .map_err(failed)?;
-            let _ = self
-                .create_default_notification_rules_for_channel(
-                    project_id,
-                    user_id,
-                    VerificationChannelKind::Call,
-                    &call_id.to_string(),
-                    default_paging_ladder,
-                )
-                .await?;
+            let number = WayToBePaged {
+                project_id: project,
+                user_id: user,
+                method: VerifiedNotificationMethod::Call(call_id),
+            };
+            number.queue_on(&mut write).await.map_err(failed)?;
+            write.commit().await.map_err(failed)?;
+            if let Err(error) = number.give_rules(self.pool(), None).await {
+                tracing::error!(%error, %call_id, "The default rules of a call number could not be written; a job does it.");
+            }
             verified = verified.saturating_add(1);
         }
         Ok(verified)

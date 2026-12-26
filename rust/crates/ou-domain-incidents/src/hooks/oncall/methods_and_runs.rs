@@ -1,6 +1,8 @@
 use super::*;
 use ou_auth::exposes_verification_code_for_e2e;
+use ou_auth::way_to_be_paged::WayToBePaged;
 use ou_config::should_block_private_addresses;
+use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_http_kit::{
     classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, SsrfPolicy,
     WEBHOOK_PRIVATE_NETWORK_HINT,
@@ -8,12 +10,11 @@ use ou_http_kit::{
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::model_hooks::only_links_made_by_sign_in;
 use ou_notifications::project_messaging::{CannotSend, PaidMessagingChannel};
-use ou_notifications::user_notification_rule_defaults::{
-    add_default_notification_rules_for_verified_method, VerifiedNotificationMethod,
-};
+use ou_notifications::user_notification_rule_defaults::VerifiedNotificationMethod;
 use ou_notifications::workspace_bot_posts::cannot_post_as_bot_reason;
 use ou_notifications::workspace_connection::read_project_auth;
 use ou_notifications::workspace_refusal::workspace_display_name;
+use sqlx::PgConnection;
 use std::future::Future;
 use std::net::IpAddr;
 
@@ -95,6 +96,46 @@ enum NewMethodNeeds {
     },
     /// Its rules, as its person proved its number before: they page by it from now on.
     Rules,
+}
+
+/// The default rules of a new method that pages from the start, by what makes one of its id. The
+/// job that writes them where nothing else does is queued with the method.
+#[derive(Debug, Clone, Copy)]
+struct RulesWithMethod(fn(Uuid) -> VerifiedNotificationMethod);
+
+impl RulesWithMethod {
+    /// The method `row` is, once it is stored.
+    fn of(self, row: &PgRow) -> Option<WayToBePaged> {
+        let id = |column: &str| {
+            let id = row.get(column).and_then(read_id)?;
+            Uuid::parse_str(&id).ok()
+        };
+        Some(WayToBePaged {
+            project_id: id("projectId")?,
+            user_id: id("userId")?,
+            method: (self.0)(id("_id")?),
+        })
+    }
+}
+
+#[async_trait]
+impl WritesWithRecord for RulesWithMethod {
+    fn columns(&self) -> &'static [&'static str] {
+        &["_id", "projectId", "userId"]
+    }
+
+    async fn write(
+        &self,
+        connection: &mut PgConnection,
+        _before: &PgRow,
+        after: &PgRow,
+    ) -> Result<(), DbError> {
+        let Some(way) = self.of(after) else {
+            return Ok(());
+        };
+        let queued = way.queue_on(connection).await;
+        queued.map_err(|error| DbError::Database(error.to_string()))
+    }
 }
 
 pub(super) const VERIFICATION_CODE_HASH_SCHEME: &str = "v1";
@@ -304,31 +345,23 @@ impl NotificationMethodHooks {
         policy
     }
 
-    fn default_rule_method_for_create(
-        &self,
-        created: &PgRow,
-        needs_rules: bool,
-    ) -> Option<VerifiedNotificationMethod> {
-        let id = created
-            .get("_id")
-            .and_then(read_id)
-            .and_then(|s| Uuid::parse_str(&s).ok())?;
+    fn default_rules_for_create(&self, needs_rules: bool) -> Option<RulesWithMethod> {
         match self.kind {
-            MethodHookKind::Webhook => Some(VerifiedNotificationMethod::Webhook(id)),
+            MethodHookKind::Webhook => Some(RulesWithMethod(VerifiedNotificationMethod::Webhook)),
             MethodHookKind::Workspace {
                 workspace_type: WorkspaceType::Slack,
                 ..
-            } => Some(VerifiedNotificationMethod::Slack(id)),
+            } => Some(RulesWithMethod(VerifiedNotificationMethod::Slack)),
             MethodHookKind::Workspace {
                 workspace_type: WorkspaceType::MicrosoftTeams,
                 ..
-            } => Some(VerifiedNotificationMethod::MicrosoftTeams(id)),
+            } => Some(RulesWithMethod(VerifiedNotificationMethod::MicrosoftTeams)),
             MethodHookKind::Workspace {
                 workspace_type: WorkspaceType::Mattermost,
                 ..
-            } => Some(VerifiedNotificationMethod::Mattermost(id)),
+            } => Some(RulesWithMethod(VerifiedNotificationMethod::Mattermost)),
             MethodHookKind::Verifiable(VerifiableChannel::Call) if needs_rules => {
-                Some(VerifiedNotificationMethod::Call(id))
+                Some(RulesWithMethod(VerifiedNotificationMethod::Call))
             }
             MethodHookKind::Standard
             | MethodHookKind::Verifiable(_)
@@ -842,6 +875,10 @@ impl ModelHooks for NotificationMethodHooks {
                 .await?;
             }
         }
+        let needs_rules = matches!(needs, Some(NewMethodNeeds::Rules));
+        if let Some(rules) = self.default_rules_for_create(needs_rules) {
+            create_by.writes.push(Arc::new(rules));
+        }
         Ok(match needs {
             Some(needs) => OnCreate::with_carry_forward(create_by, CarryForward::new(needs)),
             None => OnCreate::new(create_by),
@@ -873,40 +910,22 @@ impl ModelHooks for NotificationMethodHooks {
         // Webhooks and connected workspace channels (Slack, Microsoft Teams, Mattermost) skip
         // verification, so seed default UserNotificationRule rows on create (`A5-T2-08`).
         let needs_rules = matches!(needs, Some(NewMethodNeeds::Rules));
-        if let Some(method) = self.default_rule_method_for_create(&created, needs_rules) {
-            if let Some(pool) = self
-                .postgres
-                .as_ref()
-                .or_else(|| ctx.service.primary_pool())
-            {
-                if let (Some(project_id), Some(user_id)) = (
-                    created
-                        .get("projectId")
-                        .and_then(read_id)
-                        .and_then(|s| Uuid::parse_str(&s).ok()),
-                    created
-                        .get("userId")
-                        .and_then(read_id)
-                        .and_then(|s| Uuid::parse_str(&s).ok()),
-                ) {
-                    if let Err(err) = add_default_notification_rules_for_verified_method(
-                        pool,
-                        ctx.service,
-                        project_id,
-                        user_id,
-                        method,
-                    )
-                    .await
-                    {
-                        error!(
-                            table = ctx.table.table_name,
-                            project_id = %project_id,
-                            user_id = %user_id,
-                            error = %err,
-                            "Failed seeding default UserNotificationRule rows on notification method create"
-                        );
-                    }
-                }
+        let way = self
+            .default_rules_for_create(needs_rules)
+            .and_then(|rules| rules.of(&created));
+        let pool = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool());
+        if let (Some(way), Some(pool)) = (way, pool) {
+            if let Err(err) = way.give_rules(pool, Some(ctx.service)).await {
+                error!(
+                    table = ctx.table.table_name,
+                    project_id = %way.project_id,
+                    user_id = %way.user_id,
+                    error = %err,
+                    "The default rules of a new notification method could not be written; a job does it"
+                );
             }
         }
         Ok(created)
