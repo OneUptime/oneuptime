@@ -1,7 +1,5 @@
 //! Full wire-format decoders & ClickHouse row builders for secondary ingest protocols:
 //! - Pyroscope (`pprof` protobuf + folded stacks -> `OtlpProfilesRequest`)
-//! - MQTT (`MqttTelemetryMapper` 3 topic forms, resource `iot.fleet.name` + `service.name`,
-//!   `device.id` datapoint labels, custom attributes & timestamps -> `OtlpMetricsRequest`)
 //! - AWS Firehose (OTLP 1.0 length-delimited metric streams, CloudWatch JSON metrics,
 //!   CloudWatch Logs subscription batches)
 //! - Kubernetes Cost (`KubernetesCostAllocationV1` + 4 `oneuptime.kubernetes.cost.*` metrics)
@@ -11,10 +9,8 @@ use crate::otlp_bridge::{
     datetime_to_unix_nano, format_ch_datetime, format_ch_datetime64, format_ch_retention_date,
     kv_str, DEFAULT_TELEMETRY_RETENTION_DAYS,
 };
-use crate::otlp_fields::name_of;
 use crate::wire::{gunzip_bounded, is_gzip_magic, ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
-use ou_config::{js, js_json};
 use ou_db_ch::generate_time_ordered_id;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
@@ -78,11 +74,6 @@ impl From<WireCodecError> for PyroscopeDecodeError {
 
 const MAX_K8S_STRING_LEN: usize = 512;
 const MAX_K8S_LABELS: usize = 100;
-const MQTT_MAX_METRICS_PER_PUBLISH: usize = 100;
-const MQTT_MAX_ATTRIBUTES_PER_PUBLISH: usize = 20;
-/// How long the name and the value of an attribute can be.
-const MQTT_MAX_ATTRIBUTE_LENGTH: usize = 256;
-const MQTT_DEVICE_UP_METRIC: &str = "iot_device_up";
 
 // ============================================================================
 // 1. Pyroscope: Full pprof Protobuf & Folded Stacks -> OtlpProfilesRequest
@@ -756,28 +747,9 @@ fn decode_pyroscope_pprof(
     ))
 }
 
-// ============================================================================
-// 2. MQTT Telemetry Mapper (`MqttTelemetryMapper.ts`) -> OtlpMetricsRequest
-// ============================================================================
-
-fn parse_mqtt_timestamp_ns(val: Option<&Value>, now_ns: u64) -> u64 {
-    match val {
-        Some(Value::String(s)) => {
-            let trimmed = s.trim();
-            if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-                return datetime_to_unix_nano(dt.with_timezone(&Utc));
-            }
-            if let Ok(num) = trimmed.parse::<f64>() {
-                return mqtt_epoch_to_ns(num).unwrap_or(now_ns);
-            }
-            now_ns
-        }
-        Some(Value::Number(n)) => n.as_f64().and_then(mqtt_epoch_to_ns).unwrap_or(now_ns),
-        _ => now_ns,
-    }
-}
-
-fn mqtt_epoch_to_ns(num: f64) -> Option<u64> {
+/// The time that an epoch number is in nanoseconds: its size says whether it counts seconds, or
+/// milli-, micro- or nanoseconds.
+fn epoch_to_ns(num: f64) -> Option<u64> {
     if !num.is_finite() || num <= 0.0 {
         return None;
     }
@@ -789,196 +761,6 @@ fn mqtt_epoch_to_ns(num: f64) -> Option<u64> {
         Some((num * 1_000_000.0) as u64)
     } else {
         Some((num * 1_000_000_000.0) as u64)
-    }
-}
-
-fn parse_mqtt_status_value(text: &str) -> Option<f64> {
-    match text.trim().to_ascii_lowercase().as_str() {
-        "online" | "1" | "true" | "up" | "connected" => Some(1.0),
-        "offline" | "0" | "false" | "down" | "disconnected" => Some(0.0),
-        _ => None,
-    }
-}
-
-/// The attributes that a payload gives its readings. Which device and which fleet a reading is of
-/// is said by its topic alone, so what the payload says of that is left out.
-fn read_mqtt_custom_attributes(obj: &Map<String, Value>) -> Vec<KeyValue> {
-    let says_whose = |name: &str| {
-        name == "device.id" || name.starts_with("resource.") || name.starts_with("scope.")
-    };
-    let given = obj.get("attributes").and_then(Value::as_object);
-    given
-        .into_iter()
-        .flatten()
-        .filter_map(|(name, value)| {
-            let name = js::trim(name);
-            if name.is_empty()
-                || js::utf16_len(name) > MQTT_MAX_ATTRIBUTE_LENGTH
-                || says_whose(name)
-            {
-                return None;
-            }
-            let value = match value {
-                Value::Bool(flag) => flag.to_string(),
-                _ => name_of(value)?,
-            };
-            Some(kv_str(
-                name,
-                js::utf16_prefix(&value, MQTT_MAX_ATTRIBUTE_LENGTH),
-            ))
-        })
-        .take(MQTT_MAX_ATTRIBUTES_PER_PUBLISH)
-        .collect()
-}
-
-/// Maps an MQTT publish `(topic, payload)` onto an [`OtlpMetricsRequest`] matching
-/// Node's `MqttTelemetryMapper.ts`:
-/// - `iot.fleet.name` and `service.name = "iot/<fleet>"` live on the **Resource**
-/// - `device.id` lives on each **DataPoint**
-/// - Supports all 3 topic forms (`.../telemetry`, `.../metrics/<name>`, `.../status`)
-///   plus legacy `oneuptime/<fleet>/<device>/<metricName>`, custom `attributes`,
-///   `timestamp`, numeric/boolean/string-numeric values.
-/// - Readings also say that their device is up (`iot_device_up`), at their time and with their
-///   attributes, unless they say themselves whether it is.
-pub fn mqtt_payload_to_otlp_metrics(
-    topic: &str,
-    payload: &[u8],
-    stored_fleet_name: Option<&str>,
-    now: DateTime<Utc>,
-) -> OtlpMetricsRequest {
-    let text = String::from_utf8_lossy(payload);
-    let text = text.trim();
-    if text.is_empty() {
-        return OtlpMetricsRequest::default();
-    }
-
-    let now_ns = datetime_to_unix_nano(now);
-    let parts: Vec<&str> = topic.split('/').collect();
-    let (fleet_name, device_id) = if parts.len() >= 3 && parts[0] == "oneuptime" {
-        (
-            stored_fleet_name.unwrap_or(parts[1]).to_string(),
-            parts[2].to_string(),
-        )
-    } else {
-        (String::new(), String::new())
-    };
-
-    let mut time_ns = now_ns;
-    let mut extra_attrs: Vec<KeyValue> = Vec::new();
-    let mut points: Vec<(String, f64)> = Vec::new();
-
-    if topic.ends_with("/status") {
-        let up = parse_mqtt_status_value(text).or_else(|| {
-            js_json::from_str::<Value>(text).ok().and_then(|val| {
-                let obj = val.as_object()?;
-                time_ns = parse_mqtt_timestamp_ns(obj.get("timestamp"), now_ns);
-                extra_attrs = read_mqtt_custom_attributes(obj);
-                match obj.get("status") {
-                    Some(Value::String(s)) => parse_mqtt_status_value(s),
-                    Some(Value::Bool(b)) => Some(if *b { 1.0 } else { 0.0 }),
-                    Some(Value::Number(n)) => n.as_f64().map(|v| if v != 0.0 { 1.0 } else { 0.0 }),
-                    _ => None,
-                }
-            })
-        });
-        if let Some(v) = up {
-            points.push((MQTT_DEVICE_UP_METRIC.to_string(), v));
-        }
-    } else if parts.len() >= 5 && parts[0] == "oneuptime" && parts[3] == "metrics" {
-        let metric_name = parts[4..].join("/");
-        if let Ok(num) = text.parse::<f64>() {
-            if num.is_finite() {
-                points.push((metric_name, num));
-            }
-        } else if let Ok(Value::Object(obj)) = js_json::from_str::<Value>(text) {
-            time_ns = parse_mqtt_timestamp_ns(obj.get("timestamp"), now_ns);
-            extra_attrs = read_mqtt_custom_attributes(&obj);
-            if let Some(num) = obj.get("value").and_then(json_to_finite_f64) {
-                points.push((metric_name, num));
-            }
-        }
-    } else if let Ok(num) = text.parse::<f64>() {
-        if num.is_finite() {
-            let metric_name = parts.last().copied().unwrap_or("mqtt_value").to_string();
-            points.push((metric_name, num));
-        }
-    } else if let Ok(Value::Object(obj)) = js_json::from_str::<Value>(text) {
-        time_ns = parse_mqtt_timestamp_ns(obj.get("timestamp"), now_ns);
-        extra_attrs = read_mqtt_custom_attributes(&obj);
-        if let Some(metrics_obj) = obj.get("metrics").and_then(Value::as_object) {
-            for (k, v) in metrics_obj.iter().take(MQTT_MAX_METRICS_PER_PUBLISH) {
-                if let Some(num) = json_to_finite_f64(v) {
-                    points.push((k.clone(), num));
-                }
-            }
-        } else {
-            for (k, v) in obj.iter().take(MQTT_MAX_METRICS_PER_PUBLISH) {
-                if matches!(k.as_str(), "metrics" | "attributes" | "timestamp") {
-                    continue;
-                }
-                if let Some(num) = json_to_finite_f64(v) {
-                    points.push((k.clone(), num));
-                }
-            }
-        }
-    }
-
-    if points.is_empty() {
-        return OtlpMetricsRequest::default();
-    }
-    // A device that sends a reading is up. One that said it was online when it connected, and
-    // sends readings since, would otherwise be missed as silent. What it says itself goes first.
-    let says_itself = points
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case(MQTT_DEVICE_UP_METRIC));
-    if !says_itself && !device_id.is_empty() {
-        points.push((MQTT_DEVICE_UP_METRIC.to_string(), 1.0));
-    }
-
-    let mut point_attrs = extra_attrs;
-    if !device_id.is_empty() {
-        point_attrs.push(kv_str("device.id", &device_id));
-    }
-
-    let metrics: Vec<OtlpMetric> = points
-        .into_iter()
-        .map(|(name, value)| OtlpMetric {
-            name,
-            description: String::new(),
-            unit: String::new(),
-            data: OtlpMetricData::Gauge(vec![NumberDataPoint {
-                attributes: point_attrs.clone(),
-                start_time_unix_nano: 0,
-                time_unix_nano: time_ns,
-                value: Some(NumberValue::Double(value)),
-                exemplars: Vec::new(),
-                flags: 0,
-            }]),
-        })
-        .collect();
-
-    let mut res_attrs = Vec::new();
-    if !fleet_name.is_empty() {
-        res_attrs.push(kv_str("iot.fleet.name", &fleet_name));
-        res_attrs.push(kv_str("service.name", format!("iot/{fleet_name}")));
-    }
-
-    OtlpMetricsRequest {
-        resource_metrics: vec![ResourceMetrics {
-            resource: (!res_attrs.is_empty()).then_some(OtlpResource {
-                attributes: res_attrs,
-                dropped_attributes_count: 0,
-            }),
-            scope_metrics: vec![ScopeMetrics {
-                scope: Some(InstrumentationScope {
-                    name: "oneuptime-mqtt-ingest".to_string(),
-                    ..InstrumentationScope::default()
-                }),
-                metrics,
-                schema_url: String::new(),
-            }],
-            schema_url: String::new(),
-        }],
     }
 }
 
@@ -1012,7 +794,7 @@ pub fn cloudwatch_log_event_to_otlp(
     let time_ns = ev
         .get("timestamp")
         .and_then(Value::as_f64)
-        .and_then(mqtt_epoch_to_ns)
+        .and_then(epoch_to_ns)
         .unwrap_or(now_ns);
     let first_tok = msg
         .trim_start()
@@ -1070,7 +852,7 @@ fn parse_event_time(val: Option<&Value>, now: DateTime<Utc>) -> DateTime<Utc> {
             .unwrap_or(now),
         Some(Value::Number(n)) => n
             .as_f64()
-            .and_then(mqtt_epoch_to_ns)
+            .and_then(epoch_to_ns)
             .map(|ns| DateTime::from_timestamp_nanos(ns as i64))
             .unwrap_or(now),
         _ => now,
@@ -1906,7 +1688,7 @@ mod tests {
     use std::io::Write as _;
 
     #[test]
-    fn pyroscope_pprof_mqtt_mapper_and_wrap_scope_logs_cover_edges() {
+    fn pyroscope_pprof_and_wrap_scope_logs_cover_edges() {
         let now = Utc::now();
         assert!(decode_pyroscope_payload_to_otlp("svc", "gospy", "", &[], b"", 1024, now).is_err());
 
@@ -2010,36 +1792,15 @@ mod tests {
             assert_eq!(req.resource_profiles.len(), 1);
         }
 
-        // MQTT timestamp & status / attributes variants
-        assert_eq!(mqtt_epoch_to_ns(-1.0), None);
-        assert_eq!(mqtt_epoch_to_ns(1e18), Some(1_000_000_000_000_000_000));
-        assert_eq!(mqtt_epoch_to_ns(1e15), Some(1_000_000_000_000_000_000));
-        assert_eq!(mqtt_epoch_to_ns(1e12), Some(1_000_000_000_000_000_000));
+        // Epoch numbers, whose size says their unit
+        assert_eq!(epoch_to_ns(-1.0), None);
+        assert_eq!(epoch_to_ns(1e18), Some(1_000_000_000_000_000_000));
+        assert_eq!(epoch_to_ns(1e15), Some(1_000_000_000_000_000_000));
+        assert_eq!(epoch_to_ns(1e12), Some(1_000_000_000_000_000_000));
         assert_eq!(
-            mqtt_epoch_to_ns(1_700_000_000.0),
+            epoch_to_ns(1_700_000_000.0),
             Some(1_700_000_000_000_000_000)
         );
-        assert!(parse_mqtt_timestamp_ns(Some(&json!("2026-01-01T00:00:00Z")), 1) > 1);
-        assert!(parse_mqtt_timestamp_ns(Some(&json!("1700000000")), 1) > 1);
-        assert_eq!(parse_mqtt_timestamp_ns(Some(&json!("bad")), 99), 99);
-
-        let status_json = br#"{"status": true, "timestamp": 1700000000, "attributes": {"": "skip", "zone": "a", "active": true, "rank": 2, "arr": []}}"#;
-        let m_status =
-            mqtt_payload_to_otlp_metrics("oneuptime/fleet-a/dev-1/status", status_json, None, now);
-        assert_eq!(m_status.resource_metrics.len(), 1);
-        let m_num = mqtt_payload_to_otlp_metrics(
-            "oneuptime/fleet-a/dev-1/status",
-            br#"{"status": 0}"#,
-            Some("stored-fleet"),
-            now,
-        );
-        assert_eq!(m_num.resource_metrics.len(), 1);
-        assert!(mqtt_payload_to_otlp_metrics("other", b"", None, now)
-            .resource_metrics
-            .is_empty());
-        assert!(mqtt_payload_to_otlp_metrics("other", &[0xff], None, now)
-            .resource_metrics
-            .is_empty());
         assert!(wrap_scope_logs("s", None, Vec::new())
             .resource_logs
             .is_empty());
