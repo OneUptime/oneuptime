@@ -532,11 +532,9 @@ fn push_from_where(stmt: &mut Statement, read: &MatchedEventsRead<'_>) {
         stmt.push_sql(&format!(" AND classUid != {class_uid}"));
     }
     if read.is_grouped() {
+        // People and addresses: no record ClickHouse keeps of the query may hold them.
         stmt.push_sql(" AND has(");
-        stmt.push_param(
-            ChParamType::ArrayString,
-            ou_db_ch::to_array_text(read.group_values),
-        );
+        stmt.push_text_array_param(read.group_values, ParamOptions::keep_out_of_plan());
         stmt.push_sql(", ");
         push_group(stmt, read);
         stmt.push_sql(")");
@@ -552,10 +550,7 @@ fn push_group(stmt: &mut Statement, read: &MatchedEventsRead<'_>) {
             return;
         }
         stmt.push_sql("if(has(");
-        stmt.push_param(
-            ChParamType::ArrayString,
-            ou_db_ch::to_array_text(read.group_values),
-        );
+        stmt.push_text_array_param(read.group_values, ParamOptions::keep_out_of_plan());
         stmt.push_sql(&format!(", {canonical}), {canonical}, if(has("));
         // The events' own addresses: no record ClickHouse keeps may hold them.
         stmt.push_text_array_param(read.group_range_addresses, ParamOptions::keep_out_of_plan());
@@ -666,6 +661,7 @@ pub fn read_matched_events_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security_data_hooks::network_address_block;
 
     fn event(uid: &str, time: &str) -> Map<String, Value> {
         let row = json!({ "eventUid": uid, "time": time, "message": "m" });
@@ -697,6 +693,41 @@ mod tests {
         assert_eq!(merged.outcomes.get("Served"), Some(&3));
         let back = read_matched_events(Some(&merged.to_json()));
         assert_eq!(back.map(|m| m.events.len()), Some(3));
+    }
+
+    /// The users and addresses a detection groups by are in no text ClickHouse logs.
+    #[test]
+    fn the_events_of_a_group_are_read_without_writing_down_whom_it_is_about() {
+        let condition = Statement::from_sql("1 = 1");
+        let group = Statement::from_sql("principalUser");
+        let named = ["ana@example.com".to_string(), "203.0.113.7".to_string()];
+        let ranges: Vec<NetworkAddressBlock> = network_address_block::parse("198.51.100.0/24")
+            .into_iter()
+            .collect();
+        for group_by_observable in [false, true] {
+            let read = MatchedEventsRead {
+                database: "oneuptime",
+                project_id: "p1",
+                start: Utc::now(),
+                end: Utc::now(),
+                condition: &condition,
+                group_expression: Some(&group),
+                group_values: &named,
+                group_by_observable,
+                group_ranges: &ranges,
+                group_range_addresses: &named,
+                exclude_class_uids: &[],
+            };
+            for statement in [
+                matched_events_statement(&read, 10),
+                matched_outcomes_statement(&read),
+            ] {
+                for value in &named {
+                    let mut sent = statement.params.values().chain([&statement.sql]);
+                    assert!(!sent.any(|sent| sent.contains(value.as_str())), "{value}");
+                }
+            }
+        }
     }
 
     #[test]

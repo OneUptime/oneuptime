@@ -4742,6 +4742,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-markdown",
+ "ou-mcp",
  "ou-model-hooks",
  "ou-notifications",
  "ou-runtime",

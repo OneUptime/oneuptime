@@ -253,10 +253,11 @@ impl StepContext<'_> {
         statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(start));
         statement.push_sql(" AND time <= ");
         statement.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
+        // A case's people and addresses: no record ClickHouse keeps of the query may hold them.
         statement.push_sql(" AND hasAny(observables, ");
-        statement.push_text_array_param(&wanted, ParamOptions::plain());
+        statement.push_text_array_param(&wanted, ParamOptions::read_by_index());
         statement.push_sql(") AND has(");
-        statement.push_text_array_param(&wanted, ParamOptions::plain());
+        statement.push_text_array_param(&wanted, ParamOptions::keep_out_of_plan());
         statement.push_sql(&format!(
             ", observable) GROUP BY value ORDER BY eventCount DESC LIMIT {OBSERVABLE_ACTIVITY_MAX_VALUES}"
         ));
