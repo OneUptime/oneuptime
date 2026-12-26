@@ -96,6 +96,17 @@ const DnssecMonitorView: FunctionComponent<ComponentProps> = (
     return translator.translateTemplate(value ? "Yes" : "No");
   };
 
+  /*
+   * What the zone has. A check that failed, as one does that ran out of time,
+   * has not read the zone, and the fields of its result say nothing about it.
+   */
+  const hasReadZone: boolean = dnssecResponse?.isOnline !== false;
+  const yesNoOfZone: (value: boolean | undefined) => string = (
+    value: boolean | undefined,
+  ): string => {
+    return yesNo(hasReadZone ? value : undefined);
+  };
+
   const probeAttempts: Array<ProbeAttempt> =
     props.probeMonitorResponse.probeAttempts || [];
   const totalAttempts: number =
@@ -108,23 +119,23 @@ const DnssecMonitorView: FunctionComponent<ComponentProps> = (
         <SummaryFact title="Probe" value={props.probeName} />
         <SummaryFact
           title="Chain Valid"
-          value={yesNo(dnssecResponse?.isChainValid)}
+          value={yesNoOfZone(dnssecResponse?.isChainValid)}
         />
         <SummaryFact
           title="Zone Signed"
-          value={yesNo(dnssecResponse?.isZoneSigned)}
+          value={yesNoOfZone(dnssecResponse?.isZoneSigned)}
         />
         <SummaryFact
           title="DS at Parent"
-          value={yesNo(dnssecResponse?.isParentDsPresent)}
+          value={yesNoOfZone(dnssecResponse?.isParentDsPresent)}
         />
         <SummaryFact
           title="Resolver Consensus (AD)"
-          value={yesNo(dnssecResponse?.resolverConsensusAd)}
+          value={yesNoOfZone(dnssecResponse?.resolverConsensusAd)}
         />
         <SummaryFact
           title="Nameservers Consistent"
-          value={yesNo(dnssecResponse?.isNameserverConsistent)}
+          value={yesNoOfZone(dnssecResponse?.isNameserverConsistent)}
         />
         <SummaryFact
           title="Signature Expires"

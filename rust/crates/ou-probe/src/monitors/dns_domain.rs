@@ -930,61 +930,23 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
     let budget = DnssecTimeBudget::new(timeout);
 
     // Leg 1: DNSKEY from primary resolver.
-    let dnskeys: Vec<DnssecKeyRecord> = match budget.next_leg_timeout() {
-        Some(leg_timeout) => {
-            match query_dns_wire(primary, domain, RRTYPE_DNSKEY, true, false, leg_timeout).await {
-                Ok(msg) => msg
-                    .answers
-                    .iter()
-                    .filter(|rr| rr.rtype == RRTYPE_DNSKEY)
-                    .filter_map(|rr| parse_dnskey_rdata(&rr.rdata))
-                    .collect(),
-                Err(_) => Vec::new(),
-            }
-        }
-        None => Vec::new(),
-    };
+    let dnskeys = ask_about_zone(primary, domain, RRTYPE_DNSKEY, "DNSKEY", &budget)
+        .await
+        .map(|answer| records_of(answer, RRTYPE_DNSKEY, parse_dnskey_rdata));
 
     // Leg 2: Parent DS from primary resolver.
-    let ds_records: Vec<DnssecDsRecord> = match budget.next_leg_timeout() {
-        Some(leg_timeout) => {
-            match query_dns_wire(primary, domain, RRTYPE_DS, true, false, leg_timeout).await {
-                Ok(msg) => msg
-                    .answers
-                    .iter()
-                    .filter(|rr| rr.rtype == RRTYPE_DS)
-                    .filter_map(|rr| parse_ds_rdata(&rr.rdata))
-                    .collect(),
-                Err(_) => Vec::new(),
-            }
-        }
-        None => Vec::new(),
-    };
+    let ds_records = ask_about_zone(primary, domain, RRTYPE_DS, "DS", &budget)
+        .await
+        .map(|answer| records_of(answer, RRTYPE_DS, parse_ds_rdata));
 
     // Leg 3: SOA + DNSSEC from primary resolver to collect RRSIGs (`DnssecMonitorUtil.fetchRrsigs`).
     // Every valid DNS zone has an SOA record even when its apex has no A record (e.g. mail-only
     // or alias-only zones).
-    let mut rrsigs: Vec<DnssecRrsigRecord> = match budget.next_leg_timeout() {
-        Some(leg_timeout) => match query_dns_wire(
-            primary,
-            domain,
-            DnsRecordType::SOA.wire_code(),
-            true,
-            false,
-            leg_timeout,
-        )
+    let soa = DnsRecordType::SOA.wire_code();
+    let mut rrsigs = ask_about_zone(primary, domain, soa, "SOA", &budget)
         .await
-        {
-            Ok(msg) => msg
-                .answers
-                .iter()
-                .filter(|rr| rr.rtype == RRTYPE_RRSIG)
-                .filter_map(|rr| parse_rrsig_rdata(&rr.rdata))
-                .collect(),
-            Err(_) => Vec::new(),
-        },
-        None => Vec::new(),
-    };
+        .map(|answer| records_of(answer, RRTYPE_RRSIG, parse_rrsig_rdata))
+        .unwrap_or_default();
 
     // Leg 4: Per-resolver validating check (AD flag + SERVFAIL-with-CD diagnostic).
     let mut resolver_checks = Vec::new();
@@ -1055,21 +1017,29 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
     // Without the wait for names that gave no address: on a probe that projects share, it would
     // tell a name that does not exist from one that is not answered.
     let elapsed_ms = start.elapsed().saturating_sub(failed_lookups).as_secs_f64() * 1000.0;
-    if budget.has_run_out() {
+    let ran_out = budget.has_run_out().then(|| {
         let limit = timeout.saturating_mul(DNSSEC_TOTAL_TIMEOUT_MULTIPLIER);
-        let cause = format!(
-            "DNSSEC check did not finish within its overall budget of {}ms.",
-            limit.as_millis()
-        );
-        // What was read in that time is no verdict about the zone. Who answered, and who did
-        // not, shows whom to leave out.
-        return DnssecMonitorResponse {
-            is_timeout: Some(true),
-            resolver_checks,
-            nameserver_checks,
-            ..dnssec_not_read(domain, cause, elapsed_ms)
-        };
-    }
+        ZoneUnread {
+            cause: format!(
+                "DNSSEC check did not finish within its overall budget of {}ms.",
+                limit.as_millis()
+            ),
+            is_timeout: true,
+        }
+    });
+    let (dnskeys, ds_records) = match (ran_out, dnskeys, ds_records) {
+        (None, Ok(dnskeys), Ok(ds_records)) => (dnskeys, ds_records),
+        // The rest is no verdict about the zone. Who answered, and who did not, shows whom to
+        // leave out.
+        (Some(unread), _, _) | (None, Err(unread), _) | (None, _, Err(unread)) => {
+            return DnssecMonitorResponse {
+                is_timeout: Some(unread.is_timeout),
+                resolver_checks,
+                nameserver_checks,
+                ..dnssec_not_read(domain, unread.cause, elapsed_ms)
+            };
+        }
+    };
     evaluate_dnssec_with_options(
         DnssecEvaluationInput {
             domain_name: domain,
@@ -1083,6 +1053,69 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
         },
         ns_resolver.is_some(),
     )
+}
+
+/// Why a zone's records were not read.
+struct ZoneUnread {
+    cause: String,
+    is_timeout: bool,
+}
+
+/// What `server` answers about `domain`'s records of `rtype`, which are called `named`. A server
+/// that validates refuses a zone whose chain is broken with SERVFAIL. It is then asked not to
+/// validate, as the zone has its records all the same. `None` when the check is out of time, which
+/// it says as a whole.
+async fn ask_about_zone(
+    server: SocketAddr,
+    domain: &str,
+    rtype: u16,
+    named: &str,
+    budget: &DnssecTimeBudget,
+) -> Result<Option<DecodedDnsMessage>, ZoneUnread> {
+    let ip = server.ip();
+    let records = format!("the {named} records of {domain}");
+    let mut checking_disabled = false;
+    loop {
+        let Some(timeout) = budget.next_leg_timeout() else {
+            return Ok(None);
+        };
+        let asked_at = Instant::now();
+        let answer = query_dns_wire(server, domain, rtype, true, checking_disabled, timeout).await;
+        let message = answer.map_err(|error| ZoneUnread {
+            cause: format!("The DNS server {ip} gave no answer about {records}: {error}."),
+            is_timeout: asked_at.elapsed() >= timeout,
+        })?;
+        let refusal = match message.rcode {
+            // A name that does not exist has no records.
+            0 | 3 => return Ok(Some(message)),
+            2 if !checking_disabled => {
+                checking_disabled = true;
+                continue;
+            }
+            1 => "FORMERR".to_string(),
+            2 => "SERVFAIL".to_string(),
+            4 => "NOTIMP".to_string(),
+            5 => "REFUSED".to_string(),
+            code => format!("error {code}"),
+        };
+        return Err(ZoneUnread {
+            cause: format!(
+                "The DNS server {ip} answered {refusal} when it was asked for {records}."
+            ),
+            is_timeout: false,
+        });
+    }
+}
+
+/// The records of `rtype` in `answer`, as `read` makes them out.
+fn records_of<T>(
+    answer: Option<DecodedDnsMessage>,
+    rtype: u16,
+    read: fn(&[u8]) -> Option<T>,
+) -> Vec<T> {
+    let answers = answer.map(|message| message.answers).unwrap_or_default();
+    let wanted = answers.iter().filter(|rr| rr.rtype == rtype);
+    wanted.filter_map(|rr| read(&rr.rdata)).collect()
 }
 
 /// Asks each of `domain`'s nameservers for its SOA record, and measures how long the names of
