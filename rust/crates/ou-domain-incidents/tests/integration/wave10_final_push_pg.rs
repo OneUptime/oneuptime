@@ -2441,6 +2441,7 @@ async fn wave10_who_is_told_rules_sla_and_custom_channel_actions_pg() -> TestRes
         RuleRecordKind::Incident,
         s.project_id,
         rule_inc,
+        None,
     )
     .await?;
     assert!(own_added >= 2);

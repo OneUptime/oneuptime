@@ -221,7 +221,8 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             ) {
                 let kind = RuleRecordKind::ScheduledMaintenance;
                 left.or_left(
-                    apply_owner_rules(pool, ctx.service, kind, proj_uuid, ev_uuid).await,
+                    apply_owner_rules(pool, ctx.service, kind, proj_uuid, ev_uuid, Some(misc))
+                        .await,
                     0,
                     "Owner rules failed on ScheduledMaintenance create",
                 );

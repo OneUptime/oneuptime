@@ -756,7 +756,8 @@ impl Server {
     }
 
     /// Creates a record on a server that stops at `step`: where it first reads or writes the table
-    /// of that name or, for `table: name`, where it writes that row. See [`BEHIND_THE_CREATE`] too.
+    /// of that name or, for `table: name`, where it writes that row or, for `table = name`, where
+    /// it writes another row that names that one. See [`BEHIND_THE_CREATE`] too.
     async fn create_and_stop(&self, acme: &Acme, create: Create, step: &str) -> TestResult {
         self.stop_over(acme, create.table(), create.in_project(acme), step)
             .await
@@ -774,12 +775,14 @@ impl Server {
             None => (step, false),
         };
         let mut holder = self.pool.begin().await?;
-        let hold = match step.split_once(": ") {
-            Some((table, name)) => format!(
-                r#"SELECT 1 FROM "{table}" WHERE "_id" = '{}' FOR NO KEY UPDATE"#,
-                acme.id_of(name)
-            ),
-            None => format!(r#"LOCK TABLE "{step}" IN ACCESS EXCLUSIVE MODE"#),
+        let row = |(table, name): (&str, &str), lock: &str| {
+            let id = acme.id_of(name);
+            format!(r#"SELECT 1 FROM "{table}" WHERE "_id" = '{id}' FOR {lock}"#)
+        };
+        let hold = match (step.split_once(": "), step.split_once(" = ")) {
+            (Some(written), _) => row(written, "NO KEY UPDATE"),
+            (None, Some(named)) => row(named, "UPDATE"),
+            (None, None) => format!(r#"LOCK TABLE "{step}" IN ACCESS EXCLUSIVE MODE"#),
         };
         sqlx::query(AssertSqlSafe(hold))
             .execute(&mut *holder)
@@ -1136,6 +1139,8 @@ fn an_incident_a_person_declared_is_finished_wherever_its_server_stopped() -> Te
             "IncidentOwnerTeam",
             "IncidentLabelRule",
             "IncidentOwnerRule",
+            // The rule has added its teams by then, and not its people.
+            "User = Omar",
             "MonitorStatusTimeline",
             "IncidentSlaRule",
             "IncidentReminderRule",
@@ -1190,6 +1195,8 @@ fn an_alert_is_finished_wherever_its_server_stopped() -> TestResult {
             "AlertOwnerTeam",
             "AlertLabelRule",
             "AlertOwnerRule",
+            // The rule has added its teams by then, and not its people.
+            "User = Omar",
             "AlertReminderRule",
             "AlertGroupingRule",
             // The first the server does once the episode is written.
@@ -1225,6 +1232,8 @@ fn an_incident_episode_is_finished_wherever_its_server_stopped() -> TestResult {
             "IncidentEpisodeOwnerTeam",
             "IncidentEpisodeLabelRule",
             "IncidentEpisodeOwnerRule",
+            // The rule has added its teams by then, and not its people.
+            "User = Omar",
             "IncidentEpisodeFeed",
             "IncidentEpisodeOnCallRule",
             "OnCallDutyPolicyExecutionLog",
@@ -1250,6 +1259,8 @@ fn an_alert_episode_is_finished_wherever_its_server_stopped() -> TestResult {
             "AlertEpisodeOwnerTeam",
             "AlertEpisodeLabelRule",
             "AlertEpisodeOwnerRule",
+            // The rule has added its teams by then, and not its people.
+            "User = Omar",
             "AlertEpisodeFeed",
             "AlertEpisodeOnCallRule",
             "OnCallDutyPolicyExecutionLog",
@@ -1271,6 +1282,8 @@ fn a_maintenance_event_is_finished_wherever_its_server_stopped() -> TestResult {
             "ScheduledMaintenanceOwnerTeam",
             "ScheduledMaintenanceLabelRule",
             "ScheduledMaintenanceOwnerRule",
+            // The rule has added its teams by then, and not its people.
+            "User = Omar",
             "ScheduledMaintenanceReminderRule",
             "ScheduledMaintenanceFeed",
         ];

@@ -1004,7 +1004,15 @@ impl ModelHooks for EpisodeHooks {
         ) {
             let (_, rule_kind) = self.episode.feed_and_rules();
             left.or_left(
-                apply_owner_rules(pool, ctx.service, rule_kind, proj_uuid, rec_uuid).await,
+                apply_owner_rules(
+                    pool,
+                    ctx.service,
+                    rule_kind,
+                    proj_uuid,
+                    rec_uuid,
+                    Some(misc),
+                )
+                .await,
                 0,
                 &format!("Owner rules failed in {}.onCreateSuccess", names.service),
             );

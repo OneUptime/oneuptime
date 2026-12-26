@@ -1520,6 +1520,7 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
         RuleRecordKind::Incident,
         s.project_id,
         raw_inc,
+        None,
     )
     .await?;
     assert!(added >= 2);

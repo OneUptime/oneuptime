@@ -5,12 +5,18 @@
 //! colours and event types, crediting whoever did it; and what a database, a message queue and a
 //! data store do beside it.
 
+use chrono::{DateTime, Utc};
+use ou_db_pg::testing::{owed_notices, Outage};
+use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
 use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
+use ou_jobs::PgJobQueue;
+use ou_model_hooks::owed_lines::RECORD_LINE_OWED_JOB;
 use ou_model_hooks::owner_feeds::{OwnedResource, OwnerKind, HAND_PICKED_OWNERS, OWNED_RESOURCES};
-use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -705,5 +711,56 @@ async fn a_store_given_an_owner_no_longer_waits_for_the_owners_ai_proposed() -> 
         proposal_status(&pool, another_store).await?,
         ("Expired".to_string(), true, 2)
     );
+    Ok(())
+}
+
+/// #19147: who became an owner of a resource, and who is none any more, is told once in its feed
+/// and dated at the change, also where the feed could not be written right after it.
+#[tokio::test]
+async fn an_owner_whose_line_could_not_be_written_is_told_of_later() -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let service = service(&pool)?;
+    let resource = OWNED_RESOURCES
+        .iter()
+        .find(|resource| resource.table == "Host")
+        .ok_or("no host")?;
+    let host = "99999999-9999-4999-8999-999999999999";
+    insert_resource(&pool, "Host", host, "web-1", &[]).await?;
+    let (owners, kind, by) = ("HostOwnerTeam", OwnerKind::Team, bo());
+    let add = || add_owner(&service, owners, "hostId", host, kind, TEAM, &by);
+
+    let outage = Outage::of_writes(&pool, &["HostFeed"]).await?;
+    let id = add().await?;
+    assert_eq!(remove_owner(&service, owners, id, &by).await?, 1);
+    let changed_by = Utc::now();
+    outage.end(&pool).await?;
+    assert_eq!(entries(&pool, resource, host).await?, Vec::new());
+    let owed = owed_notices(&pool, RECORD_LINE_OWED_JOB).await?;
+    assert_eq!(owed.len(), 2, "{owed:?}");
+
+    // A server that stopped before it was done with a job leaves it to another.
+    let feeds = RecordFeeds::new(
+        DashboardUrl::default(),
+        Arc::new(NotPortedWorkspaceMessaging),
+    );
+    for told in owed.iter().chain(&owed) {
+        feeds.write_owed_line(&service, told).await?;
+    }
+    let link = format!("[Host web-1]({DASHBOARD}/{PROJECT}/host/{host})");
+    let expected = [false, true].map(|is_removed| node_entry(kind, is_removed, "SRE", &link));
+    assert_eq!(entries(&pool, resource, host).await?, expected);
+    let last: DateTime<Utc> = sqlx::query_scalar(r#"SELECT MAX("postedAt") FROM "HostFeed""#)
+        .fetch_one(&pool)
+        .await?;
+    assert!(last < changed_by, "{last}, before {changed_by}");
+
+    // Nothing is owed of an owner who was told of at once.
+    add().await?;
+    assert_eq!(entries(&pool, resource, host).await?.len(), 3);
+    let still_owed = owed_notices(&pool, RECORD_LINE_OWED_JOB).await?;
+    assert_eq!(still_owed, owed);
     Ok(())
 }
