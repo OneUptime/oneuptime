@@ -5,6 +5,7 @@
 
 mod action_tools;
 mod backends;
+mod change_rollback;
 mod clickhouse_analytics;
 mod clickhouse_tools;
 mod data_obs_and_rules;
@@ -16,17 +17,12 @@ mod pg_security_and_data_reads;
 mod pg_tools;
 mod pg_viewer_reads;
 mod profile_tools;
-mod rollback_and_code_writes;
 mod transceivers;
 
 pub(crate) use action_tools::ai_resource_type_table;
 pub use backends::*;
 pub use executor::*;
 pub use metadata::*;
-pub use rollback_and_code_writes::{
-    install_code_write_backend, installed_code_write_backend, BranchCommitResult, CodeFileWrite,
-    CodeWriteBackend, CommitToBranchRequest, OpenPullRequestRequest, OpenedPullRequestResult,
-};
 pub(crate) use transceivers::format_transceiver_rows;
 
 use crate::llm::LLMToolDefinition;
@@ -225,25 +221,6 @@ pub(super) fn read_tool(
         is_mutation: false,
         setup_action: false,
         always_asks_approval: false,
-        run_only: false,
-        input_schema: schema_obj(properties, required),
-    }
-}
-
-pub(super) fn write_tool(
-    name: &str,
-    description: &str,
-    setup_action: bool,
-    always_asks_approval: bool,
-    properties: Value,
-    required: &[&str],
-) -> AiToolMetadata {
-    AiToolMetadata {
-        name: name.to_string(),
-        description: description.to_string(),
-        is_mutation: true,
-        setup_action,
-        always_asks_approval: always_asks_approval || setup_action,
         run_only: false,
         input_schema: schema_obj(properties, required),
     }

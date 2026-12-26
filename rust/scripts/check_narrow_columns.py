@@ -98,7 +98,6 @@ READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "CodeRepository.*",
             "Runner.key",
         ),
-        "rust/crates/ou-app/src/ai_startup_backends.rs": ("CodeRepository.*",),
         "rust/crates/ou-auth/src/sso_hooks.rs": ("ProjectSSO.*",),
         "rust/crates/ou-domain-core/src/github/code_host_webhooks.rs": ("CodeRepository.*",),
         "rust/crates/ou-domain-core/src/pg_store/github_app.rs": ("CodeRepository.*",),

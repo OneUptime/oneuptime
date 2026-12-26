@@ -50,6 +50,7 @@ use crate::code_task::access::Repository;
 use crate::code_task::telemetry_ai::{count_automatic_fixes_today, oneuptime_gate_props};
 use crate::code_task::CodeTaskApiState;
 use crate::insight_scan::turns::StillFound;
+use crate::pipelines::{OpenPullRequestCap, OpenPullRequestCapDecision};
 use crate::telemetry_ai::lanes::{
     FixVerdict, TelemetryAiLane, TELEMETRY_AI_LANES, TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY,
     TELEMETRY_AI_PROBLEMS_PER_PAGE,
@@ -160,13 +161,12 @@ pub(crate) fn open_pull_request_cap_allows(limit: Option<i32>, open_count: i64) 
     }
 }
 
-/// The repository's cap on open AI pull requests, and how many are open
-/// (`OpenPullRequestCap.checkForRepository`): whether one more may open, or none when there is
-/// no such repository.
-pub(crate) async fn pull_request_cap(
+/// What the repository's cap on open AI pull requests decides of one more, with how many are
+/// open (`OpenPullRequestCap.checkForRepository`); none when there is no such repository.
+pub(crate) async fn open_pull_request_cap(
     pool: &PgPool,
     repository_id: Uuid,
-) -> Result<Option<bool>, DbError> {
+) -> Result<Option<OpenPullRequestCapDecision>, DbError> {
     let row = sqlx::query(
         r#"SELECT r."maxOpenFixPullRequests",
                   (SELECT COUNT(*) FROM "AIAgentTaskPullRequest" pr
@@ -181,10 +181,21 @@ pub(crate) async fn pull_request_cap(
     let Some(row) = row else {
         return Ok(None);
     };
-    Ok(Some(open_pull_request_cap_allows(
+    let open: i64 = row.try_get("openCount").map_err(failed)?;
+    Ok(Some(OpenPullRequestCap::evaluate(
         row.try_get("maxOpenFixPullRequests").map_err(failed)?,
-        row.try_get("openCount").map_err(failed)?,
+        usize::try_from(open).unwrap_or(usize::MAX),
     )))
+}
+
+/// Whether the repository's cap lets one more AI pull request open; none when there is no such
+/// repository.
+pub(crate) async fn pull_request_cap(
+    pool: &PgPool,
+    repository_id: Uuid,
+) -> Result<Option<bool>, DbError> {
+    let cap = open_pull_request_cap(pool, repository_id).await?;
+    Ok(cap.map(|cap| cap.allowed))
 }
 
 /// The repository `repository_id` a fix OneUptime opens on its own works in, once Code's gate -

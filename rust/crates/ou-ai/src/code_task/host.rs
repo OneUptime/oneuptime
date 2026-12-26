@@ -20,6 +20,7 @@ use ou_code_host::github::app::GitHubApp;
 use ou_code_host::github::binding::bound_installation_id;
 use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
 use ou_code_host::hosts::types::CodeHostBranchNames;
+use ou_code_host::hosts::writes::CodeHostFileContent;
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{DbError, PgService};
 use parking_lot::Mutex;
@@ -28,6 +29,7 @@ use uuid::Uuid;
 
 use super::access::Repository;
 use crate::change_code::CodeToolRepository;
+use crate::code_changes::seen::git_blob_sha;
 use crate::code_fix::pull_request_opener::CodeHosts;
 
 /// How long a repository's list of files is kept (`TREE_CACHE_SECONDS`).
@@ -73,8 +75,23 @@ impl TreeCache {
 pub struct CodeFile {
     /// Its text.
     pub content: String,
+    /// Its version, by its git blob: as the host names it, or worked out from the text where
+    /// the host does not say.
+    pub blob_sha: String,
     /// What it was read at: the commit asked for, or the branch.
     pub reference: String,
+}
+
+impl CodeFile {
+    fn new(file: CodeHostFileContent, reference: &str) -> Self {
+        Self {
+            blob_sha: file
+                .blob_sha
+                .unwrap_or_else(|| git_blob_sha(&file.content, None)),
+            content: file.content,
+            reference: reference.to_string(),
+        }
+    }
 }
 
 /// Why a repository could not be read, for whoever runs the server: the person is told to try
@@ -263,13 +280,8 @@ impl RepositoryReaders {
     ) -> Result<Option<CodeFile>, String> {
         let mut reader = self.code_tool_reader(project_id, repository).await?;
         if let Some(sha) = commit_sha {
-            match reader.file_text(sha, path).await {
-                Ok(Some(content)) => {
-                    return Ok(Some(CodeFile {
-                        content,
-                        reference: sha.to_string(),
-                    }))
-                }
+            match reader.file_content(sha, path).await {
+                Ok(Some(file)) => return Ok(Some(CodeFile::new(file, sha))),
                 Ok(None) => {}
                 Err(why) => {
                     tracing::debug!(%why, "a file was not read at its commit; reading it on its branch");
@@ -277,13 +289,10 @@ impl RepositoryReaders {
             }
         }
         let read = reader
-            .file_text(branch, path)
+            .file_content(branch, path)
             .await
             .map_err(|why| format!("{path} of {} was not read: {why}", repository.full_name()))?;
-        Ok(read.map(|content| CodeFile {
-            content,
-            reference: branch.to_string(),
-        }))
+        Ok(read.map(|file| CodeFile::new(file, branch)))
     }
 
     async fn github_reader(
@@ -330,16 +339,17 @@ impl HostReader<'_> {
         }
     }
 
-    /// The text of the file at `path` on `reference`, a branch or a commit (`getFileContent`):
-    /// none when there is no such file, it is a folder, or it is binary.
-    pub(crate) async fn file_text(
+    /// The file at `path` on `reference`, a branch or a commit, with its version where the host
+    /// says it (`getFileContent`): none when there is no such file, it is a folder, or it is
+    /// binary.
+    pub(crate) async fn file_content(
         &mut self,
         reference: &str,
         path: &str,
-    ) -> Result<Option<String>, NotRead> {
+    ) -> Result<Option<CodeHostFileContent>, NotRead> {
         match &mut self.host {
-            Host::GitHub(reader) => reader.file_text(reference, path).await.map_err(not_read),
-            Host::Connection(api) => api.file_text(reference, path).await.map_err(not_read),
+            Host::GitHub(reader) => reader.file_content(reference, path).await.map_err(not_read),
+            Host::Connection(api) => api.file_content(reference, path).await.map_err(not_read),
         }
     }
 

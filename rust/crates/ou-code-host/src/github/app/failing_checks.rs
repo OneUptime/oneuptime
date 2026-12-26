@@ -380,10 +380,8 @@ impl GitHubApp {
         };
         let (token, reads_logs) = match token(FAILING_CHECKS_READ_PERMISSIONS).await {
             Ok(token) => (token, true),
-            Err(error @ (GitHubAppError::InstallationNotFound | GitHubAppError::Key(_))) => {
-                return Err(error)
-            }
             Err(GitHubAppError::Failed(_)) => (token(CHECK_RUNS_READ_PERMISSIONS).await?, false),
+            Err(error) => return Err(error),
         };
         let logs = reads_logs
             .then(|| {

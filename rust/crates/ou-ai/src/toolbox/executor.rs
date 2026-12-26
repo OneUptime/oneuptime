@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
-use crate::ask_ai::carried_records::CarriedRecords;
+use crate::code_changes::actions::{CommitCodeToBranch, OpenCodePullRequest};
 use crate::data_security_actions::data_security_action;
 use crate::record_actions::record_action;
 use crate::setup_actions::SetupAction;
@@ -72,8 +72,6 @@ pub struct PgClickHouseToolExecutor {
     pub(super) clickhouse: Option<Arc<dyn ClickHouseQueryClient>>,
     pub(super) caller: ToolCallerContext,
     pub(super) timeout: Duration,
-    /// The incidents and alerts a pull request it opens carries, which its record names.
-    pub(super) carried_records: CarriedRecords,
     /// What the tools that set things up create records with.
     pub(super) writer: Option<ToolRecordWriter>,
     /// The resources whose telemetry the person the tools run for may read, by telemetry
@@ -93,8 +91,6 @@ pub struct PgClickHouseToolExecutor {
     /// What searches/reads OneUptime documentation (`search_docs`, `read_docs`), when not the
     /// process-wide reader installed by `ou-app`.
     pub(super) docs_tool_reader: Option<Arc<dyn crate::docs_tool_reads::DocsToolReader>>,
-    /// What writes code changes/pull requests (`open_code_pull_request`, `commit_code_to_branch`).
-    pub(super) code_writer: Option<Arc<dyn CodeWriteBackend>>,
     /// When executing on behalf of a viewer, authorizes parent infrastructure resource lookups
     /// through `PgService` under the viewer's `InteractionProps`.
     pub(super) viewer_resource_access:
@@ -194,7 +190,6 @@ impl PgClickHouseToolExecutor {
             clickhouse,
             caller,
             timeout: TOOL_EXECUTION_TIMEOUT,
-            carried_records: CarriedRecords::default(),
             writer: None,
             telemetry_scopes: None,
             cloud_live_reader: None,
@@ -203,7 +198,6 @@ impl PgClickHouseToolExecutor {
             code_repositories: EVERY_CODE_REPOSITORY,
             code_commits: None,
             docs_tool_reader: None,
-            code_writer: None,
             viewer_resource_access: None,
             command_reach: None,
             live_reads: Arc::default(),
@@ -432,13 +426,6 @@ impl PgClickHouseToolExecutor {
         self
     }
 
-    /// Writes code commits and pull requests through `writer` rather than the server's.
-    #[must_use]
-    pub fn with_code_writer(mut self, writer: Arc<dyn CodeWriteBackend>) -> Self {
-        self.code_writer = Some(writer);
-        self
-    }
-
     /// Authorizes parent infrastructure resource reads for `query_resource_telemetry` as `props`.
     #[must_use]
     pub fn with_viewer_resource_access(
@@ -525,14 +512,6 @@ impl PgClickHouseToolExecutor {
         enterprise_features: Option<Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>>,
     ) -> Self {
         self.enterprise_features = enterprise_features;
-        self
-    }
-
-    /// A pull request it opens carries `records`: only people who may read each of them read
-    /// what OneUptime keeps of it.
-    #[must_use]
-    pub(crate) fn with_carried_records(mut self, records: CarriedRecords) -> Self {
-        self.carried_records = records;
         self
     }
 
@@ -688,8 +667,8 @@ impl PgClickHouseToolExecutor {
             return Some(self.run_setup_action(action, args).await);
         }
         Some(match tool_name {
-            "open_code_pull_request" => self.tool_open_code_pull_request(args).await,
-            "commit_code_to_branch" => self.tool_commit_code_to_branch(args).await,
+            "open_code_pull_request" => self.run_setup_action(&OpenCodePullRequest, args).await,
+            "commit_code_to_branch" => self.run_setup_action(&CommitCodeToBranch, args).await,
             "update_workflow" => {
                 self.run_setup_action(&crate::setup_actions::workflow_change::UpdateWorkflow, args)
                     .await
