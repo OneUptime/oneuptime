@@ -31,7 +31,7 @@ use ou_code_host::ci_status::{CodeHostCiSummary, FixPullRequestCiStatus};
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
-use ou_db_pg::{InteractionProps, PgService};
+use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::incident_feed::IncidentFeedEventType;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
@@ -420,43 +420,50 @@ impl FixPullRequestReads {
 
     /// A merged pull request's postmortem action items, done (`onPullRequestMerged`): the
     /// open ones its task was asked for, each only while it is still open - a person's close
-    /// in the meantime stands - with an entry on its incident's feed. Best effort: a failure
-    /// here is logged.
+    /// in the meantime stands - with an entry on its incident's feed. Each is done as by any
+    /// other change: the workflows that wait for one start, open postmortems show it, and the
+    /// audit log says that OneUptime did it. Best effort: a failure here is logged.
     async fn close_action_items_of(&self, ai_run_id: Uuid, pull_request_number: Option<i64>) {
-        let closed = sqlx::query(
-            r#"UPDATE "IncidentPostmortemActionItem" item
-               SET "status" = 'Done',
-                   "closedAt" = now(),
-                   "closedByUserId" = NULL,
-                   "version" = item."version" + 1,
-                   "updatedAt" = now()
-               FROM "AIRun" run
+        let open = sqlx::query(
+            r#"SELECT item."_id", item."projectId", item."incidentId", item."title"
+               FROM "IncidentPostmortemActionItem" item
+               JOIN "AIRun" run ON item."codeTaskId" = COALESCE(run."codeTaskId", run."_id")
                WHERE run."_id" = $1
                  AND run."deletedAt" IS NULL
-                 AND item."codeTaskId" = COALESCE(run."codeTaskId", run."_id")
                  AND item."status" = 'Open'
                  AND item."deletedAt" IS NULL
-               RETURNING item."projectId", item."incidentId", item."title""#,
+               ORDER BY item."createdAt", item."_id""#,
         )
         .bind(ai_run_id)
         .fetch_all(&self.pool)
         .await;
-        let closed = match closed {
-            Ok(closed) => closed,
+        let open = match open {
+            Ok(open) => open,
             Err(error) => {
                 tracing::error!(
-                    "Could not close the action items of the merged pull request of run {ai_run_id}: {error}"
+                    "Could not read the action items of the merged pull request of run {ai_run_id}: {error}"
                 );
                 return;
             }
         };
-        for item in closed {
-            let (Ok(project_id), Ok(incident_id)) = (
+        for item in open {
+            let (Ok(item_id), Ok(project_id), Ok(incident_id)) = (
+                item.try_get::<Uuid, _>("_id"),
                 item.try_get::<Uuid, _>("projectId"),
                 item.try_get::<Uuid, _>("incidentId"),
             ) else {
                 continue;
             };
+            match self.close_action_item(item_id).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    tracing::error!(
+                        "Could not close action item {item_id} of the merged pull request of run {ai_run_id}: {error}"
+                    );
+                    continue;
+                }
+            }
             let title: String = item.try_get("title").unwrap_or_default();
             let markdown = action_item_done_by_pull_request_markdown(&title, pull_request_number);
             let record = WorkspaceRecord::new(
@@ -475,6 +482,29 @@ impl FixPullRequestReads {
                 );
             }
         }
+    }
+
+    /// Closes one action item as done, by nobody, while it is still open; whether it was. Its
+    /// own hooks stay out: they would say on the feed that somebody did it.
+    async fn close_action_item(&self, item_id: Uuid) -> Result<bool, DbError> {
+        let Some(table) = ou_db_pg::metadata::find_table("IncidentPostmortemActionItem") else {
+            return Ok(false);
+        };
+        let open = Map::from_iter([
+            ("_id".to_string(), json!(item_id)),
+            ("status".to_string(), json!("Open")),
+        ]);
+        let done = Map::from_iter([
+            ("status".to_string(), json!("Done")),
+            ("closedAt".to_string(), json!(Utc::now().to_rfc3339())),
+            ("closedByUserId".to_string(), Value::Null),
+        ]);
+        let mut oneuptime = InteractionProps::root();
+        oneuptime.ignore_hooks = true;
+        let written = (self.db)
+            .update_one_by(table, open, done, &oneuptime)
+            .await?;
+        Ok(written > 0)
     }
 }
 
