@@ -36,7 +36,8 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const SECRET: &str = "detection-rules-test-encryption-secret-0123456789";
 
 /// The tables a run reads and writes, as the baseline makes them, on a database of the test's own.
-async fn fresh_clickhouse() -> TestResult<Option<(TestClickHouseDatabase, ClickHouseClient)>> {
+pub(crate) async fn fresh_clickhouse(
+) -> TestResult<Option<(TestClickHouseDatabase, ClickHouseClient)>> {
     Ok(fresh_clickhouse_tables(&["SecurityEventItemV1", "ThreatIntelIndicatorItemV1"]).await?)
 }
 
@@ -99,7 +100,7 @@ pub(crate) fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
 
 /// A failed sign-in, stored as ingest stores a security event: it happened at `time` and
 /// arrived at `arrived`.
-fn sign_in_event(
+pub(crate) fn sign_in_event(
     project_id: Uuid,
     user: &str,
     ip: &str,
@@ -138,7 +139,7 @@ fn sign_in_event(
     })
 }
 
-async fn store_events(ch: &ClickHouseClient, rows: &[Value]) -> TestResult {
+pub(crate) async fn store_events(ch: &ClickHouseClient, rows: &[Value]) -> TestResult {
     let mut body = String::new();
     for row in rows {
         body.push_str(&row.to_string());
@@ -1340,8 +1341,8 @@ async fn a_rule_that_begins_to_run_in_real_time_reads_what_arrived_before() -> T
     Ok(())
 }
 
-/// A job that fails before any rule is judged says so on every rule it was for; the next that
-/// works takes it back.
+/// A job that fails before any rule is judged says so on every rule it was for, and is tried
+/// again; the try that works takes it back.
 #[tokio::test]
 async fn a_real_time_job_that_fails_is_the_last_error_of_its_rules() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -1353,7 +1354,8 @@ async fn a_real_time_job_that_fails_is_the_last_error_of_its_rules() -> TestResu
         Arc::new(LocalCacheBackend::new(1024)),
     );
     let away = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
-    let worker = StoredJobs::new(&deps.clone().with_clickhouse(away)).await?;
+    let without = StoredJobs::new(&deps.clone().with_clickhouse(away)).await?;
+    let worker = StoredJobs::new(&deps.with_clickhouse(ch.clone())).await?;
     let first = save_real_time_rule(&pool, project, "First", 1).await?;
     let second = save_real_time_rule(&pool, project, "Second", 1).await?;
     let other =
@@ -1363,23 +1365,28 @@ async fn a_real_time_job_that_fails_is_the_last_error_of_its_rules() -> TestResu
     let write = [sign_in_event(project, "root", "203.0.113.7", now, now)];
     store_events(&ch, &write).await?;
     assert_eq!(real_time::screen(&pool, project, &write).await, 1);
-    let ends = worker.run(REAL_TIME_JOB).await?;
-    let [Err(failure)] = ends.as_slice() else {
-        return Err(format!("{ends:?}").into());
-    };
-    for rule in [first, second] {
-        let error = runs_of(&pool, rule).await?.last_error.unwrap_or_default();
-        assert!(
-            !error.is_empty() && failure.contains(&error),
-            "{error}: {failure}"
-        );
+    for _ in 0..2 {
+        let ended = without.run_next(REAL_TIME_JOB).await?;
+        let Some(Err(failure)) = &ended else {
+            return Err(format!("{ended:?}").into());
+        };
+        for rule in [first, second] {
+            let error = runs_of(&pool, rule).await?.last_error.unwrap_or_default();
+            assert!(
+                !error.is_empty() && failure.contains(&error),
+                "{error}: {failure}"
+            );
+        }
+        assert_eq!(runs_of(&pool, other).await?.last_error, None);
     }
-    assert_eq!(runs_of(&pool, other).await?.last_error, None);
+    let ends = worker.run(REAL_TIME_JOB).await?;
+    assert!(ends.len() == 1 && ends[0].is_ok(), "{ends:?}");
+    for rule in [first, second] {
+        assert_eq!(runs_of(&pool, rule).await?.last_error, None);
+        assert_eq!(findings_of(&ch, rule).await?.len(), 1);
+    }
 
     // So does one whose events this release cannot read, by the rules it can.
-    sqlx::query(r#"UPDATE "DetectionRule" SET "lastError" = NULL"#)
-        .execute(&pool)
-        .await?;
     PgJobQueue::new(pool.clone())
         .enqueue(&ou_jobs::EnqueueJob {
             max_attempts: 1,
@@ -1400,10 +1407,13 @@ async fn a_real_time_job_that_fails_is_the_last_error_of_its_rules() -> TestResu
     );
     assert_eq!(runs_of(&pool, second).await?.last_error, None);
 
-    let worker = StoredJobs::new(&deps.with_clickhouse(ch)).await?;
+    // The next write's events are judged all the same.
+    let write = [sign_in_event(project, "root", "203.0.113.8", now, now)];
+    store_events(&ch, &write).await?;
     real_time::screen(&pool, project, &write).await;
     assert!(worker.run(REAL_TIME_JOB).await?[0].is_ok());
     assert_eq!(runs_of(&pool, first).await?.last_error, None);
+    assert_eq!(findings_of(&ch, first).await?.len(), 2);
     Ok(())
 }
 

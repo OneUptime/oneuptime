@@ -11,6 +11,7 @@ mod evaluation;
 mod flows;
 mod group_naming;
 mod grouping;
+mod opened_issues;
 mod owners;
 mod partial_jobs_live;
 mod probe_scans;

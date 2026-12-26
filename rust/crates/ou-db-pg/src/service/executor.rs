@@ -151,6 +151,9 @@ pub struct InsertExecRequest {
     /// What the create is decided by in that transaction, before the row is written. The
     /// in-memory executor has no transaction, and leaves it at what the hooks counted.
     pub limits: Vec<Arc<dyn CreateLimit>>,
+    /// What else is written in that transaction, once the row is. The in-memory executor leaves
+    /// it.
+    pub writes: Vec<Arc<dyn WritesWithRecord>>,
 }
 
 /// What an insert wrote.
@@ -1162,15 +1165,23 @@ impl PgExecutor for SqlxPgExecutor {
         for update in &req.updates {
             updated.push(update_in(&mut tx, update).await?);
         }
-        if let Some(job) = req.job.clone() {
-            tx.run(move |conn| Box::pin(async move { job.queue_on(conn).await }))
-                .await
-                .map_err(database_error)?;
-        }
         let mut record = req.row.clone();
         if let Value::Object(mut filled_in) = row_json(&inserted)? {
             decode_bytea_row(req.table, &mut filled_in);
             record.extend(filled_in.into_iter().filter(|(_, value)| !value.is_null()));
+        }
+        for writes in &req.writes {
+            let (writes, new) = (Arc::clone(writes), record.clone());
+            tx.run(move |conn| {
+                Box::pin(async move { Ok(writes.write(conn, &PgRow::new(), &new).await) })
+            })
+            .await
+            .map_err(database_error)??;
+        }
+        if let Some(job) = req.job.clone() {
+            tx.run(move |conn| Box::pin(async move { job.queue_on(conn).await }))
+                .await
+                .map_err(database_error)?;
         }
         tx.commit().await.map_err(database_error)?;
         Ok(InsertExecResult {

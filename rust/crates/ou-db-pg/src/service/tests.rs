@@ -1877,6 +1877,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
             updates: vec![],
             job: None,
             limits: vec![],
+            writes: vec![],
         })
         .await
         .is_err());

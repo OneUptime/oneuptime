@@ -16,6 +16,19 @@ use chrono::{DateTime, Utc};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::collections::BTreeSet;
 
+/// A migration that runs in a transaction, and whose file is named after its time and its name.
+macro_rules! migration {
+    (timestamp: $timestamp:literal, name: $name:literal) => {
+        SqlMigration {
+            timestamp: $timestamp,
+            name: $name.to_string(),
+            sql: include_str!(concat!("../migrations/", $timestamp, "-", $name, ".sql"))
+                .to_string(),
+            non_transactional: false,
+        }
+    };
+}
+
 /// Ordered registry of PostgreSQL schema migrations owned by the Rust server
 /// and applied after the frozen baseline (`rust/crates/ou-db-pg/baseline/`).
 ///
@@ -32,83 +45,15 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: false,
         },
-        SqlMigration {
-            timestamp: 1_809_354_500_000,
-            name: "DatabaseServerDiscoverySourceAsNode".to_string(),
-            sql: include_str!(
-                "../migrations/1809354500000-DatabaseServerDiscoverySourceAsNode.sql"
-            )
-            .to_string(),
-            non_transactional: false,
-        },
-        SqlMigration {
-            timestamp: 1_809_355_000_000,
-            name: "NotificationRulesNameTheirSeverity".to_string(),
-            sql: include_str!("../migrations/1809355000000-NotificationRulesNameTheirSeverity.sql")
-                .to_string(),
-            non_transactional: false,
-        },
-        SqlMigration {
-            timestamp: 1_809_355_017_034,
-            name: "MarkPostmortemsWaitingForHiddenIncidents".to_string(),
-            sql: include_str!(
-                "../migrations/1809355017034-MarkPostmortemsWaitingForHiddenIncidents.sql"
-            )
-            .to_string(),
-            non_transactional: false,
-        },
-        SqlMigration {
-            timestamp: 1_809_355_100_000,
-            name: "OlderWebAuthnKeysSayNothingOfTheirPurpose".to_string(),
-            sql: include_str!(
-                "../migrations/1809355100000-OlderWebAuthnKeysSayNothingOfTheirPurpose.sql"
-            )
-            .to_string(),
-            non_transactional: false,
-        },
-        SqlMigration {
-            timestamp: 1_809_355_169_340,
-            name: "AddMonitorNoProbeCanCheckReason".to_string(),
-            sql: include_str!("../migrations/1809355169340-AddMonitorNoProbeCanCheckReason.sql")
-                .to_string(),
-            non_transactional: false,
-        },
-        SqlMigration {
-            timestamp: 1_809_355_300_000,
-            name: "JudgeWhatRealTimeDetectionRulesMissed".to_string(),
-            sql: include_str!(
-                "../migrations/1809355300000-JudgeWhatRealTimeDetectionRulesMissed.sql"
-            )
-            .to_string(),
-            non_transactional: false,
-        },
-        SqlMigration {
-            timestamp: 1_809_356_000_000,
-            name: "ChatAccountsAndWebhooksGetTheirRules".to_string(),
-            sql: include_str!(
-                "../migrations/1809356000000-ChatAccountsAndWebhooksGetTheirRules.sql"
-            )
-            .to_string(),
-            non_transactional: false,
-        },
-        SqlMigration {
-            timestamp: 1_809_356_948_000,
-            name: "MarkStatusPageSubscribersAddedByTeam".to_string(),
-            sql: include_str!(
-                "../migrations/1809356948000-MarkStatusPageSubscribersAddedByTeam.sql"
-            )
-            .to_string(),
-            non_transactional: false,
-        },
-        SqlMigration {
-            timestamp: 1_809_357_012_000,
-            name: "ReadUploadedCertificateEndDatesAgain".to_string(),
-            sql: include_str!(
-                "../migrations/1809357012000-ReadUploadedCertificateEndDatesAgain.sql"
-            )
-            .to_string(),
-            non_transactional: false,
-        },
+        migration!(timestamp: 1_809_354_500_000, name: "DatabaseServerDiscoverySourceAsNode"),
+        migration!(timestamp: 1_809_355_000_000, name: "NotificationRulesNameTheirSeverity"),
+        migration!(timestamp: 1_809_355_017_034, name: "MarkPostmortemsWaitingForHiddenIncidents"),
+        migration!(timestamp: 1_809_355_100_000, name: "OlderWebAuthnKeysSayNothingOfTheirPurpose"),
+        migration!(timestamp: 1_809_355_169_340, name: "AddMonitorNoProbeCanCheckReason"),
+        migration!(timestamp: 1_809_355_300_000, name: "JudgeWhatRealTimeDetectionRulesMissed"),
+        migration!(timestamp: 1_809_356_000_000, name: "ChatAccountsAndWebhooksGetTheirRules"),
+        migration!(timestamp: 1_809_356_948_000, name: "MarkStatusPageSubscribersAddedByTeam"),
+        migration!(timestamp: 1_809_357_012_000, name: "ReadUploadedCertificateEndDatesAgain"),
         SqlMigration {
             timestamp: 1_809_357_017_078,
             name: "NameTheSizeOfFilesSentWithForms".to_string(),
@@ -304,6 +249,12 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             name: "AddPlaybookWebhookSecrets".to_string(),
             sql: include_str!("../migrations/1809358440000-AddPlaybookWebhookSecrets.sql")
                 .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
+            timestamp: 1_809_358_450_000,
+            name: "AddMatchesToWriteAgain".to_string(),
+            sql: include_str!("../migrations/1809358450000-AddMatchesToWriteAgain.sql").to_string(),
             non_transactional: false,
         },
     ]

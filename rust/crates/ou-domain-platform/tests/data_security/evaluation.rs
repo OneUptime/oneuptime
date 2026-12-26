@@ -70,7 +70,7 @@ async fn a_public_store_of_card_numbers_opens_issues_a_case_an_alert_and_an_emai
     ])
     .await?;
     let now = at("2026-12-17T08:00:00Z");
-    let first = evaluate_project(&h.deps, h.project, now).await?;
+    let first = h.evaluate(now).await?;
     let issues = h.read(ISSUES).await?;
     assert_eq!(
         first,
@@ -197,9 +197,9 @@ async fn a_public_store_of_card_numbers_opens_issues_a_case_an_alert_and_an_emai
         texts(&timeline, "type"),
         [
             "IssueOpened",
+            "OwnersNotified",
             "SecurityCaseOpened",
-            "AlertRaised",
-            "OwnersNotified"
+            "AlertRaised"
         ]
     );
 
