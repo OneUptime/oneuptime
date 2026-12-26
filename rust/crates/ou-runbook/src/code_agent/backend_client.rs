@@ -151,6 +151,17 @@ impl fmt::Debug for CodeFixBackendClient {
     }
 }
 
+/// What OneUptime says of an ID and key as an AI agent's.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AiAgentCheckIn {
+    /// They are an AI agent's, which a project had before there were Runners.
+    Taken,
+    /// They are not, for this reason if it gave one.
+    Refused(Option<String>),
+    /// It did not say.
+    NoAnswer,
+}
+
 impl CodeFixBackendClient {
     /// Creates a new backend client pointing at `base_url`.
     pub fn new(
@@ -353,6 +364,25 @@ impl CodeFixBackendClient {
         self.post_endpoint_with_status(route, extra)
             .await
             .map_err(|(_, err)| err)
+    }
+
+    /// Asks whether the ID and key of this client are an AI agent's, and says that it is there
+    /// if they are (`alive`).
+    pub(crate) async fn check_in_as_ai_agent(&self) -> AiAgentCheckIn {
+        let Ok((status, bytes)) = self.post_for_bytes("/api/ai-agent/alive", json!({})).await
+        else {
+            return AiAgentCheckIn::NoAnswer;
+        };
+        let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        match status.as_u16() {
+            // A Runner's own ID and key do code fixes as well, and are taken here too.
+            200 if answer["agentKind"] == "Runner" => AiAgentCheckIn::Refused(None),
+            200 if answer.is_object() => AiAgentCheckIn::Taken,
+            400 | 401 | 403 => {
+                AiAgentCheckIn::Refused(answer["message"].as_str().map(str::to_string))
+            }
+            _ => AiAgentCheckIn::NoAnswer,
+        }
     }
 
     /// 1. `POST /api/ai-agent/alive`
