@@ -1369,7 +1369,7 @@ async fn a_fire_drill_takes_the_permission_to_read_its_monitor() -> TestResult {
             "You do not have permission to read monitors. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Monitor Admin, Monitor Member, Monitor Viewer, Read Monitor."
         );
     }
-    assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
+    assert_eq!(w.runs_started().await?, 0);
     Ok(())
 }
 
@@ -1424,7 +1424,7 @@ async fn a_fire_drill_starts_for_a_failure_named_as_node_reads_it() -> TestResul
         message_of(&body),
         "This monitor's criteria or on-call rules changed since the fire drill was opened, so nothing was paged. Open the fire drill again to see what it pages now."
     );
-    assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
+    assert_eq!(w.runs_started().await?, 0);
 
     // The key and the monitor's id trimmed.
     let monitor = format!(" {} ", MONITOR.to_uppercase());

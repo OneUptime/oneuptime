@@ -875,13 +875,6 @@ impl OnCallStore for PgOnCallStore {
         self.get_execution_log_impl(execution_log_id).await
     }
 
-    async fn list_execution_logs(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<ExecutionLogRecord>, DomainError> {
-        self.list_execution_logs_impl(project_id).await
-    }
-
     async fn upsert_execution_log(&self, log: ExecutionLogRecord) -> Result<(), DomainError> {
         self.upsert_execution_log_impl(log, None).await
     }
@@ -990,11 +983,11 @@ impl OnCallStore for PgOnCallStore {
         self.get_user_on_call_log_impl(id).await
     }
 
-    async fn list_user_on_call_logs(
+    async fn list_pages_of_run(
         &self,
-        project_id: &str,
+        execution_log_id: &str,
     ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
-        self.list_user_on_call_logs_impl(project_id).await
+        self.list_pages_of_run_impl(execution_log_id).await
     }
 
     async fn list_pages_of_person(
@@ -1027,11 +1020,11 @@ impl OnCallStore for PgOnCallStore {
         self.get_user_on_call_log_timeline_impl(id).await
     }
 
-    async fn list_user_on_call_log_timelines(
+    async fn list_notifications_of_run(
         &self,
-        project_id: &str,
+        execution_log_id: &str,
     ) -> Result<Vec<UserOnCallLogTimelineRecord>, DomainError> {
-        self.list_user_on_call_log_timelines_impl(project_id).await
+        self.list_notifications_of_run_impl(execution_log_id).await
     }
 
     async fn upsert_user_on_call_log_timeline(
@@ -1197,6 +1190,17 @@ impl OnCallStore for PgOnCallStore {
             goes_on_until_answered,
         )
         .await
+    }
+
+    async fn was_triggered_record_taken_since(
+        &self,
+        project_id: &str,
+        record_kind: TriggeredRecordKind,
+        record_id: &str,
+        since: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        self.was_triggered_record_taken_since_impl(project_id, record_kind, record_id, since)
+            .await
     }
 
     async fn read_acknowledger(
