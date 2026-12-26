@@ -4,7 +4,7 @@
 
 use crate::support::{
     backend_on, booted, config, drive, eventually, queue_db, quick, runtime_hearing_on,
-    runtime_in_memory, runtime_on, schedule, Probe, TestResult, WITHIN,
+    runtime_in_memory, runtime_on, schedule, Fallible, Probe, TestResult, WITHIN,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_jobs::{EnqueueJob, PgJobQueue};
@@ -15,6 +15,7 @@ use ou_workers::cron::{
     CronOptions, FnJobHandler, HandlerError, WorkerJobContext, WorkerJobHandler,
 };
 use ou_workers::driver::STALLED_TOO_OFTEN;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::owner_dispatch::InMemoryOwnerProbeRunner;
 use ou_workers::queues::{QueueName, QueueRetention};
 use ou_workers::{
@@ -24,6 +25,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1153,52 +1155,71 @@ async fn a_job_with_the_only_connection_goes_on_while_its_lease_is_renewed() -> 
 #[tokio::test]
 async fn non_cron_job_is_cancelled_on_lease_loss_and_skips_ack() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
-    let runtime = runtime_on(&pool, config("worker-lease-a", &[]));
-    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let ended_with = loses_its_lease(&pool, Duration::from_secs(30), false).await?;
+    assert!(
+        matches!(ended_with, Some(DeadlineReason::LeaseLost(_))),
+        "{ended_with:?}"
+    );
+    Ok(())
+}
 
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
-    let started_tx = Arc::new(Mutex::new(Some(started_tx)));
-    let captured_deadline: Arc<Mutex<Option<ou_workers::execution::JobDeadline>>> =
-        Arc::new(Mutex::new(None));
-    let captured_deadline_cb = Arc::clone(&captured_deadline);
-    let dropped_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let dropped_flag_cb = Arc::clone(&dropped_flag);
+/// So is one that goes on past its time limit, although its deadline ended with that before.
+#[tokio::test]
+async fn a_job_past_its_time_limit_is_cancelled_on_lease_loss_too() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let ended_with = loses_its_lease(&pool, Duration::from_millis(200), true).await?;
+    assert!(
+        matches!(ended_with, Some(DeadlineReason::Timeout(_))),
+        "{ended_with:?}"
+    );
+    Ok(())
+}
 
-    struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
+/// Runs a job of `limit` until another worker takes its lease, once its time is up when it is
+/// `past_its_limit`, and checks that the job is dropped and its row left alone. What its deadline
+/// ended with.
+async fn loses_its_lease(
+    pool: &PgPool,
+    limit: Duration,
+    past_its_limit: bool,
+) -> Fallible<Option<DeadlineReason>> {
+    struct DropFlag(Arc<AtomicBool>);
     impl Drop for DropFlag {
         fn drop(&mut self) {
-            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.0.store(true, Ordering::SeqCst);
         }
     }
 
+    let runtime = runtime_on(pool, config("worker-lease-a", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let captured_deadline: Arc<Mutex<Option<JobDeadline>>> = Arc::new(Mutex::new(None));
+    let captured_deadline_cb = Arc::clone(&captured_deadline);
+    let dropped_flag = Arc::new(AtomicBool::new(false));
+    let dropped_flag_cb = Arc::clone(&dropped_flag);
     let handler: Arc<dyn WorkerJobHandler> = FnJobHandler::new("Test:LeaseLost", move |ctx| {
-        let started_tx = Arc::clone(&started_tx);
         let captured_deadline_cb = Arc::clone(&captured_deadline_cb);
-        let dropped_flag_cb = Arc::clone(&dropped_flag_cb);
+        let drop_guard = DropFlag(Arc::clone(&dropped_flag_cb));
         async move {
-            let _drop_guard = DropFlag(dropped_flag_cb);
+            let _drop_guard = drop_guard;
             *captured_deadline_cb.lock() = Some(ctx.deadline.clone());
-            if let Some(tx) = started_tx.lock().take() {
-                let _ = tx.send(());
-            }
             std::future::pending::<()>().await;
             Ok(())
         }
     });
+    let limit_ms = u64::try_from(limit.as_millis())?;
     runtime
         .dictionary()
-        .register_handler("Test:LeaseLost", Some(30_000), handler);
+        .register_handler("Test:LeaseLost", Some(limit_ms), handler);
 
-    let id = queue_job(&pool, "Test:LeaseLost", 1).await?;
-
+    let id = queue_job(pool, "Test:LeaseLost", 1).await?;
     let mut settings = quick();
     settings.lock_duration = Some(Duration::from_millis(600));
     let driving = drive(&runtime, settings);
-
-    // Wait until the handler is actively running on worker-lease-a.
-    tokio::time::timeout(Duration::from_secs(5), started_rx)
-        .await
-        .map_err(|_| "handler never started")??;
+    eventually("start", Duration::from_secs(10), || async {
+        let deadline = captured_deadline.lock().clone();
+        Ok(deadline.is_some_and(|deadline| deadline.has_passed() == past_its_limit))
+    })
+    .await?;
 
     // Simulate another worker taking over the lease while worker-lease-a is still running.
     sqlx::query(
@@ -1207,22 +1228,15 @@ async fn non_cron_job_is_cancelled_on_lease_loss_and_skips_ack() -> TestResult {
            WHERE "id" = $1"#,
     )
     .bind(id)
-    .execute(&pool)
+    .execute(pool)
     .await?;
 
-    // Next renewal tick (~200ms) detects lease loss, ends the deadline with LeaseLost,
-    // and cancels (drops) the running non-cron handler future immediately.
+    // Next renewal tick (~200ms) detects lease loss, and cancels (drops) the running non-cron
+    // handler future immediately.
     eventually(
         "cancel handler on lease loss",
         Duration::from_secs(5),
-        || async {
-            let reason = captured_deadline.lock().as_ref().and_then(|d| d.reason());
-            Ok(dropped_flag.load(std::sync::atomic::Ordering::SeqCst)
-                && matches!(
-                    reason,
-                    Some(ou_workers::execution::DeadlineReason::LeaseLost(_))
-                ))
-        },
+        || async { Ok(dropped_flag.load(Ordering::SeqCst)) },
     )
     .await?;
 
@@ -1230,7 +1244,7 @@ async fn non_cron_job_is_cancelled_on_lease_loss_and_skips_ack() -> TestResult {
     tokio::time::sleep(Duration::from_millis(250)).await;
     let row = sqlx::query(r#"SELECT "status", "locked_by" FROM "ou_jobs" WHERE "id" = $1"#)
         .bind(id)
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await?;
     assert_eq!(row.try_get::<String, _>("status")?, "running");
     assert_eq!(
@@ -1239,5 +1253,72 @@ async fn non_cron_job_is_cancelled_on_lease_loss_and_skips_ack() -> TestResult {
     );
 
     driving.stop(Duration::from_secs(10)).await?;
+    let ended_with = captured_deadline
+        .lock()
+        .as_ref()
+        .and_then(JobDeadline::reason);
+    Ok(ended_with)
+}
+
+/// A job queued once hears that its time is up. One that stops then has succeeded; one that goes on
+/// is cut off once the grace is over, and has failed.
+#[tokio::test]
+async fn a_job_queued_once_hears_that_its_time_is_up() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let mut config = config("worker-a", &[]);
+    config.cron_lock.grace_duration = Duration::from_millis(300);
+    let runtime = runtime_on(&pool, config);
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let mut queued = Vec::new();
+    for (name, stops) in [("Test:Stops", true), ("Test:GoesOn", false)] {
+        let heard = Arc::clone(&heard);
+        let handler: Arc<dyn WorkerJobHandler> = FnJobHandler::new(name, move |ctx| {
+            let heard = Arc::clone(&heard);
+            async move {
+                ctx.deadline.cancelled().await;
+                heard.lock().push((name, ctx.deadline.reason()));
+                if !stops {
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            }
+        });
+        runtime
+            .dictionary()
+            .register_handler(name, Some(200), handler);
+        queued.push(queue_job(&pool, name, 1).await?);
+    }
+    let [stops, goes_on] = queued.as_slice() else {
+        return Err("two jobs were queued".into());
+    };
+    let driving = drive(&runtime, quick());
+    eventually("end both", WITHIN, || async {
+        Ok(job_row(&pool, *stops).await?.0 == "completed"
+            && job_row(&pool, *goes_on).await?.0 == "dead_letter")
+    })
+    .await?;
+    driving.stop(WITHIN).await?;
+
+    let mut heard = std::mem::take(&mut *heard.lock());
+    heard.sort_by_key(|(name, _)| *name);
+    let time_is_up = |name: &str| {
+        let words = format!("{name} ran out of its time limit and stopped.");
+        Some(DeadlineReason::Timeout(words))
+    };
+    assert_eq!(
+        heard,
+        [
+            ("Test:GoesOn", time_is_up("Test:GoesOn")),
+            ("Test:Stops", time_is_up("Test:Stops")),
+        ]
+    );
+    let error: String = sqlx::query_scalar(
+        r#"SELECT "last_error" FROM "ou_job_dead_letters" WHERE "original_job_id" = $1"#,
+    )
+    .bind(goes_on)
+    .fetch_one(&pool)
+    .await?;
+    assert!(error.contains("Test:GoesOn timed out"), "{error}");
     Ok(())
 }
