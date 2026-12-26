@@ -47,6 +47,7 @@ ou-resource-policy.workspace = true
 ou-markdown.workspace = true
 ou-runtime.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-network-events.workspace = true
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-schema-ir.workspace = true
 ou-security.workspace = true
