@@ -36,6 +36,7 @@ use ou_workers::executors::owner_notifications::{
     DeliveryRowParams, OwnerDeliveryOutcome, Settled,
 };
 use ou_workers::executors::support::{failed, ExecutorDeps};
+use ou_workers::owner_words::PUSH_REQUIRE_INTERACTION_VAR;
 use ou_workers::queues::QueueName;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
@@ -245,6 +246,7 @@ pub fn breach_request(
     if recipient.is_owner {
         set("isOwner", "true".to_string());
     }
+    vars.insert(PUSH_REQUIRE_INTERACTION_VAR.to_string(), Value::Bool(true));
 
     let number_part = if number_text.is_empty() {
         String::new()
@@ -609,6 +611,8 @@ mod tests {
         assert_eq!(vars["currentStateColor"], "#facc15");
         assert_ne!(vars["currentStateTextColor"], "#facc15");
         assert_eq!(vars["isOwner"], "true");
+        // A browser keeps it on the screen until it is closed.
+        assert_eq!(vars[PUSH_REQUIRE_INTERACTION_VAR], true);
         let whatsapp = request.whatsapp;
         assert_eq!(
             whatsapp.as_ref().map(|w| w.template_key.as_str()),

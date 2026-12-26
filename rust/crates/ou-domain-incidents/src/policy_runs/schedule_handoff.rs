@@ -35,6 +35,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
+use ou_workers::owner_words::PUSH_REQUIRE_INTERACTION_VAR;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, UserWhatsAppPayload,
@@ -842,6 +843,10 @@ fn handoff_request(
     if notice == HandoffNotice::Next && !shift.cover_link.is_empty() {
         set("getCoverLink", shift.cover_link.clone());
     }
+    // A browser keeps it on the screen until whoever is on call now has seen it.
+    if notice == HandoffNotice::Started {
+        vars.insert(PUSH_REQUIRE_INTERACTION_VAR.to_string(), Value::Bool(true));
+    }
 
     let whatsapp = build_whatsapp_template_message(
         whatsapp_id,
@@ -1150,6 +1155,38 @@ mod tests {
         );
         // Only rules that page the next person: nobody to tell.
         assert!(group_handoff_policies(&[attachment((payments, "P"), &first, true)]).is_empty());
+    }
+
+    /// What says that a shift began stays on the screen of a browser until it is closed.
+    #[test]
+    fn only_a_shift_that_begins_stays_on_the_screen() {
+        let policy = HandoffPolicy {
+            project_id: Uuid::nil(),
+            policy_id: Uuid::nil(),
+            policy_name: "Payments".to_string(),
+            schedule_name: "Primary".to_string(),
+            schedule_timezone: None,
+            rules: vec![rule("First", Some(1))],
+        };
+        let reader = TimeReader {
+            timezone: None,
+            clock_format: None,
+        };
+        let shift = NoticeShift {
+            starts_at: None,
+            ends_at: None,
+            turn_ends_at: None,
+            cover_link: String::new(),
+        };
+        let stays = |notice| {
+            let user = Uuid::nil();
+            let request = handoff_request(notice, &policy, user, user, &reader, &shift, "");
+            let vars = request.email_envelope.vars;
+            vars.get(PUSH_REQUIRE_INTERACTION_VAR) == Some(&Value::Bool(true))
+        };
+        assert!(stays(HandoffNotice::Started));
+        assert!(!stays(HandoffNotice::Ended));
+        assert!(!stays(HandoffNotice::Next));
     }
 
     #[test]

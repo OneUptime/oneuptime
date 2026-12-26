@@ -29,6 +29,7 @@ use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::owner_notifications::resolve_project_owner_user_ids;
 use ou_workers::executors::support::failed;
 use ou_workers::node_dates::{dates_in_timezones, prefers_twelve_hour};
+use ou_workers::owner_words::PUSH_REQUIRE_INTERACTION_VAR;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
@@ -351,6 +352,8 @@ pub fn notice_request(
     );
     if facts.step == TokenExpiryStage::LastDay {
         vars.insert("isLastDay".to_string(), json!("true"));
+        // A browser keeps it on the screen until it is closed.
+        vars.insert(PUSH_REQUIRE_INTERACTION_VAR.to_string(), json!(true));
     }
     if recipient.is_owner {
         vars.insert("isOwner".to_string(), json!("true"));
@@ -1407,6 +1410,7 @@ mod tests {
         );
         assert_eq!(var(&request, "isOwner"), Some(&json!("true")));
         assert_eq!(var(&request, "isLastDay"), None);
+        assert_eq!(var(&request, PUSH_REQUIRE_INTERACTION_VAR), None);
         assert_eq!(
             var(&request, "expiresAt"),
             Some(&json!("Dec 15, 2026, 09:00 CET"))
@@ -1425,6 +1429,8 @@ mod tests {
             "[XCP-ng] The Xen Orchestra API token of Paris XO expires within a day"
         );
         assert_eq!(var(&request, "isLastDay"), Some(&json!("true")));
+        let stays = var(&request, PUSH_REQUIRE_INTERACTION_VAR);
+        assert_eq!(stays, Some(&json!(true)));
         assert_eq!(var(&request, "isOwner"), None);
         assert_eq!(var(&request, "morePoolsLabel"), Some(&json!("")));
         // No zone set: the text in UTC on the 12-hour clock, the email in the six zones.

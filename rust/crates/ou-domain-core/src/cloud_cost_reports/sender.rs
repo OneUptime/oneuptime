@@ -27,6 +27,7 @@ use ou_db_pg::{InteractionProps, PermissionScope};
 use ou_i18n::ServerTranslator;
 use ou_model_hooks::cloud_cost_report::{holds_any_of, is_project_member, may_send_outside};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
+use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_channel_posts::{ChannelResult, NoTeam};
@@ -34,6 +35,7 @@ use ou_workers::begun_notices::BegunNotice;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::BrandingSource;
 use ou_workers::executors::workspace_summaries::workspace_bot_posts_of;
+use ou_workers::owner_words::PUSH_TAG_VAR;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
@@ -786,22 +788,7 @@ impl ReportSender {
             envelope,
             attachments,
         } = report_email(content, &text, &translator, &why);
-        let request = SendUserNotificationRequest {
-            project_id,
-            user_id,
-            event_type: CLOUD_COST_REPORT_EVENT.to_string(),
-            channels: NotificationChannelsScope::All,
-            email_envelope: envelope,
-            sms_message: build_notification_sms(&format!("{} {}", text.short_text, text.costs_url)),
-            call_message: text.short_text.clone(),
-            push_title: text.title.clone(),
-            push_body: text.short_text.clone(),
-            push_url: Some(text.costs_url.clone()),
-            whatsapp: None,
-            telegram_html: None,
-            workspace_markdown: None,
-            about: NotificationAbout::default(),
-        };
+        let request = report_notice(&report.id, (project_id, user_id), &text, envelope);
         self.notifications
             .send_user_notification_with_attachments(&request, &attachments)
             .await
@@ -985,8 +972,38 @@ fn person_of(row: &sqlx::postgres::PgRow) -> Result<Person, sqlx::Error> {
     })
 }
 
+/// What `person`, a project and a user, is told of the report `report_id`: its `email`, and
+/// `text` by their other methods.
+fn report_notice(
+    report_id: &str,
+    person: (Uuid, Uuid),
+    text: &ReportText,
+    mut email: EmailEnvelope,
+) -> SendUserNotificationRequest {
+    // In a browser, the next report takes the place of this one, and of no other.
+    let tag = json!(format!("cloud-cost-report-{report_id}"));
+    email.vars.insert(PUSH_TAG_VAR.to_string(), tag);
+    SendUserNotificationRequest {
+        project_id: person.0,
+        user_id: person.1,
+        event_type: CLOUD_COST_REPORT_EVENT.to_string(),
+        channels: NotificationChannelsScope::All,
+        email_envelope: email,
+        sms_message: build_notification_sms(&format!("{} {}", text.short_text, text.costs_url)),
+        call_message: text.short_text.clone(),
+        push_title: text.title.clone(),
+        push_body: text.short_text.clone(),
+        push_url: Some(text.costs_url.clone()),
+        whatsapp: None,
+        telegram_html: None,
+        workspace_markdown: None,
+        about: NotificationAbout::default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::words::tests::written;
     use super::*;
     use ou_cache::LocalCacheBackend;
     use ou_db_pg::{PgService, UserPermission, UserTenantAccessPermission};
@@ -1032,6 +1049,19 @@ mod tests {
             access_key(&viewer("u1"), "p1"),
             access_key(&props_with(vec![row("ProjectAdmin", None)], "u1"), "p1")
         );
+    }
+
+    /// A browser puts a notification in the place of the last one with the same tag.
+    #[test]
+    fn a_report_takes_the_place_only_of_the_same_report_in_a_browser() {
+        let text = written(Vec::new(), "en");
+        let tag_of = |report: &str| {
+            let person = (Uuid::nil(), Uuid::nil());
+            let notice = report_notice(report, person, &text, EmailEnvelope::default());
+            notice.email_envelope.vars.get(PUSH_TAG_VAR).cloned()
+        };
+        assert_eq!(tag_of("rep-1"), Some(json!("cloud-cost-report-rep-1")));
+        assert_ne!(tag_of("rep-1"), tag_of("rep-2"));
     }
 
     #[test]
