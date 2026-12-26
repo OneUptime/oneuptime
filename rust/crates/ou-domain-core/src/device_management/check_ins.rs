@@ -1,8 +1,8 @@
 //! How long since each device checked in, and how its battery, storage and security patch are,
 //! as metrics (Node's `ManagedDeviceCheckIn` and `ManagedDeviceCheckInMetrics`): one reading
 //! of each a device in service at every read of its connection, which its monitors and charts
-//! read. A device that is a host telemetry reports is told apart, so the two are one on a
-//! page.
+//! read. They are the readings of the device's item in Inventory. A device whose item is a host
+//! that telemetry reports is told apart: it alerts as that host.
 
 use super::device::{iso, status_of, Platform, Provider, Status};
 use super::identity::{canonical, shared_names, unique_host_name, unique_name};
@@ -17,7 +17,7 @@ use ou_workers::executors::telemetry::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// The kind of record the metrics are of (`ServiceType.DeviceManagementConnection`).
@@ -82,6 +82,7 @@ pub(crate) fn is_connection_metric(name: &str) -> bool {
 /// What a read found of a device (`ManagedDeviceCheckInReading`).
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Reading {
+    device: Uuid,
     name: String,
     host_name: String,
     alias: String,
@@ -157,6 +158,7 @@ fn readings_of(provider: Provider, devices: &[StoredDevice], as_of: DateTime<Utc
                 .filter(|level| (1..=100).contains(level));
             let patch = device.text("securityPatchLevel").trim();
             Some(Reading {
+                device: device.id,
                 name: unique_name(device, &shared),
                 host_name,
                 alias: device.text("alias").trim().to_string(),
@@ -256,6 +258,38 @@ fn values_of(reading: &Reading) -> Vec<(Metric, f64, ExtraAttributes)> {
     values
 }
 
+/// The item of Inventory that a device is: its key, and its host as telemetry names it. A device
+/// may have joined it by its serial number, and then has another name at its device manager.
+struct HostItem {
+    entity_key: String,
+    host_name: Option<String>,
+}
+
+/// The items that the devices of a connection are, by device.
+async fn items_of(pool: &PgPool, owner: Owner) -> Result<HashMap<Uuid, HostItem>, sqlx::Error> {
+    let items: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT d."_id", i."entityKey",
+             NULLIF(lower(btrim(i."identifyingAttributes" ->> 'host.name')), '')
+           FROM "ManagedDevice" AS d
+           JOIN "InventoryItem" AS i ON i."_id" = d."inventoryItemId" AND i."deletedAt" IS NULL
+           WHERE d."projectId" = $1 AND d."connectionId" = $2 AND d."deletedAt" IS NULL"#,
+    )
+    .bind(owner.project_id)
+    .bind(owner.connection_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(items
+        .into_iter()
+        .map(|(device, entity_key, host_name)| {
+            let item = HostItem {
+                entity_key,
+                host_name,
+            };
+            (device, item)
+        })
+        .collect())
+}
+
 /// `loadHostNames`: which of the names are hosts telemetry reports.
 async fn reported_hosts(
     pool: &PgPool,
@@ -330,7 +364,8 @@ async fn store(
 }
 
 /// `ManagedDeviceCheckInMetrics.record`: the devices' readings as of `as_of`, up to when the
-/// service's check-ins are known.
+/// service's check-ins are known. A read records its devices' hosts first
+/// ([`super::hosts::record_hosts`]).
 pub async fn record_check_ins(
     pool: &PgPool,
     clickhouse: &ClickHouseClient,
@@ -339,9 +374,20 @@ pub async fn record_check_ins(
     devices: &[StoredDevice],
     as_of: DateTime<Utc>,
 ) -> Result<usize, String> {
-    let readings = readings_of(provider, devices, as_of);
+    let mut readings = readings_of(provider, devices, as_of);
     if readings.is_empty() {
         return Ok(0);
+    }
+    let items = items_of(pool, owner)
+        .await
+        .map_err(|error| error.to_string())?;
+    for reading in &mut readings {
+        if let Some(name) = items
+            .get(&reading.device)
+            .and_then(|item| item.host_name.as_ref())
+        {
+            reading.host_name.clone_from(name);
+        }
     }
     let names: Vec<String> = readings
         .iter()
@@ -358,7 +404,10 @@ pub async fn record_check_ins(
     let mut metrics: Vec<Metric> = Vec::new();
     for reading in &readings {
         let is_host = hosts.contains(&reading.host_name);
-        let key = key_for_host(&project, &reading.host_name);
+        let key = match items.get(&reading.device) {
+            Some(item) => item.entity_key.clone(),
+            None => key_for_host(&project, &reading.host_name),
+        };
         for (metric, value, more) in values_of(reading) {
             let mut attributes = attributes_of(owner, provider, reading, is_host);
             attributes.extend(
