@@ -185,7 +185,7 @@ impl PgMonitorEvaluator {
                 now,
             })
             .await;
-        let series = self.series_with(&measured);
+        let series = self.series_with(&measured, now);
 
         let started = Instant::now();
         let configured_dest = configured_destination_of_step(step);
@@ -892,10 +892,16 @@ impl PgMonitorEvaluator {
         points
     }
 
-    /// The series that the criteria of a check read, with what the check measured in them.
-    fn series_with<'a>(&'a self, measured: &'a [MonitorMetricPoint]) -> Option<WithThisCheck<'a>> {
+    /// The series that the criteria of a check made at `now` read, with what the check measured
+    /// in them.
+    fn series_with<'a>(
+        &'a self,
+        measured: &'a [MonitorMetricPoint],
+        now: DateTime<Utc>,
+    ) -> Option<WithThisCheck<'a>> {
         let kept = self.series_reader.as_deref()?;
-        Some(WithThisCheck::new(kept, measured))
+        let coverage = self.receiving_coverage.as_ref();
+        Some(WithThisCheck::new(kept, measured).when_stored(coverage, now))
     }
 
     /// Keeps a request that came: when it did, and what it said as the monitor's latest. One that
@@ -1055,7 +1061,7 @@ impl PgMonitorEvaluator {
             criteria_in_effect = self.with_silent_series(criteria_in_effect, &of).await?;
         }
         let probe_id = id_in(response, "probeId");
-        let series = self.series_with(measured);
+        let series = self.series_with(measured, now);
         let async_ctx = AsyncJudgeContext {
             monitor: JudgedMonitor {
                 monitor_type: &monitor.identity.monitor_type,

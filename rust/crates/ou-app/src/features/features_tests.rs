@@ -10,7 +10,7 @@ use ou_ai::store::memory::{InMemoryAiStore, InMemoryProject};
 use ou_ai::store::LlmProviderRecord;
 use ou_ai::usage::AiUsage;
 use ou_ai::{AiService, LlmType, ProjectLlm};
-use ou_db_ch::ClickHouseClient;
+use ou_db_ch::{ClickHouseClient, WalConfig};
 use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
 use ou_domain_platform::security_data_arrivals::SecurityDataArrivals;
@@ -20,6 +20,7 @@ use ou_notifications::voice_sms::{
     AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyProviderKind,
 };
 use ou_runbook::{AiStepExecutionContext, RunbookStep, WorkerStepExecutor};
+use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -666,6 +667,27 @@ async fn what_is_written_behind_is_written_before_the_server_stops(
         .fetch_all(&pool)
         .await?;
     assert_eq!(queued, ["Telemetry:WriteRowsOfStoppedServer"]);
+    Ok(())
+}
+
+/// #18654: telemetry that a server leaves in its log as it stops waits to be stored, and the
+/// servers that go on know of it.
+#[tokio::test]
+async fn a_server_that_stops_tells_what_it_leaves_in_its_log(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    crate::test_logged();
+    let (_postgres, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let dir = tempfile::tempdir()?;
+    let config = WalBatcherConfig::new(WalConfig::new(dir.path()));
+    let writer = Arc::new(WalBatchWriter::open(config)?);
+    let rows = vec![("LogItemV3".to_string(), b"{}\n".to_vec(), 1)];
+    writer.commit_request_batches(rows).await?;
+    let mut handles = BackgroundHandles::default();
+    handles.log_telling = Some(Telling::of_log(pool.clone(), writer, false));
+    drain_handles(&Mutex::new(handles), Duration::from_secs(30)).await;
+    let told = r#"SELECT count(*) FROM "ou_waiting_telemetry" WHERE "kind" = 'telemetry'"#;
+    let told: i64 = sqlx::query_scalar(told).fetch_one(&pool).await?;
+    assert_eq!(told, 1);
     Ok(())
 }
 

@@ -8,7 +8,7 @@ Elk OneUptime-proces dat gegevens binnenkrijgt, legt elke 30 seconden vast dat h
 
 - Geen ontvangst: geen enkel proces heeft langer dan 90 seconden iets vastgelegd. OneUptime was gestopt, werd herstart of geüpgraded, of kon een van zijn databases niet bereiken.
 - Opnieuw verbinden: de eerste 2 minuten nadat OneUptime weer ontvangt, terwijl agents opnieuw verbinden en versturen wat ze hebben bewaard.
-- Inhalen: zolang de wachtrij met nog te verwerken gegevens meer dan een minuut achterloopt, de tijd sinds de oudste gegevens die er nog in wachten.
+- Inhalen: zolang de wachtrij met nog te verwerken gegevens meer dan een minuut achterloopt, de tijd sinds de oudste gegevens die er nog in wachten. Voor monitoren die telemetrie lezen, tellen gegevens die nog moeten worden opgeslagen op dezelfde manier, op welke server ze ook wachten.
 
 ```mermaid title="Tijd die OneUptime buiten beschouwing laat"
 flowchart TB
@@ -32,7 +32,8 @@ Een herstart die korter duurt dan 90 seconden is geen onderbreking: collectors s
 | --- | --- |
 | Server- / VM-monitoren | Het filter **Is online** telt alleen de minuten waarin OneUptime ontving: standaard is een server offline na 3 minuten stilte die OneUptime had kunnen horen. |
 | Monitoren voor inkomende verzoeken en inkomende e-mail | **Ontvangen in minuten** en **Niet ontvangen in minuten** tellen alleen de minuten waarin OneUptime ontving. Wanneer zo'n criterium is vervuld, vermeldt de reden hoeveel van die minuten buiten beschouwing bleven. |
-| Host-, Kubernetes-, Docker-, metriek-, log- en trace-monitoren en de andere monitoren die telemetrie lezen | Een controle waarvan het venster tijd zonder ontvangst bevat, wacht tot die tijd het venster heeft verlaten, en nooit langer dan 15 minuten nadat die eindigde. Tot dan verandert er niets: geen statuswijziging, en geen incident of waarschuwing wordt geopend of opgelost. Zolang de wachtrij achterloopt, leest een controle tot waar de wachtrij is in plaats van tot nu. |
+| Host-, Kubernetes-, Docker-, metriek-, log- en trace-monitoren en de andere monitoren die telemetrie lezen | Een controle waarvan het venster tijd zonder ontvangst bevat, wacht tot die tijd het venster heeft verlaten, en nooit langer dan 15 minuten nadat die eindigde. Tot dan verandert er niets: geen statuswijziging, en geen incident of waarschuwing wordt geopend of opgelost. Zolang OneUptime achterloopt, leest een controle tot de oudste gegevens die nog wachten in plaats van tot nu. |
+| Filters met **Evalueer deze criteria over een bepaalde periode** | Wachten de resultaten van eerdere controles langer dan een minuut om te worden opgeslagen, dan wordt zo'n filter niet beoordeeld: het opent niets en lost niets op. Filters op de laatste controle worden beoordeeld zoals altijd. |
 | Hosts, clusters en de rest van de inventaris | Een resource krijgt pas **Verbinding verbroken** nadat de stiltedrempel, voor de meeste 15 minuten, is verstreken terwijl OneUptime ontving. |
 | Sondes en AI-agenten | Krijgen **Verbinding verbroken** na 3 minuten stilte terwijl OneUptime ontving. |
 | **Beschikbaarheid**-grafieken van hosts, Docker- en Podman-hosts en Kubernetes-clusters | Die tijd wordt gearceerd als **Niet bewaakt**, en de lijn wordt daar onderbroken in plaats van naar down te zakken. De uptime-badge laat die tijd buiten beschouwing; een interval met gegevens telt nog steeds als up. |
@@ -60,6 +61,8 @@ env:
 ### Wat er wordt vastgelegd
 
 OneUptime begint deze registratie bij te houden wanneer u upgradet naar een versie die haar bevat; tijd daarvoor wordt beoordeeld zoals altijd. Zolang geen proces vastlegt dat het ontvangt, geldt de tijd sinds de laatste registratie hooguit een uur als onderbreking; daarna telt stilte weer, zodat een registratie die niet meer wordt geschreven een storing van uw resources niet lang kan verbergen. Start OneUptime na een langere afwezigheid, dan begint het uur bij de start, zodat de eerste controles niets offline noemen om de tijd dat het zelf weg was. Registraties worden 400 dagen bewaard. Zolang OneUptime ze niet kan lezen, noemt het niets stil of offline, en het log van de server zegt waarom.
+
+Voor gegevens die wachten geldt een vergelijkbare grens. De wachtrij telt zolang OneUptime eraan werkt. Telemetrie die nog moet worden opgeslagen, telt een uur, en nog een uur zodra ClickHouse haar weer aanneemt. Daarna oordelen monitoren zonder wat nog wacht, zodat een wachtrij of database die vastzit ze niet lang stil kan houden, en het log van de server zegt wanneer ze niet langer op telemetrie wachten.
 
 OneUptime legt ook telemetrie vast die het accepteerde en daarna verloor, omdat ClickHouse die weigerde tot OneUptime het opgaf. Ook die tijd wordt buiten beschouwing gelaten. Releases vóór 18.8.0 bewaarden geaccepteerde telemetrie en taken in de wachtrij in Valkey, dus hun registraties kunnen ook zeggen dat telemetrie daar te lang wachtte, dat Valkey verloor wat hij vasthield, met de wachtrijen die toen taken bevatten, of dat de opschoonregels van een project niet konden worden gelezen. OneUptime-gezondheid in het Admin Dashboard toont beide registraties van de afgelopen week, elk voorval met wanneer het begon en eindigde, hoe lang het duurde en waarom. De lijst van wat aandacht nodig heeft, `npm run doctor` en `diagnose.sh` noemen elk voorval tot een dag erna, en het ondersteuningspakket bevat de laatste maand van beide.
 

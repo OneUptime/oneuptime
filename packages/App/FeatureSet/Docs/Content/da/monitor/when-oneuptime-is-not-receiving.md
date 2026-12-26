@@ -8,7 +8,7 @@ Hver OneUptime-proces, der tager imod data, registrerer hvert 30. sekund, at den
 
 - Ingen modtagelse: ingen proces har registreret noget i mere end 90 sekunder. OneUptime var stoppet, genstartede, blev opgraderet eller kunne ikke nå en af sine databaser.
 - Genforbindelse: de første 2 minutter efter, at OneUptime modtager igen, mens agenter genforbinder og sender det, de har holdt tilbage.
-- Indhentning: så længe køen af data, der venter på behandling, er mere end et minut bagud, tiden siden de ældste data, der stadig venter i den.
+- Indhentning: så længe køen af data, der venter på behandling, er mere end et minut bagud, tiden siden de ældste data, der stadig venter i den. For monitorer, der læser telemetri, tæller data, der venter på at blive gemt, på samme måde, uanset hvilken server de venter på.
 
 ```mermaid title="Tid, som OneUptime udelader"
 flowchart TB
@@ -32,7 +32,8 @@ En genstart, der tager under 90 sekunder, er ikke et hul: collectors sender igen
 | --- | --- |
 | Server- / VM-monitorer | Filteret **Er online** tæller kun de minutter, hvor OneUptime modtog: som standard er en server offline efter 3 minutters stilhed, som OneUptime kunne have hørt. |
 | Monitorer for indgående anmodninger og indgående e-mail | **Modtaget inden for minutter** og **Ikke modtaget inden for minutter** tæller kun de minutter, hvor OneUptime modtog. Når et sådant kriterium er opfyldt, oplyser dets årsag, hvor mange af minutterne der blev udeladt. |
-| Værts-, Kubernetes-, Docker-, metrik-, log- og trace-monitorer og de andre monitorer, der læser telemetri | Et tjek, hvis vindue rummer tid uden modtagelse, venter, til den tid har forladt vinduet, og aldrig længere end 15 minutter efter, at den sluttede. Indtil da ændres intet: ingen statusændring, og ingen hændelse eller advarsel åbnes eller løses. Så længe køen er bagud, læser et tjek op til, hvor køen er, i stedet for op til nu. |
+| Værts-, Kubernetes-, Docker-, metrik-, log- og trace-monitorer og de andre monitorer, der læser telemetri | Et tjek, hvis vindue rummer tid uden modtagelse, venter, til den tid har forladt vinduet, og aldrig længere end 15 minutter efter, at den sluttede. Indtil da ændres intet: ingen statusændring, og ingen hændelse eller advarsel åbnes eller løses. Så længe OneUptime er bagud, læser et tjek op til de ældste data, der stadig venter, i stedet for op til nu. |
+| Filtre med **Evaluér disse kriterier over en periode** | Når resultaterne af tidligere tjek har ventet mere end et minut på at blive gemt, bedømmes et sådant filter ikke: det åbner og løser intet. Filtre på det seneste tjek bedømmes som altid. |
 | Værter, klynger og resten af inventaret | En ressource bliver først **Afbrudt**, når dens stilhedstærskel, 15 minutter for de fleste, er gået, mens OneUptime modtog. |
 | Sonder og AI-agenter | Bliver **Afbrudt** efter 3 minutters stilhed, mens OneUptime modtog. |
 | **Tilgængelighed**-diagrammer for værter, Docker- og Podman-værter og Kubernetes-klynger | Tiden skraveres som **Ikke overvåget**, og linjen brydes der i stedet for at falde til nede. Uptime-mærket udelader den tid; et interval med data tæller stadig som oppe. |
@@ -60,6 +61,8 @@ env:
 ### Hvad der registreres
 
 OneUptime begynder at føre denne registrering, når du opgraderer til en version, der har den; tid før det bedømmes som altid. Så længe ingen proces registrerer, at den modtager, behandles tiden siden den seneste registrering som et hul i højst en time; derefter tæller stilhed igen, så en registrering, der ikke længere skrives, ikke længe kan skjule et nedbrud af dine ressourcer. Starter OneUptime efter et længere fravær, begynder timen med starten, så dens første kontroller ikke kalder noget offline på grund af den tid, den selv var væk. Registreringer gemmes i 400 dage. Så længe OneUptime ikke kan læse dem, kalder den intet tavst eller offline, og serverens log siger hvorfor.
+
+Data, der venter, har en lignende grænse. Køen tæller, så længe OneUptime arbejder på den. Telemetri, der venter på at blive gemt, tæller i en time, og i en time mere, når ClickHouse tager imod den igen. Derefter bedømmer monitorer uden det, der stadig venter, så en kø eller database, der sidder fast, ikke længe kan gøre dem tavse, og serverens log siger, hvornår de ikke længere venter på telemetri.
 
 OneUptime registrerer også telemetri, den tog imod og derefter mistede, fordi ClickHouse afviste den, indtil OneUptime gav op. Den tid udelades ligesom resten. Udgivelser før 18.8.0 holdt modtaget telemetri og job i kø i Valkey, så deres registreringer kan også sige, at telemetri ventede der for længe, at Valkey mistede det, den indeholdt, med de køer, der havde job på det tidspunkt, eller at et projekts scrub-regler ikke kunne læses. OneUptime-tilstand i Admin Dashboard viser begge registreringer for den seneste uge, hver gang med hvornår den startede og sluttede, hvor længe den varede, og hvorfor. Dens liste over det, der kræver opmærksomhed, `npm run doctor` og `diagnose.sh` nævner hver enkelt i et døgn efter, og supportpakken indeholder den seneste måned af begge.
 

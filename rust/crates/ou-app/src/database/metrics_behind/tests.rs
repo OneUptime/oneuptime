@@ -164,7 +164,7 @@ async fn set_up(request_timeout: Duration) -> TestResult<Option<Setup>> {
     let Some((database, pool)) = fresh_pool().await? else {
         return Ok(None);
     };
-    let tables = ["MutableMetricItem", "MonitorLogV4"];
+    let tables = ["MutableMetricItem", "MonitorLogV4", "MetricItemV3"];
     let Some((analytics, clickhouse)) = fresh_clickhouse_tables(&tables).await? else {
         return Ok(None);
     };
@@ -1116,6 +1116,13 @@ async fn what_clickhouse_has_not_when_the_server_ends_is_written_by_another() ->
             .insert_behind("MonitorLogV4", rows)
             .await?;
     }
+    let metric = "oneuptime.monitor.is.online";
+    let measured = json!({ "projectId": setup.project, "name": metric, "value": 1 });
+    let measured = serde_json::to_vec(&measured)?;
+    stopping
+        .clickhouse
+        .insert_behind("MetricItemV3", measured)
+        .await?;
     let incident = setup.open_incident().await?;
     setup.resolve(incident).await?;
     let (budget, reserve) = (Duration::from_millis(300), Duration::from_secs(10));
@@ -1128,14 +1135,23 @@ async fn what_clickhouse_has_not_when_the_server_ends_is_written_by_another() ->
     .await?;
     assert_eq!(
         jobs.len(),
-        2,
-        "one for the metrics, one for the rows: {jobs:?}"
+        3,
+        "one for the metrics, one for the rows of each table: {jobs:?}"
     );
+    // Monitors know that some of what they measured waits (#18654).
+    let waiting = r#"SELECT count(*) FROM "ou_waiting_telemetry" WHERE "kind" = 'checks'"#;
+    let waiting = async || {
+        sqlx::query_scalar::<_, i64>(waiting)
+            .fetch_one(&setup.pool)
+            .await
+    };
+    assert_eq!(waiting().await?, 1);
     let through_gate = setup.through_gate.clone();
     let metrics = MetricsBehind::new(setup.pool.clone(), through_gate, setup.valkey.clone());
     metrics.set_service(&setup.service);
     let mut running = DomainExecutorRegistry::ported_only();
-    register_executors(&mut running, setup.through_gate.clone(), Some(metrics));
+    let (postgres, clickhouse) = (setup.pool.clone(), setup.through_gate.clone());
+    register_executors(&mut running, postgres, clickhouse, Some(metrics));
     let run = async |job: &Value| {
         let name = job["jobName"].as_str().unwrap_or_default();
         let mut known = running.extra_jobs().iter().copied();
@@ -1149,6 +1165,7 @@ async fn what_clickhouse_has_not_when_the_server_ends_is_written_by_another() ->
         let waits = waits.to_string();
         assert_eq!(waits, "job waits for its turn: ClickHouse does not answer");
     }
+    assert_eq!(waiting().await?, 1);
 
     setup.gate.is_gone.send_replace(false);
     for job in &jobs {
@@ -1157,6 +1174,7 @@ async fn what_clickhouse_has_not_when_the_server_ends_is_written_by_another() ->
     let logs = "SELECT count(), uniqExact(monitorId) FROM MonitorLogV4";
     let logs = setup.clickhouse.execute(logs).await?;
     assert_eq!(logs.trim(), "100\t100");
+    assert_eq!(waiting().await?, 0);
     assert_eq!(setup.points(incident, INCIDENT_COUNT).await?, 1);
     assert_eq!(setup.points(incident, INCIDENT_TTR).await?, 1);
     Ok(())
