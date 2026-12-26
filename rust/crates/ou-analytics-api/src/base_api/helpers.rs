@@ -195,13 +195,14 @@ pub(crate) async fn find_as_caller(
 /// How long it is remembered that a metric has points which are distributions.
 const DISTRIBUTIONS_REMEMBERED: Duration = Duration::from_secs(300);
 
-/// What the router has to know of a metric chart's rows before it picks a table.
+/// What the router has to know of a metric chart's rows before it picks a table, and whether a
+/// distribution was found among them.
 pub(super) async fn resolve_metric_routing_hints(
     client: &ClickHouseClient,
     cache: &dyn CacheBackend,
     table: &'static ChTableDescriptor,
     req: &AggregateRequest,
-) -> MetricRoutingHints {
+) -> (MetricRoutingHints, bool) {
     let names_mutable_metric = req
         .query
         .get("name")
@@ -209,29 +210,35 @@ pub(super) async fn resolve_metric_routing_hints(
         .is_some_and(is_mutable_metric_name);
     // Only `value` stands for a whole distribution, and a percentile reads each row by its
     // own type.
-    let holds_distributions = !names_mutable_metric
+    let may_hold_distributions = !names_mutable_metric
         && req.aggregate_column_name == "value"
-        && req.aggregation_type.percentile_level().is_none()
-        && reads_distributions(client, cache, table, req).await;
-    MetricRoutingHints {
-        holds_distributions,
+        && req.aggregation_type.percentile_level().is_none();
+    let found = if may_hold_distributions {
+        reads_distributions(client, cache, table, req).await
+    } else {
+        Some(false)
+    };
+    let hints = MetricRoutingHints {
+        // Where it is not known, the chart weighs every row by its own type: that is slower
+        // than a rollup, and right for plain numbers as well.
+        holds_distributions: found.unwrap_or(true),
         is_mutable_metric: names_mutable_metric,
         ..MetricRoutingHints::default()
-    }
+    };
+    (hints, found == Some(true))
 }
 
 /// Whether the metrics a chart names have a point in its time range that holds many
 /// observations, so that its `value` is their sum (#14437). The read stops at the first such
-/// point. When it fails the chart weighs every row by its own type: that is slower than a
-/// rollup, and right for plain numbers as well.
+/// point, and says nothing when it fails.
 async fn reads_distributions(
     client: &ClickHouseClient,
     cache: &dyn CacheBackend,
     table: &'static ChTableDescriptor,
     req: &AggregateRequest,
-) -> bool {
+) -> Option<bool> {
     let Some(name) = req.query.get("name") else {
-        return false;
+        return Some(false);
     };
     let project = req.query.get("projectId");
     let project_id = project
@@ -244,7 +251,7 @@ async fn reads_distributions(
         SnappedWindowBucket::for_window(None, None),
     );
     if matches!(cache.get(&key).await, Ok(Some(_))) {
-        return true;
+        return Some(true);
     }
 
     let mut points: Map<String, Value> = ["projectId", "name", "time"]
@@ -265,13 +272,13 @@ async fn reads_distributions(
         Err(refusal) => Err(refusal),
     };
     match found {
-        Ok(rows) if rows.is_empty() => false,
+        Ok(rows) if rows.is_empty() => Some(false),
         Ok(_) => {
             // Kept only to save a read: without it the next chart asks again.
             let _ = cache
                 .set(&key, "1".to_string(), DISTRIBUTIONS_REMEMBERED)
                 .await;
-            true
+            Some(true)
         }
         Err(error) => {
             tracing::warn!(
@@ -279,7 +286,7 @@ async fn reads_distributions(
                 project_id = %project_id,
                 "could not look up the type of a chart's metrics, so it reads every row by its own type"
             );
-            true
+            None
         }
     }
 }

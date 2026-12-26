@@ -52,7 +52,7 @@ OneUptime에는 엔드포인트와 헤더가 모두 필요합니다. 헤더가 �
 
 ### OneUptime 프로젝트로 델타 보내기
 
-OneUptime은 OpenTelemetry의 기본 방식대로 카운터와 히스토그램을 보냅니다. 각 포인트는 그 서버 프로세스가 시작된 이후의 누적 합계를 담습니다. 메트릭 탐색기는 차트의 각 단계 안에 있는 포인트를 더하므로, 시간 범위의 건수와 백분위수를 정확히 읽는 것은 델타, 즉 이전 포인트 이후에 일어난 일을 담은 포인트에서만 가능합니다. 메트릭을 OneUptime 프로젝트로 보낼 때는 델타를 보내세요.
+OneUptime은 OpenTelemetry의 기본 방식대로 카운터와 히스토그램을 보냅니다. 각 포인트는 그 서버 프로세스가 시작된 이후의 누적 합계를 담습니다. 메트릭 탐색기는 차트의 각 단계 안에 있는 카운터의 포인트를 더하므로, 시간 범위 안에 일어난 일을 세는 것은 델타, 즉 이전 포인트 이후에 일어난 일을 담은 포인트에서만 가능합니다. 메트릭을 OneUptime 프로젝트로 보낼 때는 델타를 보내세요.
 
 :::tabs
 @tab Kubernetes
@@ -272,7 +272,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT`와 `OPENTELEMETRY_EXPORTER_OTLP_HEADERS`가 모두 설정되었는지, Docker Compose에서는 `DISABLE_TELEMETRY_FOR_APP`가 `false`인지 확인한 다음 OneUptime을 다시 시작하세요. OneUptime은 시작할 때 읽을 수 없는 헤더가 있거나 아무것도 보내지 않으면 경고를 로그에 남깁니다. 메트릭은 무언가가 기록된 후에야 나타나므로, 먼저 알림을 보내세요.
 :::
 
-:::details 건수가 계속 늘기만 하거나 백분위수가 거의 움직이지 않음
+:::details 건수가 계속 늘기만 함
 메트릭이 누적 합계로 도착하고 있습니다. 델타를 보내세요. [OneUptime 프로젝트로 델타 보내기](#oneuptime-프로젝트로-델타-보내기)를 참조하세요.
 :::
 

@@ -365,7 +365,7 @@ npm install @opentelemetry/api-logs @opentelemetry/sdk-logs \
 ```ts
 import { LoggerProvider, BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
-import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { AggregationTemporality, MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
 import { logs } from "@opentelemetry/api-logs";
 import { metrics } from "@opentelemetry/api";
@@ -394,6 +394,7 @@ metrics.setGlobalMeterProvider(
         exporter: new OTLPMetricExporter({
           url: `${ONEUPTIME_URL}/otlp/v1/metrics`,
           headers,
+          temporalityPreference: AggregationTemporality.DELTA,
         }),
         exportIntervalMillis: 30000,
       }),
@@ -402,7 +403,7 @@ metrics.setGlobalMeterProvider(
 );
 ```
 
-同じ `resource` オブジェクトで作成してください。そうすれば、そのログとメトリクスも同じアプリケーションの下に記録されます。
+同じ `resource` オブジェクトで作成してください。そうすれば、そのログとメトリクスも同じアプリケーションの下に記録されます。`temporalityPreference` により、各エクスポートには前回のエクスポート以降に計測されたものだけが入るため、どの計測値も 1 回だけ送られます。
 
 ログのパイプラインは、コードが書いたレコードだけを送ります。知っておく価値のあることが起きる場所で、レコードを書いてください。
 

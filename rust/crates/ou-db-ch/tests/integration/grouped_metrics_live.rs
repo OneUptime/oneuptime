@@ -16,10 +16,10 @@ use std::collections::BTreeMap;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const START: &str = "2026-05-14T10:00:00Z";
+pub(crate) const START: &str = "2026-05-14T10:00:00Z";
 
 /// A data point of `metric`, `seconds` into the window, with `more` of its columns.
-fn point(
+pub(crate) fn point(
     metric: &str,
     seconds: i64,
     attributes: Value,
@@ -45,7 +45,7 @@ fn point(
 }
 
 /// `metric` over ten minutes, five at a time, by `region`.
-fn by_region(
+pub(crate) fn by_region(
     metric: &str,
     aggregation_type: AggregationType,
 ) -> Result<AggregateRequest, Box<dyn std::error::Error>> {
@@ -76,18 +76,18 @@ fn by_region(
     })
 }
 
-fn top(count: u32, rank_by: TopKRankBy) -> Option<TopKConfig> {
+pub(crate) fn top(count: u32, rank_by: TopKRankBy) -> Option<TopKConfig> {
     Some(TopKConfig { count, rank_by })
 }
 
-fn figure(value: &Value) -> Option<f64> {
+pub(crate) fn figure(value: &Value) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
 }
 
 /// The rows `request` answers, for a metric whose data points are of `point_type`.
-async fn rows(
+pub(crate) async fn rows(
     client: &ClickHouseClient,
     request: &AggregateRequest,
     point_type: &str,
@@ -152,14 +152,17 @@ async fn a_metric_is_read_by_the_value_of_an_attribute() -> TestResult {
             json!({ "metricPointType": "Histogram", "count": count, "sum": sum }),
         )?);
     }
-    // Prometheus's classic histogram: a data point for each bucket of one scrape.
+    // Prometheus's classic histogram: a data point for each bucket of a scrape, and those of the
+    // scrape before it.
     for (le, value) in [("0.1", 5.0), ("1", 10.0), ("+Inf", 10.0)] {
-        points.push(point(
-            "request_seconds_bucket",
-            10,
-            json!({ "region": "eu", "le": le }),
-            json!({ "value": value, "metricPointType": "Sum" }),
-        )?);
+        for (second, value) in [(-50, 0.0), (10, value)] {
+            points.push(point(
+                "request_seconds_bucket",
+                second,
+                json!({ "region": "eu", "le": le }),
+                json!({ "value": value, "metricPointType": "Sum" }),
+            )?);
+        }
     }
     client
         .insert_json_each_row_bytes("MetricItemV3", points.concat().as_bytes())
@@ -254,8 +257,13 @@ async fn a_metric_is_read_by_the_value_of_an_attribute() -> TestResult {
 async fn a_percentile_of_buckets_is_that_of_their_histogram() -> TestResult {
     let (_db, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let mut points = Vec::new();
-    // What each scrape counted by the time it took: up to 0.1, 0.5, 1 and 2 seconds, and longer.
+    let mut counters = BTreeMap::new();
+    // What there was more at each scrape by the time it took: up to 0.1, 0.5, 1 and 2 seconds, and
+    // longer. The counters of the first ones say what there was before the time asked for.
     for (region, seconds, requests) in [
+        ("eu", -50, [0, 0, 0, 0, 900]),
+        ("us", -50, [900, 0, 0, 0, 0]),
+        ("ap", -50, [5, 5, 5, 5, 5]),
         ("eu", 10, [70, 20, 6, 3, 1]),
         ("us", 10, [10, 10, 60, 17, 3]),
         ("us", 370, [0, 100, 0, 0, 0]),
@@ -270,11 +278,13 @@ async fn a_percentile_of_buckets_is_that_of_their_histogram() -> TestResult {
                 ("request_seconds_bucket", "most", 1_000_000),
             ];
             for (metric, le, count) in sent {
+                let counter: &mut i64 = counters.entry((region, le)).or_default();
+                *counter += count;
                 points.push(point(
                     metric,
                     seconds,
                     json!({ "region": region, "le": le }),
-                    json!({ "value": count, "metricPointType": "Sum" }),
+                    json!({ "value": *counter, "metricPointType": "Sum" }),
                 )?);
             }
         }
@@ -409,6 +419,19 @@ async fn column_group_by_executes_safely_and_rejects_sqli_on_live_clickhouse() -
             10,
             json!({ "region": "eu" }),
             json!({ "metricPointType": "Histogram", "count": 4, "sum": 40.0 }),
+        )?,
+        // The buckets of a scrape, and those of the one before it.
+        point(
+            "http_duration_bucket",
+            -50,
+            json!({ "region": "eu", "le": "0.5" }),
+            json!({ "value": 0.0, "metricPointType": "Sum" }),
+        )?,
+        point(
+            "http_duration_bucket",
+            -50,
+            json!({ "region": "eu", "le": "+Inf" }),
+            json!({ "value": 0.0, "metricPointType": "Sum" }),
         )?,
         point(
             "http_duration_bucket",

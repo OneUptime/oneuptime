@@ -101,9 +101,13 @@ impl TestClickHouse {
                         k8sPodEntityKey String DEFAULT '', k8sNodeEntityKey String DEFAULT '',
                         k8sClusterEntityKey String DEFAULT '', containerEntityKey String DEFAULT '',
                         value Nullable(Float64),
-                        count Nullable(UInt64) DEFAULT NULL, sum Nullable(Float64) DEFAULT NULL,
+                        count Nullable(Int64) DEFAULT NULL, sum Nullable(Float64) DEFAULT NULL,
                         min Nullable(Float64) DEFAULT NULL, max Nullable(Float64) DEFAULT NULL,
-                        bucketCounts Array(UInt64) DEFAULT [], explicitBounds Array(Float64) DEFAULT [],
+                        bucketCounts Array(Int64) DEFAULT [], explicitBounds Array(Float64) DEFAULT [],
+                        scale Nullable(Int32), zeroCount Nullable(Int64),
+                        positiveOffset Nullable(Int32), positiveBucketCounts Array(Int64),
+                        negativeOffset Nullable(Int32), negativeBucketCounts Array(Int64),
+                        summaryQuantiles Array(Float64), summaryValues Array(Float64),
                         retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, name, time)",
                     "CREATE TABLE LogItemV3 (

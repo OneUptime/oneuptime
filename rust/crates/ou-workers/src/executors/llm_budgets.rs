@@ -634,8 +634,9 @@ const SERIES_IDENTITY_SQL: &str = "aggregationTemporality, if(ifNull(aggregation
 /// the range, of a project's cost metrics in `scope` (Node's `appendSeries`).
 ///
 /// A cumulative series adds each step up, and after a step down the value itself (the counter
-/// started again from zero), and its first point when it started in the range. A delta series,
-/// or one that names no temporality, adds its points up.
+/// started again from zero), and its first point when it started in the range and before that
+/// point: a start at the point itself says that nobody knows since when it counts. A delta
+/// series, or one that names no temporality, adds its points up.
 fn push_series(
     statement: &mut Statement,
     project_id: Uuid,
@@ -653,7 +654,7 @@ fn push_series(
     ));
     push_time(statement, start);
     statement.push_sql(
-        ", 0), greatest(ifNull(seriesPoints[1].2, 0), 0), 0), sum(ifNull(value, 0))) AS seriesIncrease FROM MetricItemV3 WHERE projectId = ",
+        " AND min(startTime) < min(time), 0), greatest(ifNull(seriesPoints[1].2, 0), 0), 0), sum(ifNull(value, 0))) AS seriesIncrease FROM MetricItemV3 WHERE projectId = ",
     );
     statement.push_param(ChParamType::String, project_id.to_string());
     statement.push_sql(" AND name IN ");

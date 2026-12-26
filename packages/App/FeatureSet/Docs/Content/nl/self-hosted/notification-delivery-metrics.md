@@ -52,7 +52,7 @@ OneUptime heeft zowel het endpoint als de headers nodig: zonder header verstuurt
 
 ### Delta's naar een OneUptime-project sturen
 
-OneUptime verstuurt tellers en histogrammen zoals OpenTelemetry dat standaard doet: elk punt bevat het lopende totaal sinds dat serverproces is gestart. De metriekverkenner telt de punten in elke stap van een grafiek op, dus hij leest de aantallen en percentielen van een tijdsbereik alleen exact uit delta's, punten die bevatten wat er sinds het vorige is gebeurd. Als de metrics naar een OneUptime-project gaan, stuur dan delta's:
+OneUptime verstuurt tellers en histogrammen zoals OpenTelemetry dat standaard doet: elk punt bevat het lopende totaal sinds dat serverproces is gestart. De metriekverkenner telt de punten van een teller in elke stap van een grafiek op, dus wat er in een tijdsbereik is gebeurd telt hij alleen uit delta's, punten die bevatten wat er sinds het vorige is gebeurd. Als de metrics naar een OneUptime-project gaan, stuur dan delta's:
 
 :::tabs
 @tab Kubernetes
@@ -272,7 +272,7 @@ De formule `$b / $a * 100` is het aandeel dat niet werd bezorgd. Providers en ui
 Controleer of `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` en `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` allebei zijn ingesteld, en in Docker Compose of `DISABLE_TELEMETRY_FOR_APP` op `false` staat, en start OneUptime daarna opnieuw. Bij het starten logt OneUptime een waarschuwing als het een header niet kan lezen, of als het niets verstuurt. Een metric verschijnt pas als er iets is vastgelegd, dus verstuur eerst een melding.
 :::
 
-:::details Een aantal groeit alleen maar, of een percentiel beweegt nauwelijks
+:::details Een aantal groeit alleen maar
 De metrics komen binnen als lopende totalen. Stuur delta's: zie [Delta's naar een OneUptime-project sturen](#deltas-naar-een-oneuptime-project-sturen).
 :::
 

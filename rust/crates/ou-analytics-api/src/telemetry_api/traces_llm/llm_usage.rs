@@ -313,8 +313,9 @@ fn build_metric_usage_statement(q: &MetricUsageQuery<'_>) -> Statement {
         ChParamType::DateTime64,
         format_clickhouse_datetime64(q.start),
     );
+    // Not when it starts at its first point: nobody knows since when it had counted until then.
     stmt.push_sql(
-        ", 0), greatest(ifNull(seriesPoints[1].2, 0), 0), 0), sum(coalesce(value, sum, 0))) AS seriesIncrease FROM ",
+        " AND min(startTime) < min(time), 0), greatest(ifNull(seriesPoints[1].2, 0), 0), 0), sum(coalesce(value, sum, 0))) AS seriesIncrease FROM ",
     );
     stmt.push_identifier(q.db);
     stmt.push_sql(".MetricItemV3 WHERE projectId = ");

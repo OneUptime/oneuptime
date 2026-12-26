@@ -132,7 +132,7 @@ Kortet vurderer hver værdi med Googles offentliggjorte Core Web Vitals-grænser
 | FCP | under 1800 ms | 1800 til 3000 ms | 3000 ms eller mere |
 | TTFB | under 800 ms | 800 til 1800 ms | 1800 ms eller mere |
 
-Kortet viser **gennemsnittet** over det valgte tidsrum, ikke den 75. percentil, som Googles feltværktøjer rapporterer. Det er med vilje: OneUptime læser et histograms percentiler ud fra dets buckets, så en percentil er kun så præcis som dens buckets, mens gennemsnittet kommer fra histogrammets nøjagtige sum og antal. Med OpenTelemetrys standardbuckets (`0, 5, 10, 25, 50, …`) havner hver CLS-værdi i den første bucket, og en 75. percentil ville vise 2,5 for en side, der knap bevæger sig.
+Kortet viser **gennemsnittet** over det valgte tidsrum, ikke den 75. percentil, som Googles feltværktøjer rapporterer. Det er med vilje: OneUptime læser et histograms percentiler ud fra dets buckets, så en percentil er kun så præcis som dens buckets, mens gennemsnittet kommer fra histogrammets nøjagtige sum og antal. Med OpenTelemetrys standardbuckets (`0, 5, 10, 25, 50, …`) havner hver CLS-værdi i den første bucket, og en 75. percentil ville vise 2,5 for en side, der knap bevæger sig. Hver værdi tæller én gang, da den blev målt, uanset hvor længe dens fane er åben.
 
 > [!TIP]
 > Læs kortet som en tendens. For den 75. percentil registrerer du med bucket-grænserne ovenfor og viser så metrikken på siden **Metrikker** med aggregeringen **P75**. En metrikmonitor giver samme valg.
@@ -292,7 +292,7 @@ At registrere den konkrete URL i stedet for rutemønsteret skaber én tidsserie 
 
 ## Alarmér på en vital
 
-Applikationens side **Anbefalinger** tilbyder en færdig monitor til hver vital. Hver af dem læser femminuttersgennemsnittet af sin metrik og udløses, når det når Googles grænse for dårlig:
+Applikationens side **Anbefalinger** tilbyder en færdig monitor til hver vital. Hver af dem læser gennemsnittet af det, der blev målt i de seneste fem minutter, og udløses, når det når Googles grænse for dårlig:
 
 | Anbefaling | Metrik | Udløses ved | Alvorlighed |
 | --- | --- | --- | --- |

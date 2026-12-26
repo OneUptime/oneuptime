@@ -437,6 +437,23 @@ Sökningen i brödtexten passar loggar i ren text som rå stdout, journald eller
 
 Identifieringen är på som standard. I en installation i egen drift stänger du av den genom att sätta `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` på tjänsten `app` — och även på `worker` om du kör Helm-chartets dedikerade worker.
 
+## Löpande summor och deltor
+
+Ett OpenTelemetry-SDK skickar räknare och histogram som löpande summor om du inte anger något annat: varje export innehåller allt sedan din process startade. Med den här variabeln innehåller varje export det som hänt sedan den förra, en delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime läser båda. Skillnaden är vad ett diagram och en [metrikövervakning](/docs/monitor/metrics-monitor) kan berätta för dig:
+
+| Mätvärde | Som löpande summor | Som deltor |
+| --- | --- | --- |
+| Ett histogram, till exempel varaktigheten för en förfrågan | Medelvärdet, antalet och percentilerna för ett tidsintervall är de för det som mättes i det. Det lägsta och det högsta värdet läses från hinkarna. | Samma sak, med exakt lägsta och högsta värde. |
+| En räknare, till exempel lagda beställningar | Ett diagram visar summan sedan starten. **Räkna om till takt per sekund** i [Mätvärdesutforskaren](/docs/telemetry/metrics-explorer) visar hur snabbt den växer. | **Sum** är hur många det var i varje steg i diagrammet. |
+
+En webbsida bör skicka deltor, som i [Webbläsarkonfiguration](/docs/rum/browser-setup#lägg-till-loggar-och-mätvärden), eftersom dess flik kan sova i timmar mellan två exporter. Behåll löpande summor när din collector också skickar mätvärdena till Prometheus, som förväntar sig dem.
+
 ## Felsökning
 
 :::details Inga data visas, och exportören loggar `401`

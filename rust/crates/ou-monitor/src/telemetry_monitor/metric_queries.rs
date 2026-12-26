@@ -21,10 +21,9 @@ use crate::infra_scoping::{
     ch_quote, ch_ts, convert_value_for_legend, default_metric_lookback_seconds,
     extract_group_by_keys, extract_lookback_seconds_with_default, latest_reading_clause,
     load_metric_catalog, longest_bucket_ms, metric_config_for_step, names_services, non_empty_str,
-    of_services, resolve_infra_scope, string_list, table_of_metric, FinishedPods,
+    of_services, resolve_infra_scope, string_list, table_of_metric, FinishedPods, MetricRows,
     ResolvedInfraScope, DEFAULT_LLM_LOOKBACK_SECONDS, DEFAULT_PROFILES_LOOKBACK_SECONDS,
-    IS_PRESENT, MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS, METRIC_ROW_HAS_VALUE_SQL,
-    SCALAR_ROW_HAS_VALUE_SQL,
+    IS_PRESENT, MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS, SCALAR_ROW_HAS_VALUE_SQL,
 };
 use crate::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
@@ -803,15 +802,14 @@ impl TelemetryMonitorEvaluator {
         let (metric_in_window, of_pods) =
             rows_in_window((project_id, metric_name), (start, now), finished_pods);
         let clauses = [&metric_in_window, narrowed_by, of_pods.as_slice()].concat();
-        let table = table_of_metric(project_id, metric_name);
-        let rows_read = |has_value: &str| {
-            let latest = reads_latest.then(|| {
-                latest_reading_clause(&table, &clauses, has_value, group_by, bucket_secs, now)
-            });
-            clauses.iter().cloned().chain(latest).collect::<Vec<_>>()
-        };
         let scalar_sql = || {
-            let clauses = rows_read(SCALAR_ROW_HAS_VALUE_SQL);
+            let table = table_of_metric(project_id, metric_name);
+            let mut clauses = clauses.clone();
+            if reads_latest {
+                let rows = clauses.join(" AND ");
+                let rows = format!("{table} WHERE {rows} AND {SCALAR_ROW_HAS_VALUE_SQL}");
+                clauses.push(latest_reading_clause(&rows, group_by, bucket_secs, now));
+            }
             build_scalar_metric_sql(
                 &table,
                 &clauses,
@@ -825,14 +823,17 @@ impl TelemetryMonitorEvaluator {
         let rows = if is_mutable_metric_name(metric_name) {
             self.query_rows(&scalar_sql()).await?
         } else {
-            let dist_sql = build_distribution_metric_sql(
+            let [of_project, of_name, _] = metric_in_window;
+            let of_metric = [&[of_project, of_name], narrowed_by, of_pods.as_slice()].concat();
+            let rows = MetricRows {
                 metric_name,
-                &rows_read(METRIC_ROW_HAS_VALUE_SQL),
-                aggregation_type,
-                group_by,
-                bucket_secs,
-                now,
-            );
+                conditions: &of_metric,
+                starts: &[start],
+                lasting: now - start,
+                only_latest: reads_latest,
+            };
+            let dist_sql =
+                build_distribution_metric_sql(&rows, aggregation_type, group_by, bucket_secs, now);
             match self.query_rows(&dist_sql).await {
                 Err(err) if is_unknown_column_error(&err) => self.query_rows(&scalar_sql()).await?,
                 rows => rows?,

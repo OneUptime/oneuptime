@@ -13,7 +13,10 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use ou_db_ch::{ChParamType, ClickHouseClient, ParamOptions, Statement};
+use ou_db_ch::{
+    measured_rows, ChParamType, ClickHouseClient, MeasuredFigure, MeasuredPoints, MeasuredSteps,
+    ParamOptions, Statement,
+};
 use ou_telemetry::inventory::js::js_number_to_string;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -637,15 +640,39 @@ pub fn parse_web_vital_rows(rows: &[Value]) -> Vec<WebVitalWindowRow> {
         .collect()
 }
 
-/// The value of one point: its own, else a histogram's mean.
-const POINT_VALUE_SQL: &str =
-    "if(isNotNull(value), value, if(isNotNull(count) AND count > 0, sum / count, NULL))";
-/// Whether a point has a value.
-const HAS_VALUE_SQL: &str = "(isNotNull(value) OR (isNotNull(count) AND count > 0))";
+/// What a point measured: its value, or the mean of all that a histogram holds.
+pub(crate) const MEASUREMENT_SQL: &str =
+    "if(ifNull(count, 0) > 0, toFloat64(coalesce(sum, value)) / count, toFloat64(value))";
+/// How many measurements a point is of.
+pub(crate) const MEASUREMENTS_SQL: &str =
+    "toUInt64(multiIf(isNotNull(count), assumeNotNull(count), isNotNull(value), 1, 0))";
 /// The app's version a point was recorded with.
 const POINT_APP_VERSION_SQL: &str = "multiIf(attributes['app.version'] != '', attributes['app.version'], attributes['service.version'] != '', attributes['service.version'], '')";
 const HAS_APP_VERSION_SQL: &str =
     "(attributes['app.version'] != '' OR attributes['service.version'] != '')";
+
+/// The points of web vitals that `taken_by` takes from `from` until before `to`, for every five
+/// minutes those of a page together. A page sends the histogram of a vital again and again for as
+/// long as it is open: each row holds what was measured in its minutes alone, on one side of `cut`.
+pub(crate) fn measured_vitals(
+    taken_by: &Statement,
+    (from, to): (DateTime<Utc>, DateTime<Utc>),
+    cut: DateTime<Utc>,
+) -> Statement {
+    let table = Statement::from_sql("MetricItemV3");
+    let points = MeasuredPoints::between(table, taken_by, from, to);
+    let start = "toDateTime64(toStartOfFiveMinutes(time), 9)";
+    let cut = format!("toDateTime64('{}', 9, 'UTC')", clickhouse_time(cut));
+    let step = Statement::from_sql(format!(
+        "if(time < {cut}, {start}, greatest({start}, {cut}))"
+    ));
+    measured_rows(
+        &points,
+        MeasuredSteps::From(&step),
+        MeasuredFigure::Average,
+        &["primaryEntityId", "name", "attributes"],
+    )
+}
 
 /// `buildQueryStatement`: each app, vital name and route over both windows - the p75 and the
 /// samples of each, and the app's version most points of each were recorded with.
@@ -684,13 +711,15 @@ pub fn web_vitals_statement(
     statement.push_sql(", '') AS routeAttribute");
     for (comparison, window) in [(">=", "recent"), ("<", "baseline")] {
         statement.push_sql(&format!(
-            ", toFloat64(quantileIf(0.75)({POINT_VALUE_SQL}, time {comparison} "
+            ", toFloat64(quantileExactWeightedIf(0.75)({MEASUREMENT_SQL}, {MEASUREMENTS_SQL}, \
+             {MEASUREMENTS_SQL} > 0 AND time {comparison} "
         ));
         at_recent(&mut statement);
-        statement.push_sql(&format!(" AND {HAS_VALUE_SQL})) AS {window}P75"));
-        statement.push_sql(&format!(", toFloat64(countIf(time {comparison} "));
+        statement.push_sql(&format!(
+            ")) AS {window}P75, toFloat64(sumIf({MEASUREMENTS_SQL}, time {comparison} "
+        ));
         at_recent(&mut statement);
-        statement.push_sql(&format!(" AND {HAS_VALUE_SQL})) AS {window}SampleCount"));
+        statement.push_sql(&format!(")) AS {window}SampleCount"));
     }
     for (comparison, window) in [(">=", "recent"), ("<", "baseline")] {
         statement.push_sql(&format!(
@@ -701,8 +730,8 @@ pub fn web_vitals_statement(
             " AND {HAS_APP_VERSION_SQL}), 1) AS {window}AppVersion"
         ));
     }
-    statement
-        .push_sql(" FROM MetricItemV3 WHERE projectId = ")
+    let mut of_apps = Statement::from_sql(" AND projectId = ");
+    of_apps
         .push_param(ChParamType::String, project_id.to_string())
         .push_sql(" AND assumeNotNull(primaryEntityType) = ")
         .push_param(
@@ -712,14 +741,15 @@ pub fn web_vitals_statement(
         .push_sql(" AND primaryEntityId IN ")
         .push_text_array_param(rum_application_ids, ParamOptions::plain())
         .push_sql(" AND name IN ")
-        .push_text_array_param(&all_core_web_vital_metric_names(), ParamOptions::plain())
-        .push_sql(" AND time >= ")
-        .push_param(
-            ChParamType::DateTime64,
-            clickhouse_time(windows.baseline_start),
-        )
-        .push_sql(" AND time <= ")
-        .push_param(ChParamType::DateTime64, clickhouse_time(windows.now))
+        .push_text_array_param(&all_core_web_vital_metric_names(), ParamOptions::plain());
+    let both_windows = (windows.baseline_start, windows.now);
+    statement
+        .push_sql(" FROM ")
+        .append(&measured_vitals(
+            &of_apps,
+            both_windows,
+            windows.recent_start,
+        ))
         .push_sql(
             " GROUP BY primaryEntityId, name, route, routeAttribute HAVING recentSampleCount >= ",
         )
@@ -1164,7 +1194,7 @@ mod tests {
         );
         let sql = &statement.sql;
         assert!(
-            sql.contains(" FROM MetricItemV3 WHERE projectId = {p"),
+            sql.contains(" FROM MetricItemV3 WHERE TRUE AND projectId = {p"),
             "{sql}"
         );
         assert!(

@@ -52,7 +52,7 @@ OneUptime a besoin à la fois du point de terminaison et des en-têtes : sans en
 
 ### Envoyer des deltas à un projet OneUptime
 
-OneUptime envoie les compteurs et les histogrammes comme OpenTelemetry le fait par défaut : chaque point contient le total cumulé depuis le démarrage de ce processus serveur. L'explorateur de métriques additionne les points de chaque pas d'un graphique, il ne lit donc exactement les comptes et les percentiles d'une période qu'à partir de deltas, des points qui contiennent ce qui s'est passé depuis le précédent. Quand les métriques vont vers un projet OneUptime, envoyez des deltas :
+OneUptime envoie les compteurs et les histogrammes comme OpenTelemetry le fait par défaut : chaque point contient le total cumulé depuis le démarrage de ce processus serveur. L'explorateur de métriques additionne les points d'un compteur dans chaque pas d'un graphique, il ne compte donc ce qui s'est passé dans une période qu'à partir de deltas, des points qui contiennent ce qui s'est passé depuis le précédent. Quand les métriques vont vers un projet OneUptime, envoyez des deltas :
 
 :::tabs
 @tab Kubernetes
@@ -272,7 +272,7 @@ La formule `$b / $a * 100` est la part non distribuée. Les opérateurs et les t
 Vérifiez que `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` et `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` sont tous deux définis, et dans Docker Compose que `DISABLE_TELEMETRY_FOR_APP` vaut `false`, puis redémarrez OneUptime. Au démarrage, OneUptime journalise un avertissement lorsqu'il ne peut pas lire un en-tête, ou lorsqu'il n'envoie rien. Une métrique n'apparaît qu'une fois que quelque chose est enregistré, envoyez donc d'abord une notification.
 :::
 
-:::details Un compte ne fait que croître, ou un percentile bouge à peine
+:::details Un compte ne fait que croître
 Les métriques arrivent sous forme de totaux cumulés. Envoyez des deltas : voir [Envoyer des deltas à un projet OneUptime](#envoyer-des-deltas-à-un-projet-oneuptime).
 :::
 

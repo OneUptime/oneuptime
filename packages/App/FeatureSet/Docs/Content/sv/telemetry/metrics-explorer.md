@@ -70,6 +70,8 @@ Under **Aggregera efter** väljer du hur värdena i varje punkt i diagrammet kom
 > [!TIP]
 > En räknare som bara ökar, som `system.disk.io`, läses bäst som en takt. Slå på **Räkna om till takt per sekund** för att visa hur snabbt den ändras i stället för dess löpande summa; utforskaren föreslår det när den känner igen en sådan räknare.
 
+Ett histogram, till exempel varaktigheten för en förfrågan, läses utifrån det som mättes i varje steg i diagrammet, även när din tjänst skickar löpande summor, som OpenTelemetrys SDK:er och Prometheus gör om inget annat anges. Ett stegs medelvärde, antal och percentiler är de för dess egna förfrågningar, och ett steg utan förfrågningar har varken medelvärde eller percentil. **Count** med **Räkna om till takt per sekund** visar förfrågningar per sekund. En löpande summa innehåller inte ett stegs lägsta och högsta värde, så **Min** och **Max** läser dem från de hinkar som fylldes i det, så exakt som hinkarna är.
+
 Varje fråga ritar sitt eget diagram. För att rita en fråga i samma diagram som den före den slår du på **Lägg över föregående fråga** i dess **Visningsinställningar**.
 
 Ett överlagrat diagram läser sin vänstra värdeaxel i sin första frågas enhet och räknar om en fråga i en annan enhet av samma slag till den, som megabyte i ett diagram i gigabyte. En fråga i en enhet av ett annat slag, som byte i ett diagram i procent, ritas mot en andra värdeaxel till höger i diagrammet, i sin egen enhet, och förklaringen under diagrammet anger vilken axel varje serie ritas mot. Bara ett tredje slags enhet passar inte på någon av axlarna: den ritas på en egen skala, utan axel, och både diagrammet och brytaren säger det. Läs av dess värden i förklaringen och verktygstipset.

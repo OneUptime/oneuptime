@@ -437,6 +437,23 @@ OneUptime 會在你的 **日誌** 中尋找例外，並將它們匯入追蹤錯�
 
 偵測預設為開啟。在自行託管的安裝中，在 `app` 服務上設定 `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` 即可關閉；若你執行了 Helm chart 的專用 worker，也要在 `worker` 上設定。
 
+## 累計總數與差量
+
+除非另行設定，OpenTelemetry SDK 會以累計總數的形式傳送計數器和直方圖：每次匯出都包含自程序啟動以來的全部內容。設定此變數後，每次匯出只包含自上一次匯出以來發生的內容，也就是差量：
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime 兩種都能讀取。差別在於圖表和[指標監控](/docs/monitor/metrics-monitor)能告訴你什麼：
+
+| 指標 | 以累計總數傳送 | 以差量傳送 |
+| --- | --- | --- |
+| 直方圖，例如請求持續時間 | 一個時間範圍的平均值、計數和百分位數來自在其中測量到的內容。最低值和最高值從桶中讀取。 | 相同，並且最低值和最高值是精確的。 |
+| 計數器，例如下單數 | 圖表顯示自啟動以來的總數。[指標瀏覽器](/docs/telemetry/metrics-explorer)中的 **轉換為每秒速率** 顯示它增長得多快。 | **Sum** 是圖表每個步長內的數量。 |
+
+網頁應當像 [瀏覽器端設定](/docs/rum/browser-setup#加入日誌和指標) 中那樣傳送差量，因為它的分頁可能在兩次匯出之間休眠數小時。如果你的 Collector 還會把指標傳送到需要累計總數的 Prometheus，請保留累計總數。
+
 ## 疑難排解
 
 :::details 沒有出現資料，匯出器記錄了 `401`

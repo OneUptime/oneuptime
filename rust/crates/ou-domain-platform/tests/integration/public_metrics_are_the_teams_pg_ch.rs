@@ -295,6 +295,8 @@ async fn a_visitor_sees_the_numbers_the_team_sees() -> TestResult {
                 let asked = dashboard.chart((metric, aggregation), (window, interval), Value::Null);
                 let (team, visitor) = dashboard.answers(&asked).await?;
                 let points = team["data"].as_array().map_or(0, Vec::len);
+                // What was measured before the first point of a running total is not known.
+                let at_least = at_least - usize::from(metric == "latency.cumulative");
                 assert!(
                     points >= at_least,
                     "{metric} {aggregation} {interval}: {points} points"
@@ -311,7 +313,7 @@ async fn a_visitor_sees_the_numbers_the_team_sees() -> TestResult {
     }
     assert!(differ.is_empty(), "{}", differ.join("\n"));
 
-    // What Node answers to the same rows.
+    // The numbers themselves.
     for (metric, aggregation, expected) in [
         ("latency", "Avg", 21.0),
         ("latency", "Min", 2.0),
@@ -320,6 +322,11 @@ async fn a_visitor_sees_the_numbers_the_team_sees() -> TestResult {
         ("latency", "P50", 15.0),
         ("latency", "P90", 35.0),
         ("latency", "P95", 75.0),
+        // Of a histogram that repeats what it had, what was measured in the minute.
+        ("latency.cumulative", "Sum", 210.0),
+        ("latency.cumulative", "Count", 10.0),
+        ("latency.cumulative", "Min", 2.0),
+        ("latency.cumulative", "Max", 75.0),
         ("latency.cumulative", "Avg", 21.0),
         ("latency.cumulative", "P95", 75.0),
         ("latency.exponential", "Avg", 5.0),

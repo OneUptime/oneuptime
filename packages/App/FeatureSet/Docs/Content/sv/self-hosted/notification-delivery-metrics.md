@@ -52,7 +52,7 @@ OneUptime behöver både slutpunkten och huvudena: utan ett huvud skickar det in
 
 ### Skicka deltor till ett OneUptime-projekt
 
-OneUptime skickar räknare och histogram som OpenTelemetry gör som standard: varje punkt innehåller den löpande summan sedan den serverprocessen startade. Mätvärdesutforskaren summerar punkterna i varje steg i ett diagram, så den läser antal och percentiler för ett tidsintervall exakt bara från deltor, punkter som innehåller det som hänt sedan den förra. När mätvärdena går till ett OneUptime-projekt, skicka deltor:
+OneUptime skickar räknare och histogram som OpenTelemetry gör som standard: varje punkt innehåller den löpande summan sedan den serverprocessen startade. Mätvärdesutforskaren summerar en räknares punkter i varje steg i ett diagram, så den räknar det som hände i ett tidsintervall bara från deltor, punkter som innehåller det som hänt sedan den förra. När mätvärdena går till ett OneUptime-projekt, skicka deltor:
 
 :::tabs
 @tab Kubernetes
@@ -272,7 +272,7 @@ Formeln `$b / $a * 100` är andelen som inte levererades. Operatörer och avstä
 Kontrollera att `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` och `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` båda är angivna, och i Docker Compose att `DISABLE_TELEMETRY_FOR_APP` är `false`, och starta sedan om OneUptime. När OneUptime startar loggar det en varning om det inte kan läsa ett huvud, eller om det inte skickar något. Ett mätvärde dyker upp först när något har registrerats, så skicka en avisering först.
 :::
 
-:::details Ett antal bara växer, eller en percentil rör sig knappt
+:::details Ett antal bara växer
 Mätvärdena kommer fram som löpande summor. Skicka deltor: se [Skicka deltor till ett OneUptime-projekt](#skicka-deltor-till-ett-oneuptime-projekt).
 :::
 

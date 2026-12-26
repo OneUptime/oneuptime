@@ -437,6 +437,23 @@ Gennemsøgningen af brødteksten passer til logs i ren tekst som rå stdout, jou
 
 Registreringen er slået til som standard. På en selvhostet installation slår du den fra ved at sætte `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` på tjenesten `app` — og også på `worker`, hvis du kører Helm-chartets dedikerede worker.
 
+## Løbende totaler og deltaer
+
+Et OpenTelemetry-SDK sender tællere og histogrammer som løbende totaler, medmindre du beder om andet: hver eksport indeholder alt, siden din proces startede. Med denne variabel indeholder hver eksport det, der er sket siden den forrige, en delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime læser begge dele. Forskellen er, hvad et diagram og en [metrik-monitor](/docs/monitor/metrics-monitor) kan fortælle dig:
+
+| Metrik | Som løbende totaler | Som deltaer |
+| --- | --- | --- |
+| Et histogram, såsom en forespørgsels varighed | Gennemsnittet, antallet og percentilerne for et tidsrum er dem for det, der blev målt i det. Den laveste og den højeste værdi læses ud fra dets buckets. | Det samme, med den nøjagtige laveste og højeste værdi. |
+| En tæller, såsom afgivne ordrer | Et diagram viser totalen siden starten. **Omregn til rate pr. sekund** i [Metrikudforskeren](/docs/telemetry/metrics-explorer) viser, hvor hurtigt den vokser. | **Sum** er, hvor mange der var i hvert trin af diagrammet. |
+
+En webside bør sende deltaer, som i [Browseropsætning](/docs/rum/browser-setup#tilføj-logs-og-metrikker), fordi dens fane kan sove i timevis mellem to eksporter. Behold løbende totaler, når din collector også sender metrikkerne til Prometheus, som forventer dem.
+
 ## Fejlfinding
 
 :::details Der vises ingen data, og exporteren logger `401`

@@ -437,6 +437,23 @@ L'analisi del corpo è adatta ai log in testo semplice come stdout grezzo, journ
 
 Il rilevamento è attivo per impostazione predefinita. In un'installazione self-hosted disattivalo impostando `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` sul servizio `app`, e anche sul `worker` se usi il worker dedicato del chart Helm.
 
+## Totali progressivi e delta
+
+Un SDK di OpenTelemetry invia contatori e istogrammi come totali progressivi, se non gli indichi altro: ogni esportazione contiene tutto ciò che è successo dall'avvio del tuo processo. Con questa variabile ogni esportazione contiene ciò che è successo dopo la precedente, un delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+OneUptime legge entrambi. La differenza sta in ciò che un grafico e un [monitor metriche](/docs/monitor/metrics-monitor) possono dirti:
+
+| Metrica | Come totali progressivi | Come delta |
+| --- | --- | --- |
+| Un istogramma, come la durata di una richiesta | La media, il conteggio e i percentili di un intervallo di tempo sono quelli di ciò che vi è stato misurato. Il valore più basso e il più alto si leggono dai bucket. | Lo stesso, con il valore più basso e il più alto esatti. |
+| Un contatore, come gli ordini effettuati | Un grafico mostra il totale dall'avvio. **Converti in tasso al secondo** nell'[Esploratore metriche](/docs/telemetry/metrics-explorer) mostra quanto velocemente cresce. | **Sum** dice quanti ce ne sono stati in ogni passo del grafico. |
+
+Una pagina web dovrebbe inviare delta, come in [Configurazione browser](/docs/rum/browser-setup#aggiungere-log-e-metriche), perché la sua scheda può restare inattiva per ore tra due esportazioni. Mantieni i totali progressivi quando il tuo collector invia le metriche anche a Prometheus, che se li aspetta.
+
 ## Risoluzione dei problemi
 
 :::details Non compaiono dati e l'exporter registra `401`

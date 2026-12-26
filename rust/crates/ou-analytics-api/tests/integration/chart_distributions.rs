@@ -18,13 +18,14 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const LATENCY: &str = "http.server.request.duration";
 
-/// `aggregation` of `metrics` from ten to eleven o'clock, by name, with `more` of what a chart asks.
-async fn chart(
+/// The answer to `aggregation` of `metrics` from ten to eleven o'clock, with `more` of what a
+/// chart asks.
+async fn answer_of(
     router: &Router,
     metrics: Value,
     aggregation: &str,
     more: Value,
-) -> Result<Vec<(String, f64)>, Box<dyn std::error::Error>> {
+) -> Result<Value, Box<dyn std::error::Error>> {
     let mut asked = json!({
         "query": {
             "name": metrics,
@@ -39,7 +40,6 @@ async fn chart(
         "aggregationType": aggregation,
         "aggregateColumnName": "value",
         "aggregationTimestampColumnName": "time",
-        "aggregationInterval": "Total",
     });
     if let (Some(asked), Some(more)) = (asked.as_object_mut(), more.as_object()) {
         asked.extend(more.clone());
@@ -54,7 +54,18 @@ async fn chart(
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{asked}: {answer}");
-    let answer: Value = serde_json::from_str(&answer)?;
+    Ok(serde_json::from_str(&answer)?)
+}
+
+/// The values of that answer for the whole hour, by name.
+async fn chart(
+    router: &Router,
+    metrics: Value,
+    aggregation: &str,
+    mut more: Value,
+) -> Result<Vec<(String, f64)>, Box<dyn std::error::Error>> {
+    more["aggregationInterval"] = json!("Total");
+    let answer = answer_of(router, metrics, aggregation, more).await?;
     let mut lines: Vec<(String, f64)> = answer["data"]
         .as_array()
         .into_iter()
@@ -221,6 +232,53 @@ async fn a_chart_looks_for_histograms_in_its_time_range_up_to_the_first() -> Tes
                 "{metric}: {statement}"
             );
         }
+    }
+    Ok(())
+}
+
+/// A chart that draws requests per second divides the count of each step by the step's length,
+/// which the answer names. The total of a counter is no such count, and a metric whose type is
+/// not known may be a counter.
+#[tokio::test]
+async fn the_sum_and_the_count_of_a_histogram_name_the_steps_they_were_measured_in() -> TestResult {
+    let mock = MockClickHouse::start(|request| {
+        if !request.contains("existsFlag") {
+            let point = json!({ "value": 120.0, "time": "2026-05-14 10:00:00" });
+            return (200, ndjson(&[point]));
+        }
+        let statement = inlined_statement(request);
+        if statement.contains("'latency'") {
+            (200, ndjson(&[json!({ "existsFlag": 1 })]))
+        } else if statement.contains("'sizes'") {
+            (
+                500,
+                "Code: 241. DB::Exception: Memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)"
+                    .to_string(),
+            )
+        } else {
+            (200, String::new())
+        }
+    })
+    .await?;
+    let router = mock.router()?;
+    let by_the_window = json!({});
+    let by_the_hour = json!({ "aggregationInterval": "Hour" });
+    let of_the_whole = json!({ "aggregationInterval": "Total" });
+
+    for (metric, aggregation, more, measured_per) in [
+        ("latency", "Count", &by_the_window, json!("Minute")),
+        ("latency", "Sum", &by_the_hour, json!("Hour")),
+        ("latency", "Count", &of_the_whole, Value::Null),
+        ("latency", "Avg", &by_the_window, Value::Null),
+        ("latency", "P95", &by_the_window, Value::Null),
+        ("requests", "Sum", &by_the_window, Value::Null),
+        ("sizes", "Count", &by_the_window, Value::Null),
+    ] {
+        let answer = answer_of(&router, json!(metric), aggregation, more.clone()).await?;
+        assert_eq!(
+            answer["measuredPer"], measured_per,
+            "{aggregation} of {metric} with {more}: {answer}"
+        );
     }
     Ok(())
 }

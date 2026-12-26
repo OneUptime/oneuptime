@@ -3168,27 +3168,39 @@ impl Harness {
         times: &[DateTime<Utc>],
         value: f64,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let gauge = json!({ "metricPointType": "Gauge", "value": value });
+        self.vital_points(app_id, name, route, times, &gauge).await
+    }
+
+    /// A data point of that vital, with `columns`, at each of `times`.
+    async fn vital_points(
+        &self,
+        app_id: Uuid,
+        name: &str,
+        route: &str,
+        times: &[DateTime<Utc>],
+        columns: &Value,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let lines: String = times
             .iter()
             .map(|time| {
-                format!(
-                    "{}\n",
-                    json!({
-                        "_id": Uuid::new_v4().to_string(),
-                        "projectId": self.project_id.to_string(),
-                        "primaryEntityId": app_id.to_string(),
-                        "primaryEntityType": "RealUserMonitor",
-                        "name": name,
-                        "time": precise(*time),
-                        "timeUnixNano": time.timestamp_nanos_opt().unwrap_or_default(),
-                        "metricPointType": "Gauge",
-                        "value": value,
-                        "attributes": { "app.route": route },
-                        "entityKeys": [],
-                        "retentionDate": to_the_second(*time + Duration::days(30)),
-                        "createdAt": to_the_second(*time),
-                    })
-                )
+                let mut row = json!({
+                    "_id": Uuid::new_v4().to_string(),
+                    "projectId": self.project_id.to_string(),
+                    "primaryEntityId": app_id.to_string(),
+                    "primaryEntityType": "RealUserMonitor",
+                    "name": name,
+                    "time": precise(*time),
+                    "timeUnixNano": time.timestamp_nanos_opt().unwrap_or_default(),
+                    "attributes": { "app.route": route },
+                    "entityKeys": [],
+                    "retentionDate": to_the_second(*time + Duration::days(30)),
+                    "createdAt": to_the_second(*time),
+                });
+                for (column, value) in columns.as_object().into_iter().flatten() {
+                    row[column] = value.clone();
+                }
+                format!("{row}\n")
             })
             .collect();
         self.clickhouse
@@ -3448,6 +3460,19 @@ async fn a_web_vitals_fix_still_poor_since_the_deploy_is_regressed_and_a_thin_on
         700.0,
     )
     .await?;
+    // A page that measured one more, and sent it again every minute, makes them six.
+    let opened = merged_at - Duration::hours(2);
+    let minutes: Vec<DateTime<Utc>> = (1..60)
+        .map(|minute| opened + Duration::minutes(minute))
+        .collect();
+    let measured = json!({
+        "metricPointType": "Histogram", "aggregationTemporality": "Cumulative",
+        "startTimeUnixNano": opened.timestamp_nanos_opt(),
+        "count": 1, "sum": 700.0, "value": 700.0, "min": 700.0, "max": 700.0,
+        "explicitBounds": [200.0, 500.0], "bucketCounts": [0, 0, 1],
+    });
+    h.vital_points(thin_app, "web_vital.inp", "", &minutes, &measured)
+        .await?;
 
     let report = h.verify(&h.verifier()).await?;
     assert_eq!((report.checked, report.failed), (2, 0), "{report:?}");
@@ -3480,7 +3505,7 @@ async fn a_web_vitals_fix_still_poor_since_the_deploy_is_regressed_and_a_thin_on
     );
     assert_eq!(
         thin.production_summary.as_deref(),
-        Some("P75 INP recorded 5 samples in the 24 hours before the fix merged: too few to measure p75 against.")
+        Some("P75 INP recorded 6 samples in the 24 hours before the fix merged: too few to measure p75 against.")
     );
     Ok(())
 }

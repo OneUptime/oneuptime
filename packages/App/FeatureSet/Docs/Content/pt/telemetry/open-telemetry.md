@@ -437,6 +437,23 @@ O exame do corpo serve para logs em texto puro, como stdout bruto, journald ou s
 
 A detecção vem ativada. Numa instalação auto-hospedada, desative-a definindo `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED=false` no serviço `app` — e também no `worker`, se você usa o worker dedicado do chart do Helm.
 
+## Totais acumulados e deltas
+
+Um SDK do OpenTelemetry envia contadores e histogramas como totais acumulados, a menos que você defina outra coisa: cada exportação contém tudo desde que o seu processo começou. Com esta variável, cada exportação contém o que aconteceu desde a anterior, um delta:
+
+```bash
+export OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE="delta"
+```
+
+O OneUptime lê os dois. O que muda é o que um gráfico e um [monitor de métricas](/docs/monitor/metrics-monitor) podem dizer a você:
+
+| Métrica | Como totais acumulados | Como deltas |
+| --- | --- | --- |
+| Um histograma, como a duração de uma requisição | A média, a contagem e os percentis de um intervalo de tempo são os do que foi medido nele. O menor e o maior valor são lidos dos buckets. | O mesmo, com o menor e o maior valor exatos. |
+| Um contador, como os pedidos feitos | Um gráfico mostra o total desde o início. **Converter em taxa por segundo** no [Explorador de métricas](/docs/telemetry/metrics-explorer) mostra a rapidez com que ele cresce. | **Sum** é quantos houve em cada passo do gráfico. |
+
+Uma página web deve enviar deltas, como em [Configuração para navegadores](/docs/rum/browser-setup#adicionar-registros-e-métricas), porque a aba dela pode ficar inativa por horas entre duas exportações. Mantenha os totais acumulados quando o seu collector também envia as métricas ao Prometheus, que os espera.
+
 ## Solução de problemas
 
 :::details Nenhum dado aparece e o exportador registra `401`

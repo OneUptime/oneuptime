@@ -52,7 +52,7 @@ OneUptime skal have både endpointet og headerne: uden en header sender det inte
 
 ### Send deltaer til et OneUptime-projekt
 
-OneUptime sender tællere og histogrammer, som OpenTelemetry gør som standard: hvert punkt indeholder den løbende total, siden den serverproces startede. Metrikudforskeren lægger punkterne i hvert trin af et diagram sammen, så den læser kun antal og percentiler for et tidsrum præcist ud fra deltaer, punkter, der indeholder det, der er sket siden det forrige. Når metrikkerne går til et OneUptime-projekt, så send deltaer:
+OneUptime sender tællere og histogrammer, som OpenTelemetry gør som standard: hvert punkt indeholder den løbende total, siden den serverproces startede. Metrikudforskeren lægger en tællers punkter i hvert trin af et diagram sammen, så den tæller kun, hvad der skete i et tidsrum, ud fra deltaer, punkter, der indeholder det, der er sket siden det forrige. Når metrikkerne går til et OneUptime-projekt, så send deltaer:
 
 :::tabs
 @tab Kubernetes
@@ -272,7 +272,7 @@ Formlen `$b / $a * 100` er den andel, der ikke blev leveret. Teleoperatører og 
 Kontrollér, at `OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` og `OPENTELEMETRY_EXPORTER_OTLP_HEADERS` begge er angivet, og i Docker Compose at `DISABLE_TELEMETRY_FOR_APP` er `false`, og genstart derefter OneUptime. Når OneUptime starter, logger det en advarsel, hvis det ikke kan læse en header, eller hvis det intet sender. En metrik dukker først op, når noget er registreret, så send først en notifikation.
 :::
 
-:::details Et antal vokser kun, eller en percentil rører sig næsten ikke
+:::details Et antal vokser kun
 Metrikkerne ankommer som løbende totaler. Send deltaer: se [Send deltaer til et OneUptime-projekt](#send-deltaer-til-et-oneuptime-projekt).
 :::
 
