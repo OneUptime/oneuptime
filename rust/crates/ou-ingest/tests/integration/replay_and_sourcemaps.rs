@@ -1873,7 +1873,8 @@ async fn a_sessions_country_is_the_trusted_proxys_where_its_application_captures
     Ok(())
 }
 
-/// Product Analytics keeps the highest number of all headers a session ever had.
+/// Product Analytics keeps the highest number of all headers a session ever had, so a piece that
+/// arrives twice counts once: a recorder sends it again when it had no answer to it.
 #[tokio::test]
 async fn a_live_header_claims_no_more_than_the_finished_one_will_say() -> TestResult {
     let buffer = Arc::new(MemoryIngestBuffer::new());
@@ -1897,7 +1898,10 @@ async fn a_live_header_claims_no_more_than_the_finished_one_will_say() -> TestRe
                 "consentState": "Granted", "sessionStartUnixMs": started, "isFinal": is_final,
                 "chunkStartOffsetMs": from, "chunkEndOffsetMs": to, "eventCount": events,
                 "url": home, "routes": [home, cart, home],
-                "signals": { "routeCount": changes },
+                "signals": {
+                    "routeCount": changes, "errorCount": changes, "clickCount": changes,
+                    "rageClickCount": changes, "customEventCount": changes,
+                },
             }),
             b"[]",
         );
@@ -1905,19 +1909,20 @@ async fn a_live_header_claims_no_more_than_the_finished_one_will_say() -> TestRe
         storage.store_frame("proj-1", &parsed.frames[0]).await?;
     }
     let headers = buffer.rows_for_table("RumSessionV1");
-    let claimed: Vec<_> = headers
-        .iter()
-        .map(|header| (header["pageCount"].as_i64(), header["durationMs"].as_i64()))
-        .collect();
-    assert_eq!(
-        claimed,
-        [
-            (Some(1), Some(15_000)),
-            (Some(3), Some(30_000)),
-            (Some(3), Some(30_000)),
-            (Some(3), Some(30_000))
-        ]
-    );
+    for (counted, claimed) in [
+        ("chunkCount", [1, 2, 2, 3]),
+        ("eventCount", [9, 18, 18, 18]),
+        ("payloadBytes", [2, 4, 4, 6]),
+        ("pageCount", [1, 4, 4, 4]),
+        ("errorCount", [1, 4, 4, 4]),
+        ("clickCount", [1, 4, 4, 4]),
+        ("rageClickCount", [1, 4, 4, 4]),
+        ("customEventCount", [1, 4, 4, 4]),
+        ("durationMs", [15_000, 30_000, 30_000, 30_000]),
+    ] {
+        let said: Vec<_> = headers.iter().map(|header| &header[counted]).collect();
+        assert_eq!(said, claimed.map(Value::from).each_ref(), "{counted}");
+    }
     // Until then it was heard of.
     let last = headers.last().ok_or("a header")?;
     let end = last["endTime"].as_str().ok_or("an end")?;
