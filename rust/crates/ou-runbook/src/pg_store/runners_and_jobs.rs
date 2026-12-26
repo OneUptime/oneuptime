@@ -448,6 +448,9 @@ impl PgRunbookStore {
 
     /// Finds or creates a `"KubernetesCluster"` row for `(project_id, cluster_identifier)`
     /// (`KubernetesClusterService.findOrCreateByClusterIdentifier`).
+    ///
+    /// Its AI agent or its Runner names it, which is no sign of its telemetry agent: a new
+    /// cluster is neither connected nor seen until its telemetry arrives.
     pub async fn ensure_kubernetes_cluster(
         &self,
         project_id: Uuid,
@@ -467,9 +470,9 @@ impl PgRunbookStore {
             r#"
             INSERT INTO "KubernetesCluster" (
                 "_id", "createdAt", "updatedAt", "version", "projectId",
-                "name", "slug", "clusterIdentifier", "otelCollectorStatus", "lastSeenAt"
+                "name", "slug", "clusterIdentifier"
             )
-            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'connected', NOW())
+            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5)
             ON CONFLICT ("projectId", "clusterIdentifier") DO NOTHING
             "#,
         )
