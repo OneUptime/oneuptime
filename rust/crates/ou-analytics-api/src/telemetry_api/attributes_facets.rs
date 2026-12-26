@@ -192,7 +192,7 @@ pub(super) async fn run_signal_facets(
     of_every_type.remove("rootOnly");
     of_every_type.remove("entryOnly");
 
-    let metric_names = extract_opt_string_vec(&req.body, "metricNames").unwrap_or_default();
+    let metric_names = metric_names_of(&req.body);
     let use_mutable_metrics =
         sig.table == SIG_METRIC.table && all_mutable_metric_names(&metric_names);
 

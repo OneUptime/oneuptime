@@ -3,6 +3,7 @@ import Search from "Common/Types/BaseDatabase/Search";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import RecordsById from "Common/UI/Utils/RecordsById";
+import getStoredMetricName from "Common/Utils/Metrics/StoredMetricName";
 
 /*
  * A PROJECT'S METRIC NAMES, SEARCHED ON THE SERVER (#10646).
@@ -64,7 +65,7 @@ export default class MetricTypeSearch {
 
     const result: ListResult<MetricType> = await ModelAPI.getList<MetricType>({
       modelType: MetricType,
-      query: { name: name } as never,
+      query: { name: getStoredMetricName(name) } as never,
       select: METRIC_TYPE_SELECT as never,
       sort: {},
       limit: 1,
@@ -86,7 +87,7 @@ export default class MetricTypeSearch {
       new Set(
         names
           .map((name: string): string => {
-            return name.trim();
+            return getStoredMetricName(name);
           })
           .filter((name: string): boolean => {
             return Boolean(name);
@@ -134,7 +135,7 @@ export default class MetricTypeSearch {
       )) {
         if (key === "metricName" && typeof child === "string") {
           if (child.trim()) {
-            names.add(child.trim());
+            names.add(getStoredMetricName(child));
           }
 
           continue;
