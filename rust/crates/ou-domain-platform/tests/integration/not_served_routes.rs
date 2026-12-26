@@ -922,7 +922,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         ),
         (
             format!("/api/data-observability/data-products/{id}/sync"),
-            false,
+            true,
         ),
         (
             format!("/api/data-observability/data-products/{id}/badge/reset"),
@@ -949,14 +949,14 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             false,
         ),
         (format!("/api/data-observability/alerts/{id}/lineage"), true),
-        (format!("/api/data-observability/checks/{id}/alert"), false),
+        (format!("/api/data-observability/checks/{id}/alert"), true),
         (
             format!("/api/data-observability/checks/{id}/run-now"),
             false,
         ),
         (
             format!("/api/data-observability/reconciliations/{id}/sync"),
-            false,
+            true,
         ),
         (
             format!("/api/data-observability/reconciliations/{id}/run-now"),

@@ -45,7 +45,7 @@ Ils fonctionnent avec une connexion en lecture seule, et répondent au nom de la
 | `POST /api/data-observability/checks/apply` | Faire correspondre les contrôles du projet à un fichier, comme le fait `oneuptime data-checks apply`, avec `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | Une clé API |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | Le badge « data as of » d'un produit de données | Le jeton propre au badge |
 
-Les tables, contrôles, rapprochements, pipelines, produits de données, connexions BI et tâches d'entrepôt sont aussi des ressources ordinaires de l'[API](/docs/api-reference/api-reference), lues et modifiées avec une clé API qui dispose des autorisations correspondantes, ainsi que du serveur MCP et des flux de travail.
+Les tables, contrôles, rapprochements, pipelines, produits de données, connexions BI et tâches d'entrepôt sont aussi des ressources ordinaires de l'[API](/docs/api-reference/api-reference), lues et modifiées avec une clé API qui dispose des autorisations correspondantes, ainsi que du serveur MCP et des flux de travail. Y enregistrer un contrôle, un rapprochement ou un produit de données crée aussi ce qui va avec, comme dans le tableau de bord : un moniteur, les deux contrôles d'un rapprochement, le SLO d'un produit de données, avec les autorisations de la personne qui enregistre. Si l'un d'eux ne peut pas être créé, l'enregistrement est conservé quand même : la réponse en donne la raison dans l'en-tête `X-OneUptime-Write-Warning`, et un flux de travail l'écrit dans son journal.
 
 ## Métriques
 

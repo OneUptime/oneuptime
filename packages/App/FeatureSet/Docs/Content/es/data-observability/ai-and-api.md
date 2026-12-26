@@ -45,7 +45,7 @@ Ambas funcionan con un inicio de sesión de solo lectura y responden como la per
 | `POST /api/data-observability/checks/apply` | Hacer que las comprobaciones del proyecto coincidan con un archivo, como lo hace `oneuptime data-checks apply`, con `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | Una clave de API |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | La insignia «data as of» de un producto de datos | El token propio de la insignia |
 
-Las tablas, comprobaciones, conciliaciones, pipelines, productos de datos, conexiones de BI y trabajos del almacén de datos son también recursos normales de la [API](/docs/api-reference/api-reference), que se leen y modifican con una clave de API que tenga los permisos correspondientes, y del servidor MCP y de los flujos de trabajo.
+Las tablas, comprobaciones, conciliaciones, pipelines, productos de datos, conexiones de BI y trabajos del almacén de datos son también recursos normales de la [API](/docs/api-reference/api-reference), que se leen y modifican con una clave de API que tenga los permisos correspondientes, y del servidor MCP y de los flujos de trabajo. Guardar allí una comprobación, una conciliación o un producto de datos crea también lo que le corresponde, igual que al guardarlo en el panel: un monitor, las dos comprobaciones de una conciliación, el SLO de un producto de datos, con los permisos de quien lo guarda. Si algo no se puede crear, el registro se guarda igualmente: la respuesta lleva el motivo en la cabecera `X-OneUptime-Write-Warning`, y un flujo de trabajo lo escribe en su registro.
 
 ## Métricas
 

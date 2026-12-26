@@ -45,7 +45,7 @@ Funzionano entrambi con un accesso di sola lettura, e rispondono come la persona
 | `POST /api/data-observability/checks/apply` | Fa corrispondere i controlli del progetto a un file, come fa `oneuptime data-checks apply`, con `{ "manifest": "...", "isDryRun": true, "shouldPrune": false }` | Una chiave API |
 | `GET /api/data-observability/data-products/<data product ID>/badge?token=<badge token>` | Il badge «data as of» di un prodotto di dati | Il token proprio del badge |
 
-Tabelle, controlli, riconciliazioni, pipeline, prodotti di dati, connessioni BI e job del warehouse sono anche normali risorse dell'[API](/docs/api-reference/api-reference), che si leggono e si modificano con una chiave API che abbia le autorizzazioni corrispondenti, e del server MCP e dei flussi di lavoro.
+Tabelle, controlli, riconciliazioni, pipeline, prodotti di dati, connessioni BI e job del warehouse sono anche normali risorse dell'[API](/docs/api-reference/api-reference), che si leggono e si modificano con una chiave API che abbia le autorizzazioni corrispondenti, e del server MCP e dei flussi di lavoro. Salvare lì un controllo, una riconciliazione o un prodotto di dati crea anche ciò che gli appartiene, come quando lo si salva nella dashboard: un monitor, i due controlli di una riconciliazione, lo SLO di un prodotto di dati, con le autorizzazioni di chi salva. Se qualcosa non può essere creato, il record viene salvato comunque: la risposta ne riporta il motivo nell'intestazione `X-OneUptime-Write-Warning`, e un flusso di lavoro lo scrive nel suo log.
 
 ## Metriche
 
