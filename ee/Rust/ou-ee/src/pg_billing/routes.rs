@@ -1052,7 +1052,15 @@ async fn pg_billing_webhook(
             }
         }
         "invoice.finalized" => {
-            handle_invoice_finalized_webhook(&state, &event, now).await;
+            // Stripe sends the event again when the invoice cannot be emailed now.
+            if let Err(err) = handle_invoice_finalized_webhook(&state, &event, now).await {
+                tracing::error!(
+                    "The invoice of event {} is not emailed yet: {err}",
+                    event.id
+                );
+                count_billing_webhook(&event.event_type, BillingWebhookOutcome::Error);
+                return unexplained(&headers);
+            }
             BillingWebhookOutcome::Processed
         }
         _ => {
@@ -1069,47 +1077,46 @@ async fn pg_billing_webhook(
     (StatusCode::OK, Json(json!({ "received": true }))).into_response()
 }
 
+/// Emails the invoice of `event` to those who get the project's invoices. An error says that it
+/// is not known who that is, or that none of them will be sent it.
 async fn handle_invoice_finalized_webhook(
     state: &PgBillingApiState,
     event: &StripeWebhookEvent,
     now: DateTime<Utc>,
-) {
+) -> Result<(), String> {
     let obj = &event.data["object"];
     let Some(customer_id) = obj["customer"].as_str().filter(|s| !s.is_empty()) else {
-        return;
+        return Ok(());
     };
     let Some(invoice_id) = obj["id"].as_str().filter(|s| !s.is_empty()) else {
-        return;
+        return Ok(());
     };
     let (Some(provider), Some(mailer)) = (state.provider.as_deref(), state.mailer.as_deref())
     else {
-        return;
+        return Ok(());
     };
-    let should_send = match provider.should_send_invoices_by_email(customer_id).await {
-        Ok(flag) => flag,
-        Err(err) => {
-            let msg = format!("should_send_invoices_by_email failed for {customer_id}: {err}");
-            tracing::error!("{msg}");
-            return;
-        }
-    };
+    let should_send = provider
+        .should_send_invoices_by_email(customer_id)
+        .await
+        .map_err(|err| format!("should_send_invoices_by_email failed for {customer_id}: {err}"))?;
     if !should_send {
-        return;
+        return Ok(());
     }
 
     let (project_id, finance_emails) = match state
         .store
         .find_project_finance_email_by_customer_id(customer_id)
         .await
+        .map_err(|err| format!("the project of {customer_id} could not be read: {err}"))?
     {
-        Ok(Some((pid, raw_email))) => (
+        Some((pid, raw_email)) => (
             Some(pid),
             raw_email
                 .as_deref()
                 .map(parse_email_list)
                 .unwrap_or_default(),
         ),
-        _ => (None, Vec::new()),
+        None => (None, Vec::new()),
     };
 
     let details = StripeInvoiceEmailDetails {
@@ -1123,7 +1130,7 @@ async fn handle_invoice_finalized_webhook(
         customer_email: obj["customer_email"].as_str().map(str::to_string),
         customer_id: Some(customer_id.to_string()),
     };
-    let _ = send_invoice_email(
+    send_invoice_email(
         mailer,
         &details,
         &finance_emails,
@@ -1131,7 +1138,7 @@ async fn handle_invoice_finalized_webhook(
         &state.dashboard_url,
         now,
     )
-    .await;
+    .await
 }
 
 async fn pg_pay_as_you_go_status(
