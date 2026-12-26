@@ -202,7 +202,7 @@ fn a_list_asks_for_what_the_server_lets_a_key_read() {
             let (readers, is_secret) = match field {
                 ModelField::Column(column) => (
                     effective_column_permissions(table, column, read),
-                    column.secret,
+                    column.holds_a_secret(),
                 ),
                 ModelField::Relation(relation) => {
                     (effective_relation_permissions(table, relation, read), false)

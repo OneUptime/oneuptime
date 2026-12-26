@@ -663,6 +663,11 @@ master admin turned off ClickHouse's disk notification.
   `oneuptime incident list -o json | jq -r '.[].createdAt.value'`. With
   `jq -r '.[] | .createdAt.value? // .createdAt'`, a script reads the dates of
   either CLI.
+- **From 18.8.0, `list` and `get` of the `oneuptime` CLI leave secret fields
+  out.** Up to 18.7 they printed them: an ingestion key's `secretKey`, an LLM
+  provider's `apiKey`, the `clientSecret` of a single sign-on. A script that
+  reads such a field names it:
+  `oneuptime llm-provider list --fields name,apiKey -o json`.
 - **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`

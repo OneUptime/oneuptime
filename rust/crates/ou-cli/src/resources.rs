@@ -14,13 +14,13 @@ mod field_flags;
 
 use field_flags::{
     action_spec_for_path, all_column_names, field_access, is_api_excluded_for_permissions,
-    is_readable_field, related_cli_resource_name, SELECTABLE_WITHOUT_READ_RULE,
+    is_readable_field, is_secret_column, related_cli_resource_name, SELECTABLE_WITHOUT_READ_RULE,
 };
 pub use field_flags::{
     build_custom_role_delete_choices, cli_field_flags, coerce_field_value, describe_person_email,
     field_flag_help, field_flag_options, field_flag_options_for, find_person_id_by_email,
-    friendly_id_query, is_js_whitespace, is_secret_field_name, is_valid_uuid, model_fields,
-    normalize_person_email, parse_cli_field_value, parse_cli_list, parse_dynamic_field_flags,
+    friendly_id_query, is_js_whitespace, is_valid_uuid, model_fields, normalize_person_email,
+    parse_cli_field_value, parse_cli_list, parse_dynamic_field_flags,
     parse_dynamic_field_flags_for, person_email_column_name, person_fields, person_fields_for,
     to_kebab_case, write_attributes, CliFieldFlagDescriptor, FieldFlagKind, FieldFlagOperation,
     FriendlyIdColumns, ModelField, ParsedFieldFlags, PersonField, WriteAttribute,
@@ -751,13 +751,13 @@ pub fn find_resource<'a>(
 
 /// The `select` of a `list` or a `get` without `--fields`: every field that the resource's
 /// `fields` command says a key may read, a relation as `true` (its records' IDs). Secret columns
-/// (a key's `secretKey`, a probe's `key`) are left out: they are printed only when `--fields`
-/// names them.
+/// (a probe's `key`, an LLM provider's `apiKey`, a hashed password) are left out: they are printed
+/// only when `--fields` names them.
 pub fn default_select_for(resource: &ResourceDescriptor) -> Value {
     let names: Vec<&str> = match (resource.pg_table, resource.ch_table) {
         (Some(pg), _) => model_fields(pg)
             .into_iter()
-            .filter(|field| is_readable_field(pg, *field) && !field.is_marked_secret())
+            .filter(|field| is_readable_field(pg, *field) && !field.is_secret())
             .map(ModelField::name)
             .collect(),
         (None, Some(ch)) => cli_analytics_fields(ch)
@@ -924,13 +924,7 @@ pub fn extract_disallowed_select_column(msg: &str) -> Option<String> {
 /// Whether `column` is groupable in `count-by-group`, matching `isCountByGroupColumn`
 /// (`packages/Common/Types/Database/CountByGroup.ts`).
 pub fn is_count_by_group_column(col: &PgColumnDescriptor) -> bool {
-    if col.name == "_id"
-        || col.unique
-        || col.hashed
-        || col.encrypted
-        || col.secret
-        || col.shown_once
-    {
+    if col.name == "_id" || col.unique || is_secret_column(col) {
         return false;
     }
     matches!(
@@ -1584,7 +1578,8 @@ mod tests {
     }
 
     /// REGRESSION (#18512): a rule was listed without its conditions, an on-call rule without
-    /// when it pages, and hardly a record with who last changed it.
+    /// when it pages, and hardly a record with who last changed it. (#18741): an LLM provider was
+    /// listed with its API key, a single sign-on with its client secret.
     #[test]
     fn a_list_asks_for_every_readable_field_but_the_secrets() {
         let mut left_out = Vec::new();
@@ -1615,8 +1610,13 @@ mod tests {
             left_out,
             [
                 "AIAgent.key",
+                "Dashboard.masterPassword",
+                "DashboardOIDC.clientSecret",
                 "DataProduct.badgeToken",
+                "FormOIDC.clientSecret",
+                "IncomingRequestSecret.secretValue",
                 "IoTDeviceCredential.secretKey",
+                "LlmProvider.apiKey",
                 "Monitor.incomingEmailSecretKey",
                 "Monitor.incomingRequestSecretKey",
                 "Monitor.serverMonitorSecretKey",
@@ -1628,15 +1628,65 @@ mod tests {
                 "NetworkDeviceDiscoveryScan.snmpConfigs",
                 "NetworkDeviceDiscoveryScan.snmpV3AuthKey",
                 "NetworkDeviceDiscoveryScan.snmpV3PrivKey",
+                "NetworkSnmpCredentialProfile.snmpCommunityString",
+                "NetworkSnmpCredentialProfile.snmpV3AuthKey",
+                "NetworkSnmpCredentialProfile.snmpV3PrivKey",
                 "Probe.key",
+                "ProjectCallSMSConfig.twilioAuthToken",
                 "Runner.key",
                 "StatusPage.embeddedOverallStatusToken",
+                "StatusPage.masterPassword",
+                "StatusPageOIDC.clientSecret",
+                "StatusPagePrivateUser.password",
                 "StatusPageSubscriber.subscriberWebhook",
                 "TelemetryIngestionKey.secretKey",
                 "Workflow.incomingEmailSecretKey",
                 "Workflow.webhookSecretKey",
             ]
         );
+    }
+
+    /// REGRESSION (#18741): a list went by the mark `secret` alone, which a model gives only to
+    /// what is stored as it is, and the help of a flag by names too.
+    #[test]
+    fn what_a_model_keeps_as_a_secret_is_one_wherever_the_cli_shows_a_field() -> TestResult {
+        let catalog = build_resource_catalog();
+        for resource in &catalog {
+            let Some(table) = resource.pg_table else {
+                continue;
+            };
+            let secrets: BTreeSet<&str> = table
+                .columns()
+                .iter()
+                .filter(|col| {
+                    let is_a_hash = matches!(col.column_type, Some("Hashed String" | "Password"));
+                    is_a_hash || col.hashed || col.encrypted || col.secret || col.shown_once
+                })
+                .map(|col| col.name)
+                .collect();
+            let select = default_select_for(resource);
+            let listed = secrets.iter().find(|name| select.get(**name).is_some());
+            assert_eq!(listed, None, "{}", resource.name);
+
+            let attributes = write_attributes(table);
+            let (told, others): (Vec<_>, Vec<_>) =
+                attributes.iter().partition(|attribute| attribute.is_secret);
+            let is_kept = |attribute: &&WriteAttribute| secrets.contains(attribute.field.name());
+            assert!(told.iter().all(is_kept), "{} {told:?}", resource.name);
+            assert!(!others.iter().any(is_kept), "{} {others:?}", resource.name);
+
+            let grouped = groupable_columns_pg(table);
+            let grouped = grouped.iter().find(|name| secrets.contains(**name));
+            assert_eq!(grouped, None, "{}", resource.name);
+        }
+
+        // Named, a secret is asked for as any other field.
+        let provider = find_resource(&catalog, "llm-provider").ok_or("no llm-provider")?;
+        assert_eq!(
+            build_explicit_select(provider, "name,apiKey")?,
+            json!({ "_id": true, "name": true, "apiKey": true })
+        );
+        Ok(())
     }
 
     #[test]
@@ -2367,7 +2417,6 @@ mod tests {
         );
         assert_eq!(indefinite_article(""), "a");
         assert_eq!(indefinite_article("x"), "a");
-        assert!(!is_secret_field_name("---"));
         assert_eq!(
             field_flags::column_flag_kind_for_test("Array"),
             Some(FieldFlagKind::StringSet)
