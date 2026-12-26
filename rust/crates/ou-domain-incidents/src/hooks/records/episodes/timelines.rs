@@ -230,7 +230,6 @@ impl ModelHooks for EpisodeTimelineHooks {
                 Uuid::parse_str(&episode_id),
                 Uuid::parse_str(&state_id),
             ) {
-                let starts_at = lifecycle::created_starts_at(&created);
                 let kind = match self.episode {
                     EpisodeRecord::Incident => TriggeredRecordKind::IncidentEpisode,
                     EpisodeRecord::Alert => TriggeredRecordKind::AlertEpisode,
@@ -264,7 +263,6 @@ impl ModelHooks for EpisodeTimelineHooks {
                         proj_uuid,
                         ep_uuid,
                         state_uuid,
-                        starts_at,
                     )
                     .await;
                 }
