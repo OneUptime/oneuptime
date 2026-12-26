@@ -2147,10 +2147,11 @@ async fn subscriber_validation_routes_and_notifier_cover_all_channels_and_unsubs
     )
     .await?;
     assert_eq!(bad_tok_resp.status(), axum::http::StatusCode::OK);
+    let not_valid = verify_subscriber_token(&state, &page_id, &sub_id, &"d".repeat(64)).await;
+    // It says how to get a new link.
     assert!(
-        verify_subscriber_token(&state, &page_id, &sub_id, &"d".repeat(64))
-            .await
-            .is_err()
+        matches!(&not_valid, Err(crate::PlatformError::BadData(words)) if words.contains("use Manage Existing Subscription")),
+        "{not_valid:?}"
     );
     assert!(verify_subscriber_token(&state, &page_id, &sub_id, &token)
         .await

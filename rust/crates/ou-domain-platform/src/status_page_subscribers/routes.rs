@@ -1177,9 +1177,7 @@ pub(crate) async fn verify_subscriber_token(
 ) -> Result<StatusPageSubscriberRecord, PlatformError> {
     let sub = find_subscriber_by_link(state, status_page_id, subscriber_id, token)
         .await?
-        .ok_or_else(|| {
-            PlatformError::BadData("Invalid or expired subscription token.".to_string())
-        })?;
+        .ok_or_else(|| PlatformError::BadData(LINK_NOT_VALID.to_string()))?;
     Ok(sub.record)
 }
 
@@ -1267,6 +1265,10 @@ pub(super) async fn perform_atomic_unsubscribe(
 
     Ok(Some(now))
 }
+
+/// What a link to manage a subscription answers when it is not, or no longer, valid
+/// (`MANAGE_SUBSCRIPTION_LINK_NOT_VALID_MESSAGE`).
+const LINK_NOT_VALID: &str = "This link to manage the subscription has expired or is not valid. To get a new one, use Manage Existing Subscription on the status page's Subscribe page.";
 
 /// How long the team is told only once about one subscriber unsubscribing
 /// (`StatusPageSubscriberUnsubscribeNotice.noticeWindowInHours`).
@@ -1508,9 +1510,7 @@ pub(crate) async fn get_subscription(
 ) -> Result<Response, PlatformError> {
     let sub = find_subscriber_by_link(&state, &status_page_id, &subscriber_id, &token)
         .await?
-        .ok_or_else(|| {
-            PlatformError::BadData("Invalid or expired subscription token.".to_string())
-        })?;
+        .ok_or_else(|| PlatformError::BadData(LINK_NOT_VALID.to_string()))?;
     if let Some(policy) = state
         .store
         .get_status_page_subscriber_policy(&sub.record.status_page_id)
@@ -1579,9 +1579,7 @@ pub(crate) async fn update_subscription(
     let body = unwrap_data_envelope(&raw_body);
     let mut sub = find_subscriber_by_link(&state, &status_page_id, &subscriber_id, &token)
         .await?
-        .ok_or_else(|| {
-            PlatformError::BadData("Invalid or expired subscription token.".to_string())
-        })?;
+        .ok_or_else(|| PlatformError::BadData(LINK_NOT_VALID.to_string()))?;
     let policy = state
         .store
         .get_status_page_subscriber_policy(&sub.record.status_page_id)

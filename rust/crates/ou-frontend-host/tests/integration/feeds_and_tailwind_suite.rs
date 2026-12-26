@@ -2673,6 +2673,8 @@ fn feeds_rss_ical_maintenance_states_markdown_and_llms_edge_cases() -> TestResul
         }],
         last_build_date: Some(now),
     };
+    // Work planned for later does not date the feed ahead.
+    assert_eq!(rss_data.deterministic_build_date(), now);
     let xml = render_status_page_rss_xml(
         &rss_data,
         "https://status.acme.test",
