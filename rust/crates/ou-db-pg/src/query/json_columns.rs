@@ -289,7 +289,7 @@ fn scalar_of(value: &Value) -> Result<Value, DbError> {
 }
 
 /// A scalar as `->>` writes it. A whole number has no fraction, however it was sent.
-fn text_of(scalar: &Value) -> String {
+pub(super) fn text_of(scalar: &Value) -> String {
     match scalar {
         Value::String(text) => text.clone(),
         Value::Number(number) => match number.as_f64() {
@@ -309,9 +309,9 @@ fn number_of(scalar: &Value) -> Option<f64> {
     .filter(|number: &f64| number.is_finite())
 }
 
-/// `value`'s text, matched as it is.
+/// `value`'s text without the white space around it, matched as it is.
 fn literal(value: &Value) -> Result<String, DbError> {
-    Ok(escape_like_literal(&text_of(&scalar_of(value)?)))
+    Ok(escape_like_literal(text_of(&scalar_of(value)?).trim()))
 }
 
 #[cfg(test)]
