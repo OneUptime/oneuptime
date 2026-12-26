@@ -226,6 +226,8 @@ Sept alertes que la plupart des installations veulent, avec les seuils qu'utilis
 
 Dans un projet OneUptime, créez un [moniteur de métriques](/docs/monitor/metrics-monitor) qui surveille l'expression, sans le sélecteur, et avec sa comparaison déplacée dans **Quand alerter**.
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 Une tâche de la file `WorkerCritical` a échoué ou dépassé son délai 3 fois ou plus en 15 minutes. Cette file exécute les alertes d'astreinte, les escalades, et les vérifications de heartbeat, de statut en ligne et de SLA : des alertes et des incidents risquent donc de ne pas partir. Elle se déclenche au bout de 5 minutes, avec une sévérité critique.

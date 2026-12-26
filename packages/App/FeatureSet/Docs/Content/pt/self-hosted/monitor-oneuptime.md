@@ -226,6 +226,8 @@ Sete alertas que a maioria das instalações quer, com os limites que a Promethe
 
 Num projeto do OneUptime, crie um [monitor de métricas](/docs/monitor/metrics-monitor) que acompanhe a expressão, sem o seletor, e com a comparação dela movida para **Quando alertar**.
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 Uma tarefa da fila `WorkerCritical` falhou ou excedeu o tempo limite 3 vezes ou mais em 15 minutos. Essa fila roda os acionamentos de plantão, os escalonamentos e as verificações de heartbeat, de status online e de SLA, então acionamentos e incidentes podem não sair. Ele dispara depois de 5 minutos, como crítico.

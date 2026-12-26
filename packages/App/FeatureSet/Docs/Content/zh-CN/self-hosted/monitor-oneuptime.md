@@ -226,6 +226,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 在 OneUptime 项目中，创建一个监视该表达式的[指标监视器](/docs/monitor/metrics-monitor)，去掉选择器，并把其中的比较移到 **何时发出警报** 中。
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 `WorkerCritical` 队列中的某个任务在 15 分钟内失败或超时 3 次及以上。该队列运行值班呼叫、升级以及心跳、在线状态和 SLA 检查，因此呼叫和事件可能无法发出。它在持续 5 分钟后触发，级别为严重。

@@ -226,6 +226,8 @@ Sieben Warnungen, die die meisten Installationen brauchen, mit den Schwellenwert
 
 Erstellen Sie in einem OneUptime-Projekt eine [Metriken-Überwachung](/docs/monitor/metrics-monitor), die den Ausdruck ohne den Selektor beobachtet, und verschieben Sie seinen Vergleich nach **Wann alarmieren**.
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 Ein Job der Warteschlange `WorkerCritical` ist in 15 Minuten 3-mal oder öfter fehlgeschlagen oder in eine Zeitüberschreitung gelaufen. Diese Warteschlange führt die Bereitschaftsalarmierung, Eskalationen sowie die Heartbeat-, Online-Status- und SLA-Prüfungen aus, daher werden Alarmierungen und Vorfälle womöglich nicht verschickt. Die Warnung wird nach 5 Minuten ausgelöst, mit dem Schweregrad critical.

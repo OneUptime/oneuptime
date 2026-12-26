@@ -226,6 +226,8 @@ Syv advarsler, som de fleste installationer vil have, med de tærskler, Helm-cha
 
 I et OneUptime-projekt skal du oprette en [metrik-monitor](/docs/monitor/metrics-monitor), der overvåger udtrykket, uden selectoren og med dens sammenligning flyttet til **Hvornår der advares**.
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 Et job i køen `WorkerCritical` fejlede eller fik timeout 3 gange eller mere på 15 minutter. Den kø kører vagttilkald, eskaleringer og tjek af heartbeats, onlinestatus og SLA'er, så tilkald og hændelser går måske ikke ud. Den udløses efter 5 minutter, som kritisk.
