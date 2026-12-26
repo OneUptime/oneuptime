@@ -1246,6 +1246,18 @@ fn deep_operator_scope_attribute_filter_and_edge_case_coverage(
     ] {
         assert!(!validate_and_canonicalize_timezone(tz)?.is_empty());
     }
+    // Any other name of the database, however it is written.
+    for (named, zone) in [
+        ("Canada/Newfoundland", "Canada/Newfoundland"),
+        ("NZ", "NZ"),
+        ("EST5EDT", "EST5EDT"),
+        ("Etc/GMT+5", "Etc/GMT+5"),
+        ("US/Pacific-New", "America/Los_Angeles"),
+        (" asia/kolkata ", "Asia/Kolkata"),
+        ("us/eastern", "America/New_York"),
+    ] {
+        assert_eq!(validate_and_canonicalize_timezone(named)?, zone, "{named}");
+    }
     for t in ch_tables() {
         for c in t.columns() {
             let _ = column_type_to_param_type(c);
@@ -1695,8 +1707,8 @@ fn a_sort_by_a_column_the_table_has_not_is_refused_in_node_s_words(
 fn a_time_zone_that_names_none_is_refused_in_node_s_words() -> Result<(), Box<dyn std::error::Error>>
 {
     // Node refuses each of these with INVALID_TIMEZONE_MESSAGE (AggregateBy.ts):
-    // a blank, a name too long to be one, one with no area, an area there is
-    // none of, and locations of the wrong shape.
+    // a blank, a name too long to be one, one with no area, an area and a place
+    // there are none of, and locations of the wrong shape.
     let too_long = "America/".repeat(9);
     for zone in [
         "",
@@ -1704,6 +1716,7 @@ fn a_time_zone_that_names_none_is_refused_in_node_s_words() -> Result<(), Box<dy
         too_long.as_str(),
         "Mars",
         "Mars/Olympus",
+        "America/Nowhere",
         "America/New;York",
         "America//Chicago",
         "America/Indiana/Knox/Starke",

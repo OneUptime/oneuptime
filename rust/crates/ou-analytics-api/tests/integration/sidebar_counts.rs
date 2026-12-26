@@ -190,10 +190,10 @@ impl Explorer {
                 format!("toStartOfInterval({}, INTERVAL 30 MINUTE)", self.at),
                 json!({ "bucketSizeInMinutes": 30 }),
             ),
-            // Where midnight is half past two of UTC.
+            // Where midnight is half past two of UTC, by its old name.
             (
                 format!("toStartOfDay({}, 'America/St_Johns')", self.at),
-                json!({ "bucketSizeInMinutes": 1440, "timezone": "America/St_Johns" }),
+                json!({ "bucketSizeInMinutes": 1440, "timezone": "Canada/Newfoundland" }),
             ),
         ] {
             let answer = ask(&router, self.bars, range, [asked, &more]).await?;
@@ -415,6 +415,34 @@ async fn kinds_names_and_attributes_are_counted_in_the_newest_spans_and_the_answ
             SPANS.rows_by(&clickhouse, column, two_minutes, "1").await?,
             "{facet}"
         );
+    }
+    Ok(())
+}
+
+/// Days that start at another midnight than the reader's hold other numbers.
+#[tokio::test]
+async fn a_chart_in_a_time_zone_that_is_none_is_refused() -> TestResult {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    for path in [
+        LOGS.bars,
+        SPANS.bars,
+        "/telemetry/exceptions/histogram",
+        "/telemetry/logs/analytics",
+        "/telemetry/traces/analytics",
+    ] {
+        let asked = json!({
+            "startTime": "2026-05-04T00:00:00Z",
+            "endTime": "2026-05-14T00:00:00Z",
+            "bucketSizeInMinutes": 1440,
+            "timezone": "America/Nowhere",
+        });
+        let headers = owner_headers();
+        let (status, answer) =
+            send_json(&router, Method::POST, path, &headers, Some(asked)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
+        let says_why = answer.contains("timezone must be a time zone name");
+        assert!(says_why, "{path}: {answer}");
     }
     Ok(())
 }

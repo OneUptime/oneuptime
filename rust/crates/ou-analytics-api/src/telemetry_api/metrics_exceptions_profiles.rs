@@ -159,7 +159,7 @@ pub(super) async fn exceptions_histogram(
         req.end,
         req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
     );
-    let tz = bucket_timezone_opt(&req.body, bucket_mins);
+    let tz = bucket_timezone(&req.body, bucket_mins)?;
     let bucket_expr = bucket_sql_expr(SIG_EXCEPTION.ts_col, bucket_mins, tz.as_deref());
 
     let mut stmt = Statement::from_sql(format!(
