@@ -39,7 +39,7 @@ const VALID_SOURCE_MAP_A: &str =
 const VALID_SOURCE_MAP_B: &str =
     r#"{"version":3,"sources":["src/other.ts"],"names":["go"],"mappings":"AACA"}"#;
 
-async fn insert_project(pool: &PgPool, allow_replay: bool) -> Result<Uuid, sqlx::Error> {
+pub(crate) async fn insert_project(pool: &PgPool, allow_replay: bool) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
     let slug = format!("proj-{}", id.simple());
     sqlx::query(
@@ -55,7 +55,7 @@ async fn insert_project(pool: &PgPool, allow_replay: bool) -> Result<Uuid, sqlx:
 }
 
 /// The cache of a server without Valkey.
-fn own_cache() -> Arc<dyn ServerCache> {
+pub(crate) fn own_cache() -> Arc<dyn ServerCache> {
     Arc::new(LocalCacheBackend::new(1_000))
 }
 
@@ -1309,7 +1309,7 @@ async fn a_pipeline_seen_for_the_first_time_is_handed_to_its_project_s_owner_rul
 
 /// A Data Observability store with its collection target, and its tables (schema, name,
 /// description).
-async fn insert_watched_store(
+pub(crate) async fn insert_watched_store(
     pool: &PgPool,
     project_id: Uuid,
     name: &str,

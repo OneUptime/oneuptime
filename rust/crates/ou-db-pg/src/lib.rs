@@ -10,6 +10,7 @@ mod archived_picks;
 pub mod baseline;
 pub mod bridge_18x;
 pub(crate) mod bridge_custom;
+pub mod column_lineage;
 pub mod copied_values;
 pub mod create_scope;
 pub mod creator_owner;
