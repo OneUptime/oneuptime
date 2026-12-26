@@ -2126,7 +2126,7 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
     assert!(mm_dead_res
         .errors
         .first()
-        .is_some_and(|e| e.error.contains("did not answer")));
+        .is_some_and(|e| e.error.contains("could not be reached")));
 
     // 7. Router guards:
     let resolver = Arc::new(InMemoryAuthResolver::new("wh-auth-secret"));

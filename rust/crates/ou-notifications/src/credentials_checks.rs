@@ -46,6 +46,7 @@ use uuid::Uuid;
 use crate::email::HttpMailApi;
 use crate::email_providers::encode_uri_component;
 use crate::messaging_push::{non_redirecting_client, WHATSAPP_GRAPH_API_VERSION};
+use crate::no_answer::not_reached;
 use crate::sending_entry::{iso, read_date};
 use crate::sending_health::{entry_for, put_entry, ServerSendingChannel};
 use crate::sending_settings::mark_of_settings;
@@ -350,17 +351,6 @@ pub(crate) struct CheckAnswer {
     pub(crate) body: String,
 }
 
-/// Why a request got no answer: the innermost cause, as Node's `describeNetworkError` reads it.
-pub(crate) fn describe_network_error(err: &reqwest::Error) -> String {
-    let mut reason = err.to_string();
-    let mut source = std::error::Error::source(err);
-    while let Some(cause) = source {
-        reason = cause.to_string();
-        source = cause.source();
-    }
-    reason
-}
-
 /// Runs one check, and keeps the credentials out of whatever it says (`run`): a provider not
 /// reached could not tell.
 pub(crate) async fn run(
@@ -385,17 +375,14 @@ pub(crate) async fn read(
     provider: &str,
     request: RequestBuilder,
 ) -> Result<CheckAnswer, ProviderNotReached> {
-    let not_reached = |err: reqwest::Error| {
+    let unanswered = |err: reqwest::Error| {
         ProviderNotReached(if err.is_timeout() {
             format!(
                 "{provider} did not answer within {} seconds.",
                 SERVER_CREDENTIALS_CHECK_TIMEOUT.as_secs()
             )
         } else {
-            format!(
-                "{provider} could not be reached: {}.",
-                describe_network_error(&err)
-            )
+            not_reached(provider, err)
         })
     };
     let response = request
@@ -404,10 +391,10 @@ pub(crate) async fn read(
         .send()
         .outside()
         .await
-        .map_err(not_reached)?;
+        .map_err(unanswered)?;
     let status = response.status().as_u16();
     let headers = response.headers().clone();
-    let body = response.text().await.map_err(not_reached)?;
+    let body = response.text().await.map_err(unanswered)?;
     Ok(CheckAnswer {
         status,
         headers,
@@ -458,12 +445,7 @@ pub async fn check_twilio(
 ) -> CredentialsCheckOutcome {
     let (account_sid, auth_token) = (account_sid.trim(), auth_token.trim());
     run(&[auth_token], async {
-        let not_reached = |err: reqwest::Error| {
-            ProviderNotReached(format!(
-                "Twilio could not be reached: {}.",
-                describe_network_error(&err)
-            ))
-        };
+        let unanswered = |err| ProviderNotReached(not_reached("Twilio", err));
         let client = server_twilio_http_client()
             .map_err(|why| ProviderNotReached(format!("Twilio could not be reached: {why}.")))?;
         let url = format!(
@@ -479,9 +461,9 @@ pub async fn check_twilio(
             .send()
             .outside()
             .await
-            .map_err(not_reached)?;
+            .map_err(unanswered)?;
         let status = response.status().as_u16();
-        let body = response.text().await.map_err(not_reached)?;
+        let body = response.text().await.map_err(unanswered)?;
         Ok(read_twilio_answer(status, &body))
     })
     .await

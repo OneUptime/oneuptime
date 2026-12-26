@@ -3,6 +3,7 @@
 //! RFC 8291 + RFC 8188 `aes128gcm` encryption/decryption, and DNS-pinned
 //! Outgoing Signed Webhooks.
 
+use crate::no_answer::not_reached;
 use crate::tries::{tried, NoAnswer, Tries, WayOut};
 use ou_runtime::job_places::WaitsOutside;
 
@@ -110,10 +111,10 @@ pub enum MessagingError {
     #[error("crypto error: {0}")]
     Crypto(String),
     /// Whoever was to take it was not reached: nothing went out.
-    #[error("messaging transport error: {0}")]
+    #[error("{0}")]
     NotReached(String),
     /// A request went out and got no answer, or not a whole one: it may have been taken.
-    #[error("messaging transport error: {0}")]
+    #[error("{0}")]
     Transport(String),
 }
 
@@ -164,19 +165,16 @@ pub fn telegram_failure_reason(error: &MessagingError) -> Option<String> {
     }
 }
 
-/// A request's transport failure.
-fn transport_error(unanswered: impl Into<NoAnswer>) -> MessagingError {
-    let unanswered = unanswered.into();
-    told_as(&unanswered, &unanswered.error.to_string())
-}
-
-/// What a request that got no answer is told as, in these `words`.
-fn told_as(unanswered: &NoAnswer, words: &str) -> MessagingError {
-    let words = tried(words, unanswered.tries);
-    if unanswered.error.is_connect() {
-        MessagingError::NotReached(words)
-    } else {
+/// What a request to `who` that got no answer is told as: why, and not the address, which can be
+/// a secret.
+fn not_answered(who: &str, unanswered: impl Into<NoAnswer>) -> MessagingError {
+    let NoAnswer { error, tries } = unanswered.into();
+    let went_out = !error.is_connect();
+    let words = tried(&not_reached(who, error), tries);
+    if went_out {
         MessagingError::Transport(words)
+    } else {
+        MessagingError::NotReached(words)
     }
 }
 
@@ -334,10 +332,7 @@ impl TelegramClient {
             .tries
             .answer(request, WEBHOOK_MAX_RESPONSE_BYTES, false)
             .await
-            .map_err(|unanswered| {
-                let words = scrub_telegram_bot_token(&unanswered.error.to_string(), bot_token);
-                told_as(&unanswered, &words)
-            })?;
+            .map_err(|unanswered| not_answered("Telegram", unanswered))?;
         let body_text = String::from_utf8_lossy(&answer.body);
         let parsed: Value = serde_json::from_str(&scrub_telegram_bot_token(&body_text, bot_token))
             .unwrap_or(Value::Null);
@@ -386,12 +381,7 @@ impl TelegramClient {
             .send()
             .outside()
             .await
-            .map_err(|e| {
-                MessagingError::Transport(scrub_telegram_bot_token(
-                    &e.without_url().to_string(),
-                    bot_token,
-                ))
-            })?;
+            .map_err(|error| not_answered("Telegram", error))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let parsed = serde_json::from_str(&scrub_telegram_bot_token(&text, bot_token))
@@ -893,7 +883,7 @@ impl WhatsAppClient {
                 false,
             )
             .await
-            .map_err(transport_error)?;
+            .map_err(|unanswered| not_answered("WhatsApp", unanswered))?;
         if !answer.status.is_success() {
             return Err(MessagingError::Provider {
                 provider: "WhatsApp".to_owned(),

@@ -162,7 +162,7 @@ async fn a_gateway_s_certificate_is_checked_as_its_configuration_says() -> TestR
     ] {
         assert_eq!(
             refusals(&listed, &untrusted).await,
-            both("SIP Voice Gateway: request failed (its certificate was not accepted).")
+            both("SIP Voice Gateway: request failed (its certificate is self-signed, or signed by a CA that is not trusted).")
         );
     }
     assert_eq!(taken.load(Ordering::SeqCst), 0, "nothing was sent");
