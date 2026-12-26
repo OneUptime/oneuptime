@@ -15,6 +15,7 @@ mod cloud_cost_report_hooks;
 mod cloud_hooks;
 mod code_connections;
 mod core_table_hooks;
+mod custom_field_renames;
 mod data_pipeline_owner_rules;
 mod discovered_names;
 mod feed;

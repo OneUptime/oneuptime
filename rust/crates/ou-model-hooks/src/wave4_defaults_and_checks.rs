@@ -5,6 +5,7 @@
 //! so they layer cleanly alongside table-specific hooks owned by other crates.
 
 use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
+use crate::custom_fields;
 use crate::deps::HookCache;
 use crate::js;
 use crate::project_default_row::ProjectDefaultRow;
@@ -42,6 +43,7 @@ mod validations_and_guards;
 use auto_remediation_rule::AutoRemediationRuleHooks;
 use calendar_feed::ScheduledMaintenanceCalendarFeedHooks;
 pub use calendar_feed::SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE;
+pub(crate) use custom_field_mapping::rename_copied_monitor_field;
 use custom_field_mapping::{
     backfill_mapped_custom_field_values, validate_custom_field_mapping_on_create,
     validate_custom_field_mapping_on_update, CustomFieldMappingTargetHooks,
@@ -84,22 +86,6 @@ pub const MONITOR_TEST_WINDOW_IN_MINUTES: i64 = 10;
 /// Reminder interval bounds in minutes: 1 minute to 1 year.
 pub const MIN_REMINDER_INTERVAL_MINUTES: i64 = 1;
 pub const MAX_REMINDER_INTERVAL_MINUTES: i64 = 365 * 24 * 60;
-
-/// All custom field definition tables paired with the target table whose
-/// `customFields` JSON column stores their values (`#14405` Finding 3).
-pub const CUSTOM_FIELD_TARGET_TABLES: &[(&str, &str)] = &[
-    ("IncidentCustomField", "Incident"),
-    ("AlertCustomField", "Alert"),
-    ("MonitorCustomField", "Monitor"),
-    ("ScheduledMaintenanceCustomField", "ScheduledMaintenance"),
-    ("StatusPageCustomField", "StatusPage"),
-    ("SecurityCaseCustomField", "SecurityCase"),
-    ("InventoryItemCustomField", "InventoryItem"),
-    ("ServiceCustomField", "Service"),
-    ("OnCallDutyPolicyCustomField", "OnCallDutyPolicy"),
-    ("TeamCustomField", "Team"),
-    ("TeamMemberCustomField", "TeamMember"),
-];
 
 /// Notification contact tables requiring a `verificationCode` on create.
 pub const VERIFICATION_CODE_TABLES: &[&str] = &[
@@ -248,11 +234,11 @@ pub fn register_wave4_hooks(
         registry.register_additional(table, Arc::new(RecordingRuleHooks))?;
     }
 
-    for &(field_table, target_table) in CUSTOM_FIELD_TARGET_TABLES {
+    for kind in custom_fields::KINDS {
         registry.register_additional(
-            field_table,
+            kind.fields,
             Arc::new(CustomFieldOptionRenameHooks {
-                target_table,
+                target_table: kind.values[0],
                 postgres: deps.postgres.clone(),
             }),
         )?;

@@ -32,6 +32,7 @@ pub mod column_value;
 pub mod column_writers;
 pub mod common;
 pub mod created_entries;
+mod custom_fields;
 pub mod custom_role_sync;
 pub mod dashboard;
 pub mod dashboard_playlist;
@@ -594,6 +595,7 @@ pub fn register_model_hooks(
         Arc::new(label_deletes::LabelDeleteHooks::new(deps)),
     )?;
     monitor_rules::register_monitor_rule_hooks(registry, deps)?;
+    custom_fields::register(registry)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     added_by_hand::register(registry, deps)?;
     registry.register_additional(

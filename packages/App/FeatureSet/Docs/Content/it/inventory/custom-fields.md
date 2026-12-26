@@ -91,7 +91,7 @@ Le colonne dei campi personalizzati partono nascoste: attivale dal selettore di 
 
 ## Note e limiti
 
-- I valori sono memorizzati su ogni elemento con il nome del campo. Rinominare un campo non sposta i valori già memorizzati con il vecchio nome. I campi personalizzati degli incidenti sono l'eccezione: rinominarne uno sposta i suoi valori (vedi [Rinominare un campo](/docs/incidents/settings#rinominare-un-campo)).
+- I valori sono memorizzati su ogni elemento con il nome del campo. Rinominare un campo sposta i suoi valori al nuovo nome su ogni elemento (vedi [Rinominare un campo](/docs/incidents/settings#rinominare-un-campo)).
 - Le opzioni di un menu a tendina si possono aggiungere, rinominare, riordinare trascinandole e rimuovere dopo che gli elementi hanno valori. Rinominare un'opzione la cambia su ogni elemento che la ha; un'opzione rimossa resta sugli elementi che la hanno, mostrata come non più un'opzione, a meno che tu non ne scelga un'altra per loro (vedi [Cambiare le opzioni di un menu a tendina](/docs/incidents/settings#cambiare-le-opzioni-di-un-menu-a-tendina)).
 - Niente rende unico un valore. Due elementi possono avere lo stesso numero di serie, e niente te lo impedisce.
 - Le date sono memorizzate come timestamp ISO-8601 in UTC e mostrate nel tuo fuso orario.
