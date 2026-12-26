@@ -1,3 +1,4 @@
+use super::already_paged::Responder;
 use super::*;
 use crate::policy_runs::policy_notices;
 use crate::policy_runs::schedule_handoff::ServerUrl;
@@ -1440,6 +1441,34 @@ pub(super) fn rule_of_row(row: &PgRow) -> Option<(Uuid, Uuid, Uuid)> {
 
 #[async_trait]
 impl ModelHooks for EscalationRuleTargetHooks {
+    async fn on_before_create_unique_check(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        let Some(responder) = Responder::of(self.kind, &create_by.data) else {
+            return Ok(());
+        };
+        if responder.is_on_rule(ctx).await? {
+            return Err(responder.refusal(ctx, self.postgres.as_ref()).await);
+        }
+        Ok(())
+    }
+
+    async fn word_lost_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &CreateBy,
+        refusal: DbError,
+    ) -> DbError {
+        match Responder::of(self.kind, &create_by.data) {
+            Some(responder) if responder.is_refused_by(&refusal) => {
+                responder.refusal(ctx, self.postgres.as_ref()).await
+            }
+            _ => refusal,
+        }
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,

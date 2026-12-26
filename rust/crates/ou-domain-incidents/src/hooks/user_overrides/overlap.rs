@@ -196,10 +196,14 @@ type PersonInProject = (
     Option<String>,
 );
 
-/// A person, as an overlap refusal names them (`PendingInviteeProfiles.getNameInProject`):
-/// someone only invited by the name typed for them, else their address; a member by their name,
-/// else their address; "Someone else" for nobody.
-async fn name_in_project(pool: &PgPool, project_id: Uuid, user_id: Uuid) -> String {
+/// A person, as a refusal names them (`PendingInviteeProfiles.getNameInProject`): someone only
+/// invited by the name typed for them, else their address; a member by their name, else their
+/// address; none for somebody who has neither, or cannot be read.
+pub(in crate::hooks) async fn name_in_project(
+    pool: &PgPool,
+    project_id: Uuid,
+    user_id: Uuid,
+) -> Option<String> {
     let row: Option<PersonInProject> =
         sqlx::query_as(
             r#"SELECT u."name", u."email",
@@ -219,21 +223,18 @@ async fn name_in_project(pool: &PgPool, project_id: Uuid, user_id: Uuid) -> Stri
         .await
         .ok()
         .flatten();
-    let Some((name, email, is_member, invitee_name, invitee_email)) = row else {
-        return "Someone else".to_string();
-    };
+    let (name, email, is_member, invitee_name, invitee_email) = row?;
     let trim = |value: Option<String>| {
         value
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty())
     };
     let email = trim(email);
-    let named = if !is_member && (invitee_name.is_some() || invitee_email.is_some()) {
+    if !is_member && (invitee_name.is_some() || invitee_email.is_some()) {
         trim(invitee_name).or(trim(invitee_email)).or(email)
     } else {
         trim(name).or(email)
-    };
-    named.unwrap_or_else(|| "Someone else".to_string())
+    }
 }
 
 /// The refusal of an override that overlaps `conflict` (`getOverlapRefusal`): who is away, who
@@ -245,9 +246,14 @@ async fn overlap_refusal(pool: &PgPool, conflict: &Conflict, props: &Interaction
         .as_deref()
         .and_then(|id| Uuid::parse_str(id).ok())
         .unwrap_or_default();
+    let somebody = || "Someone else".to_string();
     let away = name_in_project(pool, project, conflict.away_user_id).await;
+    let away = away.unwrap_or_else(somebody);
     let cover = match conflict.cover_user_id {
-        Some(cover) => Some(name_in_project(pool, project, cover).await),
+        Some(cover) => {
+            let cover = name_in_project(pool, project, cover).await;
+            Some(cover.unwrap_or_else(somebody))
+        }
         None => None,
     };
     let caller: Option<(Option<String>, Option<String>)> = match props

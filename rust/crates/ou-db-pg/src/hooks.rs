@@ -839,6 +839,19 @@ pub trait ModelHooks: Send + Sync {
         Ok(None)
     }
 
+    /// What a create is refused with that a unique index refused with `refusal`: another create
+    /// wrote its row between this one's check and its write. A table that refuses a second row in
+    /// words of its own says the same here (Node's `create` overrides). Not asked when the props
+    /// say `ignore_hooks`.
+    async fn word_lost_create(
+        &self,
+        _ctx: HookContext<'_>,
+        _create_by: &CreateBy,
+        refusal: DbError,
+    ) -> DbError {
+        refusal
+    }
+
     /// Node's `ProjectReferencesService.checkCreateBeforeReferences`: on a table whose Node
     /// service checks the records its writes name (`project_references`), what the service
     /// checks of a create before that check, which runs before `on_before_create`. Run, as the
@@ -1145,6 +1158,16 @@ impl ModelHooks for Layered {
             Some(record) => Ok(Some(record)),
             None => self.own.standing_record(ctx, create_by).await,
         }
+    }
+
+    async fn word_lost_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &CreateBy,
+        refusal: DbError,
+    ) -> DbError {
+        let refusal = self.base.word_lost_create(ctx, create_by, refusal).await;
+        self.own.word_lost_create(ctx, create_by, refusal).await
     }
 
     async fn on_before_create(

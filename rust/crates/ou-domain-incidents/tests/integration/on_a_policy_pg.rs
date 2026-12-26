@@ -2,10 +2,12 @@
 //! they are on call in was added to it, is told so through their notification settings; and
 //! whoever it no longer pages, once one of them is taken out (Node's
 //! `OnCallDutyPolicyEscalationRuleUserService`, `OnCallDutyPolicyEscalationRuleTeamService` and
-//! `OnCallDutyPolicyEscalationRuleScheduleService`).
+//! `OnCallDutyPolicyEscalationRuleScheduleService`). Whoever is on the rule already is not added a
+//! second time, nor told so.
 
 use crate::on_call_world::{Level, OnCallWorld, TestResult, ADA, BOB, CAT, DAN, EVE, FAY, PROJECT};
 use serde_json::{json, Value};
+use std::time::Duration;
 use uuid::Uuid;
 
 const PEOPLE: &str = "OnCallDutyPolicyEscalationRuleUser";
@@ -57,9 +59,33 @@ impl<'a> Rule<'a> {
         self.add(SCHEDULES, names).await
     }
 
+    /// Why the rule does not take a row.
+    async fn refused(&self, table: &str, names: Value) -> TestResult<String> {
+        match self.add(table, names).await {
+            Ok(id) => Err(format!("{table} holds a second row, {id}").into()),
+            Err(refusal) => Ok(refusal.to_string()),
+        }
+    }
+
     /// Whom the jobs that wait emailed what.
     async fn told(&self) -> TestResult<Vec<(String, String)>> {
         self.world.told_of_policies().await
+    }
+
+    /// How many entries the policy's feed has, which its channels are told too.
+    async fn entries(&self) -> TestResult<i64> {
+        let entries =
+            r#"SELECT count(*) FROM "OnCallDutyPolicyFeed" WHERE "onCallDutyPolicyId" = $1"#;
+        Ok(sqlx::query_scalar(entries)
+            .bind(self.policy)
+            .fetch_one(&self.world.pool)
+            .await?)
+    }
+
+    /// Writes with SQL of its own.
+    async fn run(&self, sql: &'static str, id: Uuid) -> TestResult {
+        sqlx::query(sql).bind(id).execute(&self.world.pool).await?;
+        Ok(())
     }
 }
 
@@ -177,5 +203,133 @@ async fn whomever_nothing_on_a_rule_pages_any_more_is_told_once() -> TestResult 
             email("dan", removed)
         ]
     );
+    Ok(())
+}
+
+/// A person, a team and each of the two ways to page a schedule are on a rule once (#18108). The
+/// refusal names the rule, the policy and who it is.
+#[tokio::test]
+async fn whoever_is_on_a_rule_already_is_refused_by_name_and_not_told_again() -> TestResult {
+    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let rule = Rule::of(&world).await?;
+    let backend = world.team("Backend", &[BOB]).await?;
+    let nights = world.schedule("Nights", &[CAT, DAN]).await?;
+    let on_call = json!({ "onCallDutyPolicyScheduleId": nights });
+    let next = json!({ "onCallDutyPolicyScheduleId": nights, "pageNextInRotation": true });
+    for (table, names, already) in [
+        (
+            PEOPLE,
+            json!({ "userId": ADA }),
+            "Ada Lovelace already, so they were not added again.",
+        ),
+        (
+            TEAMS,
+            json!({ "teamId": backend }),
+            r#"the team "Backend" already, so it was not added again."#,
+        ),
+        (
+            SCHEDULES,
+            on_call,
+            r#"whoever is on call in the on-call schedule "Nights" already, so the schedule was not added again."#,
+        ),
+        (
+            SCHEDULES,
+            next,
+            r#"the next person in the rotation of the on-call schedule "Nights" already, so the schedule was not added again."#,
+        ),
+    ] {
+        rule.add(table, names.clone()).await?;
+        rule.told().await?;
+        let entries = rule.entries().await?;
+        let refusal = format!(
+            r#"The escalation rule "Level 1" of the on-call policy "Payments" pages {already}"#
+        );
+        assert_eq!(rule.refused(table, names).await?, refusal);
+        assert_eq!(rule.told().await?, NOBODY, "{table}");
+        assert_eq!(rule.entries().await?, entries, "{table}");
+    }
+    Ok(())
+}
+
+/// Somebody only invited is called what the project calls them, never by the name of an account it
+/// may not see; and what has no name is told without one.
+#[tokio::test]
+async fn a_refusal_names_whoever_is_on_a_rule_as_the_project_knows_them() -> TestResult {
+    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let rule = Rule::of(&world).await?;
+    let backend = world.team("Backend", &[BOB]).await?;
+    world.add_to_team(backend, EVE, false).await?;
+    let (eve, team) = (json!({ "userId": EVE }), json!({ "teamId": backend }));
+    rule.add(PEOPLE, eve.clone()).await?;
+    rule.add(TEAMS, team.clone()).await?;
+
+    let invited =
+        r#"UPDATE "TeamMember" SET "inviteeEmail" = 'e.curie@example.org' WHERE "userId" = $1"#;
+    rule.run(invited, EVE).await?;
+    let pages = r#"The escalation rule "Level 1" of the on-call policy "Payments" pages"#;
+    assert_eq!(
+        rule.refused(PEOPLE, eve.clone()).await?,
+        format!("{pages} e.curie@example.org already, so they were not added again.")
+    );
+    let named = r#"UPDATE "TeamMember" SET "inviteeName" = 'Eve of Sales' WHERE "userId" = $1"#;
+    rule.run(named, EVE).await?;
+    // A rule without a name is called by its level.
+    let unnamed =
+        r#"UPDATE "OnCallDutyPolicyEscalationRule" SET "name" = ' ', "order" = 2 WHERE "_id" = $1"#;
+    rule.run(unnamed, rule.id).await?;
+    let pages = r#"The escalation rule "Level 2" of the on-call policy "Payments" pages"#;
+    assert_eq!(
+        rule.refused(PEOPLE, eve).await?,
+        format!("{pages} Eve of Sales already, so they were not added again.")
+    );
+
+    let unnamed = r#"UPDATE "Team" SET "name" = ' ' WHERE "_id" = $1"#;
+    rule.run(unnamed, backend).await?;
+    assert_eq!(
+        rule.refused(TEAMS, team).await?,
+        format!("{pages} this team already, so it was not added again.")
+    );
+    Ok(())
+}
+
+/// Two adds at the same moment both find nobody there. The index takes one of them, and the other
+/// is refused as if it had come later.
+#[tokio::test]
+async fn an_add_that_loses_to_another_is_refused_in_the_same_words() -> TestResult {
+    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let rule = Rule::of(&world).await?;
+    let mut other = world.pool.begin().await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRuleUser"
+               ("version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "userId")
+           VALUES (1, $1, $2, $3, $4)"#,
+    )
+    .bind(PROJECT)
+    .bind(rule.policy)
+    .bind(rule.id)
+    .bind(ADA)
+    .execute(&mut *other)
+    .await?;
+    // The other is there once this one is past its check, and waits to write its row.
+    let other_wins = async {
+        let waits = r#"SELECT EXISTS (SELECT 1 FROM "pg_stat_activity"
+            WHERE "datname" = current_database() AND "wait_event_type" = 'Lock')"#;
+        while !sqlx::query_scalar::<_, bool>(waits)
+            .fetch_one(&world.pool)
+            .await?
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        other.commit().await
+    };
+    let other_wins = tokio::time::timeout(Duration::from_secs(30), other_wins);
+    let (refused, won) = tokio::join!(rule.refused(PEOPLE, json!({ "userId": ADA })), other_wins);
+    won??;
+    assert_eq!(
+        refused?,
+        r#"The escalation rule "Level 1" of the on-call policy "Payments" pages Ada Lovelace already, so they were not added again."#
+    );
+    assert_eq!(rule.told().await?, NOBODY);
+    assert_eq!(rule.entries().await?, 0);
     Ok(())
 }
