@@ -283,9 +283,14 @@ const FREE_SENTENCES: &[&str] = &[
     "this query returned 0 objects",                         // .arpa .int
 ];
 
+/// The ending of `domain`, which one registry keeps.
+pub(super) fn ending_of(domain: &str) -> &str {
+    domain.rsplit('.').next().unwrap_or_default()
+}
+
 /// What to send to the registry of `domain` to be told about it.
 pub(super) fn question(domain: &str) -> String {
-    let ending = domain.rsplit('.').next().unwrap_or_default();
+    let ending = ending_of(domain);
     QUESTIONS.iter().find(|(of, _)| *of == ending).map_or_else(
         || domain.to_string(),
         |(_, form)| form.replace("{}", domain),
@@ -294,17 +299,14 @@ pub(super) fn question(domain: &str) -> String {
 
 /// Whether IANA's server is the one that knows `domain`.
 pub(super) fn is_kept_by_iana(domain: &str) -> bool {
-    KEPT_BY_IANA.contains(&domain.rsplit('.').next().unwrap_or_default())
+    KEPT_BY_IANA.contains(&ending_of(domain))
 }
 
-/// The ending of `domain`, when IANA's `answer` knows it and names no WHOIS server for it, or
-/// knows no such ending. `None` for an answer that says neither, such as a refusal.
-pub(super) fn ending_without_server<'a>(domain: &'a str, answer: &str) -> Option<&'a str> {
+/// Whether IANA's `answer`, which names no WHOIS server, is about an ending or says that there is
+/// no such ending. It is neither when IANA turns the question away.
+pub(super) fn is_about_an_ending(answer: &str) -> bool {
     let mut lines = answer.lines();
-    if lines.any(|line| line.starts_with("domain:") || line.contains("returned 0 objects")) {
-        return domain.rsplit('.').next();
-    }
-    None
+    lines.any(|line| line.starts_with("domain:") || line.contains("returned 0 objects"))
 }
 
 /// Whether `status` says that nobody holds the domain. It is compared as a whole: the
