@@ -33,6 +33,9 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
         now_ms: 10 * 3_600_000,
         last_poll_error: Some("poll err"),
         last_ship_error: Some("ship err"),
+        windows_completed: 0,
+        windows_with_costs: 0,
+        lookback_windows: 2,
     });
     assert!(!ok_h && reasons.len() == 3, "{reasons:?}");
     let (ok_stale, stale_r) = assess_cost_health(CostHealthInput {
@@ -47,6 +50,9 @@ async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() ->
         now_ms: 5 * 3_600_000,
         last_poll_error: None,
         last_ship_error: None,
+        windows_completed: 0,
+        windows_with_costs: 0,
+        lookback_windows: 2,
     });
     assert!(!ok_stale && stale_r[0].contains("stale"), "{stale_r:?}");
 

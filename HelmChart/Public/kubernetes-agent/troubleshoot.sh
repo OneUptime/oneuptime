@@ -958,7 +958,16 @@ else
         esac
       fi
       if [ -z "$COST_POLL_ERR" ] && [ -z "$COST_SHIP_ERR" ]; then
-        pass "cost-agent reports no poll or ship error."
+        # An engine without data answers each question with an empty list,
+        # which is no error: the agent says after some hours that nothing came.
+        COST_REASONS=$(printf '%s' "$RESP_BODY" | sed -n 's/.*"reasons":\["\([^]]*\)"\].*/\1/p' | sed 's/","/; /g' | head -1)
+        if [ "$RESP_CODE" = "503" ] && [ -n "$COST_REASONS" ]; then
+          fail "cost-agent is not ready: $COST_REASONS"
+          COST_OK=0
+          add_finding "The cost agent is not ready: $COST_REASONS. When the engine answers without costs, read the engine's own log and check that the Prometheus it reads holds data."
+        else
+          pass "cost-agent reports no poll or ship error."
+        fi
         # /healthz only holds the LAST error, so a pod that restarted (or has
         # not polled since) looks clean. The log tail is the second opinion.
         COSTLOG=$(kubectl logs -n "$NS" "deploy/$COST_AGENT_DEPLOY" --tail=200 2>/dev/null \
