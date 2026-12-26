@@ -16,7 +16,6 @@ use axum::Json;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use brotli::Decompressor as BrotliDecompressor;
-use flate2::bufread::GzDecoder;
 use flate2::read::ZlibDecoder;
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
@@ -25,7 +24,9 @@ use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_security::{is_private_network_address, ClientIpResolver};
 use ou_telemetry::decode_budget;
 use ou_telemetry::decode_share::{in_its_share, share_is_of, unpack_in_share, wait_for_share};
-use ou_telemetry::decompress::{decompress_payload_with_limit, ContentEncoding, DecompressError};
+use ou_telemetry::decompress::{
+    decompress_payload_with_limit, gunzip, ContentEncoding, DecompressError,
+};
 use ou_telemetry::unpacked::{note_request_refused, Unpacked, UnpackedTooLarge};
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
@@ -449,18 +450,15 @@ pub fn snappy_compress_block(input: &[u8]) -> Vec<u8> {
 // 2. Bounded Gzip / Deflate / HTTP Content-Encoding Decoding
 // ============================================================================
 
-/// Decompresses a gzip stream up to `max_bytes`, failing fast with `TooLarge`. A stream may be
-/// several, one after another: all are read, as zlib does, up to zeros that only fill it up.
+/// Decompresses gzip, in one stream or several, up to `max_bytes`, failing fast with `TooLarge`.
 pub fn gunzip_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, WireCodecError> {
-    let (mut out, mut rest) = (Vec::new(), input);
-    loop {
-        let mut decoder = GzDecoder::new(rest);
-        read_onto(&mut out, &mut decoder, max_bytes)?;
-        rest = decoder.into_inner();
-        if rest.first().is_none_or(|next| *next == 0) {
-            return Ok(out);
+    gunzip(input, max_bytes).map_err(|refusal| match refusal {
+        DecompressError::DecompressedTooLarge { limit } => {
+            WireCodecError::TooLarge { max_bytes: limit }
         }
-    }
+        DecompressError::InvalidStream(why) => WireCodecError::Decompression(why),
+        other => WireCodecError::Decompression(other.to_string()),
+    })
 }
 
 /// Decompresses a zlib/deflate stream up to `max_bytes`.
@@ -497,25 +495,14 @@ pub fn zstd_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, WireCodec
 
 fn read_bounded<R: Read>(reader: R, max_bytes: usize) -> Result<Vec<u8>, WireCodecError> {
     let mut out = Vec::new();
-    read_onto(&mut out, reader, max_bytes)?;
-    Ok(out)
-}
-
-/// Reads all of `reader` onto `out`, which holds at most `max_bytes` then.
-fn read_onto<R: Read>(
-    out: &mut Vec<u8>,
-    reader: R,
-    max_bytes: usize,
-) -> Result<(), WireCodecError> {
-    let left = max_bytes.saturating_sub(out.len());
     reader
-        .take(left.saturating_add(1) as u64)
-        .read_to_end(out)
+        .take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut out)
         .map_err(|e| WireCodecError::Decompression(e.to_string()))?;
     if out.len() > max_bytes {
         return Err(WireCodecError::TooLarge { max_bytes });
     }
-    Ok(())
+    Ok(out)
 }
 
 /// Returns true if `bytes` start with the two-byte gzip magic header (`0x1f 0x8b`).
