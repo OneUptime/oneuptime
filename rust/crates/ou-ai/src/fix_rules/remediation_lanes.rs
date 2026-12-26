@@ -207,7 +207,7 @@ impl Subject<'_> {
             && (!allowlist.is_empty() || rule.kind == FixKind::CommandsOnRunners);
 
         if is_full_auto {
-            let breaker = get_rule_breaker_state(self.pool, rule.id)
+            let breaker = get_rule_breaker_state(self.pool, rule.id, None, None)
                 .await
                 .map_err(|e| format!("could not check rule breaker: {e}"))?;
             if !breaker.has_headroom {

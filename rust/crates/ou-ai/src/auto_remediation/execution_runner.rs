@@ -844,7 +844,7 @@ async fn prepare_rule_round(
         ));
     }
     if mode == ToolkitMode::FullAuto {
-        let breaker = get_rule_breaker_state(pool, rule_id)
+        let breaker = get_rule_breaker_state(pool, rule_id, None, Some(round_ref))
             .await
             .map_err(|e| e.to_string())?;
         if !breaker.has_headroom {

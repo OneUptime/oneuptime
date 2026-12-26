@@ -305,6 +305,55 @@ async fn a_rule_proposes_what_it_may_not_start() -> TestResult {
     Ok(())
 }
 
+/// Of incidents that come at the same moment, three get the runbook of a rule that runs it every
+/// time, and for the others it is proposed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rule_starts_three_runbooks_in_an_hour_also_when_many_incidents_come_at_once(
+) -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    let runbook = f.runbook("Restart checkout", true).await?;
+    f.fixing_rule(SeedRule {
+        name: "Restart it",
+        action: "Runbooks",
+        mode: "FullAuto",
+        runbooks: &[runbook],
+    })
+    .await?;
+    let mut incidents = Vec::new();
+    for number in 1..=10 {
+        incidents.push(f.incident(&format!("Checkout {number} is down")).await?);
+    }
+    let decided = futures::future::try_join_all(
+        incidents
+            .iter()
+            .map(|incident| evaluate_rules_for_incident(&f.pool, f.project, *incident)),
+    )
+    .await?;
+
+    let said: Vec<&str> = decided
+        .iter()
+        .flat_map(|decided| reasons(&decided.entries))
+        .collect();
+    let count = |reason: &str| said.iter().filter(|said| **said == reason).count();
+    assert_eq!(count("RuleRunbookStarted"), 3);
+    assert_eq!(count("RuleRunbookProposedByCircuitBreaker"), 7);
+    let mut fixes = Vec::new();
+    for incident in incidents {
+        fixes.extend(f.fixes(incident).await?);
+    }
+    let count = |status: &str, runs: bool| {
+        let is_it = |fix: &&(String, Option<Uuid>)| fix.0 == status && fix.1.is_some() == runs;
+        fixes.iter().filter(is_it).count()
+    };
+    assert_eq!(count("AutoExecuted", true), 3);
+    assert_eq!(count("Suggested", false), 7);
+    let runs: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "RunbookExecution""#)
+        .fetch_one(&f.pool)
+        .await?;
+    assert_eq!(runs, 3);
+    Ok(())
+}
+
 #[tokio::test]
 async fn rules_that_do_not_fix_say_so() -> TestResult {
     let f = ou_testkit::or_skip!(fixture().await?);

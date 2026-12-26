@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::remediation::MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR;
 
 use super::resource_type::AiResourceType;
-use super::suggestion::Subject;
+use super::suggestion::{Subject, SuggestionType};
 
 /// Step id prefix for inline auto-executed commands (`INLINE_COMMAND_STEP_ID_PREFIX`).
 pub const INLINE_COMMAND_STEP_ID_PREFIX: &str = "ai-command-";
@@ -297,22 +297,33 @@ pub async fn get_resource_breaker_state_conn(
     })
 }
 
-/// Hourly breaker state for an `AutoRemediationRule`.
+/// Hourly breaker state for an `AutoRemediationRule`: the fixes it made without asking, of `kind`
+/// alone or of any. For `for_round`, those still being worked out count too when they came before
+/// it: of fixes that come at the same moment, the earliest go ahead and the later ones ask.
 pub async fn get_rule_breaker_state(
     pool: &PgPool,
     rule_id: Uuid,
+    kind: Option<SuggestionType>,
+    for_round: Option<RoundReference>,
 ) -> Result<BreakerState, sqlx::Error> {
     let since = Utc::now() - Duration::hours(1);
     let count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
              FROM "AutoRemediationSuggestion"
             WHERE "autoRemediationRuleId" = $1
-              AND "status" = 'AutoExecuted'
               AND "createdAt" > $2
-              AND "deletedAt" IS NULL"#,
+              AND "deletedAt" IS NULL
+              AND ($3::text IS NULL OR "suggestionType" = $3)
+              AND ("status" = 'AutoExecuted'
+                   OR ("status" = 'Planning'
+                       AND "executionMode" = 'FullAuto'
+                       AND ("createdAt", "_id") < ($4::timestamptz, $5::uuid)))"#,
     )
     .bind(rule_id)
     .bind(since)
+    .bind(kind.map(SuggestionType::as_str))
+    .bind(for_round.map(|round| round.created_at))
+    .bind(for_round.map(|round| round.suggestion_id))
     .fetch_one(pool)
     .await?;
     let auto_executed_in_window = u64::try_from(count).unwrap_or(0);
