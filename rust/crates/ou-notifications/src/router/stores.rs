@@ -16,6 +16,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::delivery_health::ServerDeliveryReport;
+use crate::email_events::EmailEvent;
 use crate::email_log::clip_text;
 use crate::email_settings::js_text;
 use crate::on_call_answers::OnCallKeypadAnswersRelay;
@@ -670,15 +671,7 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
 
     /// Records a verified provider email delivery/bounce/spam event on `EmailLog`,
     /// `UserOnCallLogTimeline` (for bounces), and `GlobalConfig.serverSendingHealth`.
-    async fn record_email_delivery_event(
-        &self,
-        _provider: &str,
-        _kind: EmailDeliveryEventKind,
-        _message_ids: &[String],
-        _recipient: Option<&str>,
-        _detail: Option<&str>,
-        _code: Option<&str>,
-    ) -> Result<u64, DbError> {
+    async fn record_email_delivery_event(&self, _event: &EmailEvent) -> Result<u64, DbError> {
         Ok(0)
     }
 

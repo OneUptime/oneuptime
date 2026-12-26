@@ -1330,17 +1330,8 @@ impl NotificationDataStore for PgNotificationDataStore {
         answers.resolve(timeline_id).await
     }
 
-    async fn record_email_delivery_event(
-        &self,
-        provider: &str,
-        kind: EmailDeliveryEventKind,
-        message_ids: &[String],
-        recipient: Option<&str>,
-        detail: Option<&str>,
-        code: Option<&str>,
-    ) -> Result<u64, DbError> {
-        self.record_email_delivery_event_impl(provider, kind, message_ids, recipient, detail, code)
-            .await
+    async fn record_email_delivery_event(&self, event: &EmailEvent) -> Result<u64, DbError> {
+        self.record_email_delivery_event_impl(event).await
     }
 
     async fn record_server_sending_health(
