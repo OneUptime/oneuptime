@@ -16,6 +16,7 @@
 mod access;
 mod api_keys;
 mod cache;
+mod last_active;
 mod marks;
 pub(crate) mod permissions;
 mod sso;
@@ -29,6 +30,7 @@ use crate::signing_key::token_signing_key;
 use async_trait::async_trait;
 use cache::{LoadingCache, ReadThrough, TtlCache};
 use http::HeaderMap;
+use ou_auth::after_answer::AfterAnswer;
 use ou_auth::session_length::SessionLengthSource;
 use ou_cache::generations::{
     effective_shared_read_ttl, is_pubsub_subscribed, parse_bump_message, CACHE_GENERATIONS_CHANNEL,
@@ -152,6 +154,9 @@ pub struct PgAuthResolver {
     /// via [`Self::listen_for_generation_bumps`].
     generations_pubsub_subscribed: AtomicBool,
     last_used: Mutex<TtlCache<()>>,
+    /// The people and projects whose "last active" is recent, and the writes of it under way.
+    last_active: Arc<Mutex<TtlCache<()>>>,
+    activity: AfterAnswer,
     presented: Mutex<TtlCache<()>>,
     keys_stored_as_written: Mutex<Option<(bool, i64)>>,
     /// The plan creating an API key needs (`@TableBillingAccessControl` of `ApiKey`).
@@ -223,6 +228,8 @@ impl PgAuthResolver {
             explicit_shared_read_ttl_ms: None,
             generations_pubsub_subscribed: AtomicBool::new(false),
             last_used: Mutex::new(TtlCache::new(10_000)),
+            last_active: Arc::new(Mutex::new(TtlCache::new(20_000))),
+            activity: AfterAnswer::default(),
             presented: Mutex::new(TtlCache::new(10_000)),
             keys_stored_as_written: Mutex::new(None),
             api_key_plan: BillingPlanGateRegistry::default()
@@ -523,6 +530,14 @@ impl AccessChangeAnnouncer for PgAuthResolver {
 
 #[async_trait]
 impl AuthResolver for PgAuthResolver {
+    fn person_is_active(&self, user_id: &str) {
+        self.mark_active(last_active::Whose::Person, user_id);
+    }
+
+    fn project_is_active(&self, project_id: &str) {
+        self.mark_active(last_active::Whose::Project, project_id);
+    }
+
     async fn is_mcp_oauth_enabled(&self) -> bool {
         self.settings.mcp_oauth_enabled
     }
