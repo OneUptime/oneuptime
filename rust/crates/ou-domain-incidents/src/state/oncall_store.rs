@@ -40,6 +40,39 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         policy_id: &str,
     ) -> Result<Vec<EscalationRuleRecord>, DomainError>;
+    /// Of each of `schedule_ids` that policies of `project_id` page, those policies by name, by the
+    /// schedule's id in lower case. A level that pages the next in the rotation does not count: it
+    /// pages nobody because they are on call.
+    async fn policies_paging_schedules(
+        &self,
+        project_id: &str,
+        schedule_ids: &[String],
+    ) -> Result<HashMap<String, Vec<PagingPolicy>>, DomainError> {
+        let mut paging: HashMap<String, Vec<PagingPolicy>> = HashMap::new();
+        for policy in self.list_policies(project_id).await? {
+            let policy = PagingPolicy {
+                id: policy.id,
+                name: policy.name,
+            };
+            for rule in self.list_escalation_rules(&policy.id).await? {
+                for schedule in rule.schedule_ids {
+                    if schedule_ids
+                        .iter()
+                        .any(|asked| asked.eq_ignore_ascii_case(&schedule))
+                    {
+                        let policies = paging.entry(schedule.to_lowercase()).or_default();
+                        if !policies.contains(&policy) {
+                            policies.push(policy.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for policies in paging.values_mut() {
+            policies.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        }
+        Ok(paging)
+    }
     /// Upserts an escalation rule.
     async fn upsert_escalation_rule(&self, rule: EscalationRuleRecord) -> Result<(), DomainError>;
     /// Deletes an escalation rule (for testing mid-run edits/deletes).

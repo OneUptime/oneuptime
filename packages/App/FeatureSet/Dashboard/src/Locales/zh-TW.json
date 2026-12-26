@@ -36353,6 +36353,7 @@
   "Paged as observers: their answer only says they've seen it": "以觀察者身分呼叫：他們的回應只表示已經看到",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "此策略一觸發就會通知他們。您可以稍後新增更多上報層級。",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "當此 SLO 的快速或慢速消耗速率規則觸發時自動呼叫。留空以稍後設定呼叫。",
+  "Paged by the named policy only, because of an override of its own": "僅由所示策略呼叫，因為該策略有自己的覆寫",
   "Paged by {{policy}}": "由 {{policy}} 呼叫",
   "Paged directly": "直接呼叫",
   "Paged first": "首先呼叫",

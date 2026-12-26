@@ -558,6 +558,129 @@ describe("first load", () => {
     );
   });
 
+  test("a policy that pages somebody else has a lane of its own under the row", async () => {
+    answerWith(
+      timeline({
+        schedules: [
+          {
+            ...PAYMENTS,
+            policyShifts: [
+              {
+                policyId: "p-search",
+                policyName: "Search",
+                shifts: [
+                  {
+                    shiftKey: "pay-cover:p-search",
+                    userId: "u-carol",
+                    userName: "Carol Chen",
+                    start: "2026-09-16T00:00:00.000Z",
+                    end: "2026-09-17T00:00:00.000Z",
+                    layerId: "l-1",
+                    layerName: "Weekly",
+                    override: {
+                      originalUserId: "u-alice",
+                      originalUserName: "Alice Andersson",
+                      overrideStartsAt: "2026-09-16T00:00:00.000Z",
+                      overrideEndsAt: "2026-09-17T00:00:00.000Z",
+                      onCallDutyPolicyId: "p-search",
+                    },
+                  },
+                ],
+              },
+              {
+                policyId: "p-web",
+                policyName: "Web",
+                shifts: [
+                  {
+                    shiftKey: "pay-skip:p-web",
+                    userId: "u-bob",
+                    userName: "Bob Berg",
+                    start: "2026-09-15T00:00:00.000Z",
+                    end: "2026-09-16T00:00:00.000Z",
+                    layerId: "l-1",
+                    layerName: "Weekly",
+                    override: {
+                      originalUserId: "u-alice",
+                      originalUserName: "Alice Andersson",
+                      overrideStartsAt: "2026-09-15T00:00:00.000Z",
+                      overrideEndsAt: "2026-09-16T00:00:00.000Z",
+                      onCallDutyPolicyId: "p-web",
+                      isSkip: true,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+          SRE,
+          LEGACY,
+        ],
+      }),
+    );
+    renderTimeline();
+    await loaded();
+
+    const payRow: HTMLElement = row("s-pay");
+    const segments: Array<HTMLElement> = within(payRow).getAllByTestId(
+      "timeline-policy-shift",
+    );
+
+    expect(
+      segments.map((segment: HTMLElement) => {
+        return [
+          segment.textContent,
+          segment.getAttribute("aria-label"),
+          segment.style.top,
+        ];
+      }),
+    ).toEqual([
+      [
+        "⇄ Carol Chen · Search",
+        "Carol Chen on call for Payments primary, Only on policy Search, Wed, Sep 16, 00:00 → Thu, Sep 17, 00:00, covering for Alice Andersson",
+        "46px",
+      ],
+      [
+        "⇄ Bob Berg · Web",
+        "Bob Berg on call for Payments primary, Only on policy Web, Tue, Sep 15, 00:00 → Wed, Sep 16, 00:00, covering for Alice Andersson",
+        "68px",
+      ],
+    ]);
+    expect(segments[0]?.className).toContain("focus-visible:outline-2");
+
+    // The row above still says who the schedule has on call.
+    expect(
+      within(payRow)
+        .getAllByTestId("timeline-shift-bar")
+        .map((bar: HTMLElement) => {
+          return bar.getAttribute("data-user-id");
+        }),
+    ).toEqual(["u-alice", "u-bob"]);
+    expect(payRow.style.height).toBe("92px");
+    // Beside the lane of an override of the schedule, one row each.
+    expect(row("s-sre").style.height).toBe("70px");
+    expect(row("s-legacy").style.height).toBe("48px");
+
+    expect(screen.getByTestId("timeline-policy-key")).toHaveTextContent(
+      "Paged by the named policy only, because of an override of its own",
+    );
+    expect(
+      screen
+        .getAllByTestId("timeline-person")
+        .map((chip: HTMLElement) => {
+          return chip.getAttribute("data-user-id");
+        })
+        .sort(),
+    ).toEqual(["u-alice", "u-bob", "u-carol", "u-dan"]);
+  });
+
+  test("without a shift of one policy only there is no key for it", async () => {
+    renderTimeline();
+    await loaded();
+
+    expect(screen.queryAllByTestId("timeline-policy-shift")).toHaveLength(0);
+    expect(screen.queryByTestId("timeline-policy-key")).not.toBeInTheDocument();
+  });
+
   test("the summary counts schedules, coverage now, and gaps", async () => {
     renderTimeline();
     await loaded();

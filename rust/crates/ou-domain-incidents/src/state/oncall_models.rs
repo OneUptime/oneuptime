@@ -27,6 +27,15 @@ pub struct OnCallPolicyRecord {
     pub owner_team_ids: Vec<String>,
 }
 
+/// A policy whose levels page whoever is on call in a schedule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PagingPolicy {
+    /// Policy UUID.
+    pub id: String,
+    /// Policy display name.
+    pub name: String,
+}
+
 /// Which on-call rule table holds the rule (`IncidentOnCallRule`, `AlertOnCallRule`,
 /// `IncidentEpisodeOnCallRule`, `AlertEpisodeOnCallRule`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

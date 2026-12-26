@@ -612,6 +612,123 @@ describe("collectPeople", () => {
   });
 });
 
+// Bob has it all week. For Search alone, Carol covers his Thursday.
+const SHARED: TimelineSchedule = schedule("s-shared", "Shared primary", {
+  shifts: [
+    shift("u-bob", "Bob Berg", "2026-09-14T00:00:00Z", "2026-09-21T00:00:00Z"),
+  ],
+  policyLanes: [
+    {
+      policyId: "p-search",
+      policyName: "Search",
+      shifts: [
+        shift(
+          "u-carol",
+          "Carol Chen",
+          "2026-09-17T00:00:00Z",
+          "2026-09-18T00:00:00Z",
+          {
+            override: {
+              originalUserId: "u-bob",
+              originalUserName: "Bob Berg",
+              start: new Date("2026-09-17T00:00:00Z"),
+              end: new Date("2026-09-18T00:00:00Z"),
+              isPolicyScoped: true,
+              isSkip: false,
+            },
+          },
+        ),
+      ],
+    },
+  ],
+});
+
+describe("a policy that pages somebody else than the schedule", () => {
+  function people(schedules: Array<TimelineSchedule>): Array<Array<unknown>> {
+    return TimelineModel.collectPeople({
+      schedules,
+      window: WINDOW,
+      now: NOW,
+      colors: PersonColors.of(TimelineModel.getPersonColorRequest(schedules)),
+    }).map((person: TimelinePerson) => {
+      return [
+        person.userId,
+        person.onCallMilliseconds / 3600000,
+        person.scheduleCount,
+        person.isOnCallNow,
+      ];
+    });
+  }
+
+  test("whoever it pages is found, counted and coloured with the schedule's people", () => {
+    expect(
+      TimelineModel.filterSchedules({
+        schedules: [SHARED, PAYMENTS],
+        teams: TEAMS,
+        filters: { ...DEFAULT_FILTERS, search: "carol" },
+        now: NOW,
+        window: WINDOW,
+      }),
+    ).toEqual([SHARED]);
+    expect(TimelineModel.countPeople(SHARED, WINDOW)).toBe(2);
+    expect(people([SHARED])).toEqual([
+      ["u-bob", 7 * 24, 1, true],
+      ["u-carol", 24, 1, true],
+    ]);
+
+    const request: PersonColorRequest = TimelineModel.getPersonColorRequest([
+      SHARED,
+    ]);
+
+    expect(request.groups).toEqual([["u-bob", "u-carol"]]);
+    expect(request.handOffs).toEqual([["u-carol", "u-bob"]]);
+  });
+
+  test("time on call in one schedule for more than one policy counts once", () => {
+    const twice: TimelineSchedule = {
+      ...SHARED,
+      policyLanes: [
+        ...(SHARED.policyLanes || []),
+        {
+          policyId: "p-web",
+          policyName: "Web",
+          shifts: [
+            shift(
+              "u-carol",
+              "Carol Chen",
+              "2026-09-17T12:00:00Z",
+              "2026-09-18T12:00:00Z",
+            ),
+          ],
+        },
+      ],
+    };
+
+    expect(people([twice])[1]).toEqual(["u-carol", 36, 1, true]);
+  });
+
+  test("the schedule's own coverage stays what its row says", () => {
+    const uncovered: TimelineSchedule = { ...SHARED, shifts: [] };
+
+    expect(TimelineModel.getOnCallNow(SHARED, NOW)?.userId).toBe("u-bob");
+    expect(TimelineModel.getOnCallNow(uncovered, NOW)).toBeNull();
+    expect(TimelineModel.getGaps(uncovered, WINDOW)).toHaveLength(1);
+    expect(TimelineModel.hasOverrides(SHARED, WINDOW)).toBe(false);
+  });
+
+  test("it is only said to be there inside the window", () => {
+    expect(TimelineModel.hasPolicyShifts(SHARED, WINDOW)).toBe(true);
+    expect(TimelineModel.hasPolicyShifts(PAYMENTS, WINDOW)).toBe(false);
+    expect(TimelineModel.hasPolicyShifts(SHARED, null)).toBe(false);
+    expect(
+      TimelineModel.hasPolicyShifts(SHARED, {
+        start: new Date("2026-09-18T00:00:00Z"),
+        end: new Date("2026-09-21T00:00:00Z"),
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("summarize", () => {
   test("counts with now in view", () => {
     expect(

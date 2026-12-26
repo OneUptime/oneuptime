@@ -32,6 +32,7 @@ Uma equipe é proprietária de um agendamento quando aparece na página **Propri
 | Uma barra | Um turno: quem está de plantão, de quando até quando. Uma pessoa tem a mesma cor em todos os agendamentos. |
 | Uma barra esmaecida | Um turno no passado. |
 | Uma barra marcada com **⇄** | Uma substituição: alguém está cobrindo um turno. A faixa fina abaixo dela mostra a pessoa cujo turno está sendo coberto, riscada. |
+| Uma barra fina com o nome de uma política | Várias políticas de plantão usam este agendamento, e essa política tem uma substituição própria: ela aciona esta pessoa, enquanto as outras acionam quem está de plantão na linha. |
 | Um bloco âmbar hachurado | Uma lacuna de cobertura: ninguém está de plantão. Um alerta que escala para esse agendamento não aciona ninguém. Um agendamento que cobre só o horário ativo das camadas tem lacunas só dentro desse horário. |
 | A linha vermelha | Agora. |
 | A linha abaixo do nome de um agendamento | Quem está de plantão agora, ou **Ninguém de plantão agora**. Um agendamento fora do [horário de plantão](/docs/on-call/schedules#horário-de-plantão) dele mostra **Fora do horário**. |
@@ -61,7 +62,7 @@ Abaixo da grade, **De plantão esta semana** (**De plantão este mês** na visua
 | Vale para | Regra |
 | --- | --- |
 | Permissões | As mesmas permissões e restrições por rótulo de **Agendamentos de plantão**, mais a permissão de ler as camadas dos agendamentos. |
-| Substituições | De quem é o turno que uma substituição cobre só aparece para quem pode ler substituições de usuário. Os demais continuam vendo quem é acionado. |
+| Substituições | De quem é o turno que uma substituição cobre só aparece para quem pode ler substituições de usuário. A barra fina de uma política também exige permissão para ler essa política. Os demais continuam vendo quem está de plantão. |
 | Número de agendamentos | Até 250 agendamentos por vez, ordenados por nome. A página **Agendamentos de plantão** de uma equipe limita a lista aos agendamentos dessa equipe. |
 | Plano | No OneUptime Cloud, a linha do tempo precisa do plano **Growth**, como os agendamentos de plantão. |
 

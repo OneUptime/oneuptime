@@ -36353,6 +36353,7 @@
   "Paged as observers: their answer only says they've seen it": "Paged as observers: their answer only says they've seen it",
   "Paged as soon as this policy is triggered. You can add more escalation levels later.": "Paged as soon as this policy is triggered. You can add more escalation levels later.",
   "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.": "Paged automatically when this SLO's fast or slow burn rate rules fire. Leave blank to configure paging later.",
+  "Paged by the named policy only, because of an override of its own": "Paged by the named policy only, because of an override of its own",
   "Paged by {{policy}}": "Paged by {{policy}}",
   "Paged directly": "Paged directly",
   "Paged first": "Paged first",
