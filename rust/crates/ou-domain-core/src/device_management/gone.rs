@@ -23,7 +23,6 @@
 
 use super::check_ins::{
     is_connection_metric, is_device_metric, record_connection_reads, ReadConnection, ReadWent,
-    CONNECTION_ID,
 };
 use super::device::Provider;
 use super::hosts::release_connection;
@@ -42,6 +41,7 @@ use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, StepsLeft};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{create_feed_item, user_markdown, FeedItem, GRAY_500};
+use ou_model_hooks::managed_devices::CONNECTION_ID;
 use ou_model_hooks::monitor_owner_feeds::MONITOR_FEED;
 use ou_model_hooks::DashboardUrl;
 use ou_workers::after_a_change::{job_of_change, settle};
