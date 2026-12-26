@@ -40,7 +40,7 @@ O escopo de um repositório vem dos dados encontrados nele, então ele muda à m
 
 ```mermaid title="Como um requisito é decidido"
 flowchart TB
-    start["Um requisito da<br/>estrutura"] --> evaluated{"Algum repositório no escopo<br/>foi lido ou varrido?"}
+    start["Um requisito da<br/>estrutura"] --> evaluated{"Suas verificações conseguem<br/>avaliar algum repositório no escopo?"}
     evaluated -->|"Não"| none["Não avaliado"]
     evaluated -->|"Sim"| open{"Há um problema aberto das<br/>verificações dele em um<br/>repositório no escopo?"}
     open -->|"Sim"| failing["Reprovado"]
@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 - **Um requisito é aprovado** quando nenhum problema aberto das verificações mapeadas para ele está em um repositório do escopo da estrutura, e **é reprovado** quando algum está.
-- **Ele não é avaliado** enquanto nenhum repositório no escopo teve a configuração lida ou o conteúdo varrido.
+- **Ele não é avaliado** enquanto nenhum repositório no escopo teve a configuração lida ou o conteúdo varrido, ou enquanto nenhuma das suas verificações consegue determinar algo sobre os que tiveram. O Artigo 5(1)(e) do RGPD, limitação da conservação, não é avaliado até que um dos seus serviços tenha sido visto usando um repositório no escopo.
 - **Dois requisitos são atendidos pela própria Segurança de dados**: o Artigo 30 do RGPD, registros das atividades de tratamento, e o A.5.12 da ISO 27001, classificação da informação. Eles são aprovados assim que todo repositório no escopo foi lido ou varrido, e reprovados enquanto algum não foi.
 - **Ele está desativado** quando todo repositório no escopo pertence a um recurso que desativou o requisito (veja [Na página de um recurso](#na-página-de-um-recurso)).
 - **A pontuação** é a parcela dos requisitos avaliados de uma estrutura que são aprovados, como uma porcentagem inteira: um requisito desativado não conta nem a favor nem contra. Uma estrutura sem nada avaliado não tem pontuação.

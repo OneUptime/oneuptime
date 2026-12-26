@@ -27,7 +27,7 @@ flowchart LR
 
 A flow carries the data types its source holds, and their sensitivity. A flow is confirmed when a scan proved the data is there, not only that there is a path to it: a copy always is, and an AI provider flow is when the service's AI conversations hold Confidential or Restricted data. A flow not seen again for 30 days is dropped.
 
-Two checks read the flows. [Production data was copied into a non-production store](/docs/data-security/checks-and-issues#data-hygiene) fails on the destination of a copy. A copy runs from the production store when only one of the two is in production, and otherwise from the store OneUptime found first. [Sensitive data is being sent to an AI provider](/docs/data-security/checks-and-issues#ai) fails on a service's AI conversations when they hold sensitive data, and names the providers they reached.
+Three checks read the flows. [Production data was copied into a non-production store](/docs/data-security/checks-and-issues#data-hygiene) fails on the destination of a copy. A copy runs from the production store when only one of the two is in production, and otherwise from the store OneUptime found first. [Sensitive data is being sent to an AI provider](/docs/data-security/checks-and-issues#ai) fails on a service's AI conversations when they hold sensitive data, and names the providers they reached. [Sensitive data nobody has used in 90 days](/docs/data-security/checks-and-issues#data-hygiene) fails on a store of sensitive data that no service has been seen using for 90 days.
 
 ### How fingerprints stay private
 

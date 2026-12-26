@@ -27,7 +27,7 @@ flowchart LR
 
 En datastrøm bærer de datatyper, dens kilde indeholder, og deres følsomhed. En datastrøm er bekræftet, når en scanning har bevist, at dataene er der, ikke kun at der er en vej til dem: en kopi er det altid, og en datastrøm til en AI-udbyder er det, når tjenestens AI-samtaler indeholder data på niveauet Fortrolig eller Begrænset. En datastrøm, der ikke ses igen i 30 dage, fjernes.
 
-To kontroller læser datastrømmene. [Produktionsdata blev kopieret til et datalager uden for produktion](/docs/data-security/checks-and-issues#datahygiejne) fejler på destinationen for en kopi. En kopi går fra produktionsdatalageret, når kun det ene af de to er i produktion, og ellers fra det datalager, OneUptime fandt først. [Følsomme data sendes til en AI-udbyder](/docs/data-security/checks-and-issues#ai) fejler på en tjenestes AI-samtaler, når de indeholder følsomme data, og nævner de udbydere, de nåede.
+Tre kontroller læser datastrømmene. [Produktionsdata blev kopieret til et datalager uden for produktion](/docs/data-security/checks-and-issues#datahygiejne) fejler på destinationen for en kopi. En kopi går fra produktionsdatalageret, når kun det ene af de to er i produktion, og ellers fra det datalager, OneUptime fandt først. [Følsomme data sendes til en AI-udbyder](/docs/data-security/checks-and-issues#ai) fejler på en tjenestes AI-samtaler, når de indeholder følsomme data, og nævner de udbydere, de nåede. [Følsomme data, som ingen har brugt i 90 dage](/docs/data-security/checks-and-issues#datahygiejne) fejler på et datalager med følsomme data, som ingen tjeneste er set bruge i 90 dage.
 
 ### Sådan forbliver fingeraftryk private
 

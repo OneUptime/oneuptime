@@ -63,6 +63,7 @@ pub(crate) struct StoreRow {
     pub(crate) data_type_ids: Vec<String>,
     pub(crate) subject_countries: Vec<String>,
     pub(crate) is_evaluated: bool,
+    pub(crate) is_last_use_known: bool,
 }
 
 type StoreTuple = (
@@ -74,6 +75,7 @@ type StoreTuple = (
     Option<Value>,
     bool,
     String,
+    bool,
 );
 
 /// The texts of a JSON array; none of anything else.
@@ -97,6 +99,7 @@ impl From<StoreTuple> for StoreRow {
             data_type_ids: texts(row.4),
             subject_countries: texts(row.5),
             is_evaluated: row.6,
+            is_last_use_known: row.8,
         }
     }
 }
@@ -104,7 +107,7 @@ impl From<StoreTuple> for StoreRow {
 const STORE_COLUMNS: &str = r#""_id", "cloudResourceId", "serviceId", "databaseServerId",
     "dataTypeIds", "subjectCountries",
     ("configurationReadAt" IS NOT NULL OR "contentScannedAt" IS NOT NULL) AS "isEvaluated",
-    "kind""#;
+    "kind", ("lastActivityAt" IS NOT NULL) AS "isLastUseKnown""#;
 
 /// A setting that turns something off, with why and by whom, before its resource is named
 /// (`TurnedOffSetting`).
@@ -781,6 +784,7 @@ fn input_of(store: &StoreRow) -> StoreInput {
         data_type_ids: store.data_type_ids.clone(),
         subject_countries: store.subject_countries.clone(),
         is_evaluated: store.is_evaluated,
+        is_last_use_known: store.is_last_use_known,
     }
 }
 

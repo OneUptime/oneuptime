@@ -3,7 +3,8 @@
 //! `ComplianceScope` and `DataStoreResource` at `9d77202ce4e`, #9547, #9555).
 //!
 //! A requirement passes when no open issue of the checks mapped to it sits on a store in the
-//! framework's scope, fails when one does, and is not evaluated when no store in scope was read.
+//! framework's scope, fails when one does, and is not evaluated when no store in scope was read,
+//! or when none of its checks could tell anything of those that were.
 //! A framework's score is the share of its evaluated requirements that pass. The scope comes from
 //! the data: PCI DSS covers the stores where card numbers were found, HIPAA those with health
 //! data, the security frameworks every store. Two requirements are met by Data Security itself -
@@ -263,7 +264,12 @@ pub struct StoreInput {
     pub subject_countries: Vec<String>,
     /// Whether its content was scanned or its configuration read.
     pub is_evaluated: bool,
+    /// Whether it is known when a service last used it, which one check judges it by.
+    pub is_last_use_known: bool,
 }
+
+/// The check that can tell nothing of a store until it is known when a service last used it.
+const LAST_USE_CHECK: &str = "stale-sensitive-data";
 
 /// `isStoreInFrameworkScope`: every store for a security framework; for the others, a store
 /// holding a data type that framework protects - or, for a country's own law, data of people in
@@ -294,7 +300,7 @@ pub enum RequirementStatus {
     Passing,
     /// An open issue fails it.
     Failing,
-    /// No store in scope was read, or nothing checks it.
+    /// No store in scope was read, or no check could tell anything of one.
     #[serde(rename = "Not evaluated")]
     NotEvaluated,
     /// Every store in scope is on a resource that turned the requirement off: left out of the
@@ -421,12 +427,18 @@ pub fn score_framework(
                         && check_ids.contains(&issue.check_id.as_str())
                 })
                 .count();
-            let status = if check_ids.is_empty() {
-                RequirementStatus::NotEvaluated
-            } else if failing > 0 {
+            let is_told = check_ids.iter().any(|id| {
+                *id != LAST_USE_CHECK
+                    || covered
+                        .iter()
+                        .any(|store| store.is_evaluated && store.is_last_use_known)
+            });
+            let status = if failing > 0 {
                 RequirementStatus::Failing
-            } else {
+            } else if is_told {
                 RequirementStatus::Passing
+            } else {
+                RequirementStatus::NotEvaluated
             };
             result(status, failing)
         })
@@ -745,6 +757,7 @@ mod tests {
             data_type_ids: data_type_ids.iter().map(|id| (*id).to_string()).collect(),
             subject_countries: Vec::new(),
             is_evaluated: true,
+            is_last_use_known: true,
         }
     }
 
@@ -912,6 +925,43 @@ mod tests {
         let evaluated = requirements_of("GDPR").count();
         assert_eq!(result.score, Some(percent(evaluated - 1, evaluated)));
         assert_eq!(result.score, Some(86));
+    }
+
+    #[test]
+    fn a_requirement_no_check_could_tell_anything_of_is_not_evaluated() {
+        let idle = |id: &str| StoreInput {
+            is_last_use_known: false,
+            ..store_of(id, &["email-address"])
+        };
+        let storage_limitation = |stores: &[StoreInput], issues: &[IssueInput]| {
+            let result = score_framework("GDPR", stores, issues, &none());
+            (status_of(&result, "Art. 5(1)(e)"), result)
+        };
+        // Its only check needs to know when the store was last used: it is left out of the score.
+        // Another requirement has checks that could look.
+        let (status, result) = storage_limitation(&[idle("a")], &[]);
+        assert_eq!(status, Some(RequirementStatus::NotEvaluated));
+        assert_eq!(
+            status_of(&result, "Art. 5(1)(c)"),
+            Some(RequirementStatus::Passing)
+        );
+        assert_eq!(result.score, Some(100));
+        let (_, result) = storage_limitation(&[idle("a")], &[issue("a", "public-read")]);
+        let evaluated = requirements_of("GDPR").count() - 1;
+        assert_eq!(result.score, Some(percent(evaluated - 1, evaluated)));
+        // One store of which it is known is enough, when that one was read.
+        let used = store_of("b", &["phone-number"]);
+        let (status, _) = storage_limitation(&[idle("a"), used.clone()], &[]);
+        assert_eq!(status, Some(RequirementStatus::Passing));
+        let unread = StoreInput {
+            is_evaluated: false,
+            ..used
+        };
+        let (status, _) = storage_limitation(&[idle("a"), unread], &[]);
+        assert_eq!(status, Some(RequirementStatus::NotEvaluated));
+        // An issue found while it was known stays, and fails it.
+        let (status, _) = storage_limitation(&[idle("a")], &[issue("a", LAST_USE_CHECK)]);
+        assert_eq!(status, Some(RequirementStatus::Failing));
     }
 
     #[test]

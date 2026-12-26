@@ -40,7 +40,7 @@ Ett datalagers omfattning kommer från de data som har hittats i det, så den ä
 
 ```mermaid title="Hur ett krav avgörs"
 flowchart TB
-    start["Ett krav i<br/>ramverket"] --> evaluated{"Har något omfattat datalager<br/>lästs eller skannats?"}
+    start["Ett krav i<br/>ramverket"] --> evaluated{"Kan dess kontroller bedöma<br/>något omfattat datalager?"}
     evaluated -->|"Nej"| none["Inte utvärderat"]
     evaluated -->|"Ja"| open{"Ligger ett öppet problem från<br/>dess kontroller på ett<br/>omfattat datalager?"}
     open -->|"Ja"| failing["Underkänt"]
@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 - **Ett krav godkänns** när inget öppet problem från de kontroller som är kopplade till det ligger på ett datalager som ramverket omfattar, och **underkänns** när ett gör det.
-- **Det utvärderas inte** så länge inget omfattat datalager har fått sin konfiguration läst eller sitt innehåll skannat.
+- **Det utvärderas inte** så länge inget omfattat datalager har fått sin konfiguration läst eller sitt innehåll skannat, eller ingen av dess kontroller kan avgöra något för dem som har det. GDPR artikel 5(1)(e), lagringsminimering, utvärderas inte förrän en av dina tjänster har setts använda ett omfattat datalager.
 - **Två krav uppfylls av Datasäkerhet själv**: GDPR artikel 30, register över behandling, och ISO 27001 A.5.12, klassificering av information. De godkänns när varje omfattat datalager har lästs eller skannats, och underkänns så länge något inte har det.
 - **Det är avstängt** när varje omfattat datalager tillhör en resurs som har stängt av kravet (se [På en resurs sida](#på-en-resurs-sida)).
 - **Poängen** är andelen av ett ramverks utvärderade krav som godkänns, som ett heltal i procent: ett avstängt krav räknas varken för eller emot. Ett ramverk där inget har utvärderats har ingen poäng.

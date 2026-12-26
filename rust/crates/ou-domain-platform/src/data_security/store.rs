@@ -39,7 +39,7 @@ pub struct Store {
     pub is_public_by_design: bool,
     /// Whether it is tagged for AI use.
     pub is_ai_data: bool,
-    /// When it was last read or written.
+    /// When a service was last seen using it, as the evaluation before could tell.
     pub last_activity_at: Option<DateTime<Utc>>,
     /// About how many records it holds.
     pub estimated_records: Option<i64>,

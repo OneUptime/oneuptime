@@ -968,8 +968,6 @@ pub struct CloudStoreRead {
     pub size_in_bytes: Option<i64>,
     /// How many objects it holds.
     pub object_count: Option<i64>,
-    /// When it was last read or written.
-    pub last_activity_at: Option<DateTime<Utc>>,
 }
 
 /// `storeOfRead`: the store a cloud data-security read found, as its row should say.
@@ -1018,7 +1016,6 @@ fn store_of_read(
     );
     keep("sizeInBytes", read.size_in_bytes.map(Value::from));
     keep("objectCount", read.object_count.map(Value::from));
-    keep("lastActivityAt", read.last_activity_at.map(iso));
     DiscoveredStore {
         store_key: cloud_store_key(provider, read.kind, &read.provider_resource_id),
         name: read.name.clone(),

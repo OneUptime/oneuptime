@@ -819,19 +819,22 @@ pub fn audit_evidence_facts(
             ],
         );
 
-        list.add(
-            &format!("{prefix}checks"),
-            kind::CHECK_STATE,
-            vec![
-                ("checks", Some(Data::Number(entry.checks as f64))),
-                ("failingChecks", Some(Data::texts(&entry.failing_checks))),
-                (
-                    "failingStores",
-                    Some(Data::Number(entry.failing_stores as f64)),
-                ),
-                ("openIssues", Some(Data::Number(entry.open_issues as f64))),
-            ],
-        );
+        // The checks of a requirement that is turned off or not evaluated have no result.
+        if entry.checks == 0 || matches!(entry.status.as_str(), "Passing" | "Failing") {
+            list.add(
+                &format!("{prefix}checks"),
+                kind::CHECK_STATE,
+                vec![
+                    ("checks", Some(Data::Number(entry.checks as f64))),
+                    ("failingChecks", Some(Data::texts(&entry.failing_checks))),
+                    (
+                        "failingStores",
+                        Some(Data::Number(entry.failing_stores as f64)),
+                    ),
+                    ("openIssues", Some(Data::Number(entry.open_issues as f64))),
+                ],
+            );
+        }
 
         let median_hours = entry.median_hours_to_fix.map(f64::round);
         let median_days = entry

@@ -40,7 +40,7 @@ Le périmètre d'un magasin de données vient des données qui y ont été trouv
 
 ```mermaid title="Comment une exigence est tranchée"
 flowchart TB
-    start["Une exigence du<br/>référentiel"] --> evaluated{"Un magasin concerné a-t-il<br/>été lu ou analysé ?"}
+    start["Une exigence du<br/>référentiel"] --> evaluated{"Ses contrôles peuvent-ils<br/>juger un magasin concerné ?"}
     evaluated -->|"Non"| none["Non évaluée"]
     evaluated -->|"Oui"| open{"Un problème ouvert de<br/>ses contrôles porte-t-il sur<br/>un magasin concerné ?"}
     open -->|"Oui"| failing["En échec"]
@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 - **Une exigence est satisfaite** quand aucun problème ouvert des contrôles qui lui sont associés ne porte sur un magasin de données du périmètre du référentiel, et **en échec** quand il y en a un.
-- **Elle n'est pas évaluée** tant qu'aucun magasin de données du périmètre n'a eu sa configuration lue ou son contenu analysé.
+- **Elle n'est pas évaluée** tant qu'aucun magasin de données du périmètre n'a eu sa configuration lue ou son contenu analysé, ou tant qu'aucun de ses contrôles ne peut trancher pour ceux qui l'ont été. L'article 5(1)(e) du RGPD, limitation de la conservation, n'est pas évalué tant qu'aucun de vos services n'a été vu utiliser un magasin de données du périmètre.
 - **Deux exigences sont satisfaites par Sécurité des données elle-même** : l'article 30 du RGPD, registre des activités de traitement, et ISO 27001 A.5.12, classification des informations. Elles sont satisfaites dès que chaque magasin de données du périmètre a été lu ou analysé, et en échec tant que l'un ne l'a pas été.
 - **Elle est désactivée** quand chaque magasin de données du périmètre appartient à une ressource qui a désactivé l'exigence (voir [Sur la page d'une ressource](#sur-la-page-dune-ressource)).
 - **Le score** est la part des exigences évaluées d'un référentiel qui sont satisfaites, en pourcentage entier : une exigence désactivée ne compte ni pour ni contre. Un référentiel dont rien n'est évalué n'a pas de score.

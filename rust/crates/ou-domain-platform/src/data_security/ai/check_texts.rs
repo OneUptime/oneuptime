@@ -706,7 +706,7 @@ pub const CHECK_DESCRIPTIONS: &[(&str, &str)] = &[
     ("card-numbers-readable", "Full card numbers were found in readable form. PCI DSS requires them to be unreadable wherever they are stored."),
     ("plaintext-passwords", "A password field holds values that are not password hashes (bcrypt, argon2, scrypt or PBKDF2)."),
     ("production-data-in-non-production", "Values found in a production store were also found here, in a development, test or staging store."),
-    ("stale-sensitive-data", "The store holds sensitive data and has had no reads or writes for 90 days."),
+    ("stale-sensitive-data", "The store holds sensitive data, and no service has been seen using it for 90 days."),
     ("new-personal-data-column", "A column added in the last 14 days has a name that says it holds personal data."),
     ("no-owner", "The store holds sensitive data and has no owner."),
     ("sensitive-data-in-telemetry", "Logs, traces, metrics, exceptions, replays or AI conversations carry sensitive data that no rule masks at ingest."),

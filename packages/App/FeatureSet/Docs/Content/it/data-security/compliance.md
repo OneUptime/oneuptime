@@ -40,7 +40,7 @@ L'ambito di un archivio deriva dai dati trovati al suo interno, quindi cambia ma
 
 ```mermaid title="Come viene deciso un requisito"
 flowchart TB
-    start["Un requisito del<br/>framework"] --> evaluated{"Un archivio nell'ambito è<br/>stato letto o scansionato?"}
+    start["Un requisito del<br/>framework"] --> evaluated{"I suoi controlli possono<br/>valutare un archivio nell'ambito?"}
     evaluated -->|"No"| none["Non valutato"]
     evaluated -->|"Sì"| open{"Un problema aperto dei<br/>suoi controlli si trova su<br/>un archivio nell'ambito?"}
     open -->|"Sì"| failing["Non superato"]
@@ -48,7 +48,7 @@ flowchart TB
 ```
 
 - **Un requisito è superato** quando nessun problema aperto dei controlli associati a esso si trova su un archivio nell'ambito del framework, e **non è superato** quando ce n'è uno.
-- **Non è valutato** finché nessun archivio nell'ambito ha avuto la configurazione letta o il contenuto scansionato.
+- **Non è valutato** finché nessun archivio nell'ambito ha avuto la configurazione letta o il contenuto scansionato, o finché nessuno dei suoi controlli può stabilire qualcosa per quelli che li hanno avuti. L'articolo 5(1)(e) del GDPR, limitazione della conservazione, non è valutato finché nessuno dei tuoi servizi è stato visto usare un archivio nell'ambito.
 - **Due requisiti sono soddisfatti da Sicurezza dei dati stessa**: l'articolo 30 del GDPR, registri delle attività di trattamento, e ISO 27001 A.5.12, classificazione delle informazioni. Sono superati quando ogni archivio nell'ambito è stato letto o scansionato, e non superati finché uno non lo è stato.
 - **È disattivato** quando ogni archivio nell'ambito appartiene a una risorsa che ha disattivato il requisito (vedi [Nella pagina di una risorsa](#nella-pagina-di-una-risorsa)).
 - **Il punteggio** è la quota dei requisiti valutati di un framework che sono superati, come percentuale intera: uno disattivato non conta né in un senso né nell'altro. Un framework senza nulla di valutato non ha un punteggio.

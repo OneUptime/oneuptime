@@ -11,7 +11,8 @@
 //!
 //! Flows not seen again for [`FLOW_RETENTION_IN_DAYS`] days are dropped, unless their source could
 //! not be read. Each Uses flow also makes its service one of the store's access entries
-//! ([`super::access`]), after a read of the service map that came to its end.
+//! ([`super::access`]), after a read of the service map that came to its end; and that read says
+//! when a service last used each store ([`StoreCalls`]).
 
 use super::access::{sync_traced_access, TracedUse};
 use super::kinds::{environment, kind, telemetry_store_key, traced_database_store_key};
@@ -44,6 +45,9 @@ const AI_WINDOW_IN_DAYS: i64 = 7;
 const MAP_PAGE_ROWS: i64 = 1000;
 /// The most data types one flow names.
 const MAX_FLOW_DATA_TYPES: usize = 50;
+/// How long after the last call on it the service map still says what services use. A quiet week
+/// means that the traces stopped.
+const MAP_SILENCE_IN_DAYS: i64 = 7;
 
 /// The kinds of flow, as `DataSecurityFlow.kind` holds them.
 pub mod flow_kind {
@@ -84,6 +88,57 @@ pub struct FlowDraft {
     pub call_count: i64,
     /// When the service map last saw the call.
     pub seen_at: Option<DateTime<Utc>>,
+}
+
+/// What the service map says: the flows its calls make, and when it last saw a call.
+#[derive(Debug)]
+struct MapCalls {
+    flows: Vec<FlowDraft>,
+    last: Option<DateTime<Utc>>,
+}
+
+/// When services were last seen using a project's stores.
+#[derive(Debug)]
+pub struct StoreCalls {
+    /// The last call to each store that one is seen calling.
+    last_to: HashMap<Uuid, DateTime<Utc>>,
+    /// The last call to any database or host outside.
+    last: Option<DateTime<Utc>>,
+}
+
+impl StoreCalls {
+    fn of(map: &MapCalls) -> Self {
+        let mut last_to: HashMap<Uuid, DateTime<Utc>> = HashMap::new();
+        for flow in map.flows.iter().filter(|flow| flow.kind == flow_kind::USES) {
+            if let (Some(store), Some(at)) = (flow.source, flow.seen_at) {
+                let last = last_to.entry(store).or_insert(at);
+                *last = (*last).max(at);
+            }
+        }
+        Self {
+            last_to,
+            last: map.last,
+        }
+    }
+
+    /// When a service last used `store`, of which `known` was known before. None when none was
+    /// ever seen using it, and once the map sees no calls any more: then nobody can say that the
+    /// store is not used.
+    pub(super) fn last_use(
+        &self,
+        store: Uuid,
+        known: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        let sees_calls = self
+            .last
+            .is_some_and(|last| now - last < Duration::days(MAP_SILENCE_IN_DAYS));
+        if sees_calls {
+            known.max(self.last_to.get(&store).copied())
+        } else {
+            None
+        }
+    }
 }
 
 /// `estimateOverlap`: the share of their distinct values two sets have in common, by their
@@ -370,13 +425,14 @@ async fn service_map_flows(
     pool: &PgPool,
     project_id: Uuid,
     stores: &[Store],
-) -> Result<Vec<FlowDraft>, sqlx::Error> {
+) -> Result<MapCalls, sqlx::Error> {
     let by_address = stores_by_address(pool, project_id, stores).await?;
     let by_store_key: HashMap<&str, &Store> = stores
         .iter()
         .map(|store| (store.store_key.as_str(), store))
         .collect();
     let mut flows: BTreeMap<String, FlowDraft> = BTreeMap::new();
+    let mut last_call: Option<DateTime<Utc>> = None;
     let mut after = <[String; 3]>::default();
     loop {
         let [from, to, relationship_type] = &after;
@@ -389,8 +445,12 @@ async fn service_map_flows(
             .fetch_all(pool)
             .await?;
         let Some(last) = page.last() else {
-            return Ok(flows.into_values().collect());
+            return Ok(MapCalls {
+                flows: flows.into_values().collect(),
+                last: last_call,
+            });
         };
+        last_call = last_call.max(page.iter().filter_map(|call| call.last_seen_at).max());
         after = [
             last.from.clone(),
             last.to.clone(),
@@ -482,14 +542,15 @@ async fn ai_provider_flows(
 }
 
 /// `computeProjectFlows`: the project's flows, worked out again and written; a source that
-/// cannot be read is logged and leaves its flows as they are.
+/// cannot be read is logged and leaves its flows as they are. Returns when services were last
+/// seen using the stores, none when the service map could not be read.
 pub async fn compute_project_flows(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
     project_id: Uuid,
     stores: &[Store],
     now: DateTime<Utc>,
-) -> Result<(), sqlx::Error> {
+) -> Result<Option<StoreCalls>, sqlx::Error> {
     let mut drafts: BTreeMap<String, FlowDraft> = BTreeMap::new();
     let mut add = |found: Vec<FlowDraft>| {
         for draft in found {
@@ -498,15 +559,20 @@ pub async fn compute_project_flows(
     };
     let mut not_read: Vec<&str> = Vec::new();
     add(copy_flows(stores));
-    match service_map_flows(pool, project_id, stores).await {
-        Ok(found) => add(found),
+    let calls = match service_map_flows(pool, project_id, stores).await {
+        Ok(map) => {
+            let calls = StoreCalls::of(&map);
+            add(map.flows);
+            Some(calls)
+        }
         Err(error) => {
             tracing::error!(
                 "DataSecurity: could not read the service map of project {project_id}: {error}"
             );
             not_read.extend([flow_kind::USES, flow_kind::EXTERNAL_HOST]);
+            None
         }
-    }
+    };
     let ai = match clickhouse {
         Some(clickhouse) => ai_provider_flows(clickhouse, project_id, stores, now).await,
         None => Err("the telemetry database is not reachable from this process".to_string()),
@@ -529,7 +595,7 @@ pub async fn compute_project_flows(
             tracing::error!("DataSecurity: could not record the services using the stores of project {project_id}: {error}");
         }
     }
-    Ok(())
+    Ok(calls)
 }
 
 /// `tracedUses`: the Uses flows, as the services they show calling each store.
@@ -650,6 +716,45 @@ mod tests {
         let drafts = copy_flows(&[newer.clone(), staging.clone()]);
         assert_eq!(drafts[0].source, Some(staging.id));
         assert!(estimate_overlap(&[], &[]).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_store_was_last_used_when_a_service_last_called_it_while_calls_are_seen() {
+        let day = |number: i64| {
+            DateTime::from_timestamp(1_767_225_600 + number * 86_400, 0).unwrap_or_default()
+        };
+        let now = day(100);
+        let [used, forgotten] = [Uuid::new_v4(), Uuid::new_v4()];
+        let call_on = |number: i64| FlowDraft {
+            flow_key: format!("uses:{used}:{number}"),
+            kind: flow_kind::USES,
+            source: Some(used),
+            service_id: None,
+            destination_store: None,
+            destination: None,
+            data_type_ids: Vec::new(),
+            sensitivity: Sensitivity::Public,
+            is_confirmed: false,
+            overlap_percent: 0,
+            call_count: 1,
+            seen_at: Some(day(number)),
+        };
+        let map = |last| {
+            StoreCalls::of(&MapCalls {
+                flows: vec![call_on(98), call_on(99), call_on(97)],
+                last,
+            })
+        };
+        let calls = map(Some(day(99)));
+        assert_eq!(calls.last_use(used, None, now), Some(day(99)));
+        assert_eq!(calls.last_use(used, Some(day(40)), now), Some(day(99)));
+        // A call that has left the map stays known. A store no service ever called has none.
+        assert_eq!(calls.last_use(forgotten, Some(day(0)), now), Some(day(0)));
+        assert_eq!(calls.last_use(forgotten, None, now), None);
+        // The map has seen no call for a week, or never saw one: nobody can tell any more.
+        for silent in [Some(day(93)), None] {
+            assert_eq!(map(silent).last_use(forgotten, Some(day(0)), now), None);
+        }
     }
 
     #[test]
