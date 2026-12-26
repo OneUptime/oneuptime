@@ -8,6 +8,7 @@
 //! module says which.
 
 mod channels;
+mod github_app;
 mod global_config;
 mod monitors;
 mod network;
@@ -93,7 +94,8 @@ pub struct PgCoreStore {
     /// (Node's `RealtimeAccessChanges`): none, and none is announced.
     access_changes: Option<Arc<dyn AccessChangeAnnouncer>>,
     /// The server's records, which tell open pages of a monitor this store
-    /// puts in another status: none, and no page is told.
+    /// puts in another status, and workflows too of what the GitHub App
+    /// changes: none, and nobody is told.
     records: Option<Arc<PgService>>,
     /// Shared cache (Valkey) where GitHub connect states are kept across
     /// replicas with TTL. When `None`, falls back to the in-process map below.
@@ -226,9 +228,9 @@ impl PgCoreStore {
         self
     }
 
-    /// This store, telling open pages through `records`, the server's own, of
-    /// each monitor it puts in another status, as every other write of a
-    /// record tells them.
+    /// This store, telling through `records`, the server's own, who follows a
+    /// monitor it puts in another status or a repository the GitHub App
+    /// changes, as every other write of a record tells them.
     #[must_use]
     pub fn with_records(mut self, records: Arc<PgService>) -> Self {
         self.records = Some(records);
