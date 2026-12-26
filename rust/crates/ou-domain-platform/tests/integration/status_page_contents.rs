@@ -1461,3 +1461,110 @@ async fn a_private_incident_brings_no_episode_onto_a_page() -> TestResult {
     })
     .await
 }
+
+/// The days a page's list of episodes reaches back are about what is over. An episode that is
+/// still open is listed however old its incidents are, with them, as the overview shows it. Node
+/// left it out.
+#[tokio::test]
+async fn an_open_episode_is_listed_however_old_its_incidents_are() -> TestResult {
+    postgres(async {
+        let (state, store) = common::twin_platform();
+        let router = common::router(state);
+        let world = seed_announcements(&store).await?;
+        let pool = store.pool().ok_or("a database")?;
+        let page = Uuid::parse_str(&world.page)?;
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "showIncidentsOnStatusPage" = TRUE, "showEpisodesOnStatusPage" = TRUE,
+                   "groupIncidentsByEpisode" = TRUE, "showRelatedIncidentsOnEpisodes" = TRUE,
+                   "showEpisodeHistoryInDays" = 14
+               WHERE _id = $1"#,
+        )
+        .bind(page)
+        .execute(pool)
+        .await?;
+        let (open, resolved, severity, printer) = (new_id(), new_id(), new_id(), new_id());
+        for (id, name, order, is_resolved) in [
+            (&open, "Investigating", 1, false),
+            (&resolved, "Resolved", 2, true),
+        ] {
+            let state = json!({
+                "_id": id, "projectId": world.project, "name": name, "color": "#e74c3c",
+                "order": order, "isCreatedState": !is_resolved, "isResolvedState": is_resolved,
+            });
+            store.seed_row("IncidentState", state).await?;
+        }
+        let major = json!({
+            "_id": severity, "projectId": world.project, "name": "Major",
+            "color": "#e67e22", "order": 1,
+        });
+        store.seed_row("IncidentSeverity", major).await?;
+        let not_on_the_page = json!({
+            "_id": printer, "projectId": world.project, "name": "Office printer",
+            "monitorType": "Manual", "currentMonitorStatusId": world.operational,
+        });
+        store.seed_row("Monitor", not_on_the_page).await?;
+
+        // The state of an episode and the service it is on, and how many days ago it and its
+        // latest incident were declared.
+        for (number, (title, state, monitor, days_ago, latest_days_ago)) in [
+            ("Slow checkout", &open, &world.monitor, 40, 39),
+            ("Slow search", &open, &world.monitor, 60, 3),
+            ("Failed payments", &resolved, &world.monitor, 4, 3),
+            ("Old outage", &resolved, &world.monitor, 40, 39),
+            ("Paper jam", &open, &printer, 40, 39),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (episode, incident) = (new_id(), new_id());
+            let declared = iso(world.now - Duration::days(days_ago));
+            let grouped = json!({
+                "_id": episode, "projectId": world.project, "title": title,
+                "episodeNumber": number + 1, "currentIncidentStateId": state,
+                "incidentSeverityId": severity, "isVisibleOnStatusPage": true,
+                "isPrivate": false, "declaredAt": declared, "createdAt": declared,
+            });
+            store.seed_row("IncidentEpisode", grouped).await?;
+            let declared = iso(world.now - Duration::days(latest_days_ago));
+            let joined = json!({
+                "_id": incident, "projectId": world.project, "title": format!("{title} again"),
+                "currentIncidentStateId": state, "incidentSeverityId": severity,
+                "isPrivate": false, "isVisibleOnStatusPage": true,
+                "isScopedToStatusPages": false, "declaredAt": declared, "createdAt": declared,
+            });
+            store.seed_row("Incident", joined).await?;
+            let on = json!({ "incidentId": incident, "monitorId": monitor });
+            store.seed_row("IncidentMonitor", on).await?;
+            let member = json!({
+                "projectId": world.project, "incidentEpisodeId": episode, "incidentId": incident,
+            });
+            store.seed_row("IncidentEpisodeMember", member).await?;
+        }
+
+        let uri = |list: &str| format!("/api/status-page/{list}/{}", world.page);
+        let open_ones = ["Slow checkout", "Slow search"];
+        for (list, episodes, over) in [
+            ("episodes", "episodes", Some("Failed payments")),
+            ("overview", "activeEpisodes", None),
+        ] {
+            let answer = send(&router, Method::POST, &uri(list), &[], None).await?;
+            let answer = answer.json()?;
+            let shown: Vec<Value> = (answer[episodes].as_array().into_iter().flatten())
+                .map(|episode| json!([episode["title"], episode["incidents"][0]["title"]]))
+                .collect();
+            let expected: Vec<Value> = (over.into_iter().chain(open_ones))
+                .map(|title| json!([title, format!("{title} again")]))
+                .collect();
+            assert_eq!(shown, expected, "{list}");
+        }
+
+        // A page that asks for the incidents scoped to it has none of them.
+        let scoped = r#"UPDATE "StatusPage" SET "onlyShowScopedIncidents" = TRUE WHERE _id = $1"#;
+        sqlx::query(scoped).bind(page).execute(pool).await?;
+        let answer = send(&router, Method::POST, &uri("episodes"), &[], None).await?;
+        assert_eq!(answer.json()?["episodes"], json!([]));
+        Ok(())
+    })
+    .await
+}

@@ -666,6 +666,34 @@ pub(super) fn is_monitor_nothing_live(
         || is_monitor_not_monitored_yet(monitor, starting_status_ids)
 }
 
+/// The project's episodes that are not resolved yet and not kept from its status pages, the latest
+/// first. A page shows each of them that holds an incident it shows
+/// ([`shown_incidents_by_episode`]).
+pub(super) async fn open_episodes(
+    state: &PlatformDomainState,
+    project_id: Uuid,
+    episode_selection: &'static Selection,
+    incident_states: &[NodeRow],
+) -> Result<Vec<NodeRow>, PlatformError> {
+    let episodes = state
+        .store
+        .read_content(&ContentRead::of(
+            episode_selection,
+            vec![
+                Filter::Is("projectId", project_id),
+                Filter::Flag("isVisibleOnStatusPage", true),
+                Filter::IsNotTrue("isPrivate"),
+                Filter::IsAnyOf(
+                    "currentIncidentStateId",
+                    unresolved_incident_state_ids(incident_states),
+                ),
+            ],
+            DECLARED_DESC,
+        ))
+        .await?;
+    Ok(episodes)
+}
+
 /// Fetches shown member incidents grouped by episode ID (`StatusPageEpisodeIncidents.getShownIncidentsByEpisode`).
 pub(super) async fn shown_incidents_by_episode(
     state: &PlatformDomainState,

@@ -464,7 +464,7 @@ async fn load_overview_active_incidents_and_episodes(
                             other: "monitorId",
                             ids: page_monitors.to_vec(),
                         },
-                        Filter::IsAnyOf("currentIncidentStateId", unresolved_ids.clone()),
+                        Filter::IsAnyOf("currentIncidentStateId", unresolved_ids),
                     ],
                     DECLARED_DESC,
                 ))
@@ -515,20 +515,9 @@ async fn load_overview_active_incidents_and_episodes(
     };
     let mut active_episodes: Vec<NodeRow> = Vec::new();
     let mut active_episodes_json = Value::Array(Vec::new());
-    if show_episodes && !page_monitors.is_empty() && !unresolved_ids.is_empty() {
-        let candidate_eps = state
-            .store
-            .read_content(&ContentRead::of(
-                ep_selection,
-                vec![
-                    Filter::Is("projectId", project_id),
-                    Filter::Flag("isVisibleOnStatusPage", true),
-                    Filter::IsNotTrue("isPrivate"),
-                    Filter::IsAnyOf("currentIncidentStateId", unresolved_ids),
-                ],
-                DECLARED_DESC,
-            ))
-            .await?;
+    if show_episodes && !page_monitors.is_empty() {
+        let candidate_eps =
+            open_episodes(state, project_id, ep_selection, &all_incident_states).await?;
         let ep_ids: Vec<Uuid> = candidate_eps.iter().filter_map(|e| id(e, "_id")).collect();
         if !ep_ids.is_empty() {
             let by_ep = shown_incidents_by_episode(
