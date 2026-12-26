@@ -41,107 +41,90 @@ pub(super) fn used_for_covers_calls(used_for: &str) -> bool {
     matches!(used_for, "" | "Calls" | "Calls only" | "Calls and SMS")
 }
 
-/// Atomically reconciles `isProjectDefault`, `isProjectDefaultForSms`, and
-/// `isProjectDefaultForCalls` for every non-deleted `ProjectCallSMSConfig` row
-/// in `project_id`, matching Node's `TwilioConfigDefaults.getProjectDefaultChanges`.
+/// One of a project's own SMS and call providers: what it is used for, and what it is the
+/// project's default for.
+struct ProviderDefaults {
+    id: Uuid,
+    used_for: String,
+    is_default: bool,
+    for_sms: bool,
+    for_calls: bool,
+}
+
+/// The provider a project's SMS (or calls) go through: the one just made the default, else the
+/// one they go through while it is still a default, else the oldest default used for them. None
+/// of them when none is a default.
+fn holder(
+    providers: &[ProviderDefaults],
+    made_default: &[Uuid],
+    is_used_for: fn(&str) -> bool,
+    has_them: fn(&ProviderDefaults) -> bool,
+) -> Option<Uuid> {
+    let defaults = || {
+        providers
+            .iter()
+            .filter(|provider| provider.is_default && is_used_for(&provider.used_for))
+    };
+    defaults()
+        .find(|provider| made_default.contains(&provider.id))
+        .or_else(|| defaults().find(|provider| has_them(provider)))
+        .or_else(|| defaults().next())
+        .map(|provider| provider.id)
+}
+
+/// Settles which of a project's own providers its SMS and its calls go through, as Node's
+/// `TwilioConfigDefaults`: `made_default` are those a write just made the default. One whose
+/// default was switched off gives up both. The project's providers are held meanwhile, so two
+/// made the default at the same moment leave one for SMS and one for calls.
 pub async fn settle_project_call_sms_defaults(
     pool: &PgPool,
     project_id: Uuid,
-    preferred_default_ids: &[Uuid],
+    made_default: &[Uuid],
 ) -> Result<(), DbError> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "usedFor", "isProjectDefault", "isProjectDefaultForSms", "isProjectDefaultForCalls"
+    let failed = |error: sqlx::Error| {
+        DbError::Database(format!(
+            "The project's default provider for SMS and calls could not be settled: {error}"
+        ))
+    };
+    let mut held = pool.begin().await.map_err(failed)?;
+    let stored: Vec<(Uuid, Option<String>, bool, bool, bool)> = sqlx::query_as(
+        r#"SELECT "_id", "usedFor", COALESCE("isProjectDefault", FALSE),
+                  COALESCE("isProjectDefaultForSms", FALSE),
+                  COALESCE("isProjectDefaultForCalls", FALSE)
            FROM "ProjectCallSMSConfig"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC"#,
+           ORDER BY "createdAt", "_id"
+           FOR UPDATE"#,
     )
     .bind(project_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *held)
     .await
-    .map_err(|e| DbError::Database(format!("Could not read ProjectCallSMSConfig defaults: {e}")))?;
-
-    if rows.is_empty() {
-        return Ok(());
-    }
-
-    struct RowState {
-        id: Uuid,
-        used_for: String,
-        is_default: bool,
-        cur_sms: bool,
-        cur_calls: bool,
-    }
-    let states: Vec<RowState> = rows
+    .map_err(failed)?;
+    let providers: Vec<ProviderDefaults> = stored
         .into_iter()
-        .filter_map(|r| {
-            Some(RowState {
-                id: r.try_get("_id").ok()?,
-                used_for: r
-                    .try_get::<String, _>("usedFor")
-                    .unwrap_or_else(|_| "Calls and SMS".to_string()),
-                is_default: r.try_get("isProjectDefault").unwrap_or(false),
-                cur_sms: r.try_get("isProjectDefaultForSms").unwrap_or(false),
-                cur_calls: r.try_get("isProjectDefaultForCalls").unwrap_or(false),
-            })
-        })
+        .map(
+            |(id, used_for, is_default, for_sms, for_calls)| ProviderDefaults {
+                id,
+                used_for: used_for.unwrap_or_default(),
+                is_default,
+                for_sms,
+                for_calls,
+            },
+        )
         .collect();
-
-    let pref_set: HashSet<Uuid> = preferred_default_ids.iter().copied().collect();
-
-    let pick_winner =
-        |predicate: fn(&str) -> bool, cur_flag: fn(&RowState) -> bool| -> Option<Uuid> {
-            // 1. Newly requested default that supports this capability.
-            if let Some(r) = states
-                .iter()
-                .find(|r| pref_set.contains(&r.id) && r.is_default && predicate(&r.used_for))
-            {
-                return Some(r.id);
-            }
-            // 2. Existing capability default still marked isProjectDefault.
-            if let Some(r) = states
-                .iter()
-                .find(|r| cur_flag(r) && r.is_default && predicate(&r.used_for))
-            {
-                return Some(r.id);
-            }
-            // 3. Any row marked isProjectDefault supporting this capability.
-            if let Some(r) = states
-                .iter()
-                .find(|r| r.is_default && predicate(&r.used_for))
-            {
-                return Some(r.id);
-            }
-            // 4. Existing capability default even if isProjectDefault wasn't set.
-            if let Some(r) = states
-                .iter()
-                .find(|r| cur_flag(r) && predicate(&r.used_for))
-            {
-                return Some(r.id);
-            }
-            None
-        };
-
-    let sms_winner = pick_winner(used_for_covers_sms, |r| r.cur_sms);
-    let calls_winner = pick_winner(used_for_covers_calls, |r| r.cur_calls);
-
-    // Giving-up updates first so unique partial indexes (if any) never collide, then taking updates.
-    let mut give_up: Vec<(Uuid, bool, bool, bool)> = Vec::new();
-    let mut take: Vec<(Uuid, bool, bool, bool)> = Vec::new();
-    for r in &states {
-        let next_sms = sms_winner == Some(r.id);
-        let next_calls = calls_winner == Some(r.id);
-        let next_default = next_sms || next_calls;
-        if next_sms == r.cur_sms && next_calls == r.cur_calls && next_default == r.is_default {
+    let sms = holder(&providers, made_default, used_for_covers_sms, |p| p.for_sms);
+    let calls = holder(&providers, made_default, used_for_covers_calls, |p| {
+        p.for_calls
+    });
+    for provider in &providers {
+        let for_sms = sms == Some(provider.id);
+        let for_calls = calls == Some(provider.id);
+        let is_default = for_sms || for_calls;
+        if (is_default, for_sms, for_calls)
+            == (provider.is_default, provider.for_sms, provider.for_calls)
+        {
             continue;
         }
-        if (r.cur_sms && !next_sms) || (r.cur_calls && !next_calls) {
-            give_up.push((r.id, next_default, next_sms, next_calls));
-        } else {
-            take.push((r.id, next_default, next_sms, next_calls));
-        }
-    }
-
-    for (id, def, sms, calls) in give_up.into_iter().chain(take) {
         sqlx::query(
             r#"UPDATE "ProjectCallSMSConfig"
                SET "isProjectDefault" = $2,
@@ -149,19 +132,31 @@ pub async fn settle_project_call_sms_defaults(
                    "isProjectDefaultForCalls" = $4
                WHERE "_id" = $1"#,
         )
-        .bind(id)
-        .bind(def)
-        .bind(sms)
-        .bind(calls)
-        .execute(pool)
+        .bind(provider.id)
+        .bind(is_default)
+        .bind(for_sms)
+        .bind(for_calls)
+        .execute(&mut *held)
         .await
-        .map_err(|e| {
-            DbError::Database(format!(
-                "Could not settle ProjectCallSMSConfig defaults: {e}"
-            ))
-        })?;
+        .map_err(failed)?;
     }
-    Ok(())
+    held.commit().await.map_err(failed)
+}
+
+/// Whether a project has no provider of its own for SMS and calls yet.
+async fn has_no_call_sms_provider(pool: &PgPool, project_id: Uuid) -> Result<bool, DbError> {
+    sqlx::query_scalar(
+        r#"SELECT NOT EXISTS (SELECT 1 FROM "ProjectCallSMSConfig"
+                              WHERE "projectId" = $1 AND "deletedAt" IS NULL)"#,
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| {
+        DbError::Database(format!(
+            "The project's providers for SMS and calls could not be read: {error}"
+        ))
+    })
 }
 
 /// One-off repair backfilling `isProjectDefaultForSms` / `isProjectDefaultForCalls`
@@ -293,26 +288,17 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
         }
 
         let project_id = extract_uuid_value(create_by.data.get("projectId"));
-        let mut wants_default = create_by
+        // A choice left out, or null, is none: a project's first provider becomes its default.
+        let chosen = create_by
             .data
             .get("isProjectDefault")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !create_by.data.contains_key("isProjectDefault") {
-            if let (Some(pool), Some(pid)) = (ctx.service.primary_pool(), project_id) {
-                let existing: i64 = sqlx::query_scalar(
-                    r#"SELECT COUNT(*)::bigint FROM "ProjectCallSMSConfig"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(1);
-                if existing == 0 {
-                    wants_default = true;
-                }
-            }
-        }
+            .filter(|choice| !choice.is_null())
+            .map(|choice| choice.as_bool().unwrap_or(false));
+        let wants_default = match (chosen, ctx.service.primary_pool(), project_id) {
+            (Some(chosen), _, _) => chosen,
+            (None, Some(pool), Some(project)) => has_no_call_sms_provider(pool, project).await?,
+            _ => false,
+        };
         create_by
             .data
             .insert("isProjectDefault".to_string(), json!(wants_default));

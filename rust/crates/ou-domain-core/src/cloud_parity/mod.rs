@@ -18,7 +18,7 @@ pub(super) use ou_notifications::model_hooks::release_twilio_numbers_for_call_sm
 pub(super) use rand::RngCore;
 pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Map, Value};
-pub(super) use sqlx::{PgPool, Row};
+pub(super) use sqlx::PgPool;
 pub(super) use std::collections::{BTreeMap, HashSet};
 pub(super) use std::net::IpAddr;
 pub(super) use std::sync::Arc;
