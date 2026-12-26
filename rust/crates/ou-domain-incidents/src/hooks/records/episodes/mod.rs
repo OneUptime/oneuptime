@@ -1,6 +1,8 @@
 //! `IncidentEpisode`, `AlertEpisode`, and episode state timeline hooks.
 
 use super::*;
+use chrono::TimeDelta;
+use ou_model_hooks::record_entries::RecordEntry;
 use std::collections::HashMap;
 
 mod timelines;
@@ -9,6 +11,10 @@ pub(super) use timelines::{
     go_on_with_paging, timeline_on_before_delete, timeline_on_delete_success, EpisodeTimelineHooks,
     StateRemoved, TimelineDeleteSpec, SCHEDULED_MAINTENANCE_DELETE_SPEC,
 };
+
+/// The type of the entries that the feed of an episode opens with.
+const EPISODE_CREATED: &str = "EpisodeCreated";
+
 /// The two episode record kinds (`IncidentEpisode`, `AlertEpisode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EpisodeRecord {
@@ -993,7 +999,7 @@ impl ModelHooks for EpisodeHooks {
             left.leave_unless_refused(&error);
         }
 
-        write_grouping_rule_entry(ctx, self.episode, &project_id, &record_id, on_create).await;
+        write_grouping_rule_entry(ctx, &self.feeds, &record, &created, on_create).await;
 
         if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
             self.postgres.as_ref(),
@@ -1216,15 +1222,15 @@ impl ModelHooks for EpisodeHooks {
     }
 }
 
-/// Inserts an episode's initial state timeline row unless its timeline already holds that state.
 /// The "Episode Created by grouping rule" entry a grouping rule hands over with the episode it
-/// opens, written once (`GroupingRuleEpisodeAdditions.applyToIncidentEpisode` and
-/// `applyToAlertEpisode`). Only OneUptime's own create hands one over.
-pub(super) async fn write_grouping_rule_entry(
+/// opens, written once and dated right after the entry that says the episode was created
+/// (`GroupingRuleEpisodeAdditions.applyToIncidentEpisode` and `applyToAlertEpisode`). Only
+/// OneUptime's own create hands one over.
+async fn write_grouping_rule_entry(
     ctx: HookContext<'_>,
-    episode: EpisodeRecord,
-    project_id: &str,
-    episode_id: &str,
+    feeds: &RecordFeeds,
+    episode: &WorkspaceRecord,
+    created: &PgRow,
     on_create: &OnCreate,
 ) {
     let create_by = &on_create.create_by;
@@ -1246,47 +1252,25 @@ pub(super) async fn write_grouping_rule_entry(
     ) else {
         return;
     };
-    let (feed_table, episode_column, type_column, feed_kind) = match episode {
-        EpisodeRecord::Incident => (
-            "IncidentEpisodeFeed",
-            "incidentEpisodeId",
-            "incidentEpisodeFeedEventType",
-            FeedRecordKind::IncidentEpisode,
-        ),
-        EpisodeRecord::Alert => (
-            "AlertEpisodeFeed",
-            "alertEpisodeId",
-            "alertEpisodeFeedEventType",
-            FeedRecordKind::AlertEpisode,
-        ),
-    };
     let written = async {
-        let rows = find_rows(
-            ctx,
-            feed_table,
-            object([
-                (episode_column, json!(episode_id)),
-                (type_column, json!("EpisodeCreated")),
-                ("feedInfoInMarkdown", json!(feed_info)),
-            ]),
-            columns(&["_id"]),
-            None,
-            1,
-        )
-        .await?;
-        if !rows.is_empty() {
+        let is_written = feeds
+            .has_entry(ctx.service, episode, EPISODE_CREATED, |said| {
+                said == feed_info
+            })
+            .await?;
+        if is_written {
             return Ok(());
         }
-        let entry = feeds::FeedEntryWrite {
-            kind: feed_kind,
-            project_id,
-            record_id: episode_id,
-            event_type: "EpisodeCreated",
-            markdown: feed_info.to_string(),
-            more_info: Some(more_info.to_string()),
-            display_color: Some(GREEN_500.to_string()),
-        };
-        feeds::try_write_feed_entry(ctx.service, entry, &create_by.props).await
+        let mut entry = RecordEntry::new(EPISODE_CREATED, feed_info)
+            .color(GREEN_500)
+            .more_information(Some(more_info.to_string()));
+        if let Some(created_at) = created.get("createdAt").and_then(moment_of) {
+            entry = entry.at(created_at + TimeDelta::milliseconds(OPENING_ENTRIES_APART_MS));
+        }
+        feeds
+            .write_checked(ctx.service, episode, entry)
+            .await
+            .map(drop)
     };
     on_create.steps_left.or_left(
         written.await,

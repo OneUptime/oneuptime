@@ -20,6 +20,7 @@ use ou_db_pg::{
     UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -57,26 +58,8 @@ pub(crate) async fn execute(pool: &PgPool, sql: &str) -> TestResult {
 
 /// The queue the follow-up jobs go to, as the server makes it.
 async fn ensure_ou_jobs_table(pool: &PgPool) -> TestResult {
-    execute(
-        pool,
-        r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
-               "id" BIGSERIAL PRIMARY KEY NOT NULL,
-               "queue" VARCHAR(100) NOT NULL,
-               "payload" JSONB NOT NULL,
-               "status" VARCHAR(32) NOT NULL DEFAULT 'queued',
-               "priority" INT4 NOT NULL DEFAULT 0,
-               "attempts" INT4 NOT NULL DEFAULT 0,
-               "max_attempts" INT4 NOT NULL DEFAULT 5,
-               "idempotency_key" VARCHAR(200) NULL,
-               "available_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-               "locked_by" VARCHAR(128) NULL,
-               "lease_expires_at" TIMESTAMPTZ NULL,
-               "last_error" TEXT NULL,
-               "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-               "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
-           )"#,
-    )
-    .await
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    Ok(())
 }
 
 /// The project, its members Ada, Bo and Dee, Cy who is no member, its team SRE and another
@@ -422,7 +405,7 @@ async fn an_incident_episode_a_rule_opens() -> TestResult {
     );
 
     // A second incident the rule puts in the open episode is announced as its member, and named
-    // in the entry of the records added.
+    // with the first in the entry of the records added.
     let second = create(
         &service,
         "Incident",
@@ -440,10 +423,14 @@ async fn an_incident_episode_a_rule_opens() -> TestResult {
         creates_of(&workflows, &audit, "IncidentEpisodeMember", &second_member),
         (1, 1)
     );
-    let jobs = follow_up_jobs(&pool).await?;
+    let mut jobs = follow_up_jobs(&pool).await?;
+    jobs.retain(|(name, _)| name == "EpisodeMembersAddedPost");
     assert_eq!(
-        jobs.last(),
-        Some(&("EpisodeMembersAddedPost".to_string(), json!([second])))
+        jobs,
+        [(
+            "EpisodeMembersAddedPost".to_string(),
+            json!([incident, second])
+        )]
     );
     // Both name the rule that put them in; the episode's owners are told of the second, not of
     // the one it opened with.
