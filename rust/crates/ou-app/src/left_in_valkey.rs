@@ -466,7 +466,19 @@ impl ApprovalStorage for Approvals {
             .await
     }
 
-    async fn set_pending_ids(
+    async fn add_pending_id(
+        &self,
+        project_id: &str,
+        approval_id: &str,
+        ttl_seconds: u64,
+    ) -> Result<(), WorkflowError> {
+        self.storage_of(&list_key(project_id))
+            .await?
+            .add_pending_id(project_id, approval_id, ttl_seconds)
+            .await
+    }
+
+    async fn remove_pending_ids(
         &self,
         project_id: &str,
         approval_ids: &[String],
@@ -474,7 +486,7 @@ impl ApprovalStorage for Approvals {
     ) -> Result<(), WorkflowError> {
         self.storage_of(&list_key(project_id))
             .await?
-            .set_pending_ids(project_id, approval_ids, ttl_seconds)
+            .remove_pending_ids(project_id, approval_ids, ttl_seconds)
             .await
     }
 }

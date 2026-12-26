@@ -3,11 +3,11 @@
 //! (`WorkflowApprovalStore.ts`, with `evaluateApprovalEligibility` from
 //! `UnifiedApproval.ts`).
 //!
-//! Requests are kept where [`ApprovalStorage`] keeps them: in Valkey in a
+//! Requests are kept where [`ApprovalStorage`] keeps them: in PostgreSQL in a
 //! server, under Node's keys and in Node's shape, until a day after they can no
 //! longer be decided, with each project's pending ones listed for the Approval
 //! Inbox. A request made on one replica, or before a restart, is decided and
-//! resumed on any other, Node's or this one.
+//! resumed on any other.
 //!
 //! A run that comes back to the step it waited at and finds no record of its
 //! request takes the Timed Out port, as Node's does. Only that step: Node tells
@@ -302,12 +302,8 @@ impl ApprovalStore {
     pub async fn create(&self, record: &ApprovalRecord) -> Result<(), WorkflowError> {
         let ttl_seconds = remaining_ttl_seconds(record.expires_at, record.created_at);
         self.storage.put_record(record, ttl_seconds).await?;
-        let mut pending = self.storage.get_pending_ids(&record.project_id).await?;
-        pending.retain(|id| *id != record.approval_id);
-        pending.insert(0, record.approval_id.clone());
-        pending.truncate(MAX_PENDING_PER_PROJECT);
         self.storage
-            .set_pending_ids(&record.project_id, &pending, INDEX_TTL_SECONDS)
+            .add_pending_id(&record.project_id, &record.approval_id, INDEX_TTL_SECONDS)
             .await
     }
 
@@ -325,31 +321,21 @@ impl ApprovalStore {
         let project_id = js::js_trim(project_id);
         let now = to_millis(now);
         let limit = limit.clamp(1, MAX_PENDING_PER_PROJECT);
-        let indexed = self.storage.get_pending_ids(project_id).await?;
-        if indexed.is_empty() {
-            return Ok(Vec::new());
-        }
         let mut active = Vec::new();
-        let mut still_active_ids = Vec::new();
-        for approval_id in &indexed {
-            let Some(entry) = self.storage.get_entry(project_id, approval_id).await? else {
-                continue;
-            };
-            let record = entry.record;
-            // A request kept under one project's key that names another is
-            // not one of its requests.
-            if record.project_id.to_lowercase() != project_id.to_lowercase()
-                || !record.status.is_actionable()
-                || record.is_expired(now)
-            {
-                continue;
+        let mut gone = Vec::new();
+        for approval_id in self.storage.get_pending_ids(project_id).await? {
+            let entry = self.entry(project_id, &approval_id).await?;
+            let waiting = entry
+                .map(|entry| entry.record)
+                .filter(|record| record.status.is_actionable() && !record.is_expired(now));
+            match waiting {
+                Some(record) => active.push(record),
+                None => gone.push(approval_id),
             }
-            still_active_ids.push(record.approval_id.clone());
-            active.push(record);
         }
-        if still_active_ids.len() != indexed.len() {
+        if !gone.is_empty() {
             self.storage
-                .set_pending_ids(project_id, &still_active_ids, INDEX_TTL_SECONDS)
+                .remove_pending_ids(project_id, &gone, INDEX_TTL_SECONDS)
                 .await?;
         }
         active.truncate(limit);
@@ -376,16 +362,10 @@ impl ApprovalStore {
     /// changed is logged, not returned: the decision stands, and the list
     /// drops the request when the Approval Inbox next reads it.
     async fn unlist(&self, project_id: &str, approval_id: &str) {
-        let unlisted = async {
-            let pending = self.storage.get_pending_ids(project_id).await?;
-            if !pending.iter().any(|id| id == approval_id) {
-                return Ok(());
-            }
-            let left: Vec<String> = pending.into_iter().filter(|id| id != approval_id).collect();
-            self.storage
-                .set_pending_ids(project_id, &left, INDEX_TTL_SECONDS)
-                .await
-        };
+        let ids = [approval_id.to_string()];
+        let unlisted = self
+            .storage
+            .remove_pending_ids(project_id, &ids, INDEX_TTL_SECONDS);
         if let Err(error) = unlisted.await {
             tracing::warn!(%error, "Could not unlist workflow approval {approval_id}");
         }
@@ -1331,14 +1311,24 @@ mod tests {
             self.kept.get_pending_ids(project_id).await
         }
 
-        async fn set_pending_ids(
+        async fn add_pending_id(
+            &self,
+            project_id: &str,
+            id: &str,
+            ttl: u64,
+        ) -> Result<(), WorkflowError> {
+            self.reach("list")?;
+            self.kept.add_pending_id(project_id, id, ttl).await
+        }
+
+        async fn remove_pending_ids(
             &self,
             project_id: &str,
             ids: &[String],
             ttl: u64,
         ) -> Result<(), WorkflowError> {
             self.reach("list")?;
-            self.kept.set_pending_ids(project_id, ids, ttl).await
+            self.kept.remove_pending_ids(project_id, ids, ttl).await
         }
     }
 

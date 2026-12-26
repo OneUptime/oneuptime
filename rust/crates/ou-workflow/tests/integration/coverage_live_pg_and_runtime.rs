@@ -998,9 +998,7 @@ async fn live_pg_and_valkey_cover_workspace_auth_run_as_and_approval_storage() -
             .compare_and_swap(&pid_str, &ap_id, &got.raw_json, &ap_rec, 300)
             .await?
     );
-    pg_approvals
-        .set_pending_ids(&pid_str, std::slice::from_ref(&ap_id), 300)
-        .await?;
+    pg_approvals.add_pending_id(&pid_str, &ap_id, 300).await?;
     assert_eq!(
         pg_approvals.get_pending_ids(&pid_str).await?,
         vec![ap_id.clone()]
@@ -1033,9 +1031,7 @@ async fn live_pg_and_valkey_cover_workspace_auth_run_as_and_approval_storage() -
                 .compare_and_swap(&vk_proj, &vk_ap, &fetched.raw_json, &vk_rec, 60)
                 .await?
         );
-        vk_approvals
-            .set_pending_ids(&vk_proj, std::slice::from_ref(&vk_ap), 60)
-            .await?;
+        vk_approvals.add_pending_id(&vk_proj, &vk_ap, 60).await?;
         assert_eq!(
             vk_approvals.get_pending_ids(&vk_proj).await?,
             vec![vk_ap.clone()]

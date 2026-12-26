@@ -31,7 +31,7 @@ const A_WHILE: Duration = Duration::from_secs(10 * 60);
 
 /// A connection to database `number` of the test's Valkey that reads and writes there whatever the
 /// key.
-async fn valkey_itself(number: u8) -> TestResult<ValkeyCacheBackend> {
+pub async fn valkey_itself(number: u8) -> TestResult<ValkeyCacheBackend> {
     let url = service_url("OU_TEST_VALKEY_URL")?.ok_or("no Valkey")?;
     let mut url = Url::parse(&url)?;
     url.set_path(&number.to_string());
@@ -39,7 +39,7 @@ async fn valkey_itself(number: u8) -> TestResult<ValkeyCacheBackend> {
 }
 
 /// The number of a database of the test's Valkey that no other run of these tests has now.
-async fn database_of_its_own() -> TestResult<u8> {
+pub async fn database_of_its_own() -> TestResult<u8> {
     for number in 4..=8 {
         let valkey = valkey_itself(number).await?;
         let taken = "a-test-of-the-app-has-this-database";
@@ -52,7 +52,7 @@ async fn database_of_its_own() -> TestResult<u8> {
 }
 
 /// A server on the test's datastores, with the Valkey database `number` or without a Valkey.
-async fn server(services: &Services, number: Option<u8>) -> TestResult<Composition> {
+pub async fn server(services: &Services, number: Option<u8>) -> TestResult<Composition> {
     let database = number.unwrap_or_default().to_string();
     let mut settings = vec![
         ("ENCRYPTION_SECRET", ENCRYPTION_SECRET),
@@ -75,7 +75,7 @@ async fn moved(server: &Composition) -> TestResult {
 }
 
 /// Makes the database one that a release of a year ago made, and this one has just taken over.
-async fn made_by_an_older_release(pool: &PgPool) -> TestResult {
+pub async fn made_by_an_older_release(pool: &PgPool) -> TestResult {
     sqlx::raw_sql(
         r#"UPDATE "GlobalConfig" SET "createdAt" = NOW() - INTERVAL '1 year';
            INSERT INTO "ou_schema_migrations" ("name", "timestamp", "appliedAt")
