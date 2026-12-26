@@ -15,6 +15,7 @@ mod codec;
 #[cfg(test)]
 mod coverage_tests;
 mod fibre_channel;
+mod hardware_identity;
 mod inventory_and_walk;
 mod port_names;
 #[cfg(test)]
@@ -30,6 +31,8 @@ mod transceivers;
 mod value_text;
 
 pub use codec::*;
+pub(crate) use hardware_identity::read_scanned_hardware;
+pub use hardware_identity::ScannedHardware;
 pub use inventory_and_walk::*;
 pub use session::*;
 pub use topology::*;
@@ -52,7 +55,7 @@ use md5::{Digest as Md5Digest, Md5};
 use parking_lot::Mutex;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use std::cmp::Ordering;
@@ -309,14 +312,18 @@ impl SnmpValue {
     }
 }
 
+/// Whether an octet string holds text.
+fn is_printable(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .all(|&b| (0x20..=0x7e).contains(&b) || b == b'\n' || b == b'\r' || b == b'\t')
+}
+
 fn format_octet_string(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
     }
-    let is_printable = bytes
-        .iter()
-        .all(|&b| (0x20..=0x7e).contains(&b) || b == b'\n' || b == b'\r' || b == b'\t');
-    if is_printable {
+    if is_printable(bytes) {
         String::from_utf8_lossy(bytes).into_owned()
     } else {
         bytes

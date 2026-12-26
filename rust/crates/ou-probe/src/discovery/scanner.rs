@@ -284,12 +284,9 @@ pub(super) fn is_snmp_timeout_error(msg: &str) -> bool {
     lower.contains("timed out") || lower.contains("timeout")
 }
 
-pub(super) async fn probe_host_with_snmp_config(
-    host: &str,
-    cfg: &DiscoverySnmpConfig,
-    timeout_ms: u64,
-) -> (Option<DiscoveredHost>, Option<String>) {
-    let poll_cfg = SnmpPollConfig {
+/// One attempt at a host with one set of credentials: most addresses of a sweep never answer.
+fn poll_config_of(host: &str, cfg: &DiscoverySnmpConfig, timeout_ms: u64) -> SnmpPollConfig {
+    SnmpPollConfig {
         hostname: host.to_string(),
         port: cfg.port,
         version: cfg.version,
@@ -306,13 +303,18 @@ pub(super) async fn probe_host_with_snmp_config(
         read_system_info: true,
         get_chunk_size: 20,
         inventory_cache_key: None,
-    };
-    let res = poll_snmp_monitor(&poll_cfg).await;
+    }
+}
+
+pub(super) async fn probe_host_with_snmp_config(
+    poll_cfg: &SnmpPollConfig,
+    snmp_config_id: &str,
+) -> (Option<DiscoveredHost>, Option<String>) {
+    let res = poll_snmp_monitor(poll_cfg).await;
     if res.is_online {
         let sys = res.system_info.as_ref();
-        let entity = res.entity_info.as_ref();
         let discovered = DiscoveredHost {
-            ip_address: host.to_string(),
+            ip_address: poll_cfg.hostname.clone(),
             sys_name: sys.and_then(|s| s.sys_name.clone()),
             sys_descr: sys.and_then(|s| s.sys_descr.clone()),
             dns_hostname: None,
@@ -324,20 +326,8 @@ pub(super) async fn probe_host_with_snmp_config(
             sys_contact: sys.and_then(|s| s.sys_contact.clone()),
             sys_up_time_seconds: sys.and_then(|s| s.sys_up_time_seconds),
             snmp_reachable: true,
-            snmp_config_id: Some(cfg.id.clone()),
-            mac_address: None,
-            model: entity
-                .and_then(|v| v.get("modelName"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            serial_number: entity
-                .and_then(|v| v.get("serialNumber"))
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            firmware_version: entity
-                .and_then(|v| v.get("firmwareRev").or_else(|| v.get("softwareRev")))
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
+            snmp_config_id: Some(snmp_config_id.to_string()),
+            hardware: ScannedHardware::default(),
         };
         return (Some(discovered), None);
     }
@@ -813,11 +803,19 @@ pub(super) async fn probe_snmp_hosts_concurrently(batch: SnmpHostProbeBatch<'_>)
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
-                let (found, err) = probe_host_with_snmp_config(&host, cfg, timeout_ms).await;
+                let poll_cfg = poll_config_of(&host, cfg, timeout_ms);
+                let (found, err) = probe_host_with_snmp_config(&poll_cfg, &cfg.id).await;
                 if let Some(disc) = found {
                     snmp_responder_count.fetch_add(1, Ordering::Relaxed);
                     *success_by_config.lock().entry(cfg.id.clone()).or_insert(0) += 1;
+                    let sys_object_id = disc.sys_object_id.clone();
                     discovered.lock().push(disc);
+                    // The host is found and counted by now, whatever it says of its hardware.
+                    let hardware = read_scanned_hardware(&poll_cfg, sys_object_id.as_deref()).await;
+                    let mut entries = discovered.lock();
+                    if let Some(entry) = entries.iter_mut().rfind(|e| e.ip_address == host) {
+                        entry.hardware = hardware;
+                    }
                     matched = true;
                     break;
                 }

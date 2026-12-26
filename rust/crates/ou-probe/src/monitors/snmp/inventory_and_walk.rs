@@ -4,20 +4,25 @@ use super::value_text::format_walk_row;
 use super::*;
 
 /// The columns of `entPhysicalTable` that say what a chassis is.
-pub(super) const ENT_PHYSICAL_WALK_COLUMNS: [&str; 6] = [
-    "1.3.6.1.2.1.47.1.1.1.1.2",  // entPhysicalDescr
+pub(super) const ENT_PHYSICAL_WALK_COLUMNS: [&str; 7] = [
     "1.3.6.1.2.1.47.1.1.1.1.5",  // entPhysicalClass
     "1.3.6.1.2.1.47.1.1.1.1.8",  // entPhysicalHardwareRev
+    "1.3.6.1.2.1.47.1.1.1.1.9",  // entPhysicalFirmwareRev
+    "1.3.6.1.2.1.47.1.1.1.1.10", // entPhysicalSoftwareRev
     "1.3.6.1.2.1.47.1.1.1.1.11", // entPhysicalSerialNum
     "1.3.6.1.2.1.47.1.1.1.1.12", // entPhysicalMfgName
     "1.3.6.1.2.1.47.1.1.1.1.13", // entPhysicalModelName
 ];
 
+/// `entPhysicalClass` of a chassis.
+pub(super) const ENT_PHYSICAL_CLASS_CHASSIS: u32 = 3;
+
 #[derive(Debug, Default, Clone)]
 pub(super) struct EntPhysicalRow {
-    descr: Option<String>,
     class: Option<u32>,
     hw_rev: Option<String>,
+    fw_rev: Option<String>,
+    sw_rev: Option<String>,
     serial: Option<String>,
     mfg: Option<String>,
     model: Option<String>,
@@ -39,9 +44,10 @@ pub(super) fn parse_ent_physical_rows(varbinds: &[SnmpVarbind]) -> BTreeMap<u32,
             (!t.is_empty()).then(|| t.to_string())
         };
         match prefix {
-            "1.3.6.1.2.1.47.1.1.1.1.2" => row.descr = text(),
             "1.3.6.1.2.1.47.1.1.1.1.5" => row.class = vb.value.as_u64().map(|v| v as u32),
             "1.3.6.1.2.1.47.1.1.1.1.8" => row.hw_rev = text(),
+            "1.3.6.1.2.1.47.1.1.1.1.9" => row.fw_rev = text(),
+            "1.3.6.1.2.1.47.1.1.1.1.10" => row.sw_rev = text(),
             "1.3.6.1.2.1.47.1.1.1.1.11" => row.serial = text(),
             "1.3.6.1.2.1.47.1.1.1.1.12" => row.mfg = text(),
             "1.3.6.1.2.1.47.1.1.1.1.13" => row.model = text(),
@@ -51,34 +57,30 @@ pub(super) fn parse_ent_physical_rows(varbinds: &[SnmpVarbind]) -> BTreeMap<u32,
     rows
 }
 
-/// Extracts chassis `entityInfo` JSON from walked `entPhysicalTable` varbinds.
-pub(super) fn parse_chassis_entity_info(varbinds: &[SnmpVarbind]) -> Option<Value> {
-    let rows = parse_ent_physical_rows(varbinds);
-    // Prefer physical class `chassis(3)` or `stack(11)`, else first row with serial/model/mfg.
+/// What `entPhysicalTable` says of the device, by the names of the report's `entityInfo`: its
+/// chassis, or else its first part that has a serial number (`pickEntityInfo`). In a stack that
+/// is the first switch, not the stack itself, which has nothing to say.
+pub(super) fn parse_chassis_entity_info(varbinds: &[SnmpVarbind]) -> Map<String, Value> {
+    let mut rows = parse_ent_physical_rows(varbinds);
     let chassis = rows
-        .values()
-        .find(|r| matches!(r.class, Some(3 | 11)))
-        .or_else(|| {
-            rows.values()
-                .find(|r| r.mfg.is_some() || r.model.is_some() || r.serial.is_some())
-        })?;
-    let mut obj = serde_json::Map::new();
-    if let Some(ref v) = chassis.mfg {
-        obj.insert("manufacturer".to_string(), Value::String(v.clone()));
-    }
-    if let Some(ref v) = chassis.model {
-        obj.insert("modelName".to_string(), Value::String(v.clone()));
-    }
-    if let Some(ref v) = chassis.serial {
-        obj.insert("serialNumber".to_string(), Value::String(v.clone()));
-    }
-    if let Some(ref v) = chassis.hw_rev {
-        obj.insert("hardwareRev".to_string(), Value::String(v.clone()));
-    }
-    if let Some(ref v) = chassis.descr {
-        obj.insert("description".to_string(), Value::String(v.clone()));
-    }
-    (!obj.is_empty()).then_some(Value::Object(obj))
+        .iter()
+        .find(|(_, row)| row.class == Some(ENT_PHYSICAL_CLASS_CHASSIS))
+        .or_else(|| rows.iter().find(|(_, row)| row.serial.is_some()))
+        .map(|(index, _)| *index);
+    let Some(chassis) = chassis.and_then(|index| rows.remove(&index)) else {
+        return Map::new();
+    };
+    [
+        ("manufacturer", chassis.mfg),
+        ("model", chassis.model),
+        ("serialNumber", chassis.serial),
+        ("hardwareRevision", chassis.hw_rev),
+        ("firmwareVersion", chassis.fw_rev),
+        ("softwareVersion", chassis.sw_rev),
+    ]
+    .into_iter()
+    .filter_map(|(field, value)| Some((field.to_string(), Value::String(value?))))
+    .collect()
 }
 
 /// Request parameters for an on-demand SNMP walk diagnostic (`NetworkDeviceSnmpWalkRequest`).
