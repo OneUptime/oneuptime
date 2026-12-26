@@ -7,6 +7,7 @@
 //!   `approvalsAsked`, `approvalsAnswered`, `medianTimeToAnswerInMinutes`, `stepsUndone`,
 //!   `hasActivity`), `{ timezone }` calendar-day bucketing, and label-scoped RBAC on
 //!   `POST /security-case/overview`.
+//! - `#20489`: that overview counts a case whatever became of its status and priority.
 //! - `#16399` (`R2-T4-07`): `take-over` (`aiHandOffReason = 'TakenOver'`, refuses non-AI cases),
 //!   `page-now` (pages only when held, refuses non-held cases without enqueueing jobs), and
 //!   `playbook-run/{runId}/approval` (`ProductKey::SecurityEvents` gate + full
@@ -900,6 +901,114 @@ async fn p1_16398_overview_riskiest_entities_ai_measures_timezone_and_label_rbac
     assert_eq!(scoped["aiMeasures"]["casesWorkedByAi"], 1);
     assert_eq!(scoped["aiMeasures"]["approvalsAsked"], 2);
 
+    Ok(())
+}
+
+// ============================================================================
+// #20489: the overview counts a case whatever became of its status and priority
+// ============================================================================
+
+#[tokio::test]
+async fn overview_counts_the_cases_of_archived_statuses_and_priorities() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let (project_id, user_id) = seed_project_and_user(&pool, "Overview").await?;
+    let (new, closed, critical, high) = seed_case_taxonomy(&pool, project_id).await?;
+    // Both lists hold one more, which the project no longer offers.
+    let (vendor, urgent, team) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let sql = format!(
+        r#"UPDATE "SecurityCaseStatus" SET "order" = 3 WHERE "_id" = '{closed}';
+           UPDATE "SecurityCasePriority" SET "order" = 3 WHERE "_id" = '{high}';
+           INSERT INTO "SecurityCaseStatus" ("_id", "version", "projectId", "name", "slug",
+               "color", "order", "isArchived")
+           VALUES ('{vendor}', 1, '{project_id}', 'With a vendor', '{vendor}', '#a855f7', 2, TRUE);
+           INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug",
+               "color", "order", "isArchived")
+           VALUES ('{urgent}', 1, '{project_id}', 'Urgent', '{urgent}', '#fb923c', 2, TRUE);
+           INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{team}', 1, '{project_id}', 'Security', '{team}');
+           INSERT INTO "SecurityCase" ("_id", "version", "projectId", "caseNumber",
+               "caseNumberWithPrefix", "title", "entities", "securityCaseStatusId",
+               "securityCasePriorityId", "assignedToUserId", "assignedToTeamId", "closedAt")
+           VALUES
+               (gen_random_uuid(), 1, '{project_id}', 1, 'SEC-1', 'Web shell', '[]',
+                '{vendor}', '{critical}', '{user_id}', NULL, NULL),
+               (gen_random_uuid(), 1, '{project_id}', 2, 'SEC-2', 'Password spray', '[]',
+                '{new}', '{urgent}', NULL, '{team}', NULL),
+               (gen_random_uuid(), 1, '{project_id}', 3, 'SEC-3', 'Port scan', '[]',
+                '{closed}', '{high}', NULL, NULL, NOW());"#
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await?;
+
+    let router = common::router(build_pg_state(pool, None, None)?);
+    let (pid, uid) = (project_id.to_string(), user_id.to_string());
+    let overview = async |headers: &[(&str, &str)]| {
+        let path = "/api/security-case/overview";
+        send_json(&router, Method::POST, path, headers, &json!({})).await
+    };
+    let answer = overview(&common::member_headers(&uid, &pid, "ProjectOwner")).await?;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.text()?);
+    let answer = answer.json()?;
+    let figures = &answer["metrics"];
+    assert_eq!(answer["myOpenCases"], 1);
+    for (figure, count) in [
+        ("openCases", 2),
+        ("criticalOpenCases", 1),
+        // Urgent stands between Critical and High.
+        ("highOpenCases", 1),
+        // The team's case is still nobody's.
+        ("unassignedOpenCases", 1),
+        ("casesOpenedInWindow", 3),
+        ("casesClosedInWindow", 1),
+    ] {
+        assert_eq!(figures[figure], count, "{figure}");
+    }
+    assert_eq!(
+        figures["openByStatus"],
+        json!({ new.to_string(): 1, vendor.to_string(): 1 })
+    );
+    assert_eq!(
+        figures["openByPriority"],
+        json!({ critical.to_string(): 1, urgent.to_string(): 1, high.to_string(): 0 })
+    );
+    assert_eq!(
+        figures["verdictsInWindow"],
+        json!({ "True Positive": 0, "Benign Positive": 0, "False Positive": 0, "Undetermined": 1 })
+    );
+    let archived = |list: &str| -> Vec<(Value, Value)> {
+        let rows = answer[list].as_array().into_iter().flatten();
+        rows.map(|row| (row["name"].clone(), row["isArchived"].clone()))
+            .collect()
+    };
+    let named = |name: &str, is_archived: bool| (json!(name), json!(is_archived));
+    assert_eq!(
+        archived("statuses"),
+        [
+            named("New", false),
+            named("With a vendor", true),
+            named("Closed", false)
+        ]
+    );
+    assert_eq!(
+        archived("priorities"),
+        [
+            named("Critical", false),
+            named("Urgent", true),
+            named("High", false)
+        ]
+    );
+
+    // Who may not read the detections is told so, and not that there are none.
+    let reader = Uuid::new_v4().to_string();
+    let refused = overview(&common::member_headers(&reader, &pid, "ReadSecurityCase")).await?;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.text()?
+    );
     Ok(())
 }
 

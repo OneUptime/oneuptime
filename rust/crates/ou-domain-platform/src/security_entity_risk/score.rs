@@ -50,7 +50,7 @@ const HOUR_IN_MS: i64 = 60 * 60 * 1000;
 pub const RISK_ENTITY_TYPES: [&str; 4] = ["User", "Host", "IP Address", "Data Store"];
 
 /// The detection sources (`SecurityDetectionSource`).
-const DETECTION_SOURCES: [&str; 6] = [
+pub(crate) const DETECTION_SOURCES: [&str; 6] = [
     "Detection Rule",
     "Threat Intel",
     "Connected Product",
