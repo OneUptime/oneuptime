@@ -15,7 +15,7 @@ use crate::harness::{
 type Made = Result<String, Box<dyn std::error::Error>>;
 
 /// Makes a record of `project` in `table`: its ID.
-async fn make(pool: &PgPool, table: &str, project: &str, fields: Value) -> Made {
+pub(crate) async fn make(pool: &PgPool, table: &str, project: &str, fields: Value) -> Made {
     let row = record(project, fields);
     let id = row["_id"].as_str().unwrap_or_default().to_owned();
     insert_row(pool, table, row).await?;
@@ -51,7 +51,13 @@ fn rows_of(answer: &Value) -> Vec<String> {
 
 /// A data point of `metric` that a host whose telemetry names it `host` sent `at`: told from the
 /// rest by that name alone, as an agent's is.
-fn host_point(host: &str, metric: &str, at: DateTime<Utc>, value: f64, more: Value) -> Value {
+pub(crate) fn host_point(
+    host: &str,
+    metric: &str,
+    at: DateTime<Utc>,
+    value: f64,
+    more: Value,
+) -> Value {
     let mut attributes = json!({ "resource.host.name": host });
     if let (Some(attributes), Some(more)) = (attributes.as_object_mut(), more.as_object()) {
         attributes.extend(more.clone());

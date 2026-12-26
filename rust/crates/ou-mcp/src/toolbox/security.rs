@@ -2,20 +2,25 @@
 //! (`Common/Server/Utils/AI/Toolbox/SecurityEventTools.ts`). Their answers keep what a security
 //! question is about - addresses, user names, file hashes - which every other tool's hide.
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Map, Value};
 
 use super::args::Args;
+use super::attributes::Interval;
 use super::citation::{window_words, CitationTarget};
 use super::error::ToolError;
-use super::read::{between, contains, moment_text, plain, text, Page, Reader};
+use super::read::{
+    between, contains, moment_text, number, plain, rows_of, text, wire_date, Page, Reader,
+};
 use super::serialize::{serialize_rows, Row, KEEP_OBSERVABLES};
 use super::ToolOutput;
 use crate::caller::js_trim;
 
 const TABLE: &str = "SecurityEventItemV1";
 
-/// How many of the newest events a summary counts.
-const SUMMARIZED: u32 = 500;
+/// How many kinds of event, each a class with a severity, a summary counts at most.
+const MAX_KINDS: usize = 1000;
 
 /// What a row says of an event, and the column it is from, in the order a responder reads it.
 const SHOWN: [(&str, &str); 25] = [
@@ -158,9 +163,8 @@ pub(super) async fn search_security_events(
     ))
 }
 
-/// `security_event_summary`: how many events there were of each class and severity, of the newest.
-/// Counted from events the caller reads rather than in the store, so that what they may not read
-/// is not counted.
+/// `security_event_summary`: how many events there were of each class and severity, all of those
+/// the caller may read. (Node read the newest 500 and counted no others.)
 pub(super) async fn security_event_summary(
     read: Reader<'_>,
     args: Args<'_>,
@@ -173,26 +177,37 @@ pub(super) async fn security_event_summary(
             json!({ "_type": "Includes", "value": [observable] }),
         );
     }
-    let events = read
-        .telemetry(
+    let counted = read
+        .aggregate(
             TABLE,
-            Value::Object(query),
-            &["className", "severityName"],
-            json!({ "time": "DESC" }),
-            Page::first(SUMMARIZED),
+            json!({
+                // Every event has one, so that this counts the events.
+                "aggregateColumnName": "eventUid",
+                "aggregationTimestampColumnName": "time",
+                "aggregationType": "Count",
+                "aggregationInterval": Interval::Total.name(),
+                "startTimestamp": wire_date(window.start),
+                "endTimestamp": wire_date(window.end),
+                "query": query,
+                "groupBy": { "className": true, "severityName": true },
+                "limit": MAX_KINDS,
+                "skip": 0,
+            }),
         )
         .await?;
-    let mut counts: Vec<((String, String), u64)> = Vec::new();
-    for event in &events {
+    let kinds = rows_of(&counted, "data");
+    let mut counts: BTreeMap<(String, String), u64> = BTreeMap::new();
+    for kind in &kinds {
+        let count = number(kind, "value")
+            .ok_or_else(|| ToolError::bad_data("The security events could not be counted."))?;
         let of = (
-            text(event, "className").unwrap_or_else(|| "Base Event".to_owned()),
-            text(event, "severityName").unwrap_or_else(|| "Unknown".to_owned()),
+            text(kind, "className").unwrap_or_else(|| "Base Event".to_owned()),
+            text(kind, "severityName").unwrap_or_else(|| "Unknown".to_owned()),
         );
-        match counts.iter_mut().find(|(known, _)| *known == of) {
-            Some((_, count)) => *count += 1,
-            None => counts.push((of, 1)),
-        }
+        *counts.entry(of).or_default() += count as u64;
     }
+    let total: u64 = counts.values().sum();
+    let mut counts: Vec<((String, String), u64)> = counts.into_iter().collect();
     counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
     let rows: Vec<Row> = counts
         .into_iter()
@@ -205,19 +220,20 @@ pub(super) async fn security_event_summary(
         })
         .collect();
     let mut result = serialize_rows(&rows, KEEP_OBSERVABLES);
-    let mut label = format!(
-        "Security event summary {}",
-        window_words(window.start, window.end)
-    );
-    if events.len() >= SUMMARIZED as usize {
-        let sampled =
-            format!(" (based on the most recent {SUMMARIZED} events \u{2014} counts are a floor)");
-        result.text.push_str(&sampled);
-        label.push_str(&sampled);
+    let mut events = match total {
+        1 => "1 event".to_owned(),
+        _ => format!("{total} events"),
+    };
+    if kinds.len() >= MAX_KINDS {
+        result.is_truncated = true;
+        events.push_str(&format!(" of {MAX_KINDS} kinds, and there are more kinds"));
     }
     Ok(ToolOutput::of(
         result,
-        label,
+        format!(
+            "Security event summary {} ({events})",
+            window_words(window.start, window.end)
+        ),
         CitationTarget::page("SecurityEvents"),
     ))
 }

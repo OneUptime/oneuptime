@@ -5,9 +5,9 @@
 //!    `MetricItemV3`, `ProfileSampleItemV3` -> `ProfileItemV3`).
 //! 2. `ILIKE` wildcard characters (`%`, `_`, `\`) in `search_incidents`, `search_alerts`, and
 //!    `query_monitors` match literally (`ESCAPE '\'`).
-//! 3. PostgreSQL & ClickHouse failures in `list_command_targets`, `query_telemetry_resources`,
+//! 3. PostgreSQL failures in `list_command_targets`, `query_telemetry_resources`,
 //!    `get_ai_investigation`, and `recent_changes` propagate as `Err(...)` instead of silently
-//!    returning `"count": 0`.
+//!    returning `"count": 0`, and `recent_changes` names what it could not read.
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -617,18 +617,15 @@ async fn toolbox_propagates_pg_and_clickhouse_errors_instead_of_swallowing() -> 
     let project_id = Uuid::new_v4();
     let pid = project_id.to_string();
 
-    // 1. ClickHouse error in `recent_changes` propagates as Err(...) instead of empty changeEvents.
+    // 1. Without its telemetry `recent_changes` lists the rest, and says what is not in it.
     let failing_ch: Arc<dyn ClickHouseQueryClient> = Arc::new(FailingClickHouse);
     let exec_bad_ch = PgClickHouseToolExecutor::new(pool, Some(failing_ch), caller(project_id));
-    let err = exec_bad_ch
-        .execute_observability_tool(&pid, "recent_changes", &args_map(json!({})))
-        .await
-        .err()
-        .ok_or("expected ClickHouse error from recent_changes")?;
-    assert!(err.contains("simulated ClickHouse outage"), "{err}");
+    let changes = told(&exec_bad_ch, project_id, "recent_changes", json!({})).await?;
+    let unread = "Not read, so not in this list: deploys and other change events.";
+    assert!(changes.contains(unread), "{changes}");
 
     // 2. Closed/broken PgPool errors propagate in list_command_targets, query_telemetry_resources,
-    //    get_ai_investigation, and recent_changes (monitor transitions).
+    //    get_ai_investigation, and recent_changes (nothing of which can be read).
     let broken_pool = sqlx::postgres::PgPoolOptions::new()
         .acquire_timeout(std::time::Duration::from_millis(200))
         .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nonexistent")?;

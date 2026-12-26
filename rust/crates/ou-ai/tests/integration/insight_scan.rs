@@ -2,12 +2,13 @@
 //! alone (#14466 finding 6).
 
 use super::llm_company_tools::chat_importer;
+use super::record_defaults::told;
+use super::shared_reads::{fields, install};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::adaptive_autonomy::detectors::{DetectorTuning, Tuned, TuningAction};
 use ou_ai::adaptive_autonomy::kept::Kept;
-use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::insight_scan::InsightScanner;
 use ou_ai::llm_connections::chat_import::ChatSpanImporter;
@@ -15,7 +16,7 @@ use ou_ai::toolbox::{HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCa
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -2741,13 +2742,13 @@ async fn a_deploy_that_only_telemetry_showed_is_found() -> TestResult {
             shared_report_of: None,
         },
     );
-    let read = tools
-        .execute_observability_tool(&project_id.to_string(), "recent_changes", &Map::new())
-        .await
-        .map_err(|error| error.to_string())?;
-    let read: Value = serde_json::from_str(&read.text)?;
-    assert_eq!(
-        read["changeEvents"][0]["title"], "Deployed checkout v2.4.1",
+    install();
+    let read = told(&tools, project_id, "recent_changes", json!({})).await?;
+    let [change] = fields(&read, "detail")[..] else {
+        return Err(read.into());
+    };
+    assert!(
+        change.contains("Deployed checkout v2.4.1 (v2.4.0 \u{2192} v2.4.1"),
         "{read}"
     );
 

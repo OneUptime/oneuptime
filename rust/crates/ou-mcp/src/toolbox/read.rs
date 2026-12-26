@@ -13,6 +13,7 @@ use ou_db_pg::{find_table, PgRow, PgService};
 use ou_sandbox::js::value::string_to_number;
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 
 use super::args::{iso, parse_date};
 use super::error::ToolError;
@@ -60,6 +61,9 @@ pub(crate) struct Reader<'a> {
     pub(crate) api: Option<&'a dyn McpApiClient>,
     /// The telemetry's store, for what no route answers.
     pub(crate) analytics: Option<&'a AnalyticsApiState>,
+    /// The database that says what a resource's telemetry is told by, for a route that does not
+    /// look it up itself.
+    pub(crate) pool: Option<&'a PgPool>,
     /// What repositories' histories are opened with, when this server reads them.
     pub(crate) code_commits: Option<&'a CodeHostCommits>,
     /// What repositories' files are read with, when this server reads them.
@@ -113,9 +117,7 @@ impl Reader<'_> {
         sort: Value,
         page: Page,
     ) -> Result<Vec<Map<String, Value>>, ToolError> {
-        let crud_path = find_ch_table(table)
-            .and_then(|table| table.crud_api_path)
-            .ok_or_else(|| ToolError::bad_data(format!("{table} cannot be read.")))?;
+        let route = route_of(table)?;
         let select: Map<String, Value> = select
             .iter()
             .map(|column| ((*column).to_owned(), json!(true)))
@@ -123,11 +125,25 @@ impl Reader<'_> {
         let Page { skip, limit } = page;
         let answer = self
             .post(
-                &format!("/api{crud_path}/get-list?skip={skip}&limit={limit}"),
+                &format!("{route}/get-list?skip={skip}&limit={limit}"),
                 json!({ "query": query, "select": select, "sort": sort }),
             )
             .await?;
         Ok(rows_of(&answer, "data"))
+    }
+
+    /// The telemetry model `table`, as far as the caller may read it, put together as
+    /// `aggregate_by` says (Node's `AnalyticsDatabaseService.aggregateBy`).
+    pub(crate) async fn aggregate(
+        &self,
+        table: &str,
+        aggregate_by: Value,
+    ) -> Result<Value, ToolError> {
+        self.post(
+            &format!("{}/aggregate", route_of(table)?),
+            json!({ "aggregateBy": aggregate_by }),
+        )
+        .await
     }
 
     /// The records of `table` that `query` matches and the caller may read (Node's `findBy` with
@@ -208,6 +224,14 @@ impl Reader<'_> {
             .collect();
         Ok((joined(teams), joined(people)))
     }
+}
+
+/// Where the server answers for the telemetry model `table`.
+fn route_of(table: &str) -> Result<String, ToolError> {
+    find_ch_table(table)
+        .and_then(|table| table.crud_api_path)
+        .map(|path| format!("/api{path}"))
+        .ok_or_else(|| ToolError::bad_data(format!("{table} cannot be read.")))
 }
 
 /// What a read of one part of an answer found; nothing when the caller may not read that part,

@@ -35,6 +35,8 @@ use std::time::Duration;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::shared_reads::install;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[derive(Debug)]
@@ -394,37 +396,13 @@ async fn r3_t5_01_self_hosted_allows_private_project_llm_while_blocking_loopback
     Ok(())
 }
 
-#[derive(Debug)]
-struct RecordingChClient {
-    queries: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl ClickHouseQueryClient for RecordingChClient {
-    async fn query_json_rows(&self, sql: &str) -> Result<Vec<Value>, String> {
-        self.queries.fetch_add(1, Ordering::SeqCst);
-        if sql.contains("ChangeEventV1") {
-            return Ok(vec![json!({
-                "_id": Uuid::new_v4().to_string(),
-                "time": Utc::now().to_rfc3339(),
-                "eventType": "deploy",
-                "title": "Secret deploy",
-                "description": "Prod release",
-                "primaryEntityId": Uuid::new_v4().to_string(),
-                "attributes": "{}"
-            })]);
-        }
-        Ok(vec![json!({
-            "name": "web_vital.lcp",
-            "p75": 1850.0,
-            "samples": 42
-        })])
-    }
-}
-
 #[tokio::test]
 async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() -> TestResult {
     let (_db_guard, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, clickhouse) = ou_testkit::or_skip!(
+        ou_db_ch::testing::fresh_clickhouse_tables(&["MetricItemV3", "ChangeEventV1"]).await?
+    );
+    install();
     let db = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
@@ -501,9 +479,9 @@ async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() ->
             1i32,
             "C1",
             "query_rum_web_vitals",
-            json!({ "rumApplicationId": rum_app_id.to_string(), "hours": 6 }),
+            json!({ "rumApplicationId": rum_app_id.to_string() }),
         ),
-        (2i32, "C2", "recent_changes", json!({ "hours": 6 })),
+        (2i32, "C2", "recent_changes", json!({})),
         (
             3i32,
             "C3",
@@ -529,6 +507,40 @@ async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() ->
         .execute(&pool)
         .await?;
     }
+
+    let seen_at = now - chrono::Duration::minutes(10);
+    let of_the_project = |more: Value| -> Result<String, String> {
+        let mut row = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "projectId": project_id.to_string(),
+            "time": seen_at.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+            "attributes": {},
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": seen_at.format("%Y-%m-%d %H:%M:%S").to_string(),
+        });
+        let more = more.as_object().cloned().unwrap_or_default();
+        row.as_object_mut().ok_or("a row")?.extend(more);
+        Ok(row.to_string())
+    };
+    let vital = of_the_project(json!({
+        "name": "web_vital.lcp",
+        "metricPointType": "Gauge",
+        "primaryEntityId": rum_app_id.to_string(),
+        "primaryEntityType": "RealUserMonitor",
+        "timeUnixNano": seen_at.timestamp_nanos_opt().unwrap_or_default(),
+        "value": 1850.0,
+    }))?;
+    clickhouse
+        .insert_json_each_row_bytes("MetricItemV3", vital.as_bytes())
+        .await?;
+    let release = of_the_project(json!({
+        "_id": change_id.to_string(),
+        "eventType": "deployment",
+        "title": "Secret deploy",
+    }))?;
+    clickhouse
+        .insert_json_each_row_bytes("ChangeEventV1", release.as_bytes())
+        .await?;
 
     // Verify offered_tool_names: RUM reader blocked on MetricItemV3 is NOT offered query_rum_web_vitals
     let mut rum_only_props = InteractionProps {
@@ -595,7 +607,7 @@ async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() ->
         UserTenantAccessPermission {
             permissions: vec![
                 UserPermission::allow("ReadProjectIncident"),
-                UserPermission::allow("ReadProjectMonitor"),
+                UserPermission::allow("MonitorViewer"),
             ],
             is_sso_sign_in_awaited: false,
         },
@@ -611,7 +623,6 @@ async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() ->
         Vec::new(),
     );
 
-    let ch_queries = Arc::new(AtomicUsize::new(0));
     let default_cfg = LLMProviderConfig {
         llm_type: LlmType::OpenAI,
         api_key: Some("k".to_string()),
@@ -639,9 +650,12 @@ async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() ->
             pg_store,
         )
         .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
-        .with_clickhouse_client(Arc::new(RecordingChClient {
-            queries: Arc::clone(&ch_queries),
-        })),
+        .with_clickhouse_client(Arc::new(HttpClickHouseQueryClient::new(
+            ch_db.server().base_url.clone(),
+            ch_db.server().username.clone(),
+            ch_db.server().password.clone(),
+            ch_db.database(),
+        )?)),
     );
     let router = build_app_pipelines_router(state);
 
@@ -678,59 +692,38 @@ async fn r3_t5_02_investigation_evidence_enforces_clickhouse_telemetry_rbac() ->
         }
     };
 
-    // 1. User with project-wide ReadRumApplication + blocked MetricItemV3 MUST NOT reach ClickHouse!
-    let (st_c1, b_c1) = call_evidence(rum_user_id, "C1").await?;
-    assert_ne!(
-        st_c1,
-        StatusCode::OK,
-        "RUM user blocked on MetricItemV3 must not receive unscoped ClickHouse metrics: {b_c1}"
-    );
-    assert!(
-        b_c1["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("Permission denied"),
-        "expected permission denial for C1, got: {b_c1}"
-    );
-    assert_eq!(ch_queries.load(Ordering::SeqCst), 0);
+    let refusal = |body: &Value| body["message"].as_str().unwrap_or_default().to_owned();
+    let text = |body: &Value| body["text"].as_str().unwrap_or_default().to_owned();
 
-    // 2. User with project-wide ReadProjectMonitor + no ChangeEventV1 permission MUST NOT reach ClickHouse!
-    let (st_c2, b_c2) = call_evidence(mon_user_id, "C2").await?;
-    assert_ne!(
-        st_c2,
-        StatusCode::OK,
-        "Monitor-only user without ChangeEventV1 must not receive unscoped ClickHouse changes: {b_c2}"
-    );
-    assert!(
-        !b_c2["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("subjectType"),
-        "C2 must fail on telemetry RBAC, not request validation: {b_c2}"
-    );
-    let (st_c3, b_c3) = call_evidence(mon_user_id, "C3").await?;
-    assert_ne!(
-        st_c3,
-        StatusCode::OK,
-        "Monitor-only user without ChangeEventV1 must not read get_change_details: {b_c3}"
-    );
-    assert!(
-        b_c3["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("Permission denied"),
-        "expected permission denial for C3, got: {b_c3}"
-    );
-    assert_eq!(ch_queries.load(Ordering::SeqCst), 0);
+    // 1. Who reads the application but is blocked from its metrics is told nothing of them.
+    let (status, body) = call_evidence(rum_user_id, "C1").await?;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert!(refusal(&body).contains("Permission denied"), "{body}");
 
-    // 3. ProjectOwner CAN load C1, C2, and C3 cleanly!
-    let (st_ok, b_ok) = call_evidence(owner_user_id, "C1").await?;
-    assert_eq!(st_ok, StatusCode::OK, "owner C1 failed: {b_ok}");
-    let (st_ok_c2, b_ok_c2) = call_evidence(owner_user_id, "C2").await?;
-    assert_eq!(st_ok_c2, StatusCode::OK, "owner C2 failed: {b_ok_c2}");
-    let (st_ok_c3, b_ok_c3) = call_evidence(owner_user_id, "C3").await?;
-    assert_eq!(st_ok_c3, StatusCode::OK, "owner C3 failed: {b_ok_c3}");
-    assert!(ch_queries.load(Ordering::SeqCst) > 0);
+    // 2. Who reads monitors, and no change event, gets the list without the deploys, and is told
+    //    so; and the details of none.
+    let (status, body) = call_evidence(mon_user_id, "C2").await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let changes = text(&body);
+    assert!(!changes.contains("Secret deploy"), "{changes}");
+    assert!(
+        changes.contains("Not read, so not in this list: deploys and other change events"),
+        "{changes}"
+    );
+    let (status, body) = call_evidence(mon_user_id, "C3").await?;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert!(refusal(&body).contains("Permission denied"), "{body}");
+
+    // 3. The owner reads all three.
+    for (citation, words) in [
+        ("C1", "metricName=web_vital.lcp | average=1850"),
+        ("C2", "Secret deploy"),
+        ("C3", "title=Secret deploy"),
+    ] {
+        let (status, body) = call_evidence(owner_user_id, citation).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(text(&body).contains(words), "{words}: {body}");
+    }
 
     Ok(())
 }
