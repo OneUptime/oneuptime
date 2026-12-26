@@ -274,12 +274,15 @@ impl HostCollector {
         } else {
             HostConfigFile::default()
         };
-        if let Some(env_key) = ctx
-            .env
-            .get_non_empty("ONEUPTIME_SECRET_KEY")
-            .or_else(|| ctx.env.get_non_empty("SECRET_KEY"))
-        {
-            cfg.secret_key = env_key;
+        // The key `configure` saved comes first. `SECRET_KEY` is never read: many programs keep
+        // a secret of their own under that name.
+        if cfg.secret_key.trim().is_empty() {
+            if let Some(key) = ctx.env.get_non_empty("ONEUPTIME_SECRET_KEY") {
+                info!(
+                    "The configuration has no secret key: the agent uses the one in ONEUPTIME_SECRET_KEY."
+                );
+                cfg.secret_key = key;
+            }
         }
         if cfg.oneuptime_url.trim().is_empty() {
             cfg.oneuptime_url = ctx.config.oneuptime_url.clone();
