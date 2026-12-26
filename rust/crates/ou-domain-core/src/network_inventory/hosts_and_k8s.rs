@@ -11,7 +11,7 @@ pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
         )
         .route(
             "/inventory-item/placement-options",
-            post(inventory_placement_options),
+            post(inventory_places::placement_options),
         )
         // HostAPI & HostLogSessionAPI
         .route("/host/needs-attention", post(host_needs_attention))
@@ -112,28 +112,6 @@ pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
 // ============================================================================
 // HostAPI & HostLogSessionAPI
 // ============================================================================
-
-pub(super) async fn inventory_placement_options(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read("InventoryItem", &props)?;
-    let visible_sites =
-        rbac::visible_ids_if_permitted(&state, "NetworkSite", &project_id, &props, None, 20_000)
-            .await?;
-    let mut sites = state.store.list_network_sites(&project_id).await?;
-    if let Some(ref allowed) = visible_sites {
-        sites.retain(|s| Uuid::parse_str(&s.id).is_ok_and(|u| allowed.contains(&u)));
-    }
-    let options: Vec<Value> = sites
-        .into_iter()
-        .map(|s| json!({ "id": s.id, "name": s.name }))
-        .collect();
-    Ok(Json(json!({ "sites": options })))
-}
 
 pub(super) async fn host_needs_attention(
     State(state): State<Arc<CoreDomainState>>,
