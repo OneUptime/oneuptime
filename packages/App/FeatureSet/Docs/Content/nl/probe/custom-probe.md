@@ -158,7 +158,7 @@ Zonder hostnetwerk, zoals in de Kubernetes-Deployment hierboven of met Docker op
 
 De Kubernetes-Deployment stelt ook `enableServiceLinks: false` in. Anders geeft Kubernetes de sonde een variabele voor elke Service in haar namespace, en een Service die `redis`, `database` of `clickhouse` heet, geeft haar een waarde zoals `REDIS_PORT=tcp://10.96.12.7:6379` onder de naam van een OneUptime-instelling: de sonde negeert die en zegt dat in haar log. Kubernetes start de sonde opnieuw wanneer `/status/live` niet meer antwoordt, en telt haar als gereed zodra `/status/ready` zegt dat ze verbinding heeft gemaakt met OneUptime.
 
-Hiermee draaien alle soorten monitors behalve synthetische. Daarvoor heeft de sonde een `browser-runner` naast zich nodig, die het installatiescript ook start: zie [Synthetische monitors uitvoeren](#run-synthetic-monitors).
+Hiermee draaien alle soorten monitors behalve synthetische. Daarvoor heeft de sonde een `browser-runner` naast zich nodig, die het installatiescript ook start: zie [Synthetische monitors uitvoeren](#synthetische-monitors-uitvoeren).
 
 ### Controleren of hij verbinding maakt
 
@@ -331,7 +331,7 @@ Een sonde draait de versie van de image waarmee ze is gestart. Om haar bij te we
 
 Een sonde van een server die het stabiele kanaal volgt, kan in plaats daarvan `oneuptime/probe:stable` draaien, de nieuwste stabiele release: zie [Releasekanalen](/docs/installation/upgrading#releasekanalen).
 
-De [`browser-runner`](#run-synthetic-monitors) naast een sonde komt uit dezelfde versie: werk `oneuptime/browser-runner` samen met de sonde bij, op dezelfde manier. `update.sh` werkt beide bij.
+De [`browser-runner`](#synthetische-monitors-uitvoeren) naast een sonde komt uit dezelfde versie: werk `oneuptime/browser-runner` samen met de sonde bij, op dezelfde manier. `update.sh` werkt beide bij.
 
 :::tabs
 @tab Docker
@@ -375,7 +375,7 @@ Raakt een sonde een hoofdversie of meer achter op OneUptime, dan worden haar eig
 
 Elk verzoek dat de sonde stuurt, bevat haar ID en sleutel, de versie die ze draait en wat ze kan, en één keer per minuut meldt ze zich met de adressen waaronder ze zichzelf kent en wat er sinds haar vorige melding bij haar is misgegaan. Verder wordt er niets over uw netwerk verstuurd, behalve de resultaten van haar controles en wat haar waarschuwingen en fouten zeggen.
 
-Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+Elk verzoek noemt ook de sonde en haar release in de header `User-Agent`, zoals `OneUptime-Probe/19.0.0`. Een firewall vóór een zelfgehoste OneUptime kan sondes op die naam doorlaten: zie [Sondes, agents en de CLI door een firewall laten](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
 
 | Veld | Verzonden | Wat OneUptime ermee doet |
 | --- | --- | --- |
@@ -575,7 +575,7 @@ De sonde leest zijn instellingen bij het starten uit zijn omgeving: wijzig er ee
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Herhalingen na de eerste poging van een mislukte monitorcontrole, gebruikt als een stap geen eigen aantal instelt, dus tot 4 pogingen. `0` zet herhalingen uit. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Termijn voor het controleren van één monitor. Een controle die dan niet klaar is, is mislukt, en de monitor wordt in de volgende cyclus opnieuw gecontroleerd. De standaard groeit wanneer de time-out voor synthetische scripts wordt verhoogd, zodat een script nooit wordt afgebroken. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Time-out voor scripts van synthetische monitors, in milliseconden. |
-| `PROBE_BROWSER_RUNNER_URL` | geen | Waar de `browser-runner` van de sonde antwoordt, bijvoorbeeld `http://127.0.0.1:4100`. Zonder deze waarde voert de sonde geen synthetische monitors uit. Zie [Synthetische monitors uitvoeren](#run-synthetic-monitors). |
+| `PROBE_BROWSER_RUNNER_URL` | geen | Waar de `browser-runner` van de sonde antwoordt, bijvoorbeeld `http://127.0.0.1:4100`. Zonder deze waarde voert de sonde geen synthetische monitors uit. Zie [Synthetische monitors uitvoeren](#synthetische-monitors-uitvoeren). |
 | `PROBE_BROWSER_RUNNER_KEY_FILE` | geen | Het bestand waarin de `browser-runner` zijn sleutel schrijft. De sonde stuurt de sleutel met elke controle mee. |
 | `PROBE_BROWSER_RUNNER_KEY` | geen | De sleutel zelf, voor een sonde en een `browser-runner` die geen map delen: stel op beide dezelfde in. |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Een instelling van `browser-runner`: zet die daar op `true` om Chromium in synthetische monitors in zijn eigen sandbox te laten draaien. Zet het alleen aan als de container ervan draait met een seccomp-profiel dat de sandbox toestaat, zoals dat van Playwright: zonder zo'n profiel kan Chromium niet starten. Zolang het uit staat, logt `browser-runner` bij het opstarten een waarschuwing. |

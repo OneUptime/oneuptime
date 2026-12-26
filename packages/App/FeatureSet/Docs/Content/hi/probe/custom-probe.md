@@ -158,7 +158,7 @@ ONEUPTIME_URL=https://oneuptime.com \
 
 Kubernetes Deployment `enableServiceLinks: false` भी सेट करता है। वरना Kubernetes प्रोब को उसके नेमस्पेस की हर Service के लिए एक वेरिएबल देता है, और `redis`, `database` या `clickhouse` नाम की Service उसे किसी OneUptime सेटिंग के नाम से `REDIS_PORT=tcp://10.96.12.7:6379` जैसा मान दे देती है: प्रोब उसे अनदेखा करता है और अपने लॉग में यह बताता है। जब `/status/live` जवाब देना बंद करता है तो Kubernetes प्रोब को रीस्टार्ट करता है, और जब `/status/ready` बताता है कि वह OneUptime से जुड़ गया है, तब उसे तैयार गिनता है।
 
-यह सिंथेटिक मॉनिटर को छोड़कर हर तरह के मॉनिटर चलाता है। उनके लिए प्रोब को अपने बगल में एक `browser-runner` चाहिए, जिसे इंस्टॉल स्क्रिप्ट साथ में शुरू कर देती है: [सिंथेटिक मॉनिटर चलाएँ](#run-synthetic-monitors) देखें।
+यह सिंथेटिक मॉनिटर को छोड़कर हर तरह के मॉनिटर चलाता है। उनके लिए प्रोब को अपने बगल में एक `browser-runner` चाहिए, जिसे इंस्टॉल स्क्रिप्ट साथ में शुरू कर देती है: [सिंथेटिक मॉनिटर चलाएँ](#सिंथेटिक-मॉनिटर-चलाएँ) देखें।
 
 ### जाँचें कि यह कनेक्ट होता है
 
@@ -331,7 +331,7 @@ volumes:
 
 जो सर्वर स्टेबल चैनल का पालन करता है, उसका प्रोब इसके बजाय नवीनतम स्टेबल रिलीज़, `oneuptime/probe:stable`, चला सकता है: [रिलीज़ चैनल](/docs/installation/upgrading#रिलीज़-चैनल) देखें।
 
-प्रोब के बगल वाला [`browser-runner`](#run-synthetic-monitors) उसी रिलीज़ से आता है: `oneuptime/browser-runner` को प्रोब के साथ, उसी तरीके से अपडेट करें। `update.sh` दोनों को अपडेट करता है।
+प्रोब के बगल वाला [`browser-runner`](#सिंथेटिक-मॉनिटर-चलाएँ) उसी रिलीज़ से आता है: `oneuptime/browser-runner` को प्रोब के साथ, उसी तरीके से अपडेट करें। `update.sh` दोनों को अपडेट करता है।
 
 :::tabs
 @tab Docker
@@ -375,7 +375,7 @@ OneUptime से बाद की रिलीज़ वाला प्रो�
 
 प्रोब जो भी अनुरोध भेजता है, उसमें उसकी ID और कुंजी, वह जो रिलीज़ चलाता है और वह क्या कर सकता है, यह सब होता है, और हर मिनट वह उन पतों के साथ चेक इन करता है जिनसे वह खुद को जानता है, और यह भी कि पिछले चेक-इन के बाद उस पर क्या गलत हुआ। आपके नेटवर्क के बारे में और कुछ नहीं भेजा जाता, सिवाय उसकी जाँचों के नतीजों के और उसकी चेतावनियाँ और त्रुटियाँ जो कहती हैं उसके।
 
-Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+हर अनुरोध `User-Agent` हेडर में प्रोब और उसकी रिलीज़ का नाम भी देता है, जैसे `OneUptime-Probe/19.0.0`। सेल्फ-होस्टेड OneUptime के आगे लगा फ़ायरवॉल इसी नाम से प्रोब को गुज़रने दे सकता है: [प्रोब, एजेंट और CLI को फ़ायरवॉल से गुज़रने दें](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall) देखें।
 
 | फ़ील्ड | कब भेजा जाता है | OneUptime इससे क्या करता है |
 | --- | --- | --- |
@@ -575,7 +575,7 @@ Docker Engine 27 और बाद के संस्करण नेटवर�
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | विफल मॉनिटर जाँच के पहले प्रयास के बाद के पुनः प्रयास, जब कोई चरण अपनी संख्या तय नहीं करता, यानी ज़्यादा से ज़्यादा 4 प्रयास। `0` पुनः प्रयास बंद करता है। |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | एक मॉनिटर की जाँच की समय-सीमा। जो जाँच तब तक पूरी नहीं होती वह विफल होती है, और मॉनिटर की जाँच अगले चक्र में फिर से होती है। Synthetic स्क्रिप्ट का टाइमआउट बढ़ाने पर डिफ़ॉल्ट भी बढ़ता है, ताकि कोई स्क्रिप्ट बीच में न कटे। |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Synthetic मॉनिटर स्क्रिप्ट का टाइमआउट, मिलीसेकंड में। |
-| `PROBE_BROWSER_RUNNER_URL` | कोई नहीं | प्रोब का `browser-runner` जहाँ जवाब देता है, जैसे `http://127.0.0.1:4100`। इसके बिना प्रोब कोई सिंथेटिक मॉनिटर नहीं चलाता। [सिंथेटिक मॉनिटर चलाएँ](#run-synthetic-monitors) देखें। |
+| `PROBE_BROWSER_RUNNER_URL` | कोई नहीं | प्रोब का `browser-runner` जहाँ जवाब देता है, जैसे `http://127.0.0.1:4100`। इसके बिना प्रोब कोई सिंथेटिक मॉनिटर नहीं चलाता। [सिंथेटिक मॉनिटर चलाएँ](#सिंथेटिक-मॉनिटर-चलाएँ) देखें। |
 | `PROBE_BROWSER_RUNNER_KEY_FILE` | कोई नहीं | वह फ़ाइल जिसमें `browser-runner` अपनी कुंजी लिखता है। प्रोब हर जाँच के साथ यह कुंजी भेजता है। |
 | `PROBE_BROWSER_RUNNER_KEY` | कोई नहीं | कुंजी खुद, ऐसे प्रोब और `browser-runner` के लिए जिनका कोई साझा फ़ोल्डर नहीं है: दोनों पर एक ही कुंजी सेट करें। |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | `browser-runner` की सेटिंग: इसे वहीं `true` पर सेट करें ताकि Synthetic मॉनिटर में Chromium अपने ही sandbox के अंदर चले। इसे तभी चालू करें जब उसका कंटेनर ऐसी seccomp प्रोफ़ाइल के साथ चलता हो जो sandbox की अनुमति देती है, जैसे Playwright की: उसके बिना Chromium शुरू नहीं हो सकता। जब तक यह बंद है, `browser-runner` शुरू होते समय लॉग में एक चेतावनी लिखता है। |

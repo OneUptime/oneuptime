@@ -158,7 +158,7 @@ Sans réseau de l'hôte, comme dans le Deployment Kubernetes ci-dessus ou avec D
 
 Le Deployment Kubernetes définit aussi `enableServiceLinks: false`. Sinon, Kubernetes donne à la sonde une variable pour chaque Service de son namespace, et un Service nommé `redis`, `database` ou `clickhouse` lui donne une valeur comme `REDIS_PORT=tcp://10.96.12.7:6379` sous le nom d'un réglage de OneUptime : la sonde l'ignore et le dit dans son journal. Kubernetes redémarre la sonde quand `/status/live` cesse de répondre, et la compte comme prête dès que `/status/ready` indique qu'elle s'est connectée à OneUptime.
 
-Cela exécute tous les types de moniteurs sauf les synthétiques. Pour ceux-là, la sonde a besoin d'un `browser-runner` à côté d'elle, que le script d'installation démarre aussi : voir [Exécuter des moniteurs synthétiques](#run-synthetic-monitors).
+Cela exécute tous les types de moniteurs sauf les synthétiques. Pour ceux-là, la sonde a besoin d'un `browser-runner` à côté d'elle, que le script d'installation démarre aussi : voir [Exécuter des moniteurs synthétiques](#exécuter-des-moniteurs-synthétiques).
 
 ### Vérifier qu'elle se connecte
 
@@ -331,7 +331,7 @@ Une sonde exécute la version de l'image depuis laquelle elle a été lancée. P
 
 Une sonde d'un serveur qui suit le canal stable peut plutôt exécuter `oneuptime/probe:stable`, la version stable la plus récente : voir [Canaux de version](/docs/installation/upgrading#canaux-de-version).
 
-Le [`browser-runner`](#run-synthetic-monitors) placé à côté d'une sonde vient de la même version : mettez à jour `oneuptime/browser-runner` avec la sonde, de la même façon. `update.sh` met les deux à jour.
+Le [`browser-runner`](#exécuter-des-moniteurs-synthétiques) placé à côté d'une sonde vient de la même version : mettez à jour `oneuptime/browser-runner` avec la sonde, de la même façon. `update.sh` met les deux à jour.
 
 :::tabs
 @tab Docker
@@ -375,7 +375,7 @@ Lorsqu'une sonde prend une version majeure de retard ou plus sur OneUptime, ses 
 
 Chaque requête que la sonde envoie porte son ID et sa clé, la version qu'elle exécute et ce qu'elle sait faire, et une fois par minute elle se signale avec les adresses sous lesquelles elle se connaît et ce qui s'est mal passé chez elle depuis son dernier signalement. Rien d'autre sur votre réseau n'est envoyé, au-delà des résultats de ses vérifications et de ce que disent ses avertissements et ses erreurs.
 
-Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+Chaque requête nomme aussi la sonde et sa version dans l'en-tête `User-Agent`, par exemple `OneUptime-Probe/19.0.0`. Un pare-feu devant un OneUptime auto-hébergé peut laisser passer les sondes grâce à ce nom : voir [Laisser passer les sondes, les agents et la CLI à travers un pare-feu](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
 
 | Champ | Envoyé | Ce qu'en fait OneUptime |
 | --- | --- | --- |
@@ -575,7 +575,7 @@ La sonde lit ses réglages dans son environnement au démarrage : modifiez-en un
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Nouvelles tentatives après la première tentative d'une vérification échouée, utilisées quand une étape ne fixe pas son propre nombre, soit jusqu'à 4 tentatives. `0` désactive les nouvelles tentatives. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Délai pour vérifier un moniteur. Une vérification qui n'est pas terminée à ce moment-là a échoué, et le moniteur est vérifié de nouveau au cycle suivant. La valeur par défaut augmente quand le délai des scripts synthétiques est relevé, pour qu'un script ne soit jamais interrompu. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Délai des scripts des moniteurs synthétiques, en millisecondes. |
-| `PROBE_BROWSER_RUNNER_URL` | aucun | L'adresse où répond le `browser-runner` de la sonde, par exemple `http://127.0.0.1:4100`. Sans elle, la sonde n'exécute aucun moniteur synthétique. Voir [Exécuter des moniteurs synthétiques](#run-synthetic-monitors). |
+| `PROBE_BROWSER_RUNNER_URL` | aucun | L'adresse où répond le `browser-runner` de la sonde, par exemple `http://127.0.0.1:4100`. Sans elle, la sonde n'exécute aucun moniteur synthétique. Voir [Exécuter des moniteurs synthétiques](#exécuter-des-moniteurs-synthétiques). |
 | `PROBE_BROWSER_RUNNER_KEY_FILE` | aucun | Le fichier dans lequel `browser-runner` écrit sa clé. La sonde envoie la clé avec chaque vérification. |
 | `PROBE_BROWSER_RUNNER_KEY` | aucun | La clé elle-même, pour une sonde et un `browser-runner` qui ne partagent aucun dossier : donnez la même aux deux. |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Un réglage de `browser-runner` : mettez-le sur `true` là-bas pour exécuter Chromium, dans les moniteurs synthétiques, dans son propre bac à sable. Ne l'activez que si son conteneur tourne avec un profil seccomp qui autorise le bac à sable, comme celui de Playwright : sans lui, Chromium ne peut pas démarrer. Tant qu'il est désactivé, `browser-runner` écrit un avertissement dans son journal au démarrage. |

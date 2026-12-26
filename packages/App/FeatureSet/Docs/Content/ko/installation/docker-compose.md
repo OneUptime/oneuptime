@@ -762,21 +762,21 @@ Application Load Balancer는 AWS Certificate Manager의 인증서로 TLS를 종�
 > [!NOTE]
 > HTTP를 통한 OTLP(`/otlp`)는 그대로 프록시를 거쳐 OneUptime에 도달합니다. gRPC를 통한 OTLP는 프록시가 포트 4317로 넘겨주게 하세요. [자체 프록시를 통해](#자체-프록시를-통해)를 참고하세요.
 
-### Let probes, agents and the CLI through a firewall
+### 프로브, 에이전트, CLI를 방화벽에서 통과시키기
 
-A web application firewall in front of OneUptime, such as Cloudflare's or AWS WAF, can turn away requests that do not come from a browser. OneUptime's programs name themselves in the `User-Agent` header of every request, so you can write a rule that lets them through:
+Cloudflare의 방화벽이나 AWS WAF처럼 OneUptime 앞에 있는 웹 애플리케이션 방화벽은 브라우저에서 오지 않은 요청을 돌려보낼 수 있습니다. OneUptime의 프로그램은 모든 요청의 `User-Agent` 헤더에 자기 이름을 밝히므로, 이들을 통과시키는 규칙을 작성할 수 있습니다.
 
-| Program | `User-Agent` |
+| 프로그램 | `User-Agent` |
 | --- | --- |
-| [Probes](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
-| Agents on your [servers](/docs/monitor/server-monitor), [Docker hosts](/docs/telemetry/docker-host) and [Kubernetes clusters](/docs/telemetry/kubernetes-agent) | `OneUptime-Agent/19.0.0` |
-| The Kubernetes AI agent | `oneuptime-kubernetes-ai-agent/19.0.0` |
-| The other [infrastructure AI agents](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [프로브](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| [서버](/docs/monitor/server-monitor), [Docker 호스트](/docs/telemetry/docker-host), [Kubernetes 클러스터](/docs/telemetry/kubernetes-agent)의 에이전트 | `OneUptime-Agent/19.0.0` |
+| Kubernetes AI 에이전트 | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| 그 밖의 [인프라 AI 에이전트](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
 | [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
-| The [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
-| The [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+| [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
 
-Match each name up to its slash: the version after it changes with every release. Anyone can send these names, so let the rule skip only the checks for bots and browsers; OneUptime checks each program's key itself. OpenTelemetry Collectors and SDKs send names of their own, and what a probe [passes on for other systems](/docs/probe/incoming-request-ingress) keeps the `User-Agent` of its sender.
+각 이름은 슬래시까지만 비교하세요. 그 뒤의 버전은 릴리스마다 바뀝니다. 이 이름은 누구나 보낼 수 있으므로 규칙이 봇과 브라우저 검사만 건너뛰게 하세요. 각 프로그램의 키는 OneUptime이 직접 확인합니다. OpenTelemetry Collector와 SDK는 자체 이름을 보내며, 프로브가 [다른 시스템을 위해 전달하는 요청](/docs/probe/incoming-request-ingress)에는 보낸 쪽의 `User-Agent`가 그대로 남습니다.
 
 ### 직접 운영하는 프록시 뒤의 사용자 정의 도메인
 
