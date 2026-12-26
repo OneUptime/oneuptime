@@ -1030,8 +1030,13 @@ async fn device_management_check_ins_and_connection_reads_write_real_metrics_to_
         &pool,
         &ch,
         &[
-            (conn_info.clone(), ReadWent::Success),
-            (conn_info.clone(), ReadWent::Partial),
+            (conn_info.clone(), ReadWent::Success { every_device: true }),
+            (
+                conn_info.clone(),
+                ReadWent::Partial {
+                    every_device: false,
+                },
+            ),
             (
                 conn_info.clone(),
                 ReadWent::Failed("authentication", "Invalid API key".to_string()),

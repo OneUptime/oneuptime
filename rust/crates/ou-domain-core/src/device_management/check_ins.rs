@@ -11,6 +11,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use ou_db_ch::rollup::key_for_host;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_model_hooks::managed_devices::{self, CONNECTION_ID, PROVIDER, READ_EVERY_DEVICE};
 use ou_workers::executors::telemetry::{
     build_gauge_metric_row_full, ensure_metric_type_catalog_entries,
 };
@@ -26,9 +27,6 @@ const ENTITY_TYPE: &str = "DeviceManagementConnection";
 const METRIC_TABLE: &str = "MetricItemV3";
 /// Rows one insert takes (`INSERT_BATCH_SIZE`).
 const INSERT_BATCH: usize = 5000;
-
-/// The attribute that names the connection a reading is of.
-pub(crate) const CONNECTION_ID: &str = "oneuptime.managed_device.connection.id";
 
 /// A metric: its name, what it is, and its unit.
 type Metric = (&'static str, &'static str, &'static str);
@@ -194,7 +192,7 @@ fn attributes_of(
         attributes.insert(key.to_string(), json!(value));
     };
     put(CONNECTION_ID, &owner.connection_id.to_string());
-    put("oneuptime.managed_device.provider", provider.as_str());
+    put(PROVIDER, provider.as_str());
     put("oneuptime.managed_device.name", &reading.name);
     put(
         "oneuptime.managed_device.is_host",
@@ -432,9 +430,15 @@ pub async fn record_check_ins(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadWent {
     /// It read everything.
-    Success,
+    Success {
+        /// Whether it recorded the readings of every device in service.
+        every_device: bool,
+    },
     /// The next one carries on.
-    Partial,
+    Partial {
+        /// The same: the apps of some may wait though every device was read.
+        every_device: bool,
+    },
     /// It failed: the kind of failure, and why.
     Failed(&'static str, String),
     /// It is due: what the last one failed with, if it did.
@@ -473,7 +477,7 @@ impl ReadConnection {
 }
 
 const CONNECTION_READ_AGE: Metric = (
-    "oneuptime.managed_device.connection.read.age",
+    managed_devices::CONNECTION_READ_AGE,
     "Minutes since a device management connection last read its devices: 0 at a read that worked, more at each read that failed and whenever a read is due, and 0 once more when it is turned off, as nothing is due of it then. One reading per connection at every read, and each time a read of it is queued.",
     "min",
 );
@@ -485,7 +489,13 @@ fn connection_reading(
     went: &ReadWent,
     as_of: DateTime<Utc>,
 ) -> (i64, Map<String, Value>) {
-    let has_worked = matches!(went, ReadWent::Success | ReadWent::Partial);
+    let every_device = match went {
+        ReadWent::Success { every_device } | ReadWent::Partial { every_device } => {
+            Some(*every_device)
+        }
+        _ => None,
+    };
+    let has_worked = every_device.is_some();
     let is_overdue = matches!(went, ReadWent::Failed(..) | ReadWent::Due(_));
     let mut attributes = Map::new();
     let mut put = |key: &str, value: String| {
@@ -498,8 +508,8 @@ fn connection_reading(
     put("provider", connection.provider.as_str().to_string());
     put("connection.name", connection.shown_name().to_string());
     let (outcome, error) = match went {
-        ReadWent::Success => ("success", None),
-        ReadWent::Partial => ("partial", None),
+        ReadWent::Success { .. } => ("success", None),
+        ReadWent::Partial { .. } => ("partial", None),
         ReadWent::Failed(_, error) => ("failed", Some(error)),
         ReadWent::Due(error) => ("due", error.as_ref()),
         ReadWent::Off => ("off", None),
@@ -525,6 +535,12 @@ fn connection_reading(
     }
     if let ReadWent::Failed(kind, _) = went {
         put("connection.read.failure_kind", (*kind).to_string());
+    }
+    if let Some(every_device) = every_device {
+        attributes.insert(
+            READ_EVERY_DEVICE.to_string(),
+            json!(every_device.to_string()),
+        );
     }
     let since = connection.last_successful_read_at.or(connection.created_at);
     let age = match since {
@@ -710,12 +726,19 @@ mod tests {
                 "oneuptime.managed_device.connection.read.failure_kind": "authentication",
             })
         );
-        let (age, attributes) = reading(ReadWent::Success);
-        assert_eq!(age, 0);
-        assert_eq!(
-            attributes["oneuptime.managed_device.connection.last_successful_read_at"],
-            "2025-12-17T10:00:00.000Z"
-        );
+        let whole = ReadWent::Success { every_device: true };
+        let cut_short = ReadWent::Partial {
+            every_device: false,
+        };
+        for (went, every_device) in [(whole, "true"), (cut_short, "false")] {
+            let (age, attributes) = reading(went);
+            assert_eq!(age, 0);
+            assert_eq!(
+                attributes["oneuptime.managed_device.connection.last_successful_read_at"],
+                "2025-12-17T10:00:00.000Z"
+            );
+            assert_eq!(attributes[READ_EVERY_DEVICE], every_device);
+        }
         let (age, attributes) = reading(ReadWent::Off);
         assert_eq!(age, 0);
         assert_eq!(

@@ -40,6 +40,7 @@ mod inventory_item_after_a_refresh;
 mod kept_status;
 mod kept_telemetry;
 mod latest_readings;
+mod managed_device_alerts;
 mod many_groups;
 mod metric_formulas;
 mod metric_groups;

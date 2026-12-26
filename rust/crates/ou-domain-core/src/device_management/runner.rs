@@ -187,6 +187,8 @@ struct Connection {
 struct Finished {
     summary: FleetSummary,
     state: PullState,
+    /// Whether the readings of every device in service are recorded.
+    every_device: bool,
 }
 
 impl FleetReader<'_> {
@@ -238,10 +240,11 @@ impl FleetReader<'_> {
         let summary = match read {
             Ok(mut finished) => {
                 let summary = &mut finished.summary;
+                let every_device = finished.every_device;
                 let went = if summary.status == ReadStatus::Partial {
-                    ReadWent::Partial
+                    ReadWent::Partial { every_device }
                 } else {
-                    ReadWent::Success
+                    ReadWent::Success { every_device }
                 };
                 self.record_reading(&connection, interval, went, now, summary)
                     .await;
@@ -404,6 +407,7 @@ impl FleetReader<'_> {
             }
         };
         // Only a whole list says who has not checked in.
+        let mut every_device = false;
         if let Some(as_of) = fleet
             .check_in_window_end
             .filter(|_| fleet.is_device_list_complete)
@@ -414,6 +418,7 @@ impl FleetReader<'_> {
                 }
                 None => Err("this server has no telemetry store.".to_string()),
             };
+            every_device = recorded.is_ok();
             if let Err(error) = recorded {
                 tracing::error!(
                     "Device management connection {}: its devices' check-ins could not be recorded: {error}",
@@ -451,6 +456,7 @@ impl FleetReader<'_> {
         };
         Ok(Finished {
             summary,
+            every_device,
             state: PullState {
                 check_in_cursor: fleet.check_in_window_end.or(state.check_in_cursor),
                 lookups,

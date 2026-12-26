@@ -12,7 +12,9 @@ use crate::criteria::{
     SILENT_SERIES,
 };
 use crate::criteria_types::{is_infrastructure_monitor_type, monitor_type};
-use crate::evaluator::EvaluationError;
+use crate::evaluator::{
+    is_managed_device_quiet_window, EvaluationError, EVERY_MANAGED_DEVICE_WAS_READ,
+};
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
 use crate::infra_scoping::{
     aggregation_bucket_seconds, build_distribution_metric_sql, build_scalar_metric_sql, ch_in_list,
@@ -650,6 +652,12 @@ impl TelemetryMonitorEvaluator {
         }
         let normal = baselines.of_series(WHOLE_MONITOR_FINGERPRINT);
         add_baselines(&mut payload, METRIC_BASELINES, &normal);
+        if mtype == monitor_type::METRICS && is_managed_device_quiet_window(&payload) {
+            let queries = specs.iter().map(|spec| spec.filter_data);
+            let queries: Vec<_> = queries.map(|query| query.and_then(attributes_of)).collect();
+            let was_read = self.every_managed_device_was_read(project_id, &queries, (start, now));
+            payload[EVERY_MANAGED_DEVICE_WAS_READ] = json!(was_read.await);
+        }
         Ok(payload)
     }
 

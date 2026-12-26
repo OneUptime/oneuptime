@@ -532,6 +532,49 @@ async fn a_device_that_joined_its_host_by_serial_number_is_that_host_in_its_read
     Ok(())
 }
 
+/// Of a device without a reading of its own, the connection's reading tells whether it is gone, or
+/// was not read.
+#[tokio::test]
+async fn the_reading_of_a_connection_says_whether_every_device_was_read() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_store, clickhouse) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["MetricItemV3"]).await?);
+    let fleet = fleet(&db).await?;
+    let env = EnvSource::default();
+    let now = Utc::now();
+    // The second read is ended once it has the devices, before it asks when they checked in.
+    for stops_at in [None, Some("/api/v2/devices/")] {
+        let esper = Arc::new(Esper::new(now, false));
+        let job = JobDeadline::none();
+        *esper.stops_at.lock() = stops_at.map(|path| (path, job.clone()));
+        let reader = FleetReader {
+            clickhouse: Some(&clickhouse),
+            ..reader(&pool, &env, esper)
+        };
+        let ran = reader.run(fleet.connection, now, &job).await?;
+        assert!(matches!(ran, FleetOutcome::Ran(_)), "{ran:?}");
+    }
+    let reads: Vec<Value> = clickhouse
+        .query_json_rows(&format!(
+            "SELECT attributes['oneuptime.managed_device.connection.read.outcome'] AS outcome, \
+                    attributes['oneuptime.managed_device.connection.read.every_device'] AS every \
+             FROM {}.MetricItemV3 \
+             WHERE projectId = '{}' AND name = 'oneuptime.managed_device.connection.read.age' \
+             ORDER BY every",
+            clickhouse.database(),
+            fleet.project
+        ))
+        .await?;
+    assert_eq!(
+        json!(reads),
+        json!([
+            { "outcome": "partial", "every": "false" },
+            { "outcome": "success", "every": "true" },
+        ])
+    );
+    Ok(())
+}
+
 /// A device that Esper has not listed for long goes, and with it the host in Inventory that was
 /// made for it. While the host cannot be let go, the device stays too: once it is gone, nothing
 /// says whose host that was.

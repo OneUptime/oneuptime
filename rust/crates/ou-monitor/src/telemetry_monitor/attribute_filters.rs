@@ -40,6 +40,22 @@ pub(super) fn resolved_by(saved: &Map<String, Value>) -> Map<String, Value> {
         .collect()
 }
 
+/// The values that the filters ask `attribute` to be one of; `None` when they take others too.
+pub(super) fn values_asked_for(
+    filters: Option<&Map<String, Value>>,
+    attribute: &str,
+) -> Option<Vec<String>> {
+    let values = match filters?.get(attribute)? {
+        Value::Null | Value::Array(_) => return None,
+        Value::Object(saved) => match Operator::deserialize(saved.get("_type")?).ok()? {
+            Operator::EqualTo | Operator::Includes => texts(saved.get("value")),
+            _ => return None,
+        },
+        is => vec![js::value_to_string(is)],
+    };
+    (!values.is_empty()).then_some(values)
+}
+
 /// The conditions of a monitor's filters on attributes. A row has to meet all of them.
 pub(super) fn attribute_clauses(
     filters: Option<&Map<String, Value>>,
@@ -209,6 +225,28 @@ mod tests {
             assert_eq!(clauses, Ok(Vec::new()), "{nothing}");
         }
         assert_eq!(attribute_clauses(None), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_values_an_attribute_may_have_are_known_when_the_filter_names_them() {
+        for (filter, values) in [
+            (json!("a"), Some(vec!["a"])),
+            (json!({ "_type": "EqualTo", "value": "a" }), Some(vec!["a"])),
+            (
+                json!({ "_type": "Includes", "value": ["a", "b"] }),
+                Some(vec!["a", "b"]),
+            ),
+            (json!({ "_type": "Includes", "value": [] }), None),
+            (json!({ "_type": "NotEqual", "value": "a" }), None),
+            (json!(["a", { "_type": "Search", "value": "b" }]), None),
+            (json!(null), None),
+        ] {
+            let filters = json!({ "tier": filter });
+            let asked = values_asked_for(filters.as_object(), "tier");
+            let values = values.map(|values| values.into_iter().map(str::to_string).collect());
+            assert_eq!(asked, values, "{filters}");
+        }
+        assert_eq!(values_asked_for(None, "tier"), None);
     }
 
     #[test]

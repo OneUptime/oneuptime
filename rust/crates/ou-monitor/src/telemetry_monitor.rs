@@ -47,6 +47,7 @@ pub(crate) mod exceptions;
 mod extra_monitors;
 mod groups;
 mod log_groups;
+mod managed_devices;
 mod metric_arrivals;
 mod metric_baselines;
 mod metric_queries;
