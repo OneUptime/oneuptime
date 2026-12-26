@@ -11,11 +11,12 @@
 
 use ou_config::EnvSource;
 use ou_db_pg::server_products::{
-    off_from_on, off_product_of_record_table, parse_server_products_settings,
+    off_from_on, off_product_of_record_table, off_reason_in, parse_server_products_settings,
     parse_server_products_starting_value, preset_of, product_off_message, products_of_record_table,
     server_products_off, switchable_products, OffProduct, ProductKey, ServerProductOffReason,
     ServerProducts, ServerProductsOff, ServerProductsPreset, ServerProductsSettings,
-    OFF_PRODUCTS_CACHE_TTL_MS, PRODUCT_RECORD_TABLES, TELEMETRY_INGESTION_PRODUCTS,
+    ServerProductsSource, OFF_PRODUCTS_CACHE_TTL_MS, PRODUCT_RECORD_TABLES,
+    TELEMETRY_INGESTION_PRODUCTS,
 };
 use ou_db_pg::{
     find_table, DbError, DeleteBy, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
@@ -356,6 +357,29 @@ fn switched_off(products: &[ProductKey]) -> ServerProductsOff {
         .iter()
         .map(|product| (*product, ServerProductOffReason::SwitchedOff))
         .collect()
+}
+
+/// Work that is handed the database and nothing else is told the same as the rest of the server,
+/// each time anew: what an admin saved, and until then what the server was started with.
+#[tokio::test]
+async fn what_is_off_is_read_through_the_database_alone() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let off = Some(ServerProductOffReason::SwitchedOff);
+    assert_eq!(off_reason_in(&pool, ProductKey::Incidents).await, None);
+    save(&pool, Some(json!({ "off": ["incidents"] }))).await?;
+    assert_eq!(off_reason_in(&pool, ProductKey::Incidents).await, off);
+    assert_eq!(off_reason_in(&pool, ProductKey::Alerts).await, None);
+
+    assert!(ServerProductsSource::new("incidents", false).install());
+    assert_eq!(off_reason_in(&pool, ProductKey::Incidents).await, off);
+    save(&pool, None).await?;
+    assert_eq!(off_reason_in(&pool, ProductKey::Incidents).await, None);
+    assert_eq!(off_reason_in(&pool, ProductKey::Alerts).await, off);
+
+    // Everything is on when it cannot be read.
+    pool.close().await;
+    assert_eq!(off_reason_in(&pool, ProductKey::Alerts).await, None);
+    Ok(())
 }
 
 #[tokio::test]

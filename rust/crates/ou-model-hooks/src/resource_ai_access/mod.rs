@@ -21,6 +21,7 @@ pub mod allowlist;
 mod binding;
 pub mod cleanup;
 pub mod cloud_catalog;
+pub mod fix_again;
 pub mod hooks;
 pub mod last_command;
 pub mod readiness;
