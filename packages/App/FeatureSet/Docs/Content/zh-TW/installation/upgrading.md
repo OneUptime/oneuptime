@@ -758,7 +758,7 @@ Kubernetes 叢集或基礎架構資源上的調查和修正，現在是 AI 代�
 
 升級後的變化：
 
-- **憑證會被刪除。** 仍引用憑證的 Runbook 步驟會先遷移到機密 Runbook 變數，方式與遷移到變數時遷移其他步驟相同，並照常執行。先前遷移的 Kubernetes 步驟不再為較舊的 Runner 保留憑證或操作：每個 kubectl 步驟都需要 14.0.79 或更新版本的 Runner。
+- **憑證會被刪除。** 仍引用憑證的 Runbook 步驟會先遷移到機密 Runbook 變數，方式與遷移到變數時遷移其他步驟相同，並照常執行。無法遷移的憑證（例如伺服器已無法解密其金鑰）會被保留，升級記錄會指出是哪一個以及原因。先前遷移的 Kubernetes 步驟不再為較舊的 Runner 保留憑證或操作：每個 kubectl 步驟都需要 14.0.79 或更新版本的 Runner。
 - **OneUptime AI 不再執行任何 SSH 指令。** 包含 SSH 指令的計畫不再被核准，升級前已排入佇列的指令會失敗並說明原因。主機透過其 [AI 代理程式](/docs/ai/infrastructure-ai-agents) 修復，或透過 SSH 步驟使用變數登入的 Runbook 修復。
 - **繫結到叢集外 Runner 的叢集會被解除繫結。** OneUptime AI 透過該叢集的 Kubernetes AI 代理程式存取它，該代理程式由 Kubernetes 代理程式 chart 安裝，其 AI 設定與其他任何叢集一樣遵循該代理程式的設定。仍繫結到先前叢集內 Runner 的叢集會保留該繫結，直到升級 chart。
 - **四項 Runbook Credential 權限會被移除。** 每個擁有它們的團隊、API 金鑰和自訂角色都會失去這些權限，它們擁有的其他內容不變。

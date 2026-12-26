@@ -2838,7 +2838,9 @@ What changes after the upgrade:
 
 - **The credentials are deleted.** A runbook step that still named one is
   moved to secret runbook variables first, the way the move to variables
-  moved the others, and runs as it did. A Kubernetes step moved earlier
+  moved the others, and runs as it did. One that cannot be moved, such as
+  one whose key the server can no longer decrypt, is kept, and the log of
+  the upgrade names it and says why. A Kubernetes step moved earlier
   keeps no credential or action for an older Runner any more: every kubectl
   step needs a Runner of 14.0.79 or later.
 - **OneUptime AI runs no SSH command.** A plan that holds one is no longer
