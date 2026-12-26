@@ -13,10 +13,10 @@ use crate::auth::{
 };
 use crate::compatible_decoders::{decode_prometheus_remote_write, is_prometheus_v2};
 use crate::otlp_bridge::{
-    budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_metrics,
-    ingest_otlp_profiles, ingest_otlp_traces, kv_str, materialize_otlp_logs_to_json,
-    materialize_otlp_metrics_to_json, service_name_header, OverBudget,
-    DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
+    budget_gate, count_batch, datetime_to_unix_nano, ensure_service_resource, ingest_otlp_logs,
+    ingest_otlp_metrics, ingest_otlp_profiles, ingest_otlp_traces, kv_str,
+    materialize_otlp_logs_to_json, materialize_otlp_metrics_to_json, pinned_by_header,
+    service_name_header, OverBudget, DEFAULT_TELEMETRY_RETENTION_DAYS, UNKNOWN_SERVICE_NAME,
 };
 use crate::otlp_fields::{normalize_hex_id, severity_from_word};
 use crate::secondary::LARGE_BODY_LIMIT;
@@ -454,6 +454,7 @@ async fn prometheus_remote_write(
         TelemetryIngestSurface::PrometheusRemoteWrite,
     )
     .await?;
+    let policy = pinned_by_header(policy, &headers);
 
     // Prometheus retries a 503 with Retry-After, so the refusal is that, in
     // text, as Node's remote-write route answers it (not 429).
@@ -651,6 +652,7 @@ async fn loki_push(
         TelemetryIngestSurface::Loki,
     )
     .await?;
+    let policy = pinned_by_header(policy, &headers);
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Logs)?;
 
     let ct = header_str(&headers, "content-type")

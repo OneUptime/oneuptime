@@ -44,7 +44,7 @@ pub(super) use crate::kubernetes_cost::store_report;
 pub(super) use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
     ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
-    materialize_otlp_metrics_to_json, service_name_header, OverBudget,
+    materialize_otlp_metrics_to_json, pinned_by_header, service_name_header, OverBudget,
 };
 pub(super) use crate::secondary_decoders::{
     decode_pyroscope_profile, decompress_pyroscope_if_needed, requested_unix_nano,

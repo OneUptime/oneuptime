@@ -60,27 +60,9 @@ pub(super) async fn resolve_sentry_materialize_context(
     project_id: &str,
     resource: Option<&OtlpResource>,
     pinned_service: Option<&str>,
-    header_service: Option<&str>,
     now: DateTime<Utc>,
 ) -> (Option<OtlpResource>, RowMaterializeContext) {
-    let override_svc = pinned_service
-        .or(header_service)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let effective_res = match (resource, override_svc) {
-        (Some(res), None) => Some(res.clone()),
-        (Some(res), Some(svc)) => {
-            let mut out = res.clone();
-            out.attributes.retain(|kv| kv.key != "service.name");
-            out.attributes.push(kv_str("service.name", svc));
-            Some(out)
-        }
-        (None, Some(svc)) => Some(OtlpResource {
-            attributes: vec![kv_str("service.name", svc)],
-            dropped_attributes_count: 0,
-        }),
-        (None, None) => None,
-    };
+    let effective_res = ensure_service_resource(resource, pinned_service, None);
 
     let texts = attribute_texts(
         effective_res
@@ -180,7 +162,6 @@ async fn store_telemetry(
     let Some(pool) = state.pg_pool.as_ref() else {
         return Ok(());
     };
-    let svc_hdr = service_name_header(headers);
     let now = Utc::now();
 
     if !telemetry.traces.resource_spans.is_empty() {
@@ -192,7 +173,6 @@ async fn store_telemetry(
                 &policy.project_id,
                 rs.resource.as_ref(),
                 policy.pinned_service_name.as_deref(),
-                svc_hdr,
                 now,
             )
             .await;
@@ -272,7 +252,6 @@ async fn store_telemetry(
                 &policy.project_id,
                 rl.resource.as_ref(),
                 policy.pinned_service_name.as_deref(),
-                svc_hdr,
                 now,
             )
             .await;
@@ -377,6 +356,7 @@ pub(super) async fn sentry_envelope(
         TelemetryIngestSurface::Sentry,
     )
     .await?;
+    let policy = pinned_by_header(policy, &headers);
 
     // Refused when every signal it may carry is shed, counted under the first.
     if let (Some(traces), Some(_), Some(_)) = (
@@ -422,6 +402,7 @@ pub(super) async fn sentry_store(
         TelemetryIngestSurface::Sentry,
     )
     .await?;
+    let policy = pinned_by_header(policy, &headers);
     // Refused when every signal it may carry is shed, counted under the first.
     if let (Some(traces), Some(_)) = (
         state
