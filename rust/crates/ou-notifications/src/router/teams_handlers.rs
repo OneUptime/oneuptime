@@ -33,6 +33,7 @@ use crate::remediation_approval::{build_remediation_approval_card, is_remediatio
 use crate::router::{answers, header_str, json_error, NotificationRouterState};
 use crate::teams::chats::{self, ChatPeople, ChatTopic, HeardChat};
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use crate::workflow_approval::{is_workflow_approval_action, WorkflowApprovalChatPress};
 use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
 use crate::workspace_app_outcomes::{self};
 use crate::workspace_bot_posts::app_api_url;
@@ -210,6 +211,20 @@ async fn card_of_press(
                 state.token_signing_key.as_deref().unwrap_or_default(),
             ),
         });
+    }
+    if is_workflow_approval_action(action_id) {
+        // The cards of releases before this one carry it as their `payload`.
+        let value = Some(action_val)
+            .filter(|value| !value.is_empty())
+            .or_else(|| press.get("payload").and_then(Value::as_str));
+        let press = WorkflowApprovalChatPress {
+            workspace,
+            chat_user_id: teams_user_id,
+            channel_id,
+            value: value.unwrap_or(""),
+        };
+        let answer = press_workflow_approval(state, pool, press).await?;
+        return Ok(message.answer_card(&answer));
     }
     let on_a_record = RecordPress {
         workspace,

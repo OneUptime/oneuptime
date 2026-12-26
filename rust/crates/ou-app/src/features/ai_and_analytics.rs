@@ -689,10 +689,7 @@ fn approval_inbox_parts(
         pool: context.datastores.postgres.clone(),
         runbook_store,
         runbook_engine: runbook.engine(),
-        workflow_engine: crate::workflow::engine(
-            WiringParts::of(context),
-            Arc::clone(&shared.ai.ai_service),
-        ),
+        workflow_engine: Arc::clone(&shared.workflow_engine),
         public_note_asks: shared.incidents.public_note_asks().clone(),
         products,
         workspace_messaging: Arc::new(context.database.workspace_messaging()),

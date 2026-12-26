@@ -2,7 +2,8 @@
 //! Call, Slack, Microsoft Teams, Discord, Telegram, Mattermost, and signed Outgoing Webhooks)
 //! via `ou-notifications` and `ou-http-kit` with SSRF protection and IP pinning.
 
-use std::collections::BTreeMap;
+mod approval_messages;
+
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -14,8 +15,7 @@ use chrono::Utc;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, is_encryption_secret_insecure};
-use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_crypto::decrypt_with_rotation;
 use ou_delivery_ledger::{reason, DeliveryChannel, DeliveryDispatch, DeliveryProvider};
 use ou_http_kit::{
     outbound_user_agent, BoundedResponse, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy,
@@ -23,9 +23,8 @@ use ou_http_kit::{
 };
 use ou_markdown::{fit_text_to_length, TRUNCATED_TEXT_NOTE};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
-use ou_notifications::email::{EmailMessage, MailTransport};
-use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email::MailTransport;
+use ou_notifications::email_service::MailService;
 use ou_notifications::installation_brand;
 use ou_notifications::messaging_push::{
     send_signed_webhook, TelegramClient, TelegramMessage, WEBHOOK_RETRY_DELAYS,
@@ -39,11 +38,6 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
     CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
 };
-use ou_notifications::workspace_bot_posts::{
-    answer_or_refusal, post_in_channel_named, MattermostBot, ServerError,
-};
-use ou_notifications::workspace_channel_links::is_mattermost_id;
-use ou_notifications::workspace_refusal::channel_not_found_reason;
 use ou_runtime::job_places::WaitsOutside;
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
@@ -51,12 +45,9 @@ use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
+use crate::approval::{NOTIFY, UPDATE};
 pub use crate::approval_cards::build_teams_workflow_adaptive_card;
-use crate::approval_cards::{
-    build_approval_email_body, build_mattermost_approval_card, build_slack_approval_card,
-    build_teams_approval_card, parse_mattermost_credentials, resolve_teams_channel_id,
-    resolve_teams_service_url, WorkflowApprovalCardInput,
-};
+use crate::approval_cards::{resolve_teams_channel_id, resolve_teams_service_url};
 
 use crate::chat_webhook::{clean_reason, refused, NoAnswer, WebhookPost};
 use crate::components::{
@@ -1025,6 +1016,23 @@ impl LiveIntegrationBackend {
         }
     }
 
+    /// The Slack the project is connected to, or `not_connected` as an error.
+    async fn connected_slack(
+        &self,
+        project_id: &str,
+        not_connected: &str,
+    ) -> Result<(&SlackClient, WorkspaceAuthRecord), WorkflowError> {
+        let auth = match &self.workspace_auth {
+            Some(loader) => loader.load_auth_record(project_id, "Slack").await?,
+            None => None,
+        };
+        let auth = auth.ok_or_else(|| WorkflowError::BadData(not_connected.to_owned()))?;
+        let slack = self.slack_client.as_deref().ok_or_else(|| {
+            WorkflowError::ServiceUnavailable("Slack client is not configured".to_owned())
+        })?;
+        Ok((slack, auth))
+    }
+
     /// Posts in a channel of the Slack the project is connected to, with the connection's own
     /// token.
     async fn post_in_connected_slack(
@@ -1034,14 +1042,7 @@ impl LiveIntegrationBackend {
         channel: &str,
         message: &SlackMessage<'_>,
     ) -> Result<SlackPostResult, WorkflowError> {
-        let auth = match &self.workspace_auth {
-            Some(loader) => loader.load_auth_record(project_id, "Slack").await?,
-            None => None,
-        };
-        let auth = auth.ok_or_else(|| WorkflowError::BadData(not_connected.to_owned()))?;
-        let slack = self.slack_client.as_deref().ok_or_else(|| {
-            WorkflowError::ServiceUnavailable("Slack client is not configured".to_owned())
-        })?;
+        let (slack, auth) = self.connected_slack(project_id, not_connected).await?;
         let connected = ConnectedSlack {
             slack,
             pool: self.pg_pool.as_ref(),
@@ -1167,40 +1168,6 @@ impl LiveIntegrationBackend {
         Ok((teams_client, conversation_id, service_url, bot_token))
     }
 
-    async fn resolve_approval_signing_key(&self) -> String {
-        if let Some(key) = &self.token_signing_key {
-            return key.clone();
-        }
-        let env = EnvSource::from_process_env().unwrap_or_default();
-        let enc = self
-            .encryption_secret
-            .clone()
-            .or_else(|| env.encryption_secret());
-        if let Some(sec) = enc
-            .as_deref()
-            .filter(|s| !is_encryption_secret_insecure(Some(s)))
-        {
-            return sec.to_owned();
-        }
-        if let Some(pool) = &self.pg_pool {
-            let stored: Option<String> = sqlx::query_scalar(
-                "SELECT \"signingKey\" FROM \"InstanceTokenSigningKey\" \
-                 WHERE \"_id\" = '00000000-0000-0000-0000-000000000000'::uuid LIMIT 1",
-            )
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-            if let Some(key) = stored
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-            {
-                return key;
-            }
-        }
-        enc.unwrap_or_else(|| env.encryption_secret_or_default())
-    }
-
     async fn send_to_teams(
         &self,
         project_id: &str,
@@ -1294,160 +1261,6 @@ impl LiveIntegrationBackend {
         }))
     }
 
-    /// Delivers an interactive `RequestApproval` `notify-channels` card across Slack (Block Kit),
-    /// Microsoft Teams (Adaptive Card 1.4), Mattermost (Attachment), or Email
-    /// (`WorkflowApprovalNotifier.ts` / `UnifiedApprovalCardBuilder.ts`, `A4-T6-07`).
-    async fn execute_request_approval_notify(
-        &self,
-        project_id: &str,
-        args: &Map<String, Value>,
-    ) -> Result<Value, WorkflowError> {
-        let kind = required_str(args, &["kind"])?.to_ascii_lowercase();
-        let target = required_str(args, &["channel"])?;
-        let approval_id = optional_str(args, &["approvalId"]).unwrap_or_default();
-        let title =
-            optional_str(args, &["title"]).unwrap_or_else(|| "Workflow Approval".to_owned());
-        let summary = optional_str(args, &["summary"]).unwrap_or_default();
-        let risk_level = optional_str(args, &["riskLevel"]).unwrap_or_else(|| "Medium".to_owned());
-        let required_approvals = args
-            .get("requiredApprovals")
-            .and_then(Value::as_u64)
-            .unwrap_or(1);
-        let expires_at = optional_str(args, &["expiresAt"]).unwrap_or_default();
-        let plan_fingerprint = optional_str(args, &["planFingerprint"]).unwrap_or_default();
-        let action_preview = optional_str(args, &["actionPreview"]).unwrap_or_default();
-        let deep_link_path = optional_str(args, &["deepLinkPath"]);
-
-        let signing_key = self.resolve_approval_signing_key().await;
-        let card_input = WorkflowApprovalCardInput {
-            project_id: project_id.to_owned(),
-            approval_id,
-            title: title.clone(),
-            summary: summary.clone(),
-            risk_level: risk_level.clone(),
-            required_approvals,
-            expires_at: expires_at.clone(),
-            plan_fingerprint: plan_fingerprint.clone(),
-            action_preview: action_preview.clone(),
-            deep_link_path: deep_link_path.clone(),
-            dashboard_base_url: self.dashboard_base_url.clone(),
-            signing_key,
-        };
-
-        match kind.as_str() {
-            "slack" => {
-                let card = build_slack_approval_card(&card_input);
-                let posted = self
-                    .post_in_connected_slack(
-                        project_id,
-                        "Slack is not connected for this project.",
-                        &target,
-                        &SlackMessage::Blocks(&card.blocks, &card.text),
-                    )
-                    .await?;
-                Ok(json!({
-                    "delivered": true,
-                    "ts": posted.ts,
-                    "channel": posted.channel,
-                    "kind": "slack",
-                }))
-            }
-            "teams" => {
-                let (teams_client, conversation_id, service_url, bot_token) = self
-                    .resolve_connected_teams_target(project_id, &target, None)
-                    .await?;
-                let resolved_url = teams_client
-                    .service_url_of(service_url.as_deref())
-                    .map_err(|err| {
-                        WorkflowError::ServiceUnavailable(format!(
-                            "Microsoft Teams serviceUrl invalid: {err}"
-                        ))
-                    })?;
-                let card = build_teams_approval_card(&card_input);
-                let fallback = card.get("fallbackText").and_then(Value::as_str);
-                let activity_id = teams_client
-                    .send_card(&resolved_url, &conversation_id, &bot_token, &card, fallback)
-                    .await
-                    .map_err(|e| {
-                        WorkflowError::ServiceUnavailable(format!(
-                            "Microsoft Teams API failed: {e}"
-                        ))
-                    })?;
-                Ok(json!({
-                    "delivered": true,
-                    "activityId": activity_id,
-                    "channel": conversation_id,
-                    "kind": "teams",
-                }))
-            }
-            "mattermost" => {
-                let card = build_mattermost_approval_card(&card_input);
-                self.execute_mattermost_approval_card(project_id, &target, &card.text, &card.props)
-                    .await
-            }
-            "email" => {
-                let body_text = build_approval_email_body(&card_input);
-                let subject = format!("[{risk_level} Risk Approval] {title}");
-                if let Some(mail_service) = &self.mail_service {
-                    let mut vars = Map::new();
-                    vars.insert("subject".to_owned(), Value::String(subject.clone()));
-                    vars.insert("message".to_owned(), Value::String(body_text));
-                    let outgoing = OutgoingEmail {
-                        to_email: target.clone(),
-                        envelope: EmailEnvelope {
-                            subject,
-                            is_subject_literal: true,
-                            template_type: Some("SimpleMessage.hbs".to_owned()),
-                            vars,
-                            body: None,
-                            language: None,
-                        },
-                        project_log_subject: None,
-                        cc_emails: Vec::new(),
-                        reply_to_email: None,
-                        attachments: Vec::new(),
-                    };
-                    let options = EmailSendOptions {
-                        project_id: Some(project_id.to_owned()),
-                        ..EmailSendOptions::default()
-                    };
-                    mail_service
-                        .send(&outgoing, &options)
-                        .await
-                        .map_err(|err| WorkflowError::ServiceUnavailable(err.to_string()))?;
-                    return Ok(json!({ "delivered": true, "channel": target, "kind": "email" }));
-                }
-                if let Some(transport) = &self.mail_transport {
-                    let msg = EmailMessage {
-                        to: target.clone(),
-                        cc: Vec::new(),
-                        from_email: "noreply@oneuptime.com".to_owned(),
-                        from_name: Some("OneUptime".to_owned()),
-                        reply_to: None,
-                        subject,
-                        html: body_text.clone(),
-                        text: Some(body_text),
-                        inline_images: Vec::new(),
-                        attachments: Vec::new(),
-                        headers: BTreeMap::new(),
-                        idempotency_key: None,
-                    };
-                    transport
-                        .send_mail(&msg)
-                        .await
-                        .map_err(|err| WorkflowError::ServiceUnavailable(err.to_string()))?;
-                    return Ok(json!({ "delivered": true, "channel": target, "kind": "email" }));
-                }
-                Err(WorkflowError::ServiceUnavailable(
-                    "Approval email delivery is not configured on this server.".to_owned(),
-                ))
-            }
-            other => Err(WorkflowError::BadData(format!(
-                "Unsupported workflow approval notification channel kind: \"{other}\"."
-            ))),
-        }
-    }
-
     /// Calls the API of a project's connected Mattermost server as its bot. What it says of a
     /// call that got no answer names neither the address nor the bot's token.
     async fn call_mattermost_server(
@@ -1491,100 +1304,6 @@ impl LiveIntegrationBackend {
                 WorkflowError::ServiceUnavailable(none.words("Mattermost", config.request_timeout))
             })
     }
-
-    async fn execute_mattermost_approval_card(
-        &self,
-        project_id: &str,
-        channel_target: &str,
-        text: &str,
-        props: &Value,
-    ) -> Result<Value, WorkflowError> {
-        let auth_record = match &self.workspace_auth {
-            Some(loader) => loader.load_auth_record(project_id, "Mattermost").await?,
-            None => None,
-        };
-        let Some(auth) = auth_record else {
-            return Err(WorkflowError::BadData(
-                "Mattermost is not connected for this project.".to_owned(),
-            ));
-        };
-        let Some((server_url, access_token, team_id)) =
-            parse_mattermost_credentials(&auth.auth_token, auth.misc_data.as_ref())
-        else {
-            return Err(WorkflowError::BadData(
-                "Mattermost connection credentials are incomplete.".to_owned(),
-            ));
-        };
-
-        let base = server_url.trim_end_matches('/');
-        let typed = channel_target.trim();
-        let name = typed.trim_start_matches(['#', '~']).trim();
-        if name.is_empty() {
-            return Err(WorkflowError::BadData(
-                "Mattermost channel cannot be empty.".to_owned(),
-            ));
-        }
-
-        let bot = ConnectedMattermost {
-            backend: self,
-            server_url: base,
-            access_token: &access_token,
-        };
-        let mut card = json!({
-            "message": fit_text_to_length(text, MATTERMOST_MAX_MESSAGE_CHARS, TRUNCATED_TEXT_NOTE),
-            "props": props,
-        });
-        let not_posted = |refusal: ServerError| WorkflowError::ServiceUnavailable(refusal.message);
-        let channel_id = if is_mattermost_id(name) {
-            card["channel_id"] = json!(name);
-            bot.call(Method::POST, "/api/v4/posts", Some(&card))
-                .await
-                .map_err(not_posted)?;
-            name.to_owned()
-        } else {
-            post_in_channel_named(&bot, name, team_id.as_deref(), &card)
-                .await
-                .map_err(not_posted)?
-                .ok_or_else(|| {
-                    WorkflowError::BadData(channel_not_found_reason(
-                        WorkspaceType::Mattermost,
-                        typed,
-                    ))
-                })?
-        };
-        Ok(json!({
-            "delivered": true,
-            "channel": channel_id,
-            "kind": "mattermost",
-        }))
-    }
-}
-
-/// The bot of a project's Mattermost server, which posts an approval's card.
-struct ConnectedMattermost<'a> {
-    backend: &'a LiveIntegrationBackend,
-    server_url: &'a str,
-    access_token: &'a str,
-}
-
-#[async_trait]
-impl MattermostBot for ConnectedMattermost<'_> {
-    async fn call(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<Value, ServerError> {
-        let url = format!("{}{path}", self.server_url);
-        let answer = self
-            .backend
-            .call_mattermost_server(method, &url, self.access_token, body)
-            .await
-            .map_err(|error| ServerError::unanswered(error.to_string()))?;
-        let said = serde_json::from_slice(&answer.body).unwrap_or_default();
-        let server = WorkspaceType::Mattermost;
-        answer_or_refusal(server, answer.status, said, self.access_token)
-    }
 }
 
 #[async_trait]
@@ -1605,9 +1324,8 @@ impl IntegrationBackend for LiveIntegrationBackend {
             "send-webhook" | "outgoing-webhook" | "webhook-send" => {
                 self.execute_webhook(args).await
             }
-            "request-approval-notify" => {
-                self.execute_request_approval_notify(project_id, args).await
-            }
+            NOTIFY => self.send_approval_message(project_id, args).await,
+            UPDATE => self.redraw_approval_messages(project_id, args).await,
             "page-users"
             | "page-team"
             | "page-on-call"

@@ -26,6 +26,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::InteractionProps;
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
+use ou_wire::LIMIT_PER_PROJECT;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Map, Value};
 
@@ -604,6 +605,8 @@ pub struct UnifiedApprovalListOptions {
     pub engines: Option<Vec<UnifiedApprovalEngine>>,
     /// Only these risk levels, when set.
     pub risk_levels: Option<Vec<UnifiedApprovalRiskLevel>>,
+    /// Only what waits on this record (an approval's `subjectId`), when set.
+    pub subject_id: Option<String>,
     /// Only what the caller may approve.
     pub only_actionable_by_current_user: Option<bool>,
     /// At most this many (`clampUnifiedApprovalLimit`).
@@ -1189,6 +1192,10 @@ pub fn parse_unified_approval_list_options(
             options.risk_levels = Some(risk_levels);
         }
     }
+    options.subject_id = present(source, "subjectId")
+        .and_then(Value::as_str)
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty());
     options.only_actionable_by_current_user =
         read_boolean_flag(source.get("onlyActionableByCurrentUser"));
     if let Some(value) = present(source, "limit") {
@@ -1385,6 +1392,12 @@ impl UnifiedApprovalState {
         options: &UnifiedApprovalListOptions,
     ) -> UnifiedApprovalListResult {
         let limit = options.limit.unwrap_or(UNIFIED_APPROVAL_DEFAULT_LIMIT);
+        // What waits on one record is looked for among all that waits, not among the newest.
+        let looked_through = if options.subject_id.is_some() {
+            LIMIT_PER_PROJECT as usize
+        } else {
+            limit
+        };
         let engines = options
             .engines
             .clone()
@@ -1397,7 +1410,7 @@ impl UnifiedApprovalState {
             let Some(source) = self.source(engine) else {
                 continue;
             };
-            match source.list_pending(context, limit).await {
+            match source.list_pending(context, looked_through).await {
                 Err(error) => {
                     tracing::warn!(
                         project_id = %context.project_id,
@@ -1429,6 +1442,12 @@ impl UnifiedApprovalState {
         if let Some(risk_levels) = options.risk_levels.as_ref().filter(|r| !r.is_empty()) {
             items.retain(|item| risk_levels.contains(&item.risk_level));
         }
+        if let Some(subject_id) = &options.subject_id {
+            items.retain(|item| {
+                let waits_on = item.subject_id.as_deref();
+                waits_on.is_some_and(|id| id.eq_ignore_ascii_case(subject_id))
+            });
+        }
         if options.only_actionable_by_current_user == Some(true) {
             items.retain(|item| item.can_current_user_approve);
         }
@@ -1450,8 +1469,8 @@ impl UnifiedApprovalState {
         }
     }
 
-    /// Decides one approval (`decideApproval`): found as the caller may see it, checked against
-    /// who may decide it, then carried out by its engine.
+    /// Decides one approval (`decideApproval`) as [`decide_approval_of`] does, of the engines this
+    /// deployment has.
     pub async fn decide_approval(
         &self,
         context: &ApprovalContext,
@@ -1469,34 +1488,7 @@ impl UnifiedApprovalState {
                 "Approval engine \"{engine}\" is not enabled in this deployment."
             ))
         })?;
-        let current = source
-            .find(context, source_record_id)
-            .await?
-            .filter(|item| item.project_id.eq_ignore_ascii_case(&context.project_id))
-            .ok_or_else(|| ApprovalError::not_found(APPROVAL_NOT_FOUND_MESSAGE))?;
-        let eligibility = evaluate_approval_eligibility(&EligibilityInput {
-            item: &current,
-            actor_user_id: Some(&context.user_id),
-            action: request.action,
-            provided_plan_fingerprint: request.plan_fingerprint.as_deref(),
-            provided_reason: request.reason.as_deref(),
-            enforce_dismiss_reason: true,
-            has_permission: None,
-            missing_permission_reason: None,
-            now: context.now,
-        });
-        if let Eligibility::Ineligible { code, reason } = eligibility {
-            return Err(match code {
-                UnifiedApprovalIneligibilityCode::MissingActor
-                | UnifiedApprovalIneligibilityCode::MissingPermission => {
-                    ApprovalError::not_authorized(reason)
-                }
-                _ => ApprovalError::bad_data(reason),
-            });
-        }
-        source
-            .decide(context, source_record_id, request, &current)
-            .await
+        decide_approval_of(source.as_ref(), context, source_record_id, request).await
     }
 
     /// The signed-in member of the project the request is for, and their context
@@ -1511,6 +1503,45 @@ impl UnifiedApprovalState {
             .ok_or_else(|| AiError::Unauthorized(AUTHENTICATION_REQUIRED_MESSAGE.to_string()))?;
         authenticated_member_context(&caller, Utc::now())
     }
+}
+
+/// Decides one approval of `source`: found as the caller may see it, checked against who may
+/// decide it, then carried out by its engine. What a page or a chat decides goes through here.
+pub async fn decide_approval_of(
+    source: &dyn ApprovalSource,
+    context: &ApprovalContext,
+    source_record_id: &str,
+    request: &UnifiedApprovalDecisionRequest,
+) -> Result<UnifiedApprovalDecisionResult, ApprovalError> {
+    context.props.assert_credential_can_write()?;
+    let current = source
+        .find(context, source_record_id)
+        .await?
+        .filter(|item| item.project_id.eq_ignore_ascii_case(&context.project_id))
+        .ok_or_else(|| ApprovalError::not_found(APPROVAL_NOT_FOUND_MESSAGE))?;
+    let eligibility = evaluate_approval_eligibility(&EligibilityInput {
+        item: &current,
+        actor_user_id: Some(&context.user_id),
+        action: request.action,
+        provided_plan_fingerprint: request.plan_fingerprint.as_deref(),
+        provided_reason: request.reason.as_deref(),
+        enforce_dismiss_reason: true,
+        has_permission: None,
+        missing_permission_reason: None,
+        now: context.now,
+    });
+    if let Eligibility::Ineligible { code, reason } = eligibility {
+        return Err(match code {
+            UnifiedApprovalIneligibilityCode::MissingActor
+            | UnifiedApprovalIneligibilityCode::MissingPermission => {
+                ApprovalError::not_authorized(reason)
+            }
+            _ => ApprovalError::bad_data(reason),
+        });
+    }
+    source
+        .decide(context, source_record_id, request, &current)
+        .await
 }
 
 /// The context of `caller`, a signed-in member of the project they name
@@ -1739,6 +1770,7 @@ mod tests {
         let mut source = Map::new();
         source.insert("engines".to_string(), json!("Workflow, AskAi,Workflow"));
         source.insert("riskLevels".to_string(), json!(["High", "Low,High"]));
+        source.insert("subjectId".to_string(), json!(" 0199-workflow "));
         source.insert("onlyActionableByCurrentUser".to_string(), json!("1"));
         let options = parse_unified_approval_list_options(&source);
         assert_eq!(
@@ -1752,6 +1784,7 @@ mod tests {
                     UnifiedApprovalRiskLevel::High,
                     UnifiedApprovalRiskLevel::Low
                 ]),
+                subject_id: Some("0199-workflow".to_string()),
                 only_actionable_by_current_user: Some(true),
                 limit: None,
             })

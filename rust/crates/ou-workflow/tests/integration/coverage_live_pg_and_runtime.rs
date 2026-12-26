@@ -978,6 +978,7 @@ async fn live_pg_and_valkey_cover_workspace_auth_run_as_and_approval_storage() -
         decided_by_user_id: None,
         decision_reason: None,
         notified_channels: None,
+        messages: Vec::new(),
         revision: 1,
         other_fields: Map::new(),
     };

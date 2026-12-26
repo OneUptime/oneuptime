@@ -40,14 +40,17 @@ use ou_mcp::{SharedToolReads, StatusPageAddresses};
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::{DashboardUrl, ScheduleRosterRefresher};
 use ou_notifications::on_call_pages::OnCallPages;
+use ou_notifications::workflow_approval::WorkflowApprovalPresses;
 use ou_notifications::InstallationBrand;
 use ou_telemetry::inventory;
+use ou_workflow::WorkflowEngine;
 
 use super::ai_and_analytics::{
     analytics_state, build_ai_core, code_fix_readiness, code_host_commits, code_task_api_state,
     repository_readers, telemetry_reads, AiCore,
 };
 use super::{code_hosts_block_private_addresses, Composition, Context, WiredParts};
+use crate::approval_inbox::WorkflowApprovals;
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::edition::Edition;
@@ -184,6 +187,12 @@ pub(crate) struct SharedWiring {
     pub(crate) repository_readers: RepositoryReaders,
     /// The incidents domain's state, and what of it the rest of the server uses.
     pub(crate) incidents: IncidentsParts,
+    /// The workflows' engine: what the jobs run them with, and what keeps and decides their
+    /// requests for approval.
+    pub(crate) workflow_engine: Arc<WorkflowEngine>,
+    /// What decides a press of Approve or Dismiss on a workflow's request in a chat, as the
+    /// approval inbox does.
+    pub(crate) workflow_approvals: Arc<dyn WorkflowApprovalPresses>,
     /// The platform domain's state, and what it was built with.
     pub(crate) platform: Arc<PlatformDomainState>,
     /// What [`Self::platform`] was built with.
@@ -227,11 +236,16 @@ impl SharedWiring {
             Arc::clone(&telemetry_reads),
         );
         let incidents = crate::incidents::build_state(parts, Arc::clone(&ai.ai_service));
+        let workflow_engine = crate::workflow::engine(parts, Arc::clone(&ai.ai_service));
+        let workflow_approvals: Arc<dyn WorkflowApprovalPresses> = Arc::new(
+            WorkflowApprovals::new(parts.database.service(), Arc::clone(&workflow_engine)),
+        );
         let (platform, platform_wiring) = crate::platform::build_state(
             parts,
             project_llm,
             Arc::clone(&code_tasks),
             incidents.public_note_approvals(),
+            Arc::clone(&workflow_approvals),
         );
         let mut wiring = Self {
             ai,
@@ -242,6 +256,8 @@ impl SharedWiring {
             code_commits: Arc::new(code_host_commits(parts)),
             repository_readers,
             incidents,
+            workflow_engine,
+            workflow_approvals,
             platform,
             platform_wiring,
             report: Vec::new(),

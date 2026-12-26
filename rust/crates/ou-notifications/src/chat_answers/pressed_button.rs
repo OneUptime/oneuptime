@@ -19,6 +19,9 @@ use crate::remediation_approval::{
     BUTTON_DISMISS, BUTTON_REVIEW_AND_APPROVE, DISMISS_REMEDIATION, SUBMIT_APPROVE_REMEDIATION,
     VIEW_APPROVE_REMEDIATION,
 };
+use crate::workflow_approval::{
+    UNIFIED_APPROVAL_APPROVE_ACTION_ID, UNIFIED_APPROVAL_DISMISS_ACTION_ID,
+};
 
 /// What the button `action_id` with `value` does, in a product called `product_name`. A move of a
 /// record and the approval of a public note are finished for them once they are connected;
@@ -79,6 +82,10 @@ pub(crate) fn pressed_button(
             ("approve this fix", BUTTON_REVIEW_AND_APPROVE)
         }
         DISMISS_REMEDIATION => ("dismiss this fix", BUTTON_DISMISS),
+        UNIFIED_APPROVAL_APPROVE_ACTION_ID => {
+            ("approve this workflow's request", playbook::BUTTON_APPROVE)
+        }
+        UNIFIED_APPROVAL_DISMISS_ACTION_ID => ("dismiss this workflow's request", BUTTON_DISMISS),
         _ => return ConnectPress::to(&format!("use {product_name} from here")),
     };
     ConnectPress::to(purpose).again(WorkspaceConnectRequestAgainKind::Button, button)
@@ -166,6 +173,16 @@ mod tests {
                 VIEW_APPROVE_REMEDIATION,
                 "approve this fix",
                 "Review and approve",
+            ),
+            (
+                UNIFIED_APPROVAL_APPROVE_ACTION_ID,
+                "approve this workflow's request",
+                "Approve",
+            ),
+            (
+                UNIFIED_APPROVAL_DISMISS_ACTION_ID,
+                "dismiss this workflow's request",
+                "Dismiss",
             ),
             ("SubmitAlertNote", "add a note to this alert", "Add Note"),
         ] {

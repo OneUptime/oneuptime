@@ -348,6 +348,24 @@ function parsePendingApprovalItem(
   };
 }
 
+// The approvals in a list of the server's. One that cannot be read is left out.
+export function parsePendingApprovalItems(
+  value: unknown,
+): Array<ClosedLoopPendingApprovalItem> {
+  const items: Array<ClosedLoopPendingApprovalItem> = [];
+
+  for (const entry of Array.isArray(value) ? value : []) {
+    const parsed: ClosedLoopPendingApprovalItem | null =
+      parsePendingApprovalItem(entry);
+
+    if (parsed) {
+      items.push(parsed);
+    }
+  }
+
+  return items;
+}
+
 export function parseClosedLoopAutonomyLane(
   value: unknown,
 ): ClosedLoopAutonomyLaneSummary | null {
@@ -461,19 +479,8 @@ export function parseClosedLoopOverviewData(
 
   const windowDays: number = clampClosedLoopWindowDays(obj["windowDays"]);
 
-  const rawApprovals: Array<unknown> = Array.isArray(obj["pendingApprovals"])
-    ? obj["pendingApprovals"]
-    : [];
-  const pendingApprovals: Array<ClosedLoopPendingApprovalItem> = [];
-
-  for (const item of rawApprovals) {
-    const parsed: ClosedLoopPendingApprovalItem | null =
-      parsePendingApprovalItem(item);
-
-    if (parsed) {
-      pendingApprovals.push(parsed);
-    }
-  }
+  const pendingApprovals: Array<ClosedLoopPendingApprovalItem> =
+    parsePendingApprovalItems(obj["pendingApprovals"]);
 
   const rawLanes: Array<unknown> = Array.isArray(obj["autonomyLanes"])
     ? obj["autonomyLanes"]

@@ -39,12 +39,12 @@ const OTHER_SLACK_TEAM: &str = "T0OTHER";
 pub(crate) const TEAMS_TENANT: &str = "tenant-chat-actions";
 pub(crate) const BOT_APP_ID: &str = "00000000-0000-0000-0000-0000000c4a75";
 
-const RESPONDER: &str = "U0RESPONDER";
+pub(crate) const RESPONDER: &str = "U0RESPONDER";
 const VIEWER: &str = "U0VIEWER";
 const LEFT: &str = "U0LEFT";
-const STRANGER: &str = "U0STRANGER";
+pub(crate) const STRANGER: &str = "U0STRANGER";
 /// The channel the Slack buttons are pressed in.
-const CHANNEL: &str = "C0INCIDENT";
+pub(crate) const CHANNEL: &str = "C0INCIDENT";
 pub(crate) const RESPONDER_TEAMS: &str = "aad-responder";
 const VIEWER_TEAMS: &str = "aad-viewer";
 /// The token the bot posts in a Teams conversation with.
@@ -66,10 +66,11 @@ fn service_of(pool: &PgPool) -> Arc<PgService> {
 
 /// A project with its states, its people and its records.
 pub(crate) struct World {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
     service: Arc<PgService>,
+    pub(crate) project: Uuid,
     acknowledged: Uuid,
-    responder: Uuid,
+    pub(crate) responder: Uuid,
     incident: Uuid,
     private_incident: Uuid,
     /// An incident of a project the Slack workspace and the tenant are not connected to.
@@ -329,6 +330,7 @@ pub(crate) async fn world(pool: PgPool) -> Result<World, Box<dyn std::error::Err
     Ok(World {
         pool,
         service,
+        project,
         acknowledged,
         responder,
         incident,
@@ -386,15 +388,21 @@ fn slack_signature(timestamp: i64, body: &str) -> Result<String, hmac::digest::I
 
 /// The router, with Slack's Web API faked at `slack`.
 fn app(world: &World, slack: &FakeProvider, verifier: Option<BotFrameworkTokenVerifier>) -> Router {
-    router(
-        NotificationRouterState {
-            slack_signing_secret: Some(SLACK_SECRET.to_owned()),
-            slack_client: Some(Arc::new(SlackClient::new(slack.base_url.clone(), false))),
-            bot_verifier: verifier.map(Arc::new),
-            ..NotificationRouterState::default()
-        }
-        .with_pg_stores(world.pool.clone(), Arc::clone(&world.service), None),
-    )
+    router(state(world, slack, verifier))
+}
+
+pub(crate) fn state(
+    world: &World,
+    slack: &FakeProvider,
+    verifier: Option<BotFrameworkTokenVerifier>,
+) -> NotificationRouterState {
+    NotificationRouterState {
+        slack_signing_secret: Some(SLACK_SECRET.to_owned()),
+        slack_client: Some(Arc::new(SlackClient::new(slack.base_url.clone(), false))),
+        bot_verifier: verifier.map(Arc::new),
+        ..NotificationRouterState::default()
+    }
+    .with_pg_stores(world.pool.clone(), Arc::clone(&world.service), None)
 }
 
 /// A request signed as Slack signs it.
@@ -416,7 +424,7 @@ async fn slack_post(
 }
 
 /// A press of a button in the incident's channel, by the Slack account `person`.
-async fn press(
+pub(crate) async fn press(
     app: &Router,
     person: &str,
     action_id: &str,
@@ -473,7 +481,7 @@ fn sent(slack: &FakeProvider, path: &str) -> Vec<Captured> {
     requests.filter(|request| request.path == path).collect()
 }
 
-fn message(answer: &Value) -> &str {
+pub(crate) fn message(answer: &Value) -> &str {
     answer["message"].as_str().unwrap_or_default()
 }
 
@@ -528,10 +536,10 @@ async fn other_records(world: &World) -> Result<[Uuid; 4], sqlx::Error> {
 
 /// A button's row in Notification Logs: what it says, the workspace, the channel, who pressed it,
 /// and the record's column with its id.
-type Pressed = (String, String, Option<String>, Option<Uuid>, Value);
+pub(crate) type Pressed = (String, String, Option<String>, Option<Uuid>, Value);
 
 /// Every button's row in Notification Logs, oldest first.
-async fn pressed(pool: &PgPool) -> Result<Vec<Pressed>, sqlx::Error> {
+pub(crate) async fn pressed(pool: &PgPool) -> Result<Vec<Pressed>, sqlx::Error> {
     sqlx::query_as(
         r#"SELECT "message", "workspaceType", "channelId", "userId",
                   jsonb_strip_nulls(jsonb_build_object(
@@ -1416,6 +1424,17 @@ pub(crate) struct BotKeys {
     _jwks: FakeProvider,
 }
 
+impl BotKeys {
+    /// What checks that a message is the Bot Framework's.
+    pub(crate) fn verifier(&self) -> BotFrameworkTokenVerifier {
+        BotFrameworkTokenVerifier::new(
+            MicrosoftTeamsCloud::Commercial,
+            BOT_APP_ID,
+            Some(format!("{}/openid", self.openid.base_url)),
+        )
+    }
+}
+
 pub(crate) async fn bot_keys() -> Result<BotKeys, Box<dyn std::error::Error>> {
     let private_key = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
     let key_pair = RsaKeyPair::from_pkcs8(private_key.as_der()?.as_ref())?;
@@ -1475,12 +1494,23 @@ async fn teams_press(
     action_id: &str,
     value: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    let data = json!({ "actionId": action_id, "actionValue": value });
+    teams_press_of(app, keys, person, data).await
+}
+
+/// The same, of a button that carries `data`.
+pub(crate) async fn teams_press_of(
+    app: &Router,
+    keys: &BotKeys,
+    person: &str,
+    data: Value,
+) -> Result<String, Box<dyn std::error::Error>> {
     let activity = json!({
         "type": "invoke",
         "channelId": "msteams",
         "from": { "id": format!("29:{person}"), "aadObjectId": person },
         "conversation": { "id": "19:channel@thread.tacv2", "tenantId": TEAMS_TENANT },
-        "value": { "action": { "data": { "actionId": action_id, "actionValue": value } } }
+        "value": { "action": { "data": data } }
     });
     let request = Request::builder()
         .method("POST")
@@ -1505,12 +1535,7 @@ async fn a_teams_button_acts_only_as_a_connected_member_who_may_act() -> TestRes
     let world = world(pool).await?;
     let keys = bot_keys().await?;
     let slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
-    let verifier = BotFrameworkTokenVerifier::new(
-        MicrosoftTeamsCloud::Commercial,
-        BOT_APP_ID,
-        Some(format!("{}/openid", keys.openid.base_url)),
-    );
-    let app = app(&world, &slack, Some(verifier));
+    let app = app(&world, &slack, Some(keys.verifier()));
     let incident = world.incident.to_string();
 
     let stranger = teams_press(
@@ -1584,13 +1609,8 @@ fn teams_app(world: &World, keys: &BotKeys) -> Router {
 }
 
 pub(crate) fn teams_state(world: &World, keys: &BotKeys) -> NotificationRouterState {
-    let verifier = BotFrameworkTokenVerifier::new(
-        MicrosoftTeamsCloud::Commercial,
-        BOT_APP_ID,
-        Some(format!("{}/openid", keys.openid.base_url)),
-    );
     NotificationRouterState {
-        bot_verifier: Some(Arc::new(verifier)),
+        bot_verifier: Some(Arc::new(keys.verifier())),
         teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
             MicrosoftTeamsCloud::Commercial,
             false,

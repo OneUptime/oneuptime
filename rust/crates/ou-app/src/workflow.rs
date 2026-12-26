@@ -215,6 +215,8 @@ fn build_parts(parts: WiringParts<'_>, ai_service: Arc<AiService>) -> WorkflowPa
         .with_production_health_reader(health_reader)
         .with_mail_service(Arc::clone(&mail))
         .with_dashboard_url(config.base_url())
+        // The buttons of a request's message are checked with this key when somebody presses one.
+        .with_token_signing_key(parts.signing_key.active_key())
         // A workflow's texts and calls are held to its project, and paid for, as every message
         // the server sends for one (#15518).
         .with_project_send_checks(Arc::new(crate::features::project_send_checks(

@@ -167,6 +167,7 @@ mod webhook_certificates;
 mod whatsapp_reports_pg;
 mod whatsapp_status_window;
 mod whose_refusals_pg;
+mod workflow_requests_in_chat;
 mod workspace_app_outcomes_recorded;
 mod workspace_app_outcomes_told;
 mod workspace_ask_to_connect;
