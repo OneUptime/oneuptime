@@ -852,7 +852,9 @@ fn analytics_state(
                 parts.edition.module(),
                 parts.datastores,
             ))
-            .with_realtime_emitter(realtime_emitter),
+            .with_realtime_emitter(realtime_emitter)
+            // The switches that the records in PostgreSQL ask too.
+            .with_server_products(parts.database.service().server_products().cloned()),
     )
 }
 
@@ -877,10 +879,16 @@ pub(super) fn analytics(
 ) {
     let feature_set = Some(FeatureSet::BaseApi);
     let state = analytics_state(WiringParts::of(context), resolver);
-    let wiring = vec![(
-        "limits_compatible_queries",
-        state.compatible_query_limit().is_some(),
-    )];
+    let wiring = vec![
+        (
+            "limits_compatible_queries",
+            state.compatible_query_limit().is_some(),
+        ),
+        (
+            "refuses_writes_while_a_product_is_off",
+            state.knows_what_is_switched_off(),
+        ),
+    ];
     let mut warnings = Vec::new();
     let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
     for warning in &warnings {

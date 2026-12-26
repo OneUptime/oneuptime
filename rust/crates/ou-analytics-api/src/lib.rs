@@ -44,6 +44,7 @@ pub mod scope;
 pub mod session_replay;
 mod shared_reads;
 pub mod source_maps;
+mod switched_off;
 pub mod telemetry_ai;
 pub mod telemetry_api;
 pub mod telemetry_exception_ai;
@@ -60,6 +61,7 @@ use kept_lists::KeptLists;
 use ou_db_ch::{
     ClickHouseClient, ClickHouseError, CLICKHOUSE_AWAY_MESSAGE, CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS,
 };
+use ou_db_pg::server_products::ServerProducts;
 use ou_security::ClientIpResolver;
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
@@ -145,6 +147,8 @@ pub struct AnalyticsApiState {
     realtime_emitter: Option<Arc<dyn AnalyticsRealtimeEmitter>>,
     /// Whether billing plan gates are enforced (`BILLING_ENABLED`, Node's `IsBillingEnabled`).
     is_billing_enabled: bool,
+    /// Which products a server admin switched off; without it none is.
+    server_products: Option<ServerProducts>,
     /// Per-project daily byte budget for RUM session replay (`SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
     session_replay_daily_byte_limit: u64,
     /// Finds the address a request came from behind the trusted proxies (`TRUSTED_PROXY_HOPS`).
@@ -190,6 +194,7 @@ impl AnalyticsApiState {
             audit_log: None,
             realtime_emitter: None,
             is_billing_enabled,
+            server_products: None,
             session_replay_daily_byte_limit,
             client_ip: ClientIpResolver::from_env(&env),
             stored_metrics: promql_loki::StoredMetricsCache::default(),

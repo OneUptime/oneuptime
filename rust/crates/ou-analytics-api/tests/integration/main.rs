@@ -24,6 +24,7 @@ mod logs_context;
 mod nested_input;
 mod network_traffic;
 mod network_traffic_usage;
+mod products_switched_off;
 mod promql_check;
 mod promql_loki;
 mod promql_metrics;
