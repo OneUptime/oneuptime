@@ -47,11 +47,13 @@ pub(super) async fn run_pre17_security_runbooks_migration(
                 previous_encryption_secret,
                 true,
             )
-            .await,
+            .await
+            .map(|_| ()),
         ),
         "RemoveRunbookCredentials" => Some(
             remove_runbook_credentials(&deps.pool, encryption_secret, previous_encryption_secret)
-                .await,
+                .await
+                .map(|_| ()),
         ),
         _ => None,
     }
