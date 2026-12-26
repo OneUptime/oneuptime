@@ -11,6 +11,7 @@ pub(super) use super::{
     columns, id_of, is_project_member, moment_of, now_text, object, project_of, refuse, table,
     IncidentsHookDeps,
 };
+use crate::episode_causes::STATE_CHANGED_BY_EPISODE;
 pub(super) use crate::maintenance_phase::EventPhase;
 pub(super) use crate::maintenance_schedule::{
     parse_timezone, MaintenanceTemplateSchedule, RecurringInterval,
@@ -61,9 +62,6 @@ mod model_hooks;
 use linked_alerts::{follow_as_linked, resolve_incidents_of};
 pub(crate) use linked_alerts::{follow_incident, follow_incidents};
 pub(crate) use model_hooks::*;
-
-/// Root cause marker set on member timeline rows created by an episode state cascade.
-pub const STATE_CHANGED_BY_EPISODE: &str = "State changed because the episode state changed.";
 
 /// Registers `IncidentAlertHooks`, `ScheduledMaintenanceTemplateHooks`, and the three
 /// `*ReminderRule` hooks into `registry` via `register_additional`.
