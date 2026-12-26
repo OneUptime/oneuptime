@@ -950,3 +950,29 @@ describe("Logs Insights: the sources reporting logs", () => {
     });
   });
 });
+
+/*
+ * A search typed in the Viewer is a filter this page has no dimension for: it
+ * is named as not applied, stays in the address, and goes back with the link.
+ */
+describe("Logs Insights: the search typed in the Viewer", () => {
+  test("is named as not applied, stays in the address and goes back to the Viewer", async () => {
+    const typed: string = 'severity:err* "out of memory"';
+
+    await renderPage(`/?search=${encodeURIComponent(typed)}`);
+    await waitForLoaded();
+
+    expect(
+      screen.getByText(
+        "Also filtered in the Viewer, not applied here: search text",
+      ),
+    ).toBeInTheDocument();
+    expect(new URLSearchParams(window.location.search).get("search")).toBe(
+      typed,
+    );
+
+    const back: string =
+      screen.getByText("Open Viewer").closest("a")?.getAttribute("href") || "";
+    expect(new URLSearchParams(back.split("?")[1]).get("search")).toBe(typed);
+  });
+});

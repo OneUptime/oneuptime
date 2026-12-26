@@ -143,6 +143,11 @@ const LogsDashboard: FunctionComponent = (): ReactElement => {
   const [unappliedFilters] = useState<Array<TelemetryFilterTuple>>(
     initialUrlScope.unappliedFilters,
   );
+  /*
+   * The Viewer's own search, which this page cannot apply either: carried and
+   * announced like those chips, so that the way back finds it again.
+   */
+  const [carriedSearch] = useState<string | null>(initialUrlScope.search);
 
   /*
    * The saved view this scope came from. Provenance only: it names the chip
@@ -226,10 +231,17 @@ const LogsDashboard: FunctionComponent = (): ReactElement => {
         timeRange,
         scopeValues: selectedScopeValues,
         unappliedFilters,
+        search: carriedSearch,
         savedViewId,
       }),
     );
-  }, [timeRange, selectedScopeValues, unappliedFilters, savedViewId]);
+  }, [
+    timeRange,
+    selectedScopeValues,
+    unappliedFilters,
+    carriedSearch,
+    savedViewId,
+  ]);
 
   /*
    * The name behind the carried saved-view id, so the page can say WHERE its
@@ -301,19 +313,26 @@ const LogsDashboard: FunctionComponent = (): ReactElement => {
           timeRange,
           scopeValues: selectedScopeValues,
           unappliedFilters,
+          search: carriedSearch,
           savedViewId,
         }),
       ),
     );
-  }, [timeRange, selectedScopeValues, unappliedFilters, savedViewId]);
+  }, [
+    timeRange,
+    selectedScopeValues,
+    unappliedFilters,
+    carriedSearch,
+    savedViewId,
+  ]);
 
   const unappliedFiltersHint: string = useMemo(() => {
     return describeUnappliedScopeFilters(
       unappliedFilters,
-      undefined,
+      { search: carriedSearch },
       translator,
     );
-  }, [unappliedFilters, translator.language]);
+  }, [unappliedFilters, carriedSearch, translator.language]);
 
   /*
    * How many services the project has: one row and the count, never the
