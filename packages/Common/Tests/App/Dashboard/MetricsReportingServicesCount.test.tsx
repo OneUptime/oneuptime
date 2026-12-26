@@ -93,46 +93,29 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
-jest.mock("../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI", () => {
-  return {
-    __esModule: true,
-    default: {
-      getList: async () => {
-        const MetricModule: {
-          default: new () => {
-            name?: string;
-            primaryEntityId?: unknown;
-            time?: Date;
-          };
-        } = jest.requireActual(
-          "../../../Models/AnalyticsModels/Metric",
-        ) as never;
-        const ObjectIDModule: { default: new (id: string) => unknown } =
-          jest.requireActual("../../../Types/ObjectID") as {
-            default: new (id: string) => unknown;
-          };
-
-        const points: Array<unknown> = mockScenario.services
-          .filter((entry: MockService): boolean => {
-            return entry.reports;
-          })
-          .map((entry: MockService): unknown => {
-            const point: {
-              name?: string;
-              primaryEntityId?: unknown;
-              time?: Date;
-            } = new MetricModule.default();
-            point.name = "http.server.request.duration";
-            point.primaryEntityId = new ObjectIDModule.default(entry.id);
-            point.time = new Date("2026-11-14T11:30:00.000Z");
-            return point;
-          });
-
-        return { data: points, count: points.length };
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/TelemetryInsightsApi",
+  () => {
+    return {
+      __esModule: true,
+      fetchMetricsInsights: async () => {
+        return {
+          describedSince: null,
+          services: mockScenario.services
+            .filter((entry: MockService): boolean => {
+              return entry.reports;
+            })
+            .map((entry: MockService): unknown => {
+              return {
+                serviceId: entry.id,
+                metricNames: ["http.server.request.duration"],
+              };
+            }),
+        };
       },
-    },
-  };
-});
+    };
+  },
+);
 
 import MetricsDashboard from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/MetricsDashboard";
 

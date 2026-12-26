@@ -54804,6 +54804,7 @@
   "This time is in the schedule's timezone: {{timezone}}.": "This time is in the schedule's timezone: {{timezone}}.",
   "This time is in your local timezone: {{timezone}}.": "This time is in your local timezone: {{timezone}}.",
   "This time is in your {{timezone}} timezone.": "This time is in your {{timezone}} timezone.",
+  "This time range holds too much to count at once. The page shows what was sent since {{time}}.": "This time range holds too much to count at once. The page shows what was sent since {{time}}.",
   "This tool is read with its API key, not from a file.": "This tool is read with its API key, not from a file.",
   "This tool looks like it may change things": "This tool looks like it may change things",
   "This trace": "This trace",

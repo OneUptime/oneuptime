@@ -54804,6 +54804,7 @@
   "This time is in the schedule's timezone: {{timezone}}.": "Esta hora está en la zona horaria de la programación: {{timezone}}.",
   "This time is in your local timezone: {{timezone}}.": "Esta hora está en tu zona horaria local: {{timezone}}.",
   "This time is in your {{timezone}} timezone.": "Esta hora está en tu zona horaria {{timezone}}.",
+  "This time range holds too much to count at once. The page shows what was sent since {{time}}.": "Este intervalo de tiempo contiene demasiados datos para contarlos de una vez. La página muestra lo enviado desde el {{time}}.",
   "This tool is read with its API key, not from a file.": "Esta herramienta se lee con su clave de API, no desde un archivo.",
   "This tool looks like it may change things": "Esta herramienta parece poder cambiar cosas",
   "This trace": "Esta traza",

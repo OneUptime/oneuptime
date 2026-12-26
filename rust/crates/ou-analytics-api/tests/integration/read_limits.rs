@@ -20,6 +20,8 @@ enum Limit {
     Bytes,
     /// A number of rows after which it answers what it found.
     Budget,
+    /// Its rows. Of a range that has more, it reads the newest part.
+    Newest,
 }
 
 fn limit_of(statement: &str) -> Option<Limit> {
@@ -35,6 +37,7 @@ fn limit_of(statement: &str) -> Option<Limit> {
         (false, false, false) => Some(Limit::Time),
         (true, true, true) => Some(Limit::Rows),
         (false, true, true) => Some(Limit::Bytes),
+        (true, false, false) => Some(Limit::Newest),
         _ => None,
     }
 }
@@ -64,11 +67,11 @@ const OTHERS: [&str; 4] = [
 
 #[tokio::test]
 async fn only_the_reads_named_here_are_held_to_rows_or_bytes() -> TestResult {
-    use Limit::{Budget, Bytes, Rows, Time};
+    use Limit::{Budget, Bytes, Newest, Rows, Time};
     let service = "33333333-3333-4000-8000-000000000001";
     let values = json!({ "attributeKey": "http.route" });
     let function = json!({ "functionName": "handleRequest" });
-    let reads: [(&str, Value, &[Limit]); 49] = [
+    let reads: [(&str, Value, &[Limit]); 51] = [
         ("logs/histogram", json!({}), &[Time]),
         (
             "logs/facets",
@@ -137,12 +140,15 @@ async fn only_the_reads_named_here_are_held_to_rows_or_bytes() -> TestResult {
             json!({ "chartType": "table", "groupBy": ["name"] }),
             &[Rows],
         ),
+        // The counts, and then the latencies and the traces of the part that was counted.
+        ("traces/insights", json!({}), &[Newest, Time]),
         ("traces/session-count", json!({}), &[Rows]),
         ("traces/health", json!({ "serviceId": service }), &[Time]),
         ("traces/monitor-preview", json!({}), &[Time]),
         ("traces/get-attributes", json!({}), &[Budget]),
         ("traces/get-attribute-values", values.clone(), &[Budget]),
         ("metrics/facets", json!({}), &[Rows]),
+        ("metrics/insights", json!({}), &[Time]),
         (
             "metrics/for-trace",
             json!({ "traceId": "trace-1" }),
@@ -216,6 +222,8 @@ async fn only_the_reads_named_here_are_held_to_rows_or_bytes() -> TestResult {
             vec![json!({ "profileCount": 1 })]
         } else if statement.contains("AS windowTotal") {
             vec![json!({ "windowTotal": 1, "windowSamples": 1 })]
+        } else if statement.contains("AS requests") {
+            vec![json!({ "requests": 1 })]
         } else if statement.contains("periodType") {
             vec![json!({ "profileId": "profile-1" })]
         } else {

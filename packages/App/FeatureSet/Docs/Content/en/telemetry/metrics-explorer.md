@@ -117,7 +117,7 @@ Drag across a chart to zoom into a moment, and double-click to zoom back out: se
 
 ## Metrics Insights
 
-The **Insights** tab counts the metrics in a time range: **Active metrics**, **Reporting services** and the average per service. It groups the metrics into categories, and lists the services that report them.
+The **Insights** tab counts the metrics in a time range: **Active metrics**, **Reporting services** and the average per service. It groups the metrics into categories, and lists the services that report them. When a time range holds too much to count at once, the tab describes its newest part, and says since when.
 
 ## Improve metrics and add missing ones with AI
 

@@ -113,7 +113,7 @@ L'onglet **Analyses** résume les requêtes d'une plage de temps :
 - un tableau de santé de vos services, trié par taux d'erreur, pour que les services qui demandent de l'attention viennent en premier ;
 - les requêtes en échec les plus récentes, et les plus lentes.
 
-Limitez-le à certains services avec la liste déroulante à côté du sélecteur de temps.
+Limitez-le à certains services avec la liste déroulante à côté du sélecteur de temps. Quand une plage de temps contient trop de données pour les compter en une fois, l'onglet en décrit la partie la plus récente et indique depuis quand.
 
 ## Trouver et corriger les opérations lentes ou en échec avec l'IA
 

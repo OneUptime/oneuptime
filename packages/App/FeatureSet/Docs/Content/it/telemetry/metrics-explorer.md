@@ -117,7 +117,7 @@ Trascinate su un grafico per ingrandire un momento, e fate doppio clic per torna
 
 ## Informazioni sulle metriche
 
-La scheda **Analisi** conta le metriche di un intervallo di tempo: **Metriche attive**, **Servizi che inviano dati** e la media per servizio. Raggruppa le metriche in categorie ed elenca i servizi che le riportano.
+La scheda **Analisi** conta le metriche di un intervallo di tempo: **Metriche attive**, **Servizi che inviano dati** e la media per servizio. Raggruppa le metriche in categorie ed elenca i servizi che le riportano. Quando un intervallo di tempo contiene troppi dati per contarli in una volta, la scheda ne descrive la parte più recente e indica da quando.
 
 ## Migliorare le metriche e aggiungere quelle mancanti con l'IA
 

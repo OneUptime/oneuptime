@@ -117,7 +117,7 @@ Træk hen over et diagram for at zoome ind på et øjeblik, og dobbeltklik for a
 
 ## Indsigter i metrikker
 
-Fanen **Indsigter** tæller metrikkerne i et tidsinterval: **Aktive metrikker**, **Rapporterende tjenester** og gennemsnittet pr. tjeneste. Den inddeler metrikkerne i kategorier og viser de tjenester, der rapporterer dem.
+Fanen **Indsigter** tæller metrikkerne i et tidsinterval: **Aktive metrikker**, **Rapporterende tjenester** og gennemsnittet pr. tjeneste. Den inddeler metrikkerne i kategorier og viser de tjenester, der rapporterer dem. Når et tidsinterval rummer for meget til at blive talt på én gang, beskriver fanen den nyeste del og angiver, hvornår den begynder.
 
 ## Forbedr metrikker og tilføj de manglende med AI
 

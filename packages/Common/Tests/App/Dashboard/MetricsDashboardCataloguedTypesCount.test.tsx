@@ -23,10 +23,12 @@ import CappedListServer, {
   namesSortingFirst,
 } from "./CappedListServer";
 import MetricsDashboard from "../../../../App/FeatureSet/Dashboard/src/Components/Metrics/MetricsDashboard";
+import { metricsInsightsOf } from "./InsightsAnswers";
 import MetricType from "../../../Models/DatabaseModels/MetricType";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
-import AnalyticsModelAPI from "../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
+import API from "../../../UI/Utils/API/API";
 import ProjectUtil from "../../../UI/Utils/Project";
 import TelemetryEntityNameResolver from "../../../UI/Utils/Telemetry/TelemetryEntityNames";
 import { getJestSpyOn } from "../../Spy";
@@ -58,12 +60,9 @@ beforeEach(() => {
     new ObjectID(PROJECT_ID),
   );
   // No point reported in the window: the page draws its empty state.
-  getJestSpyOn(AnalyticsModelAPI, "getList").mockResolvedValue({
-    data: [],
-    count: 0,
-    skip: 0,
-    limit: 5000,
-  } as never);
+  getJestSpyOn(API, "post").mockResolvedValue(
+    new HTTPResponse(200, metricsInsightsOf([]), {}) as never,
+  );
 
   window.history.replaceState({}, "", "/");
 });

@@ -54804,6 +54804,7 @@
   "This time is in the schedule's timezone: {{timezone}}.": "この時刻はスケジュールのタイムゾーン（{{timezone}}）で表示されています。",
   "This time is in your local timezone: {{timezone}}.": "この時刻はローカルタイムゾーン（{{timezone}}）で表示されています。",
   "This time is in your {{timezone}} timezone.": "この時刻は {{timezone}} のタイムゾーンで表示されています。",
+  "This time range holds too much to count at once. The page shows what was sent since {{time}}.": "この時間範囲にはデータが多すぎて、一度に集計できません。このページには {{time}} 以降に送信されたものが表示されます。",
   "This tool is read with its API key, not from a file.": "このツールはファイルからではなく、API キーで読み取ります。",
   "This tool looks like it may change things": "このツールは何かを変更する可能性があります",
   "This trace": "このトレース",

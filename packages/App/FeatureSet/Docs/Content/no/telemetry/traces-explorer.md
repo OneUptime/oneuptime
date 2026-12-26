@@ -113,7 +113,7 @@ Fanen **Innsikt** oppsummerer forespørslene i et tidsintervall:
 - en helsetabell over tjenestene dine, sortert etter feilrate, slik at tjenestene som trenger oppmerksomhet, kommer først;
 - de siste mislykkede forespørslene, og de tregeste.
 
-Begrens den til bestemte tjenester med nedtrekkslisten ved siden av tidsvelgeren.
+Begrens den til bestemte tjenester med nedtrekkslisten ved siden av tidsvelgeren. Når et tidsintervall inneholder for mye til å telles på én gang, beskriver fanen den nyeste delen og oppgir når den begynner.
 
 ## Finn og rett trege og feilende operasjoner med KI
 

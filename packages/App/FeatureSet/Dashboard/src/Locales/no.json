@@ -54804,6 +54804,7 @@
   "This time is in the schedule's timezone: {{timezone}}.": "Dette tidspunktet er i tidsplanens tidssone: {{timezone}}.",
   "This time is in your local timezone: {{timezone}}.": "Dette tidspunktet er i din lokale tidssone: {{timezone}}.",
   "This time is in your {{timezone}} timezone.": "This time is in your {{timezone}} timezone.",
+  "This time range holds too much to count at once. The page shows what was sent since {{time}}.": "Dette tidsintervallet inneholder for mye til å telles på én gang. Siden viser det som er sendt siden {{time}}.",
   "This tool is read with its API key, not from a file.": "Dette verktøyet leses med API-nøkkelen sin, ikke fra en fil.",
   "This tool looks like it may change things": "Dette verktøyet ser ut til å kunne endre ting",
   "This trace": "This trace",

@@ -44,7 +44,6 @@ import MetricsAIInsightView from "../../../App/FeatureSet/Dashboard/src/Pages/Me
 import MetricsAILogs from "../../../App/FeatureSet/Dashboard/src/Pages/Metrics/AI/Logs";
 import MetricsAISettings from "../../../App/FeatureSet/Dashboard/src/Pages/Metrics/AI/Settings";
 import MetricsInsightsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Metrics/List";
-import Metric from "Common/Models/AnalyticsModels/Metric";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import AutoRemediationRule from "Common/Models/DatabaseModels/AutoRemediationRule";
@@ -79,7 +78,7 @@ import {
 import { answerCodeRepositoryChoices } from "../../SuiteHelpers/CodeRepositoryChoiceAnswers";
 import {
   insightsMetricTypes,
-  insightsMetrics,
+  insightsSentMetrics,
   insightsServices,
 } from "./MetricsInsights";
 
@@ -103,8 +102,6 @@ const SERVICES = Object.values(SERVICE_IDS).map((id) => {
 const fixture = {
   apiRequests: [],
   modelListRequests: [],
-  // The Insights tab's reads of metric points.
-  analyticsListRequests: [],
   fixRequests: [],
   // The project switches the AI settings saved.
   switchSaves: [],
@@ -171,6 +168,19 @@ async function handleApi(method, options) {
 
   if (url.includes("/ai-insight/triage-run")) {
     return ok({ run: null, events: [] });
+  }
+
+  // The Insights tab: the metrics that each service sent in the range.
+  if (url.includes("/telemetry/metrics/insights")) {
+    if (failures.has("metrics")) {
+      fail(500, "The metrics could not be read.");
+    }
+    return ok({
+      isWholeRange: true,
+      services: insightsSentMetrics(PROJECT_ID).filter((sent) => {
+        return !body.serviceIds || body.serviceIds.includes(sent.serviceId);
+      }),
+    });
   }
 
   /*
@@ -321,37 +331,7 @@ ModelAPI.updateById = async (options) => {
   return ok({});
 };
 
-AnalyticsModelAPI.getList = async (options) => {
-  fixture.analyticsListRequests.push({
-    modelName: new options.modelType().tableName,
-    query: serialize(options.query),
-    limit: options.limit,
-  });
-
-  if (options.modelType === Metric) {
-    if (failures.has("metrics")) {
-      fail(500, "The metrics could not be read.");
-    }
-
-    // The services the page is scoped to, when it is.
-    const scoped =
-      options.query &&
-      options.query.primaryEntityId &&
-      Array.isArray(options.query.primaryEntityId.values)
-        ? options.query.primaryEntityId.values.map((id) => id.toString())
-        : null;
-    const points = insightsMetrics(PROJECT_ID, NOW).filter((point) => {
-      return !scoped || scoped.includes(point.primaryEntityId.toString());
-    });
-
-    return {
-      data: points.slice(0, options.limit),
-      count: points.length,
-      skip: 0,
-      limit: options.limit,
-    };
-  }
-
+AnalyticsModelAPI.getList = async () => {
   return { data: [], count: 0, skip: 0, limit: 10 };
 };
 AnalyticsModelAPI.count = async () => 0;

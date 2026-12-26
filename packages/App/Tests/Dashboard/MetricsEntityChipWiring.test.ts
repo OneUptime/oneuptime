@@ -286,9 +286,7 @@ describe("MetricsDashboard scope picker names carried entities (#10764)", () => 
     );
   });
 
-  test("the scope query still filters by the selected ids", () => {
-    expect(METRICS_DASHBOARD).toContain(
-      "primaryEntityId: new Includes(selectedServiceIds)",
-    );
+  test("the server is asked for the selected ids", () => {
+    expect(METRICS_DASHBOARD).toContain("serviceIds: selectedServiceIds,");
   });
 });

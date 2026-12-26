@@ -21,6 +21,7 @@ mod drop_filter_estimate;
 mod error_patterns;
 mod exception_ai;
 mod hashed_addresses;
+mod insights;
 mod logql_counts;
 mod logql_levels;
 mod logs_context;
