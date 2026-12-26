@@ -2,6 +2,8 @@ import PageComponentProps from "../../PageComponentProps";
 import { NETWORK_DEVICE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/NetworkDeviceMetricDescriptions";
 import TransceiverHealthCard from "../../../Components/NetworkDevice/TransceiverHealthCard";
 import FibreChannelPortsCard from "../../../Components/NetworkDevice/FibreChannelPortsCard";
+import { isUnknownInterface } from "../../../Components/NetworkDevice/InterfaceAttentionUtil";
+import OneUptimeDate from "Common/Types/Date";
 import SnmpFibreChannelUtil from "Common/Types/Monitor/SnmpMonitor/SnmpFibreChannel";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
@@ -199,6 +201,26 @@ const NetworkDeviceInterfaces: FunctionComponent<
   const getInterfaceStatusElement: GetInterfaceStatusElementFunction = (
     item: NetworkInterface,
   ): ReactElement => {
+    if (isUnknownInterface(item)) {
+      return (
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="inline-block w-2 h-2 rounded-full bg-gray-300" />
+            <span className="text-sm font-medium text-gray-500">
+              {translator.translateText("Unknown")}
+            </span>
+          </div>
+          {item.lastSeenAt && (
+            <div className="mt-0.5 text-xs text-gray-500">
+              {translator.translateTemplate("Last seen {{time}}", {
+                time: OneUptimeDate.fromNow(item.lastSeenAt),
+              })}
+            </div>
+          )}
+        </div>
+      );
+    }
+
     const isAdminUp: boolean = Boolean(item.isAdministrativelyUp);
     const isOperUp: boolean = Boolean(item.isOperationallyUp);
 
@@ -426,6 +448,7 @@ const NetworkDeviceInterfaces: FunctionComponent<
           alias: true,
           fibreChannelPortType: true,
           downReason: true,
+          lastSeenAt: true,
         }}
         columns={[
           {
