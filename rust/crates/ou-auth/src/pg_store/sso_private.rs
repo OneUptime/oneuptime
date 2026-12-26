@@ -1041,10 +1041,31 @@ impl PgIdentityStore {
             .map_err(failed)?
             .ok_or_else(|| AuthError::NotFound("Resource not found.".to_string()))?;
         let session = private_session_of(kind, &row, refresh_token).map_err(failed)?;
+        self.keep_private_sign_in(kind, resource, user).await;
         if let (PrivateResourceKind::StatusPage, Some(id)) = (kind, id_of(&session.id)) {
             self.record_sign_in(SessionKind::StatusPageReader, id).await;
         }
         Ok(session)
+    }
+
+    /// Writes when a private user last signed in: their list tells by it who has signed up from
+    /// who was only invited. The sign-in goes on without it (`recordSuccessfulSignIn`).
+    async fn keep_private_sign_in(&self, kind: PrivateResourceKind, resource: Uuid, user: Uuid) {
+        let tables = private_tables(kind);
+        let sql = format!(
+            r#"UPDATE "{users}" SET "lastActive" = now()
+               WHERE "_id" = $1 AND "{owner}" = $2 AND "deletedAt" IS NULL"#,
+            users = tables.users,
+            owner = tables.owner,
+        );
+        let written = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(user)
+            .bind(resource)
+            .execute(&self.pool)
+            .await;
+        if let Err(error) = written {
+            tracing::warn!(%error, "Could not write when {} {user} signed in.", tables.users);
+        }
     }
 
     pub(super) async fn pg_find_live_private_session(
