@@ -4,13 +4,16 @@
 //!
 //! A store is Data Security's record, read here as OneUptime: what is handed back is a name, a
 //! kind, who reads it and how the last collection went, never its findings or its connection
-//! string. A caller whose reads are narrowed sees the stores holding a table they may read.
+//! string. A caller whose reads are narrowed sees the stores they reach
+//! ([`DatabaseReach`]), in each of these lists.
 
 use crate::data_observability::collection::{BIGQUERY_DATASET_KIND, OBJECT_STORE_KINDS};
 use crate::data_observability::database_agent_state::{
     agent_state_for_store, read_agents_by_server,
 };
-use crate::data_observability::read_scope::{any_of, db, iso, query, table, ReadScope};
+use crate::data_observability::read_scope::{
+    any_of, db, iso, query, table, DatabaseReach, ReadScope,
+};
 use crate::data_observability::skipped_tables::skipped_tables_for_page;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
@@ -346,14 +349,7 @@ pub async fn store_summaries(
             json!({ "_type": "LessThanOrEqual", "value": iso(now - Duration::seconds(1)) }),
         ),
     ]);
-    let holding = async {
-        if scope.is_whole_project() {
-            return Ok(None);
-        }
-        count_tables_by_store(service, scope, &ids, Map::new())
-            .await
-            .map(Some)
-    };
+    let databases = scope.databases(service);
     let agents = async {
         read_agents_by_server(pool, project_id, &servers, now)
             .await
@@ -362,7 +358,7 @@ pub async fn store_summaries(
     let alerts = async { Ok(alert_monitor_count_by_store(pool, project_id).await) };
     let (late_by_store, readable_stores, agents, alerts_by_store) = tokio::try_join!(
         count_tables_by_store(service, scope, &ids, late),
-        holding,
+        databases.readable(&ids),
         agents,
         alerts,
     )?;
@@ -371,7 +367,7 @@ pub async fn store_summaries(
         .filter(|store| {
             readable_stores
                 .as_ref()
-                .is_none_or(|readable| readable.contains_key(&store.id))
+                .is_none_or(|readable| readable.contains(&store.id))
         })
         .map(|store| {
             let collector = store.way_in.collector();
@@ -432,8 +428,35 @@ pub(crate) fn text_or_none(value: Option<&str>) -> Option<&str> {
     value.filter(|text| !text.is_empty())
 }
 
-/// The buckets of the project, with the paths of each that are watched (`storage-paths`).
-pub async fn storage_paths(pool: &PgPool, project_id: Uuid) -> Result<Vec<Value>, sqlx::Error> {
+/// Of what each store says, what the stores the caller reads say.
+async fn of_readable_stores<T>(
+    databases: &DatabaseReach<'_>,
+    said: Vec<(Uuid, T)>,
+) -> Result<Vec<T>, DbError> {
+    let ids: Vec<Uuid> = said.iter().map(|(id, _)| *id).collect();
+    let readable = databases.readable(&ids).await?;
+    Ok(said
+        .into_iter()
+        .filter(|(id, _)| readable.as_ref().is_none_or(|ids| ids.contains(id)))
+        .map(|(_, said)| said)
+        .collect())
+}
+
+/// The buckets of the project the caller reads, with the paths of each that are watched
+/// (`storage-paths`).
+pub async fn storage_paths(
+    pool: &PgPool,
+    project_id: Uuid,
+    databases: &DatabaseReach<'_>,
+) -> Result<Vec<Value>, DbError> {
+    let buckets = read_storage_paths(pool, project_id).await.map_err(db)?;
+    of_readable_stores(databases, buckets).await
+}
+
+async fn read_storage_paths(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<(Uuid, Value)>, sqlx::Error> {
     let kinds: Vec<String> = OBJECT_STORE_KINDS.iter().map(|k| k.to_string()).collect();
     let rows = sqlx::query(
         r#"SELECT "_id", "name", "kind", "watchedPaths", "tableHealthStatus",
@@ -452,8 +475,9 @@ pub async fn storage_paths(pool: &PgPool, project_id: Uuid) -> Result<Vec<Value>
     rows.iter()
         .map(|row| {
             let text = |column: &str| row.try_get::<Option<String>, _>(column);
-            Ok(json!({
-                "dataStoreId": row.try_get::<Uuid, _>("_id")?.to_string(),
+            let id: Uuid = row.try_get("_id")?;
+            let bucket = json!({
+                "dataStoreId": id.to_string(),
                 "name": text("name")?.unwrap_or_default(),
                 "kind": text("kind")?.unwrap_or_default(),
                 "watchedPaths": text("watchedPaths")?.unwrap_or_default(),
@@ -462,7 +486,8 @@ pub async fn storage_paths(pool: &PgPool, project_id: Uuid) -> Result<Vec<Value>
                 "collectedAt": row
                     .try_get::<Option<DateTime<Utc>>, _>("tableHealthCollectedAt")?
                     .map(iso),
-            }))
+            });
+            Ok((id, bucket))
         })
         .collect()
 }
@@ -547,11 +572,27 @@ pub(crate) fn compare_names(a: &str, b: &str) -> Ordering {
 
 /// The databases the project knows of that nobody has connected, and those someone removed from
 /// Data Observability: Data Security keeps them, with their connection, and they are offered
-/// again, wherever Data Security found them (`DataSourceSuggestions.read`).
+/// again, wherever Data Security found them (`DataSourceSuggestions.read`). Those the caller reads.
 pub async fn source_suggestions(
     pool: &PgPool,
     project_id: Uuid,
-) -> Result<Vec<Value>, sqlx::Error> {
+    databases: &DatabaseReach<'_>,
+) -> Result<Vec<Value>, DbError> {
+    let known = read_suggestions(pool, project_id).await.map_err(db)?;
+    let mut suggestions = of_readable_stores(databases, known).await?;
+    suggestions.sort_by(|(a, _), (b, _)| compare_names(a, b));
+    suggestions.truncate(MAX_SUGGESTIONS);
+    Ok(suggestions
+        .into_iter()
+        .map(|(_, suggestion)| suggestion)
+        .collect())
+}
+
+/// Each database to suggest, with its name.
+async fn read_suggestions(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<(Uuid, (String, Value))>, sqlx::Error> {
     let discoveries: Vec<String> = ORIGIN_OF_DISCOVERY
         .iter()
         .map(|(discovery, _)| (*discovery).to_string())
@@ -590,7 +631,7 @@ pub async fn source_suggestions(
     .bind(MAX_STORES_READ)
     .fetch_all(pool)
     .await?;
-    let mut suggestions: Vec<(String, Value)> = Vec::new();
+    let mut suggestions: Vec<(Uuid, (String, Value))> = Vec::new();
     for row in &rows {
         let way_in = WayIn::from_row(row)?;
         let is_removed: bool = row.try_get("isRemoved")?;
@@ -601,7 +642,8 @@ pub async fn source_suggestions(
             continue;
         }
         let text = |column: &str| row.try_get::<Option<String>, _>(column);
-        let id = row.try_get::<Uuid, _>("_id")?.to_string();
+        let store: Uuid = row.try_get("_id")?;
+        let id = store.to_string();
         let name = text("name")?.unwrap_or_default();
         let store_key = text("storeKey")?.unwrap_or_default();
         let discovered_from = text("discoveredFrom")?.unwrap_or_default();
@@ -638,14 +680,9 @@ pub async fn source_suggestions(
                 text_or_none(server_database.as_deref()).or(traced_database),
             ),
         });
-        suggestions.push((name, suggestion));
+        suggestions.push((store, (name, suggestion)));
     }
-    suggestions.sort_by(|(a, _), (b, _)| compare_names(a, b));
-    suggestions.truncate(MAX_SUGGESTIONS);
-    Ok(suggestions
-        .into_iter()
-        .map(|(_, suggestion)| suggestion)
-        .collect())
+    Ok(suggestions)
 }
 
 #[cfg(test)]

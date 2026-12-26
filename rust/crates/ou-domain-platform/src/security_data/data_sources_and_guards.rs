@@ -340,7 +340,7 @@ const DATA_OBSERVABILITY_READ: &[&str] = &[
 ];
 
 /// `DATA_OBSERVABILITY_OPERATE_PERMISSIONS`.
-const DATA_OBSERVABILITY_OPERATE: &[&str] = &[
+pub(crate) const DATA_OBSERVABILITY_OPERATE: &[&str] = &[
     "ProjectOwner",
     "ProjectAdmin",
     "ProjectMember",
