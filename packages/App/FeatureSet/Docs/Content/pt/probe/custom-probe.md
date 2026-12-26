@@ -734,7 +734,7 @@ Quando o ID é de uma sonda e a chave não é a dela, a página da sonda também
 :::
 
 :::details A sonda iniciou enquanto o OneUptime não podia ser alcançado
-Ela continua tentando e se conecta assim que o OneUptime responde: 30 segundos depois da primeira falha, depois o dobro do tempo depois de cada uma, até a cada 5 minutos. Cada falha é registrada com o que deu errado e quando a sonda tenta de novo, começando com `Failed to register probe`. Até ela se conectar, `/status/ready` responde que ela ainda não está registrada.
+Ela continua tentando e se conecta assim que o OneUptime responde: 30 segundos depois da primeira falha, depois cerca de uma vez por minuto. Cada falha é registrada com o que deu errado e quando a sonda tenta de novo, começando com `Failed to register probe`. Até ela se conectar, `/status/ready` responde que ela ainda não está registrada.
 :::
 
 :::details A sonda aparece como Desconectado depois que o host dela reiniciou

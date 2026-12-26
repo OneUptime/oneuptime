@@ -2,17 +2,21 @@
 //!
 //! Only the time in which OneUptime was receiving counts (`ReceivingSilence`, #2825, #14208).
 //! While that cannot be read, nobody knows how long it was silent for OneUptime: the check is
-//! unread, so it opens and resolves nothing, and the next one is judged (#17766).
+//! unread, so it opens and resolves nothing, and the next one is judged (#17766). So it is after an
+//! outage of OneUptime, until whoever reports had the time to come back (#18698).
 
 use super::*;
-use crate::receiving_coverage::ReceivingSilence;
+use crate::receiving_coverage::{ComesBack, ReceivingSilence};
 
 const UNREAD: &str =
     "It could not be read when OneUptime itself was not receiving, so this silence \
      was not judged.";
+const MAY_STILL_COME: &str =
+    "OneUptime itself was not receiving until a short while ago, and the next report may still \
+     come, so this silence was not judged.";
 
-fn unread_silence() -> CheckJudgement {
-    CheckJudgement::unread(UNREAD.to_string())
+fn not_judged(why: &str) -> CheckJudgement {
+    CheckJudgement::unread(why.to_string())
 }
 
 /// What a monitor waits for, as a finding names it.
@@ -48,20 +52,27 @@ impl Awaited {
             return None.into();
         };
         let checked_at = date_at(response.get("checkedAt")).unwrap_or(ctx.monitor.now);
-        let coverage = ctx.receiving_coverage;
-        let silence = ReceivingSilence::measure(coverage, received_at, checked_at, minutes).await;
-        let Ok(silence) = silence else {
-            return unread_silence();
+        let silence = ReceivingSilence::measure(
+            ctx.receiving_coverage,
+            received_at,
+            checked_at,
+            minutes,
+            ComesBack::AtItsOwnTimes,
+        );
+        let Ok(silence) = silence.await else {
+            return not_judged(UNREAD);
+        };
+        let Some(is_silent) = silence.is_silent(|receiving| receiving as f64 > minutes) else {
+            return not_judged(MAY_STILL_COME);
         };
         let Self { one, many, .. } = self;
         let window = js_number(minutes);
         let last_received = ReceivingSilence::describe(&silence, "received", many);
-        let receiving = silence.receiving_minutes as f64;
         let finding = match text_of(filter, "filterType") {
-            filter_type::RECEIVED_IN_MINUTES if receiving <= minutes => Some(format!(
+            filter_type::RECEIVED_IN_MINUTES if !is_silent => Some(format!(
                 "{one} received in {window} minutes. {last_received}"
             )),
-            filter_type::NOT_RECEIVED_IN_MINUTES if receiving > minutes => Some(format!(
+            filter_type::NOT_RECEIVED_IN_MINUTES if is_silent => Some(format!(
                 "{one} not received in {window} minutes. {last_received}"
             )),
             _ => None,
@@ -85,13 +96,22 @@ pub(super) async fn judge_whether_server_reports(
             .filter(|minutes| *minutes > 0.0)
             .unwrap_or(3.0);
         let checked_at = date_at(response.get("timeNow")).unwrap_or(ctx.monitor.now);
-        let coverage = ctx.receiving_coverage;
-        let silence =
-            ReceivingSilence::measure(coverage, received_at, checked_at, offline_minutes).await;
-        let Ok(silence) = silence else {
-            return unread_silence();
+        let agent_release = response.get("agentVersion").and_then(Value::as_str);
+        let silence = ReceivingSilence::measure(
+            ctx.receiving_coverage,
+            received_at,
+            checked_at,
+            offline_minutes,
+            ComesBack::of_release(agent_release),
+        );
+        let Ok(silence) = silence.await else {
+            return not_judged(UNREAD);
         };
-        is_online = (silence.receiving_minutes as f64) < offline_minutes;
+        let is_too_long = |receiving: i64| receiving as f64 >= offline_minutes;
+        let Some(is_silent) = silence.is_silent(is_too_long) else {
+            return not_judged(MAY_STILL_COME);
+        };
+        is_online = !is_silent;
     }
     let is_online = Value::Bool(is_online);
     let filter_type = text_of(filter, "filterType");

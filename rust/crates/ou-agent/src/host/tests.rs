@@ -289,8 +289,12 @@ fn backoff_and_key_retry_schedules_are_bounded() {
         Duration::from_secs(10)
     );
     assert_eq!(
-        next_key_verification_retry(Some(Duration::from_secs(200))),
-        Duration::from_secs(300)
+        next_key_verification_retry(Some(Duration::from_secs(40))),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        next_key_verification_retry(Some(Duration::from_secs(60))),
+        Duration::from_secs(60)
     );
 
     let now = Utc::now();
@@ -301,13 +305,50 @@ fn backoff_and_key_retry_schedules_are_bounded() {
         Some(Duration::from_secs(12)),
         now,
     );
-    assert!(d_transient >= Duration::from_secs(12) && d_transient <= Duration::from_secs(300));
+    assert!(d_transient >= Duration::from_secs(12) && d_transient <= Duration::from_secs(15));
     assert!(b.should_skip(now + chrono::Duration::seconds(1)));
 
     let d_client = b.record_failure(Some(StatusCode::UNAUTHORIZED), None, now);
     assert!(d_client >= Duration::from_secs(30) && d_client <= Duration::from_secs(1800));
     b.record_success();
     assert!(!b.should_skip(now));
+}
+
+/// While OneUptime is away the agent asks again within its longest pause, however long that takes
+/// and whatever a proxy in between answers, and not at the same moment as all the others (#18698).
+#[test]
+fn the_pause_while_oneuptime_is_away_stays_short() {
+    let now = Utc::now();
+    for (status, asked) in [
+        (None, None),
+        (Some(StatusCode::BAD_GATEWAY), None),
+        (Some(StatusCode::SERVICE_UNAVAILABLE), Some(3_600)),
+        (Some(StatusCode::TOO_MANY_REQUESTS), Some(300)),
+        (Some(StatusCode::NOT_FOUND), None),
+    ] {
+        let mut backoff = IngestBackoff::default();
+        let asked = asked.map(Duration::from_secs);
+        let pauses: Vec<Duration> = (0..200)
+            .map(|_| backoff.record_failure(status, asked, now))
+            .collect();
+        let grown = &pauses[2..];
+        assert!(
+            grown
+                .iter()
+                .all(|pause| (Duration::from_secs(48)..=LONGEST_PAUSE).contains(pause)),
+            "{status:?}: {grown:?}"
+        );
+        let moments: HashSet<Duration> = grown.iter().copied().collect();
+        assert!(moments.len() > 20, "{status:?}: {grown:?}");
+    }
+
+    // What OneUptime itself refuses is asked less and less often.
+    let mut backoff = IngestBackoff::default();
+    let mut pause = Duration::ZERO;
+    for _ in 0..10 {
+        pause = backoff.record_failure(Some(StatusCode::BAD_REQUEST), None, now);
+    }
+    assert!(pause >= Duration::from_secs(1_440), "{pause:?}");
 }
 
 #[tokio::test]
@@ -1015,8 +1056,10 @@ async fn transient_verification_failure_honors_retry_after_and_stops_on_shutdown
     .await?;
     tx.send(true)?;
     tokio::time::timeout(Duration::from_secs(10), run).await???;
-    // Retry-After (15 s) outweighs the first 5 s backoff step.
-    assert!(logs.text()?.contains("wait_secs=15"));
+    // Retry-After (15 s and up to a fifth more) outweighs the first 5 s backoff step.
+    let said = logs.text()?;
+    let waited = |seconds: u64| said.contains(&format!("wait_secs={seconds}"));
+    assert!((15..=18).any(waited), "{said}");
     assert_eq!(state.lock().verify_versions.len(), 1);
     Ok(())
 }

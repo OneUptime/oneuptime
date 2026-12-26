@@ -144,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-Beim Start prüft der Agent den geheimen Schlüssel bei OneUptime und sendet sofort seinen ersten Bericht. Solange er OneUptime nicht erreicht, versucht er es weiter: nach 5 Sekunden erneut, dann jeweils doppelt so lange, bis zu alle 5 Minuten.
+Beim Start prüft der Agent den geheimen Schlüssel bei OneUptime und sendet sofort seinen ersten Bericht. Solange er OneUptime nicht erreicht, versucht er es weiter: nach 5 Sekunden erneut, dann jeweils doppelt so lange, bis zu etwa einmal pro Minute.
 
 ### Prüfen, ob er meldet
 

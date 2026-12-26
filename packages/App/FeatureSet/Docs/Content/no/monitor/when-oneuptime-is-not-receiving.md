@@ -17,6 +17,13 @@ flowchart TB
     grace --> again["Mottar"]
 ```
 
+Noen bruker lengre tid enn disse 2 minuttene på å rapportere igjen, så OneUptime venter på dem før de regnes som tause:
+
+- En infrastrukturagent fra en versjon før 18.8.0 kan ta en pause på 5 minutter før den prøver igjen. Serveren dens regnes som offline tidligst 6 minutter etter at OneUptime mottar igjen. Det samme gjelder en sonde fra en slik versjon som ble startet under hullet.
+- En cron-jobb, eller noe annet som sender etter en tidsplan, sender ingenting to ganger. Det som ble sendt under hullet, er tapt, og det neste kommer når det er tid for det. Monitorer for innkommende forespørsler og innkommende e-post venter på det like lenge til som det ikke hadde kommet noe da OneUptime var tilbake, men ikke lenger enn minuttene i kriteriene sine, og høyst en time.
+
+Det som allerede hadde vært taust for lenge før hullet, ventes det ikke på.
+
 En omstart som tar under 90 sekunder, er ikke et hull: collectorer sender på nytt det de ikke fikk levert.
 
 ## Hva som endres i den tiden

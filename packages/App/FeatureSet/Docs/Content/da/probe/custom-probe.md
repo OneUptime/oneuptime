@@ -734,7 +734,7 @@ Når ID'et er en sondes, og nøglen ikke er dens nøgle, siger sondens side det 
 :::
 
 :::details Sonden startede, mens OneUptime ikke kunne nås
-Den bliver ved med at prøve og forbinder, så snart OneUptime svarer: 30 sekunder efter den første fejl, derefter dobbelt så længe efter hver fejl, op til hvert 5. minut. Hver fejl logges med, hvad der gik galt, og hvornår sonden prøver igen, og begynder med `Failed to register probe`. Indtil den forbinder, svarer `/status/ready`, at den ikke er registreret endnu.
+Den bliver ved med at prøve og forbinder, så snart OneUptime svarer: 30 sekunder efter den første fejl, derefter cirka en gang i minuttet. Hver fejl logges med, hvad der gik galt, og hvornår sonden prøver igen, og begynder med `Failed to register probe`. Indtil den forbinder, svarer `/status/ready`, at den ikke er registreret endnu.
 :::
 
 :::details Sonden er Afbrudt, efter at dens vært genstartede

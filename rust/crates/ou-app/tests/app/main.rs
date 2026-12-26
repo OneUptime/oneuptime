@@ -4,6 +4,7 @@
 
 mod activation_milestones_pg_ch;
 mod admin;
+mod after_an_outage;
 mod ai_agents;
 mod ai_record_actions;
 mod ai_startup_and_seat_limits;
