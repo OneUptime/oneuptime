@@ -89,6 +89,7 @@ fn compiled_options(
         fingerprint_key: "fp-key-123456".to_string(),
         find_names_and_addresses: false,
         places: ScanPlaces::default(),
+        password_fields: Vec::new(),
         shadow_data_types: vec![ShadowDraft {
             key: "shadow:draft1".to_string(),
             definition: CustomDataTypeDefinition {
@@ -531,9 +532,221 @@ async fn a_scan_goes_on_with_the_tables_that_the_last_one_left() -> TestResult {
     Ok(())
 }
 
+/// A password as it should be kept.
+const HASHED: &str = "0123456789abcdef0123456789abcdef";
+
+/// One more scan of a PostgreSQL whose tables each have a column `password`, with what it holds;
+/// a table without it cannot be read. The columns that are known to hold passwords after it.
+async fn password_columns(
+    tables: &[(&'static str, Option<&'static str>)],
+    options: &mut CompiledScanOptions,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let tables = tables.to_vec();
+    let server = fakes::postgres(Arc::new(move |statement: &str| {
+        let text = |name: &str| FakeColumn::pg(name, 25);
+        if statement.contains("FROM information_schema.tables") {
+            let rows = FakeColumn::pg("estimated_rows", 20);
+            let columns = vec![text("table_schema"), text("table_name"), rows];
+            let table = |name| vec![bytes_cell("public"), bytes_cell(name), bytes_cell("1")];
+            return Answer::Rows(
+                columns,
+                tables.iter().map(|(name, _)| table(name)).collect(),
+            );
+        }
+        if statement.contains("FROM information_schema.columns") {
+            let column = vec![bytes_cell("password"), bytes_cell("text")];
+            return Answer::Rows(vec![text("column_name"), text("data_type")], vec![column]);
+        }
+        let read = tables
+            .iter()
+            .find(|(name, _)| statement.contains(&format!("FROM \"public\".\"{name}\"")));
+        match read {
+            Some((_, Some(password))) => {
+                Answer::Rows(vec![text("c0")], vec![vec![bytes_cell(password)]])
+            }
+            Some(_) => Answer::Error("42501".to_string(), "permission denied".to_string()),
+            None => Answer::Done,
+        }
+    }))
+    .await?;
+    let port = server.addr.port();
+    let url = format!("postgres://reader:pgsecret@127.0.0.1:{port}/app");
+    let scan = sample_database("postgresql", &url, options).await?;
+    Ok(known_after(scan, options))
+}
+
+/// The fields that are known to hold passwords after a scan, for `options` to begin the next with.
+fn known_after(scan: ContentScanResult, options: &mut CompiledScanOptions) -> Vec<String> {
+    options.places = ScanPlaces::read(scan.next_state.as_ref());
+    options.password_fields = scan.plaintext_password_fields;
+    options.password_fields.sort_unstable();
+    options.password_fields.clone()
+}
+
+#[tokio::test]
+async fn passwords_count_until_their_table_is_read_without_them() -> TestResult {
+    let mut tables = [
+        ("a", Some("sunflower 7")),
+        ("b", Some(HASHED)),
+        ("c", Some("tulip 8")),
+    ];
+    // A scan has bytes for one of the three.
+    let mut options = compiled_options(10, 10, 5, Vec::new(), 60);
+    for known in [
+        &["public.a.password"][..],
+        // The table with them is left to a later scan.
+        &["public.a.password"][..],
+        &["public.a.password", "public.c.password"][..],
+    ] {
+        assert_eq!(password_columns(&tables, &mut options).await?, known);
+    }
+    // They are hashed, and the scan that comes to their table sees it.
+    tables[0].1 = Some(HASHED);
+    let left = ["public.c.password"];
+    assert_eq!(password_columns(&tables, &mut options).await?, left);
+
+    // No room, a limit on the tables, a table that cannot be read, and no time.
+    let denied = [tables[0], tables[1], ("c", None)];
+    for (tables, max_tables, max_bytes, seconds) in [
+        (&tables, 10, 0, 60),
+        (&tables, 1, 1_000, 60),
+        (&denied, 10, 1_000, 60),
+        (&tables, 10, 1_000, -1),
+    ] {
+        options.limits.max_tables = max_tables;
+        options.limits.max_bytes_total = max_bytes;
+        options.deadline = Utc::now() + ChronoDuration::seconds(seconds);
+        assert_eq!(password_columns(tables, &mut options).await?, left);
+    }
+
+    // It is read without them, is gone, or is left out by the exclusions.
+    options.deadline = Utc::now() + ChronoDuration::minutes(1);
+    let hashed = [tables[0], tables[1], ("c", Some(HASHED))];
+    for (tables, line, max_bytes) in [
+        (&hashed[..], "", 1_000),
+        (&tables[..2], "", 1_000),
+        (&denied[..], "public.c", 1_000),
+        (&tables[..], "c.password", 0),
+    ] {
+        options.password_fields = left.map(ToString::to_string).to_vec();
+        options.exclusions = vec![line.to_string()];
+        options.limits.max_bytes_total = max_bytes;
+        let known = password_columns(tables, &mut options).await?;
+        assert!(known.is_empty(), "{known:?} without {line:?}");
+    }
+    Ok(())
+}
+
 // ============================================================================
 // 2. Search Sampler (`search_sampler.rs`) & Data Security Work Parsing (`data_security.rs`)
 // ============================================================================
+
+/// The name and the status of an index, and the password in its one document. The cluster fails to
+/// read an index without it.
+type Index = (&'static str, &'static str, Option<&'static str>);
+
+/// One more scan of a cluster, which answers with `streams` when it is asked for its data streams.
+/// The fields that are known to hold passwords after it.
+async fn password_fields(
+    indices: &[Index],
+    streams: StatusCode,
+    options: &mut CompiledScanOptions,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let listed = indices.iter().map(|(name, status, _)| {
+        let documents = (*status == "open").then_some(1);
+        json!({ "index": name, "status": status, "docs.count": documents })
+    });
+    let listed = Value::Array(listed.collect()).to_string();
+    let indices = indices.to_vec();
+    let read = move |AxumPath(index): AxumPath<String>| {
+        let held = indices.iter().find(|(name, ..)| *name == index);
+        let password = held.and_then(|(_, _, password)| *password);
+        let hit = json!({ "_source": { "password": password } });
+        let answer = match password {
+            Some(_) => (StatusCode::OK, json!({ "hits": { "hits": [hit] } })),
+            None => (StatusCode::BAD_GATEWAY, json!({ "error": "no shard" })),
+        };
+        async move { (answer.0, answer.1.to_string()) }
+    };
+    let app = Router::new()
+        .route("/", get(|| async { "{}" }))
+        .route("/_cat/indices", get(move || async move { listed }))
+        .route("/_data_stream", get(move || async move { streams }))
+        .route("/{index}/_search", get(read));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let cluster = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let cas = TrustedCas::default();
+    let scan = sample_search_store("Elasticsearch", &cluster, options, &cas).await?;
+    server.abort();
+    let known = ou_testkit::ScanWarnings::read()?;
+    assert!(known.unknown(&scan.warnings).is_empty(), "{scan:?}");
+    Ok(known_after(scan, options))
+}
+
+#[tokio::test]
+async fn passwords_count_until_their_index_is_read_without_them() -> TestResult {
+    const NONE: StatusCode = StatusCode::NOT_FOUND;
+    let mut indices = [
+        ("accounts", "open", Some("sunflower 7")),
+        ("billing", "open", Some(HASHED)),
+        ("customers", "open", Some("tulip 8")),
+    ];
+    // A scan has bytes for one of the three.
+    let mut options = compiled_options(10, 10, 5, Vec::new(), 60);
+    for known in [
+        &["accounts › password"][..],
+        // The index with them is left to a later scan.
+        &["accounts › password"][..],
+        &["accounts › password", "customers › password"][..],
+    ] {
+        assert_eq!(password_fields(&indices, NONE, &mut options).await?, known);
+    }
+    // They are hashed, and the scan that comes to their index sees it.
+    indices[0].2 = Some(HASHED);
+    let left = ["customers › password"];
+    assert_eq!(password_fields(&indices, NONE, &mut options).await?, left);
+
+    // No room, a limit on the indices, and one that cannot be read or was closed.
+    let denied = [indices[0], indices[1], ("customers", "open", None)];
+    let closed = [indices[0], indices[1], ("customers", "close", None)];
+    for (indices, max_tables, max_bytes) in [
+        (&indices, 10, 0),
+        (&indices, 1, 100_000),
+        (&denied, 10, 100_000),
+        (&closed, 10, 100_000),
+    ] {
+        options.limits.max_tables = max_tables;
+        options.limits.max_bytes_total = max_bytes;
+        assert_eq!(password_fields(indices, NONE, &mut options).await?, left);
+    }
+
+    // It is read without them, is gone, or is left out by the exclusions.
+    let hashed = [indices[0], indices[1], ("customers", "open", Some(HASHED))];
+    for (indices, line, max_bytes) in [
+        (&hashed[..], "", 100_000),
+        (&indices[..2], "", 100_000),
+        (&denied[..], "cust*", 100_000),
+        (&indices[..], "customers.password", 0),
+    ] {
+        options.password_fields = left.map(ToString::to_string).to_vec();
+        options.exclusions = vec![line.to_string()];
+        options.limits.max_bytes_total = max_bytes;
+        let known = password_fields(indices, NONE, &mut options).await?;
+        assert!(known.is_empty(), "{known:?} without {line:?}");
+    }
+
+    // A data stream is there while the cluster cannot say which it has.
+    options.exclusions.clear();
+    options.limits.max_bytes_total = 100_000;
+    options.password_fields = vec!["app-logs › password".to_string()];
+    let busy = password_fields(&indices, StatusCode::SERVICE_UNAVAILABLE, &mut options).await?;
+    assert_eq!(busy, ["app-logs › password", "customers › password"]);
+    assert_eq!(password_fields(&indices, NONE, &mut options).await?, left);
+    Ok(())
+}
 
 /// Reading stops at the limit.
 #[tokio::test]
@@ -668,7 +881,8 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
             { "name": "app-logs", "indices": [{ "index_name": ".ds-app-logs-2026.01.01-000001" }], "timestamp_field": { "name": "ts" } }
         ]
     })));
-    let groups = group_indices(&listed, &streams);
+    let mut groups = group_indices(&listed, &streams);
+    groups.retain(|group| group.is_open);
     assert_eq!(groups.len(), 2);
     assert!(is_search_group_excluded(&groups[0], &["app-*".to_string()]));
     assert!(is_search_field_excluded(
@@ -979,7 +1193,8 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
         "shadowDataTypes": [{ "key": "shadow:k1", "definition": { "pattern": "SH-\\d+" } }],
         "findNamesAndAddresses": true,
         "resumeAt": "users-*",
-        "modelResumeAt": "app-logs"
+        "modelResumeAt": "app-logs",
+        "plaintextPasswordFields": ["users-* › password"]
     });
     let parsed_w = read_probe_store_work(&work_json).ok_or("expected parsed scan work")?;
     assert_eq!(
@@ -989,6 +1204,7 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
             model: Some("app-logs".to_string()),
         }
     );
+    assert_eq!(parsed_w.password_fields, ["users-* › password"]);
     assert_eq!(parsed_w.custom_data_types.len(), 1);
     assert_eq!(parsed_w.shadow_data_types.len(), 1);
     assert!(read_probe_store_work(&json!({

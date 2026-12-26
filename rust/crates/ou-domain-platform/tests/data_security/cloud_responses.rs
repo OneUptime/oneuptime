@@ -1301,6 +1301,7 @@ impl ObjectStoreReader for MockObjReader {
         Ok(ObjectStoreListPage {
             objects: self.objects.clone(),
             next_token: None,
+            archived: Vec::new(),
         })
     }
 

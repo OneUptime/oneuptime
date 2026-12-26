@@ -44,6 +44,9 @@ use ou_data_classifier::ner_model::{
     RecognitionMap, ScanPlaces, ScanTurns, CONTENT_STORE_KEY, DEFAULT_MODEL_DIRECTORY,
     MODEL_DIRECTORY_VARIABLE,
 };
+use ou_data_classifier::password_hashes::{
+    keep_unread_password_fields, MAX_PLAINTEXT_PASSWORD_FIELDS,
+};
 use ou_data_classifier::path_pattern::to_path_pattern;
 use ou_data_classifier::shadow_count::{
     compile_shadow_detectors, is_shadow_key, merge_shadow_counts, ShadowCounts, ShadowDetector,
@@ -120,8 +123,6 @@ const MAX_CONSECUTIVE_FAILURES: usize = 5;
 const MAX_WARNINGS: usize = 50;
 /// Maximum readLog entries kept (`MAX_READ_LOG_ENTRIES`).
 const MAX_READ_LOG_ENTRIES: usize = 200;
-/// Maximum plaintext password fields reported (`MAX_PLAINTEXT_PASSWORD_FIELDS`).
-const MAX_PLAINTEXT_PASSWORD_FIELDS: usize = 50;
 /// Table listing multiplier (`TABLE_LISTING_FACTOR`).
 const TABLE_LISTING_FACTOR: usize = 5;
 /// Maximum listed tables/indices (`MAX_LISTED_TABLES`).
@@ -521,6 +522,9 @@ pub struct DataSecurityProbeStoreWork {
     /// Where the scan goes on (`resumeAt`), and the search for names and addresses
     /// (`modelResumeAt`).
     pub places: ScanPlaces,
+    /// The store's fields that earlier scans found holding passwords as they were typed
+    /// (`plaintextPasswordFields`).
+    pub password_fields: Vec<String>,
     /// Shadow data type drafts to count without creating findings.
     pub shadow_data_types: Vec<ShadowDraft>,
 }
@@ -580,7 +584,8 @@ pub struct ContentScanResult {
     pub warnings: Vec<String>,
     /// MinHash fingerprints by High-confidence dataTypeId.
     pub fingerprints: BTreeMap<String, Vec<u16>>,
-    /// Password-named columns/fields holding non-hashed values.
+    /// The store's password-named columns/fields holding non-hashed values: those this scan found,
+    /// and those that earlier ones found in what it did not read.
     pub plaintext_password_fields: Vec<String>,
     /// Estimated sensitive rows/documents scaled to the store.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -827,6 +832,11 @@ pub fn read_probe_store_work(value: &Value) -> Option<DataSecurityProbeStoreWork
             scan: place("resumeAt"),
             model: place("modelResumeAt"),
         },
+        password_fields: read_strings(
+            item.get("plaintextPasswordFields"),
+            MAX_PLAINTEXT_PASSWORD_FIELDS,
+            500,
+        ),
         shadow_data_types,
     })
 }
@@ -880,7 +890,20 @@ struct CompiledScanOptions {
     exclusions: Vec<String>,
     fingerprint_key: String,
     places: ScanPlaces,
+    password_fields: Vec<String>,
     model: Option<ModelScanContext>,
+}
+
+impl ContentScanResult {
+    /// What is known of a store before a scan reads it, and stays so when the scan cannot.
+    fn before_reading(options: &CompiledScanOptions) -> Self {
+        Self {
+            is_complete: true,
+            next_state: next_state_at(&options.places),
+            plaintext_password_fields: options.password_fields.clone(),
+            ..Self::default()
+        }
+    }
 }
 
 /// Where the next scan goes on, for the server to keep; none when there is nothing left to read.
@@ -983,6 +1006,7 @@ fn build_scan_options(
         exclusions: work.exclusions.clone(),
         fingerprint_key: work.fingerprint_key.clone(),
         places: work.places.clone(),
+        password_fields: work.password_fields.clone(),
         model,
     }
 }

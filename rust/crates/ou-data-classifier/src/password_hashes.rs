@@ -20,6 +20,9 @@ const MAX_HASH_LENGTH: usize = 1_024;
 /// The most values of one field read.
 const MAX_VALUES_PER_FIELD: usize = 1_000;
 
+/// The most password fields kept of a store.
+pub const MAX_PLAINTEXT_PASSWORD_FIELDS: usize = 50;
+
 /// The patterns a hash and its parts are told by, each anchored and bounded.
 struct Patterns {
     bcrypt: Regex,
@@ -518,6 +521,21 @@ pub fn find_plaintext_password_fields(fields: &[CollectedField]) -> Vec<JsString
         .collect()
 }
 
+/// Adds to the password fields that a scan `found` those of the scans before it, `known`, that are
+/// in what this one has not read: the passwords are still in them.
+pub fn keep_unread_password_fields(
+    found: &mut Vec<String>,
+    known: &[String],
+    is_unread: impl Fn(&str) -> bool,
+) {
+    for field in known {
+        if found.len() < MAX_PLAINTEXT_PASSWORD_FIELDS && !found.contains(field) && is_unread(field)
+        {
+            found.push(field.clone());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,5 +652,19 @@ mod tests {
             field("password_hint", &["the flower"]),
         ]);
         assert_eq!(found, ["password"]);
+    }
+
+    #[test]
+    fn password_fields_of_what_a_scan_did_not_read_are_kept() {
+        let fields =
+            |all: &[&str]| -> Vec<String> { all.iter().map(ToString::to_string).collect() };
+        let known = fields(&["users.password", "staff.pin", "users.secret"]);
+        let mut found = fields(&["users.password"]);
+        keep_unread_password_fields(&mut found, &known, |field| field.starts_with("staff."));
+        assert_eq!(found, ["users.password", "staff.pin"]);
+
+        let mut found = fields(&["a"; MAX_PLAINTEXT_PASSWORD_FIELDS]);
+        keep_unread_password_fields(&mut found, &known, |_| true);
+        assert_eq!(found.len(), MAX_PLAINTEXT_PASSWORD_FIELDS);
     }
 }

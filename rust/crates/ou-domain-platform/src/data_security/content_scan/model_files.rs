@@ -357,6 +357,7 @@ mod tests {
             Ok(ObjectStoreListPage {
                 objects: self.objects.iter().map(|(o, _)| o.clone()).collect(),
                 next_token: None,
+                archived: Vec::new(),
             })
         }
 

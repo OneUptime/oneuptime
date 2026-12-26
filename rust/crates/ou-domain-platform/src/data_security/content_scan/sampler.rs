@@ -12,6 +12,7 @@
 //! for every store that has tables ([`sample_tables`]); how one lists and reads them is its own
 //! ([`TableStore`]).
 
+use super::findings::password_fields_of;
 use super::model_files::recognize_fields_async;
 use super::setup::{ScanLimits, ScanSetup};
 use super::sql_server::SqlServerSession;
@@ -29,6 +30,9 @@ use ou_data_classifier::field_collector::CollectedField;
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::ner_model::{get_model_warnings, ScanPlaces, ScanTurns, CONTENT_STORE_KEY};
+use ou_data_classifier::password_hashes::{
+    keep_unread_password_fields, MAX_PLAINTEXT_PASSWORD_FIELDS,
+};
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN};
 use ou_data_classifier::FieldValue;
@@ -50,7 +54,6 @@ const TABLESAMPLE_FACTOR: i64 = 20;
 /// Statements that failed one after another before the scan gives up.
 const MAX_CONSECUTIVE_FAILURES: usize = 5;
 const MAX_WARNINGS: usize = 50;
-const MAX_PLAINTEXT_PASSWORD_FIELDS: usize = 50;
 /// The most entries a scan's read log keeps.
 const MAX_READ_LOG_ENTRIES: usize = 200;
 /// The types whose columns are not read.
@@ -178,7 +181,8 @@ pub struct ContentScanResult {
     pub warnings: Vec<String>,
     /// The fingerprints of what was found, by data type.
     pub fingerprints: BTreeMap<String, Vec<u16>>,
-    /// Password fields whose values are not password hashes.
+    /// The store's password fields whose values are not password hashes: those this scan found, and
+    /// those that earlier ones found in what it did not read.
     pub plaintext_password_fields: Vec<String>,
     /// Rows with at least one sensitive value, scaled to the store.
     pub estimated_records: Option<i64>,
@@ -192,6 +196,18 @@ pub struct ContentScanResult {
     pub unplaced_fields: Vec<UnplacedField>,
     /// Counts from drafts proven in shadow during this scan (`shadowCounts`).
     pub shadow_counts: ShadowCounts,
+}
+
+impl ContentScanResult {
+    /// What is known of a store before a scan reads it, and stays so when the scan cannot.
+    pub(super) fn before_reading(previous_state: Option<&Map<String, Value>>) -> Self {
+        Self {
+            is_complete: true,
+            next_state: previous_state.cloned(),
+            plaintext_password_fields: password_fields_of(previous_state),
+            ..Self::default()
+        }
+    }
 }
 
 /// One connection to a database, of any engine a worker samples.
@@ -452,6 +468,15 @@ impl Exclusions {
         self.0.contains(&format!("{schema}.{name}.{column}"))
             || self.0.contains(&format!("{name}.{column}"))
     }
+
+    /// Whether they name a field of a table by its `path`, or a record that it is in.
+    fn holds_path(&self, table: &Table, path: &str) -> bool {
+        let path = path.replace("[]", "");
+        self.holds_column(table, &path)
+            || path
+                .match_indices('.')
+                .any(|(end, _)| self.holds_column(table, &path[..end]))
+    }
 }
 
 /// How many tables a store lists for a scan to choose from.
@@ -459,16 +484,19 @@ pub(super) fn tables_to_list(limits: &ScanLimits) -> usize {
     (limits.max_tables.max(1) * TABLE_LISTING_FACTOR).min(MAX_LISTED_TABLES)
 }
 
-/// The tables read, those with rows first, and how many there are to read (`chooseTables`).
-fn choose_tables(listed: Vec<Table>, excluded: &Exclusions, max: usize) -> (Vec<Table>, usize) {
-    let mut eligible: Vec<Table> = listed
+/// The tables read, those with rows first, and those that there is no room for (`chooseTables`).
+fn choose_tables(
+    listed: Vec<Table>,
+    excluded: &Exclusions,
+    max: usize,
+) -> (Vec<Table>, Vec<Table>) {
+    let mut chosen: Vec<Table> = listed
         .into_iter()
         .filter(|table| !excluded.holds_table(table))
         .collect();
-    let count = eligible.len();
-    eligible.sort_by_key(|table| table.estimated_rows == 0);
-    eligible.truncate(max);
-    (eligible, count)
+    chosen.sort_by_key(|table| table.estimated_rows == 0);
+    let left_out = chosen.split_off(max.min(chosen.len()));
+    (chosen, left_out)
 }
 
 fn warn(warnings: &mut Vec<String>, message: String) {
@@ -489,12 +517,7 @@ pub async fn sample_database(
 ) -> Result<ContentScanResult, String> {
     let secrets = connection_secrets(connection_string);
     let limits = setup.limits;
-    let mut result = ContentScanResult {
-        is_complete: true,
-        // A scan that reads no table leaves the next one where it was to go on.
-        next_state: previous_state.cloned(),
-        ..ContentScanResult::default()
-    };
+    let mut result = ContentScanResult::before_reading(previous_state);
     // No time left: not even a connection is made.
     if Utc::now() >= limits.deadline {
         result.is_complete = false;
@@ -651,18 +674,20 @@ pub(super) async fn sample_tables(
     result: &mut ContentScanResult,
 ) -> Result<(), String> {
     let limits = setup.limits;
-    let (chosen, eligible) = choose_tables(listed, excluded, limits.max_tables);
-    if eligible > chosen.len() {
+    let known_password_fields = std::mem::take(&mut result.plaintext_password_fields);
+    let (chosen, left_out) = choose_tables(listed, excluded, limits.max_tables);
+    if !left_out.is_empty() {
         result.is_complete = false;
         warn(
             &mut result.warnings,
             format!(
                 "{} tables were not sampled: the scan reads at most {} tables.",
-                eligible - chosen.len(),
+                left_out.len(),
                 limits.max_tables
             ),
         );
     }
+    let mut is_unread = vec![true; chosen.len()];
     let mut turns = ScanTurns::new(
         chosen.iter().map(|table| store.name_of(table)).collect(),
         setup.model.as_ref(),
@@ -693,6 +718,7 @@ pub(super) async fn sample_tables(
         match store.sample(table, excluded, &left).await {
             Ok(sample) => {
                 consecutive_failures = 0;
+                is_unread[turn] = false;
                 if let Some(sample) = sample {
                     is_cut |= sample.is_cut;
                     let name = store.name_of(table);
@@ -721,6 +747,25 @@ pub(super) async fn sample_tables(
             warn(&mut result.warnings, why);
         }
     }
+    let unread: Vec<(String, &Table)> = chosen
+        .iter()
+        .zip(is_unread)
+        .filter_map(|(table, is_unread)| is_unread.then_some(table))
+        .chain(&left_out)
+        .map(|table| (store.name_of(table), table))
+        .collect();
+    let is_unread = |field: &str| {
+        unread.iter().any(|(name, table)| {
+            let path = field.strip_prefix(name.as_str());
+            path.and_then(|path| path.strip_prefix('.'))
+                .is_some_and(|path| !excluded.holds_path(table, path))
+        })
+    };
+    keep_unread_password_fields(
+        &mut result.plaintext_password_fields,
+        &known_password_fields,
+        is_unread,
+    );
     for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
         warn(&mut result.warnings, warning);
     }
@@ -785,6 +830,9 @@ async fn note_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data_security::content_scan::findings::PASSWORD_FIELDS_KEY;
+    use crate::data_security::content_scan::model_files::test_helpers::synthetic_test_scan_setup;
+    use serde_json::json;
 
     fn table(schema: &str, name: &str, rows: i64) -> Table {
         Table {
@@ -819,13 +867,144 @@ mod tests {
             table("audit", "events", 10),
             table("public", "unknown", -1),
         ];
-        let (chosen, eligible) = choose_tables(listed, &excluded, 2);
-        assert_eq!(eligible, 3);
+        let (chosen, left_out) = choose_tables(listed, &excluded, 2);
         assert_eq!(
             chosen.iter().map(Table::qualified).collect::<Vec<_>>(),
             vec!["public.orders", "public.unknown"]
         );
-        assert!(excluded.holds_column(&table("public", "orders", 1), "Card"));
-        assert!(!excluded.holds_column(&table("public", "orders", 1), "email"));
+        assert_eq!(left_out, [table("public", "empty", 0)]);
+        let orders = table("public", "orders", 1);
+        assert!(excluded.holds_column(&orders, "Card"));
+        assert!(!excluded.holds_column(&orders, "email"));
+        for (path, is_held) in [
+            ("card", true),
+            ("card[].number", true),
+            ("cards.number", false),
+        ] {
+            assert_eq!(excluded.holds_path(&orders, path), is_held, "{path}");
+        }
+    }
+
+    /// A password as it should be kept.
+    const HASHED: &str = "0123456789abcdef0123456789abcdef";
+
+    /// Tables by their name, each with what its column `password` holds. One without it cannot be
+    /// read.
+    #[derive(Clone)]
+    struct Held(Vec<(&'static str, Option<&'static str>)>);
+
+    #[async_trait]
+    impl TableStore for Held {
+        fn name_of(&self, table: &Table) -> String {
+            table.qualified()
+        }
+
+        async fn sample(
+            &mut self,
+            table: &Table,
+            excluded: &Exclusions,
+            _left: &ScanLimits,
+        ) -> Result<Option<TableSample>, NotRead> {
+            if excluded.holds_column(table, "password") {
+                return Ok(None);
+            }
+            let name = table.qualified();
+            let held = self.0.iter().find(|(held, _)| *held == table.name);
+            let Some(password) = held.and_then(|(_, password)| *password) else {
+                return Err(NotRead::Failed(format!("Could not sample {name}: denied")));
+            };
+            let field = CollectedField {
+                path: JsString::from(format!("{name}.password").as_str()),
+                values: vec![FieldValue::from(password)],
+            };
+            Ok(Some(TableSample {
+                fields: vec![field],
+                rows: 1,
+                characters: 10,
+                table_rows: 1,
+                is_cut: false,
+            }))
+        }
+    }
+
+    impl Held {
+        /// One more scan, for `max_tables` tables and `max_bytes` characters: the fields that are
+        /// known to hold passwords after it.
+        async fn scan(
+            &self,
+            exclusions: &[&str],
+            (max_tables, max_bytes): (usize, u64),
+            state: &mut Map<String, Value>,
+        ) -> Result<Vec<String>, String> {
+            let mut setup = synthetic_test_scan_setup(None);
+            setup.limits.max_tables = max_tables;
+            setup.limits.max_bytes_total = max_bytes;
+            let listed = self.0.iter().map(|(name, _)| table("public", name, 1));
+            let lines: Vec<String> = exclusions.iter().map(ToString::to_string).collect();
+            let mut result = ContentScanResult::before_reading(Some(state));
+            sample_tables(
+                &mut self.clone(),
+                listed.collect(),
+                &Exclusions::read(&lines),
+                Some(state),
+                &setup,
+                &mut result,
+            )
+            .await?;
+            *state = result.next_state.unwrap_or_default();
+            let mut fields = result.plaintext_password_fields;
+            state.insert(PASSWORD_FIELDS_KEY.to_string(), json!(fields));
+            fields.sort_unstable();
+            Ok(fields)
+        }
+    }
+
+    #[tokio::test]
+    async fn passwords_count_until_their_table_is_read_without_them() -> Result<(), String> {
+        const NONE: (usize, u64) = (10, 0);
+        const ONE_TABLE: (usize, u64) = (10, 10);
+        const ALL: (usize, u64) = (10, 1_000);
+        let mut held = Held(vec![
+            ("a", Some("sunflower 7")),
+            ("b", Some(HASHED)),
+            ("c", Some("tulip 8")),
+        ]);
+        let mut state = Map::new();
+        for known in [
+            &["public.a.password"][..],
+            // The table with them is left to a later scan.
+            &["public.a.password"],
+            &["public.a.password", "public.c.password"],
+        ] {
+            assert_eq!(held.scan(&[], ONE_TABLE, &mut state).await?, known);
+        }
+
+        // They are hashed, and the scan that comes to their table sees it.
+        held.0[0].1 = Some(HASHED);
+        let left = ["public.c.password"];
+        assert_eq!(held.scan(&[], ONE_TABLE, &mut state).await?, left);
+
+        // No time or room, a limit on the tables, and a table that cannot be read.
+        let mut denied = held.clone();
+        denied.0[2].1 = None;
+        for (held, limits) in [(&held, NONE), (&held, (1, 1_000)), (&denied, ALL)] {
+            assert_eq!(held.scan(&[], limits, &mut state).await?, left);
+        }
+
+        // It is read without them, is gone, or is left out by the exclusions.
+        let mut hashed = held.clone();
+        hashed.0[2].1 = Some(HASHED);
+        let mut dropped = held.clone();
+        dropped.0.truncate(2);
+        for (held, exclusions, limits) in [
+            (&hashed, "", ALL),
+            (&dropped, "", ALL),
+            (&denied, "public.c", ALL),
+            (&held, "c.password", NONE),
+        ] {
+            let known = held.scan(&[exclusions], limits, &mut state.clone()).await?;
+            assert!(known.is_empty(), "{known:?} without {exclusions:?}");
+        }
+        Ok(())
     }
 }
