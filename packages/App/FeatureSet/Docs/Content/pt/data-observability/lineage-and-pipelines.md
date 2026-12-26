@@ -153,7 +153,7 @@ Uma verificação com falha ou uma tabela atrasada avisa seus proprietários, ma
 - Uma tabela atrasada também o para assim que **Parar quando uma tabela que ele lê estiver atrasada** é ativado, na página **Disjuntor** do pipeline. Fica desativado em todo pipeline, porque uma tabela atrasada pode significar apenas um dia tranquilo.
 - Uma verificação que não pôde ser executada ou ainda não foi executada, e uma tabela sem verificações, não param nada.
 
-A etapa pergunta com uma chave de API do projeto que possa ler Observabilidade de dados, e nomeia o pipeline como `namespace/name`, só pelo nome ou pelo ID. O disjuntor lê da linhagem do pipeline as tabelas que ele lê. Uma requisição também pode nomear `tables`, ou somente elas, cada uma como `schema.table`, só pelo nome ou pelo ID; um nome que não corresponde a nenhuma tabela volta em `notFound`, e nunca conta como uma tabela que passou. Só são julgadas as tabelas que a chave de API pode ler.
+A etapa pergunta com uma chave de API do projeto que possa ler Observabilidade de dados, e nomeia o pipeline como `namespace/name`, só pelo nome ou pelo ID. O disjuntor lê da linhagem do pipeline as tabelas que ele lê. Uma requisição também pode nomear `tables`, ou somente elas, cada uma como `schema.table`, só pelo nome ou pelo ID; um nome que não corresponde a nenhuma tabela volta em `notFound`, e nunca conta como uma tabela que passou. Uma tabela que o pipeline leu pela última vez mais de 30 dias antes da sua última execução não é mais julgada; nomeie-a em `tables` se o pipeline ainda a lê de vez em quando. Só são julgadas as tabelas que a chave de API pode ler.
 
 ```bash
 curl -sSf https://oneuptime.com/api/data-observability/circuit-breaker \
