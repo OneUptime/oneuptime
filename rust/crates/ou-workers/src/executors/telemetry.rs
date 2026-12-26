@@ -4,6 +4,7 @@
 //! connections, which `ou_ai` runs with its connectors.
 
 mod assigned_exceptions;
+mod minute_values;
 mod pinned_sessions;
 mod product_analytics_and_rum;
 mod recording_rule_window;
