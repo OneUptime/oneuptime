@@ -612,7 +612,7 @@ mod tests {
             .await
             .err()
             .ok_or("the runner started on a port in use")?;
-        assert!(err.contains(&format!("0.0.0.0:{port}")), "{err}");
+        assert!(err.contains(&format!("[::]:{port}")), "{err}");
         Ok(())
     }
 

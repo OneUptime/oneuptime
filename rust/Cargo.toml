@@ -186,7 +186,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value", "unbounded_depth"] }
 sha1 = "0.10"
 sha2 = "0.10"
-# An IPv6-only socket beside the IPv4 one: what the probe's receivers listen on (ou-probe).
+# Sockets that take IPv4 and IPv6, or one of the two, as asked: a program's own port (ou-runtime)
+# and what the probe's receivers listen on (ou-probe).
 socket2 = "0.6"
 # PostgreSQL's driver, with a limit on how long PostgreSQL may stay silent (ou-sqlx). It alone
 # uses sqlx itself, as sqlx-driver, and what sqlx does not export of its transactions (sqlx-core).
