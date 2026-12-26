@@ -105,6 +105,12 @@ afterEach(() => {
 });
 
 describe("the numbers Settings > Call and SMS lists", () => {
+  test("the list's words name no provider: SMS and calls can go out through another than Twilio", () => {
+    expect(JSON.stringify(SERVER_PHONE_RECIPIENT_REFUSALS_COPY)).not.toContain(
+      "Twilio",
+    );
+  });
+
   test("each number, how and when it was not reached, and what Twilio's code means", () => {
     render(
       <ServerPhoneRecipientRefusals
