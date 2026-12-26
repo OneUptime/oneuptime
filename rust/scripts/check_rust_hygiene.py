@@ -26,7 +26,9 @@ Modes:
                           `rust/clippy.toml` and `ee/Rust/clippy.toml`).
   --check-without-valkey  Fails if production Rust code takes Valkey itself where it is not
                           named in `VALKEY_ITSELF`: a server without one, as most installs
-                          on one machine are, would do nothing there.
+                          on one machine are, would do nothing there. Fails too for a kind of
+                          cache key that `cache_keys.txt` does not name: nobody has said what
+                          becomes of it when the cache starts empty.
   --self-test             Runs unit tests for this script's scanners.
 
 Needs Python 3.8 or later and zero third-party packages.
@@ -186,6 +188,16 @@ VALKEY_ITSELF_RE = re.compile(
     r"\bdatastores\s*\.\s*cache\b|\bas_valkey\(\)|\bdeps\s*\.\s*valkey\b"
 )
 SEMAPHORE_RE = re.compile(r"\bSemaphore::from_backend\(")
+
+# What becomes of each kind of key when the server's cache starts empty.
+CACHE_KEYS_LIST = "rust/scripts/cache_keys.txt"
+# The heading there of the kinds that also name every key which begins like them.
+COPIED_KEYS_HEADING = "`copied_keys_start`"
+# A constant that names a kind of key, by how such constants are called.
+CACHE_KEY_CONST_RE = re.compile(
+    r"\bconst\s+([A-Z0-9_]*(?:NAMESPACE|KEY_PREFIX|KEYS_START|CACHE_KEY|CACHE_PREFIX)[A-Z0-9_]*)"
+    r"\s*:\s*&(?:'static\s+)?str\s*=\s*\"([A-Za-z0-9_.:-]+)\"\s*;"
+)
 
 SKIP_FILE_NAMES: FrozenSet[str] = frozenset(
     {"tests.rs", "test_server.rs", "test_support.rs", "test_pki.rs"}
@@ -1006,6 +1018,71 @@ def find_valkey_itself(source: str) -> List[int]:
     ]
 
 
+def read_cache_keys(text: str) -> Dict[str, str]:
+    """The kinds of cache keys that the list names, each with the heading it is under."""
+    named: Dict[str, str] = {}
+    heading = ""
+    for line in text.splitlines():
+        if line.startswith("== "):
+            heading = line[3:]
+        elif line and not line.startswith("#"):
+            if line in named:
+                raise ValueError("{} is listed twice".format(line))
+            named[line] = heading
+    return named
+
+
+def find_unnamed_cache_keys(source: str, named: Dict[str, str]) -> List[Tuple[int, str, str]]:
+    """The constants of production code that name a kind of cache key which `named` does not have:
+    the line, the constant and how its keys start."""
+    unnamed: List[Tuple[int, str, str]] = []
+    copied = tuple(start for start, heading in named.items() if COPIED_KEYS_HEADING in heading)
+    for found in CACHE_KEY_CONST_RE.finditer(source):
+        start = found.group(2).rstrip(":-")
+        if start not in named and not start.startswith(copied):
+            unnamed.append((source.count("\n", 0, found.start()) + 1, found.group(1), start))
+    if not unnamed:
+        return unnamed
+    prod_lines = {number for number, _ in split_prod_and_test_lines(source)[0]}
+    return [one for one in unnamed if one[0] in prod_lines]
+
+
+def check_cache_keys(root: pathlib.Path) -> int:
+    """Checks that `cache_keys.txt` says of every kind of cache key what becomes of it when the
+    cache starts empty."""
+    named = read_cache_keys((root / CACHE_KEYS_LIST).read_text(encoding="utf-8"))
+    violations: List[str] = []
+    for base in (root / "rust" / "crates", root / "rust" / "bins", root / "ee" / "Rust"):
+        for src_dir in sorted(base.glob("*/src")):
+            for rs_file in sorted(src_dir.rglob("*.rs")):
+                if is_test_only_path(rs_file):
+                    continue
+                text = rs_file.read_text(encoding="utf-8", errors="replace")
+                for line, name, start in find_unnamed_cache_keys(text, named):
+                    rel = rs_file.relative_to(root).as_posix()
+                    violations.append("{}:{}: {} = {}".format(rel, line, name, start))
+
+    if violations:
+        print(
+            "FAIL: nobody has said what becomes of these cache keys when Valkey restarts, or a "
+            "server without one is killed:",
+            file=sys.stderr,
+        )
+        for violation in violations:
+            print("  " + violation, file=sys.stderr)
+        print(
+            "Add how the keys start to `{}`, under the heading that says why they may be lost. "
+            "When they may not, add the constant to `KEPT_IN_POSTGRES` or `copied_keys_start` in "
+            "rust/crates/ou-app/src/kept_keys.rs too. A constant that names something else goes "
+            "under the last heading.".format(CACHE_KEYS_LIST),
+            file=sys.stderr,
+        )
+        return 1
+
+    print("ok  {} kinds of cache keys, each named with what becomes of it.".format(len(named)))
+    return 0
+
+
 def check_without_valkey(root: pathlib.Path) -> int:
     """Checks that production code takes Valkey itself only where `VALKEY_ITSELF` says so."""
     allowed: Dict[str, int] = {}
@@ -1539,6 +1616,42 @@ def run_self_test() -> int:
             )
             return 1
 
+    named = read_cache_keys(
+        "# A comment.\n\n== May be lost: a lock\nlock-of-a\n\n== Copied: `copied_keys_start`\ncount\n"
+    )
+    key_cases: Sequence[Tuple[str, str, List[Tuple[int, str, str]]]] = [
+        ("one that is named", 'pub const A_NAMESPACE: &str = "lock-of-a";\n', []),
+        ("one that begins like a copied one", 'const B_KEY_PREFIX: &str = "count-of-b:";\n', []),
+        (
+            "one that begins like another",
+            'const LOCK_NAMESPACE: &str = "lock-of-a-b";\n',
+            [(1, "LOCK_NAMESPACE", "lock-of-a-b")],
+        ),
+        (
+            "one on a line of its own",
+            "// Where it is kept.\npub(crate) const REMINDED_CACHE_KEY_PREFIX: &'static str =\n"
+            '    "reminded-";\n',
+            [(2, "REMINDED_CACHE_KEY_PREFIX", "reminded")],
+        ),
+        ("a constant of something else", 'const TITLE: &str = "a-title";\n', []),
+        (
+            "one of a test",
+            '#[cfg(test)]\nmod tests {\n    const C_NAMESPACE: &str = "c";\n}\n',
+            [],
+        ),
+    ]
+    for name, src, expected_keys in key_cases:
+        total_tests += 1
+        found_keys = find_unnamed_cache_keys(src, named)
+        if found_keys != expected_keys:
+            print(
+                "FAIL cache_keys self-test {!r}: expected {}, got {}".format(
+                    name, expected_keys, found_keys
+                ),
+                file=sys.stderr,
+            )
+            return 1
+
     print("ok  {} self-tests passed.".format(total_tests))
     return 0
 
@@ -1568,7 +1681,8 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument(
         "--check-without-valkey",
         action="store_true",
-        help="Fail on production code that takes Valkey itself without being named for it.",
+        help="Fail on production code that takes Valkey itself without being named for it, and on "
+        "cache keys of which nobody said what becomes of them when the cache starts empty.",
     )
     parser.add_argument(
         "--self-test",
@@ -1607,7 +1721,7 @@ def main(argv: Sequence[str]) -> int:
         if rc != 0:
             return rc
     if args.check_without_valkey:
-        rc = check_without_valkey(root)
+        rc = check_without_valkey(root) or check_cache_keys(root)
         if rc != 0:
             return rc
     return 0
