@@ -811,8 +811,7 @@ impl WorkspaceBotPosts {
             WorkspaceType::Mattermost => {
                 let server = mattermost_server(auth).map_err(failed)?;
                 let signing_key = self.mattermost_signing_key().await;
-                let interactive_url =
-                    format!("{}/mattermost/interactive", self.interactive_api_base);
+                let interactive_url = self.mattermost_interactive_url();
                 let team_id = place.team_id.or(server.team_id.as_deref()).unwrap_or("");
                 let signing = signing_key.as_deref().map(|key| MattermostSigning {
                     team_id,
