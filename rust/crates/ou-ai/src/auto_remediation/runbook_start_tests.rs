@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use ou_db_pg::server_products::ServerProducts;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor};
 use serde_json::{json, Map};
 use uuid::Uuid;
 
@@ -37,6 +37,14 @@ async fn start_runbook_covers_refusals_step_ordering_queueing_and_fail_run() -> 
         PgServiceConfig::default(),
     ));
     let products = ServerProducts::new(Arc::clone(&service), "", false);
+    let audit_log = Arc::new(RecordingAuditEmitter::default());
+    let recorded = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            audit_emitter: Some(audit_log.clone()),
+            ..PgServiceConfig::default()
+        },
+    );
     let now = Utc::now();
 
     let project_id = Uuid::new_v4();
@@ -124,13 +132,48 @@ async fn start_runbook_covers_refusals_step_ordering_queueing_and_fail_run() -> 
     assert_eq!(step_execs[0]["step"]["id"], json!("first"));
     assert_eq!(step_execs[1]["step"]["id"], json!("second"));
 
-    fail_run(&pool, started.execution_id, now).await?;
+    assert!(fail_run(&pool, started.execution_id, now).await?);
+    assert!(!fail_run(&pool, started.execution_id, now).await?);
     let status: String =
         sqlx::query_scalar(r#"SELECT "status" FROM "RunbookExecution" WHERE "_id" = $1"#)
             .bind(started.execution_id)
             .fetch_one(&pool)
             .await?;
     assert_eq!(status, "Failed");
+
+    // 5. The queue takes no job: the run that was written fails, and the audit log says why.
+    sqlx::query(r#"ALTER TABLE "ou_jobs" RENAME TO "ou_jobs_away""#)
+        .execute(&pool)
+        .await?;
+    let start = RunbookStart {
+        records: Some(&recorded),
+        ..req(ok_id)
+    };
+    let refused = start_runbook(&pool, Some(&products), start, now).await?;
+    let Err(StartRefusal::NotQueued(run)) = refused else {
+        return Err(format!("a run no queue took was started: {refused:?}").into());
+    };
+    let changes: Vec<(String, String, Value, Value)> = (audit_log.updates().into_iter())
+        .map(|update| {
+            let (status, why) = (&update.after["status"], &update.after["failureReason"]);
+            let event = update.event;
+            (
+                event.record_id,
+                event.actor_type,
+                status.clone(),
+                why.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        vec![(
+            run.to_string(),
+            "System".to_string(),
+            json!("Failed"),
+            json!(RUN_NOT_QUEUED_REASON)
+        )]
+    );
 
     Ok(())
 }

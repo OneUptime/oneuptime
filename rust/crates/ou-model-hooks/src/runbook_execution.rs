@@ -5,15 +5,17 @@
 //! (`Completed`, `Failed`, `TimedOut`, `Cancelled`).
 //!
 //! A run is written round the service by whatever starts it, which tells the audit log itself
-//! ([`record_run_started`]). Its steps are read with the IDs they go by.
+//! ([`record_run_started`]), as does what fails one that nothing runs ([`record_run_failed`]).
+//! Its steps are read with the IDs they go by.
 
 use crate::runbook_step_ids::write_step_ids_of_a_run;
 use async_trait::async_trait;
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::{
     find_table, CarryForward, DbError, HookContext, InteractionProps, ModelHooks, OnFind, OnUpdate,
-    PgRow, PgService, UpdateBy,
+    PgRow, PgService, RecordChange, UpdateBy,
 };
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 /// Terminal statuses of a `RunbookExecution`.
@@ -42,6 +44,38 @@ pub async fn record_run_started(
             .record_create_in_audit_log(runs, run_id, Some(project_id), by)
             .await;
     }
+}
+
+/// Tells the audit log that OneUptime itself failed the run `run_id`, which was `status_before`:
+/// when, and why.
+pub async fn record_run_failed(
+    service: &PgService,
+    (run_id, project_id): (Uuid, Uuid),
+    status_before: &str,
+    failed_at: DateTime<Utc>,
+    reason: &str,
+) {
+    let Some(runs) = find_table("RunbookExecution") else {
+        return;
+    };
+    let failed_at = failed_at.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let columns = |status: &str, completed_at: Value, reason: Value| {
+        Map::from_iter([
+            ("status".to_string(), json!(status)),
+            ("completedAt".to_string(), completed_at),
+            ("failureReason".to_string(), reason),
+        ])
+    };
+    let change = RecordChange::new(
+        run_id,
+        Some(project_id),
+        Some(columns(status_before, Value::Null, Value::Null)),
+        columns("Failed", json!(failed_at), json!(reason)),
+    )
+    .telling(&["status", "completedAt", "failureReason"]);
+    service
+        .record_update_in_audit_log(runs, change, &InteractionProps::root())
+        .await;
 }
 
 #[derive(Debug, Clone)]

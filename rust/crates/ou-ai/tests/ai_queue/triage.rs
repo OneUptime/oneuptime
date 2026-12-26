@@ -25,8 +25,10 @@ use ou_ai::{
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
-    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    DbError, PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission,
 };
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -255,6 +257,19 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
     .bind(f.project)
     .execute(&f.pool)
     .await?;
+    // The server's service, with what follows a change of an exception.
+    let audit_log = Arc::new(RecordingAuditEmitter::default());
+    let mut hooks = PgHookRegistry::new();
+    let deps = ModelHookDeps::new().with_postgres(f.pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(f.pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            audit_emitter: Some(audit_log.clone()),
+            ..PgServiceConfig::default()
+        },
+    );
     execute_queued_ai_run(
         &QueuedRunServices {
             pool: f.pool.clone(),
@@ -262,7 +277,7 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
             project_llm: Arc::clone(&llm) as Arc<dyn ProjectLlm>,
             run_limits: Arc::new(PgAiRunLimitsReader::new(f.pool.clone())),
             external_mcp: None,
-            model_service: None,
+            model_service: Some(Arc::new(service)),
             remediation: None,
             recording_sample_percent: 0,
         },
@@ -324,7 +339,20 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
             "{column}"
         );
     }
+    // It is archived as by any other change: its activity and the audit log say so.
     assert!(row.try_get::<bool, _>("isArchived")?);
+    let activity: Vec<(String, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "activityType", "userId" FROM "TelemetryExceptionActivity" WHERE "telemetryExceptionId" = $1"#,
+    )
+    .bind(exception)
+    .fetch_all(&f.pool)
+    .await?;
+    assert_eq!(activity, vec![("Archived".to_string(), None)]);
+    let recorded: Vec<(String, Value)> = (audit_log.updates().into_iter())
+        .filter(|update| update.event.record_id == exception.to_string())
+        .map(|update| (update.event.actor_type, update.after["isArchived"].clone()))
+        .collect();
+    assert_eq!(recorded, vec![("System".to_string(), json!(true))]);
 
     let (status, refused) = app.try_again(insight).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
