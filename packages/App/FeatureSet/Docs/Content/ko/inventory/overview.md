@@ -187,7 +187,7 @@ Microsoft Entra 관리 센터에서 `App registrations`를 열고 `New registrat
 
 기기는 약 8시간마다 Intune에 체크인하며, 마지막 체크인은 기기가 마지막으로 체크인한 시각입니다. 하루 동안 체크인하지 않은 기기는 **오프라인**입니다. 앱은 Intune이 기기에서 발견한 것으로, Microsoft Graph는 이를 베타 버전에서만 나열합니다. 개인 기기에서는 Intune이 관리하는 앱입니다. Intune의 그룹은 Microsoft Entra 그룹이며 이 권한으로는 읽지 않으므로, 기기의 그룹은 기기 범주입니다. 기기 사용자에 대해서는 아무것도 읽지 않습니다.
 
-Intune은 소유자가 붙인 이름으로 기기를 부르므로, 두 기기가 같은 이름일 수 있습니다. 아무도 이름을 바꾸지 않은 iPhone은 모두 `iPhone`입니다. 한 연결의 두 기기가 함께 쓰는 이름은 인벤토리에서 어느 쪽의 것도 아닙니다. 각 기기는 대신 일련 번호로 이름이 붙고, 그 이름을 가진 다른 기기가 없어지면 이름을 되찾습니다.
+Intune은 소유자가 붙인 이름으로 기기를 부르므로, 두 기기가 같은 이름일 수 있습니다. 아무도 이름을 바꾸지 않은 iPhone은 모두 `iPhone`입니다. 다른 기기도 같은 이름을 쓰면, 어느 디바이스 관리 서비스에서 온 기기든 인벤토리는 이름 뒤에 일련 번호를 붙입니다. 예: `iPhone (F2LXK1ABCD)`. 그 이름을 가진 다른 기기가 없어지면 다시 이름만 표시합니다.
 
 기기의 체크인이 멈췄을 때 경고를 받으려면 연결 행의 **경고 설정**을 클릭하고 **Intune Device Stopped Checking In**을 생성합니다. 하루 넘게 Intune에 체크인하지 않은 기기마다 기기 이름을 붙인 경고를 하나씩 엽니다. 주말 동안 꺼 둔 노트북도 똑같이 보이므로, 하루가 너무 짧다면 모니터의 임계값을 높이세요. **Intune Security Patch Out of Date**는 Esper의 템플릿처럼 보안 패치 수준이 90일보다 오래된 Android 기기마다 경고합니다. **Intune Low Battery**, **Intune Storage Nearly Full**, **Intune Connection Stopped Reading**은 Esper의 템플릿처럼 경고합니다. Intune은 iPhone이나 iPad의 배터리만, 그것도 마지막 체크인 때의 값으로 알고 있으므로 **Intune Low Battery**는 그 기기들에 대해 경고합니다.
 
