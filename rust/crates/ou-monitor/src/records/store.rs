@@ -532,17 +532,63 @@ impl MonitorRecords {
                 json!(resolving.monitor_id),
             );
         }
-        match self.create(kind.timeline_table(), data, misc).await {
+        match self.create(kind.timeline_table(), data, misc.clone()).await {
             Ok(_) => {}
             Err(DbError::BadData(message)) if message == kind.same_state_message() => {
-                let noun = kind.table();
-                tracing::debug!(
-                    "{record_id} - {noun} already in resolved state; skipping duplicate state timeline (concurrent race)."
-                );
+                self.follow_its_timeline(kind, record_id, resolved_state, misc)
+                    .await?;
             }
             Err(error) => return Err(error.into()),
         }
         pass.resolution.resolved.push(record_id);
+        Ok(())
+    }
+
+    /// The timeline of a record says that it is in `state`. Another check may have moved it there;
+    /// a record that is not there itself had its change cut in the middle (#17760), which goes on
+    /// now: left as it is, it would keep the monitor's next outage from opening one.
+    async fn follow_its_timeline(
+        &self,
+        kind: RecordKind,
+        record_id: Uuid,
+        state: &str,
+        misc: Map<String, Value>,
+    ) -> Result<(), RecordsError> {
+        let line: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT t."_id"
+               FROM "{table}" r
+               JOIN "{timeline}" t ON t."{of_record}" = r."_id" AND t."{of_state}"::text = $2
+                                  AND t."deletedAt" IS NULL
+               WHERE r."_id" = $1 AND r."{current}"::text <> $2
+               ORDER BY t."startsAt" DESC, t."createdAt" DESC
+               LIMIT 1"#,
+            table = kind.table(),
+            timeline = kind.timeline_table(),
+            of_record = kind.timeline_record_column(),
+            of_state = kind.timeline_state_column(),
+            current = kind.current_state_column(),
+        )))
+        .bind(record_id)
+        .bind(state)
+        .fetch_optional(&self.pool)
+        .await?;
+        let noun = kind.table();
+        let Some(line) = line else {
+            tracing::debug!(
+                "{record_id} - {noun} already in resolved state; skipping duplicate state timeline (concurrent race)."
+            );
+            return Ok(());
+        };
+        tracing::warn!(
+            "{record_id} - {noun} is resolved by its timeline only; it is resolved now."
+        );
+        let name = kind.timeline_table();
+        let timeline = find_table(name).ok_or(DbError::NotFound(name.to_string()))?;
+        let mut go_on = CreateBy::new(PgRow::new(), InteractionProps::root());
+        go_on.misc_data_props = misc;
+        self.service
+            .go_on_with_create(timeline, line, go_on, Value::Null)
+            .await?;
         Ok(())
     }
 
