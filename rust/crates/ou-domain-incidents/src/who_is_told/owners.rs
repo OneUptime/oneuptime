@@ -1,11 +1,13 @@
-//! Who an incident or alert a criteria would open is owned by, as a resolve for breaks only
-//! works it out (`WhoIsToldService.getEventOwners`, `getOwnersNotReached`, `readOwnersReached`,
-//! `readTeamNames`, `getDeviceOwners`; `OwnerRulePlanBuilder`, `getOwnerRuleAdditions`): the
-//! people and teams its criteria names, the owners of the network device its monitor watches,
-//! and whom the project's owner rules add - each kept as an owner when the Created email reaches
-//! them, and said with why when it does not.
+//! Who an incident or alert a criteria would open is owned by (`WhoIsToldService.getEventOwners`,
+//! `getOwnersNotReached`, `readOwnersReached`, `readTeamNames`, `getDeviceOwners`,
+//! `getOwnerRecipients`; `OwnerRulePlanBuilder`, `getOwnerRuleAdditions`): the people and teams
+//! its criteria names, the owners of the network device its monitor watches, and whom the
+//! project's owner rules add - each told by the Created email when it reaches them, and said with
+//! why when it does not. By id: names are read for a card alone.
 
-use super::model::{OwnerAddedBy, OwnerIds, OwnerKind, OwnerNotReached, OwnerProblem, Rule};
+use super::model::{
+    OwnerAddedBy, OwnerIds, OwnerKind, OwnerNotReached, OwnerProblem, OwnersSource, Rule,
+};
 use super::record_rules::{InheritSource, RecordRule};
 use crate::state::DomainError;
 use sqlx::PgPool;
@@ -134,11 +136,12 @@ fn exact_once(ids: Vec<String>) -> Vec<String> {
 pub use ou_workers::monitor_resources::device_id_for_monitor;
 
 /// What a resolve has read of who the Created email reaches, by lower-cased id, read once
-/// (`projectMembers`, `teamsWithMembers`, `teamNames`, `projectTeams`).
+/// (`projectMembers`, `teamMemberIds`, `teamNames`, `projectTeams`).
 #[derive(Debug, Clone, Default)]
 pub struct OwnersReached {
     project_members: HashMap<String, bool>,
-    teams_with_members: HashMap<String, bool>,
+    /// The members of each team the email reaches, by id.
+    team_members: HashMap<String, Vec<String>>,
     team_names: HashMap<String, String>,
     project_teams: HashMap<String, bool>,
     device_owners: HashMap<String, OwnerIdLists>,
@@ -152,7 +155,38 @@ impl OwnersReached {
     }
 
     fn is_team_reached(&self, id: &str) -> bool {
-        self.teams_with_members.get(&id.to_lowercase()) == Some(&true)
+        !self.members_of(id).is_empty()
+    }
+
+    /// The members of a team the Created email reaches, by id.
+    fn members_of(&self, team: &str) -> &[String] {
+        self.team_members
+            .get(&team.to_lowercase())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Everyone the Created email of these owners is addressed to, each once
+    /// (`getOwnerRecipients`): the people, then the members of the teams it reaches.
+    fn recipients(&self, user_ids: &[String], team_ids: &[String]) -> Vec<OwnerRecipient> {
+        let named: HashSet<String> = user_ids.iter().map(|id| id.to_lowercase()).collect();
+        let members = team_ids.iter().flat_map(|team| self.members_of(team));
+        unique_ids(user_ids.iter().chain(members))
+            .into_iter()
+            .map(|user_id| OwnerRecipient {
+                is_named: named.contains(&user_id.to_lowercase()),
+                team_ids: team_ids
+                    .iter()
+                    .filter(|team| {
+                        self.members_of(team)
+                            .iter()
+                            .any(|member| member.eq_ignore_ascii_case(&user_id))
+                    })
+                    .cloned()
+                    .collect(),
+                user_id,
+            })
+            .collect()
     }
 
     fn is_project_team(&self, id: &str) -> bool {
@@ -171,7 +205,7 @@ impl OwnersReached {
     ) -> Result<(), DomainError> {
         let teams: Vec<String> = unique_ids(team_ids)
             .into_iter()
-            .filter(|id| !self.teams_with_members.contains_key(&id.to_lowercase()))
+            .filter(|id| !self.team_members.contains_key(&id.to_lowercase()))
             .collect();
         let mut members_by_team: HashMap<String, Vec<String>> = HashMap::new();
         let team_uuids: Vec<Uuid> = teams
@@ -238,8 +272,9 @@ impl OwnersReached {
                     .flatten(),
             )
             .into_iter()
-            .any(|user| self.is_user_reached(&user));
-            self.teams_with_members.insert(team.to_lowercase(), reached);
+            .filter(|user| self.is_user_reached(user))
+            .collect();
+            self.team_members.insert(team.to_lowercase(), reached);
         }
         Ok(())
     }
@@ -438,18 +473,44 @@ pub struct NamedOwners {
     pub added_by: Option<OwnerAddedBy>,
 }
 
-/// Who an incident or alert is owned by, for breaks only (`EventOwners`): the ids of its owners
-/// as the record will have them, and the owners the Created email never reaches.
+/// Somebody the Created email of a record is addressed to (`WhoIsToldOwnerRecipient`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnerRecipient {
+    pub user_id: String,
+    /// An owner themselves, rather than only as a member of an owner team.
+    pub is_named: bool,
+    /// The owner teams the email reaches them through, by id.
+    pub team_ids: Vec<String>,
+}
+
+/// Whom the Created email of a record goes to (`WhoIsToldOwners`): the owners it reaches, and
+/// everyone it is addressed to. Nobody when it reaches none of them: the project's owners are
+/// emailed instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailedOwners {
+    pub source: OwnersSource,
+    pub user_ids: Vec<String>,
+    pub team_ids: Vec<String>,
+    pub recipients: Vec<OwnerRecipient>,
+}
+
+/// Who an incident or alert is owned by (`EventOwners`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventOwners {
+    /// Its owners as the record will have them, whether an email reaches them or not.
     pub owner_ids: OwnerIds,
+    /// Whom its Created email goes to.
+    pub emailed: EmailedOwners,
+    /// The owner rules that add somebody the email reaches.
+    pub owner_rules: Vec<Rule>,
+    /// The owners the Created email never reaches.
     pub not_reached: Vec<OwnerNotReached>,
 }
 
-/// Who an incident or alert is owned by (`getEventOwners`, breaks only): its named owners and
-/// its device's - kept when the Created email reaches them - and those its owner rules add that
-/// it reaches; the project's teams named, emailed or not; and everyone it never reaches, with
-/// why and what named them (`getOwnersNotReached`).
+/// Who an incident or alert is owned by (`getEventOwners`): its named owners and its device's -
+/// kept when the Created email reaches them - and those its owner rules add that it reaches; the
+/// project's teams named, emailed or not; and everyone it never reaches, with why and what named
+/// them (`getOwnersNotReached`).
 pub async fn event_owners(
     pool: &PgPool,
     project: Uuid,
@@ -477,17 +538,43 @@ pub async fn event_owners(
     reached
         .read_reached(pool, project, &users_to_read, &teams_to_read)
         .await?;
+    let is_user_reached = |id: &&String| reached.is_user_reached(id);
+    let is_team_reached = |id: &&String| reached.is_team_reached(id);
+    let is_named_reached = named_users.iter().any(|id| is_user_reached(&id))
+        || named_teams.iter().any(|id| is_team_reached(&id));
     let user_ids = unique_ids(
         named_users
             .iter()
-            .filter(|id| reached.is_user_reached(id))
-            .chain(
-                additions
-                    .user_ids
-                    .iter()
-                    .filter(|id| reached.is_user_reached(id)),
-            ),
+            .chain(&additions.user_ids)
+            .filter(is_user_reached),
     );
+    let team_ids = unique_ids(
+        named_teams
+            .iter()
+            .chain(&additions.team_ids)
+            .filter(is_team_reached),
+    );
+    let owner_rules = additions
+        .rules
+        .iter()
+        .filter(|addition| {
+            addition.user_ids.iter().any(|id| is_user_reached(&id))
+                || addition.team_ids.iter().any(|id| is_team_reached(&id))
+        })
+        .map(|addition| addition.rule.clone())
+        .collect();
+    let emailed = EmailedOwners {
+        source: if is_named_reached {
+            OwnersSource::Named
+        } else if user_ids.is_empty() && team_ids.is_empty() {
+            OwnersSource::ProjectOwners
+        } else {
+            OwnersSource::OwnerRules
+        },
+        recipients: reached.recipients(&user_ids, &team_ids),
+        user_ids: user_ids.clone(),
+        team_ids,
+    };
     let all_teams = unique_ids(named_teams.iter().chain(&additions.team_ids));
     reached.read_team_names(pool, project, &all_teams).await?;
     let not_reached = owners_not_reached(
@@ -504,6 +591,8 @@ pub async fn event_owners(
                 .filter(|id| reached.is_project_team(id))
                 .collect(),
         },
+        emailed,
+        owner_rules,
         not_reached,
     })
 }
@@ -690,16 +779,37 @@ mod tests {
     }
 
     #[test]
+    fn the_created_email_is_addressed_to_each_person_once_with_the_teams_that_reach_them() {
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let mut reached = OwnersReached::default();
+        reached
+            .team_members
+            .insert("ops".to_string(), ids(&["Cat", "ben"]));
+        reached
+            .team_members
+            .insert("web".to_string(), ids(&["cat"]));
+        let recipient = |user_id: &str, is_named: bool, teams: &[&str]| OwnerRecipient {
+            user_id: user_id.to_string(),
+            is_named,
+            team_ids: ids(teams),
+        };
+        assert_eq!(
+            reached.recipients(&ids(&["ana", "BEN"]), &ids(&["ops", "Web", "gone"])),
+            vec![
+                recipient("ana", true, &[]),
+                recipient("BEN", true, &["ops"]),
+                recipient("Cat", false, &["ops", "Web"]),
+            ]
+        );
+    }
+
+    #[test]
     fn an_owner_no_created_email_reaches_is_said_once_per_place_that_names_them() {
         let mut reached = OwnersReached::default();
         reached.project_members.insert("ana".to_string(), true);
         reached.project_members.insert("eve".to_string(), false);
-        reached
-            .teams_with_members
-            .insert("ghost".to_string(), false);
-        reached
-            .teams_with_members
-            .insert("other".to_string(), false);
+        reached.team_members.insert("ghost".to_string(), Vec::new());
+        reached.team_members.insert("other".to_string(), Vec::new());
         reached
             .team_names
             .insert("ghost".to_string(), "Ghost".to_string());

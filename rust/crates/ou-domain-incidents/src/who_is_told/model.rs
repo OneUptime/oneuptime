@@ -12,6 +12,7 @@
 //! A policy the reader may not read (`WhoIsToldPolicy.isHidden`) is not kept either: a resolve
 //! for breaks only reads every policy as OneUptime, and hides none.
 
+use super::targets::{NotPaged, ReachedThrough};
 use std::collections::HashSet;
 
 macro_rules! text_enum {
@@ -160,8 +161,13 @@ pub struct Person {
     pub user_id: String,
     /// Their name.
     pub name: String,
+    /// What brings the page to them; `None` for one the level names themselves.
+    pub reached_through: Option<ReachedThrough>,
     /// The channels a page of this severity reaches them by, in order.
     pub channels: Vec<Channel>,
+    /// Of those, the ones the page's first notifications go out by as it starts (#8860): none
+    /// when the first of them waits.
+    pub channels_at_once: Vec<Channel>,
     /// No rule of theirs covers the severity: a page goes to what the fallback picks.
     pub is_fallback: bool,
     /// Whether a page reaches them.
@@ -175,6 +181,8 @@ pub struct Person {
 pub struct PersonReach {
     /// The channels it reaches them by, or the ones that would.
     pub channels: Vec<Channel>,
+    /// The channels its first notifications go out by as it starts (`getChannelsAtOnce`).
+    pub channels_at_once: Vec<Channel>,
     /// Whether it goes to what the fallback picks of their methods.
     pub is_fallback: bool,
     /// Whether it reaches them.
@@ -183,8 +191,8 @@ pub struct PersonReach {
     pub problem: Option<PersonProblem>,
 }
 
-/// A method one of a person's rules for a severity pages: its channel, whether it is verified, and
-/// whether its last pages were not delivered.
+/// A method one of a person's rules for a severity pages: its channel, whether it is verified,
+/// whether its last pages were not delivered, and whether the rule waits before it pages it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuleMethod {
     /// Its channel.
@@ -193,6 +201,8 @@ pub struct RuleMethod {
     pub is_verified: bool,
     /// Whether its last pages were not delivered.
     pub is_undelivered: bool,
+    /// Whether its rule pages it only some minutes after the page starts.
+    pub waits: bool,
 }
 
 /// What a person's reach is worked out from (`getWhoIsToldPersonReach`'s arguments).
@@ -237,6 +247,7 @@ pub fn person_reach(inputs: &PersonReachInputs<'_>) -> PersonReach {
     let unreachable =
         |channels: Vec<Channel>, is_fallback: bool, problem: PersonProblem| PersonReach {
             channels,
+            channels_at_once: Vec::new(),
             is_fallback,
             is_reachable: false,
             problem: Some(problem),
@@ -307,8 +318,22 @@ pub fn person_reach(inputs: &PersonReachInputs<'_>) -> PersonReach {
             PersonProblem::PagesNotDelivered,
         );
     }
+    // The fallback sends at once to all it picks; a rule may wait first.
+    let channels_at_once = if inputs.has_no_rule {
+        delivered.clone()
+    } else {
+        each_once(
+            inputs
+                .rule_methods
+                .iter()
+                .filter(|method| method.is_verified && !method.is_undelivered && !method.waits)
+                .map(|method| method.channel)
+                .filter(|channel| delivered.contains(channel)),
+        )
+    };
     PersonReach {
         channels: delivered,
+        channels_at_once,
         is_fallback: inputs.has_no_rule,
         is_reachable: true,
         problem: None,
@@ -320,10 +345,12 @@ pub fn person_reach(inputs: &PersonReachInputs<'_>) -> PersonReach {
 pub struct EscalationLevel {
     /// Its order: 2 and up.
     pub order: i64,
+    /// How many minutes the level before it waits for an answer.
+    pub escalate_after_in_minutes: Option<i64>,
     /// Who it reaches right now.
     pub people: Vec<Person>,
     /// Why each of its targets that reaches nobody does.
-    pub not_paged: Vec<NotPagedCode>,
+    pub not_paged: Vec<NotPaged>,
 }
 
 /// Whether and how many times a policy starts over after its last level
@@ -349,12 +376,15 @@ pub struct Policy {
     pub is_named_by_criteria: bool,
     /// The on-call rules that run it.
     pub rule_ids: Vec<String>,
+    /// Whether its run pages its first level as what opens is created (#8860), rather than when
+    /// an on-call rule that holds it lets it: in its working hours, or after OneUptime AI.
+    pub pages_at_once: bool,
     /// How many escalation levels it has.
     pub level_count: usize,
     /// Who its first level reaches right now.
     pub people: Vec<Person>,
     /// Why each target of its first level that reaches nobody does.
-    pub not_paged: Vec<NotPagedCode>,
+    pub not_paged: Vec<NotPaged>,
     /// Its levels after the first, in order.
     pub later_levels: Vec<EscalationLevel>,
     /// How it repeats after its last level.
@@ -391,6 +421,21 @@ text_enum! {
         TeamHasNobodyInProject => "TeamHasNobodyInProject",
         /// A team of another project.
         TeamOfAnotherProject => "TeamOfAnotherProject",
+    }
+}
+
+text_enum! {
+    /// Why the owners' email of something new goes to whom it does (`WhoIsToldOwnersSource`).
+    OwnersSource {
+        /// The criteria names owners, or the network device its monitor watches has some; owner
+        /// rules may add more.
+        Named => "Named",
+        /// Nobody is named: only owner rules add owners.
+        OwnerRules => "OwnerRules",
+        /// Nobody is named or added: the project's owners are emailed instead.
+        ProjectOwners => "ProjectOwners",
+        /// A status change alone: the monitor's own owners are emailed.
+        MonitorOwners => "MonitorOwners",
     }
 }
 
@@ -564,6 +609,33 @@ pub fn channels_switched_off(channels: &Channels) -> Vec<Channel> {
     .filter(|(_, is_on)| !is_on)
     .map(|(channel, _)| channel)
     .collect()
+}
+
+/// Whether a notification by `channel` goes out now, as the breaks judge it
+/// (`canWhoIsToldChannelSendNow`): not by a channel the project switched off, not by email, SMS
+/// or a call a self-hosted server cannot send yet - unless the project's own Twilio sends its SMS
+/// and calls - and on OneUptime Cloud not by one paid from a balance that is empty and does not
+/// recharge itself.
+pub fn can_channel_send_now(channel: Channel, channels: &Channels) -> bool {
+    if channels_switched_off(channels).contains(&channel) {
+        return false;
+    }
+    let has_no_balance = channels.is_billing_enabled
+        && channels.is_auto_recharge_on != Some(true)
+        && channels.balance_in_usd_cents.unwrap_or(0) <= 0;
+    match channel {
+        Channel::Email => channels.server_can_send_email != Some(false),
+        Channel::Sms => {
+            channels.has_own_twilio_for_sms
+                || (channels.server_can_send_sms != Some(false) && !has_no_balance)
+        }
+        Channel::Call => {
+            channels.has_own_twilio_for_calls
+                || (channels.server_can_call != Some(false) && !has_no_balance)
+        }
+        Channel::WhatsApp | Channel::Telegram => !has_no_balance,
+        _ => true,
+    }
 }
 
 text_enum! {
@@ -787,8 +859,11 @@ pub fn capitalize_first(text: &str) -> String {
 
 /// Whether a level reaches nobody only because the schedules it pages are in their off hours
 /// (`isReachingNobodyOnlyInOffHours`): nobody is meant to be on call, and a page waits.
-pub fn is_reaching_nobody_only_in_off_hours(not_paged: &[NotPagedCode]) -> bool {
-    !not_paged.is_empty() && not_paged.iter().all(|code| *code == NotPagedCode::OffHours)
+pub fn is_reaching_nobody_only_in_off_hours(not_paged: &[NotPaged]) -> bool {
+    !not_paged.is_empty()
+        && not_paged
+            .iter()
+            .all(|reason| reason.code() == NotPagedCode::OffHours)
 }
 
 /// What a monitor's breaks are worked out from besides its chain (`WhoIsToldProjectFacts`).
@@ -1068,6 +1143,7 @@ pub fn has_hidden_event(result: &WhoIsToldResult, is_hidden: &dyn Fn(&Event) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{DateTime, Utc};
 
     const POLICY_ID: &str = "6810aaaa-0000-4000-8000-000000000001";
     const OTHER_POLICY_ID: &str = "6810aaaa-0000-4000-8000-000000000002";
@@ -1091,7 +1167,9 @@ mod tests {
         Person {
             user_id: ANA.to_string(),
             name: "Ana Lopez".to_string(),
+            reached_through: None,
             channels: vec![Channel::Email],
+            channels_at_once: vec![Channel::Email],
             is_fallback: false,
             is_reachable: true,
             problem: None,
@@ -1104,6 +1182,7 @@ mod tests {
             name: "Primary".to_string(),
             is_named_by_criteria: false,
             rule_ids: vec!["rule".to_string()],
+            pages_at_once: true,
             level_count: 1,
             people: vec![person()],
             not_paged: Vec::new(),
@@ -1147,6 +1226,7 @@ mod tests {
             channel,
             is_verified,
             is_undelivered: false,
+            waits: false,
         }
     }
 
@@ -1180,6 +1260,7 @@ mod tests {
             reach(&methods, false, &[], &[]),
             PersonReach {
                 channels: vec![Channel::Sms, Channel::Email],
+                channels_at_once: vec![Channel::Sms, Channel::Email],
                 is_fallback: false,
                 is_reachable: true,
                 problem: None,
@@ -1200,6 +1281,7 @@ mod tests {
             reach(&[method(Channel::Sms, true)], false, &[], &[Channel::Sms]),
             PersonReach {
                 channels: vec![Channel::Sms],
+                channels_at_once: Vec::new(),
                 is_fallback: false,
                 is_reachable: false,
                 problem: Some(PersonProblem::ChannelsOff),
@@ -1208,11 +1290,93 @@ mod tests {
     }
 
     #[test]
+    fn the_first_notifications_go_out_by_the_methods_of_rules_that_wait_no_minutes() {
+        let waiting = |channel: Channel| RuleMethod {
+            waits: true,
+            ..method(channel, true)
+        };
+        let undelivered = RuleMethod {
+            is_undelivered: true,
+            ..method(Channel::WhatsApp, true)
+        };
+        let methods = [
+            method(Channel::Push, true),
+            method(Channel::Slack, false),
+            undelivered,
+            method(Channel::Telegram, true),
+            waiting(Channel::Sms),
+            waiting(Channel::Push),
+        ];
+        let reached = reach(&methods, false, &[], &[Channel::Telegram]);
+        assert_eq!(reached.channels, vec![Channel::Push, Channel::Sms]);
+        assert_eq!(reached.channels_at_once, vec![Channel::Push]);
+        // Reached, but only after a wait: nothing goes out at once.
+        let later = reach(&[waiting(Channel::Sms)], false, &[], &[]);
+        assert!(later.is_reachable);
+        assert_eq!(later.channels_at_once, Vec::<Channel>::new());
+    }
+
+    #[test]
+    fn a_channel_sends_now_unless_it_is_off_or_the_server_or_the_balance_cannot() {
+        let at_home = channels();
+        for channel in Channel::ALL {
+            assert!(can_channel_send_now(*channel, &at_home), "{channel:?}");
+        }
+        let off = Channels {
+            is_telegram_on: false,
+            ..channels()
+        };
+        assert!(!can_channel_send_now(Channel::Telegram, &off));
+        let bare = Channels {
+            server_can_send_email: Some(false),
+            server_can_send_sms: Some(false),
+            server_can_call: Some(false),
+            ..channels()
+        };
+        for channel in [Channel::Email, Channel::Sms, Channel::Call] {
+            assert!(!can_channel_send_now(channel, &bare), "{channel:?}");
+        }
+        assert!(can_channel_send_now(Channel::Push, &bare));
+        let own_twilio = Channels {
+            has_own_twilio_for_sms: true,
+            has_own_twilio_for_calls: true,
+            ..bare
+        };
+        assert!(can_channel_send_now(Channel::Sms, &own_twilio));
+        assert!(can_channel_send_now(Channel::Call, &own_twilio));
+        // OneUptime Cloud: what is paid needs a balance, or one that recharges itself.
+        let empty = Channels {
+            is_billing_enabled: true,
+            balance_in_usd_cents: Some(0),
+            is_auto_recharge_on: Some(false),
+            server_can_send_email: None,
+            server_can_send_sms: None,
+            server_can_call: None,
+            ..channels()
+        };
+        for channel in [
+            Channel::Sms,
+            Channel::Call,
+            Channel::WhatsApp,
+            Channel::Telegram,
+        ] {
+            assert!(!can_channel_send_now(channel, &empty), "{channel:?}");
+        }
+        assert!(can_channel_send_now(Channel::Email, &empty));
+        let recharging = Channels {
+            is_auto_recharge_on: Some(true),
+            ..empty
+        };
+        assert!(can_channel_send_now(Channel::Call, &recharging));
+    }
+
+    #[test]
     fn with_no_rule_a_page_goes_to_what_the_fallback_picks_unless_it_is_off_or_they_opted_out() {
         assert_eq!(
             reach(&[], true, &[Channel::Email, Channel::Push], &[]),
             PersonReach {
                 channels: vec![Channel::Email, Channel::Push],
+                channels_at_once: vec![Channel::Email, Channel::Push],
                 is_fallback: true,
                 is_reachable: true,
                 problem: None,
@@ -1252,6 +1416,7 @@ mod tests {
             switched,
             PersonReach {
                 channels: vec![Channel::Sms],
+                channels_at_once: Vec::new(),
                 is_fallback: true,
                 is_reachable: false,
                 problem: Some(PersonProblem::ChannelsOff),
@@ -1262,6 +1427,7 @@ mod tests {
             reach(&[], true, &[], &[]),
             PersonReach {
                 channels: Vec::new(),
+                channels_at_once: Vec::new(),
                 is_fallback: true,
                 is_reachable: false,
                 problem: Some(PersonProblem::NoVerifiedMethod),
@@ -1275,11 +1441,13 @@ mod tests {
             channel: Channel::Sms,
             is_verified: true,
             is_undelivered: true,
+            waits: false,
         };
         assert_eq!(
             reach(&[undelivered], false, &[], &[]),
             PersonReach {
                 channels: vec![Channel::Sms],
+                channels_at_once: Vec::new(),
                 is_fallback: false,
                 is_reachable: false,
                 problem: Some(PersonProblem::PagesNotDelivered),
@@ -1418,7 +1586,7 @@ mod tests {
         );
         let nobody = Policy {
             people: Vec::new(),
-            not_paged: vec![NotPagedCode::NobodyOnCall],
+            not_paged: vec![NotPaged::NobodyOnCall("Nights".to_string())],
             ..policy()
         };
         assert_eq!(
@@ -1428,19 +1596,20 @@ mod tests {
             )),
             vec![BreakKind::PolicyReachesNobody]
         );
+        let closed = NotPaged::OffHours("Office".to_string(), DateTime::<Utc>::UNIX_EPOCH);
         let off_hours = Policy {
             people: Vec::new(),
-            not_paged: vec![NotPagedCode::OffHours],
+            not_paged: vec![closed.clone()],
             later_levels: vec![
                 EscalationLevel {
                     order: 2,
-                    people: Vec::new(),
-                    not_paged: vec![NotPagedCode::OffHours],
+                    not_paged: vec![closed.clone()],
+                    ..EscalationLevel::default()
                 },
                 EscalationLevel {
                     order: 3,
-                    people: Vec::new(),
-                    not_paged: vec![NotPagedCode::OffHours, NotPagedCode::TeamHasNoMembers],
+                    not_paged: vec![closed, NotPaged::TeamHasNoMembers("Ops".to_string())],
+                    ..EscalationLevel::default()
                 },
             ],
             repeat_policy: Some(RepeatPolicy {
@@ -1604,7 +1773,7 @@ mod tests {
             declares: Some(declares(vec![Policy {
                 id: OTHER_POLICY_ID.to_string(),
                 people: Vec::new(),
-                not_paged: vec![NotPagedCode::NobodyOnCall],
+                not_paged: vec![NotPaged::NobodyOnCall("Nights".to_string())],
                 ..policy()
             }])),
             ..event(RecordKind::Alert, Vec::new())

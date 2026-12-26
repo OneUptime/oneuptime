@@ -2,10 +2,11 @@
 //! (`PrivacyRulePlan`, `planRules` of the privacy engines; `LabelRulePlan`, `planRules` of the
 //! label engines), on the record a criteria would open, held in memory.
 
+use super::model::Rule;
 use super::record_rules::{matching_rules, DraftRecord, InheritSource, RecordRule};
 use crate::state::DomainError;
 use sqlx::PgPool;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// The privacy rules that make the record private, in the order they were read
@@ -23,12 +24,44 @@ pub fn privacy_rules_that_apply<'a>(
     matching_rules(rules, record)
 }
 
+/// One matched label rule, with the labels it brings (`LabelRulePlanEntry`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LabelRuleAddition {
+    /// The rule.
+    pub rule: Rule,
+    /// The project's labels it names or inherits, each once, in order.
+    pub label_ids: Vec<String>,
+}
+
 /// What the matched label rules add (`LabelRulePlan`): every label they name or inherit from
 /// the record's monitor, the project's own only, each once, in order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LabelPlan {
     /// The labels the plan adds.
     pub label_ids: Vec<String>,
+    /// Each matched rule, with what it brings.
+    pub rules: Vec<LabelRuleAddition>,
+}
+
+impl LabelPlan {
+    /// The rules that bring a label the record lacked.
+    pub fn rules_adding_to(&self, had: &[String]) -> Vec<Rule> {
+        self.rules
+            .iter()
+            .filter(|addition| addition.label_ids.iter().any(|id| !had.contains(id)))
+            .map(|addition| addition.rule.clone())
+            .collect()
+    }
+}
+
+/// Whether two matchings are of the same rules, by id, in whatever order (`sameRuleIds`).
+pub fn are_same_rules<'a>(
+    left: impl IntoIterator<Item = &'a String>,
+    right: impl IntoIterator<Item = &'a String>,
+) -> bool {
+    let left: BTreeSet<String> = left.into_iter().map(|id| id.to_lowercase()).collect();
+    let right: BTreeSet<String> = right.into_iter().map(|id| id.to_lowercase()).collect();
+    left == right
 }
 
 /// The labels the matched label rules add (`LabelRulePlanBuilder.build`): each rule's own, then
@@ -40,16 +73,26 @@ pub async fn label_plan(
     inherited: &HashMap<InheritSource, Vec<String>>,
 ) -> Result<LabelPlan, DomainError> {
     let mut all: Vec<String> = Vec::new();
+    let mut rules: Vec<LabelRuleAddition> = Vec::new();
     for rule in matched {
-        let mut ids: Vec<String> = rule.labels_to_add.clone();
-        for source in &rule.inherits_from {
-            ids.extend(inherited.get(source).cloned().unwrap_or_default());
-        }
-        for id in ids {
-            if !all.contains(&id) {
-                all.push(id);
+        let mut label_ids: Vec<String> = Vec::new();
+        let inherits = rule
+            .inherits_from
+            .iter()
+            .filter_map(|source| inherited.get(source))
+            .flatten();
+        for id in rule.labels_to_add.iter().chain(inherits) {
+            if !label_ids.contains(id) {
+                label_ids.push(id.clone());
+            }
+            if !all.contains(id) {
+                all.push(id.clone());
             }
         }
+        rules.push(LabelRuleAddition {
+            rule: Rule::from(*rule),
+            label_ids,
+        });
     }
     if all.is_empty() {
         return Ok(LabelPlan::default());
@@ -58,7 +101,7 @@ pub async fn label_plan(
         .iter()
         .filter_map(|id| Uuid::parse_str(id).ok())
         .collect();
-    let kept: HashSet<String> = sqlx::query_scalar::<_, String>(
+    let of_project: HashSet<String> = sqlx::query_scalar::<_, String>(
         r#"SELECT "_id"::text FROM "Label"
            WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -73,12 +116,24 @@ pub async fn label_plan(
     })?
     .into_iter()
     .collect();
+    let kept = |ids: Vec<String>| -> Vec<String> {
+        ids.into_iter()
+            .filter(|id| of_project.contains(id))
+            .collect()
+    };
     Ok(LabelPlan {
-        label_ids: all.into_iter().filter(|id| kept.contains(id)).collect(),
+        label_ids: kept(all),
+        rules: rules
+            .into_iter()
+            .map(|addition| LabelRuleAddition {
+                label_ids: kept(addition.label_ids),
+                ..addition
+            })
+            .collect(),
     })
 }
 
-/// The labels a record holds once its label rules have run (`matchWithLabels`, breaks only):
+/// The labels a record holds once its label rules have run (`matchWithLabels`):
 /// what it had, then each label the plan adds that it lacked.
 pub fn with_added_labels(had: &[String], plan: &LabelPlan) -> Vec<String> {
     let mut labels: Vec<String> = had.to_vec();
@@ -100,11 +155,47 @@ mod tests {
     fn the_labels_a_plan_adds_follow_those_the_record_had() {
         let plan = LabelPlan {
             label_ids: vec!["db".to_string(), "prod".to_string()],
+            ..LabelPlan::default()
         };
         assert_eq!(
             with_added_labels(&["prod".to_string(), "web".to_string()], &plan),
             vec!["prod".to_string(), "web".to_string(), "db".to_string()]
         );
+    }
+
+    #[test]
+    fn the_rules_of_a_plan_that_bring_a_new_label_are_named() {
+        let brings = |id: &str, labels: &[&str]| LabelRuleAddition {
+            rule: Rule {
+                id: id.to_string(),
+                name: format!("Rule {id}"),
+            },
+            label_ids: labels.iter().map(|label| label.to_string()).collect(),
+        };
+        let plan = LabelPlan {
+            label_ids: vec!["db".to_string(), "prod".to_string()],
+            rules: vec![
+                brings("known", &["prod"]),
+                brings("new", &["prod", "db"]),
+                brings("none", &[]),
+            ],
+        };
+        let named = |had: &[String]| {
+            plan.rules_adding_to(had)
+                .into_iter()
+                .map(|rule| rule.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(named(&["prod".to_string()]), vec!["new"]);
+        assert_eq!(named(&[]), vec!["known", "new"]);
+    }
+
+    #[test]
+    fn two_matchings_of_the_same_rules_are_the_same_in_whatever_order() {
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert!(are_same_rules(&ids(&["a", "B"]), &ids(&["b", "a"])));
+        assert!(!are_same_rules(&ids(&["a"]), &ids(&["a", "b"])));
+        assert!(!are_same_rules(&ids(&["a", "c"]), &ids(&["a", "b"])));
     }
 
     #[test]
