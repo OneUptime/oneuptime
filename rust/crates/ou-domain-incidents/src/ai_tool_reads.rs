@@ -20,7 +20,7 @@ use ou_ai::incidents_tool_reads::{
     no_monitor_named, FoundMonitor, IncidentsToolRead, IncidentsToolReader,
 };
 use ou_ai::setup_actions::monitor_records::parse_website_address;
-use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::paging_methods::Reach;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -248,7 +248,7 @@ impl IncidentsToolReader for IncidentsAiToolReader {
         project_id: Uuid,
         props: &InteractionProps,
         execution_log_id: Uuid,
-    ) -> Result<Map<String, Value>, String> {
+    ) -> Result<Map<String, Value>, DbError> {
         // Whoever asks, in the project they ask in: the result itself says who may read it.
         let asker = InteractionProps {
             tenant_id: Some(project_id.to_string()),
@@ -256,7 +256,7 @@ impl IncidentsToolReader for IncidentsAiToolReader {
         };
         read_test_page_result(&self.state, &asker, &execution_log_id.to_string())
             .await
-            .map_err(|error| error.to_string())
+            .map_err(DbError::from)
     }
 }
 

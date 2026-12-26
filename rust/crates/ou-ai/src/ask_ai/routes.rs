@@ -19,19 +19,21 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::api::{
-    assert_authenticated_project_member, assert_authenticated_project_principal, body_of,
-    holds_any_of, next_err, request_id_of, wire, AUTHENTICATION_REQUIRED_MESSAGE,
-    NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
+    assert_authenticated_project_member, assert_authenticated_project_principal, body_of, next_err,
+    request_id_of, wire, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
 use crate::external_mcp::toolkit::may_use_servers;
 use crate::governance::AI_DISABLED_MESSAGE;
-use crate::incidents_tool_reads::WHO_IS_TOLD;
+use crate::incidents_tool_reads::{
+    installed_incidents_tool_reader, no_test_pages_read_here, WHO_IS_TOLD,
+};
 use crate::llm::is_js_white_space;
 use crate::pipelines::{AiState, SPOOFABLE_HEADERS};
 use crate::setup_actions::runner::{
     is_run_outside_chat, run as run_setup_action_outside_chat, RunRefusal,
 };
 use crate::setup_actions::{setup_action, SetupActionContext};
+use crate::tool_serialize::iso;
 
 use super::actions::{decisions_of, pending_action_ids, PermissionMode};
 use super::history::first_title;
@@ -39,7 +41,7 @@ use super::page_context::{collapse_white_space, is_uuid_text, RequestedPageConte
 use super::prompt::{requested_reader_language, requested_timezone};
 use super::store::{AskAiStore, RunEvent};
 use super::test_page::{
-    is_test_page_of_offer, kind_of, offer_on_card, sent_of, with_test_page_sent,
+    is_test_page_of_offer, offer_on_card, sent_of, started_at, with_test_page_sent,
 };
 use super::tools::offered_tool_names;
 use super::turn::{spawn_resume, spawn_turn, TurnDeps, TurnRequest, TERMINAL_EVENT_SEQUENCE};
@@ -820,21 +822,8 @@ async fn feedback(
     Ok(json!({ "messageId": message.id.to_string(), "feedback": feedback }))
 }
 
-/// Who may read a test page's result (`assertMayReadResult`): OneUptime and a server admin,
-/// whoever sent it or was paged by it, and whoever may read the project's on-call runs.
-const ON_CALL_TEST_PAGE_RESULT_READ_PERMISSIONS: [&str; 8] = [
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "Viewer",
-    "OnCallAdmin",
-    "OnCallMember",
-    "OnCallViewer",
-    "ReadProjectOnCallDutyPolicyExecutionLog",
-];
-
 /// `message-test-page`'s work: the test page sent from an answer's offer, recorded on the
-/// card that offered it.
+/// card that offered it. It is one the person may read, as its result says (`getResult`).
 async fn test_page(
     state: &AiState,
     props: &InteractionProps,
@@ -858,45 +847,14 @@ async fn test_page(
     let offer =
         offer_on_card(&message.widgets).ok_or_else(|| bad("This answer offers no test page."))?;
 
-    let run = store
-        .test_page_run(project_id, execution_log_id)
-        .await?
-        .filter(|run| run.user_notification_event_type == "Test Page")
-        .ok_or_else(|| bad("Test page not found."))?;
-    let recipients = store.test_page_recipients(execution_log_id).await?;
-    let may_read = props.is_root
-        || props.is_master_admin
-        || run.created_by_user_id == Some(user_id)
-        || recipients.contains(&Some(user_id))
-        || holds_any_of(
-            props,
-            &project_id.to_string(),
-            &ON_CALL_TEST_PAGE_RESULT_READ_PERMISSIONS,
-        );
-    if !may_read {
-        return Err(DbError::NotAuthorized(
-            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-        ));
-    }
-    let kind = kind_of(
-        run.on_call_duty_policy_id,
-        run.created_by_user_id,
-        &recipients,
-    );
-    if !is_test_page_of_offer(
-        &offer,
-        kind,
-        run.on_call_duty_policy_id,
-        &recipients,
-        user_id,
-    ) {
+    let result = installed_incidents_tool_reader()
+        .ok_or_else(no_test_pages_read_here)?
+        .test_page_result(project_id, props, execution_log_id)
+        .await?;
+    if !is_test_page_of_offer(&offer, &result, user_id) {
         return Err(bad("This test page is not the one this answer offers."));
     }
-    let sent = sent_of(
-        execution_log_id,
-        &run.created_at
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    );
+    let sent = sent_of(execution_log_id, &iso(started_at(&result)));
     store
         .set_message_widgets(
             message.id,

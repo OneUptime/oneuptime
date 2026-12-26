@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::history::StoredMessage;
 use super::test_page::{test_page_sent, SentTestPage};
 use crate::incidents_tool_reads::{
-    installed_incidents_tool_reader, IncidentsToolReader, NO_TEST_PAGES_READ_HERE,
+    installed_incidents_tool_reader, no_test_pages_read_here, IncidentsToolReader,
 };
 use crate::tool_serialize::{iso, serialize_rows, Row, HIDE_ALL};
 
@@ -56,7 +56,7 @@ async fn note_test_pages_with(
                     .test_page_result(project_id, asker, sent.execution_log_id)
                     .await
             }
-            None => Err(NO_TEST_PAGES_READ_HERE.to_string()),
+            None => Err(no_test_pages_read_here()),
         };
         message.test_page_note = Some(match read {
             Ok(result) => note_of(sent, &result),
