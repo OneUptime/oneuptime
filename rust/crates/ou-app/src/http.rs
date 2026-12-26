@@ -38,6 +38,7 @@ use tower::ServiceExt as _;
 
 use self::PathSeg::{Lit, Param};
 
+mod refusals;
 mod whole_numbers;
 
 /// What `/api` answers carry when their route says nothing of caching
@@ -188,7 +189,7 @@ fn is_report_path(path: &str) -> bool {
 pub fn wrap(router: Router, settings: &HttpSettings) -> Router {
     let bodies = Arc::new(BodyLimits::new(settings));
     let settings = Arc::new(settings.clone());
-    let router = whole_numbers::are_read_by(router);
+    let router = refusals::are_said_in_words(whole_numbers::are_read_by(router));
     let inner = router
         .layer(middleware::from_fn_with_state(bodies, request_body_limit))
         .layer(middleware::from_fn(no_store_by_default))
