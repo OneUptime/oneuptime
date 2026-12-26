@@ -428,7 +428,8 @@ async fn open_episode(
         meta.ep_type,
         new_episode_id.to_string(),
     );
-    if let Some(job) = record_follow_up::job_of_create(&episode, &create_by, Value::Null) {
+    let follow_up = record_follow_up::job_of_create(&episode, &create_by, Value::Null);
+    if let Some(job) = &follow_up {
         job.queue_on(&mut tx).await.map_err(pg_err("grouping"))?;
     }
     let post =
@@ -437,7 +438,17 @@ async fn open_episode(
     tx.commit().await.map_err(pg_err("grouping"))?;
     locks.release().await;
 
-    announce(service, meta.ep_table, new_episode_id, create_by).await;
+    let is_announced = announce(service, meta.ep_table, new_episode_id, create_by).await;
+    if let (false, Some(job)) = (is_announced, &follow_up) {
+        // Its on-call policies did not start: its job starts them now.
+        if let Err(error) = job.let_go(pool).await {
+            tracing::warn!(
+                episode_id = %new_episode_id,
+                error = %error,
+                "what the create of an episode did not come to is done in less than a minute"
+            );
+        }
+    }
     announce_members(service, pool, meta, project_id, &added, post).await;
 
     Ok((
