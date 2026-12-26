@@ -147,7 +147,7 @@ impl StepRequest<'_> {
             PinnedRequestError::TooLarge { max_bytes, .. } => {
                 return StepFailure::Told(answer_too_large("The answer", *max_bytes))
             }
-            PinnedRequestError::TooManyValues { .. } => {
+            PinnedRequestError::TooManyValues { .. } | PinnedRequestError::NoMemory { .. } => {
                 return StepFailure::Told(error.to_string())
             }
             PinnedRequestError::Unanswered { reason, .. } => reason,
