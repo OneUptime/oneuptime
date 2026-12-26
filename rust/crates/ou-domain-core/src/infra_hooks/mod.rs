@@ -16,6 +16,8 @@ pub mod host_collection;
 pub mod host_connection_tests;
 pub mod host_credential_profiles;
 pub mod host_log_sessions;
+#[cfg(test)]
+mod kept_spellings_tests;
 pub mod openstack_checks;
 pub mod openstack_clouds;
 pub mod openstack_connection_tests;

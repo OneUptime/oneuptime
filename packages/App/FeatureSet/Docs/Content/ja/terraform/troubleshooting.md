@@ -27,7 +27,7 @@ Terraform が表示したメッセージ、または起きたことを下の表�
 | `with the same name already exists` | 同じ種類のほかのレコードが持っていない名前を付けるか、その名前を持つレコードをインポートします: [ほかのレコードがすでに持つ名前](#ほかのレコードがすでに持つ名前) を参照 |
 | ドメイン、ホスト名の `already exists` | ほかのレコードが持っていない値にするか、その値を持つレコードをインポートします: [ほかのレコードがすでに持つドメインと識別子](#ほかのレコードがすでに持つドメインと識別子) を参照 |
 | `Cannot import non-existent remote object` | ID とキーの権限を確認します: [リソースのインポート](/docs/terraform/importing-resources#トラブルシューティング) を参照 |
-| `Provider produced inconsistent result after apply` | プロバイダーをアップグレードします: [apply 後の一貫性のない結果](#apply-後の一貫性のない結果) を参照 |
+| `Provider produced inconsistent result after apply` | プロバイダーをアップグレードするか、OneUptime が保存する表記で値を書きます: [apply 後の一貫性のない結果](#apply-後の一貫性のない結果) を参照 |
 | 追加していないリソースをプランが作成する | キーがそれを読めなくなり、OneUptime は `404` と応答しました。キーに読み取りアクセスを戻してから、`terraform import` でリソースをインポートします: [リソースが state から消え、次の apply で再作成される](#リソースが-state-から消え次の-apply-で再作成される) を参照 |
 | apply 後に `priority` や `order` が変わる | それぞれに、ほかのどれも持っていない番号を付けます: [動いてしまう優先度や順序](#動いてしまう優先度や順序) を参照 |
 | `Invalid Configuration for Read-Only Attribute` | 構成からその属性を削除します: [読み取り専用の属性](#読み取り専用の属性) を参照 |
@@ -134,10 +134,27 @@ Terraform は 1 回の apply の変更を並行して行います。そのため
 
 `Provider produced inconsistent result after apply` は、プロバイダーがプランしたものと異なる値を返したことを意味します。古いプロバイダーは、サーバーが計算する値でこれを起こしていました。サーバーが `monitor_steps` の中に追加する既定値、サーバーが別の形式で書いていたタイムスタンプ、`probe_version` のようにラップされた値、そして受信リクエストモニターが最後にハートビートを受け取った時刻のように、サーバーが最新に保つ属性です。また、API が 10 進数をテキストで送ると null として読んでいたため、ステータスページのバーの色ルールの apply は、毎回 `uptime_percent_greater_than_or_equal_to` で失敗していました。現在のプロバイダーはこれらすべてに対応しています。タイムスタンプは時刻として比較され、ラベルのリストは集合として扱われ、数値は書いたとおりに読み戻され、設定していない属性は、次のリフレッシュでサーバーの値を読むまでプランした値を保ちます。
 
+OneUptime は、一部の値を独自の表記で保存します。たとえば、リンクにはホストの後ろに `/` が付きます。古いプロバイダーは、これも別の値とみなしていました。現在のプロバイダーは、そのような値を設定に書かれたとおりに state に保ち、OneUptime の値が別のものになったときにだけ変更をプランします。
+
 :::steps
 1. プロバイダーをアップグレードします: プロバイダーの要件に `version = "{{TERRAFORM_PROVIDER_VERSION}}"` を残したまま、`terraform init -upgrade` を実行します。
 2. もう一度適用します。失敗した apply で tainted とマークされたリソースは 1 回だけ置き換えられ、その後のプランは空になります。代わりにリソースをそのまま残すには、先にそのアドレスを指定してマークを外します: `terraform untaint oneuptime_status_page_history_chart_bar_color.operational`。
 :::
+
+まだアップグレードできない場合は、OneUptime が保存する表記で値を書きます。エラーでは `but now` の後ろに表示されます。
+
+| リソース | 属性 | 元の書き方 | 書く値 |
+| --- | --- | --- | --- |
+| `oneuptime_openstack_cloud` | `auth_url` | `"https://keystone.example.com:5000/v3"` | `"https://keystone.example.com:5000"` |
+| `oneuptime_vcenter` | `vcenter_url` | `"https://vcsa.example.com/ui"` | `"https://vcsa.example.com"` |
+| `oneuptime_status_page_domain`, `oneuptime_dashboard_domain`, `oneuptime_form_domain` | `subdomain` | `"@"` | `""` |
+| `oneuptime_status_page_header_link`, `oneuptime_status_page_footer_link` | `link` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_service` | `runbook_url`, `repository_url` | `"https://www.example.com"` | `"https://www.example.com/"` |
+| `oneuptime_status_page_subscriber` | `subscriber_email` | `"Jane@Example.com"` | `"jane@example.com"` |
+| `oneuptime_status_page_subscriber` | `subscriber_phone` | `"0044 20 7946 0958"` | `"+442079460958"` |
+| `oneuptime_service_ai_note` | `note` | `<<-EOT ... EOT` | `chomp(<<-EOT ... EOT)` |
+
+ほかのリンクやメールアドレスも、すべて同じように保存されます。
 
 現在のプロバイダーでもこのように失敗する場合は、[github.com/OneUptime/oneuptime/issues](https://github.com/OneUptime/oneuptime/issues) に報告してください。プロバイダーのバージョン、リソースタイプ、失敗する最小の `resource` ブロック、エラー全体を添えてください。エラーには値が変わった属性が示されており、それが送っていただくもののうちで最も役に立ちます。
 
