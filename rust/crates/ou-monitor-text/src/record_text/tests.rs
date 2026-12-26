@@ -348,6 +348,7 @@ fn finds_paths_as_node_finds_them() {
         "a.b.c": "long",
         "x": {"y.z": "dotted"},
         "list": [{"n": "first"}, 0, {"n": "last"}],
+        "items": [0, false, "", null],
         "none": null,
     }));
     // A key holding dots: the shortest that spells the path, and nothing is in what it names.
@@ -369,9 +370,24 @@ fn finds_paths_as_node_finds_them() {
         deep_find(&map, "list[last].n"),
         Some(Json::String("last".to_string()))
     );
-    // An element that is not truthy, an index that is none, a list that
-    // is not one, a path through nothing.
-    assert_eq!(deep_find(&map, "list[1]"), None);
+    // An item is there whatever it is, by its number as by its key.
+    for (number, item) in [
+        Json::Number(0.0),
+        Json::Bool(false),
+        Json::String(String::new()),
+        Json::Null,
+    ]
+    .iter()
+    .enumerate()
+    {
+        for path in [format!("items[{number}]"), format!("items.{number}")] {
+            assert_eq!(deep_find(&map, &path).as_ref(), Some(item), "{path}");
+        }
+    }
+    assert_eq!(deep_find(&map, "items[last]"), Some(Json::Null));
+    // An index that is none, a list that is not one, a path through nothing.
+    assert_eq!(deep_find(&map, "items[4]"), None);
+    assert_eq!(deep_find(&map, "items[0].n"), None);
     assert_eq!(deep_find(&map, "list[-1]"), None);
     assert_eq!(deep_find(&map, "list]0["), None);
     assert_eq!(deep_find(&map, "x[last]"), None);

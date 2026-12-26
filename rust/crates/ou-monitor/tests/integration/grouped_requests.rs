@@ -22,8 +22,9 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
 
 /// What Node's `IncomingRequestIncidentGrouping` reads in each of these requests, for each of
-/// these settings. Two rules are not Node's: a value fires while any of its alerts does, and only
-/// values that fire count towards the most a request opens (issues #17764 and #18143).
+/// these settings. Three rules are not Node's: a value fires while any of its alerts does, only
+/// values that fire count towards the most a request opens (issues #17764 and #18143), and an item
+/// of a list that is 0 is found by its place (issue #19260).
 const NODE_GROUPINGS: &str = include_str!("../fixtures/node_request_groupings.json");
 
 /// The steps of the monitors of the documentation, as the Dashboard's form saves them
