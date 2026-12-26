@@ -265,6 +265,21 @@ impl UserNotificationService {
             .await
     }
 
+    /// Sends each of `messages`. One that fails keeps none of the others from their people; the
+    /// first failure is the answer.
+    pub(crate) async fn send_each(
+        &self,
+        messages: &[SendUserNotificationRequest],
+    ) -> Result<(), sqlx::Error> {
+        let mut sent = Ok(());
+        for message in messages {
+            if let Err(error) = self.send_user_notification(message).await {
+                sent = sent.and(Err(error));
+            }
+        }
+        sent
+    }
+
     /// [`Self::send_user_notification`], with `attachments` on each of its
     /// emails. An email with an attachment is sent at once, never held back
     /// for a rollup, whose rows have no room for a file (Node's
