@@ -39,6 +39,7 @@ pub use analytics::{
     DOCS_FEEDBACK_GIVEN_EVENT, DOCS_SEARCH_FOUND_NOTHING_EVENT,
 };
 
+use ai_markdown::summarize_docs_page;
 use ai_reader::{DocsAiReader, DocsAiSource};
 use feedback_store::PgDocsFeedbackStore;
 use views::{
@@ -1464,7 +1465,9 @@ impl DocsEngine {
         page.link = Some(link);
         page.canonical_url = Some(canonical_url);
         page.alternate_links = alternate_links;
-        page.content = Some(article_html);
+        let summary = summarize_docs_page(&self.placeholders.render_placeholders(&raw_md));
+        page.page_description = Some(summary.description).filter(|words| !words.is_empty());
+        page.content = Some(views::with_card_icons(&article_html, lang, &self.nav));
         page.content_lang = Some(content_lang.to_string());
         page.content_dir = Some(docs_language_direction(content_lang));
         page.markdown_url = Some(format!("/docs/as-markdown/{lang}/{page_key}"));

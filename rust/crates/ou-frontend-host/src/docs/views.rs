@@ -7,11 +7,6 @@
 //! leading and trailing whitespace, and no blank line. A value is written as
 //! EJS writes it, and the views call what Node hands them: `t` (Utils/I18n.ts
 //! makeT) and `docs_static` (Utils/DocsStaticAssets.ts docsStaticUrl).
-//!
-//! Not drawn as Node draws them yet: a translated string with
-//! NoBreakSpaces.ts's no-break spaces (it is drawn as the locale writes it),
-//! a page's own description (SearchIndex.ts summarizeDocsPage: the site-wide
-//! one is drawn).
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -25,8 +20,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    is_supported_docs_language, DocsLanguage, DocsLocaleStrings, DocsNavGroup,
-    DEFAULT_DOCS_LANGUAGE, URI_COMPONENT,
+    apply_french_nbsp_in_html, is_supported_docs_language, DocsLanguage, DocsLocaleStrings,
+    DocsNavGroup, DEFAULT_DOCS_LANGUAGE, URI_COMPONENT,
 };
 
 /// The views, by the names they include each other with.
@@ -145,7 +140,8 @@ impl DocsLocaleStrings {
 
 /// `key` (`section.name`) in `lang`, as Node's makeT reads it: the language's
 /// own words, else English's (even empty), else the key as written; a key of
-/// no translatable section is itself.
+/// no translatable section is itself. French words keep each mark on the line
+/// of its word (Common/Types/NoBreakSpaces.ts).
 pub fn translate(locales: &HashMap<String, DocsLocaleStrings>, lang: &str, key: &str) -> String {
     let Some((section, name)) = key.split_once('.') else {
         return key.to_string();
@@ -159,9 +155,14 @@ pub fn translate(locales: &HashMap<String, DocsLocaleStrings>, lang: &str, key: 
         DEFAULT_DOCS_LANGUAGE
     };
     let find = |code: &str| locales.get(code)?.section(section).get(name).cloned();
-    let own = find(lang).filter(|words| !words.is_empty());
-    own.or_else(|| find(DEFAULT_DOCS_LANGUAGE))
-        .unwrap_or_else(|| key.to_string())
+    let english = find(DEFAULT_DOCS_LANGUAGE);
+    match find(lang).filter(|words| !words.is_empty()) {
+        Some(words) if lang == "fr" && english.as_ref() != Some(&words) => {
+            apply_french_nbsp_in_html(&words)
+        }
+        Some(words) => words,
+        None => english.unwrap_or_else(|| key.to_string()),
+    }
 }
 
 /// A docs address with `lang`'s prefix, as Node's localizeDocsUrl writes a
@@ -187,6 +188,84 @@ pub fn localize_docs_url(url: &str, lang: &str) -> String {
 
 /// The plain document icon, for a group without one of its own (`DOCS_DEFAULT_ICON`).
 pub const DOCS_DEFAULT_ICON: &str = r#"<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>"#;
+
+/// The icon of a card whose link leaves the docs (`DOCS_EXTERNAL_LINK_ICON`).
+const EXTERNAL_LINK_ICON: &str = r#"<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>"#;
+
+/// The icon of a card that goes to a section of its own page (`DOCS_SECTION_LINK_ICON`).
+const SECTION_LINK_ICON: &str = r#"<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 20l4-16m2 16l4-16M6 9h14M4 15h14"/>"#;
+
+/// The pages of groups of many topics whose cards have the icon of another group, so that cards
+/// beside each other differ (Render.ts `CARD_PAGE_ICON_GROUPS`).
+const CARD_PAGE_ICON_GROUPS: [(&str, &str); 9] = [
+    ("guides/website-down", "Monitor"),
+    ("guides/paging", "On-Call"),
+    ("guides/status-page", "Status Pages"),
+    ("introduction/quickstart", "App Platforms"),
+    ("introduction/core-concepts", "Inventory"),
+    ("introduction/glossary", "Runbooks"),
+    ("introduction/which-one", "Moving to OneUptime"),
+    ("introduction/home", "Dashboards"),
+    ("installation/docker-compose", "Crossplane Provider"),
+];
+
+/// Where a card's icon goes, as `extensions` leaves it.
+const CARD_ICON: &str = r#"<span class="docs-card__icon" aria-hidden="true">"#;
+
+/// `article`, a page drawn for readers in `lang`, with an icon on each of its cards.
+pub(super) fn with_card_icons(article: &str, lang: &str, nav: &[DocsNavGroup]) -> String {
+    let mut drawn = String::with_capacity(article.len());
+    let mut rest = article;
+    while let Some(at) = rest.find(CARD_ICON) {
+        let (before, after) = rest.split_at(at + CARD_ICON.len());
+        let card = rest[..at].rfind('<').map_or("", |start| &rest[start..at]);
+        let href = card
+            .strip_prefix(r#"<a class="docs-card" href=""#)
+            .and_then(|href| href.split('"').next());
+        let icon = href.map_or(DOCS_DEFAULT_ICON, |href| card_icon(href, lang, nav));
+        drawn.push_str(before);
+        drawn.push_str(
+            r#"<svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">"#,
+        );
+        drawn.push_str(icon);
+        drawn.push_str("</svg>");
+        rest = after;
+    }
+    drawn.push_str(rest);
+    drawn
+}
+
+/// The icon of a card that goes to `href`, on a page for readers in `lang` (Render.ts
+/// `iconForCard`): that of the nav group which lists the page, or a page of its category.
+fn card_icon(href: &str, lang: &str, nav: &[DocsNavGroup]) -> &'static str {
+    let href = href.to_lowercase();
+    if href.starts_with("http://") || href.starts_with("https://") {
+        return EXTERNAL_LINK_ICON;
+    }
+    if href.starts_with('#') {
+        return SECTION_LINK_ICON;
+    }
+    let path = href.split(['?', '#']).next().unwrap_or_default();
+    let Some(page) = path.strip_prefix(&format!("/docs/{}/", lang.to_lowercase())) else {
+        return DOCS_DEFAULT_ICON;
+    };
+    let own = CARD_PAGE_ICON_GROUPS.iter().find(|(path, _)| *path == page);
+    if let Some((_, group)) = own {
+        return docs_nav_icon(group);
+    }
+    let group_with = |is_wanted: &dyn Fn(&str) -> bool| {
+        let has_it = |group: &&DocsNavGroup| {
+            let mut links = group.links.iter();
+            links.any(|link| is_wanted(&link.url.to_lowercase()))
+        };
+        nav.iter().find(has_it)
+    };
+    let address = format!("/docs/{page}");
+    let category = format!("/docs/{}/", page.split('/').next().unwrap_or_default());
+    group_with(&|url| url == address)
+        .or_else(|| group_with(&|url| url.starts_with(&category)))
+        .map_or(DOCS_DEFAULT_ICON, |group| docs_nav_icon(&group.title))
+}
 
 /// Each docs group's icon by its English title (Utils/NavIcons.ts `getDocsNavIcon`): the
 /// inner markup of a 24x24 outline drawing, so a group keeps its icon in every language and
