@@ -13,8 +13,9 @@ use ou_notifications::voice_sms::{
     mask_twilio_account_sid, rewrite_twilio_public_path, verify_gateway_status_callback,
     verify_plivo_v3_signature, verify_twilio_webhook_signature,
     with_twilio_callback_retry_fragment, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    AvailableNumberSearch, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayActionLinks,
-    GatewayInLanguage, GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
+    AvailableNumberSearch, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallWebhooks,
+    GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput, TelephonyProviderKind,
+    TwilioClient, TwimlStep,
 };
 use serde_json::json;
 use sha2::Sha256;
@@ -290,9 +291,11 @@ async fn twilio_client_sms_call_and_phone_number_lifecycle() -> TestResult {
     assert_eq!(avail.len(), 1);
     assert_eq!(avail[0].phone_number, "+14155550101");
 
-    let bought = twilio
-        .purchase_number("+14155550101", "https://oneuptime.local/incoming")
-        .await?;
+    let webhooks = CallWebhooks {
+        voice: "https://oneuptime.local/incoming".to_owned(),
+        ended: "https://oneuptime.local/ended".to_owned(),
+    };
+    let bought = twilio.purchase_number("+14155550101", &webhooks).await?;
     assert_eq!(bought.sid, "PN123");
 
     // 204 -> Ok(true), 404 -> Ok(false) idempotent release, 500 -> Err

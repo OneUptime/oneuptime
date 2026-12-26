@@ -238,6 +238,7 @@ sequenceDiagram
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | 按鍵確認 |
 | POST | `/notification/incoming-call/voice` | 選用：來電指令 |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | 選用：來電路由結果 |
+| POST | `/notification/incoming-call/ended` | 選用：來電結束 |
 
 OneUptime 會自動產生簡訊、通話結果和確認的 URL。不要用固定的 webhook URL 取代其中的權杖。來電請依照[來電原則](/docs/on-call/incoming-call-policy)操作，連結號碼時會為該號碼設定 webhook。
 

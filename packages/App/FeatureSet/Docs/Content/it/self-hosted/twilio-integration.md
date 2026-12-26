@@ -238,6 +238,7 @@ Questi sono i percorsi esterni, attraverso il gateway Nginx di OneUptime. I segn
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Conferma da tastiera |
 | POST | `/notification/incoming-call/voice` | Istruzioni facoltative per le chiamate in arrivo |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Risultati facoltativi dell'instradamento delle chiamate in arrivo |
+| POST | `/notification/incoming-call/ended` | Fine facoltativa di una chiamata in arrivo |
 
 OneUptime genera automaticamente gli URL degli SMS, dell'esito delle chiamate e della conferma. Non sostituire i loro token con un URL di webhook statico. Per le chiamate in arrivo, segui [le policy delle chiamate in arrivo](/docs/on-call/incoming-call-policy), che configurano il webhook del numero quando lo colleghi.
 

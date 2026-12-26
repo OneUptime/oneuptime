@@ -10,7 +10,8 @@ use super::{
     PhoneNumberError, ProviderSettings, MAX_OWNED_NUMBERS,
 };
 use crate::voice_sms::{
-    AvailableNumberSearch, AvailablePhoneNumber, OwnedPhoneNumber, PurchasedPhoneNumber,
+    AvailableNumberSearch, AvailablePhoneNumber, CallWebhooks, OwnedPhoneNumber,
+    PurchasedPhoneNumber,
 };
 
 const API_BASE_URL: &str = "https://api.telnyx.com";
@@ -165,13 +166,13 @@ impl Telnyx {
     pub(super) async fn assign(
         &self,
         id: &str,
-        webhook_url: &str,
+        webhooks: &CallWebhooks,
     ) -> Result<PurchasedPhoneNumber, PhoneNumberError> {
         let path = format!("/phone_numbers/{}", path_segment(id));
         let connection = json!({ "connection_id": self.application_id });
         self.ask(Method::PUT, &path, Sent::Json(&connection))
             .await?;
-        self.answer_calls_with(webhook_url).await?;
+        self.answer_calls_with(webhooks).await?;
         let answer = self.ask(Method::GET, &path, Sent::Nothing).await?;
         Ok(PurchasedPhoneNumber {
             sid: id.to_owned(),
@@ -186,13 +187,18 @@ impl Telnyx {
             .await
     }
 
-    /// Has `webhook_url` answer the calls the application takes.
+    /// Has `webhooks` answer the calls the application takes.
     pub(super) async fn answer_calls_with(
         &self,
-        webhook_url: &str,
+        webhooks: &CallWebhooks,
     ) -> Result<(), PhoneNumberError> {
         let path = format!("/texml_applications/{}", path_segment(&self.application_id));
-        let settings = json!({ "voice_url": webhook_url, "voice_method": "POST" });
+        let settings = json!({
+            "voice_url": webhooks.voice,
+            "voice_method": "POST",
+            "status_callback": webhooks.ended,
+            "status_callback_method": "POST",
+        });
         self.ask(Method::PUT, &path, Sent::Json(&settings)).await?;
         Ok(())
     }

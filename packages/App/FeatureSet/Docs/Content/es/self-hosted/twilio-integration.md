@@ -238,6 +238,7 @@ Estas son las rutas externas, a través de la pasarela Nginx de OneUptime. Los m
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Confirmación con el teclado |
 | POST | `/notification/incoming-call/voice` | Instrucciones opcionales de llamadas entrantes |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Resultados opcionales del enrutamiento de llamadas entrantes |
+| POST | `/notification/incoming-call/ended` | Final opcional de una llamada entrante |
 
 OneUptime genera automáticamente las URL de los SMS, del resultado de las llamadas y de la confirmación. No sustituyas sus tokens por una URL de webhook fija. Para las llamadas entrantes, sigue [las políticas de llamadas entrantes](/docs/on-call/incoming-call-policy), que configuran el webhook del número cuando lo asocias.
 

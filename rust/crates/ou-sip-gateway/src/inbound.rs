@@ -439,6 +439,17 @@ struct DialStatusPayload<'a> {
     caller_hung_up: bool,
 }
 
+/// Where OneUptime hears what became of the next one whom `steps` have called.
+fn next_status_url(steps: &[InboundCallAction]) -> Option<&str> {
+    steps.iter().find_map(|step| match step {
+        InboundCallAction::Dial {
+            status_callback_url,
+            ..
+        } => status_callback_url.as_deref(),
+        _ => None,
+    })
+}
+
 impl SipInboundServer {
     pub fn new(config: SipInboundServerConfig) -> Self {
         Self::with_patience(config, Patience::default())
@@ -1361,8 +1372,19 @@ impl InboundInner {
             let mut next_round_actions = Vec::new();
             let mut should_hangup = false;
 
-            for step in &actions {
+            for (done, step) in actions.iter().enumerate() {
                 if dialog.has_ended() {
+                    // The caller left while a text was read: whoever was next is not called.
+                    let left = actions.get(done..).unwrap_or_default();
+                    if let Some(url) = next_status_url(left) {
+                        let ended = DialStatusPayload {
+                            call_id: &dialog.call_id,
+                            status: BridgeStatus::Canceled,
+                            duration: 0,
+                            caller_hung_up: true,
+                        };
+                        self.tell_of_the_end(dialog, url, &ended).await;
+                    }
                     should_hangup = true;
                     break;
                 }
