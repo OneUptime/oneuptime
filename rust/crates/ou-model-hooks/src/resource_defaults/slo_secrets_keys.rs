@@ -121,6 +121,44 @@ pub(super) fn validate_slo_latency_threshold(value: &Value) -> Result<i64, DbErr
     Ok(ms)
 }
 
+/// Refuses an update that would leave a Request Latency SLO without a threshold: one that makes an
+/// SLO a Request Latency SLO and names no threshold, or that clears it
+/// (`assertRequestLatencySloKeepsThreshold`). Only such an update reads the SLOs.
+async fn keep_latency_threshold(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    const TYPE: &str = "sliType";
+    const THRESHOLD: &str = "latencyThresholdInMilliseconds";
+    let measures_latency =
+        |row: &PgRow| extract_str(row.get(TYPE)).as_deref() == Some("Request Latency");
+    let named = update_by.data.get(THRESHOLD);
+    let is_cleared = named.is_some_and(Value::is_null);
+    if !is_cleared && (named.is_some() || !measures_latency(&update_by.data)) {
+        return Ok(());
+    }
+    let mut select = Map::new();
+    for column in ["_id", TYPE, THRESHOLD] {
+        select.insert(column.to_string(), Value::Bool(true));
+    }
+    let slos = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await?;
+    let names_type = update_by.data.contains_key(TYPE);
+    let is_left_without = slos.iter().any(|slo| {
+        let typed = if names_type { &update_by.data } else { slo };
+        let has_none = is_cleared || slo.get(THRESHOLD).is_none_or(Value::is_null);
+        measures_latency(typed) && has_none
+    });
+    if is_left_without {
+        return Err(DbError::BadData(
+            SLO_LATENCY_THRESHOLD_REQUIRED_ERROR_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Computes the 3 recommended multi-window burn-rate rules for an SLO
 /// (`SloRecommendedBurnRateRules.getSloRecommendedBurnRateRules`).
 pub fn compute_slo_recommended_burn_rate_rules(
@@ -354,7 +392,7 @@ impl ModelHooks for ServiceLevelObjectiveHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         if let Some(val) = update_by
@@ -402,6 +440,7 @@ impl ModelHooks for ServiceLevelObjectiveHooks {
                 .data
                 .insert("latencyThresholdInMilliseconds".to_string(), json!(ms));
         }
+        keep_latency_threshold(ctx, &mut update_by).await?;
 
         Ok(OnUpdate::new(update_by))
     }
