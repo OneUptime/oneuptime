@@ -32,20 +32,30 @@ async fn read_new_exception_types_loads_matching_release_exceptions_from_pg(
     .execute(&pool)
     .await?;
 
-    sqlx::query(
-        r#"INSERT INTO "TelemetryException" (
-               "_id", "createdAt", "updatedAt", "version", "projectId", "primaryEntityId",
-               "exceptionType", "message", "stackTrace", "fingerprint", "occuranceCount",
-               "firstSeenAt", "lastSeenAt", "firstSeenInRelease"
-           ) VALUES ($1, $2, $2, 1, $3, $4, 'TypeError', 'undefined field',
-                     '    at parse (src/a.ts:10:2)', 'fp-rp-1', 23, $2, $2, 'v2.4.0')"#,
-    )
-    .bind(exc_id)
-    .bind(now)
-    .bind(project_id)
-    .bind(svc_id)
-    .execute(&pool)
-    .await?;
+    // The second was merged into the first, whose count holds its occurrences.
+    for (id, fingerprint, count, merged_into) in [
+        (exc_id, "fp-rp-1", 23, None),
+        (Uuid::new_v4(), "fp-rp-2", 9, Some(exc_id)),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId", "primaryEntityId",
+                   "exceptionType", "message", "stackTrace", "fingerprint", "occuranceCount",
+                   "firstSeenAt", "lastSeenAt", "firstSeenInRelease",
+                   "mergedIntoTelemetryExceptionId"
+               ) VALUES ($1, $2, $2, 1, $3, $4, 'TypeError', 'undefined field',
+                         '    at parse (src/a.ts:10:2)', $5, $6, $2, $2, 'v2.4.0', $7)"#,
+        )
+        .bind(id)
+        .bind(now)
+        .bind(project_id)
+        .bind(svc_id)
+        .bind(fingerprint)
+        .bind(count)
+        .bind(merged_into)
+        .execute(&pool)
+        .await?;
+    }
 
     let rows = read_new_exception_types(
         &pool,

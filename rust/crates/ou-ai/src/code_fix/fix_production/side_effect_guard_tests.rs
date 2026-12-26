@@ -46,24 +46,29 @@ async fn read_new_exception_types_filters_excluded_fingerprints_and_maps_rows(
     .execute(&pool)
     .await?;
 
-    for (fp, ex_type, cnt) in [
-        ("fp-keep", "RangeError", 12i32),
-        ("fp-skip", "OldError", 99i32),
+    let kept = Uuid::new_v4();
+    // The last was merged into the first, whose count holds its occurrences.
+    for (id, fp, ex_type, cnt, merged_into) in [
+        (kept, "fp-keep", "RangeError", 12i32, None),
+        (Uuid::new_v4(), "fp-skip", "OldError", 99i32, None),
+        (Uuid::new_v4(), "fp-merged", "RangeError", 7i32, Some(kept)),
     ] {
         sqlx::query(
             r#"INSERT INTO "TelemetryException" (
                    "_id", "createdAt", "updatedAt", "version", "projectId", "primaryEntityId",
                    "exceptionType", "message", "fingerprint", "occuranceCount",
-                   "firstSeenAt", "lastSeenAt", "firstSeenInRelease"
-               ) VALUES ($1, $2, $2, 1, $3, $4, $5, 'msg', $6, $7, $2, $2, 'v3.0.0')"#,
+                   "firstSeenAt", "lastSeenAt", "firstSeenInRelease",
+                   "mergedIntoTelemetryExceptionId"
+               ) VALUES ($1, $2, $2, 1, $3, $4, $5, 'msg', $6, $7, $2, $2, 'v3.0.0', $8)"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(id)
         .bind(now)
         .bind(project_id)
         .bind(svc_id)
         .bind(ex_type)
         .bind(fp)
         .bind(cnt)
+        .bind(merged_into)
         .execute(&pool)
         .await?;
     }
