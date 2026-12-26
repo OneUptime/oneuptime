@@ -7,13 +7,15 @@
 //! How often ([`next_github_read_at`]): on GitHub, once a day where the installation's pull
 //! request webhooks reach this server ([`super::github_deliveries`]), which say when one is
 //! merged, closed or gets new commits; on every run where they do not, and on every other
-//! host. The longest overdue are read first, and those never read before them all, so a run
-//! its deadline stops is carried on by the next.
+//! host. A run goes on after the pull request the last one started ([`ou_workers::rotation`]),
+//! so one its deadline stops is carried on by the next.
 //!
 //! A pull request whose host cannot be read now - its installation not its project's, the
 //! App uninstalled or suspended, a connection gone or refused, nothing configured to reach
 //! the host with - is passed by and stays due. One whose read fails does not stop the
-//! others.
+//! others. A Git server that does not answer is asked once a run, and the next run begins
+//! behind the pull request it was asked for: one the server never answers for holds up no
+//! other of that server's.
 //!
 //! One still open whose CI was read as failing is asked to be repaired
 //! ([`super::ci_repair`]): how a failure on GitLab, Forgejo and Gitea is found, and one on
@@ -31,13 +33,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
+use ou_cache::CacheBackend;
 use ou_code_host::ci_status::FixPullRequestCiStatus;
 use ou_code_host::github::app::pull_request_sync::PullRequestSyncToken;
 use ou_code_host::github::app::{GitHubApp, GitHubAppError};
 use ou_code_host::github::binding::is_repository_installation_bound;
 use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
+use ou_code_host::hosts::http::{CodeHostHttpError, CodeHostHttpErrorKind};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::PgService;
+use ou_workers::execution::JobDeadline;
+use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -101,17 +107,20 @@ pub fn next_github_read_at(
 /// The most open pull requests one run reads (Node's `LIMIT_MAX`).
 const MAX_DUE_PULL_REQUESTS: i64 = 10_000;
 
-/// The open pull requests due for a read, with their repositories: one never read, or with
-/// new commits, is due now; the longest overdue first, those never read before them.
+/// The open pull requests due for a read, with their repositories and the Git server each is
+/// on: one never read, or with new commits, is due now; the longest overdue first, those never
+/// read before them.
 const DUE_PULL_REQUESTS_SQL: &str = r#"SELECT pr."_id", pr."projectId", pr."aiRunId",
        pr."pullRequestNumber", pr."headRefName", pr."repoOrganizationName", pr."repoName",
        pr."ciStatus", pr."ciStatusAt",
        cr."_id" AS "repositoryId", cr."projectId" AS "repositoryProjectId",
        cr."organizationName", cr."repositoryName", cr."gitHubAppInstallationId",
-       cr."repositoryHostedAt"
+       cr."repositoryHostedAt", server."hostUrl"
 FROM "AIAgentTaskPullRequest" pr
 LEFT JOIN "CodeRepository" cr
   ON cr."_id" = pr."codeRepositoryId" AND cr."deletedAt" IS NULL
+LEFT JOIN "CodeRepositoryConnection" server
+  ON server."_id" = cr."codeRepositoryConnectionId" AND server."deletedAt" IS NULL
 WHERE pr."deletedAt" IS NULL
   AND pr."pullRequestState" = 'open'
   AND (pr."nextSyncAt" IS NULL OR pr."nextSyncAt" <= $1)
@@ -162,6 +171,7 @@ impl SyncReport {
 pub struct PullRequestSync {
     pool: PgPool,
     db: Arc<PgService>,
+    cache: Arc<dyn CacheBackend>,
     reads: FixPullRequestReads,
     github_app: Option<Arc<GitHubApp>>,
     code_hosts: Option<CodeHosts>,
@@ -202,6 +212,8 @@ struct DueRepository {
     repository_name: Option<String>,
     github_app_installation_id: Option<String>,
     repository_hosted_at: Option<String>,
+    /// The address of the Git server it is on, where a connection of the project's reaches it.
+    server: Option<String>,
 }
 
 impl DuePullRequest {
@@ -245,12 +257,49 @@ struct Sweep {
     dead_installations: HashSet<String>,
     bound: HashMap<(Uuid, String), bool>,
     connections: HashMap<Uuid, Option<CodeHostConnectionApi>>,
+    /// The Git servers that did not answer this run: their other pull requests are passed by,
+    /// one read's time a run each.
+    silent_servers: HashSet<String>,
+    /// The first pull request a server did not answer for.
+    first_unanswered: Option<Uuid>,
     task_types: RunTaskTypes,
     /// Whether an installation's pull request, and its check suite, webhooks arrive.
     events_arrive: HashMap<String, (bool, bool)>,
     told_no_github_app: bool,
     told_no_code_hosts: bool,
     report: SyncReport,
+}
+
+impl Sweep {
+    /// Whether `pull_request` is on a Git server that did not answer this run.
+    fn is_silent(&self, pull_request: &DuePullRequest) -> bool {
+        server_of(pull_request).is_some_and(|server| self.silent_servers.contains(server))
+    }
+
+    /// Notes that the server `pull_request` is on did not answer, if that is what `error` says.
+    fn note_silence(&mut self, pull_request: &DuePullRequest, error: &CodeHostHttpError) {
+        // With a status the server answered; without one it is the server that is not reached,
+        // whatever it is asked.
+        let is_silent = error.status.is_none()
+            && matches!(
+                error.kind,
+                CodeHostHttpErrorKind::Unavailable | CodeHostHttpErrorKind::NotAllowed
+            );
+        let Some(server) = server_of(pull_request).filter(|_| is_silent) else {
+            return;
+        };
+        tracing::warn!(
+            "The Git server {server} did not answer, so its other AI pull requests are skipped this run: {}",
+            error.message
+        );
+        self.silent_servers.insert(server.to_string());
+        self.first_unanswered.get_or_insert(pull_request.id);
+    }
+}
+
+/// The address of the Git server a pull request is on.
+fn server_of(pull_request: &DuePullRequest) -> Option<&str> {
+    pull_request.repository.as_ref()?.server.as_deref()
 }
 
 /// A text column that says something.
@@ -261,12 +310,14 @@ fn text_of(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<String>, 
 }
 
 impl PullRequestSync {
-    /// A sweep over `pool`, whose records' service is `db` (hooks and all).
-    pub fn new(pool: PgPool, db: Arc<PgService>) -> Self {
+    /// A sweep over `pool`, whose records' service is `db` (hooks and all), keeping where a
+    /// run stopped in `cache`.
+    pub fn new(pool: PgPool, db: Arc<PgService>, cache: Arc<dyn CacheBackend>) -> Self {
         Self {
             reads: FixPullRequestReads::new(pool.clone(), Arc::clone(&db)),
             pool,
             db,
+            cache,
             github_app: None,
             code_hosts: None,
             deliveries: None,
@@ -314,13 +365,10 @@ impl PullRequestSync {
         self
     }
 
-    /// Reads every due open pull request from its host and writes what was read, starting
-    /// none once `deadline_passed` says so. Fails only when the due pull requests, or an
-    /// installation's binding, cannot be read from the database.
-    pub async fn run(
-        &self,
-        deadline_passed: &(dyn Fn() -> bool + Sync),
-    ) -> Result<SyncReport, AiError> {
+    /// Reads every due open pull request from its host and writes what was read, from the one
+    /// after the last run's last, starting none once `deadline` has passed. Fails only when the
+    /// due pull requests, or an installation's binding, cannot be read from the database.
+    pub async fn run(&self, deadline: &JobDeadline) -> Result<SyncReport, AiError> {
         let due = self.due_pull_requests(Utc::now()).await?;
         let mut sweep = Sweep::default();
         sweep.report.due = due.len();
@@ -331,9 +379,20 @@ impl PullRequestSync {
             "Syncing state for {} open AI agent pull request(s)",
             due.len()
         );
-        for pull_request in &due {
-            if deadline_passed() {
-                sweep.report.stopped_at_deadline = true;
+        let cache = self.cache.as_ref();
+        let last_started = read_cursor(cache, SYNC_PULL_REQUEST_STATES_JOB_NAME).await;
+        let due = order_for_rotation(
+            due,
+            |pull_request| Some(pull_request.id.to_string()),
+            last_started.as_deref(),
+        );
+        let mut rotation = RotationRun::new(cache, SYNC_PULL_REQUEST_STATES_JOB_NAME);
+        for (key, pull_request) in &due {
+            if sweep.is_silent(pull_request) {
+                sweep.report.passed_by += 1;
+                continue;
+            }
+            if !rotation.begin(key, deadline).await {
                 break;
             }
             let on_github = pull_request.repository.as_ref().is_none_or(|repository| {
@@ -378,13 +437,16 @@ impl PullRequestSync {
                 Outcome::Failed => sweep.report.failed += 1,
             }
         }
-        if sweep.report.stopped_at_deadline {
-            tracing::warn!(
-                "{SYNC_PULL_REQUEST_STATES_JOB_NAME}: started {} of {} before its deadline passed; its next run carries on with the rest.",
-                sweep.report.read + sweep.report.passed_by + sweep.report.failed,
-                sweep.report.due
-            );
+        sweep.report.stopped_at_deadline = rotation.stopped_at_deadline;
+        // Every pull request up to this one had its turn; behind it stand those passed by
+        // because of it.
+        if let Some(first) = sweep
+            .first_unanswered
+            .filter(|_| !rotation.stopped_at_deadline)
+        {
+            rotation.go_on_after(&first.to_string()).await;
         }
+        rotation.finish(due.len());
         Ok(sweep.report)
     }
 
@@ -406,6 +468,7 @@ impl PullRequestSync {
                         repository_name: text_of(row, "repositoryName")?,
                         github_app_installation_id: text_of(row, "gitHubAppInstallationId")?,
                         repository_hosted_at: text_of(row, "repositoryHostedAt")?,
+                        server: text_of(row, "hostUrl")?,
                     }),
                     None => None,
                 };
@@ -667,10 +730,13 @@ impl PullRequestSync {
                 .await
             {
                 Ok(summary) => status.ci = Some(summary),
-                Err(error) => tracing::debug!(
-                    "Could not read the CI of AI agent pull request {label}: {}",
-                    error.message
-                ),
+                Err(error) => {
+                    tracing::debug!(
+                        "Could not read the CI of AI agent pull request {label}: {}",
+                        error.message
+                    );
+                    sweep.note_silence(pull_request, &error);
+                }
             }
         }
         match read {
@@ -691,6 +757,7 @@ impl PullRequestSync {
                     "Failed to sync state for AI agent pull request {label}: {}",
                     error.message
                 );
+                sweep.note_silence(pull_request, &error);
                 Outcome::Failed
             }
         }
