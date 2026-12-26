@@ -1,12 +1,14 @@
-//! An alert is in line for its case before its event is stored (#18795): whatever stops a poll, or
-//! the taking of what a product sends, its case opens, and opens once. The same goes for the email
-//! about a ban of one of the project's own addresses.
+//! An alert is in line for its case, and has added to the risk of who it names, before its event is
+//! stored (#18795, #19185): whatever stops a poll, or the taking of what a product sends, its case
+//! opens and its risk counts, each once. The same goes for the email about a ban of one of the project's
+//! own addresses.
 
 use crate::common::mailbox::Mailbox;
 use crate::common::stored_jobs::stop_as_it_opens_cases;
 use crate::pushed::{alert, alerts, connect_crowdsec, connections, normalized};
 use crate::support::{falcon, falcon_alert, minutes_ago, server, text, Server, TestResult};
 use crate::waiting::{a_minute_later, connect, opened, poll, poll_of, polled, waiting};
+use ou_domain_platform::security_entity_risk::recorder::EntityRisk;
 use ou_security::normalized_event::NormalizedEvent;
 use ou_security_connectors::iso;
 use serde_json::{json, Value};
@@ -63,6 +65,37 @@ async fn fired(server: &Server) -> TestResult<Vec<Value>> {
         .rows(
             r#"SELECT to_jsonb(SUM("fireCount")) FROM "SecurityDetection"
                WHERE "securityCaseId" IS NOT NULL GROUP BY "securityCaseId""#,
+        )
+        .await
+}
+
+/// Who has risk: their score, and how often each source of it fired.
+async fn risks(server: &Server) -> TestResult<Vec<Value>> {
+    server
+        .rows(
+            r#"SELECT jsonb_build_array("entityValue", "riskScore",
+                      jsonb_path_query_array("contributions", '$[*].hits'))
+               FROM "SecurityEntityRisk" ORDER BY "entityValue""#,
+        )
+        .await
+}
+
+/// From now on the risk of one High alert opens a case.
+async fn open_cases_from_risk(server: &Server) -> TestResult {
+    let sql = r#"UPDATE "Project" SET "enableSecurityRiskCases" = true,
+                 "securityRiskCaseThreshold" = 50"#;
+    server.rows(sql).await?;
+    Ok(())
+}
+
+/// Each case: its title, and where its detections come from.
+async fn cases(server: &Server) -> TestResult<Vec<Value>> {
+    server
+        .rows(
+            r#"SELECT jsonb_build_array(c."title", jsonb_agg(d."source" ORDER BY d."source"))
+               FROM "SecurityCase" c
+               JOIN "SecurityDetection" d ON d."securityCaseId" = c."_id"
+               GROUP BY c."_id" ORDER BY c."title""#,
         )
         .await
 }
@@ -169,6 +202,15 @@ async fn an_alert_whose_event_is_refused_opens_its_case_once_however_long_its_id
     poll(&server, connection, alerts).await?;
     assert_eq!(server.events().await?.len(), 2);
     assert_eq!(fired(&server).await?, [json!(1), json!(1)]);
+    // Each was read twice.
+    assert_eq!(
+        risks(&server).await?,
+        [
+            json!(["alice", 50, [2]]),
+            json!(["db-01", 50, [1]]),
+            json!(["db-02", 50, [1]]),
+        ]
+    );
     Ok(())
 }
 
@@ -177,6 +219,7 @@ async fn an_alert_opens_its_case_after_the_server_stopped_in_the_middle_of_its_p
 {
     let server = ou_testkit::or_skip!(server().await?);
     let (connection, _) = connect_polled(&server).await?;
+    open_cases_from_risk(&server).await?;
     let api = falcon(vec![falcon_alert(
         "c:ind:1",
         "high",
@@ -195,6 +238,36 @@ async fn an_alert_opens_its_case_after_the_server_stopped_in_the_middle_of_its_p
     assert_eq!(a_minute_later(&server).await?, opened(1, 1));
     assert_eq!(a_minute_later(&server).await?, opened(0, 0));
     assert_eq!(fired(&server).await?, [json!(1)]);
+    // Its risk is there too, and raises its cases with the next refresh.
+    assert_eq!(
+        risks(&server).await?,
+        [json!(["alice", 50, [1]]), json!(["db-01", 50, [1]])]
+    );
+    EntityRisk::new(server.deps.clone()).refresh_due().await;
+    assert_eq!(cases(&server).await?, cases_of_an_alert_and_its_risk());
+    Ok(())
+}
+
+/// What a High alert about alice on db-01 opens: its own case, about db-01, which the risk of db-01
+/// joins, and one about alice from her risk.
+fn cases_of_an_alert_and_its_risk() -> [Value; 2] {
+    [
+        json!([
+            "Credential dumping — db-01",
+            ["Connected Product", "Entity Risk"]
+        ]),
+        json!(["High risk — alice", ["Entity Risk"]]),
+    ]
+}
+
+#[tokio::test]
+async fn an_alert_opens_the_case_that_the_risk_it_adds_joins() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let (connection, _) = connect_polled(&server).await?;
+    open_cases_from_risk(&server).await?;
+    let alerts = vec![falcon_alert("c:ind:1", "high", "db-01", minutes_ago(20))];
+    poll(&server, connection, alerts).await?;
+    assert_eq!(cases(&server).await?, cases_of_an_alert_and_its_risk());
     Ok(())
 }
 
@@ -222,9 +295,15 @@ async fn an_alert_that_could_not_be_taken_opens_its_case_once_it_is_sent_again()
         assert_eq!(receive().await?.rows.len(), stored);
         assert_eq!(server.events().await?.len(), 1);
         assert_eq!(fired(&server).await?, [json!(1)]);
+        assert_eq!(risks(&server).await?, risk_of_the_brute_force());
     }
     assert_eq!(a_minute_later(&server).await?, opened(0, 0));
     Ok(())
+}
+
+/// What the first of [`alerts`] adds, a brute force of root on bastion-01.
+fn risk_of_the_brute_force() -> [Value; 2] {
+    [json!(["bastion-01", 25, [1]]), json!(["root", 25, [1]])]
 }
 
 #[tokio::test]
@@ -246,6 +325,7 @@ async fn an_alert_a_product_sent_opens_its_case_after_the_server_stopped_before_
     assert_eq!((again.rows.len(), again.duplicates), (0, 1));
     assert_eq!(a_minute_later(&server).await?, opened(1, 1));
     assert_eq!(fired(&server).await?, [json!(1)]);
+    assert_eq!(risks(&server).await?, risk_of_the_brute_force());
     Ok(())
 }
 
