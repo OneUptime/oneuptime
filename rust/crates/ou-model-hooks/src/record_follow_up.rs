@@ -48,6 +48,14 @@ const JOBS_AVAILABLE: &str = "ou_jobs_available";
 /// Where a job's data keeps what its create needs to go on.
 pub const CREATE_TO_GO_ON_WITH: &str = "create";
 
+/// What a create keeps in its `miscDataProps` while its project's privacy rules could not be read:
+/// until they are, the record is private and no channel hears of it.
+pub const PRIVACY_RULES_UNREAD: &str = "arePrivacyRulesUnread";
+
+/// What the job keeps in the `miscDataProps` of a create it goes on with for the last time: a
+/// step that fails now is not done any more, and none waits for it.
+pub const IS_LAST_TRY: &str = "isLastTry";
+
 /// What a job keeps of the create of its record until the create's steps are done.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -188,6 +196,56 @@ async fn go_on_soon(pool: Option<&PgPool>, record: &WorkspaceRecord) {
             "a new record's follow-up job goes on with its create once it is held back no longer"
         );
     }
+}
+
+/// Keeps in a new record's job what its create carries beside the record by now (`misc`), so that
+/// the job goes on from there. One that has let go of the create stays as it is.
+pub async fn keep_misc_data(pool: &PgPool, record: &WorkspaceRecord, misc: &Map<String, Value>) {
+    let Some(key) = record_created_follow_up_key(record) else {
+        return;
+    };
+    let kept = sqlx::query(
+        r#"UPDATE "ou_jobs"
+           SET "payload" = jsonb_set("payload", '{data,create,miscDataProps}', $3),
+               "updated_at" = NOW()
+           WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" IN ('queued', 'running')
+             AND "payload" #> '{data,create}' IS NOT NULL"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(&key)
+    .bind(json!(misc))
+    .execute(pool)
+    .await;
+    if let Err(error) = kept {
+        tracing::warn!(
+            record_id = %record.id,
+            %error,
+            "what is known of a new record by now could not be kept in its follow-up job"
+        );
+    }
+}
+
+/// Whether the privacy rules of a new record are still to be read: its create, or its follow-up
+/// job, asks them again ([`PRIVACY_RULES_UNREAD`]).
+pub async fn are_privacy_rules_unread(
+    pool: &PgPool,
+    record: &WorkspaceRecord,
+) -> Result<bool, sqlx::Error> {
+    let Some(key) = record_created_follow_up_key(record) else {
+        return Ok(false);
+    };
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "ou_jobs"
+               WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" IN ('queued', 'running')
+                 AND "payload" #> ARRAY['data', 'create', 'miscDataProps', $3::text] IS NOT NULL
+           )"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(&key)
+    .bind(PRIVACY_RULES_UNREAD)
+    .fetch_one(pool)
+    .await
 }
 
 /// Queues a new record's follow-up job, to run once [`let_go`] says its create is done: until its

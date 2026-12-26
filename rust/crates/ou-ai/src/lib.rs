@@ -253,7 +253,7 @@ pub use investigation_recording::{
     INVESTIGATION_RECORDING_VERSION, MAX_INFLATED_RECORDING_BYTES, RECORDING_BROTLI_QUALITY,
 };
 pub use investigation_start::{
-    catch_up_after_daily_limit, end_rule_waits, follow_changed_record,
+    catch_up_after_daily_limit, end_rule_waits, follow_changed_record, take_back_failed_start,
     trigger_investigation_on_create, InvestigationStarter, InvestigationTriggerOutcome,
 };
 pub use llm::{

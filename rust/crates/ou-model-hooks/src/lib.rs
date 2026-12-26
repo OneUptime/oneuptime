@@ -70,6 +70,7 @@ pub mod monitor_rules;
 pub mod monitor_steps;
 pub mod monitor_steps_identity;
 pub mod monitor_template_change;
+pub mod network_device_owners;
 pub mod network_device_status;
 pub mod note_entries;
 pub mod notification_logs;
