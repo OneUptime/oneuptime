@@ -29,7 +29,7 @@
     },
     "clickhouse": {
       "title": "ClickHouse",
-      "words": "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved.",
+      "words": "ClickHouse does not answer, so logs, metrics, traces and monitor results are not saved. Checks, incidents and paging go on without it.",
       "fix": "Check that ClickHouse is running, and read its log for the reason.",
       "guide": "/docs/self-hosted/oneuptime-health#clickhouse-does-not-answer"
     },
@@ -934,7 +934,7 @@
     },
     "valkey": {
       "title": "Valkey",
-      "words": "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves.",
+      "words": "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves. Checks, incidents and paging go on without it.",
       "fix": "Check that Valkey is running, and read its log for the reason.",
       "guide": "/docs/self-hosted/oneuptime-health#valkey-does-not-answer"
     },

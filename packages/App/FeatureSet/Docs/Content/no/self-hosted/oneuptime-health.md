@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse svarer ikke
 
-ClickHouse lagrer logger, målinger, traces og monitorresultater. Så lenge den ikke svarer, lagres ingen av dem. De vanlige årsakene: Containeren eller poden stoppet, disken er full, eller den gikk tom for minne.
+ClickHouse lagrer logger, målinger, traces og monitorresultater. Så lenge den ikke svarer, lagres ingen av dem. Monitorer av logger, målinger og traces venter på den. Alle andre monitorer, hendelser og vakttilkallinger går videre. OneUptime starter også uten den, og bruker den så snart den svarer. De vanlige årsakene: Containeren eller poden stoppet, disken er full, eller den gikk tom for minne.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey svarer ikke
 
-Valkey holder OneUptimes cache, tellerne for hastighetsgrensene og låsene, og formidler sanntidsoppdateringene. Så lenge den ikke svarer, stopper sanntidsoppdateringene, og ingen kan logge inn, fordi forsøkene ikke kan telles. Monitorer, vakttilkallinger og de andre bakgrunnsjobbene går videre. De vanlige årsakene: Containeren eller poden stoppet, den gikk tom for minne, eller passordet OneUptime kobler til med, er ikke Valkey sitt.
+Valkey holder OneUptimes cache, tellerne for hastighetsgrensene og låsene, og formidler sanntidsoppdateringene. Så lenge den ikke svarer, stopper sanntidsoppdateringene, og ingen kan logge inn, fordi forsøkene ikke kan telles. Monitorer, vakttilkallinger og de andre bakgrunnsjobbene går videre. OneUptime starter også uten den, og bruker den så snart den svarer. De vanlige årsakene: Containeren eller poden stoppet, den gikk tom for minne, eller passordet OneUptime kobler til med, er ikke Valkey sitt.
 
 :::tabs
 @tab Docker Compose

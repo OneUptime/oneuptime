@@ -219,6 +219,7 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             longest_retry: Duration::from_millis(20),
         },
         datastore_wait: Duration::from_secs(5),
+        clickhouse_tables: Default::default(),
         health_interval: Duration::from_millis(50),
         enterprise: Some(Arc::clone(&module) as Arc<dyn EnterpriseModule>),
         migrations: None,

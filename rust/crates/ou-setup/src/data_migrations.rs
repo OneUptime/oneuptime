@@ -52,6 +52,54 @@ pub const REPAIRS: [&str; 9] = [
     "Repair:LogsWithoutTheAddressesOfDevices",
 ];
 
+/// The data migrations that read or write ClickHouse. A server that starts while it is away runs
+/// the others, and leaves these until it answers (#17777).
+const NEED_CLICKHOUSE: [&str; 43] = [
+    "AddMetricEntityMinuteAggregateMaterializedViews",
+    "AddIsEntrySpanToSpanTable",
+    "BackfillAuditLogRootResource",
+    "BackfillProductAnalyticsFromKeptSessions",
+    "BackfillTelemetryMilestonesFromClickhouse",
+    "ConvertAnalyticsTablesToCluster",
+    "DropPreclusteredAnalyticsBackupTables",
+    "DropTtlOnlyDropPartsFromMixedRetentionTables",
+    "KeepProductAnalyticsForTheLongestRetention",
+    "MaterializeAttributeValuesIndex",
+    "MigrateMetricAggregatesToStrictSchema",
+    "ReadHashRoutesInProductAnalyticsEntryPages",
+    "ReadWebAppVersionsInProductAnalyticsSessions",
+    "RedactPersonalDataInProductAnalyticsPages",
+    "RepairGoogleSecOpsDetectionSeverity",
+    "RoundTtlToDayOnMixedRetentionTables",
+    "ScrubProductAnalyticsAddresses",
+    "ScrubSessionReplayAddresses",
+    "AddAmortizedAndNetCostColumnsToCloudCost",
+    "AddAuditLogWorkflowRunAsColumns",
+    "CopyAuditLogWorkflowRunAsGiverColumns",
+    "EndOnCallTimeLogsOfDeletedPolicies",
+    "MaterializeSecurityEventCreatedAtIndex",
+    "WithholdAuditRecordNamesInSecurityEvents",
+    "AddMonitorStepIdToMetricTable",
+    "DefaultAttributeKeysToMapKeys",
+    "DropReplacedHistogramProjections",
+    "DropTraceByIdAndExceptionGroupProjections",
+    "LeaveStaleMarkersOutOfMetricRollups",
+    "LetLightweightDeletesRebuildProjections",
+    "MaterializeAttributeMapKeysIndex",
+    "MaterializeSecurityScanArrivalIndexes",
+    "RoundTtlToDayOnNetworkTrafficTables",
+    "SetMeasuredCodecsOnTelemetryColumns",
+    "TightenRumSessionIdBloomFilter",
+    "UnpinDayPartitionsFromLongestRetention",
+    "UnpinMonthPartitionsFromLongestRetention",
+    "Repair:KubernetesCostsCountedOnce",
+    "Repair:OwnMeasurementsAreNobodysFirstMetrics",
+    "Repair:RecordsSayWhichKeyOrAssistantMadeThem",
+    "Repair:RumApplicationsKnowTheirNewestRecording",
+    "Repair:SecurityEventsKeptAsLongAsTheirProject",
+    "Repair:SnmpTrapsFiledUnderTheirServices",
+];
+
 /// What a `MigratedBy` record's name starts with (`MIGRATED_BY_RECORD_PREFIX`).
 const MIGRATED_BY_RECORD_PREFIX: &str = "MigratedBy:";
 
@@ -112,6 +160,9 @@ pub struct DataMigrationReport {
     pub migrated_by: Option<String>,
     /// The data migrations it ran (or, in a dry run, would run).
     pub ran: Vec<String>,
+    /// The data migrations that wait for ClickHouse.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
     /// It recorded the version the database is migrated to.
     pub migrated_version_recorded: bool,
 }
@@ -158,6 +209,9 @@ pub struct DataMigrationStep<'a> {
     /// Domain-engine runner for the 39 domain-backed data migrations
     /// (30 pre-`17.0.0` + 9 `17.x`) in `ou-app` / `oneuptime`.
     pub domain_runner: Option<&'a dyn DomainDataMigrationRunner>,
+    /// ClickHouse is away: the migrations that need it are left for a later run, and so is the
+    /// version the database is migrated to.
+    pub without_clickhouse: bool,
     /// How long it waits for another process's data migrations.
     pub lock_wait: Duration,
 }
@@ -171,6 +225,7 @@ impl std::fmt::Debug for DataMigrationStep<'_> {
             .field("encryption_secret", &"[REDACTED]")
             .field("clickhouse", &self.clickhouse)
             .field("domain_runner", &self.domain_runner)
+            .field("without_clickhouse", &self.without_clickhouse)
             .field("lock_wait", &self.lock_wait)
             .finish()
     }
@@ -272,7 +327,7 @@ pub async fn plan_data_migrations(
             .into_iter()
             .map(str::to_string)
             .collect(),
-        migrated_version_recorded: false,
+        ..DataMigrationReport::default()
     }
 }
 
@@ -294,14 +349,17 @@ pub async fn run_data_migrations(
         }
     };
     let migrated_by = record_migrated_by(pool, executed.as_ref(), step).await;
-    let pending = pending(executed.as_ref());
+    let (left, pending): (Vec<&str>, Vec<&str>) = pending(executed.as_ref())
+        .into_iter()
+        .partition(|name| step.without_clickhouse && NEED_CLICKHOUSE.contains(name));
     let mut report = DataMigrationReport {
         migrated_by,
+        left: left.into_iter().map(str::to_string).collect(),
         ..DataMigrationReport::default()
     };
     if pending.is_empty() {
         tracing::debug!("No data migration is pending.");
-        report.migrated_version_recorded = record_migrated_version(pool, step.version).await;
+        report.migrated_version_recorded = has_migrated(pool, step).await;
         return Ok(report);
     }
 
@@ -325,9 +383,14 @@ pub async fn run_data_migrations(
     let _ = lock.close().await;
     outcome?;
 
-    report.migrated_version_recorded = record_migrated_version(pool, step.version).await;
+    report.migrated_version_recorded = has_migrated(pool, step).await;
     recorder.migrations_ended().await;
     Ok(report)
+}
+
+/// Records the version the database is migrated to, unless some of it still waits for ClickHouse.
+async fn has_migrated(pool: &PgPool, step: &DataMigrationStep<'_>) -> bool {
+    !step.without_clickhouse && record_migrated_version(pool, step.version).await
 }
 
 /// The data migrations did not run: the lock could not be taken. The run
@@ -431,6 +494,7 @@ async fn run_one(pool: &PgPool, name: &str, step: &DataMigrationStep<'_>) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::migrated_version::read_migrated_version;
     use crate::migrations_17x::DomainMigrationFuture;
     use crate::run_record::RunPhase;
     use crate::test_support::{migrated, node_fixture, refuse, TestResult};
@@ -461,6 +525,7 @@ mod tests {
             encryption_secret: "test-encryption-secret",
             clickhouse: None,
             domain_runner: None,
+            without_clickhouse: false,
             lock_wait,
         }
     }
@@ -652,6 +717,44 @@ mod tests {
         let again = run_data_migrations(&pool, &recorder, &step).await?;
         assert!(again.ran.is_empty());
         assert_eq!(*runner.0.lock().map_err(error_text)?, REPAIRS);
+        pool.close().await;
+        Ok(())
+    }
+
+    /// #17777: a server that starts while ClickHouse is away brings PostgreSQL's data to its
+    /// release, and ClickHouse's once it answers.
+    #[tokio::test]
+    async fn what_needs_clickhouse_is_left_for_later_while_it_is_away() -> TestResult {
+        ou_testkit::trace_everything();
+        let messaging = messaging();
+        let capacity = CapacitySeed::default();
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        sqlx::query("DELETE FROM \"DataMigrations\"")
+            .execute(&pool)
+            .await?;
+        let before = read_migrated_version(&pool).await;
+        let runner = RanBy::default();
+        let step = DataMigrationStep {
+            version: "99.1.0",
+            domain_runner: Some(&runner),
+            without_clickhouse: true,
+            ..step(&[], Ok(&messaging), &capacity, DATA_MIGRATION_LOCK_WAIT)
+        };
+        let (need_it, others): (Vec<&str>, Vec<&str>) = pending(None)
+            .into_iter()
+            .partition(|name| NEED_CLICKHOUSE.contains(name));
+        let recorder = recorder_of(&pool).await;
+        let report = run_data_migrations(&pool, &recorder, &step).await?;
+        assert_eq!(report.left, need_it);
+        assert_eq!(report.ran, others);
+        assert!(!report.migrated_version_recorded);
+        assert_eq!(read_migrated_version(&pool).await, before);
+        let recorded = executed_names(&pool).await?;
+        assert!(NEED_CLICKHOUSE.iter().all(|name| !recorded.contains(*name)));
+
+        // Nothing but them is left for the next run.
+        let again = run_data_migrations(&pool, &recorder, &step).await?;
+        assert_eq!((again.ran.len(), again.left), (0, report.left));
         pool.close().await;
         Ok(())
     }

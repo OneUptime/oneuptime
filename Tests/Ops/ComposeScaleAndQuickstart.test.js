@@ -454,7 +454,7 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
   test("docker-compose.yml waits for app healthy before starting ingress, probe-1, and global-runner, declaring direct dependencies only", () => {
     expect(prod.services.app.depends_on).toEqual({
       postgres: { condition: "service_healthy" },
-      clickhouse: { condition: "service_healthy" },
+      clickhouse: { condition: "service_started" },
     });
     expect(prod.services.valkey.profiles).toEqual(["ha"]);
     expect(prod.services.ingress.depends_on).toEqual({
@@ -485,6 +485,34 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
     expect(dev.services["global-runner"].depends_on).toEqual({
       app: { condition: "service_healthy" },
     });
+  });
+
+  // #17777: while ClickHouse or Valkey was away, `npm start` started no server.
+  test("what checks and pages waits for PostgreSQL, and not until ClickHouse or Valkey is healthy", () => {
+    const scale = readCompose("docker-compose.scale.yml");
+    const quickstart = readCompose("compose.quickstart.yml");
+
+    const services = {
+      app: prod.services.app,
+      worker: scale.services.worker,
+      "critical-worker": scale.services["critical-worker"],
+      "telemetry-writer": scale.services["telemetry-writer"],
+      "quickstart app": quickstart.services.app,
+    };
+
+    for (const [name, { depends_on: waitsFor }] of Object.entries(services)) {
+      expect({
+        name,
+        postgres: waitsFor.postgres.condition,
+        clickhouse: waitsFor.clickhouse.condition,
+        valkey: (waitsFor.valkey || { condition: "service_started" }).condition,
+      }).toEqual({
+        name,
+        postgres: "service_healthy",
+        clickhouse: "service_started",
+        valkey: "service_started",
+      });
+    }
   });
 });
 

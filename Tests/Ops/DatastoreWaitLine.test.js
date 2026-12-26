@@ -252,7 +252,7 @@ describeWithBash("diagnose.sh says the same cause on Kubernetes", () => {
         `${POSTGRES_STARTING}\n{"level":"error","message":"${WRONG_PASSWORD}"}\n`,
       ),
     ).toEqual([
-      "CRIT|app|app is waiting for Valkey at valkey:6379: authentication failed (WRONGPASS)|Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). The pod is live and not ready until it connects.",
+      "CRIT|app|app is waiting for Valkey at valkey:6379: authentication failed (WRONGPASS)|Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). The pod goes on without it until it connects: checks, incidents and paging go on.",
     ]);
   });
 

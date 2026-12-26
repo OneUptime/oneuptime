@@ -16,6 +16,7 @@ AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES	18.7.0	OneUptime meters session rep
 AVERAGE_SPAN_ROW_SIZE_IN_BYTES	18.7.0	OneUptime meters span usage from ClickHouse's own size of each span, so there is no average to set.	1024
 CALL_PROVIDER	18.7.0	OneUptime takes the call provider from GLOBAL_CALL_PROVIDER, or else from the Call and SMS settings in the Admin Dashboard.
 CLICKHOUSE_COMPRESSION_RESPONSE	18.7.0	OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off.
+CLICKHOUSE_CONNECT_NON_FATAL	18.7.0	OneUptime always starts without ClickHouse when it does not answer, and uses it as soon as it does, so there is nothing to switch.
 CLICKHOUSE_INSERT_JSON_COMPACT	18.7.0	OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch.
 CRITICAL_WORKER_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
 DATABASE_MIGRATIONS_HOST	18.7.0	The commands that wrote a database migration from the models are gone: a migration is an SQL file in the repository.	localhost

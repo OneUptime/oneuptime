@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse antwoordt niet
 
-ClickHouse bewaart logboeken, metrieken, traces en monitorresultaten. Zolang het niet antwoordt, wordt geen ervan opgeslagen. De gebruikelijke oorzaken: de container of pod ervan is gestopt, de schijf ervan is vol, of het geheugen is op.
+ClickHouse bewaart logboeken, metrieken, traces en monitorresultaten. Zolang het niet antwoordt, wordt geen ervan opgeslagen. Monitors van logboeken, metrieken en traces wachten erop. Alle andere monitors, incidenten en bereikbaarheidsoproepen gaan door. OneUptime start ook zonder en gebruikt het zodra het antwoordt. De gebruikelijke oorzaken: de container of pod ervan is gestopt, de schijf ervan is vol, of het geheugen is op.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey antwoordt niet
 
-Valkey bevat de cache van OneUptime, de tellers van zijn snelheidslimieten en zijn locks, en geeft de live-updates door. Zolang het niet antwoordt, stoppen de live-updates en kan niemand inloggen, omdat de pogingen niet kunnen worden geteld. Monitors, bereikbaarheidsoproepen en de andere achtergrondtaken gaan door. De gebruikelijke oorzaken: de container of pod ervan is gestopt, het geheugen is op, of het wachtwoord waarmee OneUptime verbinding maakt is niet dat van Valkey.
+Valkey bevat de cache van OneUptime, de tellers van zijn snelheidslimieten en zijn locks, en geeft de live-updates door. Zolang het niet antwoordt, stoppen de live-updates en kan niemand inloggen, omdat de pogingen niet kunnen worden geteld. Monitors, bereikbaarheidsoproepen en de andere achtergrondtaken gaan door. OneUptime start ook zonder en gebruikt het zodra het antwoordt. De gebruikelijke oorzaken: de container of pod ervan is gestopt, het geheugen is op, of het wachtwoord waarmee OneUptime verbinding maakt is niet dat van Valkey.
 
 :::tabs
 @tab Docker Compose

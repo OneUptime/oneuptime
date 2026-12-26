@@ -771,15 +771,9 @@ async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
     assert!(!boot.is_gate_open());
     // Postgres down -> Err
     assert_eq!(
-        boot.run_boot(false, true, false, true, &NoopBootMigrationHooks, &[])
+        boot.run_boot(false, true, true, &NoopBootMigrationHooks, &[])
             .await,
         Err(BootError::PostgresNotConnected)
-    );
-    // ClickHouse down & fatal -> Err
-    assert_eq!(
-        boot.run_boot(true, false, false, true, &NoopBootMigrationHooks, &[])
-            .await,
-        Err(BootError::ClickHouseNotConnected)
     );
 
     let startup_runs = Arc::new(AtomicU32::new(0));
@@ -807,7 +801,7 @@ async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
 
     // RUN_DATABASE_MIGRATIONS_ON_BOOT=false -> skips CH sync & data migrations, STILL runs StartupMigrations
     let st_off = boot
-        .run_boot(true, true, false, false, &hooks_gated, &startup_migs)
+        .run_boot(true, true, false, &hooks_gated, &startup_migs)
         .await?;
     assert!(!st_off.clickhouse_schema_synced);
     assert!(!st_off.data_migrations_ran);
@@ -832,7 +826,7 @@ async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
     };
     assert!(matches!(
         boot2
-            .run_boot(true, true, false, true, &hooks_ch_fail, &startup_migs)
+            .run_boot(true, true, true, &hooks_ch_fail, &startup_migs)
             .await,
         Err(BootError::ClickHouseSchemaSyncFailed(_))
     ));
@@ -846,23 +840,23 @@ async fn startup_dedup_unknown_worker_job_and_boot_migration_gating(
         data_runs: Arc::clone(&data_runs),
     };
     let st_on = boot2
-        .run_boot(true, true, false, true, &hooks_data_err, &startup_migs)
+        .run_boot(true, true, true, &hooks_data_err, &startup_migs)
         .await?;
     assert!(st_on.clickhouse_schema_synced);
     assert!(st_on.data_migrations_ran);
     assert_eq!(st_on.data_migration_error.as_deref(), Some("data mig err"));
     assert!(boot2.is_gate_open());
 
-    // Non-fatal ClickHouse disconnect still opens gate + exercise NoopBootMigrationHooks
+    // ClickHouse away: the jobs run without it (#17777), and its tables are left alone
     let boot3 = BootCoordinator::new();
     let st_ch_nf = boot3
-        .run_boot(true, false, true, true, &NoopBootMigrationHooks, &[])
+        .run_boot(true, false, true, &NoopBootMigrationHooks, &[])
         .await?;
     assert!(!st_ch_nf.clickhouse_ready);
     assert!(!st_ch_nf.clickhouse_schema_synced);
     assert!(st_ch_nf.workers_gate_open);
     let st_noop_all = boot3
-        .run_boot(true, true, false, true, &NoopBootMigrationHooks, &[])
+        .run_boot(true, true, true, &NoopBootMigrationHooks, &[])
         .await?;
     assert!(st_noop_all.clickhouse_schema_synced);
     assert!(st_noop_all.data_migrations_ran);

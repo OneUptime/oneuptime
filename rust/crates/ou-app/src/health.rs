@@ -5,11 +5,13 @@
 //! what [`Health::watch`] last found. Node's `readyCheck` asked Valkey too,
 //! without which it could do nothing. This server goes on without it, and
 //! Kubernetes sends no request to a pod that is not ready: every pod would
-//! have been left out at once. `/status/database`, `/status/global-cache`
+//! have been left out at once. What it goes on without, Valkey or ClickHouse,
+//! the answer names ([`Health::goes_on_without`]). `/status/database`, `/status/global-cache`
 //! and `/status/analytics-database` (and their `/api/` twins) ask the
 //! datastore itself, as Node's do.
 
 use ou_runtime::faults::caught;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,10 +19,11 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use ou_admin::health_catalogue::catalogue;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_runtime::app_metrics::health::{record_dependency_check, Dependency};
-use ou_runtime::HealthCheckFn;
+use ou_runtime::{GoesOnWithoutFn, HealthCheckFn};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -45,10 +48,13 @@ pub struct Health {
     board: Arc<Board>,
 }
 
-/// What the last check found: `None` when PostgreSQL answered.
+/// What the last checks found.
 #[derive(Debug)]
 struct Board {
+    /// `None` when PostgreSQL answered.
     postgres: watch::Sender<Option<String>>,
+    /// Whether ClickHouse did not answer.
+    is_clickhouse_away: AtomicBool,
 }
 
 impl Health {
@@ -62,18 +68,26 @@ impl Health {
             cache: datastores.cache.clone(),
             board: Arc::new(Board {
                 postgres: watch::Sender::new(Some("not checked yet".to_string())),
+                is_clickhouse_away: AtomicBool::new(false),
             }),
         }
     }
 
-    /// Checks PostgreSQL now and every `interval` after, for
-    /// [`Health::ready_check`].
+    /// Checks PostgreSQL and ClickHouse now and every `interval` after, for
+    /// [`Health::ready_check`] and [`Health::goes_on_without`]. Neither waits for the other.
     pub fn watch(&self, interval: Duration) {
         let health = self.clone();
         tokio::spawn(async move {
             loop {
                 // A check that panics is logged, and the next one looks again.
                 let _ = caught(health.check_now()).await;
+                tokio::time::sleep(interval).await;
+            }
+        });
+        let health = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let _ = caught(health.check_clickhouse_now()).await;
                 tokio::time::sleep(interval).await;
             }
         });
@@ -85,6 +99,30 @@ impl Health {
             .await
             .err();
         self.board.postgres.send_replace(postgres);
+    }
+
+    /// Checks ClickHouse once, and keeps whether it answered.
+    pub async fn check_clickhouse_now(&self) {
+        let is_away = check_clickhouse(&self.clickhouse).await.is_err();
+        let kept = &self.board.is_clickhouse_away;
+        kept.store(is_away, Ordering::Relaxed);
+    }
+
+    /// What this server goes on without: what OneUptime Health says of Valkey while it is away,
+    /// and of ClickHouse while it is, or while its tables are not this release's yet.
+    pub fn goes_on_without(&self) -> GoesOnWithoutFn {
+        let health = self.clone();
+        Arc::new(move || {
+            let clickhouse = health.board.is_clickhouse_away.load(Ordering::Relaxed)
+                || health.clickhouse.tables().why_missing().is_some();
+            let valkey = health.cache.as_ref().is_some_and(|valkey| valkey.is_away());
+            [("clickhouse", clickhouse), ("valkey", valkey)]
+                .into_iter()
+                .filter(|(_, is_away)| *is_away)
+                .filter_map(|(finding, _)| catalogue().finding(finding))
+                .map(|finding| finding.words.clone())
+                .collect()
+        })
     }
 
     /// `/status/ready`'s check: the boot has finished, and the last check

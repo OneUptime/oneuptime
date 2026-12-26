@@ -273,7 +273,6 @@ fn delayed_split_metric_job_name_and_worker_config_env() {
         ("NODE_ENV", "development"),
         ("DISABLE_QUEUE_WORKERS", "true"),
         ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
-        ("CLICKHOUSE_CONNECT_NON_FATAL", "true"),
         ("WORKER_CRON_STAGGER_ENABLED", "false"),
         ("ONEUPTIME_EDITION", "enterprise"),
         ("WORKER_QUEUES", "-critical"),
@@ -287,7 +286,6 @@ fn delayed_split_metric_job_name_and_worker_config_env() {
     assert!(cfg.is_development);
     assert!(cfg.disable_queue_workers);
     assert!(!cfg.run_database_migrations_on_boot);
-    assert!(cfg.clickhouse_connect_non_fatal);
     assert!(!cfg.cron_stagger_enabled);
     assert!(cfg.ee_enabled);
     assert_eq!(cfg.worker_id, "pod-alpha-1");

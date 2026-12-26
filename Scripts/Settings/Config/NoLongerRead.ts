@@ -78,6 +78,11 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       lastShippedIn: "18.7.0",
     },
     {
+      name: "CLICKHOUSE_CONNECT_NON_FATAL",
+      why: "OneUptime always starts without ClickHouse when it does not answer, and uses it as soon as it does, so there is nothing to switch.",
+      lastShippedIn: "18.7.0",
+    },
+    {
       name: "CLICKHOUSE_INSERT_JSON_COMPACT",
       why: "OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch.",
       lastShippedIn: "18.7.0",
