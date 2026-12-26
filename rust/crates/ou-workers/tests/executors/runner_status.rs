@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::fixtures::{deps, mail_to, server_email, Mailbox, TestResult};
+use super::fixtures::{deps, has_been_up, mail_to, server_email, Mailbox, TestResult};
 
 async fn create_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
@@ -96,6 +96,7 @@ async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> T
     let (deps, _cache) = deps(&pool, Vec::new());
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps.with_mail_service(mail_to(&pool, &mailbox));
+    has_been_up(&deps).await?;
     server_email(&pool).await?;
     let project = create_project(&pool).await?;
     let owner = person(&pool, project, "runner-owner@example.com").await?;
@@ -209,6 +210,7 @@ async fn project_owners_stand_in_global_runners_tell_nobody_and_runner_work_off_
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (deps, _cache) = deps(&pool, Vec::new());
+    has_been_up(&deps).await?;
     let project = create_project(&pool).await?;
     let project_owner = person(&pool, project, "project-owner@example.com").await?;
     let team: Uuid = sqlx::query_scalar(
@@ -353,5 +355,31 @@ async fn the_runners_downtime_grace_is_their_own() -> TestResult {
         .get("probe-connection-status-disconnect-grace")
         .await?
         .is_none());
+    Ok(())
+}
+
+/// While OneUptime was down no Runner could report to it, so none is called offline in the first
+/// minutes after; one that is still silent then is. A server without Valkey waits as well.
+#[tokio::test]
+async fn after_a_downtime_the_runners_get_time_to_report_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, cache) = deps(&pool, Vec::new());
+    let project = create_project(&pool).await?;
+    let now = Utc::now();
+    let silent_since = now - ChronoDuration::minutes(10);
+    let edge = runner(&pool, Some(project), "Edge runner", silent_since).await?;
+
+    for minute in 0..2 {
+        let now = now + ChronoDuration::minutes(minute);
+        let run = update_runner_live_status_at(&deps, &JobDeadline::none(), now).await?;
+        assert!(!run.can_mark_offline, "{run:?}");
+        assert_eq!(run.moved(), 0, "{run:?}");
+        assert_eq!(standing(&pool, edge).await?.0.as_deref(), Some("connected"));
+    }
+
+    let wait = format!("{RUNNER_DOWNTIME_GRACE_NAMESPACE}-disconnect-grace");
+    cache.delete(&wait).await?;
+    let run = update_runner_live_status_at(&deps, &JobDeadline::none(), now).await?;
+    assert_eq!(run.went_offline, 1, "{run:?}");
     Ok(())
 }

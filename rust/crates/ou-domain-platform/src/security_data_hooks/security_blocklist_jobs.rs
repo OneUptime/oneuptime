@@ -1,7 +1,7 @@
 //! The blocklist's work on the worker queue, as Node's
 //! `Server/Utils/SecurityBlocklist/SecurityBlocklistJobs.ts` queues it: a project's blocklist
 //! reconciled as soon as something about it changes, one reconcile waiting at most, and the
-//! request for a whole pass kept in Valkey for the project's next pass, whichever job runs it.
+//! request for a whole pass kept in the cache for the project's next pass, whichever job runs it.
 //! Every kind of destination is one OneUptime enforces a blocklist at, so there is always a
 //! source to reconcile (`SecurityBlockDestinations.hasSources`).
 

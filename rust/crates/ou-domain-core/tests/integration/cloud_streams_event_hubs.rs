@@ -1060,13 +1060,13 @@ impl World {
         mail: Option<&MailService>,
     ) -> CloudStreamReadOutcome {
         let deps = StreamReadDeps {
+            cache: &ou_cache::LocalCacheBackend::new(100),
             mail,
             pool: &self.pool,
             clouds: &self.clouds,
             connector,
             importer: &self.ingest,
             admission: &self.admission,
-            cache: None,
             encryption_secret: SECRET,
             previous_encryption_secret: None,
         };
@@ -1538,12 +1538,11 @@ async fn reader_cache_offsets_skips_and_problem_branches_work_on_pg() -> TestRes
         connector: &w.connector,
         importer: &w.ingest,
         admission: &w.admission,
-        cache: Some(&cache),
+        cache: &cache,
         mail: None,
         encryption_secret: SECRET,
         previous_encryption_secret: None,
     };
-    assert!(format!("{deps:?}").contains("has_cache: true"));
 
     // 1. Missing connection -> Skipped ("not streaming")
     let missing = read_azure(&deps, Uuid::new_v4(), chrono::Utc::now()).await;
