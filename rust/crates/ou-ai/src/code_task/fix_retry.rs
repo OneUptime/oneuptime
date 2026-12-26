@@ -302,14 +302,15 @@ pub(crate) async fn create_turn(
                "codeTaskId", "userId", "codeRepositoryId", "triggeredByTelemetryExceptionId",
                "triggeredByIncidentId", "triggeredByAlertId", "triggeredByAiInsightId",
                "triggeredBySecurityCaseId", "triggeredByDataSecurityIssueId", "llmProviderId",
-               "taskContext", "carriedIncidentIds", "carriedAlertIds", "createdAt", "updatedAt")
+               "taskContext", "carriedIncidentIds", "carriedAlertIds", "createdAt", "updatedAt",
+               "createdByActorType")
            SELECT $1, 1, "projectId", "runType", 'Queued', $3, $4, $5,
                   COALESCE("codeRepositoryId", $6), "triggeredByTelemetryExceptionId",
                   "triggeredByIncidentId",
                   CASE WHEN "triggeredByIncidentId" IS NULL THEN "triggeredByAlertId" END,
                   "triggeredByAiInsightId", "triggeredBySecurityCaseId",
                   "triggeredByDataSecurityIssueId", "llmProviderId", "taskContext",
-                  "carriedIncidentIds", "carriedAlertIds", now(), now()
+                  "carriedIncidentIds", "carriedAlertIds", now(), now(), 'System'
            FROM "AIRun" WHERE "_id" = $2"#,
     )
     .bind(id)

@@ -513,7 +513,7 @@ pub(super) async fn insert_pull_request_row(
                "pullRequestNumber", "pullRequestId", "pullRequestState",
                "headRefName", "baseRefName", "repoOrganizationName", "repoName",
                "runnerVerificationStatus", "runnerVerificationSummary", "securityCaseId",
-               "productionBaseline"
+               "productionBaseline", "createdByActorType"
            )
            VALUES (
                $1, 1, $2, $3, $4,
@@ -526,7 +526,7 @@ pub(super) async fn insert_pull_request_row(
                 WHERE run."_id" = $5
                   AND run."projectId" = $2
                   AND run."deletedAt" IS NULL),
-               $18
+               $18, 'System'
            )
            RETURNING {PR_COLUMNS}"#
     );

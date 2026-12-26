@@ -606,7 +606,7 @@ fn upsert_statement(
           "status", "adminState", "disabledReason", "stateChangedAt",
           "vcpuCapacity", "vcpuAllocated", "memoryCapacityBytes", "memoryAllocatedBytes",
           "diskCapacityBytes", "diskAllocatedBytes", "instanceCount",
-          "facts", "metricsUpdatedAt", "lastSeenAt", "version") "#,
+          "facts", "metricsUpdatedAt", "lastSeenAt", "version", "createdByActorType") "#,
     );
     query.push_values(rows, |mut values, row| {
         let part = row.part;
@@ -635,7 +635,8 @@ fn upsert_statement(
             .push_bind(Value::Object(part.facts.clone()))
             .push_bind(part.observed_at)
             .push_bind(part.observed_at)
-            .push_bind(0_i32);
+            .push_bind(0_i32)
+            .push("'System'");
     });
     let kept: String = KEPT_COLUMNS
         .iter()

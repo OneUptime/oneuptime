@@ -840,12 +840,12 @@ impl IncomingCallStore for PgIncomingCallStore {
                 "_id", "projectId", "incomingCallPolicyId",
                 "callerPhoneNumber", "routingPhoneNumber", "callProviderCallId",
                 "status", "startedAt", "currentEscalationRuleOrder", "repeatCount",
-                "createdAt", "updatedAt", "version"
+                "createdAt", "updatedAt", "version", "createdByActorType"
             ) VALUES (
                 $1, $2, $3,
                 $4, $5, $6,
                 'Initiated', $7, 1, 0,
-                NOW(), NOW(), 1
+                NOW(), NOW(), 1, 'System'
             )
             ON CONFLICT ("_id") DO NOTHING
             "#,
@@ -935,11 +935,12 @@ impl IncomingCallStore for PgIncomingCallStore {
             INSERT INTO "IncomingCallLogItem" (
                 "_id", "projectId", "incomingCallLogId", "incomingCallPolicyId",
                 "incomingCallPolicyEscalationRuleId", "userId", "userPhoneNumber",
-                "status", "startedAt", "isAnswered", "createdAt", "updatedAt", "version"
+                "status", "startedAt", "isAnswered", "createdAt", "updatedAt", "version",
+                "createdByActorType"
             ) VALUES (
                 $1, $2, $3, $4,
                 $5, $6, $7,
-                'Ringing', $8, FALSE, $8, $8, 1
+                'Ringing', $8, FALSE, $8, $8, 1, 'System'
             )
             ON CONFLICT ("_id") DO NOTHING
             "#,

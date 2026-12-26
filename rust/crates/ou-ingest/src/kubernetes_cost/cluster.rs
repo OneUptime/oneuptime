@@ -54,8 +54,9 @@ pub async fn find_or_create_cluster(
     let mut transaction = pool.begin().await?;
     let made = sqlx::query(
         r#"INSERT INTO "KubernetesCluster"
-             ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
-           VALUES ($1, 1, $2::uuid, $3, $4, $3)
+             ("_id", "version", "projectId", "name", "slug", "clusterIdentifier",
+               "createdByActorType")
+           VALUES ($1, 1, $2::uuid, $3, $4, $3, 'System')
            ON CONFLICT DO NOTHING"#,
     )
     .bind(id)

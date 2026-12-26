@@ -735,7 +735,7 @@ async fn upsert_resources(
               "isUp", "haState", "onboot", "isBackedUp", "uptimeSeconds",
               "isTemplate", "tags", "lockState", "cpuCount", "storageType",
               "storageContent", "isShared", "subscriptionLevel",
-              "lastSeenAt", "isNativePush", "version") "#,
+              "lastSeenAt", "isNativePush", "version", "createdByActorType") "#,
         );
         query.push_values(chunk, |mut row, entry| {
             let short = |value: &Option<String>| value.as_deref().map(short_text);
@@ -762,7 +762,8 @@ async fn upsert_resources(
                 .push_bind(short(&entry.subscription_level))
                 .push_bind(entry.observed_at)
                 .push_bind(snapshot.counts_from_inventory)
-                .push_bind(0_i32);
+                .push_bind(0_i32)
+                .push("'System'");
         });
         query.push(format!(
             r#" ON CONFLICT ("projectId", "proxmoxClusterId", "kind", "externalId") DO UPDATE SET

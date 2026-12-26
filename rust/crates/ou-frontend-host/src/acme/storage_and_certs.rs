@@ -289,8 +289,8 @@ const ACCOUNT_KEY_SQL: &str = r#"SELECT "certificateKey" FROM "AcmeCertificate"
 /// so no sweep of expired certificates removes it.
 const CREATE_ACCOUNT_KEY_SQL: &str = r#"INSERT INTO "AcmeCertificate"
     ("_id", "domain", "certificate", "certificateKey", "issuedAt", "expiresAt",
-     "version", "createdAt", "updatedAt")
-    VALUES ($1, $2, $3, $4, $5, TIMESTAMPTZ '9999-12-31 23:59:59+00', 1, $5, $5)"#;
+     "version", "createdAt", "updatedAt", "createdByActorType")
+    VALUES ($1, $2, $3, $4, $5, TIMESTAMPTZ '9999-12-31 23:59:59+00', 1, $5, $5, 'System')"#;
 
 /// The advisory lock the processes that make the account key record take in turn, so the
 /// installation keeps one key however many of them order at once.
@@ -396,8 +396,9 @@ impl AcmeStorage for PgAcmeStorage {
 
         sqlx::query(
             r#"INSERT INTO "AcmeChallenge"
-               ("_id", "domain", "token", "challenge", "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, 1, $5, $5)"#,
+               ("_id", "domain", "token", "challenge", "version", "createdAt", "updatedAt",
+                   "createdByActorType")
+               VALUES ($1, $2, $3, $4, 1, $5, $5, 'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(normalize_hostname(domain))
@@ -495,8 +496,8 @@ impl AcmeStorage for PgAcmeStorage {
             sqlx::query(
                 r#"INSERT INTO "AcmeCertificate"
                    ("_id", "domain", "certificate", "certificateKey", "issuedAt", "expiresAt",
-                    "version", "createdAt", "updatedAt")
-                   VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $7)"#,
+                    "version", "createdAt", "updatedAt", "createdByActorType")
+                   VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $7, 'System')"#,
             )
             .bind(Uuid::new_v4())
             .bind(&norm)

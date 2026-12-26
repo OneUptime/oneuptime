@@ -177,9 +177,9 @@ pub(super) async fn start_scheduled_runbook_execution(
         r#"INSERT INTO "RunbookExecution" (
                "_id", "createdAt", "updatedAt", "version", "projectId", "runbookId",
                "runbookNameSnapshot", "status", "stepExecutions",
-               "triggerType", "triggerDetails", "inputs", "stuckAfter"
+               "triggerType", "triggerDetails", "inputs", "stuckAfter", "createdByActorType"
            )
-           VALUES ($1, $2, $2, 1, $3, $4, $5, 'Scheduled', $6, 'Schedule', $7, $8, $9)"#,
+           VALUES ($1, $2, $2, 1, $3, $4, $5, 'Scheduled', $6, 'Schedule', $7, $8, $9, 'System')"#,
     )
     .bind(exec_id)
     .bind(now)

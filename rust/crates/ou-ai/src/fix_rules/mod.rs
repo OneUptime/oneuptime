@@ -171,8 +171,9 @@ pub async fn apply_rules_to_new_record(
     }
     // A project that fixes nothing by itself has no decision to wait for.
     let sql = format!(
-        r#"INSERT INTO "AutoRemediationDecision" ("_id", "version", "projectId", {}, "stage", "entries")
-           SELECT gen_random_uuid(), 1, "_id", $2, 'WaitingForInvestigation', '[]'::jsonb
+        r#"INSERT INTO "AutoRemediationDecision" ("_id", "version", "projectId", {}, "stage", "entries",
+               "createdByActorType")
+           SELECT gen_random_uuid(), 1, "_id", $2, 'WaitingForInvestigation', '[]'::jsonb, 'System'
              FROM "Project"
             WHERE "_id" = $1 AND "deletedAt" IS NULL AND COALESCE("enableAi", TRUE) AND {} = TRUE"#,
         subject_column(entity),
@@ -1173,9 +1174,10 @@ impl Subject<'_> {
                    "incidentId", "alertId", "runbookId", "runbookNameSnapshot", "status",
                    "executionMode", "suggestionType", "runbookExecutionId", "verificationStatus",
                    "verificationDeadlineAt", "verificationWindowMinutes", "autoResolveOnRecovery",
-                   "rationaleMarkdown"
+                   "rationaleMarkdown", "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'Runbook', $11, $12, $13, $14, $15, $16)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'Runbook', $11, $12, $13, $14, $15, $16,
+                       'System')"#,
         )
         .bind(id)
         .bind(self.project_id)
@@ -1229,8 +1231,10 @@ impl Subject<'_> {
             Some(id) => id,
             None => {
                 let sql = format!(
-                    r#"INSERT INTO "AutoRemediationDecision" ("_id", "version", "projectId", {column}, "stage", "entries")
-                       VALUES (gen_random_uuid(), 1, $1, $2, 'Evaluated', $3) RETURNING "_id""#
+                    r#"INSERT INTO "AutoRemediationDecision" ("_id", "version", "projectId", {column}, "stage", "entries",
+                           "createdByActorType")
+                       VALUES (gen_random_uuid(), 1, $1, $2, 'Evaluated', $3,
+                               'System') RETURNING "_id""#
                 );
                 sqlx::query_scalar(AssertSqlSafe(sql.as_str()))
                     .bind(self.project_id)

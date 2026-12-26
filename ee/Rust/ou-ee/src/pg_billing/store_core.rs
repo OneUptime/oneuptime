@@ -463,8 +463,8 @@ impl PgBillingStore {
                     r#"INSERT INTO "BillingPaymentMethod"
                        (_id, version, "projectId", "paymentMethodType",
                         "paymentProviderPaymentMethodId", "paymentProviderCustomerId",
-                        "last4Digits", "isDefault")
-                       VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+                        "last4Digits", "isDefault", "createdByActorType")
+                       VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 'System')"#,
                 )
                 .bind(id)
                 .bind(project_id)
@@ -514,8 +514,8 @@ impl PgBillingStore {
                 r#"INSERT INTO "BillingPaymentMethod"
                    (_id, version, "projectId", "paymentMethodType",
                     "paymentProviderPaymentMethodId", "paymentProviderCustomerId",
-                    "last4Digits", "isDefault")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+                    "last4Digits", "isDefault", "createdByActorType")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 'System')"#,
             )
             .bind(Uuid::new_v4())
             .bind(project_id)
@@ -650,8 +650,9 @@ impl PgBillingStore {
             r#"INSERT INTO "BillingInvoice"
                (_id, version, "projectId", amount, "currencyCode", "downloadableLink",
                 status, "paymentProviderCustomerId", "paymentProviderSubscriptionId",
-                "paymentProviderInvoiceId", "invoiceDate", "invoiceNumber")
-               VALUES ($1, 1, $2, ($3::float8)::numeric, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+                "paymentProviderInvoiceId", "invoiceDate", "invoiceNumber", "createdByActorType")
+               VALUES ($1, 1, $2, ($3::float8)::numeric, $4, $5, $6, $7, $8, $9, $10, $11,
+                       'System')"#,
         )
         .bind(id)
         .bind(project_id)
@@ -702,8 +703,10 @@ impl PgBillingStore {
                         r#"INSERT INTO "BillingInvoice"
                            (_id, version, "projectId", amount, "currencyCode", "downloadableLink",
                             status, "paymentProviderCustomerId", "paymentProviderSubscriptionId",
-                            "paymentProviderInvoiceId", "invoiceDate", "invoiceNumber")
-                           VALUES ($1, 1, $2, ($3::float8)::numeric, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+                            "paymentProviderInvoiceId", "invoiceDate", "invoiceNumber",
+                            "createdByActorType")
+                           VALUES ($1, 1, $2, ($3::float8)::numeric, $4, $5, $6, $7, $8, $9, $10, $11,
+                                   'System')"#,
                     )
                     .bind(Uuid::new_v4())
                     .bind(project_id)

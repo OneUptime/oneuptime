@@ -487,8 +487,8 @@ pub async fn record_check(
     recorded.warn_count = count_of(&findings, InstallationHealthLevel::Warn);
     sqlx::query(
         r#"INSERT INTO "InstanceHealthCheckRun" ("_id", "checkedAt", "fixCount",
-              "warnCount", "isComplete", "version")
-           VALUES ($1, $2, $3, $4, $5, 1)"#,
+              "warnCount", "isComplete", "version", "createdByActorType")
+           VALUES ($1, $2, $3, $4, $5, 1, 'System')"#,
     )
     .bind(Uuid::now_v7())
     .bind(checked_at)
@@ -547,8 +547,8 @@ async fn open_period(
         r#"INSERT INTO "InstanceHealthFindingPeriod" ("_id", "findingKey",
               "findingId", "level", "lastLevel", "openedAt", "lastSeenAt",
               "checkCount", "clearCheckCount", "worstFinding", "lastFinding",
-              "version")
-           VALUES ($1, $2, $3, $4, $4, $5, $5, 1, 0, $6::jsonb, $6::jsonb, 1)
+              "version", "createdByActorType")
+           VALUES ($1, $2, $3, $4, $4, $5, $5, 1, 0, $6::jsonb, $6::jsonb, 1, 'System')
            ON CONFLICT ("findingKey")
              WHERE "closedAt" IS NULL AND "deletedAt" IS NULL
              DO NOTHING

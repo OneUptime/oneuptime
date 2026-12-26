@@ -263,8 +263,9 @@ pub async fn setting_of(pool: &PgPool, project_id: Uuid) -> Result<Setting, Watc
         return Ok(setting);
     }
     sqlx::query(
-        r#"INSERT INTO "CloudTagSetting" ("_id", "version", "projectId", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, now(), now())
+        r#"INSERT INTO "CloudTagSetting" ("_id", "version", "projectId", "createdAt", "updatedAt",
+               "createdByActorType")
+           VALUES ($1, 1, $2, now(), now(), 'System')
            ON CONFLICT DO NOTHING"#,
     )
     .bind(Uuid::new_v4())
@@ -502,8 +503,9 @@ impl ProjectRun<'_> {
             .and_then(|account| Uuid::parse_str(&account.key.row_id).ok());
             let kept = sqlx::query(
                 r#"INSERT INTO "CloudTagFinding" ("_id", "version", "projectId", "cloudResourceId",
-                       "cloudAccountId", "missingTags", "foundAt", "createdAt", "updatedAt")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, now(), now())
+                       "cloudAccountId", "missingTags", "foundAt", "createdAt", "updatedAt",
+                       "createdByActorType")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, now(), now(), 'System')
                    ON CONFLICT DO NOTHING"#,
             )
             .bind(Uuid::new_v4())
@@ -856,8 +858,9 @@ impl ProjectRun<'_> {
             None => {
                 sqlx::query(
                     r#"INSERT INTO "CloudTagCoverageDay" ("_id", "version", "projectId", "cloudAccountId",
-                           "day", "resourceCount", "coveredCount", "keyCounts", "createdAt", "updatedAt")
-                       VALUES ($1, 1, $2, $3, $4, $5, $6, $7, now(), now())"#,
+                           "day", "resourceCount", "coveredCount", "keyCounts", "createdAt", "updatedAt",
+                           "createdByActorType")
+                       VALUES ($1, 1, $2, $3, $4, $5, $6, $7, now(), now(), 'System')"#,
                 )
                 .bind(Uuid::new_v4())
                 .bind(self.project_id)

@@ -53,7 +53,7 @@ impl PgAiPipelinesStore {
                    "status", "executionMode", "suggestionType", "rationaleMarkdown",
                    "aiRunId", "commandPlan", "mcpToolCallPlan",
                    "approvedByUserId", "approvedAt", "dismissedByUserId", "dismissedAt",
-                   "savedAsRunbookId", "runbookExecutionId"
+                   "savedAsRunbookId", "runbookExecutionId", "createdByActorType"
                )
                VALUES (
                    $1, 1, $2, $3, $4,
@@ -61,7 +61,7 @@ impl PgAiPipelinesStore {
                    $8, $9, $10, $11,
                    $12, $13, $14,
                    $15, $16, $17, $18,
-                   $19, $20
+                   $19, $20, 'System'
                )
                RETURNING {SUGGESTION_COLUMNS}"#
         );
@@ -137,7 +137,7 @@ impl PgAiPipelinesStore {
                    "status", "executionMode", "suggestionType", "rationaleMarkdown",
                    "aiRunId", "commandPlan", "mcpToolCallPlan",
                    "approvedByUserId", "approvedAt", "dismissedByUserId", "dismissedAt",
-                   "savedAsRunbookId", "runbookExecutionId"
+                   "savedAsRunbookId", "runbookExecutionId", "createdByActorType"
                )
                VALUES (
                    $1, 1, $2, $3, $4,
@@ -145,7 +145,7 @@ impl PgAiPipelinesStore {
                    $8, $9, $10, $11,
                    $12, $13, $14,
                    $15, $16, $17, $18,
-                   $19, $20
+                   $19, $20, 'System'
                )
                ON CONFLICT ("_id") DO UPDATE SET
                    "status" = EXCLUDED."status",
@@ -291,9 +291,10 @@ impl PgAiPipelinesStore {
         let alert_id = parse_opt_uuid("alertId", decision.alert_id.as_deref())?;
         let row = sqlx::query(
             r#"INSERT INTO "AutoRemediationDecision" (
-                   "_id", "version", "projectId", "incidentId", "alertId", "stage", "entries"
+                   "_id", "version", "projectId", "incidentId", "alertId", "stage", "entries",
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6)
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'System')
                RETURNING "_id", "projectId", "incidentId", "alertId", "stage", "entries",
                          "createdAt", "updatedAt""#,
         )
@@ -450,9 +451,9 @@ impl PgAiPipelinesStore {
             r#"INSERT INTO "AIRun" (
                    "_id", "version", "projectId", "runType", "status",
                    "codeFixTaskType", "triggeredByTelemetryExceptionId",
-                   "triggeredByIncidentId", "taskContext", "taskOutcome"
+                   "triggeredByIncidentId", "taskContext", "taskOutcome", "createdByActorType"
                )
-               VALUES ($1, 1, $2, 'CodeFix', $3, $4, $5, $6, $7, $8)
+               VALUES ($1, 1, $2, 'CodeFix', $3, $4, $5, $6, $7, $8, 'System')
                RETURNING "_id", "projectId", "codeFixTaskType", "status",
                          "triggeredByTelemetryExceptionId", "triggeredByIncidentId",
                          "taskContext", "taskOutcome""#,

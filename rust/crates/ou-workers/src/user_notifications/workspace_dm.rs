@@ -256,7 +256,7 @@ impl ChannelDispatcher {
                    "monitorId", "scheduledMaintenanceId", "statusPageId",
                    "statusPageAnnouncementId", "userId", "teamId",
                    "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
-                   "onCallDutyPolicyScheduleId"
+                   "onCallDutyPolicyScheduleId", "createdByActorType"
                ) VALUES (
                    $1, NOW(), NOW(), 1, $2,
                    $3, 'SendMessage', $4, $5,
@@ -264,7 +264,7 @@ impl ChannelDispatcher {
                    $9, $10, $11, $12,
                    $13, $14, $15,
                    $16, $17, $18,
-                   $19, $20, $21
+                   $19, $20, $21, 'System'
                )"#,
         )
         .bind(log_id)
@@ -684,8 +684,8 @@ impl ChannelDispatcher {
                    ("_id", "projectId", "workspaceType", "messageKey",
                     "destinationType", "channelId", "channelName", "teamId",
                     "messageId", "contentHash", "messageData",
-                    "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, $3, $4, $5, $6, '', NULL, $7, $8, $9, NOW(), NOW(), 1)"#,
+                    "createdAt", "updatedAt", "version", "createdByActorType")
+               VALUES ($1, $2, $3, $4, $5, $6, '', NULL, $7, $8, $9, NOW(), NOW(), 1, 'System')"#,
         )
         .bind(Uuid::new_v4())
         .bind(project_id)

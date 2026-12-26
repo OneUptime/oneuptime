@@ -143,9 +143,10 @@ impl PgAiPipelinesStore {
             r#"INSERT INTO "AIConversationMessage" (
                    "_id", "version", "projectId", "conversationId", "userId",
                    "role", "contentInMarkdown", "status", "aiRunId",
-                   "citations", "errorMessage", "widgets", "toolActions", "userFeedback"
+                   "citations", "errorMessage", "widgets", "toolActions", "userFeedback",
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'System')
                RETURNING "_id", "projectId", "conversationId", "userId", "role",
                          "contentInMarkdown", "status", "aiRunId", "citations",
                          "errorMessage", "widgets", "toolActions", "userFeedback", "createdAt""#,
@@ -402,7 +403,8 @@ impl PgAiPipelinesStore {
                    "triggeredBySecurityCaseId", "aiAgentId", "codeFixTaskType", "taskContext",
                    "humanVerdict", "humanVerdictAt", "humanVerdictByUserId", "autoGrade",
                    "autoGradeAt", "analysisTldr", "codeRepositoryId", "title", "needsUserInput",
-                   "taskOutcome", "attemptCount", "llmProviderId", "modelName", "llmProviderType"
+                   "taskOutcome", "attemptCount", "llmProviderId", "modelName", "llmProviderType",
+                   "createdByActorType"
                )
                VALUES (
                    $1, 1, $2, $3, $4, $5, $6,
@@ -413,7 +415,7 @@ impl PgAiPipelinesStore {
                    $21, $22, $23, $24,
                    $25, $26, $27, $28,
                    $29, $30, $31, $32, $33,
-                   $34, $35, $36, $37, $38
+                   $34, $35, $36, $37, $38, 'System'
                )
                RETURNING {AIRUN_COLUMNS}"#
         );
@@ -619,7 +621,7 @@ impl PgAiPipelinesStore {
             r#"INSERT INTO "AIRunEvent" (
                    "_id", "version", "projectId", "aiRunId", "userId",
                    "sequence", "eventType", "toolName", "toolArguments",
-                   "resultSummary", "citationId", "contentPayload"
+                   "resultSummary", "citationId", "contentPayload", "createdByActorType"
                )
                VALUES (
                    $1, 1, $2, $3, $4,
@@ -629,7 +631,7 @@ impl PgAiPipelinesStore {
                         FROM "AIRunEvent"
                         WHERE "aiRunId" = $3 AND "deletedAt" IS NULL)
                    ),
-                   $6, $7, $8, $9, $10, $11
+                   $6, $7, $8, $9, $10, $11, 'System'
                )
                RETURNING "_id", "projectId", "aiRunId", "userId", "sequence", "eventType",
                          "toolName", "toolArguments", "resultSummary", "citationId",
@@ -1002,9 +1004,11 @@ impl PgAiPipelinesStore {
         let insert_sql = format!(
             r#"INSERT INTO "AIRun" (
                    "_id", "version", "projectId", "runType", "status",
-                   "startedAt", "triggeredByIncidentId", "triggeredByAlertId", "title"
+                   "startedAt", "triggeredByIncidentId", "triggeredByAlertId", "title",
+                   "createdByActorType"
                )
-               VALUES ($1, 1, $2, 'Investigation', 'Running', CURRENT_TIMESTAMP, $3, $4, $5)
+               VALUES ($1, 1, $2, 'Investigation', 'Running', CURRENT_TIMESTAMP, $3, $4, $5,
+                       'System')
                RETURNING {AIRUN_COLUMNS}"#
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))

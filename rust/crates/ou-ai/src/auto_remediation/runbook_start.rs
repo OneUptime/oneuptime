@@ -169,9 +169,10 @@ async fn write_run(
                "createdAt", "updatedAt", "version", "projectId", "runbookId",
                "runbookNameSnapshot", "status", "stepExecutions", "triggerType",
                "triggerDetails", "inputs", "stuckAfter", "incidentId", "alertId",
-               "triggeredByUserId", "requeueCount"
+               "triggeredByUserId", "requeueCount", "createdByActorType"
            )
-           VALUES ($1, $1, 1, $2, $3, $4, 'Scheduled', $5, $6, $7, $8, $9, $10, $11, $12, 0)
+           VALUES ($1, $1, 1, $2, $3, $4, 'Scheduled', $5, $6, $7, $8, $9, $10, $11, $12, 0,
+                   'System')
            RETURNING "_id""#,
     )
     .bind(now)

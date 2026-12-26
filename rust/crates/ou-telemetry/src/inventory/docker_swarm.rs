@@ -891,7 +891,8 @@ pub async fn upsert_swarm_resources(
     let cluster = parse_id(cluster_id)?;
     for chunk in rows.chunks(UPSERT_BATCH_SIZE) {
         let mut query = QueryBuilder::<Postgres>::new(
-            r#"INSERT INTO "DockerSwarmResource" ("projectId", "dockerSwarmClusterId", "kind", "externalId", "name", "state", "role", "serviceMode", "desiredReplicas", "runningReplicas", "image", "stackName", "serviceName", "nodeHostname", "driver", "isReady", "attributes", "lastSeenAt", "version") "#,
+            r#"INSERT INTO "DockerSwarmResource" ("projectId", "dockerSwarmClusterId", "kind", "externalId", "name", "state", "role", "serviceMode", "desiredReplicas", "runningReplicas", "image", "stackName", "serviceName", "nodeHostname", "driver", "isReady", "attributes", "lastSeenAt", "version",
+                "createdByActorType") "#,
         );
         query.push_values(chunk, |mut row, resource| {
             row.push_bind(project)
@@ -918,7 +919,8 @@ pub async fn upsert_swarm_resources(
                 )
                 .push_unseparated("::jsonb")
                 .push_bind(resource.last_seen_at)
-                .push_bind(0_i32);
+                .push_bind(0_i32)
+                .push("'System'");
         });
         let coalesced: String = [
             "name",

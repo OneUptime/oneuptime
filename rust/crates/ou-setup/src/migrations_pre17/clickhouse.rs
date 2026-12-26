@@ -1581,10 +1581,11 @@ async fn backfill_telemetry_milestones_from_clickhouse(
             let pids: Vec<Uuid> = by_project.keys().copied().collect();
             let times: Vec<DateTime<Utc>> = pids.iter().map(|id| by_project[id]).collect();
             match sqlx::query(
-                r#"INSERT INTO "ProjectMilestone" ("projectId", "milestone", "reachedAt", "wasBackfilled", "version")
+                r#"INSERT INTO "ProjectMilestone" ("projectId", "milestone", "reachedAt", "wasBackfilled", "version",
+                       "createdByActorType")
                    SELECT "project"."_id", $3::varchar,
                           GREATEST(LEAST("reached"."reachedAt", now()), "project"."createdAt"),
-                          true, 1
+                          true, 1, 'System'
                    FROM unnest($1::uuid[], $2::timestamptz[]) AS "reached"("projectId", "reachedAt")
                    JOIN "Project" AS "project" ON "project"."_id" = "reached"."projectId"
                    ON CONFLICT ("projectId", "milestone") DO NOTHING"#,

@@ -498,12 +498,12 @@ impl PublicNoteAsks {
                INSERT INTO "WorkspacePublicNoteApprovalMessage"
                    ("projectId", "userId", "{note}", "recordId", "workspaceType",
                     "workspaceProjectId", "channelId", "messageId", "serviceUrl", "submittedAt",
-                    "stepId", "isFinal", "isEdit", "textDigest", "version")
+                    "stepId", "isFinal", "isEdit", "textDigest", "version", "createdByActorType")
                SELECT $1, $3, $4, $5, sent."workspaceType", sent."workspaceProjectId",
                       sent."channelId", sent."messageId",
                       CASE WHEN length(sent."serviceUrl") BETWEEN 1 AND 500
                            THEN sent."serviceUrl" END,
-                      $6, $7, $8, $9, $10, 1
+                      $6, $7, $8, $9, $10, 1, 'System'
                FROM sent
                WHERE length(sent."workspaceProjectId") BETWEEN 1 AND 500
                  AND length(sent."channelId") > 0 AND length(sent."messageId") > 0

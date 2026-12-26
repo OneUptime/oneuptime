@@ -241,11 +241,11 @@ impl PgRunbookStore {
                 "name", "slug", "key", "agentVersion", "lastAlive",
                 "connectionStatus", "hostInfo", "canRunRunbooks",
                 "canRunAiCommands", "isGlobalRunner", "takesCodeFixes",
-                "canRunCodeFixes"
+                "canRunCodeFixes", "createdByActorType"
             )
             VALUES (
                 $1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7,
-                $8, $9, $10, $11, $12, $13, $14
+                $8, $9, $10, $11, $12, $13, $14, 'System'
             )
             ON CONFLICT ("_id") DO UPDATE SET
                 "updatedAt" = NOW(),
@@ -417,9 +417,9 @@ impl PgRunbookStore {
             r#"
             INSERT INTO "KubernetesCluster" (
                 "_id", "createdAt", "updatedAt", "version", "projectId",
-                "name", "slug", "clusterIdentifier"
+                "name", "slug", "clusterIdentifier", "createdByActorType"
             )
-            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5)
+            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'System')
             ON CONFLICT ("projectId", "clusterIdentifier") DO NOTHING
             "#,
         )
@@ -649,12 +649,12 @@ impl PgRunbookStore {
                 "claimDeadlineAt", "claimedAt", "leaseExpiresAt", "completedAt",
                 "stepType", "targetAgentId", "payload", "origin",
                 "kubernetesClusterId", "targetKubernetesAiAgentId",
-                "targetResourceAiAgentId", "runsOnGlobalRunner"
+                "targetResourceAiAgentId", "runsOnGlobalRunner", "createdByActorType"
             )
             VALUES (
                 $1, $2, NOW(), 1, $3, $4, $5, $6, $7, $8,
                 $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                $19, $20, $21, $22, $23, $24
+                $19, $20, $21, $22, $23, $24, 'System'
             )
             ON CONFLICT ("_id") DO NOTHING
             "#,
@@ -765,12 +765,12 @@ impl PgRunbookStore {
                 "claimDeadlineAt", "claimedAt", "leaseExpiresAt", "completedAt",
                 "stepType", "targetAgentId", "payload", "origin",
                 "kubernetesClusterId", "targetKubernetesAiAgentId",
-                "targetResourceAiAgentId", "runsOnGlobalRunner"
+                "targetResourceAiAgentId", "runsOnGlobalRunner", "createdByActorType"
             )
             VALUES (
                 $1, $2, NOW(), 1, $3, $4, $5, $6, $7, $8,
                 $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                $19, $20, $21, $22, $23, $24
+                $19, $20, $21, $22, $23, $24, 'System'
             )
             ON CONFLICT ("_id") DO UPDATE SET
                 "updatedAt" = NOW(),

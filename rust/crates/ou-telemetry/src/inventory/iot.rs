@@ -238,7 +238,8 @@ pub async fn write_entries(
         let mut query = QueryBuilder::<Postgres>::new(
             r#"INSERT INTO "IoTDevice" (
               "projectId", "iotFleetId", "kind", "externalId", "name", "deviceType",
-              "firmwareVersion", "isUp", "uptimeSeconds", "lastSeenAt", "version") "#,
+              "firmwareVersion", "isUp", "uptimeSeconds", "lastSeenAt", "version",
+              "createdByActorType") "#,
         );
         query.push_values(chunk, |mut row, entry| {
             let short = |value: &Option<String>| value.as_deref().map(short_text);
@@ -252,7 +253,8 @@ pub async fn write_entries(
                 .push_bind(entry.is_up)
                 .push_bind(int4(entry.uptime_seconds))
                 .push_bind(entry.observed_at)
-                .push_bind(0_i32);
+                .push_bind(0_i32)
+                .push("'System'");
         });
         query.push(
             r#" ON CONFLICT ("projectId", "iotFleetId", "kind", "externalId") DO UPDATE SET

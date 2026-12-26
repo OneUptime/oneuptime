@@ -328,9 +328,9 @@ async fn enqueue_security_case_triage_run(
         r#"INSERT INTO "AIRun" (
                "_id", "version", "projectId", "runType", "status",
                "attemptCount", "handedBackCount", "codeFixRecommendation",
-               "triggeredBySecurityCaseId"
+               "triggeredBySecurityCaseId", "createdByActorType"
            )
-           VALUES ($1, 1, $2, 'Investigation', 'Queued', 0, 0, 'NotRecommended', $3)"#,
+           VALUES ($1, 1, $2, 'Investigation', 'Queued', 0, 0, 'NotRecommended', $3, 'System')"#,
     )
     .bind(run_id)
     .bind(project_id)

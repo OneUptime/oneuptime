@@ -333,11 +333,11 @@ const UPSERT_PORTS: &str = r#"
         "version", "projectId", "networkDeviceId", "interfaceIndex", "name", "alias",
         "macAddress", "interfaceType", "isOperationallyUp", "isAdministrativelyUp",
         "speedInMbps", "inRateMbps", "outRateMbps", "utilizationPercent", "errorsPerSecond",
-        "fibreChannelPortType", "downReason", "lastSeenAt")
+        "fibreChannelPortType", "downReason", "lastSeenAt", "createdByActorType")
     SELECT 1, $1, $2, "interfaceIndex", "name", "alias",
         "macAddress", "interfaceType", "isOperationallyUp", "isAdministrativelyUp",
         "speedInMbps", "inRateMbps", "outRateMbps", "utilizationPercent", "errorsPerSecond",
-        "fibreChannelPortType", "downReason", $3
+        "fibreChannelPortType", "downReason", $3, 'System'
     FROM jsonb_to_recordset($4::jsonb) AS port(
         "interfaceIndex" integer, "name" text, "alias" text,
         "macAddress" text, "interfaceType" integer,

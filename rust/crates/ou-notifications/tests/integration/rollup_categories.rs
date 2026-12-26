@@ -316,6 +316,12 @@ async fn what_cannot_wait_is_neither_held_back_nor_counted() -> TestResult {
     ] {
         assert_eq!(is_held_back(event).await, waits, "{event}");
     }
+    let made_by: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "createdByActorType" FROM "UserNotificationEmailRollupItem""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(made_by, [Some("System".to_string())]);
     for event in NEVER_ROLLED_UP_EVENT_TYPES {
         for _ in 0..5 {
             assert!(!is_held_back(event).await, "{event}");

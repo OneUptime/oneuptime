@@ -49,8 +49,9 @@ pub async fn record_marker(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO "DataMigrations"
-           ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt")
-           VALUES ($1, NOW(), NOW(), 1, $2, TRUE, $3)"#,
+           ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt",
+               "createdByActorType")
+           VALUES ($1, NOW(), NOW(), 1, $2, TRUE, $3, 'System')"#,
     )
     .bind(Uuid::new_v4())
     .bind(name)

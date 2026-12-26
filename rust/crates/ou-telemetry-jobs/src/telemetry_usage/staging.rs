@@ -108,8 +108,10 @@ const LOCK_SQL: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
 
 /// One day's rows, written together (`createMany`): a new id each, created
 /// at the day's UTC midnight.
-const INSERT_ROWS_SQL: &str = r#"INSERT INTO "TelemetryUsageBilling" ("_id", "version", "projectId", "productType", "day", "createdAt", "updatedAt", "primaryEntityId", "primaryEntityType", "dataIngestedInGB", "exceptionDataIngestedInGB", "retainTelemetryDataForDays", "totalCostInUSD", "isReportedToBillingProvider")
-SELECT u."id", 1, $1, $2, $3, $4, now(), u."entityId", u."entityType", u."gb"::numeric, u."exceptionGb"::numeric, u."retention", u."cost"::numeric, false
+const INSERT_ROWS_SQL: &str = r#"INSERT INTO "TelemetryUsageBilling" ("_id", "version", "projectId", "productType", "day", "createdAt", "updatedAt", "primaryEntityId", "primaryEntityType", "dataIngestedInGB", "exceptionDataIngestedInGB", "retainTelemetryDataForDays", "totalCostInUSD", "isReportedToBillingProvider",
+    "createdByActorType")
+SELECT u."id", 1, $1, $2, $3, $4, now(), u."entityId", u."entityType", u."gb"::numeric, u."exceptionGb"::numeric, u."retention", u."cost"::numeric, false,
+       'System'
 FROM UNNEST($5::uuid[], $6::uuid[], $7::text[], $8::text[], $9::text[], $10::int4[], $11::text[]) AS u("id", "entityId", "entityType", "gb", "exceptionGb", "retention", "cost")"#;
 
 const SESSION_REPLAY_RETENTION_SQL: &str = r#"SELECT "_id", "sessionReplayRetentionInDays" FROM "RumApplication" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#;

@@ -527,8 +527,9 @@ impl PgGovernanceStore {
                    WHERE _id = $4
                )
                INSERT INTO "BackupRun"
-               (_id, version, kind, trigger, status, "includesPostgres", "includesClickhouse", "runnerState")
-               SELECT $1, 1, 'backup', 'scheduled', 'queued', true, $2, $3
+               (_id, version, kind, trigger, status, "includesPostgres", "includesClickhouse", "runnerState",
+                   "createdByActorType")
+               SELECT $1, 1, 'backup', 'scheduled', 'queued', true, $2, $3, 'System'
                WHERE NOT EXISTS (SELECT 1 FROM "BackupRun"
                                  WHERE kind = 'backup' AND status = 'queued' AND "deletedAt" IS NULL)"#,
         )
@@ -591,8 +592,9 @@ impl PgGovernanceStore {
         sqlx::query(
             r#"WITH moved AS (UPDATE "BackupSetting" SET "nextDrillAt" = $4 WHERE _id = $3)
                INSERT INTO "BackupRun"
-               (_id, version, kind, trigger, status, "includesPostgres", "includesClickhouse")
-               VALUES ($1, 1, 'drill', 'scheduled', 'queued', true, $2)"#,
+               (_id, version, kind, trigger, status, "includesPostgres", "includesClickhouse",
+                   "createdByActorType")
+               VALUES ($1, 1, 'drill', 'scheduled', 'queued', true, $2, 'System')"#,
         )
         .bind(run_id)
         .bind(backup.includes_clickhouse)

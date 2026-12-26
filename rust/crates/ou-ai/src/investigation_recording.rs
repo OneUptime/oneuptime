@@ -394,9 +394,9 @@ pub async fn save_for_run(
     sqlx::query(
         r#"INSERT INTO "AIRunRecording" (
                "_id", "createdAt", "updatedAt", "version", "projectId", "aiRunId",
-               "compressedRecording"
+               "compressedRecording", "createdByActorType"
            )
-           VALUES ($1, now(), now(), 1, $2, $3, $4)"#,
+           VALUES ($1, now(), now(), 1, $2, $3, $4, 'System')"#,
     )
     .bind(Uuid::new_v4())
     .bind(project_id)

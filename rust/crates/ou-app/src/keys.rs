@@ -49,8 +49,9 @@ pub async fn token_signing_key(
     // statement inserts, or the one another process inserted first.
     let stored: Option<String> = sqlx::query_scalar(
         r#"WITH made AS (
-               INSERT INTO "InstanceTokenSigningKey" ("_id", "signingKey", "version")
-               VALUES ($1::uuid, $2, 1)
+               INSERT INTO "InstanceTokenSigningKey" ("_id", "signingKey", "version",
+                   "createdByActorType")
+               VALUES ($1::uuid, $2, 1, 'System')
                ON CONFLICT ("_id") DO NOTHING
                RETURNING "signingKey"
            )

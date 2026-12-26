@@ -510,9 +510,9 @@ impl TaskRuns<'_> {
              \"carriedAlertIds\", \"triggeredByAiInsightId\", \"triggeredByTelemetryExceptionId\", \
              \"triggeredByIncidentId\", \"triggeredByAlertId\", \"triggeredByDataSecurityIssueId\", \
              \"triggeredByAutoRemediationSuggestionId\", \"llmProviderId\", \"triggeredBySecurityCaseId\", \
-             \"createdAt\", \"updatedAt\") \
+             \"createdAt\", \"updatedAt\", \"createdByActorType\") \
              VALUES ($1, 1, $2, '{CODE_FIX}', 'CodeRequest', 'Queued', $3, $4, $5, $6, $7, $8, $9, $10, \
-             $11, $12, $13, $14, $15, $16, $17, $18, now(), now())"
+             $11, $12, $13, $14, $15, $16, $17, $18, now(), now(), 'System')"
         )))
         .bind(id)
         .bind(self.project_id)

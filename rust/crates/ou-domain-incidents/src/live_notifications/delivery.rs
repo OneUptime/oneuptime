@@ -189,13 +189,13 @@ impl LiveNotificationDispatcher {
                    "incidentId", "alertId", "monitorId", "scheduledMaintenanceId",
                    "statusPageId", "statusPageAnnouncementId", "userId", "teamId",
                    "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
-                   "onCallDutyPolicyScheduleId"
+                   "onCallDutyPolicyScheduleId", "createdByActorType"
                ) VALUES (
                    $1, NOW(), NOW(), 1, $2,
                    $3, $4, $5, $6, $7, $8,
                    $9, $10, $11, $12,
                    $13, $14, $15, $16,
-                   $17, $18, $19
+                   $17, $18, $19, 'System'
                )"#,
         )
         .bind(log_id)

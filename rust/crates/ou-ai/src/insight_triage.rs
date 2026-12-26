@@ -625,9 +625,10 @@ async fn enqueue_insight_triage(
     let run_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "AIRun" (
                "version", "projectId", "runType", "status", "attemptCount", "handedBackCount",
-               "codeFixRecommendation", "triggeredByAiInsightId", "llmProviderId"
+               "codeFixRecommendation", "triggeredByAiInsightId", "llmProviderId",
+               "createdByActorType"
            )
-           VALUES (1, $1, 'Investigation', 'Queued', 0, 0, 'NotRecommended', $2, $3)
+           VALUES (1, $1, 'Investigation', 'Queued', 0, 0, 'NotRecommended', $2, $3, 'System')
            RETURNING "_id""#,
     )
     .bind(project_id)

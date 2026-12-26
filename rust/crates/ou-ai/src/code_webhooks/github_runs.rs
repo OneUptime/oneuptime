@@ -212,8 +212,9 @@ pub async fn enqueue(
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "codeFixTaskType",
-             "status", "codeRepositoryId", "taskContext", "taskNumber", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'CodeFix', $3, 'Queued', $4, $5, $6, now(), now())"#,
+             "status", "codeRepositoryId", "taskContext", "taskNumber", "createdAt", "updatedAt",
+             "createdByActorType")
+           VALUES ($1, 1, $2, 'CodeFix', $3, 'Queued', $4, $5, $6, now(), now(), 'System')"#,
     )
     .bind(id)
     .bind(run.project_id)

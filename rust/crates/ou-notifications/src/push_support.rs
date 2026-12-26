@@ -374,8 +374,9 @@ where
         .map_err(|e| MessagingError::Crypto(format!("Failed to encrypt VAPID private key: {e}")))?;
 
     sqlx::query(
-        r#"INSERT INTO "InstanceVapidKey" ("_id", "publicKey", "privateKey", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, 1, NOW(), NOW())
+        r#"INSERT INTO "InstanceVapidKey" ("_id", "publicKey", "privateKey", "version", "createdAt", "updatedAt",
+               "createdByActorType")
+           VALUES ($1, $2, $3, 1, NOW(), NOW(), 'System')
            ON CONFLICT ("_id") DO NOTHING"#,
     )
     .bind(Uuid::nil())

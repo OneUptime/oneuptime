@@ -52,8 +52,8 @@ impl InstanceHealthLogEntry {
         sqlx::query(
             r#"INSERT INTO "InstanceHealthLog"
                ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message",
-                "messageTemplate", "messageValues", "metadata", "completedAt")
-               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8)"#,
+                "messageTemplate", "messageValues", "metadata", "completedAt", "createdByActorType")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8, 'System')"#,
         )
         .bind(Uuid::now_v7())
         .bind(self.event_type)

@@ -322,14 +322,14 @@ async fn enqueue_and_wait_test_job(
                "script", "payload", "status", "timeoutInMs", "claimDeadlineAt",
                "runsOnGlobalRunner", "kubernetesClusterId", "targetAgentId",
                "targetKubernetesAiAgentId", "targetResourceAiAgentId",
-               "resourceType", "resourceId"
+               "resourceType", "resourceId", "createdByActorType"
            )
            VALUES (
                $1, 1, $2, 'AiInvestigation', $3, $4,
                '', $5, 'Pending', $6, $7,
                FALSE, $8, $9,
                $10, $11,
-               $12, $13
+               $12, $13, 'System'
            )"#,
     )
     .bind(job_id)
