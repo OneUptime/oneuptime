@@ -41,7 +41,7 @@ pub(super) use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_master_admin, assert_permitted_in_project, assert_tenant_scoped, authenticate,
-    no_cache_json, parse_json_object, parse_uuid, refused_as, DomainError,
+    no_cache_json, parse_json_object, parse_uuid, refused_as, refused_in_error, DomainError,
 };
 pub(super) use axum::body::Bytes;
 pub(super) use axum::extract::{Path, Query, State};

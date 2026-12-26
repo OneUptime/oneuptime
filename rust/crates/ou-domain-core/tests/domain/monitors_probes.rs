@@ -1359,6 +1359,39 @@ async fn host_service_monitors_matches_host_and_metrics_steps_and_enforces_label
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
 
+/// These routes have what is wrong with a request in `error`, and what is wrong with who asks in
+/// `message` (#17274).
+#[tokio::test]
+async fn a_refusal_is_in_the_field_a_client_reads_it_from() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let zone = "timezone must be an IANA time zone name, for example Europe/London.";
+    let of_monitor = format!("/api/monitor/uptime-summary/{MONITOR}?timezone=Not/A_Zone");
+    let of_group = format!("/api/monitor-group/uptime-summary/{GROUP}?timezone=Not/A_Zone");
+    let open_records = "/api/monitor/series-open-records";
+    for (request, said) in [
+        (fx.get(&of_monitor), zone),
+        (fx.get(&of_group), zone),
+        (
+            fx.post(open_records).json(json!({ "kind": "Incident" })),
+            "The request must name the monitor by its id.",
+        ),
+    ] {
+        let reply = request.by_member().send().await?;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.json, json!({ "error": said }));
+    }
+    for request in [
+        fx.get(&of_monitor),
+        fx.get(&of_group),
+        fx.post(open_records).json(json!({ "kind": "Incident" })),
+    ] {
+        let reply = request.header("apikey", "no-key").send().await?;
+        assert_eq!(reply.json, json!({ "message": "Invalid API Key" }));
+    }
+    Ok(())
+}
+
 /// Queries open incidents or alerts matching requested series fingerprints (`#14075`).
 #[tokio::test]
 async fn a_series_has_no_open_records() -> TestResult {
