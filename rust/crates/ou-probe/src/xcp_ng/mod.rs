@@ -451,7 +451,7 @@ pub fn parse_collection_job(raw: &Value) -> Option<XcpNgCollectionJob> {
         open_metrics_secret: read_non_empty(raw, &["openMetricsSecret"]),
         api_token: read_non_empty(raw, &["apiToken"]),
         username: read_non_empty(raw, &["username"]),
-        password: read_non_empty(raw, &["password"]),
+        password: read_password(raw),
         xapi_pool_id: read_non_empty(raw, &["xapiPoolId"]),
         xapi_master_address: read_non_empty(raw, &["xapiMasterAddress"]),
         xapi_pool_hosts,
@@ -474,7 +474,7 @@ pub fn parse_connection_test_job(raw: &Value) -> Option<XcpNgConnectionTestJob> 
         open_metrics_secret: read_non_empty(raw, &["openMetricsSecret"]),
         api_token: read_non_empty(raw, &["apiToken"]),
         username: read_non_empty(raw, &["username"]),
-        password: read_non_empty(raw, &["password"]),
+        password: read_password(raw),
     })
 }
 
@@ -488,6 +488,12 @@ fn read_non_empty(raw: &Value, keys: &[&str]) -> Option<String> {
         }
     }
     None
+}
+
+/// The password as it was saved: spaces at its ends belong to it.
+fn read_password(raw: &Value) -> Option<String> {
+    let password = raw.get("password")?.as_str()?;
+    (!password.is_empty()).then(|| password.to_string())
 }
 
 fn read_string_or_empty(raw: &Value, keys: &[&str]) -> String {
@@ -514,6 +520,7 @@ mod tests {
     use hyper::server::conn::http1;
     use hyper::service::service_fn;
     use hyper_util::rt::TokioIo;
+    use parking_lot::Mutex;
     use rustls_pki_types::{CertificateDer, PrivateKeyDer};
     use serde_json::json;
     use sha2::{Digest, Sha256};
@@ -1260,6 +1267,77 @@ xcp_host_network_receive_bytes_total{pool_id=\"11111111-1111-1111-1111-111111111
         assert_eq!(job.connection_name, "Lab XO");
         assert_eq!(job.collection_interval_in_minutes, 2);
         assert_eq!(job.settings_version, 9);
+        Ok(())
+    }
+
+    /// A pool that refuses every login, and the user name and the password of each.
+    #[derive(Debug, Default)]
+    struct RefusedLogins(Mutex<Vec<[Value; 2]>>);
+
+    #[async_trait]
+    impl XcpNgTransport for RefusedLogins {
+        async fn send(
+            &self,
+            req: XcpNgHttpRequest,
+        ) -> Result<XcpNgHttpResponse, XcpNgTransportError> {
+            let sent: Value =
+                serde_json::from_str(req.body.as_deref().unwrap_or("{}")).unwrap_or(Value::Null);
+            if sent["method"] == "session.login_with_password" {
+                let login = [0, 1].map(|at| sent["params"][at].clone());
+                self.0.lock().push(login);
+            }
+            let refused = json!({"message": "SESSION_AUTHENTICATION_FAILED", "data": ["root"]});
+            let json_type = vec!["application/json".to_string()];
+            Ok(XcpNgHttpResponse {
+                status: 200,
+                headers: BTreeMap::from([("content-type".to_string(), json_type)]),
+                body: json!({"jsonrpc": "2.0", "id": 1, "error": refused}).to_string(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_password_logs_in_as_it_was_saved_with_the_spaces_at_its_ends() -> TestResult {
+        let logins = Arc::new(RefusedLogins::default());
+        let pool: Arc<dyn XcpNgTransport> = logins.clone();
+        let deps = XcpNgCollectorDeps {
+            resolve: Arc::new(|_, _, _| {
+                Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 10))]) })
+            }),
+            create_transport: Arc::new(move |_, _, _, _| Arc::clone(&pool)),
+            now: Arc::new(Utc::now),
+            scope_version: "10.0.0".to_string(),
+            max_payload_bytes: XCP_NG_COLLECTION_MAX_PAYLOAD_BYTES,
+            collection_timeout: Some(Duration::from_secs(10)),
+            test_timeout: Some(Duration::from_secs(10)),
+            token_check_interval: None,
+        };
+        let work = |password: &str| {
+            json!({
+                "id": "c-1",
+                "connectionType": "Xapi",
+                "address": "https://10.0.0.10",
+                "username": " root ",
+                "password": password,
+            })
+        };
+        let mut told = [None, None];
+        for password in [" two words ", ""] {
+            let read = parse_collection_job(&work(password)).ok_or("a read")?;
+            let state = XcpNgCollectorState::new();
+            let read = XcpNgCollector::collect_with_deps(&read, &state, &deps).await;
+            let test = parse_connection_test_job(&work(password)).ok_or("a test")?;
+            let test = XcpNgCollector::test_with_deps(&test, &deps).await;
+            told = [read.error_message, test.error_message];
+        }
+        let login = json!(["root", " two words "]);
+        assert_eq!(json!(*logins.0.lock()), json!([login, login]));
+        // The empty one logged in nowhere: it is missing.
+        let missing = [
+            "No XAPI account is saved for this pool. Enter it on the connection's page.",
+            "Enter the XAPI user name and password.",
+        ];
+        assert_eq!(told, missing.map(|text| Some(text.to_string())));
         Ok(())
     }
 }
