@@ -5,6 +5,7 @@
 
 use crate::common::{
     ndjson, owner_headers, send_json, telemetry_row, HeaderCallers, MockClickHouse,
+    TEST_SERVICE_ID, TEST_TENANT_ID,
 };
 use axum::http::{Method, StatusCode};
 use axum::Router;
@@ -405,7 +406,7 @@ async fn a_field_is_an_attribute_unless_the_pages_offer_the_column() -> TestResu
             .await?;
     }
     let router = router(clickhouse);
-    let service = crate::common::TEST_SERVICE_ID;
+    let service = TEST_SERVICE_ID;
 
     // The attribute, though a column has its name; and the columns the pages offer.
     let fields: [(&str, &str, &[Field<'_>]); 4] = [
@@ -501,5 +502,77 @@ async fn a_field_is_an_attribute_unless_the_pages_offer_the_column() -> TestResu
     let asked = json!({ "facetKeys": ["body"], "facetSearchText": { "body": "whole line" } });
     let (_, answer) = ask(&router, "/telemetry/logs/facets", &asked).await?;
     assert_eq!(answer["facets"]["body"], json!([]));
+    Ok(())
+}
+
+/// Hosts, clusters and applications send logs too, and some logs name nothing that sent them:
+/// these are filed under the project.
+#[tokio::test]
+async fn logs_are_charted_by_everything_that_sent_them() -> TestResult {
+    const HOST: &str = "55555555-0000-4000-8000-000000000001";
+    const CLUSTER: &str = "55555555-0000-4000-8000-000000000002";
+    let (_db, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
+    let mut logs = Vec::new();
+    for (sender, kind, severity, count) in [
+        (HOST, "Host", "Error", 3),
+        (HOST, "Host", "Info", 1),
+        (TEST_SERVICE_ID, "OpenTelemetry", "Info", 2),
+        (TEST_SERVICE_ID, "OpenTelemetry", "Error", 1),
+        (CLUSTER, "KubernetesCluster", "Warning", 2),
+        (TEST_TENANT_ID, "Unknown", "Info", 1),
+    ] {
+        for _ in 0..count {
+            let columns = json!({ "primaryEntityId": sender, "primaryEntityType": kind,
+                "severityText": severity, "body": "disk is full" });
+            logs.push(row(i64::try_from(logs.len())?, json!({}), columns)?);
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("LogItemV3", ndjson(&logs).as_bytes())
+        .await?;
+    let router = router(clickhouse);
+
+    let by_sender = [
+        format!("{HOST} 4"),
+        format!("{TEST_SERVICE_ID} 3"),
+        format!("{CLUSTER} 2"),
+        format!("{TEST_TENANT_ID} 1"),
+    ];
+    let asked = json!({ "chartType": "toplist", "groupBy": ["primaryEntityId"] });
+    assert_eq!(lines(&router, LOGS, asked).await?, by_sender);
+    let asked = json!({ "chartType": "timeseries", "groupBy": ["primaryEntityId"] });
+    let mut drawn = lines(&router, LOGS, asked).await?;
+    drawn.sort_by_key(|line| by_sender.iter().position(|sender| sender == line));
+    assert_eq!(drawn, by_sender);
+    // What Logs Insights asks for.
+    let asked = json!({ "chartType": "table", "groupBy": ["primaryEntityId", "severityText"] });
+    let mut sources = lines(&router, LOGS, asked).await?;
+    sources.sort();
+    assert_eq!(
+        sources,
+        [
+            format!("{TEST_TENANT_ID} Info 1"),
+            format!("{TEST_SERVICE_ID} Error 1"),
+            format!("{TEST_SERVICE_ID} Info 2"),
+            format!("{HOST} Error 3"),
+            format!("{HOST} Info 1"),
+            format!("{CLUSTER} Warning 2"),
+        ]
+    );
+    // One host's logs.
+    let asked = json!({ "chartType": "toplist", "groupBy": ["primaryEntityId"],
+        "resourceFilters": { "hostId": [HOST] } });
+    assert_eq!(lines(&router, LOGS, asked).await?, by_sender[..1]);
+    // By a kind, those of its resources.
+    let asked = json!({ "chartType": "toplist", "groupBy": ["kubernetesClusterId"] });
+    assert_eq!(lines(&router, LOGS, asked).await?, by_sender[2..3]);
+
+    // The filter by service offers services.
+    let asked = json!({ "facetKeys": ["primaryEntityId"] });
+    let (_, sidebar) = ask(&router, "/telemetry/logs/facets", &asked).await?;
+    assert_eq!(
+        sidebar["facets"]["primaryEntityId"],
+        json!([{ "value": TEST_SERVICE_ID, "count": 3 }])
+    );
     Ok(())
 }

@@ -88,7 +88,9 @@ pub(super) async fn logs_analytics(
     let tz = bucket_timezone(&req.body, bucket_mins)?;
     let append_filters = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
         append_common_where(stmt, SIG_LOG, &req)?;
-        append_resource_dimension_filters(stmt, &group_by);
+        // By service, each log counts for the resource it is filed under, whatever its kind: these
+        // are all sources of logs, and the list beside a chart has them.
+        append_resource_kind_filters(stmt, &group_by);
         append_log_filters(stmt, &req.body, req.hashed_addresses.as_ref());
         measure.append_filter(stmt);
         Ok(())
