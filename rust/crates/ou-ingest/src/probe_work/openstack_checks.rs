@@ -130,12 +130,16 @@ impl PgProbeWorkStore {
                  FROM "OpenStackCloudCheck" c
                  INNER JOIN "OpenStackCloud" cloud ON cloud."_id" = c."openStackCloudId"
                  INNER JOIN "Project" p ON p."_id" = c."projectId"
+                 INNER JOIN "Probe" pr ON pr."_id" = $1
                  WHERE (c."probeId" = $1 OR (c."probeId" IS NULL AND cloud."collectionProbeId" = $1))
                    AND {is_on}
                    AND c."deletedAt" IS NULL
                    AND cloud."deletedAt" IS NULL
                    AND (c."{next}" IS NULL OR c."{next}" <= $2)
                    AND NOT (c."_id" = ANY($4::uuid[]))
+                   AND pr."deletedAt" IS NULL
+                   AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
+                            ELSE pr."projectId" = c."projectId" END
                    AND p."deletedAt" IS NULL
                    AND p."isBlocked" = false
                    AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
@@ -165,6 +169,7 @@ impl PgProbeWorkStore {
             .bind(free)
             .bind(running)
             .bind(active_statuses())
+            .bind(self.is_billing_enabled)
             .fetch_all(&self.pool)
             .await?;
         rows.iter()

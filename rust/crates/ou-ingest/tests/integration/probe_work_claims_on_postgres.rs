@@ -1279,6 +1279,122 @@ async fn an_archived_host_vcenter_or_cloud_is_collected_as_before() -> TestResul
     Ok(())
 }
 
+/// A saved login, and one that is only being tried, goes to a probe that its project may choose:
+/// one of its own, or, on a server that does not bill its projects, one of the instance's
+/// (#18924).
+#[tokio::test]
+async fn a_saved_login_goes_only_to_a_probe_that_its_project_may_choose() -> TestResult {
+    let Some((_db, pool, state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let work = PgProbeWorkStore::new(pool.clone(), KeySecrets::new(test_secret(), None))
+        .with_billing_enabled(true);
+    let billing = probe_ingest::router(state.with_work_store(work));
+    let project = insert_project(&pool).await?;
+    let other_project = insert_project(&pool).await?;
+    let own = insert_probe(&pool, Some(project), "key-of-the-projects", false).await?;
+    let other = insert_probe(&pool, Some(other_project), "key-of-the-others", false).await?;
+    let shared = insert_probe(&pool, None, "key-of-the-instances", true).await?;
+    let asked = [
+        (&router, own, "key-of-the-projects", 1),
+        (&router, other, "key-of-the-others", 0),
+        (&router, shared, "key-of-the-instances", 1),
+        (&billing, own, "key-of-the-projects", 1),
+        (&billing, other, "key-of-the-others", 0),
+        (&billing, shared, "key-of-the-instances", 0),
+    ];
+    for (path, table, columns, values) in [
+        (
+            "/probe/host/work",
+            "Host",
+            r#""name", "slug", "hostIdentifier", "collectionMethod""#,
+            "'web-1', $1::text, $1::text, 'Probe'",
+        ),
+        (
+            "/probe/vmware/work",
+            "VMwareVCenter",
+            r#""name", "slug", "vcenterUrl", "collectionMethod""#,
+            "'Berlin', $1::text, 'https://vc.example.com', 'Probe'",
+        ),
+        (
+            "/probe/xcp-ng/work",
+            "XcpNgConnection",
+            r#""name", "address", "connectionType""#,
+            "'Berlin', 'https://xo.example.com', 'XenOrchestra'",
+        ),
+        (
+            "/probe/storage-array/work",
+            "StorageArrayConnection",
+            r#""name", "address", "storageSystem", "username""#,
+            "'Berlin', 'https://array.example.com', 'NetAppOntap', 'monitor'",
+        ),
+        (
+            "/probe/openstack/work",
+            "OpenStackCloud",
+            r#""name", "slug", "authUrl", "collectionMethod""#,
+            "'Berlin', $1::text, 'https://keystone.example.com:5000', 'Probe'",
+        ),
+        (
+            "/probe/host/work",
+            "HostConnectionTest",
+            r#""status", "protocol", "address", "authMethod", "username""#,
+            "'Pending', 'SSH', '192.0.2.5', 'SshPassword', 'ops'",
+        ),
+        (
+            "/probe/vmware/work",
+            "VMwareVCenterConnectionTest",
+            r#""status", "vcenterUrl", "vcenterUsername""#,
+            "'Pending', 'https://vc.example.com', 'monitor'",
+        ),
+        (
+            "/probe/xcp-ng/work",
+            "XcpNgConnectionTest",
+            r#""status", "connectionType", "address", "username""#,
+            "'Pending', 'Xapi', 'https://192.0.2.10', 'monitor'",
+        ),
+        (
+            "/probe/storage-array/work",
+            "StorageArrayConnectionTest",
+            r#""status", "storageSystem", "address", "username""#,
+            "'Pending', 'dell.powermax', 'https://array.example.com:8443', 'monitor'",
+        ),
+        (
+            "/probe/openstack/work",
+            "OpenStackCloudConnectionTest",
+            r#""status", "authUrl", "credentialKind", "applicationCredentialId""#,
+            "'Pending', 'https://keystone.example.com:5000', 'applicationCredential', 'app-1'",
+        ),
+    ] {
+        let (list, probe_column) = if table.ends_with("ConnectionTest") {
+            ("tests", "probeId")
+        } else {
+            ("collections", "collectionProbeId")
+        };
+        let insert = format!(
+            r#"INSERT INTO "{table}" ("_id", "version", "projectId", "{probe_column}", {columns})
+               VALUES ($1, 1, $2, $3, {values})"#
+        );
+        let remove = format!(r#"DELETE FROM "{table}""#);
+        for (case, (server, probe, key, handed_out)) in asked.into_iter().enumerate() {
+            sqlx::query(sqlx::AssertSqlSafe(insert.as_str()))
+                .bind(Uuid::new_v4())
+                .bind(project)
+                .bind(probe)
+                .execute(&pool)
+                .await?;
+            let body = json!({ "probeId": probe, "probeKey": key });
+            let (status, work) = post_json(server, path, body).await?;
+            assert_eq!(status, StatusCode::OK, "{table}, case {case}: {work}");
+            let given = work[list].as_array().map_or(0, Vec::len);
+            assert_eq!(given, handed_out, "{table}, case {case}: {work}");
+            sqlx::query(sqlx::AssertSqlSafe(remove.as_str()))
+                .execute(&pool)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 /// A collection whose login was refused has no due time until somebody edits it: claiming it
 /// again would try the same password at every poll, and could lock the account. Neither is one
 /// its own agent reports now, though it still names the probe that used to collect it.
