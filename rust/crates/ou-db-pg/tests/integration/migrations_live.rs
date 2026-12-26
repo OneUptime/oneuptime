@@ -4,6 +4,8 @@
 use async_trait::async_trait;
 use ou_db_pg::baseline::inspect_database;
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
+use ou_db_pg::migration_lock_wait::LockWaits;
+use ou_db_pg::migration_progress::{MigrationProgress, DATA_MIGRATION};
 use ou_db_pg::{
     plan_schema_migrations, run_data_migrations, run_data_migrations_with, run_release_migrations,
     run_schema_migrations, run_schema_migrations_with, AdvisoryLockPolicy, Baseline, BaselineStep,
@@ -11,7 +13,9 @@ use ou_db_pg::{
     DATA_MIGRATION_ADVISORY_LOCK_ID, SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
 };
 use ou_testkit::TestPgDatabase;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, PgConnection, PgPool, Row};
+use std::str::FromStr;
 use std::time::Duration;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -760,6 +764,119 @@ async fn a_migration_waits_for_a_lock_no_longer_than_the_lock_timeout_and_is_tri
     .await?;
     release.await??;
     assert_eq!(report.applied, vec![alter.name.clone()]);
+    Ok(())
+}
+
+/// A migration that cannot go on names the session that holds it up, whether it waits in a
+/// transaction, which is rolled back and tried again, or outside one (#18170).
+#[tokio::test]
+async fn a_migration_that_waits_for_a_lock_says_which_session_holds_it() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(empty_database().await?);
+    let baseline = tiny()?;
+    run_schema_migrations_with(&pool, &baseline, &[], options(64)).await?;
+    let log = ou_testkit::CapturedLog::default();
+    let _listening = log.listen();
+    let often = MigrationOptions {
+        heartbeat: Duration::from_millis(100),
+        ..lock_waits(400, 30_000)
+    };
+    let in_a_transaction = migration(
+        1_900_000_000_201,
+        "AddHeldColumn1900000000201",
+        r#"ALTER TABLE public."GlobalConfig" ADD COLUMN IF NOT EXISTS "heldColumn" integer;"#,
+        false,
+    );
+    let outside_one = migration(
+        1_900_000_000_202,
+        "AddHeldIndex1900000000202",
+        r#"CREATE INDEX CONCURRENTLY IF NOT EXISTS "held_index" ON public."GlobalConfig" ("heldColumn")"#,
+        true,
+    );
+    for held in [in_a_transaction, outside_one] {
+        let mut holder = PgConnection::connect(db.url()).await?;
+        for statement in [
+            "SET application_name = 'nightly report'",
+            "BEGIN",
+            r#"LOCK TABLE public."GlobalConfig" IN ROW EXCLUSIVE MODE"#,
+        ] {
+            sqlx::query(statement).execute(&mut holder).await?;
+        }
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut holder)
+            .await?;
+        let holds = format!(
+            "held by pid {pid} (\"nightly report\", idle in transaction, in a transaction open "
+        );
+        let still = format!("Still applying schema migration {} (1 of 1), ", held.name);
+        let waits = format!(" so far: waiting for a lock {holds}");
+        let rolled_back = format!("Schema migration {} rolled back: ", held.name);
+        let is_rolled_back = !held.non_transactional;
+        let has_said_all = |lines: &[String]| {
+            let is_said = |words: [&str; 2]| {
+                let has = |line: &String| words.iter().all(|word| line.contains(word));
+                lines.iter().any(has)
+            };
+            is_said([&still, &waits]) && (!is_rolled_back || is_said([&rolled_back, &holds]))
+        };
+
+        // It lets go once the log has named it.
+        let run = run_schema_migrations_with(&pool, &baseline, std::slice::from_ref(&held), often);
+        let release = async {
+            for _ in 0..400 {
+                if has_said_all(&log.lines()) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            sqlx::query("COMMIT").execute(&mut holder).await
+        };
+        let (report, released) = tokio::join!(run, release);
+        released?;
+        assert_eq!(report?.applied, vec![held.name.clone()]);
+        assert!(has_said_all(&log.lines()), "{:?}", log.lines());
+    }
+
+    // One that only takes long says that nobody holds it up.
+    let long = migration(
+        1_900_000_000_203,
+        "TakesLong1900000000203",
+        "SELECT pg_sleep(0.8)",
+        false,
+    );
+    run_schema_migrations_with(&pool, &baseline, &[long], often).await?;
+    let said = log.lines();
+    let runs = " so far: running, not waiting for a lock.";
+    let is_said = |line: &String| line.contains("TakesLong1900000000203") && line.contains(runs);
+    assert!(said.iter().any(is_said), "{said:?}");
+    Ok(())
+}
+
+/// A data migration writes through the pool, whose statements give a lock up by themselves.
+#[tokio::test]
+async fn a_data_migration_says_how_long_its_statements_wait_for_a_lock() -> TestResult {
+    let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+    let log = ou_testkit::CapturedLog::default();
+    let _listening = log.listen();
+    let mut said = Vec::new();
+    for lock_timeout in ["3s", "0"] {
+        let options =
+            PgConnectOptions::from_str(db.url())?.options([("lock_timeout", lock_timeout)]);
+        let pool = PgPoolOptions::new().connect_with(options).await?;
+        let waits = LockWaits::of_pool(&pool).await;
+        let often = Duration::from_millis(40);
+        let progress = MigrationProgress::start(DATA_MIGRATION, "MoveThings", 1, 2, &waits, often);
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        progress.finished();
+        let mut lines = log.lines();
+        lines.retain(|line| line.contains("Still applying data migration MoveThings (1 of 2), "));
+        said.push(lines.last().cloned().unwrap_or_default());
+        pool.close().await;
+    }
+    let limit =
+        " so far: not held up by a lock: none of its statements waits more than 3s for one.";
+    assert!(said[0].contains(limit), "{said:?}");
+    // Without a limit there is nothing to say of locks.
+    assert!(said[1].contains(" so far. "), "{said:?}");
     Ok(())
 }
 
