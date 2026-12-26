@@ -133,7 +133,9 @@ impl MonitorSeriesReader for OneStatement {
             }
         };
         let of_ports = (0..500).map(|port| (format!("Gi1/{port}"), window(port)));
-        Ok(Some(of_ports.collect()))
+        // "Büro", as probes used to write it.
+        let in_hex = ("42:c3:bc:72:6f".to_string(), window(7));
+        Ok(Some(of_ports.chain([in_hex]).collect()))
     }
 
     async fn record_match_history(
@@ -207,7 +209,7 @@ async fn all_parts_are_read_in_one_statement() -> TestResult {
 #[tokio::test]
 async fn what_a_check_measured_is_in_the_window_of_its_part() -> TestResult {
     let now = Utc::now();
-    let measured: Vec<MonitorMetricPoint> = [("Gi1/3", 9.0), ("Gi9/9", 40.0)]
+    let measured: Vec<MonitorMetricPoint> = [("Gi1/3", 9.0), ("Gi9/9", 40.0), ("Büro", 50.0)]
         .into_iter()
         .map(|(port, value)| MonitorMetricPoint {
             project_id: Uuid::nil(),
@@ -230,6 +232,8 @@ async fn what_a_check_measured_is_in_the_window_of_its_part() -> TestResult {
         ("Gi1/4", 1, [4.0, 4.0]),
         // It has no earlier check.
         ("Gi9/9", 1, [40.0, 40.0]),
+        // Its earlier checks have the name in hex (#17787).
+        ("Büro", 2, [7.0, 50.0]),
     ] {
         let window = window_of(&together, now, 5, port).await?;
         assert_eq!(window.sample_count, count, "{port}");

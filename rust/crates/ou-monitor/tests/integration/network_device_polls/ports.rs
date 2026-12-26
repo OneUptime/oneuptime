@@ -5,7 +5,11 @@ use super::*;
 
 impl Network {
     /// `columns` of the ports of `device`, by their numbers.
-    async fn ports(&self, device: Uuid, columns: &[&str]) -> Result<Vec<Value>, sqlx::Error> {
+    pub(super) async fn ports(
+        &self,
+        device: Uuid,
+        columns: &[&str],
+    ) -> Result<Vec<Value>, sqlx::Error> {
         sqlx::query_scalar(
             r#"SELECT (SELECT jsonb_agg(to_jsonb(port) -> "column" ORDER BY "at")
                        FROM unnest($2::text[]) WITH ORDINALITY AS wanted("column", "at"))
@@ -19,7 +23,7 @@ impl Network {
         .await
     }
 
-    async fn mute(&self, device: Uuid, port: &str) -> TestResult {
+    pub(super) async fn mute(&self, device: Uuid, port: &str) -> TestResult {
         let muted = sqlx::query(
             r#"UPDATE "NetworkInterface" SET "isMonitored" = FALSE
                WHERE "networkDeviceId" = $1 AND "name" = $2 AND "deletedAt" IS NULL"#,

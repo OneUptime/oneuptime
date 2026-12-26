@@ -3,6 +3,7 @@
 //! hardware of a host it found (`probeHardwareIdentity`).
 
 use super::*;
+use ou_network_events::device_text::octets_as_text;
 use ou_network_events::own_mac::{own_mac, Port};
 
 /// One thing that a maker's devices say of themselves in an object of their own.
@@ -97,9 +98,7 @@ fn fortios_release(text: &str) -> Option<&str> {
 /// The text of the object `oid`. What is not text is no serial number and no release.
 fn text_of<'a>(said: &'a [SnmpVarbind], oid: &str) -> Option<&'a str> {
     match &said.iter().find(|varbind| varbind.oid == oid)?.value {
-        SnmpValue::OctetString(bytes) if is_printable(bytes) => {
-            std::str::from_utf8(bytes).ok().map(str::trim)
-        }
+        SnmpValue::OctetString(octets) => octets_as_text(octets).map(str::trim),
         _ => None,
     }
 }

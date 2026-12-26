@@ -219,7 +219,8 @@ impl MonitorRecords {
         };
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT r."_id", r."createdCriteriaId", {template} AS "createdTemplateId",
-                      r."seriesFingerprint", r."seriesLabels", r."rolledUpSeriesFingerprints"
+                      r."seriesFingerprint", r."seriesLabels", r."rolledUpSeriesFingerprints",
+                      {IS_OF_NETWORK_DEVICE}
                FROM "{table}" r
                WHERE {of_monitor} AND r."{state}" = ANY($2) AND r."deletedAt" IS NULL
                ORDER BY r."createdAt" DESC LIMIT $3"#,

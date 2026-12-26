@@ -4,8 +4,8 @@
 
 use super::checks::{CheckCondition, CheckQuery, CheckSummary, PreviousCheck};
 use super::{
-    HourBaseline, InterfaceHistoryQuery, MonitorSeriesReader, MonitorStepSeriesScope, OfEachPart,
-    SeriesSample, WindowAggregate, WindowOfPart, MAX_WINDOW_ROWS, PROBE_ID_ATTRIBUTE,
+    part_key, HourBaseline, InterfaceHistoryQuery, MonitorSeriesReader, MonitorStepSeriesScope,
+    OfEachPart, SeriesSample, WindowAggregate, WindowOfPart, MAX_WINDOW_ROWS, PROBE_ID_ATTRIBUTE,
 };
 use crate::criteria_types::percentile_of;
 use crate::monitor_metrics::MonitorMetricPoint;
@@ -67,7 +67,8 @@ fn before<'q>(query: &CheckQuery<'q>, points: &[&MonitorMetricPoint]) -> CheckQu
 
 /// The part a point is of, by the attribute that tells them apart.
 fn part_of(point: &MonitorMetricPoint, apart_by: &str) -> String {
-    point.attributes.get(apart_by).cloned().unwrap_or_default()
+    let name = point.attributes.get(apart_by).map_or("", String::as_str);
+    part_key(apart_by, name)
 }
 
 /// The last moment before a check that was made at `at`.

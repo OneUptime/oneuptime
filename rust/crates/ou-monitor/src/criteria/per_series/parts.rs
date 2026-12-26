@@ -13,6 +13,7 @@
 use super::device_parts::{every_one_of_device, ports, rows_of_table, INTERFACES, TRANSCEIVERS};
 use super::*;
 use crate::criteria_bands::what_filter_reads;
+use crate::grouping::device_part_fingerprint;
 use crate::retry_hints::opens_records;
 use ou_domain_core::hooks::snmp_oid_validation::normalize_table_key;
 
@@ -119,7 +120,7 @@ impl CheckedPart {
         measure: String,
         labels: Map<String, Value>,
     ) -> Self {
-        let fingerprint = compute_series_fingerprint(&labels);
+        let fingerprint = device_part_fingerprint(&labels);
         Self {
             heading: words.heading,
             shown,
@@ -395,7 +396,7 @@ impl<'a> PartView<'a> {
                 self.list(DISKS_OF_CHECK, disk);
             }
             PartName::Port(name) => {
-                let name = name.trim().to_lowercase();
+                let name = name_as_key(name);
                 let port = self.interfaces.named(&name).cloned().collect();
                 let optic = self.transceivers.named(&name).cloned().collect();
                 self.list(INTERFACES_OF_CHECK, port);
