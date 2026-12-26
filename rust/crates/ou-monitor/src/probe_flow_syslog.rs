@@ -4,13 +4,12 @@
 //! `ou-ingest/src/secondary.rs`).
 
 use crate::criteria::date_at;
+use crate::device_names::DeviceNames;
 use crate::probe_syslog_message::{
     resolve_log_time, syslog_code, syslog_code_byte, syslog_code_text, ProbeSyslogMessage,
     ReadProbeSyslogMessage, ResolvedLogTime,
 };
-use crate::snmp_trap_routing::{
-    canonicalize_ip_or_host, lookup_device_tiers_by_probe_and_source, TrapCandidateDevice,
-};
+use crate::snmp_trap_routing::{canonicalize_ip_or_host, SenderSearch, TrapCandidateDevice};
 use crate::syslog_device_matcher::{
     attribute_from_source, project_device_index, ProjectDeviceIndex, SyslogDeviceMatchKind,
 };
@@ -101,11 +100,11 @@ fn canonical_address_names(raw: Option<&Value>) -> HashMap<String, String> {
 /// then.
 async fn flow_owners(
     pool: &PgPool,
-    probe_id: Uuid,
+    of_probe: &SenderSearch<'_>,
     probe_project_id: Option<Uuid>,
     exporter_ip: &str,
 ) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
-    let of_probe = lookup_device_tiers_by_probe_and_source(pool, probe_id, exporter_ip).await?;
+    let of_probe = of_probe.at(exporter_ip).await?.devices;
     let of_probe = of_probe.first_non_empty().iter();
     let mut owners: Vec<_> = of_probe
         .map(|device| (device.project_id, device.id))
@@ -138,6 +137,7 @@ pub async fn build_network_flow_v1_rows(
 ) -> Result<Vec<Value>, sqlx::Error> {
     let addr_names = canonical_address_names(address_names);
     let is_global_probe = probe_project_id.is_none();
+    let of_probe = SenderSearch::new(pool, DeviceNames::of_this_server(), probe_id);
     let mut exporters: HashMap<String, Vec<(Uuid, Uuid)>> = HashMap::new();
     let mut out = Vec::with_capacity(records.len());
 
@@ -174,7 +174,7 @@ pub async fn build_network_flow_v1_rows(
         let owners = match exporters.entry(exporter_ip.clone()) {
             Entry::Occupied(known) => known.into_mut(),
             Entry::Vacant(new) => {
-                new.insert(flow_owners(pool, probe_id, probe_project_id, &exporter_ip).await?)
+                new.insert(flow_owners(pool, &of_probe, probe_project_id, &exporter_ip).await?)
             }
         };
 
@@ -479,6 +479,7 @@ pub async fn build_probe_syslog_logs(
     messages: &[Value],
     now: DateTime<Utc>,
 ) -> Result<Vec<ProbeSyslogLog>, sqlx::Error> {
+    let of_probe = SenderSearch::new(pool, DeviceNames::of_this_server(), probe_id);
     let mut source_cache: HashMap<String, Vec<TrapCandidateDevice>> = HashMap::new();
     let mut indexes: HashMap<Uuid, Arc<ProjectDeviceIndex>> = HashMap::new();
     let mut out = Vec::with_capacity(messages.len());
@@ -504,7 +505,7 @@ pub async fn build_probe_syslog_logs(
         } else if let Some(cached) = source_cache.get(&source_ip) {
             cached.clone()
         } else {
-            let tiers = lookup_device_tiers_by_probe_and_source(pool, probe_id, &source_ip).await?;
+            let tiers = of_probe.at(&source_ip).await?.devices;
             let found = tiers.first_non_empty().to_vec();
             source_cache.insert(source_ip.clone(), found.clone());
             found
