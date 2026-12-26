@@ -24,12 +24,17 @@ use crate::{ConnectorError, ConnectorSettings};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// How often one alert's update is tried (`GOOGLE_SECOPS_CLOSE_ATTEMPTS`).
 pub const GOOGLE_SECOPS_CLOSE_ATTEMPTS: usize = 3;
 /// The pauses between them (`GOOGLE_SECOPS_CLOSE_RETRY_DELAYS_IN_MS`).
 pub const GOOGLE_SECOPS_CLOSE_RETRY_DELAYS: [Duration; 2] =
     [Duration::from_secs(1), Duration::from_secs(4)];
+/// How long one closing goes on; the alerts that are left are for the next one. With the tries of
+/// one more alert that gets no answer it ends within the five minutes its job may take, so that
+/// what it closed is known.
+pub const GOOGLE_SECOPS_CLOSES_FOR: Duration = Duration::from_secs(90);
 /// How long one request to Chronicle may take (`REQUEST_TIMEOUT_IN_SECONDS`).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -97,7 +102,7 @@ pub(crate) async fn close(
 }
 
 /// Closes Google SecOps alerts through `client` (`GoogleSecOpsAlertCloser.closeAlerts`): each once,
-/// trimmed.
+/// trimmed, in their order, for as long as [`GOOGLE_SECOPS_CLOSES_FOR`].
 async fn close_google_secops_alerts(
     client: &SecOpsClient,
     alert_ids: &[String],
@@ -116,7 +121,12 @@ async fn close_google_secops_alerts(
     }
     let feedback = google_secops_closing_feedback(closing, true);
     let has_verdict = feedback.get("verdict").is_some();
+    let started = Instant::now();
     for (index, id) in ids.iter().enumerate() {
+        if index > 0 && started.elapsed() >= GOOGLE_SECOPS_CLOSES_FOR {
+            result.not_tried = ids.len() - index;
+            return result;
+        }
         let mut answer = update_with_retries(client, id, &feedback, pause).await;
         // Once without the verdict: the one value Google could spell differently.
         if has_verdict

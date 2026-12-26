@@ -232,6 +232,7 @@ OneUptime は見つけたものを Google SecOps にも送れます。チーム�
 | セキュリティイベント | UDM イベントタイプ |
 | --- | --- |
 | サインイン | `USER_LOGIN` |
+| サインアウト | `USER_LOGOUT` |
 | プロセスの起動、オープン、インジェクション、終了 | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | 権限を昇格したプロセス | `PROCESS_PRIVILEGE_ESCALATION` |
 | その他のプロセスのアクティビティ | `PROCESS_UNCATEGORIZED` |
