@@ -1089,6 +1089,20 @@ async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres()
     assert_eq!(options.kept_project_ids, ["p1"]);
     assert_eq!(json!(options)["instanceSeriesMode"], "all");
 
+    // Handed out is not collected: a page says when the last report came, and none did.
+    let (collected, handed_out): (i64, i64) = sqlx::query_as(
+        r#"SELECT count("lastCollectionAt"), count("nextCollectionAt") FROM (
+             SELECT "lastCollectionAt", "nextCollectionAt" FROM "Host"
+             UNION ALL SELECT "lastCollectionAt", "nextCollectionAt" FROM "VMwareVCenter"
+             UNION ALL SELECT "lastCollectionAt", "nextCollectionAt" FROM "XcpNgConnection"
+             UNION ALL SELECT "lastCollectionAt", "nextCollectionAt" FROM "StorageArrayConnection"
+             UNION ALL SELECT "lastCollectionAt", "nextCollectionAt" FROM "OpenStackCloud"
+           ) records"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((collected, handed_out), (0, 5));
+
     let chk_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "OpenStackCloudCheck"

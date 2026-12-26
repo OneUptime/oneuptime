@@ -680,13 +680,24 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_14_queues(
             }
         }))
         .await?;
-    // Stale settingsVersion branch -> only updates lastCollectionAt.
+    // Stale settingsVersion branch -> only updates lastCollectionAt, by this server's clock.
     xcp_consumer
         .process_payload(&json!({
             "probeId": probe_id,
-            "collection": { "xcpNgConnectionId": xcp_conn_id, "status": "Succeeded", "settingsVersion": 1 }
+            "collection": {
+                "xcpNgConnectionId": xcp_conn_id, "status": "Succeeded", "settingsVersion": 1,
+                "collectedAt": "2024-02-29T00:00:00Z"
+            }
         }))
         .await?;
+    let is_recent: bool = sqlx::query_scalar(
+        r#"SELECT "lastCollectionAt" > now() - interval '1 hour' FROM "XcpNgConnection"
+           WHERE "_id" = $1"#,
+    )
+    .bind(xcp_conn_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(is_recent);
     // Disabled telemetry ingestion branch.
     let disabled_deps = test_deps(pool.clone()).with_env(EnvSource::from_pairs([(
         "DISABLE_TELEMETRY_INGESTION",
