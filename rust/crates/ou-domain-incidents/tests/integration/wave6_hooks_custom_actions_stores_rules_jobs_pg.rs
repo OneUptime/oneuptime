@@ -1288,7 +1288,7 @@ async fn wave6_pg_oncall_stores_and_live_holiday_refresh_pg() -> TestResult {
             Some(&s.inc_sev1.to_string()),
         )
         .await?;
-    assert!(preview_rules.is_some_and(|r| r.has_rule));
+    assert!(preview_rules.has_rule);
 
     // 4. LiveNotificationDispatcher: refresh_holiday_calendar against local mock .ics HTTP server + dispatch_setup_reminder!
     let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20270704\r\nDTEND;VALUE=DATE:20270705\r\nSUMMARY:Independence Day\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";

@@ -2482,7 +2482,7 @@ async fn wave15_targeted_remaining_clusters_pg() -> TestResult {
     .bind(s.inc_sev_high)
     .execute(&pool)
     .await?;
-    let rules_opt = pg_oc
+    let rules = pg_oc
         .list_user_paging_rules_for_severity(
             &s.project_id.to_string(),
             &s.user1.to_string(),
@@ -2490,7 +2490,7 @@ async fn wave15_targeted_remaining_clusters_pg() -> TestResult {
             Some(&s.inc_sev_high.to_string()),
         )
         .await?;
-    assert!(rules_opt.is_some());
+    assert!(rules.has_rule);
 
     // 4. live_notifications/delivery.rs:290-305 (SimpleMessage.hbs) & 540-545 ("test-page" Push)!
     ProjectMembers::Postgres(pool.clone())

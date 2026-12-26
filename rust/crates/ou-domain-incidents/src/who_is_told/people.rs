@@ -389,9 +389,9 @@ type ProjectSwitches = (Option<bool>, Option<bool>, Option<bool>, Option<bool>);
 
 /// One method the fallback picked (`FallbackRule`): its channel, and the id of its row.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FallbackPick {
-    channel: Channel,
-    method_id: String,
+pub(crate) struct FallbackPick {
+    pub(crate) channel: Channel,
+    pub(crate) method_id: String,
 }
 
 /// A person's methods of one kind in the project, in the order they were added.
@@ -426,7 +426,7 @@ async fn methods_of(
 /// A custom channel is read as this server's pages read it (`LiveNotificationDispatcher`): the
 /// ones paging everyone, only while custom channels are active (Node's
 /// `CustomNotificationChannelService.getChannelsPagingEveryone`, #15174).
-async fn read_fallback_picks(
+pub(crate) async fn read_fallback_picks(
     pool: &PgPool,
     project: Uuid,
     user: Uuid,

@@ -1,8 +1,7 @@
 //! `OnCallTestPageAPI` (including Fire Drills).
 
 use super::*;
-use crate::state::{DispatchPageOutcome, ReadinessCoverageCellRecord};
-use ou_config::EnvSource;
+use crate::state::DispatchPageOutcome;
 use ou_db_pg::{find_table, DbError};
 use serde_json::Map;
 
@@ -164,7 +163,7 @@ async fn claim_test_page_limits(
 
 /// Ensures `target_uid` is an accepted member of `project_id`
 /// (`OnCallTestPageService.assertIsProjectMember`, `#16601`).
-async fn assert_target_is_project_member(
+pub(super) async fn assert_target_is_project_member(
     state: &IncidentsDomainState,
     project_id: &str,
     target_uid: &str,
@@ -184,21 +183,6 @@ async fn assert_target_is_project_member(
 // ============================================================================
 // 8. OnCallTestPageAPI (incl. Fire Drills)
 // ============================================================================
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct TestPagePreviewRequest {
-    #[serde(default, alias = "policyId")]
-    on_call_duty_policy_id: Option<String>,
-    #[serde(default)]
-    user_id: Option<String>,
-    #[serde(default)]
-    record_kind: Option<String>,
-    #[serde(default)]
-    severity_id: Option<String>,
-    #[serde(default)]
-    walks_escalation: bool,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -301,489 +285,6 @@ pub(super) async fn validate_test_page_severity(
     Ok(Some(sev_id))
 }
 
-pub(super) struct TestPagePreviewPersonInput<'a> {
-    pub(super) project_id: &'a str,
-    pub(super) uid: &'a str,
-    pub(super) include_address: bool,
-    pub(super) reached_through: Option<&'a str>,
-    pub(super) settings: ProjectReadinessSettings,
-    pub(super) record_kind: &'a str,
-    pub(super) severity_id: Option<&'a str>,
-}
-
-/// Builds one `OnCallTestPagePreviewPerson` JSON object (`OnCallTestPage.ts:986-1006`).
-pub(super) async fn build_test_page_preview_person(
-    state: &IncidentsDomainState,
-    input: TestPagePreviewPersonInput<'_>,
-) -> Result<(Value, Vec<String>), DomainError> {
-    let TestPagePreviewPersonInput {
-        project_id,
-        uid,
-        include_address,
-        reached_through,
-        settings,
-        record_kind,
-        severity_id,
-    } = input;
-    let profile = state
-        .oncall_store
-        .get_user_readiness(project_id, uid)
-        .await?;
-    let profiles = state
-        .oncall_store
-        .resolve_user_profiles(project_id, &[uid.to_string()])
-        .await
-        .unwrap_or_default();
-    let user_name = profile
-        .as_ref()
-        .map(|p| p.user_name.trim())
-        .filter(|n| !n.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            profiles
-                .get(&uid.to_lowercase())
-                .and_then(|p| p.name.clone().or_else(|| p.email.clone()))
-        })
-        .unwrap_or_else(|| uid.to_string());
-
-    let raw_methods = profile
-        .as_ref()
-        .map(|p| p.methods.clone())
-        .unwrap_or_default();
-    let pg_rules = state
-        .oncall_store
-        .list_user_paging_rules_for_severity(project_id, uid, record_kind, severity_id)
-        .await?;
-
-    let target_rule_type = if record_kind.eq_ignore_ascii_case("Alert") {
-        "When alert on-call policy is executed"
-    } else {
-        "When incident on-call policy is executed"
-    };
-    let (is_opted_out, has_any_rule) = if let Some(ref rules) = pg_rules {
-        (rules.is_opted_out, rules.has_rule)
-    } else {
-        let cells: Vec<&ReadinessCoverageCellRecord> = profile
-            .as_ref()
-            .map(|p| {
-                let narrowed: Vec<&ReadinessCoverageCellRecord> = p
-                    .coverage
-                    .iter()
-                    .filter(|c| {
-                        c.rule_type.eq_ignore_ascii_case(target_rule_type)
-                            && severity_id.is_none_or(|sev| {
-                                c.severity_id
-                                    .as_deref()
-                                    .is_some_and(|s| s.eq_ignore_ascii_case(sev))
-                            })
-                    })
-                    .collect();
-                if narrowed.is_empty() && severity_id.is_none() {
-                    p.coverage.iter().collect()
-                } else {
-                    narrowed
-                }
-            })
-            .unwrap_or_default();
-        let opted_out = !cells.is_empty() && cells.iter().all(|c| c.is_opt_out);
-        let has_rule = cells.iter().any(|c| c.has_rule);
-        (opted_out, has_rule)
-    };
-    let has_no_rule = !is_opted_out && !has_any_rule;
-
-    let mut preview_methods: Vec<Value> = Vec::new();
-    let mut usable_channels: Vec<String> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
-    let mut warning_codes: Vec<Value> = Vec::new();
-
-    if is_opted_out {
-        let msg = "They opted out of pages of this severity.".to_string();
-        warnings.push(msg.clone());
-        warning_codes.push(json!({ "code": "OptedOut", "message": msg }));
-    } else if has_no_rule && !settings.is_fallback_enabled {
-        let msg = "No on-call rule covers this severity, and project fallback is off.".to_string();
-        warnings.push(msg.clone());
-        warning_codes.push(json!({ "code": "NoRuleNoFallback", "message": msg }));
-    } else if let Some(ref rules) = pg_rules.filter(|r| r.has_rule) {
-        for m in &rules.methods {
-            let channel = canonical_page_channel(&m.channel).unwrap_or(m.channel.as_str());
-            if m.is_verified {
-                usable_channels.push(channel.to_string());
-            } else {
-                let msg = format!("{channel} is not verified.");
-                warnings.push(msg.clone());
-                warning_codes.push(json!({
-                    "code": "MethodNotVerified",
-                    "channel": channel,
-                    "message": msg,
-                }));
-            }
-            let mut item = serde_json::Map::new();
-            item.insert("channel".to_string(), json!(channel));
-            if include_address && !m.masked_identifier.trim().is_empty() {
-                item.insert("address".to_string(), json!(m.masked_identifier));
-            }
-            item.insert(
-                "notifyAfterMinutes".to_string(),
-                json!(m.notify_after_minutes),
-            );
-            item.insert("isVerified".to_string(), json!(m.is_verified));
-            item.insert(
-                "canAcknowledge".to_string(),
-                json!(can_acknowledge_test_page_channel(channel)),
-            );
-            preview_methods.push(Value::Object(item));
-        }
-    } else {
-        for m in &raw_methods {
-            let channel = canonical_page_channel(&m.method_type).unwrap_or(m.method_type.as_str());
-            let verified = m.is_verified || m.is_usable_unverified;
-            if has_no_rule && !verified {
-                continue;
-            }
-            if verified {
-                usable_channels.push(channel.to_string());
-            } else {
-                let msg = format!("{channel} is not verified.");
-                warnings.push(msg.clone());
-                warning_codes.push(json!({
-                    "code": "MethodNotVerified",
-                    "channel": channel,
-                    "message": msg,
-                }));
-            }
-            let mut item = serde_json::Map::new();
-            item.insert("channel".to_string(), json!(channel));
-            if include_address && !m.masked_identifier.trim().is_empty() {
-                item.insert("address".to_string(), json!(m.masked_identifier));
-            }
-            item.insert("notifyAfterMinutes".to_string(), json!(0));
-            item.insert("isVerified".to_string(), json!(verified));
-            item.insert(
-                "canAcknowledge".to_string(),
-                json!(can_acknowledge_test_page_channel(channel)),
-            );
-            if has_no_rule && verified {
-                item.insert("isFallback".to_string(), json!(true));
-            }
-            preview_methods.push(Value::Object(item));
-        }
-        if has_no_rule {
-            if usable_channels.is_empty() {
-                let msg = "No on-call rule covers this severity, and they have no verified notification method.".to_string();
-                warnings.push(msg.clone());
-                warning_codes.push(json!({
-                    "code": "NoRuleNothingToFallBackTo",
-                    "message": msg,
-                }));
-            } else {
-                let msg =
-                    "No on-call rule covers this severity: falling back to their verified methods."
-                        .to_string();
-                warnings.push(msg.clone());
-                warning_codes.push(json!({
-                    "code": "NoRuleFallsBackToListed",
-                    "message": msg,
-                }));
-            }
-        }
-    }
-
-    let mut person = serde_json::Map::new();
-    person.insert("userId".to_string(), json!(uid));
-    person.insert("userName".to_string(), json!(user_name));
-    if let Some(via) = reached_through {
-        person.insert("reachedThrough".to_string(), json!(via));
-    }
-    person.insert("methods".to_string(), Value::Array(preview_methods));
-    person.insert("hasNoRule".to_string(), json!(has_no_rule));
-    person.insert("isOptedOut".to_string(), json!(is_opted_out));
-    person.insert("warnings".to_string(), json!(warnings));
-    person.insert("warningCodes".to_string(), Value::Array(warning_codes));
-
-    Ok((Value::Object(person), usable_channels))
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct TestPageCostContext {
-    pub(super) settings: ProjectReadinessSettings,
-    pub(super) is_billing_enabled: bool,
-    pub(super) has_own_twilio_for_sms: bool,
-    pub(super) has_own_twilio_for_calls: bool,
-}
-
-async fn load_test_page_cost_context(
-    state: &IncidentsDomainState,
-    project_id: &str,
-    settings: ProjectReadinessSettings,
-) -> Result<TestPageCostContext, DomainError> {
-    let (has_own_twilio_for_sms, has_own_twilio_for_calls) = state
-        .oncall_store
-        .get_project_own_twilio_defaults(project_id, &state.encryption_secret)
-        .await?;
-    Ok(TestPageCostContext {
-        settings,
-        is_billing_enabled: state.is_billing_enabled(),
-        has_own_twilio_for_sms,
-        has_own_twilio_for_calls,
-    })
-}
-
-fn read_price_cents(env: &EnvSource, key: &str) -> u64 {
-    let mut warnings = Vec::new();
-    let val = env.parse_int(key, 0, Some(0), None, &mut warnings);
-    u64::try_from(val).unwrap_or(0)
-}
-
-/// Computes `OnCallTestPageCost` (`OnCallTestPage.ts:1115-1187`, `#16604`) from the channels sent,
-/// honoring project channel toggles, own Twilio accounts, billing enablement, and env unit prices.
-pub(super) fn compute_test_page_cost(channels: &[String], ctx: TestPageCostContext) -> Value {
-    let mut sms_count: u64 = 0;
-    let mut call_count: u64 = 0;
-    let mut whatsapp_count: u64 = 0;
-    let mut telegram_count: u64 = 0;
-    for ch in channels {
-        match ch.as_str() {
-            "SMS" if ctx.settings.enable_sms_notifications => sms_count += 1,
-            "Call" if ctx.settings.enable_call_notifications => call_count += 1,
-            "WhatsApp" if ctx.settings.enable_whatsapp_notifications => whatsapp_count += 1,
-            "Telegram" if ctx.settings.enable_telegram_notifications => telegram_count += 1,
-            _ => {}
-        }
-    }
-
-    let paid_sms = if ctx.is_billing_enabled && !ctx.has_own_twilio_for_sms {
-        sms_count
-    } else {
-        0
-    };
-    let paid_call = if ctx.is_billing_enabled && !ctx.has_own_twilio_for_calls {
-        call_count
-    } else {
-        0
-    };
-    let paid_whatsapp = if ctx.is_billing_enabled {
-        whatsapp_count
-    } else {
-        0
-    };
-    let paid_telegram = if ctx.is_billing_enabled {
-        telegram_count
-    } else {
-        0
-    };
-    let is_paid = paid_sms + paid_call + paid_whatsapp + paid_telegram > 0;
-
-    let mut out = Map::new();
-    out.insert("isPaid".to_string(), json!(is_paid));
-    out.insert("smsCount".to_string(), json!(sms_count));
-    out.insert("callCount".to_string(), json!(call_count));
-    out.insert("whatsAppCount".to_string(), json!(whatsapp_count));
-    out.insert("telegramCount".to_string(), json!(telegram_count));
-    out.insert("paidSmsCount".to_string(), json!(paid_sms));
-    out.insert("paidCallCount".to_string(), json!(paid_call));
-    out.insert("paidWhatsAppCount".to_string(), json!(paid_whatsapp));
-    out.insert("paidTelegramCount".to_string(), json!(paid_telegram));
-
-    if is_paid {
-        let env = EnvSource::from_process_env().unwrap_or_default();
-        let sms_price = read_price_cents(&env, "SMS_DEFAULT_COST_IN_CENTS");
-        let call_price = read_price_cents(&env, "CALL_DEFAULT_COST_IN_CENTS_PER_MINUTE");
-        let whatsapp_price = read_price_cents(&env, "WHATSAPP_TEXT_DEFAULT_COST_IN_CENTS");
-        let telegram_price = read_price_cents(&env, "TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS");
-        let estimate = paid_sms
-            .saturating_mul(sms_price)
-            .saturating_add(paid_call.saturating_mul(call_price))
-            .saturating_add(paid_whatsapp.saturating_mul(whatsapp_price))
-            .saturating_add(paid_telegram.saturating_mul(telegram_price));
-        if estimate > 0 {
-            out.insert("estimatedCostInUSDCents".to_string(), json!(estimate));
-        }
-    }
-
-    Value::Object(out)
-}
-
-pub(super) struct PolicyTestPagePreviewInput<'a> {
-    pub(super) project_id: &'a str,
-    pub(super) pol: &'a OnCallPolicyRecord,
-    pub(super) caller_id: &'a str,
-    pub(super) overrides: &'a [UserOverrideRecord],
-    pub(super) now: DateTime<Utc>,
-    pub(super) record_kind: &'a str,
-    pub(super) severity_id: Option<&'a str>,
-}
-
-/// Builds a full `OnCallTestPagePreview` for a policy (`OnCallTestPage.ts:1045-1068`), returning
-/// `(preview_json, first_level_user_ids, compat_levels, compat_walk_levels, first_level_channels, all_walk_channels)`.
-pub(super) async fn build_policy_test_page_preview(
-    state: &IncidentsDomainState,
-    input: PolicyTestPagePreviewInput<'_>,
-) -> Result<
-    (
-        Value,
-        Vec<String>,
-        Vec<Value>,
-        Vec<Value>,
-        Vec<String>,
-        Vec<String>,
-    ),
-    DomainError,
-> {
-    let PolicyTestPagePreviewInput {
-        project_id,
-        pol,
-        caller_id,
-        overrides,
-        now,
-        record_kind,
-        severity_id,
-    } = input;
-    const ANSWER_WINDOW_MINUTES: i64 = 15;
-    const MAX_TEST_WAIT_MINUTES: i64 = 2;
-
-    let settings = state
-        .oncall_store
-        .get_project_readiness_settings(project_id)
-        .await?;
-    let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
-    let empty = HashSet::new();
-
-    let mut first_level_people: Vec<Value> = Vec::new();
-    let mut first_level_user_ids: Vec<String> = Vec::new();
-    let mut first_not_paged: Vec<String> = Vec::new();
-    let mut first_not_paged_codes: Vec<Value> = Vec::new();
-    let mut first_channels: Vec<String> = Vec::new();
-    let mut all_walk_channels: Vec<String> = Vec::new();
-    let mut walk_levels: Vec<Value> = Vec::new();
-    let mut compat_walk_levels: Vec<Value> = Vec::new();
-    let mut compat_levels: Vec<Value> = Vec::new();
-    let mut walk_unreached_count: usize = 0;
-
-    if rules.is_empty() {
-        let msg = "This policy has no escalation levels.".to_string();
-        first_not_paged.push(msg.clone());
-        first_not_paged_codes.push(json!({
-            "code": "PolicyHasNoLevels",
-            "message": msg,
-        }));
-    } else {
-        let mut starts_after: i64 = 0;
-        let mut prev_wait: i64 = 0;
-        let mut prev_paged_anybody = false;
-
-        for (idx, rule) in rules.iter().enumerate() {
-            let (targets, _) = state
-                .escalation_engine
-                .resolve_rule_targets(pol, rule, overrides, &empty, now)
-                .await?;
-            compat_levels.push(json!({
-                "ruleId": rule.id,
-                "name": rule.name,
-                "order": rule.order,
-                "targetUserIds": targets,
-            }));
-
-            let mut level_people: Vec<Value> = Vec::new();
-            let mut level_channels: Vec<String> = Vec::new();
-            let mut level_not_paged: Vec<String> = Vec::new();
-            let mut level_not_paged_codes: Vec<Value> = Vec::new();
-
-            if targets.is_empty() {
-                let msg = format!(
-                    "Level {} names nobody who is on call right now.",
-                    rule.order
-                );
-                level_not_paged.push(msg.clone());
-                level_not_paged_codes.push(json!({
-                    "code": "LevelNamesNobody",
-                    "levelOrder": rule.order,
-                    "message": msg,
-                }));
-            } else {
-                for uid in &targets {
-                    let (person_val, chs) = build_test_page_preview_person(
-                        state,
-                        TestPagePreviewPersonInput {
-                            project_id,
-                            uid,
-                            include_address: uid.eq_ignore_ascii_case(caller_id),
-                            reached_through: None,
-                            settings,
-                            record_kind,
-                            severity_id,
-                        },
-                    )
-                    .await?;
-                    level_people.push(person_val);
-                    level_channels.extend(chs);
-                }
-            }
-
-            if idx == 0 {
-                first_level_user_ids = targets;
-                first_level_people = level_people;
-                first_not_paged = level_not_paged;
-                first_not_paged_codes = level_not_paged_codes;
-                first_channels.extend(level_channels.iter().cloned());
-                all_walk_channels.extend(level_channels);
-                prev_wait = rule.escalate_after_in_minutes;
-                prev_paged_anybody = !first_level_user_ids.is_empty();
-            } else {
-                if prev_paged_anybody {
-                    let capped_wait = prev_wait.clamp(0, MAX_TEST_WAIT_MINUTES);
-                    starts_after = starts_after.saturating_add(capped_wait);
-                }
-                compat_walk_levels.push(json!({
-                    "ruleId": rule.id,
-                    "ruleName": rule.name,
-                    "order": rule.order,
-                    "escalateAfterInMinutes": rule.escalate_after_in_minutes,
-                    "userIds": targets,
-                }));
-                if starts_after < ANSWER_WINDOW_MINUTES {
-                    all_walk_channels.extend(level_channels);
-                    walk_levels.push(json!({
-                        "order": rule.order,
-                        "startsAfterMinutes": starts_after,
-                        "people": level_people,
-                        "notPaged": level_not_paged,
-                        "notPagedCodes": level_not_paged_codes,
-                    }));
-                } else {
-                    walk_unreached_count = walk_unreached_count.saturating_add(1);
-                }
-                prev_wait = rule.escalate_after_in_minutes;
-                prev_paged_anybody = !targets.is_empty();
-            }
-        }
-    }
-
-    let cost_ctx = load_test_page_cost_context(state, project_id, settings).await?;
-    let cost = compute_test_page_cost(&first_channels, cost_ctx);
-    let walk_cost = compute_test_page_cost(&all_walk_channels, cost_ctx);
-    let preview = json!({
-        "kind": "Policy",
-        "people": first_level_people,
-        "notPaged": first_not_paged,
-        "notPagedCodes": first_not_paged_codes,
-        "levelCount": rules.len(),
-        "cost": cost,
-        "walkLevels": walk_levels,
-        "walkUnreachedLevelCount": walk_unreached_count,
-        "walkCost": walk_cost,
-    });
-
-    Ok((
-        preview,
-        first_level_user_ids,
-        compat_levels,
-        compat_walk_levels,
-        first_channels,
-        all_walk_channels,
-    ))
-}
-
 /// Whether the caller may act on a member other than themselves - send them a test page, or
 /// read what one would send them (`OnCallTestPageService.assertMaySendToMember`).
 pub(super) fn assert_may_act_on_member(
@@ -852,103 +353,6 @@ pub(super) async fn policy_to_test(
     }
 
     Ok(pol)
-}
-
-pub(super) async fn test_page_preview(
-    State(state): State<Arc<IncidentsDomainState>>,
-    headers: HeaderMap,
-    Json(body): Json<TestPagePreviewRequest>,
-) -> Result<Response, DomainError> {
-    let props = resolve_auth(&state, &headers).await?;
-    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
-    assert_credential_can_write(&props)?;
-    let _ = body.walks_escalation;
-    let record_kind = parse_test_page_record_kind(body.record_kind.as_deref())?;
-    let severity_id = validate_test_page_severity(
-        &state,
-        &project_id,
-        record_kind,
-        body.severity_id.as_deref(),
-    )
-    .await?;
-    let now = state.clock.now();
-
-    if let Some(pid_raw) = body.on_call_duty_policy_id.as_deref() {
-        let pid = parse_uuid(pid_raw, "Invalid policy ID.")?;
-        let pol =
-            policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
-        let overrides: Vec<UserOverrideRecord> = state
-            .oncall_store
-            .list_overrides(&project_id)
-            .await?
-            .into_iter()
-            .map(|o| o.record)
-            .collect();
-        let (mut preview, _, compat_levels, _, _, _) = build_policy_test_page_preview(
-            &state,
-            PolicyTestPagePreviewInput {
-                project_id: &project_id,
-                pol: &pol,
-                caller_id: &caller_id,
-                overrides: &overrides,
-                now,
-                record_kind,
-                severity_id: severity_id.as_deref(),
-            },
-        )
-        .await?;
-        if let Some(obj) = preview.as_object_mut() {
-            obj.insert("mode".to_string(), json!("policy"));
-            obj.insert("policyId".to_string(), json!(pol.id));
-            obj.insert("levels".to_string(), Value::Array(compat_levels));
-        }
-        return Ok(json_no_cache(&preview));
-    }
-
-    let uid = match body.user_id.as_deref() {
-        Some(raw) => parse_uuid(raw, "Invalid user ID.")?,
-        None => caller_id.clone(),
-    };
-    let is_self = uid.eq_ignore_ascii_case(&caller_id);
-    if !is_self {
-        assert_may_act_on_member(&props, &project_id)?;
-    }
-    assert_target_is_project_member(&state, &project_id, &uid).await?;
-    let settings = state
-        .oncall_store
-        .get_project_readiness_settings(&project_id)
-        .await?;
-    let methods = state
-        .oncall_store
-        .get_user_readiness(&project_id, &uid)
-        .await?
-        .map(|p| p.methods)
-        .unwrap_or_default();
-    let (person, usable_channels) = build_test_page_preview_person(
-        &state,
-        TestPagePreviewPersonInput {
-            project_id: &project_id,
-            uid: &uid,
-            include_address: is_self,
-            reached_through: None,
-            settings,
-            record_kind,
-            severity_id: severity_id.as_deref(),
-        },
-    )
-    .await?;
-    let cost_ctx = load_test_page_cost_context(&state, &project_id, settings).await?;
-    let cost = compute_test_page_cost(&usable_channels, cost_ctx);
-    Ok(json_no_cache(&json!({
-        "kind": if is_self { "Self" } else { "Member" },
-        "people": [person],
-        "notPaged": [],
-        "notPagedCodes": [],
-        "cost": cost,
-        "mode": "person",
-        "userId": uid,
-        "methods": methods,
-    })))
 }
 
 /// A test page's run as it starts paging (`ON_CALL_RUN_PAGING_STARTED_MESSAGE`,
@@ -1326,20 +730,14 @@ pub(super) async fn fire_drill_preview(
         allowed_policy_ids.contains(&pid.to_lowercase())
     });
 
-    let now = state.clock.now();
-    let settings = state
-        .oncall_store
-        .get_project_readiness_settings(&project_id)
-        .await?;
-    let cost_ctx = load_test_page_cost_context(&state, &project_id, settings).await?;
-    let overrides: Vec<UserOverrideRecord> = state
-        .oncall_store
-        .list_overrides(&project_id)
-        .await?
-        .into_iter()
-        .map(|o| o.record)
-        .collect();
-
+    let test = TestPreview::read(
+        &state,
+        &project_id,
+        &caller_id,
+        failure.event.kind.as_str(),
+        Some(severity_id.as_str()),
+    )
+    .await?;
     let mut policy_previews = Vec::with_capacity(annotated.len());
     let mut total_first_channels: Vec<String> = Vec::new();
     let mut total_walk_channels: Vec<String> = Vec::new();
@@ -1360,29 +758,14 @@ pub(super) async fn fire_drill_preview(
             }));
             continue;
         };
-        let (preview, first_targets, _, compat_walk_levels, first_ch, walk_ch) =
-            build_policy_test_page_preview(
-                &state,
-                PolicyTestPagePreviewInput {
-                    project_id: &project_id,
-                    pol,
-                    caller_id: &caller_id,
-                    overrides: &overrides,
-                    now,
-                    record_kind: failure.event.kind.as_str(),
-                    severity_id: Some(severity_id.as_str()),
-                },
-            )
-            .await?;
-        total_first_channels.extend(first_ch);
-        total_walk_channels.extend(walk_ch);
+        let preview = test.policy(pol).await?;
+        total_first_channels.extend(preview.first_channels);
+        total_walk_channels.extend(preview.walk_channels);
         policy_previews.push(json!({
             "policyId": entry.policy_id,
             "policyName": entry.policy_name,
             "mayTest": true,
-            "preview": preview,
-            "firstLevelUserIds": first_targets,
-            "walkLevels": compat_walk_levels,
+            "preview": preview.shown,
         }));
     }
 
@@ -1393,8 +776,8 @@ pub(super) async fn fire_drill_preview(
         "events": events,
         "eventKey": failure.key,
         "policies": policy_previews,
-        "cost": compute_test_page_cost(&total_first_channels, cost_ctx),
-        "walkCost": compute_test_page_cost(&total_walk_channels, cost_ctx),
+        "cost": test.cost(&total_first_channels),
+        "walkCost": test.cost(&total_walk_channels),
     })))
 }
 

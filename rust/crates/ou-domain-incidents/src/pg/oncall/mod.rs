@@ -744,7 +744,7 @@ impl OnCallStore for PgOnCallStore {
         user_id: &str,
         record_kind: &str,
         severity_id: Option<&str>,
-    ) -> Result<Option<TestPageUserPagingRules>, DomainError> {
+    ) -> Result<TestPageUserPagingRules, DomainError> {
         self.list_user_paging_rules_for_severity_impl(project_id, user_id, record_kind, severity_id)
             .await
     }
