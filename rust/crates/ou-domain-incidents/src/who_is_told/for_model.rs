@@ -412,6 +412,7 @@ fn describe_episode(rule: &Value, indent: &str) -> Vec<String> {
     }
     if let Some(owners) = episode.get("owners").filter(|owners| owners.is_object()) {
         lines.push(format!("{indent}    - emails {}", describe_owners(owners)));
+        lines.extend(describe_owners_not_reached(owners, indent));
     }
     let owner_rules = list(episode, "ownerRules");
     if !owner_rules.is_empty() {
@@ -461,6 +462,19 @@ fn describe_episode(rule: &Value, indent: &str) -> Vec<String> {
     lines
 }
 
+/// The owners the Created email of a record never reaches, in one line.
+fn describe_owners_not_reached(owners: &Value, indent: &str) -> Option<String> {
+    let not_reached = list(owners, "notReached");
+    if not_reached.is_empty() {
+        return None;
+    }
+    let owners: Vec<String> = not_reached.iter().map(describe_owner_not_reached).collect();
+    Some(format!(
+        "{indent}    - not emailed, as no Created email can reach them: {}",
+        owners.join("; ")
+    ))
+}
+
 /// An owner the Created email never reaches, why, and what named them
 /// (`describeOwnerNotReached`, #7572).
 fn describe_owner_not_reached(owner: &Value) -> String {
@@ -480,18 +494,26 @@ fn describe_owner_not_reached(owner: &Value) -> String {
     } else {
         problem_words.to_string()
     };
+    let rule = |hidden: &str, kind: &str| {
+        let name = owner.get("rule").map(|rule| text(rule, "name"));
+        match name.filter(|name| !name.is_empty()) {
+            Some(name) => format!("{kind} \"{name}\""),
+            None => format!("{hidden} the person may not read"),
+        }
+    };
     match text(owner, "addedBy") {
         "Criteria" => format!("{who} (named by the criteria)"),
         "NetworkDevice" => format!("{who} (an owner of the network device the monitor watches)"),
         "OwnerRule" => {
-            let rule = owner
-                .get("rule")
-                .map(|rule| text(rule, "name"))
-                .filter(|name| !name.is_empty())
-                .map_or_else(
-                    || "an owner rule the person may not read".to_string(),
-                    |name| format!("owner rule \"{name}\""),
-                );
+            let rule = rule("an owner rule", "owner rule");
+            format!("{who} (added by {rule})")
+        }
+        "GroupingRule" => {
+            let rule = rule("a grouping rule", "grouping rule");
+            format!("{who} (named as an episode owner in {rule})")
+        }
+        "EpisodeOwnerRule" => {
+            let rule = rule("an episode owner rule", "episode owner rule");
             format!("{who} (added by {rule})")
         }
         _ => who,
@@ -561,17 +583,7 @@ fn describe_event(event: &Value, indent: &str) -> Vec<String> {
             describe_owners(owners)
         )
     }];
-    let not_reached = list(owners, "notReached");
-    if !not_reached.is_empty() {
-        lines.push(format!(
-            "{indent}    - not emailed, as no Created email can reach them: {}",
-            not_reached
-                .iter()
-                .map(describe_owner_not_reached)
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
-    }
+    lines.extend(describe_owners_not_reached(owners, indent));
     let owner_rules = list(event, "ownerRules");
     if !owner_rules.is_empty() {
         lines.push(format!(
@@ -906,6 +918,46 @@ mod tests {
             describe_owners(&owners(json!([]))),
             "its owners (owners of a resource the person may not read)"
         );
+    }
+
+    #[test]
+    fn an_owner_whom_no_email_reaches_is_told_with_the_rule_that_names_them() {
+        for (added_by, rule, words) in [
+            ("OwnerRule", "Payments", "added by owner rule \"Payments\""),
+            (
+                "OwnerRule",
+                "",
+                "added by an owner rule the person may not read",
+            ),
+            (
+                "GroupingRule",
+                "Database alerts",
+                "named as an episode owner in grouping rule \"Database alerts\"",
+            ),
+            (
+                "GroupingRule",
+                "",
+                "named as an episode owner in a grouping rule the person may not read",
+            ),
+            (
+                "EpisodeOwnerRule",
+                "Payments",
+                "added by episode owner rule \"Payments\"",
+            ),
+            (
+                "EpisodeOwnerRule",
+                "",
+                "added by an episode owner rule the person may not read",
+            ),
+        ] {
+            let owner = json!({
+                "problem": "NotInProject", "addedBy": added_by, "rule": { "id": "r1", "name": rule }
+            });
+            assert_eq!(
+                describe_owner_not_reached(&owner),
+                format!("a person who is not a member of the project ({words})")
+            );
+        }
     }
 
     #[test]

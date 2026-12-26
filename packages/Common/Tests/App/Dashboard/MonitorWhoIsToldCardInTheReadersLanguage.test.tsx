@@ -100,6 +100,7 @@ import {
   WhoIsToldFix,
   WhoIsToldOwnerAddedBy,
   WhoIsToldOwnerKind,
+  WhoIsToldOwnerNotReached,
   WhoIsToldOwnerProblem,
   WhoIsToldOwnersSource,
   WhoIsToldPerson,
@@ -846,6 +847,49 @@ const ANSWERS: ReadonlyArray<Answer> = [
                   rule: { id: "hidden-owner-rule", name: "" },
                 },
               ],
+            },
+            // #20122: its episode's, by a grouping rule or an episode owner rule.
+            groupingRule: {
+              id: "checkout-outages",
+              name: "Checkout outages",
+              kind: OnCallTestPageRecordKind.Incident,
+              episodePolicies: [],
+              episode: {
+                rules: [],
+                policies: [],
+                owners: {
+                  source: WhoIsToldOwnersSource.ProjectOwners,
+                  userNames: ["Ana Lopez"],
+                  teamNames: [],
+                  notReached: [
+                    { id: "checkout-outages", name: "Checkout outages" },
+                    { id: "hidden-grouping-rule", name: "" },
+                  ].flatMap(
+                    (rule: {
+                      id: string;
+                      name: string;
+                    }): Array<WhoIsToldOwnerNotReached> => {
+                      return [
+                        WhoIsToldOwnerAddedBy.GroupingRule,
+                        WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+                      ].map(
+                        (
+                          addedBy: WhoIsToldOwnerAddedBy,
+                        ): WhoIsToldOwnerNotReached => {
+                          return {
+                            kind: WhoIsToldOwnerKind.User,
+                            id: "70780000-0000-4000-8000-0000000000e6",
+                            name: "",
+                            problem: WhoIsToldOwnerProblem.NotInProject,
+                            addedBy: addedBy,
+                            rule: rule,
+                          };
+                        },
+                      );
+                    },
+                  ),
+                },
+              },
             },
           }),
           event({

@@ -213,7 +213,7 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 
 Et varsel som en hendelsesregel for varsler gjør om til en hendelse som tilkaller noen, er ikke et brudd: Da kontrolleres hendelsens egne policyer i stedet. Det er heller ikke en hendelse eller et varsel der bare episoden som grupperingsregelen åpner, tilkaller noen: Da kontrolleres episodens policyer i stedet.
 
-Eiere som ikke får e-post, står etter bruddene, hver med årsaken og stedet der de er oppgitt: noen som ikke er medlem av prosjektet, et team der ingen er medlem (**Åpne team**), eller et team fra et annet prosjekt, oppgitt i kriteriene (**Åpne kriterier**), på nettverksenheten monitoren overvåker (**Åpne nettverksenhet**) eller av en eierregel (**Åpne eierregler**). E-posten sendes likevel, til eierne den når eller til Prosjekteierne, så de er ikke brudd. Oppsettets helse viser dem også, som noe som er verdt å rette.
+Eiere som ikke får e-post, står etter bruddene, hver med årsaken og stedet der de er oppgitt: noen som ikke er medlem av prosjektet, et team der ingen er medlem (**Åpne team**), eller et team fra et annet prosjekt, oppgitt i kriteriene (**Åpne kriterier**), på nettverksenheten monitoren overvåker (**Åpne nettverksenhet**) eller av en eierregel (**Åpne eierregler**). En episodes eiere står på samme måte, oppgitt i grupperingsregelen (**Åpne grupperingsregler**) eller av en eierregel for episoder. E-posten sendes likevel, til eierne den når eller til Prosjekteierne, så de er ikke brudd. Oppsettets helse viser dem også, som noe som er verdt å rette.
 
 ### Kontroller på nytt, og hva du kan se
 

@@ -2,7 +2,9 @@ import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { formatNameList } from "../../AiAccess/AiAccessModes";
 import { CHANNEL_NAMES } from "../../OnCallTestPage/OnCallTestPageWords";
+import { EPISODE_RULES_TAB_QUERY } from "../../Rules/EpisodeRulesTabQuery";
 import Route from "Common/Types/API/Route";
+import Dictionary from "Common/Types/Dictionary";
 import {
   WhoIsToldBreak,
   WhoIsToldBreakKind,
@@ -36,6 +38,7 @@ import {
   getReachablePeople,
   getWhoIsToldEpisodePolicies,
   getWhoIsToldHeadline,
+  getWhoIsToldOwnersNotReached,
   getWhoIsToldPagingState,
   isWhoIsToldLeftToEpisode,
 } from "Common/Types/Monitor/WhoIsTold";
@@ -527,6 +530,10 @@ export const OWNER_NOT_EMAILED_WORDS: Readonly<{
     networkDevice: string;
     ownerRule: string;
     hiddenOwnerRule: string;
+    groupingRule: string;
+    hiddenGroupingRule: string;
+    episodeOwnerRule: string;
+    hiddenEpisodeOwnerRule: string;
   }>;
   listLabel: string;
 }> = {
@@ -548,6 +555,17 @@ export const OWNER_NOT_EMAILED_WORDS: Readonly<{
     ),
     ownerRule: translationKey("Added by owner rule {{rule}}."),
     hiddenOwnerRule: translationKey("Added by an owner rule you can't see."),
+    // An episode's owners (#20122).
+    groupingRule: translationKey(
+      "Named as an episode owner in grouping rule {{rule}}.",
+    ),
+    hiddenGroupingRule: translationKey(
+      "Named as an episode owner in a grouping rule you can't see.",
+    ),
+    episodeOwnerRule: translationKey("Added by episode owner rule {{rule}}."),
+    hiddenEpisodeOwnerRule: translationKey(
+      "Added by an episode owner rule you can't see.",
+    ),
   },
   listLabel: translationKey("Owners who aren't emailed"),
 };
@@ -1267,13 +1285,14 @@ export function getStatusPageText(
 // An owner no Created email reaches, with what the chain says it of (#7572).
 export interface WhoIsToldOwnerNotEmailed {
   owner: WhoIsToldOwnerNotReached;
-  // Of the incident or the alert that names them: whose owner rules to open.
+  // Of the incident or the alert that names them: whose rules to open.
   recordKind: OnCallTestPageRecordKind;
 }
 
 /*
  * Every owner no Created email reaches, of everything the chain opens that
- * the reader may see - each once, though two criteria name them.
+ * the reader may see, episodes with it - each once, though two criteria name
+ * them.
  */
 export function getOwnersNotEmailed(
   result: Pick<WhoIsToldResult, "criteria">,
@@ -1288,14 +1307,13 @@ export function getOwnersNotEmailed(
       return;
     }
 
-    for (const owner of event.owners.notReached || []) {
+    for (const owner of getWhoIsToldOwnersNotReached(event)) {
       const key: string = [
         owner.kind,
         owner.id,
         owner.problem,
         owner.addedBy,
-        owner.rule?.id || "",
-        owner.addedBy === WhoIsToldOwnerAddedBy.OwnerRule ? event.kind : "",
+        owner.rule ? `${event.kind} ${owner.rule.id}` : "",
       ].join("|");
 
       if (seen.has(key)) {
@@ -1337,29 +1355,40 @@ export function getOwnerNotEmailedSentences(
           OWNER_NOT_EMAILED_WORDS.problems[owner.problem],
         );
 
+  const words: typeof OWNER_NOT_EMAILED_WORDS.addedBy =
+    OWNER_NOT_EMAILED_WORDS.addedBy;
+
+  // The rule that names them, or that it is one the reader can't see.
+  const byRule: (named: string, hidden: string) => string = (
+    named: string,
+    hidden: string,
+  ): string => {
+    return owner.rule?.name
+      ? translator.translateTemplate(
+          named,
+          { rule: owner.rule.name },
+          { setsValuesApart: true },
+        )
+      : translator.translateTemplate(hidden);
+  };
+
   let where: string;
 
   switch (owner.addedBy) {
     case WhoIsToldOwnerAddedBy.Criteria:
-      where = translator.translateTemplate(
-        OWNER_NOT_EMAILED_WORDS.addedBy.criteria,
-      );
+      where = translator.translateTemplate(words.criteria);
       break;
     case WhoIsToldOwnerAddedBy.NetworkDevice:
-      where = translator.translateTemplate(
-        OWNER_NOT_EMAILED_WORDS.addedBy.networkDevice,
-      );
+      where = translator.translateTemplate(words.networkDevice);
+      break;
+    case WhoIsToldOwnerAddedBy.GroupingRule:
+      where = byRule(words.groupingRule, words.hiddenGroupingRule);
+      break;
+    case WhoIsToldOwnerAddedBy.EpisodeOwnerRule:
+      where = byRule(words.episodeOwnerRule, words.hiddenEpisodeOwnerRule);
       break;
     default:
-      where = owner.rule?.name
-        ? translator.translateTemplate(
-            OWNER_NOT_EMAILED_WORDS.addedBy.ownerRule,
-            { rule: owner.rule.name },
-            { setsValuesApart: true },
-          )
-        : translator.translateTemplate(
-            OWNER_NOT_EMAILED_WORDS.addedBy.hiddenOwnerRule,
-          );
+      where = byRule(words.ownerRule, words.hiddenOwnerRule);
   }
 
   return [why, where];
@@ -1370,11 +1399,13 @@ export const OWNER_FIX_WORDS: Readonly<{
   criteria: string;
   networkDevice: string;
   ownerRules: string;
+  groupingRules: string;
   team: string;
 }> = {
   criteria: FIX_WORDS[WhoIsToldFix.MonitorCriteria],
   networkDevice: translationKey("Open Network Device"),
   ownerRules: translationKey("Open Owner Rules"),
+  groupingRules: FIX_WORDS[WhoIsToldFix.AlertGroupingRules],
   team: translationKey("Open Team"),
 };
 
@@ -1383,6 +1414,8 @@ export enum WhoIsToldOwnerFix {
   MonitorCriteria = "MonitorCriteria",
   NetworkDevice = "NetworkDevice",
   OwnerRules = "OwnerRules",
+  GroupingRules = "GroupingRules",
+  EpisodeOwnerRules = "EpisodeOwnerRules",
   Team = "Team",
 }
 
@@ -1395,7 +1428,8 @@ export interface WhoIsToldOwnerFixLink extends WhoIsToldFixLink {
  * project with nobody in it, its members; else where they are named - the
  * monitor's criteria (none for a monitor not created yet: the criteria are
  * on the page), the network device's owners, or the owner rules of the
- * incident or alert. Null when there is no such page to open.
+ * incident or alert; an episode's owners, the grouping rules, or the owner
+ * rules for episodes. Null when there is no such page to open.
  */
 export function getOwnerNotEmailedFixLink(data: {
   item: WhoIsToldOwnerNotEmailed;
@@ -1403,24 +1437,28 @@ export function getOwnerNotEmailedFixLink(data: {
   translator: Translator;
 }): WhoIsToldOwnerFixLink | null {
   const owner: WhoIsToldOwnerNotReached = data.item.owner;
+  const isAlert: boolean =
+    data.item.recordKind === OnCallTestPageRecordKind.Alert;
   const link: (
     fix: WhoIsToldOwnerFix,
     pageMap: PageMap,
     text: string,
-    modelId?: ObjectID | undefined,
+    page?: {
+      modelId?: ObjectID | undefined;
+      query?: Dictionary<string> | undefined;
+    },
   ) => WhoIsToldOwnerFixLink = (
     fix: WhoIsToldOwnerFix,
     pageMap: PageMap,
     text: string,
-    modelId?: ObjectID | undefined,
+    page?: {
+      modelId?: ObjectID | undefined;
+      query?: Dictionary<string> | undefined;
+    },
   ): WhoIsToldOwnerFixLink => {
-    const route: Route = RouteMap[pageMap] as Route;
-
     return {
       fix: fix,
-      route: modelId
-        ? RouteUtil.populateRouteParams(route, { modelId: modelId })
-        : RouteUtil.populateRouteParams(route),
+      route: RouteUtil.getPageRoute(pageMap, page),
       text: data.translator.translateText(text) || text,
     };
   };
@@ -1433,7 +1471,7 @@ export function getOwnerNotEmailedFixLink(data: {
       WhoIsToldOwnerFix.Team,
       PageMap.TEAM_VIEW_MEMBERS,
       OWNER_FIX_WORDS.team,
-      new ObjectID(owner.id),
+      { modelId: new ObjectID(owner.id) },
     );
   }
 
@@ -1444,7 +1482,7 @@ export function getOwnerNotEmailedFixLink(data: {
             WhoIsToldOwnerFix.MonitorCriteria,
             PageMap.MONITOR_VIEW_CRITERIA,
             OWNER_FIX_WORDS.criteria,
-            data.monitorId,
+            { modelId: data.monitorId },
           )
         : null;
     case WhoIsToldOwnerAddedBy.NetworkDevice:
@@ -1454,16 +1492,33 @@ export function getOwnerNotEmailedFixLink(data: {
             WhoIsToldOwnerFix.NetworkDevice,
             PageMap.NETWORK_DEVICE_VIEW_OWNERS,
             OWNER_FIX_WORDS.networkDevice,
-            new ObjectID(owner.networkDeviceId),
+            { modelId: new ObjectID(owner.networkDeviceId) },
           )
         : null;
     case WhoIsToldOwnerAddedBy.OwnerRule:
       return link(
         WhoIsToldOwnerFix.OwnerRules,
-        data.item.recordKind === OnCallTestPageRecordKind.Alert
+        isAlert
           ? PageMap.ALERTS_SETTINGS_OWNER_RULES
           : PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
         OWNER_FIX_WORDS.ownerRules,
+      );
+    case WhoIsToldOwnerAddedBy.GroupingRule:
+      return link(
+        WhoIsToldOwnerFix.GroupingRules,
+        isAlert
+          ? PageMap.ALERTS_SETTINGS_GROUPING_RULES
+          : PageMap.INCIDENTS_SETTINGS_GROUPING_RULES,
+        OWNER_FIX_WORDS.groupingRules,
+      );
+    case WhoIsToldOwnerAddedBy.EpisodeOwnerRule:
+      return link(
+        WhoIsToldOwnerFix.EpisodeOwnerRules,
+        isAlert
+          ? PageMap.ALERTS_SETTINGS_OWNER_RULES
+          : PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
+        OWNER_FIX_WORDS.ownerRules,
+        { query: EPISODE_RULES_TAB_QUERY },
       );
   }
 

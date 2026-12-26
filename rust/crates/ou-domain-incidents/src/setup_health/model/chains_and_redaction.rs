@@ -278,6 +278,12 @@ pub(super) fn owner_subject(owner: &OwnerNotReached) -> OwnerSubject {
         (OwnerAddedBy::NetworkDevice, false) => OwnerSubject::NetworkDeviceTeamOfAnotherProject,
         (OwnerAddedBy::OwnerRule, true) => OwnerSubject::OwnerRuleNotInProject,
         (OwnerAddedBy::OwnerRule, false) => OwnerSubject::OwnerRuleTeamOfAnotherProject,
+        (OwnerAddedBy::GroupingRule, true) => OwnerSubject::GroupingRuleNotInProject,
+        (OwnerAddedBy::GroupingRule, false) => OwnerSubject::GroupingRuleTeamOfAnotherProject,
+        (OwnerAddedBy::EpisodeOwnerRule, true) => OwnerSubject::EpisodeOwnerRuleNotInProject,
+        (OwnerAddedBy::EpisodeOwnerRule, false) => {
+            OwnerSubject::EpisodeOwnerRuleTeamOfAnotherProject
+        }
         (OwnerAddedBy::Criteria, true) => OwnerSubject::CriteriaNotInProject,
         (OwnerAddedBy::Criteria, false) => OwnerSubject::CriteriaTeamOfAnotherProject,
     }
@@ -286,8 +292,9 @@ pub(super) fn owner_subject(owner: &OwnerNotReached) -> OwnerSubject {
 /// One owner no Created email reaches, as a finding about the record that puts it right, as the
 /// card links it (`getOwnerNotEmailedFinding`): a team with nobody in it who is a member, the
 /// team; one named in a monitor's criteria or owning the network device it watches, that
-/// monitor; one an owner rule adds, the rule. None for an owner the card links no page for: a
-/// device's owner with no device, an owner rule's with no rule.
+/// monitor; one a rule names - an owner rule, or for an episode the grouping rule that opens it or
+/// an owner rule for episodes - the rule. None for an owner the card links no page for: a device's
+/// owner with no device, a rule's with no rule.
 pub(super) fn owner_not_emailed_finding(
     chain: &WhoIsToldResult,
     event: &WhoIsToldEvent,
@@ -320,21 +327,33 @@ pub(super) fn owner_not_emailed_finding(
             .build(),
         );
     }
+    let is_alert = event.kind == WhoIsToldRecordKind::Alert;
+    let of_rule = |kind: RecordKind, fix: Fix| -> Option<Finding> {
+        let rule = owner.rule.as_ref().filter(|rule| !rule.id.is_empty())?;
+        let record = Record::new(kind, rule.id.clone(), rule.name.clone());
+        let values = Values::one("rule", rule.name.clone());
+        let finding = finding(record, fix, values).related(vec![monitor.clone()]);
+        Some(finding.build())
+    };
     match owner.added_by {
-        OwnerAddedBy::OwnerRule => {
-            let rule = owner.rule.as_ref().filter(|rule| !rule.id.is_empty())?;
-            let (kind, fix) = if event.kind == WhoIsToldRecordKind::Alert {
-                (RecordKind::AlertOwnerRule, Fix::AlertOwnerRules)
-            } else {
-                (RecordKind::IncidentOwnerRule, Fix::IncidentOwnerRules)
-            };
-            let record = Record::new(kind, rule.id.clone(), rule.name.clone());
-            Some(
-                finding(record, fix, Values::one("rule", rule.name.clone()))
-                    .related(vec![monitor])
-                    .build(),
-            )
+        OwnerAddedBy::OwnerRule if is_alert => {
+            of_rule(RecordKind::AlertOwnerRule, Fix::AlertOwnerRules)
         }
+        OwnerAddedBy::OwnerRule => of_rule(RecordKind::IncidentOwnerRule, Fix::IncidentOwnerRules),
+        OwnerAddedBy::GroupingRule if is_alert => {
+            of_rule(RecordKind::AlertGroupingRule, Fix::AlertGroupingRules)
+        }
+        OwnerAddedBy::GroupingRule => {
+            of_rule(RecordKind::IncidentGroupingRule, Fix::IncidentGroupingRules)
+        }
+        OwnerAddedBy::EpisodeOwnerRule if is_alert => of_rule(
+            RecordKind::AlertEpisodeOwnerRule,
+            Fix::AlertEpisodeOwnerRules,
+        ),
+        OwnerAddedBy::EpisodeOwnerRule => of_rule(
+            RecordKind::IncidentEpisodeOwnerRule,
+            Fix::IncidentEpisodeOwnerRules,
+        ),
         OwnerAddedBy::NetworkDevice => {
             let device = owner
                 .network_device_id
@@ -363,14 +382,14 @@ pub(super) fn owner_not_emailed_finding(
 }
 
 /// The owners no Created email reaches (`getOwnerNotEmailedFindings`): every owner the chains'
-/// incidents and alerts name that their Created email can't reach, each as a finding about what
-/// puts it right - worth fixing, as the email still goes out to the owners it reaches or to the
-/// Project Owners. A record hidden from the reader names nobody here, as on the card.
+/// incidents, alerts and episodes name that their Created email can't reach, each as a finding
+/// about what puts it right - worth fixing, as the email still goes out to the owners it reaches
+/// or to the Project Owners. A record hidden from the reader names nobody here, as on the card.
 pub fn owner_not_emailed_findings(facts: &Facts) -> Vec<Finding> {
     let mut findings = Vec::new();
     for chain in &facts.chains {
         for event in visible_events(chain) {
-            for owner in &event.owners_not_reached {
+            for owner in event.all_owners_not_reached() {
                 findings.extend(owner_not_emailed_finding(chain, event, owner));
             }
         }
@@ -755,6 +774,10 @@ pub const READ_KINDS: &[RecordKind] = &[
     RecordKind::Team,
     RecordKind::IncidentOwnerRule,
     RecordKind::AlertOwnerRule,
+    RecordKind::IncidentGroupingRule,
+    RecordKind::AlertGroupingRule,
+    RecordKind::IncidentEpisodeOwnerRule,
+    RecordKind::AlertEpisodeOwnerRule,
     RecordKind::ProjectCallSMSConfig,
     RecordKind::ProjectSmtpConfig,
     RecordKind::WorkspaceProjectAuthToken,

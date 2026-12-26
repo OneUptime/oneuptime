@@ -3321,6 +3321,131 @@ describe("what the record's own rules make of it", () => {
       );
     });
 
+    test.each([
+      [
+        "incident",
+        OnCallTestPageRecordKind.Incident,
+        PageMap.INCIDENTS_SETTINGS_GROUPING_RULES,
+        PageMap.INCIDENTS_SETTINGS_OWNER_RULES,
+      ],
+      [
+        "alert",
+        OnCallTestPageRecordKind.Alert,
+        PageMap.ALERTS_SETTINGS_GROUPING_RULES,
+        PageMap.ALERTS_SETTINGS_OWNER_RULES,
+      ],
+    ])(
+      "an episode's owners are listed with the grouping rule or the episode owner rule that names them, and its page: of an %s (#20122)",
+      async (
+        _name: string,
+        kind: OnCallTestPageRecordKind,
+        groupingRules: PageMap,
+        ownerRules: PageMap,
+      ) => {
+        const inGroupingRule: WhoIsToldOwnerNotReached = {
+          kind: WhoIsToldOwnerKind.User,
+          id: "68102222-0000-4000-8000-0000000000a9",
+          name: "",
+          problem: WhoIsToldOwnerProblem.NotInProject,
+          addedBy: WhoIsToldOwnerAddedBy.GroupingRule,
+          rule: { id: "g", name: "Checkout outages" },
+        };
+        const byEpisodeOwnerRule: WhoIsToldOwnerNotReached = {
+          kind: WhoIsToldOwnerKind.Team,
+          id: "68102222-0000-4000-8000-0000000000a8",
+          name: "",
+          problem: WhoIsToldOwnerProblem.TeamOfAnotherProject,
+          addedBy: WhoIsToldOwnerAddedBy.EpisodeOwnerRule,
+          rule: { id: "o3", name: "Owners of episodes" },
+        };
+        const opened: WhoIsToldEvent = event({
+          kind: kind,
+          groupingRule: {
+            id: "g",
+            name: "Checkout outages",
+            kind: kind,
+            episodePolicies: [],
+            episode: {
+              rules: [],
+              policies: [],
+              owners: {
+                source: WhoIsToldOwnersSource.ProjectOwners,
+                userNames: ["Owner One"],
+                teamNames: [],
+                notReached: [
+                  inGroupingRule,
+                  {
+                    ...inGroupingRule,
+                    id: "68102222-0000-4000-8000-0000000000a7",
+                    rule: { id: "g2", name: "" },
+                  },
+                  byEpisodeOwnerRule,
+                  { ...byEpisodeOwnerRule, rule: { id: "o4", name: "" } },
+                  {
+                    ...byEpisodeOwnerRule,
+                    id: TEAM_ID,
+                    name: "Night Shift",
+                    problem: WhoIsToldOwnerProblem.TeamHasNobodyInProject,
+                  },
+                ],
+              },
+            },
+          },
+        });
+
+        // Two criteria open the same: each owner is said once.
+        renderWith(
+          result([
+            offline({ events: [opened] }),
+            offline({ id: "degraded", name: "Degraded", events: [opened] }),
+          ]),
+        );
+
+        const list: HTMLElement = await screen.findByTestId(
+          "who-is-told-owners-not-emailed",
+        );
+
+        expect(
+          within(list)
+            .getAllByTestId("who-is-told-owner-not-emailed")
+            .map((line: HTMLElement): string => {
+              return line.textContent || "";
+            }),
+        ).toEqual([
+          "Someone named as an owner isn't a member of this project, so isn't emailed.Named as an episode owner in grouping rule Checkout outages.Open Grouping Rules",
+          "Someone named as an owner isn't a member of this project, so isn't emailed.Named as an episode owner in a grouping rule you can't see.Open Grouping Rules",
+          "A team of another project is named as an owner, so nobody is emailed through it.Added by episode owner rule Owners of episodes.Open Owner Rules",
+          "A team of another project is named as an owner, so nobody is emailed through it.Added by an episode owner rule you can't see.Open Owner Rules",
+          "Team Night Shift has nobody in it who is a member of this project, so nobody is emailed through it.Added by episode owner rule Owners of episodes.Open Team",
+        ]);
+
+        const page: (pageMap: PageMap) => string = (
+          pageMap: PageMap,
+        ): string => {
+          return RouteUtil.populateRouteParams(
+            RouteMap[pageMap] as Route,
+          ).toString();
+        };
+
+        expect(
+          within(list)
+            .getAllByTestId("who-is-told-owner-fix")
+            .map((link: HTMLElement): string | null => {
+              return link.getAttribute("href");
+            }),
+        ).toEqual([
+          page(groupingRules),
+          page(groupingRules),
+          `${page(ownerRules)}?tab=episode-rules`,
+          `${page(ownerRules)}?tab=episode-rules`,
+          RouteUtil.populateRouteParams(
+            RouteMap[PageMap.TEAM_VIEW_MEMBERS] as Route,
+            { modelId: new ObjectID(TEAM_ID) },
+          ).toString(),
+        ]);
+      },
+    );
+
     test("nobody left out: no list", async () => {
       renderWith(result([offline()]));
 

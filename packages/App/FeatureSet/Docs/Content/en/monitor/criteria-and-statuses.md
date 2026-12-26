@@ -213,7 +213,7 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 
 An alert that an alert incident rule turns into an incident that pages someone is not a break: the incident's own policies are checked instead. Nor is an incident or alert paged only through the episode its grouping rule opens: the episode's policies are checked instead.
 
-Owners who aren't emailed are listed after the breaks, each with why and where they are named: someone who isn't a member of the project, a team with nobody in it who is (**Open Team**), or a team of another project, named in the criteria (**Open Criteria**), on the network device the monitor watches (**Open Network Device**) or by an owner rule (**Open Owner Rules**). The email still goes out, to the owners it reaches or to the Project Owners, so they are not breaks. Setup Health lists them too, as worth fixing.
+Owners who aren't emailed are listed after the breaks, each with why and where they are named: someone who isn't a member of the project, a team with nobody in it who is (**Open Team**), or a team of another project, named in the criteria (**Open Criteria**), on the network device the monitor watches (**Open Network Device**) or by an owner rule (**Open Owner Rules**). An episode's owners are listed the same way, named in its grouping rule (**Open Grouping Rules**) or by an episode owner rule. The email still goes out, to the owners it reaches or to the Project Owners, so they are not breaks. Setup Health lists them too, as worth fixing.
 
 ### Recheck, and what you can see
 
