@@ -1001,6 +1001,8 @@ fn an_alert_is_finished_wherever_its_server_stopped() -> TestResult {
             "AlertOwnerRule",
             "AlertReminderRule",
             "AlertGroupingRule",
+            // The first the server does once the episode is written.
+            "AlertEpisodeStateTimeline",
             "AlertEpisodeLabelRule",
             "AlertOnCallRule",
             "AlertIncidentRule",
