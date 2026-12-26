@@ -654,39 +654,91 @@ pub fn build_llm_ssrf_policy(
     build_llm_ssrf_policy_for_deployment(is_global_provider, true, extra_allowlist)
 }
 
-/// Scrubs internal IP literals and cluster/local hostnames from provider error messages.
+/// Scrubs internal IP literals and cluster/local hostnames from provider error messages, each with
+/// the URL it is in. One can stand anywhere in a word: in quotes, as JSON has it, or after the
+/// name of a setting. What stands around it stays.
 pub fn scrub_internal_addresses(message: &str) -> String {
-    let mut out = Vec::new();
-    for token in message.split_whitespace() {
-        let clean = token
-            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\''));
-        let host_part = clean
-            .strip_prefix("http://")
-            .or_else(|| clean.strip_prefix("https://"))
-            .unwrap_or(clean)
-            .split('/')
-            .next()
-            .unwrap_or(clean);
-        // An IPv6 address is bracketed when a port follows it, the opening
-        // bracket already trimmed off a bare token.
-        let host_part = host_part.trim_start_matches('[');
-        let bare = match host_part.split_once(']') {
-            Some((inside, _)) => inside,
-            None => host_part.split(':').next().unwrap_or(host_part),
-        };
-        let is_ip = bare.parse::<IpAddr>().is_ok() || host_part.parse::<IpAddr>().is_ok();
-        let lower = bare.to_ascii_lowercase();
-        let is_internal_host = lower.ends_with(".internal")
-            || lower.ends_with(".local")
-            || lower.ends_with(".svc")
-            || lower.contains(".svc.cluster.");
-        if is_ip || is_internal_host {
-            out.push("[redacted-address]");
-        } else {
-            out.push(token);
+    let mut out = String::with_capacity(message.len());
+    for word in message.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let mut rest = word;
+        while !rest.is_empty() {
+            let mut end = (rest.find(|c: char| !is_in_an_address(c))).unwrap_or(rest.len());
+            if holds_internal_address(&rest[..end]) {
+                end = end_of_url(rest, end);
+                let address = rest[..end].trim_end_matches(['.', ':', ',', ';', ')']);
+                out.push_str("[redacted-address]");
+                out.push_str(&rest[address.len()..end]);
+            } else {
+                out.push_str(&rest[..end]);
+            }
+            let after = end + length_of_break(&rest[end..]);
+            out.push_str(&rest[end..after]);
+            rest = &rest[after..];
         }
     }
-    out.join(" ")
+    out
+}
+
+/// Whether `c` can be in an address, or in the URL it is in up to a query's values. Anything else
+/// is a break between one and what stands next to it.
+fn is_in_an_address(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "-._:/?#@[]%".contains(c)
+}
+
+/// The length of the break `text` begins with: a character, or what JSON writes for one (`\n`,
+/// `\u0027`), whose letters are not the beginning of the address after it.
+fn length_of_break(text: &str) -> usize {
+    match text.as_bytes() {
+        [b'\\', b'n' | b'r' | b't', ..] => 2,
+        [b'\\', b'u', a, b, c, d, ..] if [a, b, c, d].iter().all(|c| c.is_ascii_hexdigit()) => 6,
+        _ => text.chars().next().map_or(0, char::len_utf8),
+    }
+}
+
+/// Where the URL ends that `word` begins with, whose host is before `end`. One with a path or a
+/// query can go on after a break: `=` is one, and so is what JSON writes for `/` and `&`.
+fn end_of_url(word: &str, end: usize) -> usize {
+    let begun = &word[..end];
+    let from_host = begun.split_once("://").map_or(begun, |(_, rest)| rest);
+    if !from_host.contains(['/', '?', '#']) {
+        return end;
+    }
+    let mut rest = &word[end..];
+    loop {
+        rest = rest.trim_start_matches(|c: char| is_in_an_address(c) || "=&+,;~!$*()".contains(c));
+        let escaped = (rest.strip_prefix("\\/")).or_else(|| rest.strip_prefix("\\u0026"));
+        let Some(more) = escaped else {
+            return word.len() - rest.len();
+        };
+        rest = more;
+    }
+}
+
+/// Whether an IP address, or the name of a host in a cluster or a private network, is in `text`:
+/// alone, with a port, in a URL, or after something else (`ipv4:10.0.0.1`, `model/10.0.0.1`).
+fn holds_internal_address(text: &str) -> bool {
+    let is_ip = |text: &str| text.parse::<IpAddr>().is_ok();
+    text.split(['/', '?', '#', '@', '[', ']', '%']).any(|part| {
+        // An IPv6 address, which has colons of its own.
+        is_ip(part)
+            || is_ip(part.trim_end_matches(['.', ':']))
+            || (part.split(':').map(|name| name.trim_end_matches('.')))
+                .any(|name| is_ip(name) || is_internal_host(name))
+    })
+}
+
+/// Whether `name` is one that only a cluster or a private network knows.
+fn is_internal_host(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    // Not of the folder `.local`, which a path can have.
+    let is_under = |domain: &str| (name.strip_suffix(domain)).is_some_and(|host| !host.is_empty());
+    is_under(".internal")
+        || is_under(".local")
+        || is_under(".svc")
+        || name.contains(".svc.cluster.")
 }
 
 /// Pluggable DNS lookup trait used to pin validated IPs into `ou_http_kit::send_pinned_request`.
