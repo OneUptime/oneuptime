@@ -1,8 +1,12 @@
-//! The convergence half of Network Alert Policies, as Node's
-//! `NetworkAlertPolicy:ReconcilePolicies` job runs it every five minutes: the policies an event
-//! could not finish - a bulk write of devices, a run its monitor budget capped, a plan that has
-//! room again - are synced ([`crate::network_alert_policy_engine`]), those never synced first,
-//! then the stalest.
+//! The two jobs that give the devices of Network Alert Policies their monitors
+//! ([`crate::network_alert_policy_engine`]).
+//!
+//! `NetworkAlertPolicy:SyncSavedPolicy` syncs one policy that was just saved: a policy may cover
+//! hundreds of devices, and whoever saves it does not wait for the monitor of each.
+//!
+//! `NetworkAlertPolicy:ReconcilePolicies` runs every five minutes, as Node's: the policies an
+//! event could not finish - a bulk write of devices, a run its monitor budget capped, a plan that
+//! has room again - are synced, those never synced first, then the stalest.
 //!
 //! The budget and the plan's verdict are a project's, shared by its policies in one sweep: a
 //! project whose plan refused another monitor, or whose budget is spent, is left for the next
@@ -15,16 +19,36 @@ use crate::network_alert_policy_engine::{
 };
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
-use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_workers::catalog::{
+    DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
+};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
+use ou_workers::queues::QueueName;
 use ou_workers::ExecutorDeps;
+use serde_json::{json, Value};
+use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
 /// Node's name of the job.
 pub const RECONCILE_POLICIES: &str = "NetworkAlertPolicy:ReconcilePolicies";
+
+/// The job that syncs a policy that was just saved.
+pub const SYNC_SAVED_POLICY: &str = "NetworkAlertPolicy:SyncSavedPolicy";
+
+/// The jobs of alert policies that Node's catalog does not have.
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
+    name: SYNC_SAVED_POLICY,
+    domain: JobDomain::Network,
+    kind: JobKind::OneOff,
+    queue: QueueName::Worker,
+    timeout_ms: 900_000,
+    allow_overlap: false,
+    is_enterprise: false,
+}];
 
 /// A sweep's time limit (`SWEEP_TIMEOUT_MINUTES`), the catalog's timeout.
 pub const SWEEP_TIMEOUT_MINUTES: i64 = 4;
@@ -39,6 +63,34 @@ pub struct ReconcileSweep {
     pub synced: u64,
     /// Each project's run.
     pub runs: Vec<PolicyRunContext>,
+}
+
+/// Queues the job that syncs a policy that was just saved. `is_on_new_template` says that it was
+/// made, or pointed at another template
+/// ([`PolicyEngine::sync_policy_on_new_template`]). A save that comes while the job of the one
+/// before runs is synced after it. Never fails the save: the sweep syncs a policy whose job could
+/// not be queued.
+pub(crate) async fn queue_policy_sync(pool: &PgPool, policy_id: Uuid, is_on_new_template: bool) {
+    let mut job = EnqueueJob::new(
+        QueueName::Worker.as_str(),
+        json!({
+            "jobName": SYNC_SAVED_POLICY,
+            "data": {
+                "networkAlertPolicyId": policy_id,
+                "isOnNewTemplate": is_on_new_template,
+            },
+        }),
+    );
+    job.waiting_dedup_key = Some(format!(
+        "network-alert-policy:{policy_id}:{is_on_new_template}"
+    ));
+    if let Err(error) = PgJobQueue::new(pool.clone()).enqueue(&job).await {
+        tracing::warn!(
+            policy_id = %policy_id,
+            error = %error,
+            "Could not queue the sync of network alert policy {policy_id}; the next sweep syncs it"
+        );
+    }
 }
 
 /// One sweep (`NetworkAlertPolicy:ReconcilePolicies`).
@@ -149,13 +201,68 @@ impl DomainJobExecutor for ReconcilePolicies {
     }
 }
 
-/// Puts `NetworkAlertPolicy:ReconcilePolicies` on the worker's executors, holding the policies'
-/// monitors to the plans the server's settings define.
+#[derive(Debug)]
+struct SyncSavedPolicy {
+    deps: ExecutorDeps,
+    plans: MonitorPlanCheck,
+}
+
+#[async_trait]
+impl DomainJobExecutor for SyncSavedPolicy {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let data = &ctx.payload["data"];
+        let policy_id = data["networkAlertPolicyId"].as_str();
+        let policy_id = policy_id
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| HandlerError::Failed("The job names no alert policy.".to_string()))?;
+        let engine = PolicyEngine::new(self.deps.service.as_ref(), &self.deps.pool, &self.plans);
+        let mut run = PolicyRunContext::new(Uuid::nil());
+        let synced = if data["isOnNewTemplate"] == Value::Bool(true) {
+            engine
+                .sync_policy_on_new_template(policy_id, &mut run)
+                .await
+        } else {
+            engine.sync_policy(policy_id, &mut run).await
+        };
+        let synced = synced.map_err(|err| HandlerError::Failed(err.to_string()))?;
+        Ok(JobExecutionResult {
+            records_processed: u64::from(synced.is_some()),
+            summary: synced.map_or_else(
+                || format!("Network alert policy {policy_id} is gone."),
+                |done| {
+                    format!(
+                        "Network alert policy {policy_id} covers {} device(s): {} monitor(s) provisioned, {} adopted, {} paused or resumed, {} removed.",
+                        done.covered_devices,
+                        done.monitors_created,
+                        done.monitors_adopted,
+                        done.monitors_updated,
+                        done.monitors_deleted
+                    )
+                },
+            ),
+        })
+    }
+}
+
+/// Puts the two jobs on the worker's executors, holding the policies' monitors to the plans the
+/// server's settings define.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let plans = MonitorPlanCheck::from_env(&deps.env, deps.billing_enabled);
     registry.register_job(
         RECONCILE_POLICIES,
         Arc::new(ReconcilePolicies {
+            deps: deps.clone(),
+            plans: plans.clone(),
+        }),
+    );
+    registry.register_extra_jobs(&JOBS_NODE_DID_NOT_HAVE);
+    registry.register_job(
+        SYNC_SAVED_POLICY,
+        Arc::new(SyncSavedPolicy {
             deps: deps.clone(),
             plans,
         }),

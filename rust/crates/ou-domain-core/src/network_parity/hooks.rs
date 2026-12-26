@@ -1,6 +1,7 @@
 use super::alert_policy_checks::{check_create, check_update};
 use super::deleted_devices::delete_monitors_made_for_devices;
 use super::*;
+use crate::infra_jobs::alert_policies::queue_policy_sync;
 use std::collections::BTreeMap;
 
 // ============================================================================
@@ -10,7 +11,7 @@ use std::collections::BTreeMap;
 /// Registers all Wave 4 `#14429` network lifecycle `ModelHooks`:
 /// - `NetworkSiteHooks` (materializedPath, depth, cycle/self-parent/cross-project/type validation, subtree move)
 /// - `NetworkDeviceHooks` (MAC normalization, site default probe, OID limits, monitor-backed guard, policy sync/cleanup)
-/// - `NetworkAlertPolicyHooks` (template, scope and caller checks, reconcile on create/update/pause, cleanup on delete)
+/// - `NetworkAlertPolicyHooks` (template, scope and caller checks, a job that syncs a saved policy, cleanup on delete)
 /// - `NetworkDiscoveryScanHooks` (reset `status = 'Pending'` on target change).
 ///
 /// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
@@ -984,7 +985,8 @@ struct PointedAtTemplate {
 }
 
 /// `ModelHooks` for `"NetworkAlertPolicy"` keeping policy-owned monitors and
-/// `coveredDeviceCount` continuously synchronized (`#14429`).
+/// `coveredDeviceCount` continuously synchronized (`#14429`). A save does not wait for the
+/// monitors: a job makes, changes and deletes them ([`queue_policy_sync`]).
 #[derive(Debug, Default)]
 pub struct NetworkAlertPolicyHooks {
     pub(super) plans: Arc<MonitorPlanCheck>,
@@ -1014,23 +1016,9 @@ impl ModelHooks for NetworkAlertPolicyHooks {
         _on_create: &mut OnCreate,
         created_row: PgRow,
     ) -> Result<PgRow, DbError> {
-        if let (Some(pool), Some(pid), Some(project_id)) = (
-            ctx.service.primary_pool(),
-            json_uuid_field(&created_row, "_id"),
-            json_uuid_field(&created_row, "projectId"),
-        ) {
-            let mut run = PolicyRunContext::new(project_id);
-            if let Err(err) = PolicyEngine::new(ctx.service, pool, &self.plans)
-                .sync_policy_on_new_template(pid, &mut run)
-                .await
-            {
-                tracing::warn!(
-                    policy_id = %pid,
-                    project_id = %project_id,
-                    error = %err,
-                    "NetworkAlertPolicyHooks: failed to sync alert policy on create"
-                );
-            }
+        let policy_id = json_uuid_field(&created_row, "_id");
+        if let (Some(pool), Some(policy_id)) = (ctx.service.primary_pool(), policy_id) {
+            queue_policy_sync(pool, policy_id, true).await;
         }
         Ok(created_row)
     }
@@ -1072,7 +1060,6 @@ impl ModelHooks for NetworkAlertPolicyHooks {
             return Ok(());
         };
         let engine = PolicyEngine::new(ctx.service, pool, &self.plans);
-        let mut run = PolicyRunContext::new(Uuid::nil());
         let pointed = on_update.carry_forward.take::<PointedAtTemplate>();
         let saved_by = on_update.update_by.props.user_id.as_deref();
         let saved_by = saved_by.and_then(|id| Uuid::parse_str(id.trim()).ok());
@@ -1091,18 +1078,7 @@ impl ModelHooks for NetworkAlertPolicyHooks {
             let is_on_new_template = pointed
                 .as_ref()
                 .is_some_and(|pointed| pointed.of_other_template.contains(&pid));
-            let synced = if is_on_new_template {
-                engine.sync_policy_on_new_template(pid, &mut run).await
-            } else {
-                engine.sync_policy(pid, &mut run).await
-            };
-            if let Err(err) = synced {
-                tracing::warn!(
-                    policy_id = %pid,
-                    error = %err,
-                    "NetworkAlertPolicyHooks: failed to sync alert policy on update"
-                );
-            }
+            queue_policy_sync(pool, pid, is_on_new_template).await;
         }
         Ok(())
     }

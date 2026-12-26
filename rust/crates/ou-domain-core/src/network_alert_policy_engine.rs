@@ -819,7 +819,11 @@ impl<'a> PolicyEngine<'a> {
             Ok(()) => ctx.monitors_created += 1,
             Err(err) => {
                 // The plan, asked again: a refusal now stops the run with one sentence.
-                if self.stop_if_plan_refuses(ctx, true).await {
+                if self.stop_if_plan_refuses(ctx, true).await
+                    || self
+                        .is_made_by_another_run(ctx, device.id, policy_id, template_id)
+                        .await?
+                {
                     return Ok(());
                 }
                 ctx.record_failure(format!(
@@ -829,6 +833,37 @@ impl<'a> PolicyEngine<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the policy's monitor for the device is there after all: another run made it since
+    /// this one looked, as when a policy is saved while the sweep is at it
+    /// (`adoptAfterCreateRace`). One that nobody owns becomes the policy's.
+    async fn is_made_by_another_run(
+        &self,
+        ctx: &mut PolicyRunContext,
+        device_id: Uuid,
+        policy_id: Uuid,
+        template_id: Uuid,
+    ) -> Result<bool, DbError> {
+        let made: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT "_id", "networkAlertPolicyId" FROM "Monitor"
+               WHERE "projectId" = $1 AND "autoProvisionedNetworkDeviceId" = $2
+                 AND "monitorTemplateId" = $3 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(ctx.project_id)
+        .bind(device_id)
+        .bind(template_id)
+        .fetch_optional(self.pool)
+        .await
+        .map_err(db)?;
+        match made {
+            Some((_, Some(owner))) => Ok(owner == policy_id),
+            Some((monitor_id, None)) => {
+                self.adopt(ctx, monitor_id, policy_id).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 
     async fn adopt(

@@ -179,6 +179,22 @@ impl Network {
         self.create("NetworkDevice", with(device, more)).await
     }
 
+    /// A discovery scan of the probe that is done and found these hosts.
+    async fn found(&self, addresses: &[&str]) -> TestResult {
+        let host = |address: &&str| json!({ "ipAddress": address, "snmpReachable": true });
+        sqlx::query(
+            r#"INSERT INTO "NetworkDeviceDiscoveryScan"
+                 ("version", "projectId", "probeId", "cidr", "status", "completedAt", "discoveredDevices")
+               VALUES (1, $1, $2::uuid, '10.60.0.0/24', 'Completed', NOW(), $3)"#,
+        )
+        .bind(self.project)
+        .bind(self.probe["probeId"].as_str())
+        .bind(Value::from_iter(addresses.iter().map(host)))
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     async fn site(&self, name: &str, more: Value) -> TestResult<Uuid> {
         self.create("NetworkSite", with(json!({ "name": name }), more))
             .await
