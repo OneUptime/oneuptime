@@ -135,8 +135,9 @@ fn sender(deps: &ExecutorDeps, posts: WorkspaceBotPosts) -> SummarySender {
 }
 
 /// A project, its incident states and severities, and its incidents: INC-1 of two days ago,
-/// acknowledged by Ada 10 minutes in and resolved by her after 70; INC-2 of five hours ago,
-/// open; INC-3 of ten days ago, outside a week's window.
+/// acknowledged by Ada 10 minutes in and resolved by her after 70, which she entered a day later,
+/// the last state first; INC-2 of five hours ago, open; INC-3 of ten days ago, outside a week's
+/// window.
 struct Seeded {
     project: Uuid,
     ada: Uuid,
@@ -269,7 +270,7 @@ async fn seed(pool: &PgPool, now: DateTime<Utc>) -> Result<Seeded, Box<dyn std::
         sqlx::query(
             r#"INSERT INTO "IncidentStateTimeline" ("_id", "projectId", "incidentId", "incidentStateId",
                    "createdByUserId", "startsAt", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, $3, $4, $5, $6, $6, NOW(), 1)"#,
+               VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), 1)"#,
         )
         .bind(Uuid::new_v4())
         .bind(project)
@@ -277,6 +278,7 @@ async fn seed(pool: &PgPool, now: DateTime<Utc>) -> Result<Seeded, Box<dyn std::
         .bind(state)
         .bind(ada)
         .bind(declared + Duration::minutes(minutes))
+        .bind(declared + Duration::days(1) - Duration::minutes(minutes))
         .execute(pool)
         .await?;
     }

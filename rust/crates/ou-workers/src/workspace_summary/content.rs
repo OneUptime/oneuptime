@@ -126,9 +126,10 @@ pub fn format_date(at: DateTime<Utc>, zone: Tz) -> String {
     at.with_timezone(&zone).format("%b %-d, %Y").to_string()
 }
 
-/// The whole minutes between two times (`getMinutesBetweenTwoDates`).
+/// The whole minutes from one time to another: none where the other is the earlier one, as on a
+/// record's page.
 fn minutes_between(from: DateTime<Utc>, to: DateTime<Utc>) -> i64 {
-    (to - from).num_minutes()
+    (to - from).num_minutes().max(0)
 }
 
 /// A project's states of one kind, by Node's one rule
@@ -704,9 +705,9 @@ async fn read_page(
         .collect()
 }
 
-/// The first move of each record into an acknowledged state and into a
-/// resolved one, and who made it, from its state timeline read oldest first
-/// (`toTimelineData`); with when each record was declared or created.
+/// When each record's first acknowledged state started, and its first resolved one, and who
+/// entered them; with when the record was declared or created. As in its metrics, a state counts
+/// from when it started, whenever it was entered.
 async fn timelines(
     pool: &PgPool,
     tables: &KindTables,
@@ -720,12 +721,13 @@ async fn timelines(
     };
     let ids: Vec<Uuid> = records.iter().map(|r| r.id).collect();
     let sql = format!(
-        r#"SELECT t."{record}" AS record_id, t."{state_column}" AS state_id, t."createdAt",
+        r#"SELECT t."{record}" AS record_id, t."{state_column}" AS state_id,
+                  COALESCE(t."startsAt", t."createdAt") AS started_at,
                   u."name" AS user_name, u."email" AS user_email
            FROM "{timeline_table}" t
            LEFT JOIN "User" u ON u."_id" = t."createdByUserId"
            WHERE t."projectId" = $1 AND t."{record}" = ANY($2) AND t."deletedAt" IS NULL
-           ORDER BY t."createdAt" ASC"#,
+           ORDER BY started_at ASC, t."_id" ASC"#,
         record = tables.record_column
     );
     for row in sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -736,7 +738,7 @@ async fn timelines(
     {
         let record: Uuid = row.try_get("record_id")?;
         let state_id: Option<Uuid> = row.try_get("state_id")?;
-        let at: DateTime<Utc> = row.try_get("createdAt")?;
+        let at: DateTime<Utc> = row.try_get("started_at")?;
         let name: Option<String> = row.try_get("user_name")?;
         let email: Option<String> = row.try_get("user_email")?;
         let who = name
