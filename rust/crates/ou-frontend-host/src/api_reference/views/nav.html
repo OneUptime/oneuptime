@@ -1,0 +1,162 @@
+<header
+   class="fixed start-0 end-0 top-0 z-30 flex h-14 items-center gap-3 border-b border-line-soft bg-canvas/85 px-4 backdrop-blur-md supports-[backdrop-filter]:bg-canvas/75 sm:px-6 lg:start-72 lg:px-6 xl:px-8 no-print">
+   <button type="button" id="mobile-menu-toggle"
+      class="-ms-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line text-ink-subtle transition-colors hover:bg-surface-soft hover:text-ink lg:hidden"
+      aria-label="{{ t("ui.menuAria") }}" aria-expanded="false" aria-controls="mobile-menu-panel">
+      <svg id="menu-open-icon" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+         aria-hidden="true">
+         <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M4 12h16M4 17h16"></path>
+      </svg>
+      <svg id="menu-close-icon" class="hidden h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         stroke-width="2" aria-hidden="true">
+         <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6L6 18"></path>
+      </svg>
+   </button>
+
+   <a class="flex items-center text-ink lg:hidden" aria-label="{{ t("ui.homeAria") }}" href="/">
+      {% with logoClass = "h-5 w-auto" %}{% include "logo.html" %}{% endwith %}
+   </a>
+
+   <div class="ref-switcher max-md:hidden md:inline-flex shrink-0 items-center gap-0.5 rounded-lg p-0.5">
+      <a href="{{ docsUrl }}" data-reference-docs
+         class="ref-switcher__item inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium">
+         <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>
+         </svg>
+         <span>{{ t("ui.docs") }}</span>
+      </a>
+      <a href="/reference/{{ lang }}/introduction" aria-current="page"
+         class="ref-switcher__item ref-switcher__item--active inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold">
+         <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path>
+         </svg>
+         <span>{{ t("ui.apiReference") }}</span>
+      </a>
+   </div>
+
+   <button type="button" data-search-open
+      class="max-md:hidden h-8 min-w-[150px] max-w-xs xl:max-w-sm flex-1 items-center gap-2 rounded-lg border border-line bg-surface-raised ps-2.5 pe-2 text-[13px] text-ink-faint transition-colors hover:border-ink-faint/50 hover:bg-surface hover:text-ink-subtle md:flex">
+      <svg class="h-3.5 w-3.5 shrink-0 stroke-current" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
+            d="M12.01 12a4.25 4.25 0 1 0-6.02-6 4.25 4.25 0 0 0 6.02 6Zm0 0 3.24 3.25"></path>
+      </svg>
+      <span class="flex-1 truncate text-start">{{ t("ui.searchPlaceholder") }}</span>
+      <kbd data-shortcut-kbd
+         class="max-lg:hidden shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 font-sans text-[11px] font-medium text-ink-subtle lg:block">{{ t("ui.searchShortcut") }}</kbd>
+   </button>
+
+   <div class="ms-auto flex items-center gap-1.5 sm:gap-2">
+      <nav class="max-lg:hidden lg:block" data-reference-site-links aria-label="{{ t("ui.siteLinksAria") }}">
+         <ul role="list" class="flex items-center gap-3.5 xl:gap-4 pe-1">
+            <li><a class="whitespace-nowrap text-[13px] font-medium text-ink-subtle transition-colors hover:text-ink" href="/">{{ t("ui.home") }}</a></li>
+            {% if chat %}
+            <li><a class="whitespace-nowrap text-[13px] font-medium text-ink-subtle transition-colors hover:text-ink" target="_blank" rel="noreferrer"
+                  data-reference-chat="{{ "oneuptime" if chat.isOneUptime else "own" }}"
+                  href="{{ chat.url }}">{{ chatTitle }}</a></li>
+            {% endif %}
+            {% if supportUrl %}
+            <li><a class="whitespace-nowrap text-[13px] font-medium text-ink-subtle transition-colors hover:text-ink"{% if isSupportOwn %} target="_blank" rel="noreferrer"{% endif %}
+                  data-reference-support
+                  href="{{ supportUrl }}">{{ t("ui.support") }}</a></li>
+            {% endif %}
+            {% if isGithubShown %}
+            <li><a class="whitespace-nowrap text-[13px] font-medium text-ink-subtle transition-colors hover:text-ink" target="_blank" rel="noreferrer"
+                  data-reference-github
+                  href="https://github.com/oneuptime/oneuptime">{{ t("ui.github") }}</a></li>
+            {% endif %}
+         </ul>
+      </nav>
+
+      <button type="button" data-search-open
+         class="flex h-8 w-8 items-center justify-center rounded-lg border border-line text-ink-subtle transition-colors hover:bg-surface-soft hover:text-ink md:hidden"
+         aria-label="{{ t("ui.searchAria") }}">
+         <svg class="h-4 w-4 stroke-current" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
+               d="M12.01 12a4.25 4.25 0 1 0-6.02-6 4.25 4.25 0 0 0 6.02 6Zm0 0 3.24 3.25"></path>
+         </svg>
+      </button>
+
+      {% include "theme_toggle.html" %}
+
+      {% if supportedLanguages | length > 1 %}
+      <div class="max-lg:hidden h-8 items-center gap-1.5 rounded-lg border border-line bg-transparent px-2 text-[13px] text-ink-subtle transition-colors hover:border-ink-faint/50 hover:bg-surface-soft hover:text-ink lg:flex">
+         <svg class="h-3.5 w-3.5 text-ink-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+               d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129"></path>
+         </svg>
+         <label for="reference-language-switcher" class="sr-only">{{ t("ui.switchLanguage") }}</label>
+         <select id="reference-language-switcher" data-language-switcher
+            data-current-path="{{ currentPath }}"
+            aria-label="{{ t("ui.switchLanguage") }}"
+            class="cursor-pointer border-0 bg-transparent p-0 pe-1 text-[13px] font-medium text-ink-subtle focus:outline-none focus:ring-0">
+            {% for language in supportedLanguages %}
+            <option value="{{ language.code }}" {{ "selected" if language.code == lang else "" }}>{{ language.nativeName }}</option>
+            {% endfor %}
+         </select>
+      </div>
+      {% endif %}
+
+      <a class="ref-btn-primary max-sm:hidden h-8 items-center rounded-lg px-3 text-[13px] font-semibold whitespace-nowrap sm:inline-flex"
+         href="/dashboard">{{ t("ui.signIn") }}</a>
+   </div>
+</header>
+
+<div
+   class="fixed inset-y-0 start-0 z-40 max-lg:hidden w-72 flex-col border-e border-line-soft bg-surface-raised lg:flex no-print">
+   <div class="flex h-14 shrink-0 items-center justify-between gap-2.5 border-b border-line-soft px-6">
+      <a class="flex items-center text-ink" aria-label="{{ t("ui.homeAria") }}" href="/">
+         {% with logoClass = "h-6 w-auto" %}{% include "logo.html" %}{% endwith %}
+      </a>
+   </div>
+
+   <div id="reference-sidebar-host" data-sidebar-nav-host class="flex min-h-0 flex-1 flex-col">
+      <nav id="reference-sidebar" class="flex-1 overflow-y-auto px-4 py-5" aria-label="{{ t("ui.sidebarAria") }}">
+         {% with idPrefix = "sidebar" %}{% include "nav_sections.html" %}{% endwith %}
+      </nav>
+   </div>
+</div>
+
+<div id="mobile-menu-overlay" class="fixed inset-0 z-40 hidden bg-ink/40 backdrop-blur-sm lg:hidden no-print" aria-hidden="true">
+</div>
+
+<div id="mobile-menu-panel" role="dialog" aria-modal="true" aria-label="{{ t("ui.sidebarAria") }}" tabindex="-1"
+   class="fixed inset-y-0 start-0 z-50 flex w-80 max-w-[calc(100%-3rem)] -translate-x-full flex-col border-e border-line bg-surface shadow-2xl transition-transform duration-200 ease-out lg:hidden no-print">
+   <div class="flex h-14 shrink-0 items-center justify-between border-b border-line px-5">
+      <a class="flex items-center text-ink" aria-label="{{ t("ui.homeAria") }}" href="/">
+         {% with logoClass = "h-5 w-auto" %}{% include "logo.html" %}{% endwith %}
+      </a>
+      <button type="button" id="mobile-menu-close"
+         class="flex h-9 w-9 items-center justify-center rounded-lg text-ink-subtle transition-colors hover:bg-surface-soft hover:text-ink"
+         aria-label="{{ t("ui.closeMenu") }}">
+         <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6L6 18"></path>
+         </svg>
+      </button>
+   </div>
+
+   <div id="mobile-menu-nav" data-mobile-menu-nav class="flex min-h-0 flex-1 flex-col"></div>
+
+   <div class="shrink-0 space-y-3 border-t border-line px-5 py-4">
+      {% if supportedLanguages | length > 1 %}
+      <div class="flex items-center gap-2 rounded-lg border border-line bg-surface-soft px-3 py-2">
+         <svg class="h-4 w-4 text-ink-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+               d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129"></path>
+         </svg>
+         <label for="reference-language-switcher-mobile" class="sr-only">{{ t("ui.switchLanguage") }}</label>
+         <select id="reference-language-switcher-mobile" data-language-switcher
+            data-current-path="{{ currentPath }}"
+            aria-label="{{ t("ui.switchLanguage") }}"
+            class="w-full cursor-pointer border-0 bg-transparent p-0 text-sm font-medium text-ink-subtle focus:outline-none focus:ring-0">
+            {% for language in supportedLanguages %}
+            <option value="{{ language.code }}" {{ "selected" if language.code == lang else "" }}>{{ language.nativeName }}</option>
+            {% endfor %}
+         </select>
+      </div>
+      {% endif %}
+      <a href="{{ docsUrl }}" data-reference-docs-mobile
+         class="flex w-full items-center justify-center rounded-lg border border-line bg-surface-soft px-4 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface">{{ t("ui.docs") }}</a>
+      <a href="/dashboard"
+         class="flex w-full items-center justify-center rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-accent-contrast shadow-sm transition-colors hover:bg-accent-strong">{{ t("ui.signIn") }}</a>
+   </div>
+</div>

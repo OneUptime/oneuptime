@@ -124,6 +124,16 @@
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
                         <dt class="sr-only"><%= t('ui.srName') %></dt>
+                        <dd><code class="inline-code">hasMore</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
+                        <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeBoolean') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
+                        <dd class="w-full flex-none text-sm text-ink-muted"><%- t('pages.pagination.hasMoreDescription') %></dd>
+                     </dl>
+                  </li>
+                  <li class="m-0 px-4 py-3">
+                     <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">limit</code></dd>
                         <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeNumber') %></dd>

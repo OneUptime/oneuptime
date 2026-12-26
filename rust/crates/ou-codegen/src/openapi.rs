@@ -40,10 +40,6 @@ pub const OPENAPI_SPEC_CACHE_MAX_ENTRIES: u64 = 64;
 /// Server URL placeholder substituted at request time by `GET /api/openapi/spec`.
 pub const SERVER_URL_PLACEHOLDER: &str = "__ONEUPTIME_SERVER_URL__";
 
-/// All 20 valid API resource categories + `"core"` accepted by `GET /api/openapi/spec?group=`,
-/// re-exported from the single source of truth in `ou-schema-ir`.
-pub use ou_schema_ir::OPENAPI_SPEC_GROUPS as API_RESOURCE_CATEGORIES;
-
 /// OpenAPI target specification version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum OpenApiVersion {

@@ -3841,6 +3841,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-sqlx",
+ "ou-wire",
  "parking_lot",
  "percent-encoding",
  "pulldown-cmark",
