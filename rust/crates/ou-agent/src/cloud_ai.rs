@@ -27,6 +27,7 @@ pub mod run;
 pub mod settings;
 pub mod xml;
 
+use crate::ai_agent::jobs::StopRequest;
 use crate::resource_ai::{
     evaluate_resource_argv, merge_targets, redact_output, refusal_prefix, GuardedCommand,
     PrepareGuard, ResourceAiConfig, ResourceCommandExecutionResult,
@@ -633,6 +634,7 @@ pub(crate) fn runtime_of(config: &ResourceAiConfig, transport: CloudTransport) -
             "{USER_AGENT_PREFIX}{}",
             if version.is_empty() { "dev" } else { version }
         ),
+        stop: StopRequest::never(),
     }
 }
 
@@ -886,14 +888,22 @@ pub async fn execute_with(
     }
 }
 
-/// Runs one guarded cloud command over the network.
-pub async fn execute(
+/// Runs one guarded cloud command over the network, as far as OneUptime does not want it stopped
+/// before it changes anything.
+pub(crate) async fn execute(
     config: &ResourceAiConfig,
     env: &EnvSource,
     guarded: &GuardedCommand,
+    stop: StopRequest,
 ) -> ResourceCommandExecutionResult {
     match http::cloud_transport(env) {
-        Ok(transport) => execute_with(config, env, guarded, runtime_of(config, transport)).await,
+        Ok(transport) => {
+            let runtime = CloudRuntime {
+                stop,
+                ..runtime_of(config, transport)
+            };
+            execute_with(config, env, guarded, runtime).await
+        }
         Err(problem) => not_run(
             guarded.resource_type,
             &format!(

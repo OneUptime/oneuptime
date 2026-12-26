@@ -45,6 +45,7 @@ use tokio::sync::watch;
 #[cfg(not(test))]
 use tracing::error;
 use tracing::info;
+use tracing::warn;
 
 /// Re-exported supported collector names for callers and contract checks.
 pub const AGENT_SUPPORTED_COLLECTORS: &[&str] = SUPPORTED_COLLECTORS;
@@ -561,6 +562,32 @@ pub(crate) fn handle_uninstall(
     .to_string())
 }
 
+/// How long an agent that runs commands for OneUptime AI may take to stop, whatever it still
+/// does: a container is ended after 10 seconds, a pod after 30. The other collectors have none;
+/// they send what they still hold.
+fn stop_limit(collectors: &[CollectorKind]) -> Option<Duration> {
+    let runs = |kinds: &[CollectorKind]| collectors.iter().any(|kind| kinds.contains(kind));
+    if runs(&[CollectorKind::K8sAi]) {
+        Some(Duration::from_secs(26))
+    } else if runs(&[CollectorKind::ResourceAi, CollectorKind::HostAi]) {
+        Some(Duration::from_secs(9))
+    } else {
+        None
+    }
+}
+
+/// Ends once the agent was told to stop `limit` ago; never without a limit.
+async fn stopping_takes_too_long(mut shutdown: watch::Receiver<bool>, limit: Option<Duration>) {
+    let Some(limit) = limit else {
+        return std::future::pending().await;
+    };
+    if shutdown.wait_for(|stop| *stop).await.is_err() {
+        // Nobody can tell it to stop any more.
+        return std::future::pending().await;
+    }
+    tokio::time::sleep(limit).await;
+}
+
 /// Builds a [`CollectorContext`], starts the optional local health HTTP server,
 /// and runs all requested collectors concurrently until `shutdown` fires.
 pub async fn run_daemon(
@@ -630,14 +657,23 @@ pub async fn run_daemon(
         http,
     };
 
-    let res = registry
-        .run_selected(&collectors, ctx, shutdown)
-        .await
-        .map_err(|e| e.to_string());
-
-    if let Some(handle) = health_handle {
-        let _ = handle.await;
-    }
+    let limit = stop_limit(&collectors);
+    let work = async {
+        let collected = registry
+            .run_selected(&collectors, ctx, shutdown.clone())
+            .await;
+        if let Some(handle) = health_handle {
+            let _ = handle.await;
+        }
+        collected.map_err(|e| e.to_string())
+    };
+    let res = tokio::select! {
+        res = work => res,
+        () = stopping_takes_too_long(shutdown.clone(), limit) => {
+            warn!("Stopping took too long; the agent ends now.");
+            Ok(())
+        }
+    };
     res
 }
 
@@ -921,7 +957,12 @@ pub(crate) fn main() -> ExitCode {
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime.block_on(run_command()),
+        Ok(runtime) => {
+            let code = runtime.block_on(run_command());
+            // What still runs is given up: a name lookup nobody answers would hold it back.
+            runtime.shutdown_timeout(Duration::from_millis(500));
+            code
+        }
         Err(err) => {
             eprintln!("cannot start the agent's runtime: {err}");
             ExitCode::FAILURE
