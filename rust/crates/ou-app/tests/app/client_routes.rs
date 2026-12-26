@@ -41,6 +41,8 @@ use uuid::Uuid;
 
 use crate::support::{compose, get, image, mounted, signed_in_owner, Services, TestResult, LIMIT};
 
+mod cut_off_bodies;
+
 /// The routes the clients call, as `npm run generate-client-routes` wrote them.
 const CLIENT_ROUTES: &str = include_str!("client_routes.json");
 
@@ -555,7 +557,9 @@ async fn the_routes_the_clients_call_are_served() -> TestResult {
         .await?
         .ok_or("the server did not answer")?;
     assert_eq!(still.status, StatusCode::OK, "{still:?}");
+    let unreadable = cut_off_bodies::refused_unreadably(router, &rewrites, &routes, &owner).await?;
     forget_owner().await?;
+    assert_eq!(unreadable, Vec::<String>::new());
 
     // Each list's entries, by method and path, with the list they are in.
     let mut listed: BTreeMap<(&str, &str), String> = BTreeMap::new();

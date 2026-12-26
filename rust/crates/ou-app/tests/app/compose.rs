@@ -32,6 +32,11 @@ use crate::support::{
     TestResult, LIMIT, PLACEHOLDER,
 };
 
+/// What a refusal for `reason` holds: the reason under both names that programs read it by.
+fn refusal_for(reason: &str) -> Value {
+    json!({ "error": reason, "message": reason })
+}
+
 const CLUSTER: &str = concat!("compose-test-", "cluster-key");
 /// What a real install has beside its cluster key: an ENCRYPTION_SECRET and
 /// a REGISTER_PROBE_KEY of its own (the installer, the quickstart and the
@@ -653,10 +658,7 @@ async fn the_all_role_mounts_what_has_real_stores_on_its_stack() -> TestResult {
     let signed_in = [own[0], ("cookie", cookie.as_str())];
     let refused = get(router, "/admin/users", &signed_in).await?;
     assert_eq!(refused.status, 422);
-    assert_eq!(
-        refused.json()?,
-        json!({ "message": NOT_A_MASTER_ADMIN_MESSAGE })
-    );
+    assert_eq!(refused.json()?, refusal_for(NOT_A_MASTER_ADMIN_MESSAGE));
     // So is what the server runs.
     let not_told = get(router, "/api/runtime-info", &signed_in).await?;
     assert_eq!(
@@ -752,7 +754,7 @@ async fn the_all_role_mounts_what_has_real_stores_on_its_stack() -> TestResult {
     assert_eq!(unknown_method.status, 404);
     assert_eq!(
         unknown_method.json()?,
-        json!({ "message": "Page not found - /accounts/register" })
+        refusal_for("Page not found - /accounts/register")
     );
     let font = get(
         router,
@@ -1150,15 +1152,12 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
         .all(|m| !m.router.starts_with("ou_app::frontend")));
     let unrouted = get(&worker.router, "/dashboard", &[]).await?;
     assert_eq!(unrouted.status, 404);
-    assert_eq!(
-        unrouted.json()?,
-        json!({"message": "Page not found - /dashboard"})
-    );
+    assert_eq!(unrouted.json()?, refusal_for("Page not found - /dashboard"));
     // The queues' backlog is read with GET alone.
     let posted = post_json(&worker.router, "/metrics/queue-size", &json!({}), &[]).await?;
     assert_eq!(
         posted.json()?,
-        json!({"message": "Page not found - /metrics/queue-size"})
+        refusal_for("Page not found - /metrics/queue-size")
     );
 
     // Every role answers the backlog of the queues it takes jobs from at the
@@ -1182,7 +1181,7 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
     // MQTT is switched off here, over WebSocket too.
     let mqtt = get(&ingest.router, "/mqtt", &[]).await?;
     assert_eq!(mqtt.status, 404, "{}", mqtt.body);
-    assert_eq!(mqtt.json()?, json!({"message": "Page not found - /mqtt"}));
+    assert_eq!(mqtt.json()?, refusal_for("Page not found - /mqtt"));
     Ok(())
 }
 
@@ -1211,7 +1210,7 @@ async fn no_role_shows_its_metrics_on_the_port_the_internet_reaches() -> TestRes
             assert_eq!(answer.status, 404, "{role} at {host}: {}", answer.body);
             assert_eq!(
                 answer.json()?,
-                json!({"message": "Page not found - /metrics"}),
+                refusal_for("Page not found - /metrics"),
                 "{role} at {host}"
             );
         }
