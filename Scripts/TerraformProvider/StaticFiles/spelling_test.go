@@ -132,6 +132,12 @@ func (a *spellingAPI) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		a.selected, _ = body["select"].(map[string]interface{})
 		a.reply(w, http.StatusOK, map[string]interface{}{"data": a.answer(row, a.selected)})
+	case r.Method == http.MethodPost && path == "/api"+teamMemberListPath:
+		// Everybody somebody asks for is in the project.
+		query, _ := body["query"].(map[string]interface{})
+		user := map[string]interface{}{"email": map[string]interface{}{"_type": "Email", "value": "person@example.com"}}
+		person := map[string]interface{}{"userId": query["userId"], "user": user}
+		a.reply(w, http.StatusOK, map[string]interface{}{"data": []interface{}{person}})
 	case r.Method == http.MethodPost && last != "get-list":
 		id := spellingRecordID(len(a.rows) + 1)
 		row := a.kept(data)
@@ -141,6 +147,13 @@ func (a *spellingAPI) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPut && a.rows[last] != nil:
 		for field, value := range a.kept(data) {
 			a.rows[last][field] = value
+		}
+		// A list may be sent by its single entries, beside the data (entries.go).
+		for _, key := range []string{addToListKey, removeFromListKey} {
+			lists, _ := body[key].(map[string]interface{})
+			for field := range lists {
+				a.isSent(field)
+			}
 		}
 		a.reply(w, http.StatusOK, map[string]interface{}{})
 	case r.Method == http.MethodDelete && a.rows[last] != nil:
@@ -159,11 +172,16 @@ func spellingRecordID(number int) string {
 // kept is what OneUptime keeps of a write.
 func (a *spellingAPI) kept(data map[string]interface{}) map[string]interface{} {
 	for field := range data {
-		if a.sent != nil {
-			a.sent[a.attributeOf(field)] = true
-		}
+		a.isSent(field)
 	}
 	return respell(data, a.keeps)
+}
+
+// isSent notes for sentBy that a write sends a field.
+func (a *spellingAPI) isSent(field string) {
+	if a.sent != nil {
+		a.sent[a.attributeOf(field)] = true
+	}
 }
 
 // fields is every field of a record, as a create answers it: those that were

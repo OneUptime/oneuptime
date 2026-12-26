@@ -1307,7 +1307,6 @@ export class OpenAPIParser {
       operationSchemas.update || {};
     const readSchema: Record<string, TerraformAttribute> =
       operationSchemas.read || {};
-    const hasUpdateOperation: boolean = Boolean(operationSchemas.update);
 
     const allFieldNames: Set<string> = new Set<string>([
       ...Object.keys(createSchema),
@@ -1405,8 +1404,13 @@ export class OpenAPIParser {
          */
         optional: !required,
         computed: !required && inRead,
-        forceNew:
-          inCreate && hasUpdateOperation && !inUpdate && !isStartingValue,
+        /*
+         * What only a create takes replaces the record. Without an update
+         * that is every attribute: OneUptime never changes such a record, a
+         * file or an entry of a feed, so nothing else makes a change of the
+         * configuration true (#18883).
+         */
+        forceNew: inCreate && !inUpdate && !isStartingValue,
       };
     }
 
