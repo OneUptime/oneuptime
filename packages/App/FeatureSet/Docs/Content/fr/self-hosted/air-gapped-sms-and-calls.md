@@ -61,6 +61,7 @@ Le conteneur autonome **SIP Voice Gateway** (`rust/crates/ou-sip-gateway`) trans
 
 - **Signalisation :** SIP RFC 3261 sur UDP, TCP ou TLS avec authentification Digest MD5 RFC 2617 et SHA-256 RFC 7616.
 - **Média :** flux RTP RFC 3550 8 kHz G.711 PCMU (`PT 0`) et PCMA (`PT 8`).
+- **Durée de sonnerie :** le téléphone de la personne alertée sonne pendant 30 secondes. Si personne ne décroche pendant ce temps, la passerelle arrête la sonnerie et signale à OneUptime que personne n'a répondu.
 - **DTMF interactif :** capture à la fois les paquets `telephone-event` RFC 4733 et les tonalités audio intrabande via l'algorithme de Goertzel avec interruption immédiate de la lecture (`1` Prendre en compte, `2` Escalader, `3` Résoudre).
 - **Synthèse vocale hors ligne :** utilise les modèles de voix neuronales Piper ONNX locaux montés dans `/voices` lorsqu'ils sont présents, avec bascule automatique sur la synthèse multilingue intégrée eSpeak-NG.
 - **Authentification :** toutes les requêtes `/call`, `/test`, liens d'action et webhooks de statut d'appel sont signées par HMAC-SHA256 (`X-OneUptime-Signature`).
