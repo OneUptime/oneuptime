@@ -28,6 +28,7 @@ use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::pg::PgOnCallStore;
 use crate::policy_runs::chat_people::PolicyLine;
 use crate::policy_runs::chat_text::{self, MomentText, OverrideLine};
+use crate::policy_runs::schedule_handoff::ServerUrl;
 use crate::policy_runs::schedule_roster::{OverriddenPeople, ScheduleChangeTellerRelay};
 use crate::state::DomainError;
 use async_trait::async_trait;
@@ -274,14 +275,10 @@ impl UserOverrideHooks {
             self.encryption_secret.clone(),
             self.previous_encryption_secret.clone(),
         );
-        let host = self
-            .dashboard_url
-            .as_str()
-            .trim_end_matches("/dashboard")
-            .to_string();
+        let server = ServerUrl::from(&self.dashboard_url);
         for (project, people) in &by_project {
             teller
-                .tell_overrides(&store, &host, *project, people, Utc::now())
+                .tell_overrides(&store, &server, *project, people, Utc::now())
                 .await;
         }
     }

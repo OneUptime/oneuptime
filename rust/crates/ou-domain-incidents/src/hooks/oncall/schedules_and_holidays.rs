@@ -1,5 +1,6 @@
 use super::*;
 use crate::policy_runs::policy_notices;
+use crate::policy_runs::schedule_handoff::ServerUrl;
 
 // ============================================================================
 // ScheduleHooks (`OnCallDutyPolicySchedule`): firstLayerUsers (#14414 F1) &
@@ -1185,7 +1186,7 @@ impl EscalationRuleTargetHooks {
             teller
                 .tell(
                     &store,
-                    self.dashboard_url.as_str(),
+                    &ServerUrl::from(&self.dashboard_url),
                     project_id,
                     schedule_id,
                     &[],
@@ -1210,7 +1211,12 @@ impl EscalationRuleTargetHooks {
         let now = Utc::now();
         if let Some(teller) = self.teller.get() {
             teller
-                .refresh_rosters(&store, self.dashboard_url.as_str(), schedule_ids, now)
+                .refresh_rosters(
+                    &store,
+                    &ServerUrl::from(&self.dashboard_url),
+                    schedule_ids,
+                    now,
+                )
                 .await;
             return;
         }

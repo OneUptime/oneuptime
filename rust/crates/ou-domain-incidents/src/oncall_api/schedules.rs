@@ -1,6 +1,7 @@
 //! `OnCallDutyPolicyScheduleAPI` (`layers` & `save-layers` with 409 Conflict).
 
 use super::*;
+use crate::policy_runs::schedule_handoff::ServerUrl;
 
 // ============================================================================
 // 2. OnCallDutyPolicyScheduleAPI (`layers` & `save-layers` w/ 409 Conflict)
@@ -383,11 +384,11 @@ pub(super) async fn run_after_save_schedule_layers(
         Uuid::parse_str(schedule_id),
     ) {
         (Some(teller), Ok(project_uuid), Ok(schedule_uuid)) => {
-            let public_base_url = state.public_base_url().unwrap_or_default();
+            let server = ServerUrl::new(&state.public_base_url().unwrap_or_default());
             teller
                 .tell(
                     state.oncall_store.as_ref(),
-                    &public_base_url,
+                    &server,
                     project_uuid,
                     schedule_uuid,
                     &named,
