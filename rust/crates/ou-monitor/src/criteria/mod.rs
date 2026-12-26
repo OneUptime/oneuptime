@@ -154,6 +154,7 @@ pub struct PerSeriesMatch {
     /// to be something else: PromQL's `resource_host_name` is `resource.host.name` there.
     pub attributes: Option<Map<String, Value>>,
     pub context: Option<Map<String, Value>>,
+    /// What was found for it, and the window judged: its alert and its incident open with that.
     pub root_cause: String,
     /// Which conditions of the criteria it met, in their order.
     pub(crate) conditions_met: Vec<bool>,
@@ -211,13 +212,13 @@ impl StepVerdict {
     /// spans are found where the check found them.
     pub(crate) fn name_window(&mut self, window: &str) {
         let first = self.first_met.iter_mut().chain(&mut self.status_met);
-        let of_criteria = first.chain(&mut self.met).map(|met| &mut met.root_cause);
-        let of_series = self
-            .series_matches
-            .iter_mut()
-            .map(|series| &mut series.root_cause);
-        for root_cause in of_criteria.chain(of_series) {
-            root_cause.push_str(&format!("\n**Window Judged**: {window}\n"));
+        for met in first.chain(&mut self.met) {
+            let said = format!("\n**Window Judged**: {window}\n");
+            met.root_cause.push_str(&said);
+        }
+        for series in &mut self.series_matches {
+            let said = format!("\n\n**Window Judged**: {window}");
+            series.root_cause.push_str(&said);
         }
     }
 }
@@ -1588,10 +1589,14 @@ mod wave4_criteria_tests {
             hits[0].labels.get("interfaceName").and_then(Value::as_str),
             Some("eth1")
         );
+        assert_eq!(
+            hits[0].root_cause,
+            "All filters met.\n- 1 interface(s) down: eth1."
+        );
+        let of_status = verdict.first_met.ok_or("a criteria")?.root_cause;
         assert!(
-            hits[0].root_cause.contains("core-sw-01"),
-            "rootCause should include rich network device context: {}",
-            hits[0].root_cause
+            of_status.contains("core-sw-01"),
+            "rootCause should include rich network device context: {of_status}"
         );
         Ok(())
     }

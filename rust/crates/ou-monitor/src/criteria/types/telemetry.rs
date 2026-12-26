@@ -608,10 +608,14 @@ fn monitor_freshness(
         newest_data_point_ms: compared
             .newest_ms()
             .filter(|_| monitor_type == monitor_type::METRICS),
-        arrival: array_at(response, "metricResultArrivals")
-            .get(slot)
-            .and_then(|arrival| serde_json::from_value(arrival.clone()).ok()),
+        arrival: arrival_at(response, slot),
     }
+}
+
+/// When the data of a query or formula arrived, when the worker read it.
+fn arrival_at(response: &Value, slot: usize) -> Option<MetricSeriesArrival> {
+    let arrival = array_at(response, "metricResultArrivals").get(slot)?;
+    serde_json::from_value(arrival.clone()).ok()
 }
 
 /// The given percentile of the values, between the two closest ranks. One that is not between 0
@@ -731,6 +735,24 @@ impl<T: Into<EvaluationText>> From<Option<T>> for MetricOutcome {
 /// Data that arrives this late, or a data point late if that is more, is said to be late
 /// (`NOTABLE_DATA_LAG_MS`).
 const NOTABLE_LAG_MS: f64 = 120_000.0;
+
+/// How late the data of a series arrives, when it is said to be late
+/// (`MetricWindowCoverage.isNotableLag`).
+fn notable_lag(window: ReadWindow, arrival: MetricSeriesArrival) -> Option<f64> {
+    let notable = NOTABLE_LAG_MS.max(window.data_point_ms as f64);
+    (arrival.lag_ms >= notable).then_some(arrival.lag_ms)
+}
+
+/// How late the data arrives that `filter` is judged on in one series, when the filter asks how
+/// fresh it is and it is late.
+pub(crate) fn lag_of_series(response: &Value, filter: &Map<String, Value>) -> Option<f64> {
+    let window = read_window(response).filter(|_| judges_freshness(filter))?;
+    let alias = option_text(filter.get("metricMonitorOptions"), "metricAlias");
+    let slot = resolve_metric_alias_meta(response, alias)
+        .index
+        .unwrap_or(0);
+    notable_lag(window, arrival_at(response, slot)?)
+}
 
 pub(super) fn judge_metric_filter(
     monitor_type: &str,
@@ -911,14 +933,12 @@ fn judge_metric_points(
         if let Some(wait) = wait.filter(is_waited_for) {
             let range = window.end_ms - window.start_ms;
             let length = window.end_ms - window.complete_from_ms;
-            let is_late = |lag: &f64| *lag >= NOTABLE_LAG_MS.max(window.data_point_ms as f64);
             let awaited = AwaitedWindow {
                 length,
                 cut_from: (length < range).then_some(range),
                 lag: freshness
                     .arrival
-                    .map(|arrival| arrival.lag_ms)
-                    .filter(is_late),
+                    .and_then(|arrival| notable_lag(window, arrival)),
             };
             let covered_ms = wait.covered_ms;
             return MetricOutcome::NotYet {
