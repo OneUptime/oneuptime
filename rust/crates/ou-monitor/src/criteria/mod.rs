@@ -1504,7 +1504,8 @@ use left_open::leave_open_what_was_not_read;
 use over_time::*;
 use per_series::*;
 pub(crate) use per_series::{
-    counts_missing_series_as_zero, sets_a_problem_status, RESOURCE_STILL_REPORTS, SILENT_SERIES,
+    counts_missing_series_as_zero, sets_a_problem_status, HAS_MORE_RESOURCES,
+    RESOURCE_STILL_REPORTS, SILENT_SERIES,
 };
 use silence::{judge_whether_server_reports, EMAILS, REQUESTS};
 

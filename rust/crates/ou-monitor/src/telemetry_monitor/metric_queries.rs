@@ -8,7 +8,8 @@ use super::*;
 use crate::anomaly::metric_history::HistoryQuery;
 use crate::anomaly::payload::{add_baselines, METRIC_BASELINES};
 use crate::criteria::{
-    counts_missing_series_as_zero, NotJudged, RESOURCE_STILL_REPORTS, SILENT_SERIES,
+    counts_missing_series_as_zero, NotJudged, HAS_MORE_RESOURCES, RESOURCE_STILL_REPORTS,
+    SILENT_SERIES,
 };
 use crate::criteria_types::{is_infrastructure_monitor_type, monitor_type};
 use crate::evaluator::EvaluationError;
@@ -584,12 +585,15 @@ impl TelemetryMonitorEvaluator {
         let only_some = specs.iter().any(MetricQuerySpec::has_own_attributes);
         let watched = first_scope.absence_kind.as_ref();
         let mut silent_series = Vec::new();
+        let mut has_more_resources = false;
         if let Some(expected) = ExpectedSeries::of_step(mtype, step, watched, &group_by, only_some)
             .filter(|expected| complete_from_ms.is_none() || !expected.needs_the_whole_window())
         {
             let reporting = series_breakdown.iter().filter_map(labels_of_entry);
             let missing = expected.missing_among(reporting, &self.pool, project_id, now);
-            silent_series = grouped.without_data(&missing.await?);
+            let missing = missing.await?;
+            silent_series = grouped.without_data(&missing.labels);
+            has_more_resources = missing.has_more;
         }
 
         let mut payload = json!({
@@ -618,6 +622,9 @@ impl TelemetryMonitorEvaluator {
             }
             if let Some(vc) = view_config {
                 obj.insert("metricViewConfig".to_string(), vc.clone());
+            }
+            if has_more_resources {
+                obj.insert(HAS_MORE_RESOURCES.to_string(), json!(true));
             }
             if is_grouped {
                 if depends_on_heartbeat(mtype, step, &named_series, &series_breakdown) {

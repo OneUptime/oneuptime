@@ -40,7 +40,7 @@ use series_gone::NO_SERIES_MET_IT;
 pub(crate) use series_gone::{
     counts_missing_series_as_zero, RESOURCE_STILL_REPORTS, SILENT_SERIES,
 };
-pub(crate) use silent::{series_found, SeriesFound};
+pub(crate) use silent::{series_found, SeriesFound, HAS_MORE_RESOURCES};
 pub(crate) use standing::{standing_of_each_series, SeriesStanding};
 
 /// How many series a check's evaluation keeps for its monitor's Series card, beside the number
