@@ -6,6 +6,7 @@
 //! thread, and a fix with its reads, its approval and its undo.
 
 use chrono::{DateTime, Duration, Utc};
+use ou_model_hooks::resource_ai_access::readiness;
 use ou_model_hooks::runner::{is_kubernetes_agent_runner_of, reports_to_be_in};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -65,8 +66,9 @@ impl ClusterExecutorSummary {
         Some(titles.join("; "))
     }
 
-    /// What keeps it from running a command in the cluster `cluster` now. The titles, which
-    /// everybody reads who may read an incident of the cluster, do not name the Runner.
+    /// What keeps it from running a command in the cluster `cluster` now, in the words of the
+    /// cluster's AI agent page. The titles, which everybody reads who may read an incident of the
+    /// cluster, do not name the Runner.
     pub(crate) fn gaps(&self, cluster: &str) -> Vec<AiAccessGap> {
         let name = &self.name;
         let gap = |code, title: &str, description: String, next_step: String| AiAccessGap {
@@ -77,19 +79,20 @@ impl ClusterExecutorSummary {
             blocks: GapBlocks::Both,
         };
         let mut gaps = Vec::new();
+        let last = readiness::last_report(self.last_alive_at);
         if !self.is_online && !self.is_legacy_runner {
             gaps.push(gap(
-                "runner_offline",
-                &format!("{name} is disconnected"),
-                format!("The {name} for cluster \"{cluster}\" is not connected right now."),
-                format!("Check the agent pod in your cluster or reconnect it on {CLUSTER_AI_AGENT_PAGE}."),
+                readiness::AGENT_OFFLINE,
+                &format!("The {name} is offline"),
+                format!("The {name} last reported in at {last}."),
+                format!("Check the agent's pod: it must be able to reach your OneUptime URL. The command that shows its logs is on {CLUSTER_AI_AGENT_PAGE}."),
             ));
         }
         if !self.is_online && self.is_legacy_runner {
             gaps.push(gap(
                 "runner_offline",
                 "The previous in-cluster Runner is offline",
-                format!("Runner \"{name}\" of cluster \"{cluster}\" is not connected right now."),
+                format!("Runner \"{name}\" last reported in at {last}."),
                 REPLACE_THE_RUNNER.to_string(),
             ));
         }
@@ -112,8 +115,9 @@ impl ClusterExecutorSummary {
         gaps
     }
 
-    /// That it says it changes nothing in the cluster `cluster`, where it does.
-    pub(crate) fn read_only_gap(&self, cluster: &str) -> Option<AiAccessGap> {
+    /// That it says it changes nothing in its cluster, where it does. One that has not reported
+    /// what it may do is not taken for one that may only read.
+    pub(crate) fn read_only_gap(&self) -> Option<AiAccessGap> {
         self.posture
             .as_ref()
             .filter(|posture| !posture.allow_writes)?;
@@ -126,13 +130,13 @@ impl ClusterExecutorSummary {
         } else {
             let name = &self.name;
             (
-                format!("{name} is read-only"),
-                format!("The {name} for cluster \"{cluster}\" does not allow write commands, so OneUptime AI cannot apply fixes."),
-                format!("Enable fixes on the Kubernetes agent chart on {CLUSTER_AI_AGENT_PAGE}."),
+                format!("The {name} is read-only"),
+                format!("The {name} was installed without write access, so it cannot apply fixes."),
+                format!("Upgrade the Kubernetes agent chart with --set aiAgent.fixes=ask-for-approval (or automatic, or bypass-approval); the complete command is on {CLUSTER_AI_AGENT_PAGE}."),
             )
         };
         Some(AiAccessGap {
-            code: "runner_read_only",
+            code: "remediation_write_access_missing",
             title,
             description,
             next_step,

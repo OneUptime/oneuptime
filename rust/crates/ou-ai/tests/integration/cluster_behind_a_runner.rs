@@ -236,14 +236,14 @@ async fn a_runner_that_cannot_serve_the_cluster_is_sent_nothing_and_the_model_is
             but: "version = version",
             name: "kubernetes-agent/prod",
             host: of("staging"),
-            why: "Kubernetes AI agent is not installed",
+            why: "The Kubernetes AI agent is not connected",
             refusal: not_its_own,
         },
         NotServed {
             but: "version = version",
             name: "kubernetes-agent/staging",
             host: of("staging"),
-            why: "Kubernetes AI agent is not installed",
+            why: "The Kubernetes AI agent is not connected",
             refusal: not_its_own,
         },
         // It is in none.
@@ -251,7 +251,7 @@ async fn a_runner_that_cannot_serve_the_cluster_is_sent_nothing_and_the_model_is
             but: "version = version",
             name: "deploys",
             host: json!({}),
-            why: "Kubernetes AI agent is not installed",
+            why: "The Kubernetes AI agent is not connected",
             refusal: not_its_own,
         },
     ] {

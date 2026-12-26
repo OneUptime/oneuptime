@@ -26,6 +26,17 @@ fn make_subject<'p>(pool: &'p PgPool, project_id: Uuid, incident_id: Uuid) -> Su
     }
 }
 
+/// What the incident's feed says last.
+async fn last_told(pool: &PgPool, incident_id: Uuid) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed" WHERE "incidentId" = $1
+            ORDER BY "postedAt" DESC, "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(incident_id)
+    .fetch_one(pool)
+    .await
+}
+
 #[tokio::test]
 async fn remediation_lanes_cover_cluster_and_resource_runs_breakers_holds_and_policy_denial(
 ) -> TestResult {
@@ -126,57 +137,36 @@ async fn remediation_lanes_cover_cluster_and_resource_runs_breakers_holds_and_po
     let mut subj = make_subject(&pool, project_id, inc_id);
 
     // 1. No linked clusters/resources -> ClusterNoneLinked & ResourceNoneLinked
-    assert_eq!(
-        subj.apply_cluster_level_remediation(&HashSet::new(), false, None, None)
-            .await?,
-        0
-    );
-    assert_eq!(
-        subj.apply_resource_level_remediation(&HashSet::new(), false, None, None)
-            .await?,
-        0
-    );
+    let no_rounds = HashSet::new();
+    let started = subj.apply_cluster_level_remediation(&no_rounds, false, None, None);
+    assert_eq!(started.await, 0);
+    let started = subj.apply_resource_level_remediation(false, false, None, None);
+    assert_eq!(started.await, 0);
 
     // 2. The first round runs on its own; a second one asks where an AI rule does.
-    let (started_c1, code_c1) = subj
-        .start_round((&cluster_status).into(), 1, None, None)
-        .await?;
-    assert!(started_c1);
-    assert_eq!(code_c1, "ClusterRoundStarted");
+    let automatic: [Target<'_>; 2] = [(&cluster_status).into(), (&resource_status).into()];
+    for target in automatic {
+        let round = subj.start_round(target, 1, None, None).await?;
+        assert_eq!(round, Round::Started);
+    }
+    for target in [Target::from(&bypass_cluster), (&bypass_resource).into()] {
+        let round = subj.start_round(target, 2, Some("rule asks"), None).await?;
+        assert_eq!(round, Round::StartedAsking);
+    }
 
-    let (started_c2, code_c2) = subj
-        .start_round((&bypass_cluster).into(), 2, Some("rule asks"), None)
-        .await?;
-    assert!(started_c2);
-    assert_eq!(code_c2, "ClusterRoundStartedAsks");
-
-    let (started_r1, code_r1) = subj
-        .start_round((&resource_status).into(), 1, None, None)
-        .await?;
-    assert!(started_r1);
-    assert_eq!(code_r1, "ResourceRoundStarted");
-
-    let (started_r2, code_r2) = subj
-        .start_round((&bypass_resource).into(), 2, Some("rule asks"), None)
-        .await?;
-    assert!(started_r2);
-    assert_eq!(code_r2, "ResourceRoundStartedAsks");
-
-    // 3. Hold by another incident -> downgraded to ClusterRoundStartedByHold & ResourceRoundStartedByHold
+    // 3. A round of another incident is at work there: this one's asks.
     let mut other_subj = make_subject(&pool, project_id, other_inc_id);
-    let (started_ch, code_ch) = other_subj
-        .start_round((&cluster_status).into(), 1, None, None)
-        .await?;
-    assert!(started_ch);
-    assert_eq!(code_ch, "ClusterRoundStartedByHold");
+    for target in automatic {
+        let round = other_subj.start_round(target, 1, None, None).await?;
+        assert_eq!(round, Round::StartedAsking);
+        let told = last_told(&pool, other_inc_id).await?;
+        assert!(
+            told.contains("asks first because another OneUptime AI round on this "),
+            "{told}"
+        );
+    }
 
-    let (started_rh, code_rh) = other_subj
-        .start_round((&resource_status).into(), 1, None, None)
-        .await?;
-    assert!(started_rh);
-    assert_eq!(code_rh, "ResourceRoundStartedByHold");
-
-    // 4. Trip hourly cluster & resource breakers -> downgraded to *ByBreaker!
+    // 4. As many as may run on their own in an hour did: the next one asks.
     for _ in 0..=MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR {
         sqlx::query(
             r#"INSERT INTO "AutoRemediationSuggestion" (
@@ -205,33 +195,21 @@ async fn remediation_lanes_cover_cluster_and_resource_runs_breakers_holds_and_po
         .execute(&pool)
         .await?;
     }
-    let (started_cb, code_cb) = subj
-        .start_round((&cluster_status).into(), 1, None, None)
-        .await?;
-    assert!(started_cb);
-    assert_eq!(code_cb, "ClusterRoundStartedByBreaker");
-
-    let (started_rb, code_rb) = subj
-        .start_round((&resource_status).into(), 1, None, None)
-        .await?;
-    assert!(started_rb);
-    assert_eq!(code_rb, "ResourceRoundStartedByBreaker");
+    for target in automatic {
+        let round = subj.start_round(target, 1, None, None).await?;
+        assert_eq!(round, Round::StartedAsking);
+        let told = last_told(&pool, inc_id).await?;
+        assert!(told.contains(" already had "), "{told}");
+    }
 
     // 5. Policy gateway fail-closed (drop ScheduledMaintenance so live context fails -> policy denies!)
     sqlx::query(r#"DROP TABLE "ScheduledMaintenance" CASCADE"#)
         .execute(&pool)
         .await?;
-    let (denied_c, code_dc) = subj
-        .start_round((&cluster_status).into(), 1, None, None)
-        .await?;
-    assert!(!denied_c);
-    assert_eq!(code_dc, "ClusterRoundNotStarted");
-
-    let (denied_r, code_dr) = subj
-        .start_round((&resource_status).into(), 1, None, None)
-        .await?;
-    assert!(!denied_r);
-    assert_eq!(code_dr, "ResourceRoundNotStarted");
+    for target in automatic {
+        let round = subj.start_round(target, 1, None, None).await?;
+        assert_eq!(round, Round::NotStarted);
+    }
 
     Ok(())
 }

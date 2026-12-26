@@ -302,7 +302,7 @@ async fn cluster_round_proposes_and_executes_with_real_agent_and_two_approvals_g
         evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
     assert_eq!(
         reasons(&decided.entries),
-        ["ClusterRoundStarted", "ResourceNoneLinked"]
+        ["ClusterRoundStarted", "ResourceSkippedForClusterRound"]
     );
     let fix_id = world.only_fix().await?;
     let fix = world.fix(fix_id).await?;
@@ -391,7 +391,7 @@ async fn cluster_round_proposes_and_executes_with_real_agent_and_two_approvals_g
     let decided2 = evaluate_rules_for_incident(&world.pool, world.project_id, inc2).await?;
     assert_eq!(
         reasons(&decided2.entries),
-        ["ClusterRoundStarted", "ResourceNoneLinked"]
+        ["ClusterRoundStarted", "ResourceSkippedForClusterRound"]
     );
     let fix2_id = decided2.suggestion_ids[0];
     let run2_id = world.run_of(fix2_id).await?;
