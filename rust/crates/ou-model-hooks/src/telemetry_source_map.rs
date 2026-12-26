@@ -20,10 +20,12 @@ use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks,
     OnCreate, OnDelete, OnFind, PgRow,
 };
+use ou_runtime::faults::blocking;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Hard size limit per source map matching Node's `MAX_SOURCE_MAP_SIZE_IN_BYTES`
@@ -107,7 +109,7 @@ impl TelemetrySourceMapHooks {
 
 #[derive(Debug, Clone)]
 struct SourceMapCreateCarry {
-    content: String,
+    content: Arc<String>,
     project_id: String,
     service_id: String,
     content_hash: String,
@@ -173,6 +175,17 @@ pub fn inflate_source_map_brotli(
     String::from_utf8(out).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
+/// Does `work` with the text of a source map on a thread that it may block: a map of 50 MB takes
+/// more than half a second to compress, and the server answers others meanwhile.
+pub async fn with_source_map<T: Send + 'static>(
+    content: &Arc<String>,
+    work: impl FnOnce(&str) -> T + Send + 'static,
+) -> Result<T, io::Error> {
+    let content = Arc::clone(content);
+    let done = blocking(move || work(&content)).await;
+    done.map_err(io::Error::other)
+}
+
 /// Validates Source Map v3 JSON structure: must be a JSON object with `version == 3` and
 /// either a string `mappings` field or an array `sections` field (indexed source map).
 fn validate_source_map_v3(content: &str) -> Result<(), DbError> {
@@ -230,7 +243,12 @@ impl ModelHooks for TelemetrySourceMapHooks {
             )));
         }
 
-        validate_source_map_v3(&content)?;
+        let content = Arc::new(content);
+        let unread =
+            |e: io::Error| DbError::Database(format!("Failed to read source map content: {e}"));
+        with_source_map(&content, validate_source_map_v3)
+            .await
+            .map_err(unread)??;
 
         let Some(bundle_path) = create_by
             .data
@@ -325,7 +343,9 @@ impl ModelHooks for TelemetrySourceMapHooks {
             }
         }
 
-        let content_hash = sha256_hex(content.as_bytes());
+        let content_hash = with_source_map(&content, |text| sha256_hex(text.as_bytes()))
+            .await
+            .map_err(unread)?;
         let size_in_bytes = i32::try_from(byte_len).map_err(|_| {
             DbError::BadData("Source map size exceeds supported integer bounds.".to_string())
         })?;
@@ -368,9 +388,12 @@ impl ModelHooks for TelemetrySourceMapHooks {
 
         if let Some(pool) = self.postgres.as_ref() {
             let store_result: Result<(), DbError> = async {
-                let compressed = compress_source_map_brotli(&carry.content).map_err(|e| {
-                    DbError::Database(format!("Failed to compress source map content: {e}"))
-                })?;
+                let compressed = with_source_map(&carry.content, compress_source_map_brotli)
+                    .await
+                    .and_then(|compressed| compressed)
+                    .map_err(|e| {
+                        DbError::Database(format!("Failed to compress source map content: {e}"))
+                    })?;
                 sqlx::query(
                     r#"
                     INSERT INTO "TelemetrySourceMapContent"
@@ -416,7 +439,8 @@ impl ModelHooks for TelemetrySourceMapHooks {
             }
         }
 
-        created.insert("content".to_string(), Value::String(carry.content));
+        let content = Arc::unwrap_or_clone(carry.content);
+        created.insert("content".to_string(), Value::String(content));
         Ok(created)
     }
 
@@ -511,12 +535,16 @@ impl ModelHooks for TelemetrySourceMapHooks {
 
                             if let Some((compressed, size_in_bytes)) = loaded {
                                 let size = usize::try_from(size_in_bytes).unwrap_or_default();
-                                let content = inflate_source_map_brotli(&compressed, size)
-                                    .map_err(|e| {
-                                        DbError::Database(format!(
-                                            "Failed to decompress source map content: {e}"
-                                        ))
-                                    })?;
+                                let content =
+                                    blocking(move || inflate_source_map_brotli(&compressed, size))
+                                        .await
+                                        .map_err(io::Error::other)
+                                        .and_then(|content| content)
+                                        .map_err(|e| {
+                                            DbError::Database(format!(
+                                                "Failed to decompress source map content: {e}"
+                                            ))
+                                        })?;
                                 row.insert("content".to_string(), Value::String(content));
                             }
                         }
