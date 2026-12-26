@@ -163,11 +163,11 @@ OneUptime svarar på varje leverans så som Firehose förväntar sig:
 | Svar | När | Vad Firehose gör |
 | --- | --- | --- |
 | `200` | Leveransen togs emot, eller den hade tagits emot tidigare | Går vidare |
-| `400` | Det är inte en Firehose-leverans som OneUptime kan läsa, till exempel en med fler än 10 000 poster | Skickar den igen i upp till en timme |
+| `400` | Det är inte en Firehose-leverans som OneUptime kan läsa, till exempel en vars innehåll inte är Firehoses JSON | Skickar den igen i upp till en timme |
 | `401` | Nyckeln är inte en av anslutningens nycklar | Skickar den igen i upp till en timme |
 | `402` | Projektet kan inte debiteras för telemetri | Skickar den igen i upp till en timme |
 | `403` | Anslutningen är avstängd, eller projektet kan inte ta emot telemetri | Skickar den igen i upp till en timme |
-| `413` | Begäran är större än 4 MiB, eller blir uppackad större än 32 MiB | Sparar den i bucketen |
+| `413` | Begäran är större än 4 MiB, den blir uppackad större än 32 MiB, eller dess poster tar mer än 256 MiB minne | Sparar den i bucketen |
 | `429` | Anslutningens strömmar skickade fler än 600 leveranser på en minut, eller så lagrar OneUptime fortfarande telemetri som skickades tidigare | Skickar den igen senare |
 
 ## Felsökning
