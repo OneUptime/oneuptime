@@ -22,7 +22,6 @@ use ou_db_pg::{
 use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
-    UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind,
