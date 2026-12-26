@@ -14,6 +14,7 @@
 //! `SecurityPlaybooks:RunPlaybook`.
 
 use crate::data_security::ai::instruction_like::find_instruction_like_phrase;
+use crate::security_case_ai_look;
 use crate::security_case_notifications::{ai_hold_ended_job, is_setup_test_grouping_key};
 use crate::security_case_values::{CaseValues, CLOSED_STATUS, CONTAINED_STATUS};
 use crate::security_data_hooks::common::{enqueue, worker_job};
@@ -23,6 +24,7 @@ use crate::security_data_hooks::security_case_feed::{
 use crate::security_signals::entities::{read_security_entities, SecurityEntity};
 use chrono::{DateTime, Duration, Timelike, Utc};
 use ou_config::EnvSource;
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::{ProductKey, ServerProductsSource};
 use ou_db_pg::PgService;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -1329,7 +1331,7 @@ pub async fn on_case_changed(
         return;
     }
     if is_priority_raised || is_status_changed {
-        if let Err(error) = review(pool, service, project_id, case_id, now).await {
+        if let Err(error) = review(pool, service, None, project_id, case_id, now).await {
             tracing::error!(
                 %project_id,
                 %case_id,
@@ -1344,6 +1346,7 @@ pub async fn on_case_changed(
 pub async fn review(
     pool: &PgPool,
     service: &PgService,
+    clickhouse: Option<&ClickHouseClient>,
     project_id: Uuid,
     case_id: Uuid,
     now: DateTime<Utc>,
@@ -1363,6 +1366,7 @@ pub async fn review(
     let Some(row) = row else {
         return Ok(None);
     };
+    let hold_until: Option<DateTime<Utc>> = row.try_get("aiHoldUntil").ok().flatten();
     let outcome_str: Option<String> = row.try_get("aiHoldOutcome").ok().flatten();
     if outcome_str.as_deref() != Some(AiHoldOutcome::Holding.as_str()) {
         return Ok(None);
@@ -1377,6 +1381,26 @@ pub async fn review(
     let stage = values
         .status_stage(status_id)
         .unwrap_or(crate::security_case_values::NEW_STATUS);
+    // Read only for a case that is Contained: whether every step that contains it held.
+    let mut is_containment_verified = false;
+    if stage == CONTAINED_STATUS {
+        // Its plan is worked out from the case's events, which the review of every minute has.
+        let Some(clickhouse) = clickhouse else {
+            return Ok(None);
+        };
+        let verified = security_case_ai_look::is_containment_verified(
+            pool, service, clickhouse, project_id, case_id, &values, now,
+        );
+        is_containment_verified = match Box::pin(verified).await {
+            Ok(is_verified) => is_verified,
+            // It is read again in a minute, until the hold's time is over: then people are told.
+            Err(error) if hold_until.is_some_and(|until| now < until) => return Err(error),
+            Err(error) => {
+                tracing::error!(%case_id, %error, "SecurityCaseAiHold: could not read whether the case is contained; people are told");
+                false
+            }
+        };
+    }
 
     let triage = sqlx::query(
         r#"SELECT "status", "completedAt", "updatedAt"
@@ -1428,19 +1452,13 @@ pub async fn review(
             .ok()
             .flatten()
             .unwrap_or(now),
-        hold_until: row
-            .try_get::<Option<DateTime<Utc>>, _>("aiHoldUntil")
-            .ok()
-            .flatten(),
+        hold_until,
         is_still_on: settings.is_on && settings.is_working_cases,
         is_product_off,
         is_still_below_threshold: values
             .is_below_ai_hold_threshold(priority_id, settings.picked_priority_id),
         stage,
-        // Until Response Plan step checks (#14511) are ported, containment is not unverifiedly
-        // marked resolved without checks: matches Node's default `isContainmentVerified = false`
-        // when no verified containing steps exist.
-        is_containment_verified: false,
+        is_containment_verified,
         ai_verdict: row.try_get("aiVerdict").ok().flatten(),
         triage_status,
         triage_settled_at,
@@ -1471,6 +1489,7 @@ pub async fn review(
 pub async fn review_holds(
     pool: &PgPool,
     service: &PgService,
+    clickhouse: Option<&ClickHouseClient>,
     now: DateTime<Utc>,
 ) -> Result<u64, String> {
     let rows = sqlx::query(
@@ -1495,7 +1514,7 @@ pub async fn review_holds(
         let Ok(project_id) = row.try_get::<Uuid, _>("projectId") else {
             continue;
         };
-        match review(pool, service, project_id, case_id, now).await {
+        match review(pool, service, clickhouse, project_id, case_id, now).await {
             Ok(Some(_)) => ended += 1,
             Ok(None) => {}
             Err(error) => {

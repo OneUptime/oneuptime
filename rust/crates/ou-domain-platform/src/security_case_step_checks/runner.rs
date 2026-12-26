@@ -2,31 +2,27 @@
 //! (`SecurityCaseStepCheckRunner.ts`, `SecurityCaseStepChecks.ts`,
 //! `SecurityCaseResponseNudge.ts`).
 
-use crate::security_case_context::matches::build_case_matches;
+use crate::security_case_ai_response::nudge_ai_look_now;
 use crate::security_case_notifications::{is_setup_test_grouping_key, step_regressed_job};
+use crate::security_case_step_checks::case_plan::{CaseRecord, PlanFacts, StepCheckRow};
 use crate::security_case_step_checks::checks::{get_step_check, get_step_checks};
 use crate::security_case_step_checks::evidence::{LiveEvidenceDeps, LiveStepCheckEvidence};
 use crate::security_case_step_checks::response_plan::{
-    build_response_plan, get_step_value, is_security_case_ai_response_active,
-    is_security_case_taken, read_playbook_runs, ResponsePlanAiInput, ResponsePlanInput,
-    ResponsePlaybook, ResponseStep, ResponseStepCheck, ResponseTask, SecurityCaseStage,
+    build_response_plan, get_step_value, is_security_case_ai_response_active, ResponseStep,
+    ResponseStepCheck, ResponseTask, SecurityCaseStage,
 };
 use crate::security_case_step_checks::types::{
-    get_case_next_step_check_at, read_step_check_evidence, settle_step_check,
-    word_step_check_sentence_english_utc, SecurityCaseStepCheckEvidence,
-    SecurityCaseStepCheckState, SettledStepCheck, StepCheck, StepCheckCase, StepCheckContext,
+    get_case_next_step_check_at, settle_step_check, word_step_check_sentence_english_utc,
+    SecurityCaseStepCheckEvidence, SettledStepCheck, StepCheck, StepCheckCase, StepCheckContext,
     StepCheckEvidence, StepCheckResult, StepCheckTarget,
 };
-use crate::security_case_values::{
-    CaseValues, ACKNOWLEDGED_STATUS, CLOSED_STATUS, CONTAINED_STATUS,
-};
+use crate::security_case_values::CaseValues;
 use crate::security_data_hooks::common::{date_text, enqueue, table};
 use crate::security_data_hooks::security_case::CONTAINED_BY_CHECKS_KEY;
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
 use crate::security_detection::job_uuid;
-use crate::security_signals::entities::read_security_entities;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_config::should_block_private_addresses;
@@ -40,7 +36,7 @@ use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -62,8 +58,6 @@ pub const SECURITY_CASE_STEP_CHECK_IDLE_MINUTES: i64 = 30;
 /// Sweep time budget in milliseconds (`SECURITY_CASE_STEP_CHECK_RUN_BUDGET_MS`).
 pub const SECURITY_CASE_STEP_CHECK_RUN_BUDGET_MS: u128 = 3 * 60 * 1000;
 
-/// Active AI response states that receive nudges (`SECURITY_CASE_AI_ACTIVE_RESPONSE_STATES`).
-const AI_ACTIVE_RESPONSE_STATES: [&str; 2] = ["Working", "WaitingForPeople"];
 /// Timeline event type for step check regressions (`SecurityCaseFeedEventType.StepCheck`).
 const FEED_EVENT_STEP_CHECK: &str = "StepCheck";
 
@@ -76,41 +70,10 @@ pub struct StepCheckRunOutcome {
     pub checked_step_keys: Vec<String>,
     /// Step keys that newly regressed in this run.
     pub regressed_step_keys: Vec<String>,
+    /// Whether a check says something it did not say before.
+    pub has_news: bool,
     /// True when this run moved the case to `Contained`.
     pub is_contained: bool,
-}
-
-#[derive(Debug, Clone)]
-struct CaseRecord {
-    id: Uuid,
-    project_id: Uuid,
-    grouping_key: String,
-    status_id: Option<Uuid>,
-    entities: Option<Value>,
-    mitre_tactics: Vec<String>,
-    mitre_techniques: Vec<String>,
-    assigned_to_user_id: Option<Uuid>,
-    incident_id: Option<Uuid>,
-    ai_suggested_playbook_id: Option<Uuid>,
-    ai_triage_report: Option<String>,
-    created_at: DateTime<Utc>,
-    first_detected_at: Option<DateTime<Utc>>,
-    last_detected_at: Option<DateTime<Utc>>,
-    closed_at: Option<DateTime<Utc>>,
-    next_step_check_at: Option<DateTime<Utc>>,
-    ai_response_state: Option<String>,
-    ai_took_case_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone)]
-struct ExistingStepCheckRow {
-    id: Uuid,
-    step_key: String,
-    state: String,
-    evidence: Option<Value>,
-    checked_at: Option<DateTime<Utc>>,
-    state_since: Option<DateTime<Utc>>,
-    next_check_at: Option<DateTime<Utc>>,
 }
 
 /// Optional factory overriding live evidence readers (used in unit/integration tests).
@@ -216,7 +179,12 @@ impl SecurityCaseStepCheckRunner {
         let mut checked = 0usize;
 
         for _batch in 0..SECURITY_CASE_STEP_CHECK_MAX_BATCHES {
-            let cases = load_due_cases(&self.evidence_deps.pool, now).await?;
+            let cases = CaseRecord::read_due(
+                &self.evidence_deps.pool,
+                now,
+                SECURITY_CASE_STEP_CHECK_BATCH_SIZE,
+            )
+            .await?;
             let fresh: Vec<CaseRecord> = cases
                 .iter()
                 .filter(|c| !seen.contains(&c.id))
@@ -258,7 +226,7 @@ impl SecurityCaseStepCheckRunner {
         now: DateTime<Utc>,
     ) -> Result<StepCheckRunOutcome, String> {
         let Some(case) =
-            load_one_case(&self.evidence_deps.pool, project_id, security_case_id).await?
+            CaseRecord::read(&self.evidence_deps.pool, project_id, security_case_id).await?
         else {
             return Ok(StepCheckRunOutcome::default());
         };
@@ -339,7 +307,7 @@ impl SecurityCaseStepCheckRunner {
             }
         };
 
-        let stage = stage_from_flag(values.status_stage(case.status_id));
+        let stage = case.stage(&values);
         if case.closed_at.is_some()
             || stage == SecurityCaseStage::Closed
             || is_setup_test_grouping_key(&case.grouping_key)
@@ -357,10 +325,10 @@ impl SecurityCaseStepCheckRunner {
 
         *next_step_check_at = Some(get_case_next_step_check_at(&next_check_ats, now));
 
-        if !outcome.checked_step_keys.is_empty()
+        if outcome.has_news
             && is_security_case_ai_response_active(case.ai_response_state.as_deref())
         {
-            nudge_ai_response(&self.evidence_deps.pool, case.project_id, case.id, now).await;
+            nudge_ai_look_now(&self.evidence_deps.pool, case.project_id, case.id, now).await;
         }
 
         Ok(outcome)
@@ -378,92 +346,23 @@ impl SecurityCaseStepCheckRunner {
         let service = &self.evidence_deps.service;
         let project_id = case.project_id;
         let case_id = case.id;
-        let mut root_props = InteractionProps::root();
-        root_props.tenant_id = Some(project_id.to_string());
-
-        let matches_fut = async {
-            match build_case_matches(
-                pool,
-                service,
-                self.evidence_deps.clickhouse.as_ref(),
-                project_id,
-                case_id,
-                &root_props,
-                now,
-            )
-            .await
-            {
-                Ok(m) => m,
-                Err(err) => {
-                    tracing::error!(
-                        case_id = %case_id,
-                        error = %err,
-                        "SecurityCaseStepCheckRunner: could not read the detections of case"
-                    );
-                    None
-                }
-            }
-        };
-
-        let (matches, playbooks, runs, tasks, rows) = tokio::join!(
-            matches_fut,
-            load_enabled_playbooks(pool, project_id),
-            load_playbook_runs(pool, project_id, case_id),
-            load_case_tasks(pool, project_id, case_id),
-            load_step_check_rows(pool, project_id, case_id),
+        let (matches, facts) = tokio::join!(
+            case.matches(pool, service, self.evidence_deps.clickhouse.as_ref(), now),
+            PlanFacts::read(pool, case, values),
         );
-
-        let playbooks = playbooks?;
-        let runs = runs?;
-        let tasks = tasks?;
-        let rows = rows?;
-
-        let response_checks: Vec<ResponseStepCheck> = rows
-            .iter()
-            .filter_map(|row| {
-                let step_key = row.step_key.trim();
-                let state = SecurityCaseStepCheckState::parse(&row.state)?;
-                let evidence = read_step_check_evidence(row.evidence.as_ref())?;
-                if step_key.is_empty() {
-                    return None;
-                }
-                Some(ResponseStepCheck {
-                    step_key: step_key.to_string(),
-                    state,
-                    evidence,
-                    checked_at: row.checked_at,
-                    state_since: row.state_since,
-                })
-            })
-            .collect();
-
-        let contained_status_id = values.contained_status();
-        let (ran_playbook_ids, playbook_run_states) = read_playbook_runs(&runs);
-        let entities = read_security_entities(case.entities.as_ref());
-
-        let plan_input = ResponsePlanInput {
-            entities: entities.clone(),
-            mitre_tactics: case.mitre_tactics.clone(),
-            mitre_techniques: case.mitre_techniques.clone(),
-            is_assigned: is_security_case_taken(
-                case.assigned_to_user_id,
-                case.ai_took_case_at,
-                case.ai_response_state.as_deref(),
-            ),
-            has_incident: case.incident_id.is_some(),
-            stage,
-            has_contained_status: contained_status_id.is_some(),
-            matches: matches.clone(),
-            playbooks,
-            ran_playbook_ids,
-            playbook_run_states,
-            tasks: tasks.clone(),
-            ai: Some(ResponsePlanAiInput {
-                suggested_playbook_id: case.ai_suggested_playbook_id.map(|id| id.to_string()),
-                report: case.ai_triage_report.clone(),
-            }),
-            checks: response_checks.clone(),
-        };
+        let matches = matches.unwrap_or_else(|error| {
+            tracing::error!(
+                %case_id,
+                %error,
+                "SecurityCaseStepCheckRunner: could not read the detections of case"
+            );
+            None
+        });
+        let PlanFacts {
+            check_rows: rows,
+            input: mut plan_input,
+        } = facts?;
+        plan_input.matches = matches.clone();
         let plan = build_response_plan(&plan_input);
         let step_case = StepCheckCase {
             project_id,
@@ -471,7 +370,7 @@ impl SecurityCaseStepCheckRunner {
             created_at: case.created_at,
             first_detected_at: case.first_detected_at,
             last_detected_at: case.last_detected_at,
-            entities,
+            entities: plan_input.entities.clone(),
             matches,
             plan: plan.clone(),
             has_incident: plan_input.has_incident,
@@ -488,15 +387,16 @@ impl SecurityCaseStepCheckRunner {
 
         let checks = self.checks_override.clone().unwrap_or_else(get_step_checks);
 
-        let rows_by_key: HashMap<&str, &ExistingStepCheckRow> =
+        let rows_by_key: HashMap<&str, &StepCheckRow> =
             rows.iter().map(|row| (row.step_key.trim(), row)).collect();
-        let checks_by_key: HashMap<String, ResponseStepCheck> = response_checks
+        let checks_by_key: HashMap<String, ResponseStepCheck> = plan_input
+            .checks
             .iter()
             .cloned()
             .map(|c| (c.step_key.clone(), c))
             .collect();
         let mut tasks_by_key: HashMap<String, ResponseTask> = HashMap::new();
-        for task in &tasks {
+        for task in &plan_input.tasks {
             if !tasks_by_key.contains_key(&task.response_step_key) || task.is_done {
                 tasks_by_key.insert(task.response_step_key.clone(), task.clone());
             }
@@ -558,6 +458,7 @@ impl SecurityCaseStepCheckRunner {
             }
 
             outcome.checked_step_keys.push(step.key.clone());
+            outcome.has_news |= is_news(target.previous.as_ref(), &settled);
             settled_by_key.insert(
                 step.key.clone(),
                 ResponseStepCheck {
@@ -585,7 +486,7 @@ impl SecurityCaseStepCheckRunner {
             && stage < SecurityCaseStage::Contained
             && is_marking_contained_on(pool, project_id).await?
         {
-            if let Some(contained_id) = contained_status_id {
+            if let Some(contained_id) = values.contained_status() {
                 let cases_table = table("SecurityCase").map_err(|e| e.to_string())?;
                 let mut data = Map::new();
                 data.insert(
@@ -616,7 +517,7 @@ impl SecurityCaseStepCheckRunner {
         project_id: Uuid,
         security_case_id: Uuid,
         step_key: &str,
-        existing: Option<&ExistingStepCheckRow>,
+        existing: Option<&StepCheckRow>,
         settled: &SettledStepCheck,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
@@ -763,51 +664,16 @@ impl SecurityCaseStepCheckRunner {
     }
 }
 
-/// Asks OneUptime AI to look at a case again immediately when it is actively working it
-/// (`SecurityCaseResponseNudge.lookNow`). Never fails the caller.
-pub async fn nudge_ai_response(
-    pool: &PgPool,
-    project_id: Uuid,
-    security_case_id: Uuid,
-    now: DateTime<Utc>,
-) {
-    for state in AI_ACTIVE_RESPONSE_STATES {
-        match sqlx::query(
-            r#"UPDATE "SecurityCase"
-               SET "aiNextLookAt" = $1
-               WHERE "_id" = $2
-                 AND "projectId" = $3
-                 AND "aiResponseState" = $4
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(now)
-        .bind(security_case_id)
-        .bind(project_id)
-        .bind(state)
-        .execute(pool)
-        .await
-        {
-            Ok(res) if res.rows_affected() > 0 => return,
-            Ok(_) => {}
-            Err(err) => {
-                tracing::error!(
-                    case_id = %security_case_id,
-                    error = %err,
-                    "SecurityCaseResponseNudge: could not ask OneUptime AI to look at case again"
-                );
-                return;
-            }
-        }
-    }
-}
-
-fn stage_from_flag(flag: Option<&'static str>) -> SecurityCaseStage {
-    match flag {
-        Some(ACKNOWLEDGED_STATUS) => SecurityCaseStage::Acknowledged,
-        Some(CONTAINED_STATUS) => SecurityCaseStage::Contained,
-        Some(CLOSED_STATUS) => SecurityCaseStage::Closed,
-        _ => SecurityCaseStage::New,
-    }
+/// Whether a step's check tells OneUptime AI, which works the case, something it did not know:
+/// what it does next hangs on the check's state and on what is known of an address. The same
+/// answer read again a few minutes later is no news.
+fn is_news(previous: Option<&ResponseStepCheck>, settled: &SettledStepCheck) -> bool {
+    previous.is_none_or(|previous| {
+        previous.state != settled.state
+            || ["reason", "isOwnAddress", "signedInUsers"]
+                .into_iter()
+                .any(|key| previous.evidence.data.get(key) != settled.evidence.data.get(key))
+    })
 }
 
 async fn is_marking_contained_on(pool: &PgPool, project_id: Uuid) -> Result<bool, String> {
@@ -844,287 +710,6 @@ async fn cas_case_next_step_check_at(
     .await
     .map_err(|e| format!("failed to CAS SecurityCase.nextStepCheckAt for {case_id}: {e}"))?;
     Ok(res.rows_affected() > 0)
-}
-
-const CASE_SELECT_SQL: &str = r#"SELECT "_id", "projectId", "groupingKey", "securityCaseStatusId",
-    "entities", "mitreTactics", "mitreTechniques", "assignedToUserId", "incidentId",
-    "aiSuggestedPlaybookId", "aiTriageReport", "createdAt", "firstDetectedAt",
-    "lastDetectedAt", "closedAt", "nextStepCheckAt", "aiResponseState", "aiTookCaseAt"
-    FROM "SecurityCase""#;
-
-fn parse_string_array(val: Option<Value>) -> Vec<String> {
-    match val {
-        Some(Value::Array(arr)) => arr
-            .into_iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn case_from_row(row: &sqlx::postgres::PgRow, fallback_now: DateTime<Utc>) -> Option<CaseRecord> {
-    let id: Uuid = row.try_get("_id").ok()?;
-    let project_id: Uuid = row.try_get("projectId").ok()?;
-    Some(CaseRecord {
-        id,
-        project_id,
-        grouping_key: row
-            .try_get::<Option<String>, _>("groupingKey")
-            .ok()
-            .flatten()
-            .unwrap_or_default(),
-        status_id: row.try_get("securityCaseStatusId").ok().flatten(),
-        entities: row.try_get("entities").ok().flatten(),
-        mitre_tactics: parse_string_array(row.try_get("mitreTactics").ok().flatten()),
-        mitre_techniques: parse_string_array(row.try_get("mitreTechniques").ok().flatten()),
-        assigned_to_user_id: row.try_get("assignedToUserId").ok().flatten(),
-        incident_id: row.try_get("incidentId").ok().flatten(),
-        ai_suggested_playbook_id: row.try_get("aiSuggestedPlaybookId").ok().flatten(),
-        ai_triage_report: row.try_get("aiTriageReport").ok().flatten(),
-        created_at: row
-            .try_get::<Option<DateTime<Utc>>, _>("createdAt")
-            .ok()
-            .flatten()
-            .unwrap_or(fallback_now),
-        first_detected_at: row.try_get("firstDetectedAt").ok().flatten(),
-        last_detected_at: row.try_get("lastDetectedAt").ok().flatten(),
-        closed_at: row.try_get("closedAt").ok().flatten(),
-        next_step_check_at: row.try_get("nextStepCheckAt").ok().flatten(),
-        ai_response_state: row.try_get("aiResponseState").ok().flatten(),
-        ai_took_case_at: row.try_get("aiTookCaseAt").ok().flatten(),
-    })
-}
-
-async fn load_due_cases(pool: &PgPool, now: DateTime<Utc>) -> Result<Vec<CaseRecord>, String> {
-    let sql = format!(
-        r#"{CASE_SELECT_SQL}
-           WHERE "nextStepCheckAt" <= $1
-             AND "deletedAt" IS NULL
-           ORDER BY "nextStepCheckAt" ASC
-           LIMIT $2"#
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(now)
-        .bind(SECURITY_CASE_STEP_CHECK_BATCH_SIZE)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| format!("failed to load due security cases: {e}"))?;
-    Ok(rows.iter().filter_map(|r| case_from_row(r, now)).collect())
-}
-
-async fn load_one_case(
-    pool: &PgPool,
-    project_id: Uuid,
-    security_case_id: Uuid,
-) -> Result<Option<CaseRecord>, String> {
-    let sql = format!(
-        r#"{CASE_SELECT_SQL}
-           WHERE "_id" = $1
-             AND "projectId" = $2
-             AND "deletedAt" IS NULL
-           LIMIT 1"#
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(security_case_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| format!("failed to load security case {security_case_id}: {e}"))?;
-    Ok(row.as_ref().and_then(|r| case_from_row(r, Utc::now())))
-}
-
-async fn load_enabled_playbooks(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<Vec<ResponsePlaybook>, String> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "name", "steps"
-           FROM "SecurityPlaybook"
-           WHERE "projectId" = $1
-             AND COALESCE("isEnabled", true) = true
-             AND "deletedAt" IS NULL
-           ORDER BY "name" ASC
-           LIMIT 100"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("failed to load enabled playbooks: {e}"))?;
-
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let name: String = row
-            .try_get::<Option<String>, _>("name")
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let steps_raw: Option<Value> = row.try_get("steps").ok().flatten();
-        // Match Node's `readResponsePlaybooks`: read each step's `action` independently so a step
-        // whose config cannot be parsed is left out rather than dropping the whole playbook.
-        let mut actions: Vec<String> = Vec::new();
-        if let Some(Value::Array(steps)) = steps_raw {
-            for step in steps {
-                if let Some(act) = step
-                    .as_object()
-                    .and_then(|obj| obj.get("action"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    if !actions.iter().any(|a| a == act) {
-                        actions.push(act.to_string());
-                    }
-                }
-            }
-        }
-        let trimmed_name = name.trim();
-        let display_name = if trimmed_name.is_empty() {
-            id.to_string()
-        } else {
-            trimmed_name.to_string()
-        };
-        out.push(ResponsePlaybook {
-            id: id.to_string(),
-            name: display_name,
-            actions,
-        });
-    }
-    Ok(out)
-}
-
-async fn load_playbook_runs(
-    pool: &PgPool,
-    project_id: Uuid,
-    security_case_id: Uuid,
-) -> Result<Vec<(String, String)>, String> {
-    let rows = sqlx::query(
-        r#"SELECT "securityPlaybookId", "status"
-           FROM "SecurityPlaybookRun"
-           WHERE "projectId" = $1
-             AND "securityCaseId" = $2
-             AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC
-           LIMIT 100"#,
-    )
-    .bind(project_id)
-    .bind(security_case_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("failed to load playbook runs: {e}"))?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            let pb_id = row
-                .try_get::<Option<Uuid>, _>("securityPlaybookId")
-                .ok()
-                .flatten()
-                .map(|u| u.to_string())
-                .unwrap_or_default();
-            let status = row
-                .try_get::<Option<String>, _>("status")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            (pb_id, status)
-        })
-        .collect())
-}
-
-async fn load_case_tasks(
-    pool: &PgPool,
-    project_id: Uuid,
-    security_case_id: Uuid,
-) -> Result<Vec<ResponseTask>, String> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "isDone", "doneAt", "responseStepKey"
-           FROM "SecurityCaseTask"
-           WHERE "projectId" = $1
-             AND "securityCaseId" = $2
-             AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC
-           LIMIT 200"#,
-    )
-    .bind(project_id)
-    .bind(security_case_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("failed to load security case tasks: {e}"))?;
-
-    let mut out = Vec::new();
-    for row in rows {
-        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let step_key = row
-            .try_get::<Option<String>, _>("responseStepKey")
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let trimmed = step_key.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        out.push(ResponseTask {
-            id: id.to_string(),
-            response_step_key: trimmed.to_string(),
-            is_done: row
-                .try_get::<Option<bool>, _>("isDone")
-                .ok()
-                .flatten()
-                .unwrap_or(false),
-            done_at: row.try_get("doneAt").ok().flatten(),
-            done_by_name: None,
-        });
-    }
-    Ok(out)
-}
-
-async fn load_step_check_rows(
-    pool: &PgPool,
-    project_id: Uuid,
-    security_case_id: Uuid,
-) -> Result<Vec<ExistingStepCheckRow>, String> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "stepKey", "state", "evidence", "checkedAt", "stateSince", "nextCheckAt"
-           FROM "SecurityCaseStepCheck"
-           WHERE "projectId" = $1
-             AND "securityCaseId" = $2
-             AND "deletedAt" IS NULL
-           LIMIT 100"#,
-    )
-    .bind(project_id)
-    .bind(security_case_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("failed to load step check rows: {e}"))?;
-
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        out.push(ExistingStepCheckRow {
-            id,
-            step_key: row
-                .try_get::<Option<String>, _>("stepKey")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            state: row
-                .try_get::<Option<String>, _>("state")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            evidence: row.try_get("evidence").ok().flatten(),
-            checked_at: row.try_get("checkedAt").ok().flatten(),
-            state_since: row.try_get("stateSince").ok().flatten(),
-            next_check_at: row.try_get("nextCheckAt").ok().flatten(),
-        });
-    }
-    Ok(out)
 }
 
 /// Worker executor handling `SecurityCases:CheckResponseSteps` and

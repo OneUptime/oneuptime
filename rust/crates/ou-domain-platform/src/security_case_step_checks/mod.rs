@@ -1,6 +1,7 @@
 //! Security Case Response Plan builder, all 13 step checks, evidence readers, and every-minute /
 //! on-demand runner (`SecurityCases:CheckResponseSteps` & `SecurityCases:CheckResponseStepsNow`).
 
+pub(crate) mod case_plan;
 pub mod checks;
 pub mod evidence;
 pub mod helpers;

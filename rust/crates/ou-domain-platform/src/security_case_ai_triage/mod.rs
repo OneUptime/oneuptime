@@ -230,7 +230,7 @@ impl Triaged {
         let mut transaction = pool.begin().await.map_err(failed)?;
         let is_ours = self
             .attempt
-            .complete(&mut transaction, Some(&self.answer), at)
+            .complete(&mut transaction, &self.answer, at)
             .await
             .map_err(failed)?;
         if !is_ours {

@@ -2,14 +2,14 @@
 
 use super::*;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
+use crate::security_case_ai_response::nudge_ai_look_now;
 use crate::security_data_hooks::security_block::find_covering_block_row;
 use crate::security_data_hooks::security_block_rules::{read_indicator, Reach};
 use crate::security_data_hooks::security_blocklist_jobs::queue_reconcile;
 use crate::security_data_hooks::security_case_step_checks::request_check as request_case_step_check;
 use crate::security_playbook_containment::{undo_containment_target, ContainmentAction};
 use crate::security_playbook_decision::{
-    assert_playbook_run_readable, assert_playbook_run_updatable, decide_step, nudge_ai_look_now,
-    StepDecision,
+    assert_playbook_run_readable, assert_playbook_run_updatable, decide_step, StepDecision,
 };
 use crate::state::{CallerPrincipal, PlatformDomainState, PlaybookRunStatus, PlaybookStepTarget};
 use crate::{
@@ -1247,7 +1247,7 @@ async fn apply_pg_playbook_undo_cas(
                 .await;
                 request_case_step_check(Some(req.pool), req.project_id, &case_uuid.to_string())
                     .await;
-                nudge_ai_look_now(req.pool, req.project_uuid, case_uuid).await;
+                nudge_ai_look_now(req.pool, req.project_uuid, case_uuid, Utc::now()).await;
             }
             return Ok(json!({
                 "runId": req.run_id,

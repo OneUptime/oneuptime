@@ -819,6 +819,7 @@ mod tests {
     use ou_cache::LocalCacheBackend;
     use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_domain_security::playbook::run_hooks::EngineOneStepRunStarter;
     use ou_workers::catalog::{JobDomain, JobKind};
     use ou_workers::execution::JobDeadline;
     use ou_workers::ExecutorDeps;
@@ -989,6 +990,7 @@ mod tests {
                     Arc::clone(&service),
                     Arc::new(LocalCacheBackend::new(16)),
                 ),
+                starter: Arc::new(EngineOneStepRunStarter::new(Arc::clone(&service))),
             },
             server_products: Some(server_products),
             shutdown_begun: rx,

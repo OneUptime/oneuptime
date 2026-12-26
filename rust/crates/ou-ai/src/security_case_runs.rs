@@ -151,6 +151,16 @@ pub struct SecurityCaseAttempt {
     _alive: Alive,
 }
 
+/// What a run took, as its record keeps it.
+#[derive(Debug, Default)]
+struct Spent {
+    model_calls: i32,
+    /// The tools a model called, or the steps of a case a look went through.
+    steps: i32,
+    tokens: i32,
+    model_name: String,
+}
+
 impl SecurityCaseAttempt {
     /// Takes up the claimed `run`, and says in its activity that it started.
     pub async fn begin(services: &QueuedRunServices, run: SecurityCaseRun) -> Result<Self, String> {
@@ -362,14 +372,41 @@ impl SecurityCaseAttempt {
     pub async fn complete(
         &self,
         transaction: &mut PgConnection,
-        answer: Option<&CaseAnswer>,
+        answer: &CaseAnswer,
         at: DateTime<Utc>,
     ) -> Result<bool, sqlx::Error> {
         let count = |count: u64| i32::try_from(count).unwrap_or(i32::MAX);
-        let result = answer.map(|answer| &answer.result);
-        let model_name: String = result
-            .map(|result| result.model_name.trim().chars().take(100).collect())
-            .unwrap_or_default();
+        let result = &answer.result;
+        let spent = Spent {
+            model_calls: count(result.llm_call_count),
+            steps: count(result.tool_call_count),
+            tokens: count(result.total_tokens),
+            model_name: result.model_name.trim().chars().take(100).collect(),
+        };
+        self.complete_having(transaction, &spent, at).await
+    }
+
+    /// Completes a look, which asked no model, at `at`, having gone through `steps` steps of the
+    /// case: `false` as in [`Self::complete`].
+    pub async fn complete_look(
+        &self,
+        connection: &mut PgConnection,
+        steps: i32,
+        at: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
+        let spent = Spent {
+            steps,
+            ..Spent::default()
+        };
+        self.complete_having(connection, &spent, at).await
+    }
+
+    async fn complete_having(
+        &self,
+        connection: &mut PgConnection,
+        spent: &Spent,
+        at: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
         let completed = sqlx::query(
             r#"UPDATE "AIRun"
                   SET "status" = 'Completed',
@@ -385,13 +422,13 @@ impl SecurityCaseAttempt {
                   AND "deletedAt" IS NULL"#,
         )
         .bind(self.run.run_id)
-        .bind(count(result.map_or(0, |result| result.llm_call_count)))
-        .bind(count(result.map_or(0, |result| result.tool_call_count)))
-        .bind(count(result.map_or(0, |result| result.total_tokens)))
-        .bind(model_name)
+        .bind(spent.model_calls)
+        .bind(spent.steps)
+        .bind(spent.tokens)
+        .bind(&spent.model_name)
         .bind(at)
         .bind(self.attempt.number)
-        .execute(transaction)
+        .execute(connection)
         .await?;
         Ok(completed.rows_affected() == 1)
     }

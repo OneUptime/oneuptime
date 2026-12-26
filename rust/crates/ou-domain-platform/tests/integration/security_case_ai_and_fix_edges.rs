@@ -848,6 +848,7 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
         review(
             &pool,
             &service,
+            None,
             project,
             c1,
             now + ChronoDuration::seconds(30)
@@ -855,7 +856,8 @@ async fn live_pg_ai_hold_response_and_playbook_ai_fix_lifecycle() -> TestResult 
         .await?,
         None
     );
-    let ended_count = review_holds(&pool, &service, now + ChronoDuration::minutes(15)).await?;
+    let ended_count =
+        review_holds(&pool, &service, None, now + ChronoDuration::minutes(15)).await?;
     assert!(ended_count >= 1);
     let run_status: String =
         sqlx::query_scalar(r#"SELECT "status" FROM "SecurityPlaybookRun" WHERE "_id" = $1"#)

@@ -20,11 +20,14 @@ use super::one_step::{
 use super::result::{pending_results, results_to_json, RunStatus};
 use super::step::{parse_steps, Step};
 use async_trait::async_trait;
+use chrono::Utc;
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{
     relation_id, CreateBy, CreateResult, DbError, HookContext, InteractionProps, ModelHooks,
     OnCreate, OnUpdate, PgRow, PgService, UpdateBy,
 };
+use ou_domain_platform::security_case_ai_response::nudge_ai_look_now;
+use ou_domain_platform::security_case_ai_runs::{AiStep, AiStepStarter};
 use ou_domain_platform::security_data_hooks::common::{
     id_of, object, select, table, text_of, truthy_text_of,
 };
@@ -79,19 +82,6 @@ pub struct OneStepRunRequest {
     pub step: Value,
     /// What it acts on (`SecurityPlaybookTarget`s), picked by the person and checked by the caller.
     pub targets: Vec<Value>,
-}
-
-/// One step OneUptime AI takes on a case it works (`AiStepRunRequest`).
-#[derive(Debug, Clone)]
-pub struct AiStepRunRequest {
-    /// The case's project.
-    pub project_id: Uuid,
-    /// The case.
-    pub security_case_id: Uuid,
-    /// One step of an action OneUptime AI takes, as a playbook stores it.
-    pub step: Value,
-    /// What it acts on, for an action on the case's entities.
-    pub targets: Option<Vec<Value>>,
 }
 
 /// The action a step stored as `step` names, as it stores it.
@@ -221,6 +211,14 @@ impl OneStepBlockRunStarter for EngineOneStepRunStarter {
     }
 }
 
+#[async_trait]
+impl AiStepStarter for EngineOneStepRunStarter {
+    async fn start(&self, step: AiStep) -> Result<(), String> {
+        let started = start_ai_step_run(&self.service, &step).await;
+        started.map(|_| ()).map_err(|error| error.to_string())
+    }
+}
+
 /// Starts one step of OneUptime AI's on a case it works, as OneUptime (`startAiStepRun`): through
 /// the engine as any run, with no playbook and no person behind it; its trigger says it is
 /// OneUptime AI's. The responder decides what to run and on what, and that the project lets it.
@@ -230,7 +228,7 @@ impl OneStepBlockRunStarter for EngineOneStepRunStarter {
 /// A step of an action OneUptime AI does not take, and whatever its hooks refuse.
 pub async fn start_ai_step_run(
     service: &PgService,
-    request: &AiStepRunRequest,
+    request: &AiStep,
 ) -> Result<CreateResult, DbError> {
     let name = action_name(&request.step);
     let action = PlaybookAction::parse(&name).filter(|action| AI_STEP_RUN_ACTIONS.contains(action));
@@ -241,6 +239,7 @@ pub async fn start_ai_step_run(
     };
     let (steps, results) = one_step_of(&request.step, request.targets.as_deref())?;
     let data = object([
+        ("_id", json!(request.run_id)),
         ("projectId", json!(request.project_id)),
         ("securityCaseId", json!(request.security_case_id)),
         ("playbookName", json!(action.title())),
@@ -677,14 +676,15 @@ impl ModelHooks for SecurityPlaybookRunHooks {
             return Ok(());
         }
         for run_id in updated_ids {
-            let run: Result<Option<(Uuid, Uuid, Option<String>)>, sqlx::Error> = sqlx::query_as(
+            type Cancelled = (Uuid, Uuid, Option<String>, Option<String>);
+            let run: Result<Option<Cancelled>, sqlx::Error> = sqlx::query_as(
                 r#"UPDATE "SecurityPlaybookRun" SET "completedAt" = NOW() WHERE "_id" = $1
-                   RETURNING "projectId", "securityCaseId", "playbookName""#,
+                   RETURNING "projectId", "securityCaseId", "playbookName", "trigger""#,
             )
             .bind(run_id)
             .fetch_optional(self.pool()?)
             .await;
-            let (project_id, case_id, name) = match run {
+            let (project_id, case_id, name, trigger) = match run {
                 Ok(Some(run)) => run,
                 Ok(None) => continue,
                 Err(error) => {
@@ -692,6 +692,10 @@ impl ModelHooks for SecurityPlaybookRunHooks {
                     continue;
                 }
             };
+            // A person turned a step of OneUptime AI's down: it goes on with the case from there.
+            if trigger.as_deref() == Some(TRIGGER_ONEUPTIME_AI) {
+                nudge_ai_look_now(self.pool()?, project_id, case_id, Utc::now()).await;
+            }
             // A step that waited for approval, or was approved and had not run: every copy of its
             // message in Slack and Microsoft Teams says the run was cancelled, and asks nobody.
             let messaging = Arc::clone(&self.messaging);
