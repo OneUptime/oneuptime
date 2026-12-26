@@ -24,7 +24,7 @@ const CUSTOM_CHANNELS_PAGE: &str =
 
 /// Why no page can go to a method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Why {
+pub(crate) enum Why {
     NotVerified,
     /// The mobile app's push token, or the browser's subscription, is gone.
     PhoneGone,
@@ -33,6 +33,37 @@ pub(super) enum Why {
     TurnedOff,
     /// Its address was encrypted with another secret than this server has.
     Unreadable,
+}
+
+impl Why {
+    /// What `line` says, when it is one that [`UnusableMethod::line`] writes of a method on
+    /// `channel`.
+    pub(crate) fn read(line: &str, channel: DispatchChannel) -> Option<Self> {
+        // No name holds it.
+        const NAME: &str = "\0";
+        let is_said_by = |why: &Self| {
+            let written = UnusableMethod {
+                channel,
+                method_id: Uuid::nil(),
+                why: *why,
+                name: NAME.to_string(),
+            }
+            .line();
+            match written.split_once(NAME) {
+                Some((start, end)) => line
+                    .strip_prefix(start)
+                    .is_some_and(|rest| rest.ends_with(end)),
+                None => line == written,
+            }
+        };
+        let whys: &[Self] = match channel {
+            DispatchChannel::Push => &[Self::PhoneGone, Self::BrowserGone],
+            DispatchChannel::CustomChannel => &[Self::TurnedOff, Self::Unreadable],
+            DispatchChannel::Webhook => &[Self::Unreadable],
+            _ => &[Self::NotVerified],
+        };
+        whys.iter().copied().find(is_said_by)
+    }
 }
 
 /// A method that no page can go to.
@@ -192,5 +223,40 @@ impl UnusableLine {
             rule_id,
             method: method.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_read_back_whatever_the_method_is_called() {
+        use DispatchChannel::{Call, CustomChannel, Email, Push, Slack, Sms, Webhook, WhatsApp};
+        for (channel, why, name) in [
+            (Email, Why::NotVerified, "ada@example.com"),
+            (Sms, Why::NotVerified, "+1 555 010 0100"),
+            (Call, Why::NotVerified, "+1 555 010 0100"),
+            (WhatsApp, Why::NotVerified, "+1 555 010 0100"),
+            (Slack, Why::NotVerified, "ada"),
+            (Push, Why::PhoneGone, "Pixel"),
+            (Push, Why::BrowserGone, "Firefox"),
+            (CustomChannel, Why::TurnedOff, "Radio is turned off."),
+            (CustomChannel, Why::TurnedOff, ""),
+            (CustomChannel, Why::Unreadable, "Radio"),
+            (Webhook, Why::Unreadable, "Lamp"),
+        ] {
+            let line = UnusableMethod {
+                channel,
+                method_id: Uuid::nil(),
+                why,
+                name: name.to_string(),
+            }
+            .line();
+            assert_eq!(Why::read(&line, channel), Some(why), "{line}");
+        }
+        // Another channel's line, and a provider's own words, say nothing of a method.
+        assert_eq!(Why::read(PHONE_GONE_LINE, Email), None);
+        assert_eq!(Why::read("The mailbox is full.", Email), None);
     }
 }

@@ -13,15 +13,15 @@ use std::collections::HashMap;
 
 /// The line of a team that nobody has joined
 /// (`ON_CALL_DIRECT_PAGE_EMPTY_TEAM_TIMELINE_MESSAGE`).
-const EMPTY_TEAM_LINE: &str = "Skipped because this team has no members.";
+pub(crate) const EMPTY_TEAM_LINE: &str = "Skipped because this team has no members.";
 
 /// The line of a schedule with nobody on call now (`NOBODY_ON_CALL_IN_SCHEDULE_TIMELINE_MESSAGE`).
-const NOBODY_ON_CALL_IN_SCHEDULE_LINE: &str =
+pub(crate) const NOBODY_ON_CALL_IN_SCHEDULE_LINE: &str =
     "Skipped because no active users are found in this schedule.";
 
 /// The line of a schedule whose on-call person has nobody after them
 /// (`NOBODY_NEXT_IN_ROTATION_TIMELINE_MESSAGE`).
-const NOBODY_NEXT_IN_ROTATION_LINE: &str =
+pub(crate) const NOBODY_NEXT_IN_ROTATION_LINE: &str =
     "Skipped because nobody is next in this schedule's rotation: it has nobody else in it, or everybody else in it is away.";
 
 /// The line of somebody who is not a member of the project now
