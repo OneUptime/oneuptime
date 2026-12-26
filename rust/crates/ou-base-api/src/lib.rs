@@ -46,5 +46,5 @@ pub use pg_auth::{
 };
 pub use router::{
     model_named_with_capitals, render_rows_as_csv, BaseApiConfig, BaseApiRouter, BaseApiState,
-    BeforeSend, CreateGate, CreateRefusal, MountedRouteSummary,
+    BeforeSend, CreateGate, CreateRefusal, MountedRouteSummary, WriteWarnings, Written,
 };

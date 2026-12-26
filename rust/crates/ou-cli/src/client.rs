@@ -27,6 +27,8 @@ pub struct ApiResponse {
     pub status: u16,
     /// Optional `X-OneUptime-Fields-Left-Out` server header.
     pub fields_left_out: Option<String>,
+    /// Optional `X-OneUptime-Write-Warning` server header: what the write takes from others.
+    pub write_warning: Option<String>,
     /// Optional `Retry-After` header (raw string).
     pub retry_after: Option<String>,
     /// Optional `Date` response header (for server clock in `logs --follow`).
@@ -401,6 +403,7 @@ impl ApiClient {
         let resp = req.send().await.map_err(|e| request_failed(&e))?;
         let status = resp.status().as_u16();
         let fields_left_out = header_string(resp.headers(), "x-oneuptime-fields-left-out");
+        let write_warning = header_string(resp.headers(), "x-oneuptime-write-warning");
         let retry_after = header_string(resp.headers(), "retry-after");
         let server_date = header_string(resp.headers(), "date");
         let content_type = header_string(resp.headers(), "content-type");
@@ -423,6 +426,7 @@ impl ApiClient {
             answer,
             status,
             fields_left_out,
+            write_warning,
             retry_after,
             server_date,
         })
