@@ -6,7 +6,7 @@
 
 use super::model_files::recognize_fields_async;
 use super::sampler::ContentScanResult;
-use super::setup::ScanSetup;
+use super::setup::{ScanLimits, ScanSetup};
 use crate::data_observability::collection::DatabaseHostGuard;
 use crate::data_observability::table_health::sanitize_error_message;
 use crate::data_security::search_connection::{
@@ -24,10 +24,7 @@ use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::index_mapping::{MappedFields, MappingRules};
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::json::JsonValue;
-use ou_data_classifier::ner_model::{
-    get_model_warnings, read_model_resume_at, rotate_for_model, with_model_resume_at,
-    ModelTurnTracker, CONTENT_STORE_KEY,
-};
+use ou_data_classifier::ner_model::{get_model_warnings, ScanPlaces, ScanTurns, CONTENT_STORE_KEY};
 use ou_data_classifier::path_pattern::to_path_pattern;
 use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{
@@ -952,17 +949,24 @@ fn is_search_field_excluded(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// How the sample of an index group ended.
+enum GroupSample {
+    /// As it should, or with an error that a warning tells.
+    Over,
+    /// At a limit of the scan, after some of its documents.
+    Cut,
+    /// At a limit of the scan, before any of them.
+    NotReached,
+}
+
 async fn sample_single_search_group(
     ctx: &SearchGroupSampleCtx<'_>,
     group: &IndexGroup,
-    next_group: Option<&str>,
-    turn: &mut ModelTurnTracker,
     result: &mut ContentScanResult,
     warnings: &mut Vec<String>,
     is_complete: &mut bool,
     acc: &mut SearchScanAccumulator,
-) {
+) -> GroupSample {
     let clean = |err: &str| sanitize_error_message(err, ctx.secrets);
     let deadline = ctx.setup.limits.deadline;
 
@@ -989,7 +993,7 @@ async fn sample_single_search_group(
                 warnings,
                 format!("Could not sample {}: {}", group.name, clean(&e)),
             );
-            return;
+            return GroupSample::Over;
         }
         _ => MappedFields::default(),
     };
@@ -1011,10 +1015,14 @@ async fn sample_single_search_group(
     let room = TextRoom::of_megabytes(MAX_VALUES_MB);
     let mut page_size = SEARCH_PAGE_SIZE.min(wanted).max(1);
     let mut read_error: Option<String> = None;
+    let mut ended = GroupSample::Over;
 
     while sources.len() < wanted {
         if Utc::now() >= deadline || result.bytes_read >= ctx.setup.limits.max_bytes_total {
-            *is_complete = false;
+            if sources.is_empty() {
+                return GroupSample::NotReached;
+            }
+            ended = GroupSample::Cut;
             break;
         }
         let size = page_size.min(wanted - sources.len());
@@ -1114,7 +1122,7 @@ async fn sample_single_search_group(
             warnings,
             format!("Could not sample {}: {}", group.name, clean(&err)),
         );
-        return;
+        return GroupSample::Over;
     }
 
     sources.truncate(wanted);
@@ -1125,7 +1133,7 @@ async fn sample_single_search_group(
         result.read_log.push(group.name.clone());
     }
     if sources.is_empty() {
-        return;
+        return ended;
     }
 
     let mut collector = FieldCollector::new(FieldCollectorLimits {
@@ -1143,15 +1151,11 @@ async fn sample_single_search_group(
         .cloned()
         .collect();
     let recognitions = if ctx.setup.model.is_some() {
-        turn.begin();
         let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = filtered
             .iter()
             .map(|f| (f.path.to_string(), f.values.clone(), false))
             .collect();
-        let found =
-            recognize_fields_async(ctx.setup.model.as_ref(), CONTENT_STORE_KEY, owned_fields).await;
-        turn.end(&group.name, next_group);
-        found
+        recognize_fields_async(ctx.setup.model.as_ref(), CONTENT_STORE_KEY, owned_fields).await
     } else {
         None
     };
@@ -1185,6 +1189,25 @@ async fn sample_single_search_group(
         }
     }
     acc.estimated_records += (group.documents as f64) * classified.sensitive_share;
+    ended
+}
+
+/// Which limit of its own a scan of `total` index groups has reached, in words the store's page
+/// knows.
+fn limit_reached(limits: &ScanLimits, result: &ContentScanResult, total: usize) -> Option<String> {
+    let read = result.objects_read;
+    if limits.time_left().is_zero() {
+        Some(format!(
+            "The scan reached its time limit after {read} of {total} indices."
+        ))
+    } else if result.bytes_read >= limits.max_bytes_total {
+        Some(format!(
+            "The scan read its {} bytes after {read} of {total} indices.",
+            limits.max_bytes_total
+        ))
+    } else {
+        None
+    }
 }
 
 /// Samples a self-managed Elasticsearch or OpenSearch cluster (`sampleSearchStore`).
@@ -1205,6 +1228,7 @@ pub async fn sample_search_store(
         return Ok(ContentScanResult {
             warnings: vec!["The scan reached its time limit before it could connect.".to_string()],
             is_complete: false,
+            next_state: previous_state.cloned(),
             ..ContentScanResult::default()
         });
     }
@@ -1214,6 +1238,8 @@ pub async fn sample_search_store(
 
     let mut result = ContentScanResult {
         is_complete: true,
+        // A scan that reads no index leaves the next one where it was to go on.
+        next_state: previous_state.cloned(),
         ..ContentScanResult::default()
     };
     let mut warnings: Vec<String> = Vec::new();
@@ -1261,13 +1287,12 @@ pub async fn sample_search_store(
         .collect();
     let eligible_count = eligible.len();
     eligible.sort_by_key(|g| i32::from(g.documents == 0));
-    let mut chosen: Vec<IndexGroup> = eligible.into_iter().take(setup.limits.max_tables).collect();
-    let prev_val = previous_state.cloned().map(Value::Object);
-    let resume_at = read_model_resume_at(prev_val.as_ref());
-    let mut turn = ModelTurnTracker::new(setup.model.as_ref(), resume_at.clone());
-    if turn.is_turning() {
-        chosen = rotate_for_model(&chosen, |g| g.name.as_str(), resume_at.as_deref());
-    }
+    let chosen: Vec<IndexGroup> = eligible.into_iter().take(setup.limits.max_tables).collect();
+    let mut turns = ScanTurns::new(
+        chosen.iter().map(|group| group.name.clone()).collect(),
+        setup.model.as_ref(),
+        ScanPlaces::read(previous_state),
+    );
     if eligible_count > chosen.len() {
         is_complete = false;
         push_warning(
@@ -1296,77 +1321,58 @@ pub async fn sample_search_store(
         consecutive_failures: 0,
         estimated_records: 0.0,
     };
-    let total_chosen = chosen.len();
+    let mut is_cut = false;
 
-    for (idx, group) in chosen.iter().enumerate() {
-        if Utc::now() >= setup.limits.deadline {
-            turn.not_reached(&group.name);
-            is_complete = false;
-            push_warning(
-                &mut warnings,
-                format!(
-                    "The scan reached its time limit after {} of {total_chosen} indices.",
-                    result.objects_read
-                ),
-            );
-            break;
-        }
-        if result.bytes_read >= setup.limits.max_bytes_total {
-            turn.not_reached(&group.name);
-            is_complete = false;
-            push_warning(
-                &mut warnings,
-                format!(
-                    "The scan read its {} bytes after {} of {total_chosen} indices.",
-                    setup.limits.max_bytes_total, result.objects_read
-                ),
-            );
-            break;
-        }
-        if acc.consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
-            turn.not_reached(&group.name);
-            is_complete = false;
-            push_warning(
-                &mut warnings,
+    while let Some(turn) = turns.next_turn() {
+        let group = &chosen[turn];
+        let stopped = limit_reached(&setup.limits, &result, chosen.len()).or_else(|| {
+            (acc.consecutive_failures >= MAX_CONSECUTIVE_FAILURES).then(|| {
                 format!(
                     "The scan stopped after {MAX_CONSECUTIVE_FAILURES} indices in a row could not be read."
-                ),
-            );
+                )
+            })
+        });
+        if let Some(why) = stopped {
+            is_complete = false;
+            push_warning(&mut warnings, why);
             break;
         }
         if group.documents == 0 {
             acc.consecutive_failures = 0;
             continue;
         }
-        let next_group = if total_chosen > 1 {
-            chosen
-                .get((idx + 1) % total_chosen)
-                .map(|g| g.name.as_str())
-        } else {
-            None
-        };
-        sample_single_search_group(
+        match sample_single_search_group(
             &sample_ctx,
             group,
-            next_group,
-            &mut turn,
             &mut result,
             &mut warnings,
             &mut is_complete,
             &mut acc,
         )
-        .await;
+        .await
+        {
+            GroupSample::Over => {}
+            GroupSample::Cut => is_cut = true,
+            GroupSample::NotReached => {
+                is_cut = true;
+                break;
+            }
+        }
+    }
+    if is_cut {
+        // Of the last index too, a part may be all that the scan had room for.
+        is_complete = false;
+        if let Some(why) = limit_reached(&setup.limits, &result, chosen.len()) {
+            push_warning(&mut warnings, why);
+        }
     }
 
     for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
         push_warning(&mut warnings, warning);
     }
-    if turn.is_turning() || previous_state.is_some() {
-        let next_val = with_model_resume_at(prev_val.as_ref(), turn.next_resume_at().as_deref());
-        if let Value::Object(map) = next_val {
-            result.next_state = Some(map);
-        }
-    }
+    let mut state = previous_state.cloned().unwrap_or_default();
+    turns.places().write_to(&mut state);
+    result.next_state = Some(state);
 
     result.locations = acc.locations;
     result.unplaced_fields = acc.unplaced_fields;
@@ -2493,7 +2499,7 @@ mod tests {
             true,
         );
         let mut prev_state = Map::new();
-        prev_state.insert("modelResumeAt".to_string(), json!("customers-*"));
+        prev_state.insert("model".to_string(), json!({ "resumeAt": "customers-*" }));
         let res = sample_search_store(
             "Elasticsearch",
             &format!("http://{full_addr}"),
@@ -2598,9 +2604,10 @@ mod tests {
             false,
             false,
         );
+        let bytes_url = format!("http://{bytes_addr}");
         let res_bytes = sample_search_store(
             "Elasticsearch",
-            &format!("http://{bytes_addr}"),
+            &bytes_url,
             &LocalhostGuard,
             "Private",
             &[],
@@ -2609,10 +2616,21 @@ mod tests {
         )
         .await?;
         assert!(!res_bytes.is_complete);
-        assert!(res_bytes
-            .warnings
-            .iter()
-            .any(|w| w.contains("read its 10 bytes")));
+        let reached = "The scan read its 10 bytes after 1 of 2 indices.";
+        assert!(res_bytes.warnings.iter().any(|w| w == reached));
+        assert_eq!(res_bytes.read_log, ["b1"]);
+        // The next one goes on with the index that this one left.
+        let res_next = sample_search_store(
+            "Elasticsearch",
+            &bytes_url,
+            &LocalhostGuard,
+            "Private",
+            &[],
+            res_bytes.next_state.as_ref(),
+            &setup_tiny_bytes,
+        )
+        .await?;
+        assert_eq!(res_next.read_log, ["b2"]);
         bytes_srv.abort();
 
         // The Dashboard knows each of these sentences, and shows it in the language of its reader.

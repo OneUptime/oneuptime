@@ -1,180 +1,204 @@
-//! Round-robin turn tracking so every table, container, or object gets its turn at a content
-//! scan's model time (Node's `Model/ModelTurns.ts`).
+//! Whose turn it is in a content scan of a store (Node's `Model/ModelTurns.ts`).
+//!
+//! A scan that reaches one of its limits leaves tables, and the next one goes on with them. The
+//! names-and-addresses model has less time than the scan, so it has a place of its own: a scan
+//! begins with the tables whose free text the model has not read yet, and once the model's time is
+//! over it goes on with those it has not read itself. Each table is read once.
 
 use super::budget::ModelStoreBudget;
 use super::scan::{ModelScanContext, CONTENT_STORE_KEY};
 use serde_json::{json, Map, Value};
 
 /// Key of the model's turn inside a store's `contentScanState` JSON object.
-pub const MODEL_TURN_STATE_KEY: &str = "model";
+const MODEL_TURN_STATE_KEY: &str = "model";
+
+/// Key of a place: the scan's in the state itself, the model's in its turn.
+const RESUME_AT_KEY: &str = "resumeAt";
 
 /// Longest table/container name stored as a resume marker.
 const MAX_RESUME_NAME_LENGTH: usize = 512;
 
-/// Reads where the model's turn should start in a store's next content scan (`readModelResumeAt`).
-pub fn read_model_resume_at(state: Option<&Value>) -> Option<String> {
-    let turn = state?.as_object()?.get(MODEL_TURN_STATE_KEY)?.as_object()?;
-    let resume_at = turn.get("resumeAt")?.as_str()?;
-    if !resume_at.is_empty() && resume_at.len() <= MAX_RESUME_NAME_LENGTH {
-        Some(resume_at.to_string())
-    } else {
-        None
-    }
+/// Where a store's next content scan goes on, by the name of a table, an index or a container.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanPlaces {
+    /// The first one that the last scan left; none when it read all of them.
+    pub scan: Option<String>,
+    /// The first one whose free text the names-and-addresses model has not read whole.
+    pub model: Option<String>,
 }
 
-/// Returns a copy of `state` updated with `resume_at`, or removing the model turn key when
-/// `resume_at` is `None` or overlength (`withModelResumeAt`).
-pub fn with_model_resume_at(state: Option<&Value>, resume_at: Option<&str>) -> Value {
-    let mut next: Map<String, Value> = state
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+fn is_place(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_RESUME_NAME_LENGTH
+}
 
-    match resume_at {
-        Some(name) if !name.is_empty() && name.len() <= MAX_RESUME_NAME_LENGTH => {
-            next.insert(
+fn place_in(turn: Option<&Map<String, Value>>) -> Option<String> {
+    let name = turn?.get(RESUME_AT_KEY)?.as_str()?;
+    is_place(name).then(|| name.to_string())
+}
+
+impl ScanPlaces {
+    /// The places that a store's state keeps.
+    pub fn read(state: Option<&Map<String, Value>>) -> Self {
+        let models_turn = state
+            .and_then(|state| state.get(MODEL_TURN_STATE_KEY))
+            .and_then(Value::as_object);
+        Self {
+            scan: place_in(state),
+            model: place_in(models_turn),
+        }
+    }
+
+    /// Puts them into a store's state, instead of those it had.
+    pub fn write_to(&self, state: &mut Map<String, Value>) {
+        state.remove(RESUME_AT_KEY);
+        state.remove(MODEL_TURN_STATE_KEY);
+        if let Some(name) = self.scan.as_ref().filter(|name| is_place(name)) {
+            state.insert(RESUME_AT_KEY.to_string(), json!(name));
+        }
+        if let Some(name) = self.model.as_ref().filter(|name| is_place(name)) {
+            state.insert(
                 MODEL_TURN_STATE_KEY.to_string(),
-                json!({ "resumeAt": name }),
+                json!({ RESUME_AT_KEY: name }),
             );
         }
-        _ => {
-            next.remove(MODEL_TURN_STATE_KEY);
-        }
     }
-
-    Value::Object(next)
 }
 
-/// Rotates `items` so scanning starts at `resume_at` (or the first item sorting after it if gone),
-/// wrapping around to earlier items (`rotateForModel`).
-pub fn rotate_for_model<T, F>(items: &[T], name_of: F, resume_at: Option<&str>) -> Vec<T>
-where
-    T: Clone,
-    F: Fn(&T) -> &str,
-{
-    let Some(resume_at) = resume_at else {
-        return items.to_vec();
+/// Where `names` go on at `place`: at the one of that name or, when it is gone, at the first one
+/// that sorts after it.
+fn position_of(names: &[String], place: Option<&str>) -> usize {
+    let Some(place) = place else {
+        return 0;
     };
-    if items.len() < 2 {
-        return items.to_vec();
-    }
-
-    let start = items
+    names
         .iter()
-        .position(|item| name_of(item) == resume_at)
-        .or_else(|| items.iter().position(|item| name_of(item) > resume_at));
-
-    match start {
-        Some(idx) if idx > 0 => {
-            let mut rotated = Vec::with_capacity(items.len());
-            rotated.extend_from_slice(&items[idx..]);
-            rotated.extend_from_slice(&items[..idx]);
-            rotated
-        }
-        _ => items.to_vec(),
-    }
+        .position(|name| name == place)
+        .or_else(|| names.iter().position(|name| name.as_str() > place))
+        .unwrap_or(0)
 }
 
-/// Result of completing one item's turn (`ModelTurnTracker.end`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModelTurnEnd {
-    pub had_text: bool,
-    pub is_read_whole: bool,
-}
-
-/// Tracks which tables/containers the model finished whole during one scan and computes where the
-/// next scan's turn starts (`ModelTurnTracker`).
+/// The order in which one content scan reads a store's tables, indices or containers, and where
+/// the next one goes on.
 #[derive(Debug)]
-pub struct ModelTurnTracker {
+pub struct ScanTurns {
+    names: Vec<String>,
+    is_read: Vec<bool>,
+    /// The one whose turn it is.
+    current: Option<usize>,
+    last: ScanPlaces,
+    scan_at: usize,
+    model_at: usize,
     budget: Option<ModelStoreBudget>,
-    previous: Option<String>,
-    first: Option<String>,
-    resume_at: Option<String>,
+    /// Whether the scan is still where the model goes on.
+    is_models_turn: bool,
+    /// Whether the model was given free text in this scan.
+    has_model_begun: bool,
+    /// The first one the model leaves for the next scan.
+    model_left: Option<usize>,
     read_before: usize,
     to_read_before: usize,
 }
 
-impl ModelTurnTracker {
-    /// Creates a tracker for `model` starting from `previous` (from [`read_model_resume_at`]).
-    pub fn new(model: Option<&ModelScanContext>, previous: Option<String>) -> Self {
+impl ScanTurns {
+    /// The turns of `names` in a scan that goes on at the places `last` of the one before it.
+    pub fn new(names: Vec<String>, model: Option<&ModelScanContext>, last: ScanPlaces) -> Self {
+        let scan_at = position_of(&names, last.scan.as_deref());
+        let model_at = position_of(&names, last.model.as_deref().or(last.scan.as_deref()));
         Self {
-            budget: model.map(|m| m.budget.for_store(CONTENT_STORE_KEY)),
-            previous,
-            first: None,
-            resume_at: None,
+            is_read: vec![false; names.len()],
+            names,
+            current: None,
+            last,
+            scan_at,
+            model_at,
+            budget: model.map(|model| model.budget.for_store(CONTENT_STORE_KEY)),
+            is_models_turn: model.is_some(),
+            has_model_begun: false,
+            model_left: None,
             read_before: 0,
             to_read_before: 0,
         }
     }
 
-    /// Whether the model is active and turns are being tracked.
-    pub fn is_turning(&self) -> bool {
-        self.budget.is_some()
-    }
-
-    /// Call before handing an item's free text to the model.
-    pub fn begin(&mut self) {
+    /// Which one to read now, by its number among the names; none when all were read. The one
+    /// before it counts as read: a scan that stops asks no more, and leaves the one it was given
+    /// last to the next scan.
+    pub fn next_turn(&mut self) -> Option<usize> {
+        self.end_turn();
+        if self.is_models_turn && !self.has_model_time() {
+            self.is_models_turn = false;
+            if self.model_left.is_none() {
+                self.model_left = self.unread_from(self.model_at);
+            }
+        }
+        self.current = self.unread_from(if self.is_models_turn {
+            self.model_at
+        } else {
+            self.scan_at
+        });
         if let Some(budget) = &self.budget {
             self.read_before = budget.values_read();
             self.to_read_before = budget.values_to_read();
         }
+        self.current
     }
 
-    /// Call after an item finishes to record whether the model read all of its free text.
-    pub fn end(&mut self, name: &str, next_name: Option<&str>) -> ModelTurnEnd {
-        let Some(budget) = &self.budget else {
-            return ModelTurnEnd {
-                had_text: false,
-                is_read_whole: true,
-            };
+    /// Where the next scan goes on, once this one is over.
+    pub fn places(&self) -> ScanPlaces {
+        let name_of = |at: Option<usize>| at.and_then(|at| self.names.get(at)).cloned();
+        let scan = name_of(self.unread_from(self.scan_at));
+        let model = match &self.budget {
+            None => None,
+            // It read nothing, so its place stays: except in a scan that was cut short, or each
+            // scan would begin with the same tables again.
+            Some(budget) if budget.unavailable_reason().is_some() => {
+                self.last.model.clone().filter(|_| scan.is_none())
+            }
+            Some(_) => {
+                let waiting = self.current.filter(|_| self.is_models_turn);
+                name_of(self.model_left.or(waiting))
+            }
         };
+        ScanPlaces { scan, model }
+    }
 
+    /// Notes that the one whose turn it was is read, and whether the model read all of its text.
+    fn end_turn(&mut self) {
+        let Some(current) = self.current.take() else {
+            return;
+        };
+        self.is_read[current] = true;
+        let Some(budget) = self.budget.as_ref().filter(|_| self.is_models_turn) else {
+            return;
+        };
         let handed = budget.values_to_read().saturating_sub(self.to_read_before);
         let read = budget.values_read().saturating_sub(self.read_before);
         if handed == 0 {
-            return ModelTurnEnd {
-                had_text: false,
-                is_read_whole: true,
-            };
+            return;
         }
-
-        let is_first = self.first.is_none();
-        if is_first {
-            self.first = Some(name.to_string());
-        }
-
-        let is_read_whole = read >= handed;
-        if !is_read_whole && self.resume_at.is_none() {
-            self.resume_at = Some(
-                if is_first {
-                    next_name.unwrap_or(name)
-                } else {
-                    name
-                }
-                .to_string(),
-            );
-        }
-
-        ModelTurnEnd {
-            had_text: true,
-            is_read_whole,
+        let is_first = !std::mem::replace(&mut self.has_model_begun, true);
+        if read < handed && self.model_left.is_none() {
+            // The first one had all of the model's time: the others have their turn before it.
+            self.model_left = Some(if is_first {
+                (current + 1) % self.names.len()
+            } else {
+                current
+            });
         }
     }
 
-    /// Records an item the scan never reached (due to time/byte limits).
-    pub fn not_reached(&mut self, name: &str) {
-        if self.budget.is_some() && self.resume_at.is_none() {
-            self.resume_at = Some(name.to_string());
-        }
+    fn has_model_time(&self) -> bool {
+        self.budget.as_ref().is_some_and(|budget| {
+            budget.remaining_ms() > 0.0 && budget.unavailable_reason().is_none()
+        })
     }
 
-    /// Where the next scan's model should start (`nextResumeAt`).
-    pub fn next_resume_at(&self) -> Option<String> {
-        let budget = self.budget.as_ref()?;
-        if budget.unavailable_reason().is_some() {
-            return self.previous.clone();
-        }
-        self.resume_at.clone()
+    /// The first one from number `start` on, and round to it again, that this scan has not read.
+    fn unread_from(&self, start: usize) -> Option<usize> {
+        let all = self.names.len();
+        (0..all)
+            .map(|step| (start + step) % all)
+            .find(|at| !self.is_read[*at])
     }
 }
 
@@ -192,147 +216,228 @@ mod tests {
         }
     }
 
-    fn hand(budget: &ModelBudget, to_read: usize, read: usize) {
-        budget
-            .for_store(CONTENT_STORE_KEY)
-            .note_values(to_read, read);
+    fn names(all: &[&str]) -> Vec<String> {
+        all.iter().map(ToString::to_string).collect()
+    }
+
+    fn at(scan: Option<&str>, model: Option<&str>) -> ScanPlaces {
+        ScanPlaces {
+            scan: scan.map(str::to_string),
+            model: model.map(str::to_string),
+        }
+    }
+
+    /// The names a scan reads, in its order, for as long as `read` goes on.
+    fn read_in_turn(turns: &mut ScanTurns, mut read: impl FnMut(&str) -> bool) -> Vec<String> {
+        let mut order = Vec::new();
+        while let Some(at) = turns.next_turn() {
+            let name = turns.names[at].clone();
+            if !read(&name) {
+                break;
+            }
+            order.push(name);
+        }
+        order
     }
 
     #[test]
-    fn read_and_write_model_resume_at_state() {
-        let initial = json!({ "etags": { "a.csv": { "etag": "1" } } });
-        let state = with_model_resume_at(Some(&initial), Some("public.orders"));
+    fn the_places_of_a_store_are_kept_in_its_state() {
+        let mut state = Map::from_iter([("etags".to_string(), json!({ "a.csv": "1" }))]);
+        let places = at(Some("public.orders"), Some("public.users"));
+        places.write_to(&mut state);
         assert_eq!(
-            state,
+            Value::Object(state.clone()),
             json!({
-                "etags": { "a.csv": { "etag": "1" } },
-                "model": { "resumeAt": "public.orders" }
+                "etags": { "a.csv": "1" },
+                "resumeAt": "public.orders",
+                "model": { "resumeAt": "public.users" }
             })
         );
+        assert_eq!(ScanPlaces::read(Some(&state)), places);
+        ScanPlaces::default().write_to(&mut state);
         assert_eq!(
-            read_model_resume_at(Some(&state)),
-            Some("public.orders".to_string())
+            Value::Object(state),
+            json!({ "etags": { "a.csv": "1" } }),
+            "a scan that left nothing leaves no place"
         );
+        assert_eq!(ScanPlaces::read(None), ScanPlaces::default());
 
-        assert_eq!(with_model_resume_at(None, None), json!({}));
-        assert_eq!(
-            with_model_resume_at(
-                Some(&json!({ "model": { "resumeAt": "public.orders" }, "x": 1 })),
-                None
-            ),
-            json!({ "x": 1 })
-        );
-
-        let too_long = "x".repeat(513);
+        let too_long = "x".repeat(MAX_RESUME_NAME_LENGTH + 1);
         for bad in [
-            json!({ "model": "public.orders" }),
-            json!({ "model": ["public.orders"] }),
-            json!({ "model": { "resumeAt": 42 } }),
-            json!({ "model": { "resumeAt": "" } }),
-            json!({ "model": { "resumeAt": too_long } }),
+            json!({ "resumeAt": 42, "model": "public.orders" }),
+            json!({ "resumeAt": "", "model": ["public.orders"] }),
+            json!({ "resumeAt": too_long, "model": { "resumeAt": 42 } }),
+            json!({ "resumeAt": null, "model": { "resumeAt": "" } }),
+            json!({ "resumeAt": {}, "model": { "resumeAt": too_long } }),
         ] {
-            assert_eq!(read_model_resume_at(Some(&bad)), None);
+            assert_eq!(
+                ScanPlaces::read(bad.as_object()),
+                ScanPlaces::default(),
+                "{bad}"
+            );
+        }
+        let mut state = Map::new();
+        at(Some(&too_long), Some(&too_long)).write_to(&mut state);
+        assert!(state.is_empty());
+    }
+
+    #[test]
+    fn a_scan_goes_on_at_its_place_or_after_one_that_is_gone() {
+        let tables = ["a.one", "a.two", "b.one", "b.two", "c.one"];
+        for (place, order) in [
+            (None, tables),
+            (Some("a.one"), tables),
+            (Some("b.one"), ["b.one", "b.two", "c.one", "a.one", "a.two"]),
+            (Some("c.one"), ["c.one", "a.one", "a.two", "b.one", "b.two"]),
+            // One that is gone.
+            (Some("a.u"), ["b.one", "b.two", "c.one", "a.one", "a.two"]),
+            (Some("zz.last"), tables),
+        ] {
+            let mut turns = ScanTurns::new(names(&tables), None, at(place, None));
+            assert_eq!(read_in_turn(&mut turns, |_| true), order, "{place:?}");
+            assert_eq!(turns.places(), ScanPlaces::default(), "{place:?}");
+        }
+        let mut none = ScanTurns::new(Vec::new(), None, at(Some("a.one"), Some("a.one")));
+        assert_eq!(none.next_turn(), None);
+        assert_eq!(none.places(), ScanPlaces::default());
+    }
+
+    #[test]
+    fn scans_that_reach_a_limit_read_every_table_in_turn() {
+        let tables = names(&["a", "b", "c", "d", "e"]);
+        let mut places = ScanPlaces::default();
+        let mut scans = Vec::new();
+        for _ in 0..3 {
+            let mut turns = ScanTurns::new(tables.clone(), None, places);
+            let mut left = 2;
+            scans.push(read_in_turn(&mut turns, |_| {
+                left -= 1;
+                left >= 0
+            }));
+            places = turns.places();
+        }
+        assert_eq!(scans, [["a", "b"], ["c", "d"], ["e", "a"]]);
+        assert_eq!(places, at(Some("b"), None));
+    }
+
+    #[test]
+    fn the_model_goes_on_with_the_first_table_it_did_not_finish() {
+        // One it could not finish, after one it had.
+        let budget = ModelBudget::for_scope(BudgetScope::Content);
+        let model = model_of(budget.clone());
+        let store = budget.for_store(CONTENT_STORE_KEY);
+        let tables = names(&["a", "empty", "b", "c"]);
+        let mut turns = ScanTurns::new(tables, Some(&model), ScanPlaces::default());
+        read_in_turn(&mut turns, |name| {
+            match name {
+                "a" => store.note_values(4, 4),
+                "b" => store.note_values(5, 2),
+                "c" => store.note_values(3, 0),
+                _ => {}
+            }
+            true
+        });
+        assert_eq!(turns.places(), at(None, Some("b")));
+
+        // The first with text that takes all of its time passes the turn on.
+        let budget = ModelBudget::for_scope(BudgetScope::Content);
+        let model = model_of(budget.clone());
+        let store = budget.for_store(CONTENT_STORE_KEY);
+        let tables = names(&["big", "next", "ids"]);
+        let mut turns = ScanTurns::new(tables, Some(&model), at(None, Some("ids")));
+        let read = read_in_turn(&mut turns, |name| {
+            if name == "big" {
+                store.note_values(100, 40);
+            }
+            true
+        });
+        assert_eq!(read, ["ids", "big", "next"]);
+        assert_eq!(turns.places(), at(None, Some("next")));
+    }
+
+    #[test]
+    fn a_scan_goes_on_at_its_own_place_once_the_models_time_is_over() {
+        let tables = names(&["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"]);
+        // The model has time for two tables of a scan, and the scan for four.
+        let scan = |places: ScanPlaces| {
+            let budget = ModelBudget::new(100.0, 100.0);
+            let model = model_of(budget.clone());
+            let store = budget.for_store(CONTENT_STORE_KEY);
+            let mut turns = ScanTurns::new(tables.clone(), Some(&model), places);
+            let mut left = 4;
+            let read = read_in_turn(&mut turns, |_| {
+                left -= 1;
+                if left < 0 {
+                    return false;
+                }
+                store.note_values(5, if store.can_spend() { 5 } else { 0 });
+                store.charge(50.0);
+                true
+            });
+            (read, turns.places())
+        };
+
+        let (read, places) = scan(at(Some("t7"), Some("t2")));
+        assert_eq!(read, ["t2", "t3", "t7", "t8"]);
+        assert_eq!(places, at(Some("t9"), Some("t4")));
+
+        let mut places = ScanPlaces::default();
+        let mut scans = Vec::new();
+        for _ in 0..5 {
+            let (read, next) = scan(places);
+            scans.push(read.join(" "));
+            places = next;
         }
         assert_eq!(
-            with_model_resume_at(Some(&json!({})), Some(&too_long)),
-            json!({})
+            scans,
+            [
+                "t1 t2 t3 t4",
+                "t3 t4 t5 t6",
+                "t5 t6 t7 t8",
+                "t7 t8 t9 t1",
+                "t9 t1 t2 t3"
+            ]
         );
+        assert_eq!(places, at(Some("t4"), Some("t2")));
     }
 
     #[test]
-    fn rotate_for_model_handles_exact_gone_and_edge_cases() {
-        let tables = ["a.one", "a.two", "b.one", "b.two", "c.one"];
-        let names = |r: Option<&str>| rotate_for_model(&tables, |s| *s, r);
+    fn a_model_that_cannot_run_keeps_its_place_and_holds_no_scan_up() {
+        let tables = names(&["a", "b", "c", "d"]);
+        let scan = |places: ScanPlaces, reads: usize| {
+            let budget = ModelBudget::for_scope(BudgetScope::Content);
+            let model = model_of(budget.clone());
+            let store = budget.for_store(CONTENT_STORE_KEY);
+            let mut turns = ScanTurns::new(tables.clone(), Some(&model), places);
+            let mut left = reads;
+            let read = read_in_turn(&mut turns, |_| {
+                if left == 0 {
+                    return false;
+                }
+                left -= 1;
+                store.note_unavailable("the model could not start on this server", 3);
+                true
+            });
+            (read, turns.places())
+        };
+        let (read, places) = scan(at(None, Some("c")), 4);
+        assert_eq!(read, ["c", "a", "b", "d"]);
+        assert_eq!(places, at(None, Some("c")));
 
-        assert_eq!(
-            names(Some("b.one")),
-            vec!["b.one", "b.two", "c.one", "a.one", "a.two"]
-        );
-        assert_eq!(
-            names(Some("c.one")),
-            vec!["c.one", "a.one", "a.two", "b.one", "b.two"]
-        );
-        assert_eq!(names(None), tables);
-        assert_eq!(names(Some("a.one")), tables);
-        assert_eq!(
-            names(Some("a.u")),
-            vec!["b.one", "b.two", "c.one", "a.one", "a.two"]
-        );
-        assert_eq!(names(Some("zz.last")), tables);
-        assert_eq!(
-            rotate_for_model(&["only"], |s| *s, Some("only")),
-            vec!["only"]
-        );
-        assert_eq!(
-            rotate_for_model(&[] as &[&str], |s| *s, Some("x")),
-            Vec::<&str>::new()
-        );
+        let (read, places) = scan(at(Some("b"), Some("c")), 1);
+        assert_eq!(read, ["c"]);
+        assert_eq!(places, at(Some("b"), None));
+        let (read, places) = scan(places, 1);
+        assert_eq!(read, ["b"]);
+        assert_eq!(places, at(Some("c"), None));
     }
 
     #[test]
-    fn turn_tracker_matches_node_rules() {
-        // Off: nothing turns.
-        let mut off = ModelTurnTracker::new(None, Some("public.orders".to_string()));
-        off.begin();
-        assert_eq!(
-            off.end("public.orders", None),
-            ModelTurnEnd {
-                had_text: false,
-                is_read_whole: true
-            }
-        );
-        off.not_reached("public.users");
-        assert!(!off.is_turning());
-        assert_eq!(off.next_resume_at(), None);
-
-        // First partial table after a completed one becomes next resumeAt.
-        let b1 = ModelBudget::for_scope(BudgetScope::Content);
-        let m1 = model_of(b1.clone());
-        let mut t1 = ModelTurnTracker::new(Some(&m1), None);
-        t1.begin();
-        hand(&b1, 4, 4);
-        t1.end("public.a", Some("public.b"));
-        t1.begin();
-        assert_eq!(
-            t1.end("public.empty", Some("public.b")),
-            ModelTurnEnd {
-                had_text: false,
-                is_read_whole: true
-            }
-        );
-        t1.begin();
-        hand(&b1, 5, 2);
-        assert_eq!(
-            t1.end("public.b", Some("public.c")),
-            ModelTurnEnd {
-                had_text: true,
-                is_read_whole: false
-            }
-        );
-        t1.begin();
-        hand(&b1, 3, 0);
-        t1.end("public.c", Some("public.a"));
-        assert_eq!(t1.next_resume_at(), Some("public.b".to_string()));
-
-        // First table with text that couldn't finish passes turn to the next table.
-        let b2 = ModelBudget::for_scope(BudgetScope::Content);
-        let m2 = model_of(b2.clone());
-        let mut t2 = ModelTurnTracker::new(Some(&m2), Some("public.big".to_string()));
-        t2.begin();
-        t2.end("public.ids", Some("public.big"));
-        t2.begin();
-        hand(&b2, 100, 40);
-        t2.end("public.big", Some("public.next"));
-        assert_eq!(t2.next_resume_at(), Some("public.next".to_string()));
-
-        // Unavailable model keeps previous turn untouched.
-        let b3 = ModelBudget::for_scope(BudgetScope::Content);
-        let m3 = model_of(b3.clone());
-        let mut t3 = ModelTurnTracker::new(Some(&m3), Some("public.c".to_string()));
-        t3.begin();
-        b3.for_store(CONTENT_STORE_KEY)
-            .note_unavailable("the model could not start on this server", 3);
-        t3.end("public.c", Some("public.a"));
-        assert_eq!(t3.next_resume_at(), Some("public.c".to_string()));
+    fn without_the_model_its_place_is_not_kept() {
+        let tables = names(&["a", "b"]);
+        let mut turns = ScanTurns::new(tables, None, at(None, Some("b")));
+        // Where the model stopped says nothing about a scan without it.
+        assert_eq!(read_in_turn(&mut turns, |_| true).len(), 2);
+        assert_eq!(turns.places(), ScanPlaces::default());
     }
 }

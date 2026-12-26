@@ -40,9 +40,9 @@ use ou_data_classifier::js::JsString;
 use ou_data_classifier::json::JsonValue;
 use ou_data_classifier::ner_model::{
     create_model_scan_context_with, get_model_warnings, get_name_address_recognizer,
-    recognize_fields, rotate_for_model, with_model_resume_at, BudgetScope, FieldForModel,
-    LoadOptions, ModelPlace, ModelScanContext, ModelTurnTracker, RecognitionMap, CONTENT_STORE_KEY,
-    DEFAULT_MODEL_DIRECTORY, MODEL_DIRECTORY_VARIABLE,
+    recognize_fields, BudgetScope, FieldForModel, LoadOptions, ModelPlace, ModelScanContext,
+    RecognitionMap, ScanPlaces, ScanTurns, CONTENT_STORE_KEY, DEFAULT_MODEL_DIRECTORY,
+    MODEL_DIRECTORY_VARIABLE,
 };
 use ou_data_classifier::path_pattern::to_path_pattern;
 use ou_data_classifier::shadow_count::{
@@ -518,8 +518,9 @@ pub struct DataSecurityProbeStoreWork {
     pub fingerprint_key: String,
     /// Whether free-text names-and-addresses NER scanning is enabled for this project.
     pub find_names_and_addresses: bool,
-    /// Optional model resume cursor (`modelResumeAt`).
-    pub model_resume_at: Option<String>,
+    /// Where the scan goes on (`resumeAt`), and the search for names and addresses
+    /// (`modelResumeAt`).
+    pub places: ScanPlaces,
     /// Shadow data type drafts to count without creating findings.
     pub shadow_data_types: Vec<ShadowDraft>,
 }
@@ -594,7 +595,7 @@ pub struct ContentScanResult {
     /// Search cluster exposure posture (only set for Elasticsearch/OpenSearch).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub posture: Option<DataStorePostureFacts>,
-    /// Model turn resume state returned to the server (`nextState`).
+    /// Where the next scan goes on, returned to the server (`nextState`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_state: Option<Map<String, Value>>,
 }
@@ -798,12 +799,13 @@ pub fn read_probe_store_work(value: &Value) -> Option<DataSecurityProbeStoreWork
                 .collect()
         })
         .unwrap_or_default();
-    let model_resume_at = item
-        .get("modelResumeAt")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| utf16_prefix(s, 500).to_string());
+    let place = |key: &str| {
+        item.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| utf16_prefix(s, 500).to_string())
+    };
 
     Some(DataSecurityProbeStoreWork {
         data_store_id,
@@ -821,7 +823,10 @@ pub fn read_probe_store_work(value: &Value) -> Option<DataSecurityProbeStoreWork
             .unwrap_or_default()
             .to_string(),
         find_names_and_addresses: item.get("findNamesAndAddresses") == Some(&Value::Bool(true)),
-        model_resume_at,
+        places: ScanPlaces {
+            scan: place("resumeAt"),
+            model: place("modelResumeAt"),
+        },
         shadow_data_types,
     })
 }
@@ -874,8 +879,15 @@ struct CompiledScanOptions {
     deadline: DateTime<Utc>,
     exclusions: Vec<String>,
     fingerprint_key: String,
-    model_resume_at: Option<String>,
+    places: ScanPlaces,
     model: Option<ModelScanContext>,
+}
+
+/// Where the next scan goes on, for the server to keep; none when there is nothing left to read.
+fn next_state_at(places: &ScanPlaces) -> Option<Map<String, Value>> {
+    let mut state = Map::new();
+    places.write_to(&mut state);
+    Some(state).filter(|state| !state.is_empty())
 }
 
 async fn create_probe_model_context(
@@ -970,7 +982,7 @@ fn build_scan_options(
         deadline,
         exclusions: work.exclusions.clone(),
         fingerprint_key: work.fingerprint_key.clone(),
-        model_resume_at: work.model_resume_at.clone(),
+        places: work.places.clone(),
         model,
     }
 }

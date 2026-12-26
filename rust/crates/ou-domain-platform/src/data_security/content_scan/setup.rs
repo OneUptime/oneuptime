@@ -43,6 +43,13 @@ pub struct ScanLimits {
     pub deadline: DateTime<Utc>,
 }
 
+impl ScanLimits {
+    /// The time until the scan must stop; zero once it must.
+    pub(super) fn time_left(&self) -> std::time::Duration {
+        (self.deadline - Utc::now()).to_std().unwrap_or_default()
+    }
+}
+
 /// What a data type of the project's own is, for its findings' names and sensitivity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomDataType {

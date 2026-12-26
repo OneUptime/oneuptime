@@ -1393,26 +1393,37 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
     assert!(res1.objects_read >= 1);
     assert!(!res1.warnings.is_empty());
 
-    // Byte limit stop warning (`max_bytes_total = 1`) + model resume state rotation
+    // A scan that has read its bytes leaves the other tables to the next one, which goes on there.
     let mut setup_bytes = setup.clone();
     setup_bytes.limits.max_tables = 5;
     setup_bytes.limits.max_bytes_total = 1;
-    let prev = Map::from_iter([(
-        "modelResumeAt".to_string(),
-        json!(format!("{schema}.orders")),
-    )]);
     let res2 = sample_database(
         "postgresql",
         &target_url,
         &approved,
         &[],
-        Some(&prev),
+        None,
         &setup_bytes,
     )
     .await?;
     assert!(!res2.is_complete);
+    assert_eq!(res2.read_log, [format!("{schema}.customers")]);
+    assert_eq!(
+        res2.warnings.last().map(String::as_str),
+        Some("The scan read its 1 bytes after 1 of 5 tables.")
+    );
+    let next = sample_database(
+        "postgresql",
+        &target_url,
+        &approved,
+        &[],
+        res2.next_state.as_ref(),
+        &setup_bytes,
+    )
+    .await?;
+    assert_eq!(next.read_log, [format!("{schema}.orders")]);
 
-    // Expired deadline -> stops before connecting!
+    // Expired deadline -> stops before connecting, and leaves the next scan where it was to go on!
     let mut setup_expired = setup.clone();
     setup_expired.limits.deadline = now - Duration::seconds(5);
     let res3 = sample_database(
@@ -1420,11 +1431,13 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
         &target_url,
         &approved,
         &[],
-        None,
+        next.next_state.as_ref(),
         &setup_expired,
     )
     .await?;
     assert!(!res3.is_complete);
+    assert!(next.next_state.is_some());
+    assert_eq!(res3.next_state, next.next_state);
     assert!(res3.warnings.iter().any(|w| w.contains("time limit")));
 
     // The Dashboard knows each of these sentences, and shows it in the language of its reader.

@@ -1,49 +1,54 @@
 //! Google BigQuery dataset content sampler (Node's `GcpDataSecurityReader.readBigQuerySample`
 //! and `DataSecurityRunner.sampleBigQuery`).
+//!
+//! How a dataset lists its tables and gives a sample of one. Which of them a scan reads, within
+//! what limits, and what is looked for in them is what it is for a database
+//! ([`sample_tables`]).
 
-use super::model_files::recognize_fields_async;
-use super::sampler::ContentScanResult;
-use super::setup::ScanSetup;
+use super::sampler::{
+    sample_tables, tables_to_list, ContentScanResult, Exclusions, NotRead, Table, TableSample,
+    TableStore, MAX_CELLS_PER_TABLE, MAX_VALUE_LENGTH,
+};
+use super::setup::{ScanLimits, ScanSetup};
 use crate::data_security::cloud::is_valid_gcp_project_id;
-use ou_data_classifier::content_fields::{DataStoreLocationKind, LocationFindings};
-use ou_data_classifier::data_confidence::DataConfidence;
-use ou_data_classifier::field_classifier::{classify_field_with, FieldOptions, ModelRecognitions};
+use async_trait::async_trait;
 use ou_data_classifier::field_collector::{FieldCollector, FieldCollectorLimits};
-use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::json::JsonValue;
-use ou_data_classifier::ner_model::{
-    get_model_warnings, read_model_resume_at, rotate_for_model, with_model_resume_at,
-    ModelTurnTracker, CONTENT_STORE_KEY,
-};
-use ou_data_classifier::shadow_count::{count_shadow_field, ShadowCounts};
-use ou_data_classifier::unplaced_fields::{
-    describe_unplaced_field, UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN,
-};
-use ou_data_classifier::FieldValue;
 use ou_domain_core::cloud_savings::cloud::{ConnectionSettings, FailureKind, URI_COMPONENT};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::cloud_savings::gcp::{read_key, send_gcp_json, sign_in_with_scope};
+use ou_runtime::job_places::WaitsOutside;
 use percent_encoding::utf8_percent_encode;
 use reqwest::Method;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
 
 const BIGQUERY_READ_SCOPE: &str = "https://www.googleapis.com/auth/bigquery.readonly";
 const BIGQUERY_SERVICE: &str = "bigquery.googleapis.com";
-const BIGQUERY_MAX_TABLES: usize = 500;
-const BIGQUERY_MAX_ROWS_PER_TABLE: usize = 1_000;
 const BIGQUERY_TABLE_PAGE_SIZE: usize = 500;
-const BIGQUERY_TABLE_MAX_PAGES: usize = 20;
+const BIGQUERY_TABLE_MAX_PAGES: usize = 50;
 const BIGQUERY_ROW_MAX_PAGES: usize = 10;
 const BIGQUERY_MAX_DEPTH: usize = 8;
+/// The most characters read of one table: as many as a database's largest sample holds.
+const BIGQUERY_MAX_CHARACTERS_PER_TABLE: u64 = (MAX_CELLS_PER_TABLE * MAX_VALUE_LENGTH) as u64;
+/// The longest list of columns that a request names.
+const BIGQUERY_MAX_COLUMN_LIST_LENGTH: usize = 4_000;
 
+/// A column of a table, or a field of a record in one.
 #[derive(Debug, Clone)]
 struct BigQueryField {
     name: String,
     field_type: String,
     repeated: bool,
     fields: Vec<BigQueryField>,
+    /// Whether the store's exclusions name it.
+    is_left_out: bool,
+}
+
+impl BigQueryField {
+    fn is_record(&self) -> bool {
+        self.field_type == "RECORD" || self.field_type == "STRUCT"
+    }
 }
 
 fn is_valid_dataset_id(dataset_id: &str) -> bool {
@@ -53,102 +58,118 @@ fn is_valid_dataset_id(dataset_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn read_bq_fields(raw: Option<&Value>, depth: usize) -> Vec<BigQueryField> {
+/// The entries of the list `key`; none when there is no such list.
+fn list<'a>(answer: &'a Map<String, Value>, key: &str) -> &'a [Value] {
+    answer
+        .get(key)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+fn text<'a>(answer: &'a Map<String, Value>, key: &str) -> &'a str {
+    answer
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+}
+
+/// The fields of a schema, or of a record in it. `is_left_out` says of a field, by its path in the
+/// table, whether the store's exclusions name it.
+fn read_bq_fields(
+    raw: &[Value],
+    path: &str,
+    depth: usize,
+    is_left_out: &dyn Fn(&str) -> bool,
+) -> Vec<BigQueryField> {
     if depth > BIGQUERY_MAX_DEPTH {
         return Vec::new();
     }
-    raw.and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice)
-        .iter()
+    raw.iter()
         .filter_map(|item| {
-            let obj = item.as_object()?;
-            let name = obj
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?
-                .to_string();
-            let field_type = obj
-                .get("type")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_uppercase())
-                .unwrap_or_default();
-            let repeated = obj
-                .get("mode")
-                .and_then(Value::as_str)
-                .is_some_and(|m| m.trim().eq_ignore_ascii_case("REPEATED"));
+            let field = item.as_object()?;
+            let name = Some(text(field, "name")).filter(|name| !name.is_empty())?;
+            let path = match path {
+                "" => name.to_string(),
+                _ => format!("{path}.{name}"),
+            };
             Some(BigQueryField {
-                name,
-                field_type,
-                repeated,
-                fields: read_bq_fields(obj.get("fields"), depth + 1),
+                name: name.to_string(),
+                field_type: text(field, "type").to_uppercase(),
+                repeated: text(field, "mode").eq_ignore_ascii_case("REPEATED"),
+                fields: read_bq_fields(list(field, "fields"), &path, depth + 1, is_left_out),
+                is_left_out: is_left_out(&path),
             })
         })
         .collect()
 }
 
-fn json_to_classifier(value: &Value) -> JsonValue {
-    match value {
-        Value::Null => JsonValue::Null,
-        Value::Bool(b) => JsonValue::Bool(*b),
-        Value::Number(n) => JsonValue::Number(n.as_f64().unwrap_or(0.0)),
-        Value::String(s) => JsonValue::String(JsString::from(s.as_str())),
-        Value::Array(arr) => JsonValue::Array(arr.iter().map(json_to_classifier).collect()),
-        Value::Object(map) => JsonValue::Object(
-            map.iter()
-                .map(|(k, v)| (JsString::from(k.as_str()), json_to_classifier(v)))
-                .collect(),
-        ),
-    }
+/// How many values a row of these fields has at least, those left out aside.
+fn count_values(fields: &[BigQueryField]) -> usize {
+    fields
+        .iter()
+        .filter(|field| !field.is_left_out)
+        .map(|field| {
+            if field.is_record() {
+                count_values(&field.fields)
+            } else {
+                1
+            }
+        })
+        .sum()
 }
 
-fn shape_bq_single(value: Option<&Value>, field: &BigQueryField, depth: usize) -> JsonValue {
-    let Some(value) = value else {
-        return JsonValue::Null;
-    };
-    if value.is_null() {
-        return JsonValue::Null;
-    }
-    if (field.field_type == "RECORD" || field.field_type == "STRUCT") && depth < BIGQUERY_MAX_DEPTH
-    {
+fn shape_bq_single(value: &Value, field: &BigQueryField, depth: usize) -> JsonValue {
+    if field.is_record() && depth < BIGQUERY_MAX_DEPTH && !value.is_null() {
         return shape_bq_row(value, &field.fields, depth + 1);
     }
-    json_to_classifier(value)
+    JsonValue::from(value)
 }
 
-fn shape_bq_value(value: Option<&Value>, field: &BigQueryField, depth: usize) -> JsonValue {
-    let Some(value) = value else {
-        return JsonValue::Null;
-    };
-    if value.is_null() {
-        return JsonValue::Null;
+fn shape_bq_value(value: &Value, field: &BigQueryField, depth: usize) -> JsonValue {
+    if !field.repeated || value.is_null() {
+        return shape_bq_single(value, field, depth);
     }
-    if field.repeated {
-        let items = value
-            .as_array()
-            .map_or(&[][..], Vec::as_slice)
+    let items = value.as_array().map(Vec::as_slice).unwrap_or_default();
+    JsonValue::Array(
+        items
             .iter()
-            .map(|item| shape_bq_single(item.get("v"), field, depth))
-            .collect();
-        return JsonValue::Array(items);
-    }
-    shape_bq_single(Some(value), field, depth)
+            .map(|item| shape_bq_single(item.get("v").unwrap_or(&Value::Null), field, depth))
+            .collect(),
+    )
 }
 
+/// A row as a record: its cells, which come in the order of `fields`, under their names.
 fn shape_bq_row(row: &Value, fields: &[BigQueryField], depth: usize) -> JsonValue {
     let cells = row
-        .get("f")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    let mut out = Vec::with_capacity(fields.len());
-    for (idx, field) in fields.iter().enumerate() {
-        let cell_val = cells.get(idx).and_then(|c| c.get("v"));
-        out.push((
-            JsString::from(field.name.as_str()),
-            shape_bq_value(cell_val, field, depth),
-        ));
+        .as_object()
+        .map(|row| list(row, "f"))
+        .unwrap_or_default();
+    JsonValue::Object(
+        fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| !field.is_left_out)
+            .map(|(index, field)| {
+                let cell = cells.get(index).and_then(|cell| cell.get("v"));
+                (
+                    JsString::from(field.name.as_str()),
+                    shape_bq_value(cell.unwrap_or(&Value::Null), field, depth),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// How many characters the values of a row have, those in lists and records too.
+fn characters_of(value: &Value) -> u64 {
+    match value {
+        Value::String(text) => text.encode_utf16().count() as u64,
+        Value::Array(items) => items.iter().map(characters_of).sum(),
+        Value::Object(entries) => entries.values().map(characters_of).sum(),
+        _ => 0,
     }
-    JsonValue::Object(out)
 }
 
 /// Parses `(project_id, dataset_id)` from BigQuery's `providerResourceId`, falling back to
@@ -180,196 +201,226 @@ pub fn parse_bigquery_target(
     (project_id, dataset_id)
 }
 
-async fn list_bigquery_tables(
-    clouds: &Clouds,
-    token: &str,
-    tables_url: &str,
-    where_label: &str,
-    max_tables: usize,
-    result: &mut ContentScanResult,
-) -> Result<Option<(Vec<String>, bool)>, String> {
-    let mut table_ids: Vec<String> = Vec::new();
-    let mut more_tables = false;
-    let mut page_token = String::new();
+/// A dataset, read with one sign-in.
+struct Dataset<'a> {
+    clouds: &'a Clouds,
+    token: String,
+    /// Its name, that of its project before it.
+    name: String,
+    /// Where its tables are listed.
+    tables_url: String,
+}
 
-    for _ in 0..BIGQUERY_TABLE_MAX_PAGES {
-        let mut url = format!("{tables_url}?maxResults={BIGQUERY_TABLE_PAGE_SIZE}");
-        if !page_token.is_empty() {
-            url.push_str(&format!(
-                "&pageToken={}",
-                utf8_percent_encode(&page_token, URI_COMPONENT)
-            ));
+impl Dataset<'_> {
+    /// What Google answers, within the scan's time.
+    async fn ask(
+        &self,
+        url: &str,
+        step: &str,
+        left: &ScanLimits,
+    ) -> Result<Map<String, Value>, NotRead> {
+        let time_left = left.time_left();
+        if time_left.is_zero() {
+            return Err(NotRead::OutOfTime);
         }
-        let response = match send_gcp_json(
-            clouds,
-            token,
+        let answer = send_gcp_json(
+            self.clouds,
+            &self.token,
             Method::GET,
-            &url,
+            url,
             None,
-            "tables list request",
+            step,
             BIGQUERY_SERVICE,
             true,
-        )
-        .await
-        {
-            Ok(resp) => resp,
-            Err(err) if err.kind == FailureKind::Authentication => return Err(err.message),
-            Err(err) => {
-                result.warnings.push(format!(
-                    "Could not list the tables of {where_label}: {}",
-                    err.message
-                ));
-                result.is_complete = false;
-                return Ok(None);
-            }
-        };
-        for raw in response
-            .get("tables")
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice)
-        {
-            let table_type = raw
-                .get("type")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default();
-            let Some(table_id) = raw
-                .pointer("/tableReference/tableId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            if !table_type.eq_ignore_ascii_case("TABLE") {
-                continue;
-            }
-            if table_ids.len() < max_tables {
-                table_ids.push(table_id.to_string());
-            } else {
-                more_tables = true;
-            }
-        }
-        let next = response
-            .get("nextPageToken")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default();
-        if next.is_empty() || next == page_token {
-            break;
-        }
-        if table_ids.len() >= max_tables {
-            more_tables = true;
-            break;
-        }
-        page_token = next.to_string();
-    }
-
-    Ok(Some((table_ids, more_tables)))
-}
-
-struct BigQueryClassifyState<'a> {
-    result: &'a mut ContentScanResult,
-    high_confidence: &'a mut HashMap<String, Vec<String>>,
-    unplaced_fields: &'a mut Vec<UnplacedField>,
-    shadow_counts: &'a mut ShadowCounts,
-    turn: &'a mut ModelTurnTracker,
-}
-
-async fn classify_bigquery_table(
-    table_id: &str,
-    next_table: Option<&str>,
-    fields: &[BigQueryField],
-    rows: &[JsonValue],
-    setup: &ScanSetup,
-    state: &mut BigQueryClassifyState<'_>,
-) {
-    let mut collector = FieldCollector::new(FieldCollectorLimits::default());
-    for row in rows {
-        collector.add_record(row, "");
-    }
-    state.result.objects_read += 1;
-    state.result.rows_read += rows.len() as u64;
-    state.result.read_log.push(table_id.to_string());
-
-    let neighbour_names_owned: Vec<String> = fields
-        .iter()
-        .map(|col| format!("{table_id}.{}", col.name))
-        .collect();
-    let neighbour_refs: Vec<&str> = neighbour_names_owned.iter().map(String::as_str).collect();
-    let collected_fields = collector.fields();
-    let recognitions = if setup.model.is_some() {
-        state.turn.begin();
-        let owned_fields: Vec<(String, Vec<FieldValue>, bool)> = collected_fields
-            .iter()
-            .map(|f| (f.path.to_string(), f.values.clone(), false))
-            .collect();
-        let found =
-            recognize_fields_async(setup.model.as_ref(), CONTENT_STORE_KEY, owned_fields).await;
-        state.turn.end(table_id, next_table);
-        found
-    } else {
-        None
-    };
-    let field_options = FieldOptions {
-        recognitions: recognitions.as_ref().map(|r| r as &dyn ModelRecognitions),
-        ..FieldOptions::default()
-    };
-    for field in collected_fields {
-        let path_str = field.path.to_string();
-        let qualified = format!("{table_id}.{path_str}");
-        count_shadow_field(
-            state.shadow_counts,
-            &setup.shadow_detectors,
-            &qualified,
-            &field.values,
         );
-        let classifications =
-            classify_field_with(&path_str, &field.values, &setup.scanner, &field_options);
-        if !classifications.is_empty() {
-            for classification in &classifications {
-                if classification.found.confidence == DataConfidence::High
-                    && !classification.found_by_model
-                {
-                    let bucket = state
-                        .high_confidence
-                        .entry(classification.found.data_type_id.clone())
-                        .or_default();
-                    for val in &field.values {
-                        if let FieldValue::Text(t) = val {
-                            let text = t.to_string();
-                            if !text.is_empty() {
-                                bucket.push(text);
-                            }
-                        }
-                    }
+        match tokio::time::timeout(time_left, answer).outside().await {
+            Err(_) => Err(NotRead::OutOfTime),
+            Ok(Ok(Value::Object(answer))) => Ok(answer),
+            Ok(Ok(_)) => Err(NotRead::Failed(format!(
+                "Google Cloud did not answer the {step} in full."
+            ))),
+            Ok(Err(error)) if error.kind == FailureKind::Authentication => {
+                Err(NotRead::Refused(error.message))
+            }
+            Ok(Err(error)) => Err(NotRead::Failed(error.message)),
+        }
+    }
+
+    /// Its tables, of which a scan chooses. What is no table of its own, such as a view, holds
+    /// nothing that is not elsewhere.
+    async fn tables(&self, dataset_id: &str, left: &ScanLimits) -> Result<Vec<Table>, NotRead> {
+        let wanted = tables_to_list(left);
+        let mut tables: Vec<Table> = Vec::new();
+        let mut page_token = String::new();
+        for _ in 0..BIGQUERY_TABLE_MAX_PAGES {
+            let mut url = format!("{}?maxResults={BIGQUERY_TABLE_PAGE_SIZE}", self.tables_url);
+            push_page_token(&mut url, &page_token);
+            let page = self.ask(&url, "tables list request", left).await?;
+            for listed in list(&page, "tables").iter().filter_map(Value::as_object) {
+                let table_id = listed
+                    .get("tableReference")
+                    .and_then(Value::as_object)
+                    .map(|reference| text(reference, "tableId"))
+                    .unwrap_or_default();
+                if text(listed, "type").eq_ignore_ascii_case("TABLE") && !table_id.is_empty() {
+                    tables.push(Table {
+                        schema: dataset_id.to_string(),
+                        name: table_id.to_string(),
+                        estimated_rows: -1,
+                    });
                 }
             }
-            state.result.locations.push(LocationFindings {
-                location: qualified,
-                location_kind: DataStoreLocationKind::Column,
-                classifications,
-                sample_records: None,
-            });
-        } else if state.unplaced_fields.len() < MAX_UNPLACED_FIELDS_PER_SCAN {
-            if let Some(unplaced) = describe_unplaced_field(
-                &qualified,
-                &field.values,
-                &neighbour_refs,
-                DataStoreLocationKind::Column.as_str(),
-            ) {
-                state.unplaced_fields.push(unplaced);
+            let next = text(&page, "nextPageToken");
+            if tables.len() >= wanted || next.is_empty() || next == page_token {
+                break;
             }
+            page_token = next.to_string();
+        }
+        tables.truncate(wanted);
+        Ok(tables)
+    }
+
+    async fn read_table(
+        &self,
+        table: &Table,
+        excluded: &Exclusions,
+        left: &ScanLimits,
+    ) -> Result<Option<TableSample>, NotRead> {
+        let table_url = format!(
+            "{}/{}",
+            self.tables_url,
+            utf8_percent_encode(&table.name, URI_COMPONENT)
+        );
+        let about = self
+            .ask(
+                &format!("{table_url}?fields=schema,numRows"),
+                "table request",
+                left,
+            )
+            .await?;
+        let schema = about.get("schema").and_then(Value::as_object);
+        let mut fields = read_bq_fields(
+            schema
+                .map(|schema| list(schema, "fields"))
+                .unwrap_or_default(),
+            "",
+            0,
+            &|path| excluded.holds_column(table, path),
+        );
+        let limits = FieldCollectorLimits::default();
+        let values = count_values(&fields).min(limits.max_fields);
+        if values == 0 {
+            return Ok(None);
+        }
+        let rows_wanted = left
+            .max_rows_per_table
+            .min(MAX_CELLS_PER_TABLE / values)
+            .max(1);
+        let columns = select_columns(&mut fields);
+        let room = left.max_bytes_total.min(BIGQUERY_MAX_CHARACTERS_PER_TABLE);
+        let mut rows = FieldCollector::new(FieldCollectorLimits {
+            max_values_per_field: rows_wanted.max(limits.max_values_per_field),
+            ..limits
+        });
+        let mut characters = 0;
+        let mut is_cut = false;
+        let mut page_token = String::new();
+        for _ in 0..BIGQUERY_ROW_MAX_PAGES {
+            let rows_left = rows_wanted - rows.records();
+            let mut url = format!("{table_url}/data?maxResults={rows_left}{columns}");
+            push_page_token(&mut url, &page_token);
+            let page = match self.ask(&url, "table data request", left).await {
+                Ok(page) => page,
+                // What was read of the table is looked at all the same.
+                Err(NotRead::OutOfTime) if rows.records() > 0 => {
+                    is_cut = true;
+                    break;
+                }
+                Err(why) => return Err(why),
+            };
+            for row in list(&page, "rows").iter().take(rows_left) {
+                characters += characters_of(row);
+                rows.add_record(&shape_bq_row(row, &fields, 0), &table.name);
+            }
+            let next = text(&page, "pageToken");
+            if rows.records() >= rows_wanted || next.is_empty() || next == page_token {
+                break;
+            }
+            if characters >= room {
+                is_cut = characters >= left.max_bytes_total;
+                break;
+            }
+            page_token = next.to_string();
+        }
+        Ok(Some(TableSample {
+            rows: rows.records(),
+            fields: rows.into_fields(),
+            characters,
+            table_rows: text(&about, "numRows").parse().unwrap_or(-1),
+            is_cut,
+        }))
+    }
+}
+
+fn push_page_token(url: &mut String, page_token: &str) {
+    if !page_token.is_empty() {
+        url.push_str(&format!(
+            "&pageToken={}",
+            utf8_percent_encode(page_token, URI_COMPONENT)
+        ));
+    }
+}
+
+/// What a request for rows adds so that columns that are left out do not come, `fields` then being
+/// those that do. Where the names of the others are too long for a request, all come, and the ones
+/// left out are passed over.
+fn select_columns(fields: &mut Vec<BigQueryField>) -> String {
+    if fields.iter().all(|field| !field.is_left_out) {
+        return String::new();
+    }
+    let names: Vec<&str> = fields
+        .iter()
+        .filter(|field| !field.is_left_out)
+        .map(|field| field.name.as_str())
+        .collect();
+    let names = utf8_percent_encode(&names.join(","), URI_COMPONENT).to_string();
+    if names.len() > BIGQUERY_MAX_COLUMN_LIST_LENGTH {
+        return String::new();
+    }
+    fields.retain(|field| !field.is_left_out);
+    format!("&selectedFields={names}")
+}
+
+#[async_trait]
+impl TableStore for Dataset<'_> {
+    fn name_of(&self, table: &Table) -> String {
+        table.name.clone()
+    }
+
+    async fn sample(
+        &mut self,
+        table: &Table,
+        excluded: &Exclusions,
+        left: &ScanLimits,
+    ) -> Result<Option<TableSample>, NotRead> {
+        match self.read_table(table, excluded, left).await {
+            Err(NotRead::Failed(why)) => Err(NotRead::Failed(format!(
+                "Could not read table {} of {}: {why}",
+                table.name, self.name
+            ))),
+            read => read,
         }
     }
 }
 
-/// Samples a BigQuery dataset's tables and classifies their fields (`sampleBigQuery`).
+/// Samples a BigQuery dataset's tables (`sampleBigQuery`). Fails when Google does not let this
+/// server in; anything else that goes wrong is a warning of a scan that is not complete.
 pub async fn sample_bigquery_dataset(
     clouds: &Clouds,
     settings: &ConnectionSettings,
     project_id: &str,
     dataset_id: &str,
+    exclusions: &[String],
     previous_state: Option<&Map<String, Value>>,
     setup: &ScanSetup,
 ) -> Result<ContentScanResult, String> {
@@ -386,199 +437,55 @@ pub async fn sample_bigquery_dataset(
     let token = sign_in_with_scope(clouds, settings, &key, BIGQUERY_READ_SCOPE)
         .await
         .map_err(|e| e.message)?;
-
-    let max_tables = setup.limits.max_tables.min(BIGQUERY_MAX_TABLES);
-    let max_rows = setup
-        .limits
-        .max_rows_per_table
-        .min(BIGQUERY_MAX_ROWS_PER_TABLE);
-    let where_label = format!("{project_id}.{dataset_id}");
+    let mut dataset = Dataset {
+        clouds,
+        token,
+        name: format!("{project_id}.{dataset_id}"),
+        tables_url: format!(
+            "{}/projects/{}/datasets/{}/tables",
+            clouds.endpoints.gcp_bigquery(),
+            utf8_percent_encode(project_id, URI_COMPONENT),
+            utf8_percent_encode(dataset_id, URI_COMPONENT)
+        ),
+    };
     let mut result = ContentScanResult {
         is_complete: true,
+        // A scan that reads no table leaves the next one where it was to go on.
+        next_state: previous_state.cloned(),
         ..ContentScanResult::default()
     };
-    if max_tables == 0 {
+    if setup.limits.max_tables == 0 {
         return Ok(result);
     }
-
-    let tables_url = format!(
-        "{}/projects/{}/datasets/{}/tables",
-        clouds.endpoints.gcp_bigquery(),
-        utf8_percent_encode(project_id, URI_COMPONENT),
-        utf8_percent_encode(dataset_id, URI_COMPONENT)
-    );
-
-    let Some((mut table_ids, more_tables)) = list_bigquery_tables(
-        clouds,
-        &token,
-        &tables_url,
-        &where_label,
-        max_tables,
-        &mut result,
-    )
-    .await?
-    else {
-        return Ok(result);
-    };
-
-    let mut fingerprints = FingerprintAccumulator::new(&setup.fingerprint_key);
-    let mut high_confidence: HashMap<String, Vec<String>> = HashMap::new();
-    let mut unplaced_fields: Vec<UnplacedField> = Vec::new();
-    let mut shadow_counts = ShadowCounts::new();
-
-    let prev_val = previous_state.cloned().map(Value::Object);
-    let resume_at = read_model_resume_at(prev_val.as_ref());
-    let mut turn = ModelTurnTracker::new(setup.model.as_ref(), resume_at.clone());
-    if turn.is_turning() {
-        table_ids = rotate_for_model(&table_ids, |id| id.as_str(), resume_at.as_deref());
-    }
-
-    for (idx, table_id) in table_ids.iter().enumerate() {
-        let table_url = format!(
-            "{tables_url}/{}",
-            utf8_percent_encode(table_id, URI_COMPONENT)
-        );
-        let schema_resp = match send_gcp_json(
-            clouds,
-            &token,
-            Method::GET,
-            &format!("{table_url}?fields=schema"),
-            None,
-            "table request",
-            BIGQUERY_SERVICE,
-            true,
-        )
-        .await
-        {
-            Ok(resp) => resp,
-            Err(err) if err.kind == FailureKind::Authentication => return Err(err.message),
-            Err(err) => {
-                result.warnings.push(format!(
-                    "Could not read table {table_id} of {where_label}: {}",
-                    err.message
-                ));
-                result.is_complete = false;
-                continue;
-            }
-        };
-        let fields = read_bq_fields(schema_resp.pointer("/schema/fields"), 0);
-        let mut rows: Vec<JsonValue> = Vec::new();
-        let mut row_token = String::new();
-        let mut row_failed = false;
-
-        for _ in 0..BIGQUERY_ROW_MAX_PAGES {
-            if rows.len() >= max_rows {
-                break;
-            }
-            let remaining = max_rows - rows.len();
-            let mut data_url = format!("{table_url}/data?maxResults={remaining}");
-            if !row_token.is_empty() {
-                data_url.push_str(&format!(
-                    "&pageToken={}",
-                    utf8_percent_encode(&row_token, URI_COMPONENT)
-                ));
-            }
-            let data = match send_gcp_json(
-                clouds,
-                &token,
-                Method::GET,
-                &data_url,
-                None,
-                "table data request",
-                BIGQUERY_SERVICE,
-                true,
+    let not_listed = match dataset.tables(dataset_id, &setup.limits).await {
+        Ok(listed) => {
+            // A field of a list is written `items[].sku` where something was found in it.
+            let lines: Vec<String> = exclusions
+                .iter()
+                .map(|line| line.replace("[]", ""))
+                .collect();
+            let excluded = Exclusions::read(&lines);
+            sample_tables(
+                &mut dataset,
+                listed,
+                &excluded,
+                previous_state,
+                setup,
+                &mut result,
             )
-            .await
-            {
-                Ok(resp) => resp,
-                Err(err) if err.kind == FailureKind::Authentication => return Err(err.message),
-                Err(err) => {
-                    result.warnings.push(format!(
-                        "Could not read table {table_id} of {where_label}: {}",
-                        err.message
-                    ));
-                    result.is_complete = false;
-                    row_failed = true;
-                    break;
-                }
-            };
-            for raw_row in data
-                .get("rows")
-                .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice)
-            {
-                if rows.len() >= max_rows {
-                    break;
-                }
-                rows.push(shape_bq_row(raw_row, &fields, 0));
-            }
-            let next = data
-                .get("pageToken")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default();
-            if next.is_empty() || next == row_token {
-                break;
-            }
-            row_token = next.to_string();
+            .await?;
+            return Ok(result);
         }
-        if row_failed {
-            continue;
+        Err(NotRead::Refused(why)) => return Err(why),
+        Err(NotRead::Failed(why)) => {
+            format!("Could not list the tables of {}: {why}", dataset.name)
         }
-
-        let next_table = if table_ids.len() > 1 {
-            table_ids
-                .get((idx + 1) % table_ids.len())
-                .map(String::as_str)
-        } else {
-            None
-        };
-        let mut classify_state = BigQueryClassifyState {
-            result: &mut result,
-            high_confidence: &mut high_confidence,
-            unplaced_fields: &mut unplaced_fields,
-            shadow_counts: &mut shadow_counts,
-            turn: &mut turn,
-        };
-        classify_bigquery_table(
-            table_id,
-            next_table,
-            &fields,
-            &rows,
-            setup,
-            &mut classify_state,
-        )
-        .await;
-    }
-
-    for warning in get_model_warnings(setup.model.as_ref(), CONTENT_STORE_KEY) {
-        result.warnings.push(warning);
-    }
-    if turn.is_turning() || previous_state.is_some() {
-        let next_val = with_model_resume_at(prev_val.as_ref(), turn.next_resume_at().as_deref());
-        if let Value::Object(map) = next_val {
-            result.next_state = Some(map);
-        }
-    }
-
-    result.unplaced_fields = unplaced_fields;
-    if !setup.shadow_detectors.is_empty() {
-        result.shadow_counts = shadow_counts;
-    }
-
-    if more_tables {
-        result.warnings.push(format!(
-            "{where_label} has more tables than one sample reads: the first {} were read.",
-            table_ids.len()
-        ));
-        result.is_complete = false;
-    }
-
-    for (dt, values) in high_confidence {
-        for v in values {
-            fingerprints.add(&dt, &v, DataConfidence::High);
-        }
-    }
-    result.fingerprints = fingerprints.fingerprints();
+        Err(NotRead::OutOfTime) => format!(
+            "The tables of {} were not listed: the read reached its limit.",
+            dataset.name
+        ),
+    };
+    result.is_complete = false;
+    result.warnings.push(not_listed);
     Ok(result)
 }
