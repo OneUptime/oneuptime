@@ -103,6 +103,15 @@ fn link_to(high: u64, low: u64, span_id: u64, link: OtlpSpanLink) -> Option<Otlp
     })
 }
 
+/// The attribute of a value, a list or an object as its JSON. What nests in one is a part of that
+/// JSON.
+fn attribute_value(value: &Value) -> Option<AnyValue> {
+    match value {
+        Value::Array(_) | Value::Object(_) => Some(AnyValue::String(value.to_string())),
+        value => scalar_value(value),
+    }
+}
+
 fn attributes_of(tags: Tags) -> Vec<KeyValue> {
     tags.into_iter()
         .filter(|(key, _)| !key.is_empty())
@@ -234,7 +243,7 @@ fn read_event(message: ProtoReader<'_>) -> Result<OtlpSpanEvent, WireCodecError>
                 let (name, value) = read_entry(message.read_submessage()?, 2, |message| {
                     read_typed_value(message.read_submessage()?)
                 })?;
-                tags.extend(scalar_value(&value).map(|value| (name, value)));
+                tags.extend(attribute_value(&value).map(|value| (name, value)));
             }
             _ => message.skip_field(wire_type)?,
         }
@@ -282,14 +291,14 @@ struct TypedValue {
 }
 
 impl TypedValue {
-    /// The value of its type, a list as its JSON.
+    /// The value of its type.
     fn into_value(self) -> Value {
         match self.value_type {
             0 => Value::from(self.text),
             1 => Value::from(self.flag),
             2 => Value::from(self.whole),
             3 => js::json_number(self.number),
-            4 => Value::from(Value::from(self.list).to_string()),
+            4 => Value::from(self.list),
             _ => Value::Null,
         }
     }
@@ -480,17 +489,13 @@ impl StringTable<'_> {
         Ok(self.unpacked.copy(text.map_or("", String::as_str))?)
     }
 
-    /// An entry of a map of attributes, a list or an object as its JSON.
+    /// An entry of a map of attributes.
     fn read_tag(
         &mut self,
         message: &mut ProtoReader<'_>,
     ) -> Result<Option<(String, AnyValue)>, WireCodecError> {
         let (name, value) = self.read_field(message.read_submessage()?)?;
-        let value = match value {
-            Value::Array(_) | Value::Object(_) => Some(AnyValue::String(value.to_string())),
-            value => scalar_value(&value),
-        };
-        Ok(value.map(|value| (name, value)))
+        Ok(attribute_value(&value).map(|value| (name, value)))
     }
 
     /// The name and the value of an attribute, or of an object's field.
@@ -714,7 +719,7 @@ fn event_of(event: &MsgpackValue) -> OtlpSpanEvent {
     let attributes = field(event, "attributes").as_map().unwrap_or_default();
     let tags = attributes.iter().filter_map(|(name, value)| {
         let name = name.as_str()?.to_string();
-        Some((name, scalar_value(&typed_value(value))?))
+        Some((name, attribute_value(&typed_value(value))?))
     });
     event_named(
         field(event, "name").as_str().unwrap_or(""),
