@@ -72,10 +72,11 @@ fn complete_catalog_inventory_invariants_without_ee_specs() -> Result<(), String
             "duplicate job name in catalog: {}",
             spec.name
         );
-        // Zero allowOverlap = true anywhere in the catalog
-        assert!(
-            !spec.allow_overlap,
-            "job {} unexpectedly allows overlap",
+        // The runs of one job alone may overlap: those that each write one project's digest.
+        assert_eq!(
+            spec.allow_overlap,
+            spec.name == "SecurityCases:SendAiWeeklyDigest",
+            "whether runs of {} may overlap",
             spec.name
         );
         // Non-zero timeout

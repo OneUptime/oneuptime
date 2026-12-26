@@ -715,7 +715,8 @@ pub enum HandlerError {
     Failed(String),
     /// A one-off job whose turn has not come, as what it must come after is still being
     /// done: its queue runs it again after `wait`, and the run is not one of its attempts.
-    /// A scheduled job has no turn to wait for: its run fails.
+    /// So does a run of a scheduled job that was asked for, while another one is under way. A
+    /// run of the schedule has no turn to wait for: it fails.
     #[error("job waits for its turn: {reason}")]
     NotItsTurn {
         /// How long until it looks again.

@@ -301,8 +301,8 @@ pub enum JobProcessOutcome {
         /// Retry/DLQ outcome when failed.
         nack: Option<NackOutcome>,
     },
-    /// Known one-off job whose turn has not come ([`cron::HandlerError::NotItsTurn`]): back on
-    /// its queue, none of its attempts used.
+    /// Known job whose turn has not come ([`cron::HandlerError::NotItsTurn`]), a one-off job or
+    /// a run of a scheduled one that was asked for: back on its queue, none of its attempts used.
     WaitsItsTurn {
         /// Queue job ID.
         job_id: i64,
@@ -1067,6 +1067,31 @@ impl WorkerRuntime {
         .await
     }
 
+    /// Puts a job whose turn has not come back on its queue for a while, none of its attempts
+    /// used.
+    async fn put_back(
+        &self,
+        queue: QueueName,
+        job_id: i64,
+        job_name: String,
+        (wait, reason): (Duration, &str),
+    ) -> Result<JobProcessOutcome, WorkerError> {
+        tracing::debug!(
+            "Queue job {}/{job_name} (job {job_id}) waits for its turn: {reason}",
+            queue.as_str()
+        );
+        self.tell_end(queue, job_id, || {
+            self.queue_backend
+                .move_to_delayed(job_id, &self.config.worker_id, wait)
+        })
+        .await?;
+        Ok(JobProcessOutcome::WaitsItsTurn {
+            job_id,
+            job_name,
+            wait,
+        })
+    }
+
     async fn work_on_claimed_job(
         &self,
         queue: QueueName,
@@ -1119,6 +1144,9 @@ impl WorkerRuntime {
 
         // 2. Scheduled or owner-dispatched job -> run under distributed cron lease + report.
         if let Some(meta) = scheduled_meta {
+            // A run of the schedule leaves out what another run is doing, and the next one does
+            // it. A run that was asked for, for one record or at once, has no next one.
+            let is_asked_for = !is_scheduled_run && !self.dictionary.is_dispatched(&job_name);
             let exec_res = execute_scheduled_job(
                 ScheduledExecutionParams {
                     job_name: job_name.clone(),
@@ -1130,12 +1158,23 @@ impl WorkerRuntime {
                     allow_overlap: meta.allow_overlap,
                     owner_id: format!("{}:job-{}", self.config.worker_id, claimed.id),
                     lock_config: self.config.cron_lock,
+                    waits_for_its_turn: is_asked_for
+                        .then(|| execution::turn_wait(claimed.created_at, Utc::now())),
                 },
                 handler,
                 Arc::clone(&self.lease_store),
                 Some(Arc::clone(&self.run_recorder)),
             )
             .await;
+            if let (true, Err(HandlerError::NotItsTurn { wait, reason })) = (
+                is_asked_for,
+                exec_res.as_ref().map_err(|failure| &failure.error),
+            ) {
+                counted.ended(worker_metrics::Outcome::Delayed);
+                return self
+                    .put_back(queue, claimed.id, job_name, (*wait, reason))
+                    .await;
+            }
             // As Node's queue job ended: a run that returned succeeded, whatever its record
             // says of its time limit.
             counted.ended_with(exec_res.as_ref().err().map(|failure| &failure.error));
@@ -1289,21 +1328,8 @@ impl WorkerRuntime {
                 })
             }
             Err(HandlerError::NotItsTurn { wait, reason }) => {
-                tracing::debug!(
-                    "Queue job {}/{job_name} (job {}) waits for its turn: {reason}",
-                    queue.as_str(),
-                    claimed.id
-                );
-                self.tell_end(queue, claimed.id, || {
-                    self.queue_backend
-                        .move_to_delayed(claimed.id, &self.config.worker_id, wait)
-                })
-                .await?;
-                Ok(JobProcessOutcome::WaitsItsTurn {
-                    job_id: claimed.id,
-                    job_name,
-                    wait,
-                })
+                self.put_back(queue, claimed.id, job_name, (wait, &reason))
+                    .await
             }
             Err(err) => {
                 let error = err.to_string();
