@@ -179,7 +179,7 @@ async fn live_pg_monitor_parity_series_telemetry_cloud_suggestions_and_template_
         r#"INSERT INTO "MonitorProbe" ("projectId", "probeId", "monitorId", "isEnabled",
            "lastPingAt", "lastCheckTimes", "lastMonitoringLog", "version", "createdAt", "updatedAt")
            VALUES
-             ($1, $2, $3, true, '2026-04-01T10:00:00Z'::timestamptz, '{"s":"2026-04-01T10:00:00.000Z"}'::jsonb, $5, 1, now(), now()),
+             ($1, $2, $3, true, '2026-04-01T10:00:00Z'::timestamptz, NULL, $5, 1, now(), now()),
              ($1, $2, $4, true, '2026-04-01T10:01:00Z'::timestamptz, '{}'::jsonb, $5, 1, now(), now())"#,
     )
     .bind(project_id)
@@ -535,6 +535,203 @@ async fn a_cloud_resource_older_than_many_others_is_offered_by_its_address() -> 
             .map(|offer| (offer.name.clone(), offer.endpoint.as_str()))
             .collect();
         assert_eq!(offers, offered, "{name}");
+    }
+    Ok(())
+}
+
+/// The Monitors list says when a monitor was checked last by any of its enabled probes, and how
+/// long the latest answer took that any of them got: a check without an answer takes away neither.
+/// Both stand beside the checks, which are only read where a row was written without them.
+#[tokio::test]
+async fn the_list_shows_the_latest_check_and_the_latest_answer_of_all_probes() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, status) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Shop', 'shop', 1)"#)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version")
+           VALUES ($1, $2, 'Operational', 'operational', '#2ecc71', 1, 1)"#,
+    )
+    .bind(status)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let at = |time: &str| format!("2026-12-25T{time}:00.000Z");
+    let took = |time: &str, ms: Value| json!({ "monitoredAt": at(time), "responseTimeInMs": ms });
+    let whole = |time: &str, ms: Value| {
+        let moment = json!({ "_type": "DateTime", "value": at(time) });
+        json!({ "monitoredAt": moment, "responseTimeInMs": ms, "responseBody": "a page" })
+    };
+    // Each probe: whether it is enabled, its last ping, what stands beside its checks, its checks.
+    type Probe<'a> = (bool, &'a str, Value, Value);
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        Vec<Probe<'a>>,
+        Option<&'a str>,
+        Option<f64>,
+    );
+    let none = || Value::Null;
+    let cases: [Case<'_>; 8] = [
+        (
+            "one of two got no answer",
+            "Website",
+            vec![
+                (
+                    true,
+                    "10:00",
+                    json!({ "a": took("10:00", json!(42.5)) }),
+                    none(),
+                ),
+                (true, "10:05", json!({ "a": took("10:05", none()) }), none()),
+            ],
+            Some("10:05"),
+            Some(42.5),
+        ),
+        (
+            "one is off",
+            "API",
+            vec![
+                (
+                    false,
+                    "11:00",
+                    json!({ "a": took("11:00", json!(5)) }),
+                    none(),
+                ),
+                (
+                    true,
+                    "10:00",
+                    json!({ "a": took("10:00", json!(7)) }),
+                    none(),
+                ),
+            ],
+            Some("10:00"),
+            Some(7.0),
+        ),
+        (
+            "all are off",
+            "Ping",
+            vec![
+                (
+                    false,
+                    "11:00",
+                    json!({ "a": took("11:00", json!(5)) }),
+                    none(),
+                ),
+                (
+                    false,
+                    "10:00",
+                    json!({ "a": took("10:00", json!(7)) }),
+                    none(),
+                ),
+            ],
+            Some("11:00"),
+            Some(5.0),
+        ),
+        (
+            "written before",
+            "Website",
+            vec![(
+                true,
+                "09:00",
+                none(),
+                json!({ "a": whole("09:30", json!(9)), "b": 1 }),
+            )],
+            Some("09:30"),
+            Some(9.0),
+        ),
+        (
+            "not read from the check",
+            "Website",
+            vec![(
+                true,
+                "09:00",
+                json!({ "a": took("09:00", json!(3)), "b": took("08:59", json!(4)) }),
+                json!({ "a": whole("09:00", json!(8)) }),
+            )],
+            Some("09:00"),
+            Some(3.0),
+        ),
+        (
+            "a moment alone",
+            "Website",
+            vec![(true, "09:00", json!({ "a": at("09:10") }), none())],
+            Some("09:10"),
+            None,
+        ),
+        (
+            "a flow of pages",
+            "Synthetic Monitor",
+            vec![(
+                true,
+                "09:00",
+                none(),
+                json!({ "a": whole("09:00", json!(8)) }),
+            )],
+            Some("09:00"),
+            None,
+        ),
+        ("not checked yet", "Website", Vec::new(), None, None),
+    ];
+    let store = PgCoreStore::new(pool.clone());
+    for (name, monitor_type, probes, checked, answered) in cases {
+        let monitor = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType",
+                 "currentMonitorStatusId", "version")
+               VALUES ($1, $2, $3, $3, $4, $5, 1)"#,
+        )
+        .bind(monitor)
+        .bind(project)
+        .bind(name)
+        .bind(monitor_type)
+        .bind(status)
+        .execute(&pool)
+        .await?;
+        for (is_enabled, pinged, beside, checks) in probes {
+            let probe = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Probe" ("_id", "key", "name", "slug", "probeVersion", "version")
+                   VALUES ($1, $2, $2, $2, '1.0.0', 1)"#,
+            )
+            .bind(probe)
+            .bind(probe.to_string())
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "MonitorProbe" ("projectId", "monitorId", "probeId", "isEnabled",
+                     "lastPingAt", "lastCheckTimes", "lastMonitoringLog", "version")
+                   VALUES ($1, $2, $3, $4, $5::timestamptz, NULLIF($6, 'null'::jsonb),
+                     NULLIF($7, 'null'::jsonb), 1)"#,
+            )
+            .bind(project)
+            .bind(monitor)
+            .bind(probe)
+            .bind(is_enabled)
+            .bind(at(pinged))
+            .bind(beside)
+            .bind(checks)
+            .execute(&pool)
+            .await?;
+        }
+        let shown = store
+            .list_monitor_probe_telemetry(&project.to_string(), &[monitor.to_string()])
+            .await?;
+        let shown = shown.first().ok_or("a monitor that was asked for")?;
+        let checked = match checked {
+            Some(time) => Some(chrono::DateTime::parse_from_rfc3339(&at(time))?.timestamp_millis()),
+            None => None,
+        };
+        assert_eq!(
+            shown.last_checked_at_ms, checked,
+            "{name}: when it was checked"
+        );
+        assert_eq!(
+            shown.response_time_in_ms, answered,
+            "{name}: how long the answer took"
+        );
     }
     Ok(())
 }

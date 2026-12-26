@@ -24,6 +24,7 @@ use ou_monitor::incoming_request::to_millisecond;
 use ou_monitor::maintenance_suppression::{
     load_resources_under_ongoing_maintenance, ResourceKeySet, MAINTENANCE_SUPPRESSION_NAMESPACE,
 };
+use ou_monitor::monitor_log::persist_probe_last_monitoring_log;
 use ou_monitor::records::MonitorRecords;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -1595,5 +1596,53 @@ async fn managed_device_check_in_silence_preserves_open_alert_until_readings_ret
         "open MDM alert must auto-resolve once fresh healthy readings return"
     );
     assert_eq!(recovered.status_changed_to.as_deref(), Some(ONLINE));
+    Ok(())
+}
+
+/// When a step was checked and how long its answer took are kept beside the check, as Node keeps
+/// them, so the Monitors list need not read the checks. A row that was written without them starts
+/// with those of the checks it holds.
+#[tokio::test]
+async fn when_a_step_was_checked_and_how_long_it_took_stand_beside_the_check() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    seed_project(&pool).await?;
+    let monitor = seed_monitor(&pool, &json!({ "monitorSteps": {} }), "Website").await?;
+    let probe = seed_probe(&pool, monitor, true).await?;
+    let earlier = "2026-12-24T08:00:00.000Z";
+    sqlx::query(r#"UPDATE "MonitorProbe" SET "lastMonitoringLog" = $1 WHERE "monitorId" = $2"#)
+        .bind(json!({
+            "home": { "monitoredAt": earlier, "responseTimeInMs": 31, "responseBody": "a page" }
+        }))
+        .bind(monitor)
+        .execute(&pool)
+        .await?;
+    let now = Utc::now();
+    for (step, check) in [
+        (
+            "shop",
+            json!({ "isOnline": true, "responseTimeInMs": 12.5, "responseBody": "a page" }),
+        ),
+        ("cart", json!({ "isOnline": false })),
+    ] {
+        persist_probe_last_monitoring_log(&pool, monitor, probe, step, &check, now).await?;
+    }
+    let (kept, checks): (Value, Value) = sqlx::query_as(
+        r#"SELECT "lastCheckTimes", "lastMonitoringLog" FROM "MonitorProbe" WHERE "monitorId" = $1"#,
+    )
+    .bind(monitor)
+    .fetch_one(&pool)
+    .await?;
+    let at = &checks["shop"]["monitoredAt"];
+    assert!(at.is_string(), "{checks}");
+    assert_eq!(
+        kept,
+        json!({
+            "home": { "monitoredAt": earlier, "responseTimeInMs": 31 },
+            "shop": { "monitoredAt": at, "responseTimeInMs": 12.5 },
+            "cart": { "monitoredAt": at, "responseTimeInMs": null },
+        })
+    );
     Ok(())
 }
