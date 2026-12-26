@@ -1,19 +1,17 @@
-//! Node/MCP-parity Security, Data Security, RUM, Code Repository, SLO, Insight, Exception,
-//! and Telemetry Resource PostgreSQL read tools on [`PgClickHouseToolExecutor`] (`#16581`).
+//! Node/MCP-parity Security, Data Security, RUM, Code Repository and Telemetry Resource
+//! PostgreSQL read tools on [`PgClickHouseToolExecutor`] (`#16581`).
 //!
 //! Every tool executes via [`PgClickHouseToolExecutor::pg_reader`], applying full viewer RBAC,
 //! schema-advertised filters, pagination (`skip`/`limit`), and child/relation enrichment.
 
 use std::collections::HashSet;
 
-use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::PgRow;
 use serde_json::{json, Map, Value};
 
 use super::action_tools::{format_db_error, pg_table};
 use super::pg_viewer_reads::{
-    is_rbac_refusal, pg_bool, pg_f64, pg_i64, pg_plain, pg_select_cols, pg_sort, pg_str,
-    pg_timestamp,
+    is_rbac_refusal, pg_bool, pg_i64, pg_plain, pg_select_cols, pg_sort, pg_str, pg_timestamp,
 };
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
@@ -834,210 +832,6 @@ impl PgClickHouseToolExecutor {
             .collect();
         let n = rows.len();
         Ok(json_outcome(json!({ "rows": rows, "count": n }), n))
-    }
-
-    /// `query_slos`: honors `sloId`, `sloStatus`, `includeArchived`, `nameSearch`, `limit`, `skip`.
-    pub(super) async fn tool_query_slos_full(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let (service, props) = self.pg_reader();
-        let table = pg_table("ServiceLevelObjective")?;
-        let limit = u32::try_from(arg_limit(args, 25, 100)).unwrap_or(25);
-        let skip = arg_skip(args);
-        let include_archived = args
-            .get("includeArchived")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        let mut q = Map::new();
-        q.insert(
-            "projectId".to_string(),
-            json!(self.caller.project_id.to_string()),
-        );
-        if let Some(id) = arg_uuid(args, "sloId") {
-            q.insert("_id".to_string(), json!(id.to_string()));
-        } else if !include_archived {
-            q.insert(
-                "isArchived".to_string(),
-                json!({ "_type": "EqualToOrNull", "value": false }),
-            );
-        }
-        let sel = pg_select_cols(&[
-            "_id",
-            "name",
-            "description",
-            "targetPercentage",
-            "sloStatus",
-            "currentSliPercentage",
-            "errorBudgetRemainingPercentage",
-            "currentBurnRate",
-            "windowDays",
-            "isArchived",
-        ]);
-        let sort = pg_sort("createdAt", "DESC");
-        let status_filter = arg_str(args, "sloStatus").map(str::to_ascii_lowercase);
-        let name_filter = arg_str(args, "nameSearch").map(str::to_ascii_lowercase);
-        let has_mem_filter = status_filter.is_some() || name_filter.is_some();
-
-        let found = service
-            .find_by(
-                table,
-                q,
-                Some(&sel),
-                Some(&sort),
-                if has_mem_filter { 0 } else { skip },
-                if has_mem_filter { 250 } else { limit },
-                &props,
-                false,
-            )
-            .await
-            .map_err(|e| format_db_error("query_slos", e))?;
-
-        let items: Vec<Value> = found
-            .rows
-            .iter()
-            .filter(|r| {
-                if let Some(ref want) = status_filter {
-                    let got = pg_str(r, "sloStatus")
-                        .map(|s| s.to_ascii_lowercase())
-                        .unwrap_or_default();
-                    if got != *want {
-                        return false;
-                    }
-                }
-                if let Some(ref needle) = name_filter {
-                    if !contains_ci(pg_str(r, "name").as_deref(), needle) {
-                        return false;
-                    }
-                }
-                true
-            })
-            .skip(if has_mem_filter { skip as usize } else { 0 })
-            .take(limit as usize)
-            .map(|r| {
-                let status = pg_str(r, "sloStatus");
-                json!({
-                    "id": pg_str(r, "_id").unwrap_or_default(),
-                    "name": pg_str(r, "name"),
-                    "description": pg_str(r, "description"),
-                    "status": status,
-                    "sloStatus": status,
-                    "targetPercentage": pg_f64(r, "targetPercentage"),
-                    "currentSliPercentage": pg_f64(r, "currentSliPercentage"),
-                    "errorBudgetRemainingPercentage": pg_f64(r, "errorBudgetRemainingPercentage"),
-                    "currentBurnRate": pg_f64(r, "currentBurnRate"),
-                    "windowDays": pg_i64(r, "windowDays"),
-                    "isArchived": pg_bool(r, "isArchived").unwrap_or(false),
-                })
-            })
-            .collect();
-        let n = items.len();
-        Ok(json_outcome(json!({ "slos": items, "count": n }), n))
-    }
-
-    /// `query_ai_insights`: honors `insightId`, `serviceId`, `status`, `lookbackDays`, `limit`, `skip`.
-    pub(super) async fn tool_query_ai_insights_full(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let (service, props) = self.pg_reader();
-        let table = pg_table("AIInsight")?;
-        let limit = u32::try_from(arg_limit(args, 20, 100)).unwrap_or(20);
-        let skip = arg_skip(args);
-
-        let mut q = Map::new();
-        q.insert(
-            "projectId".to_string(),
-            json!(self.caller.project_id.to_string()),
-        );
-        if let Some(id) = arg_uuid(args, "insightId") {
-            q.insert("_id".to_string(), json!(id.to_string()));
-        }
-        if let Some(svc_id) = arg_uuid(args, "serviceId") {
-            q.insert("telemetryServiceId".to_string(), json!(svc_id.to_string()));
-        }
-        if let Some(days) = args
-            .get("lookbackDays")
-            .and_then(Value::as_f64)
-            .filter(|d| d.is_finite() && *d > 0.0)
-        {
-            let clamped = days.clamp(0.1, 365.0);
-            let since = Utc::now() - ChronoDuration::seconds((clamped * 86_400.0) as i64);
-            q.insert(
-                "createdAt".to_string(),
-                json!({ "_type": "GreaterThanOrEqual", "value": since.to_rfc3339() }),
-            );
-        }
-        let sel = pg_select_cols(&[
-            "_id",
-            "title",
-            "insightType",
-            "status",
-            "severity",
-            "serviceName",
-            "telemetryServiceId",
-            "triageSummaryMarkdown",
-            "detailMarkdown",
-            "occurrenceCount",
-            "createdAt",
-        ]);
-        let sort = pg_sort("createdAt", "DESC");
-        let status_filter = arg_str(args, "status").map(str::to_ascii_lowercase);
-        let found = service
-            .find_by(
-                table,
-                q,
-                Some(&sel),
-                Some(&sort),
-                if status_filter.is_some() { 0 } else { skip },
-                if status_filter.is_some() { 250 } else { limit },
-                &props,
-                false,
-            )
-            .await
-            .map_err(|e| format_db_error("query_ai_insights", e))?;
-
-        let items: Vec<Value> = found
-            .rows
-            .iter()
-            .filter(|r| {
-                if let Some(ref want) = status_filter {
-                    let got = pg_str(r, "status")
-                        .map(|s| s.to_ascii_lowercase())
-                        .unwrap_or_default();
-                    if got != *want {
-                        return false;
-                    }
-                }
-                true
-            })
-            .skip(if status_filter.is_some() {
-                skip as usize
-            } else {
-                0
-            })
-            .take(limit as usize)
-            .map(|r| {
-                let triage_summary = pg_str(r, "triageSummaryMarkdown");
-                json!({
-                    "id": pg_str(r, "_id").unwrap_or_default(),
-                    "title": pg_str(r, "title"),
-                    "insightType": pg_str(r, "insightType"),
-                    "status": pg_str(r, "status"),
-                    "severity": pg_str(r, "severity"),
-                    "serviceName": pg_str(r, "serviceName"),
-                    "serviceId": pg_str(r, "telemetryServiceId"),
-                    "occurrenceCount": pg_i64(r, "occurrenceCount"),
-                    "summary": triage_summary,
-                    "triageSummaryMarkdown": triage_summary,
-                    "detailMarkdown": pg_str(r, "detailMarkdown"),
-                    "createdAt": pg_timestamp(r, "createdAt"),
-                })
-            })
-            .collect();
-        let n = items.len();
-        Ok(json_outcome(json!({ "insights": items, "count": n }), n))
     }
 
     /// `query_telemetry_resources`: honors `resourceType`, `resourceId`, `search`,

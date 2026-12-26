@@ -14,9 +14,10 @@ use ou_analytics_api::in_process::AnalyticsReads;
 use ou_db_pg::rbac::RbacEngine;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{InteractionProps, ReadAudience};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use super::ai_only::{self, StatusPageAddresses};
 use super::citation::CitationTarget;
 use super::serialize::NO_ROWS;
 use super::{definition, redact_again, taken_arguments, NotRun, Tool, ToolOutput, Toolbox, TOOLS};
@@ -28,6 +29,7 @@ use crate::caller::ToolCaller;
 pub struct SharedToolReads {
     products: Option<ServerProducts>,
     telemetry: Option<AnalyticsReads>,
+    status_pages: Option<StatusPageAddresses>,
 }
 
 impl SharedToolReads {
@@ -36,7 +38,7 @@ impl SharedToolReads {
     pub fn of(products: ServerProducts) -> Self {
         Self {
             products: Some(products),
-            telemetry: None,
+            ..Self::default()
         }
     }
 
@@ -45,6 +47,14 @@ impl SharedToolReads {
     #[must_use]
     pub fn with_telemetry(mut self, routes: AnalyticsReads) -> Self {
         self.telemetry = Some(routes);
+        self
+    }
+
+    /// Tells the address of a status page, by where `addresses` says that pages are served; an
+    /// answer leaves it out otherwise.
+    #[must_use]
+    pub fn with_status_pages(mut self, addresses: StatusPageAddresses) -> Self {
+        self.status_pages = Some(addresses);
         self
     }
 
@@ -106,6 +116,21 @@ fn caller_in(project_id: Uuid, props: &InteractionProps) -> ToolCaller {
     }
 }
 
+/// The tool `name`, what it is called and what of `given` it takes: one an MCP client has too, or
+/// one of OneUptime AI's own.
+fn asked(
+    name: &str,
+    given: &Map<String, Value>,
+) -> Option<(&'static Tool, &'static str, Map<String, Value>)> {
+    if let Some(own) = ai_only::named(name) {
+        return Some((&own.tool, own.tool.name, own.taken(given)));
+    }
+    let tool = TOOLS.iter().find(|tool| tool.name == name)?;
+    let definition = definition(name)?;
+    let taken = taken_arguments(definition, given);
+    Some((tool, definition.title.as_str(), taken))
+}
+
 /// What `tool` found, as the model reads it. An answer starts with what was read, such as the
 /// window and how many there are in all: a model is told it nowhere else, and an MCP client in the
 /// citation. What is not there is told in words of its own, which name it already.
@@ -154,10 +179,7 @@ fn refused(text: String, why: String) -> ToolExecutionOutcome {
 impl SharedToolReader for SharedToolReads {
     async fn read(&self, read: SharedRead<'_>) -> Result<ToolExecutionOutcome, String> {
         let name = read.tool_name;
-        let (Some(tool), Some(definition)) = (
-            TOOLS.iter().find(|tool| tool.name == name),
-            definition(name),
-        ) else {
+        let Some((tool, title, taken)) = asked(name, read.arguments) else {
             return Err(NOT_READ_HERE.to_owned());
         };
         let caller = caller_in(read.project_id, read.props);
@@ -172,13 +194,13 @@ impl SharedToolReader for SharedToolReads {
             pool: Some(read.pool),
             products: self.products.as_ref(),
             dashboard_base_url: None,
+            status_pages: self.status_pages.as_ref(),
             code_commits: read.code_commits,
             code_readers: None,
         };
-        let taken = taken_arguments(definition, read.arguments);
         // Refused in the words of Node's `AIToolbox.executeTool`.
         match toolbox.run_as(tool, &caller, &taken).await {
-            Ok(output) => Ok(found(tool, &definition.title, output)),
+            Ok(output) => Ok(found(tool, title, output)),
             Err(NotRun::Gate(groups)) => {
                 let held =
                     RbacEngine::held_permissions_for(&caller.props, Some(&caller.project_id));

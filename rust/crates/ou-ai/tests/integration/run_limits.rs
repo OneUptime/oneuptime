@@ -421,6 +421,7 @@ impl ProjectLlm for ToolHungryProjectLlm {
 #[tokio::test]
 async fn an_incident_investigation_keeps_to_the_incident_lanes_limits() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::shared_reads::install();
     let project: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Project" (version, name, slug, "enableAi") VALUES (1, 'Lanes', $1, TRUE)
            RETURNING "_id""#,

@@ -248,6 +248,7 @@ impl PgMcpBackend {
                 .and_then(AnalyticsApiState::pg_pool),
             products: self.server_products.as_ref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
+            status_pages: None,
             code_commits: self.code_commits.as_deref(),
             code_readers: self.code_readers.as_deref(),
         }

@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::args::Args;
 use super::error::ToolError;
-use super::read::{between, moment_text, plain, Page, Reader};
+use super::read::{between, moment_text, value_of, Page, Reader};
 use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
 use super::ToolOutput;
 
@@ -60,8 +60,6 @@ pub(super) async fn query_ai_insights(
         },
     };
     let lookback_days = args.number("lookbackDays", 7, 1, 90);
-    let limit = u32::try_from(args.number("limit", 10, 1, 25)).unwrap_or(10);
-    let skip = u32::try_from(args.number("skip", 0, 0, 500)).unwrap_or(0);
 
     // Last seen, not first: a finding the sensors still see today is the live warning this is
     // for. One asked for by its id is read whenever it was seen.
@@ -110,7 +108,7 @@ pub(super) async fn query_ai_insights(
     }
     let page = match insight_id {
         Some(_) => Page::first(1),
-        None => Page { skip, limit },
+        None => Page::asked(&args, 10, 25),
     };
     let insights = read
         .records(
@@ -125,7 +123,7 @@ pub(super) async fn query_ai_insights(
     let rows: Vec<Row> = insights
         .iter()
         .map(|insight| {
-            let value = |key: &str| plain(insight, key).cloned().unwrap_or(Value::Null);
+            let value = |key: &str| value_of(insight, key);
             let mut row: Row = vec![
                 ("id", value("_id")),
                 ("insightType", value("insightType")),
@@ -149,14 +147,7 @@ pub(super) async fn query_ai_insights(
         })
         .collect();
     let mut result = serialize_rows(&rows, HIDE_ALL);
-    if !rows.is_empty() && total > rows.len() as u64 {
-        result.text = format!(
-            "Showing rows {}\u{2013}{} of {total} total. Pass skip to page further.\n{}",
-            skip + 1,
-            skip as usize + rows.len(),
-            result.text
-        );
-    }
+    result.text = page.saying_which_rows(rows.len(), total, &result.text);
     // The insights have no page of their own to link to, as in Node.
     Ok(ToolOutput {
         result,

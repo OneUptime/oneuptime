@@ -34,7 +34,8 @@ use ou_domain_incidents::policy_runs::run_starter::RunTeller;
 use ou_domain_platform::data_security::actions::ask_ai::AskAiButtons;
 use ou_domain_platform::state::PlatformDomainState;
 use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
-use ou_mcp::SharedToolReads;
+use ou_frontend_host::spa::issues_free_custom_domain_certificates;
+use ou_mcp::{SharedToolReads, StatusPageAddresses};
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::{DashboardUrl, ScheduleRosterRefresher};
 use ou_notifications::on_call_pages::OnCallPages;
@@ -357,8 +358,14 @@ impl SharedWiring {
         let products =
             ServerProducts::from_env(parts.database.service(), parts.env, &mut Vec::new());
         let telemetry = AnalyticsReads::of(analytics, &parts.datastores.postgres);
+        let status_pages = StatusPageAddresses::new(
+            &parts.config.base_url(),
+            issues_free_custom_domain_certificates(parts.env),
+        );
         ou_ai::shared_tool_reads::install_shared_tool_reader(Arc::new(
-            SharedToolReads::of(products).with_telemetry(telemetry),
+            SharedToolReads::of(products)
+                .with_telemetry(telemetry)
+                .with_status_pages(status_pages),
         ));
         crate::mcp_docs::install_for_ask_ai(&parts.files.app());
         ou_ai::code_changes::install_code_changes(&self.code_tasks);
