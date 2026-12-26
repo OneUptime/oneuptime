@@ -657,6 +657,7 @@ async fn live_pg_template_changes_link_unlink_stop_sweep_and_probe_status_flips(
         json!({ "_id": Uuid::new_v4(), "projectId": project_id, "probeId": stale_probe, "userId": owner_id }),
     )
     .await?;
+    crate::test_helpers::has_been_up(&deps).await?;
     let flipped = update_probe_connection_status(&deps, &JobDeadline::none()).await?;
     assert_eq!(flipped, 2);
 

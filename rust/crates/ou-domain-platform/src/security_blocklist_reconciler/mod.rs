@@ -205,10 +205,6 @@ impl ReconcileDeps {
                         .unwrap_or_default(),
                 ),
         );
-        let lock_cache: Option<Arc<dyn AtomicCacheBackend>> = deps
-            .valkey
-            .as_ref()
-            .map(|v| Arc::clone(v) as Arc<dyn AtomicCacheBackend>);
         let clouds = Clouds::new(Arc::clone(&deps.env)).ok().map(Arc::new);
         let transport: Arc<dyn ConnectorTransport> = Arc::new(PolicyTransport::new(ssrf_policy));
         Self {
@@ -218,7 +214,7 @@ impl ReconcileDeps {
             encryption_secret: deps.service.encryption_secret().to_string(),
             previous_encryption_secret: deps.env.previous_encryption_secret(),
             cache: Arc::clone(&deps.cache),
-            lock_cache,
+            lock_cache: Some(deps.effective_claims()),
             clouds,
             transport,
             protected_addresses: protected,
@@ -316,6 +312,12 @@ impl ConnectorTransport for RewriteHostTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security_cloud_waf::service::{
+        blocklist_mutex_key, SECURITY_BLOCKLIST_LOCK_TIMEOUT,
+    };
+    use crate::security_data_hooks::security_blocklist_jobs::{
+        queue_reconciles, take_whole_pass_request, ReconcileOptions,
+    };
     use ou_cache::LocalCacheBackend;
     use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
 
@@ -341,6 +343,44 @@ mod tests {
             reconcile_deps.protected_addresses.oneuptime_hosts(),
             ("status.acme.example", "pages.acme.example")
         );
+        Ok(())
+    }
+
+    /// On a server without Valkey a whole pass that was asked for is run once, and not each
+    /// minute, and one pass at a time writes to a destination (#17585).
+    #[tokio::test]
+    async fn without_valkey_a_pass_reads_the_servers_own_cache(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let cache = Arc::new(LocalCacheBackend::new(16));
+        let deps = ExecutorDeps::new(pool, service, cache.clone()).with_claims(cache);
+        let pass = || ReconcileDeps::from_executor_deps(&deps, SsrfPolicy::default());
+        let passes = [pass(), pass()];
+        let project = "11111111-1111-4111-8111-111111111111";
+        let claims = passes[0].lock_cache.as_deref();
+        assert!(!take_whole_pass_request(claims, project).await);
+
+        let asked = ReconcileOptions::default();
+        queue_reconciles(None, Some(passes[1].cache.as_ref()), &[project], asked).await;
+        assert!(take_whole_pass_request(claims, project).await);
+        assert!(!take_whole_pass_request(claims, project).await);
+
+        let key = blocklist_mutex_key("crowdsec:edge");
+        let mut held = Vec::new();
+        for pass in &passes {
+            let locks = pass.lock_cache.as_ref().ok_or("nothing to lock with")?;
+            let token = "a pass".to_string();
+            held.push(
+                locks
+                    .set_if_absent(&key, token, SECURITY_BLOCKLIST_LOCK_TIMEOUT)
+                    .await?,
+            );
+        }
+        assert_eq!(held, [true, false]);
         Ok(())
     }
 }
