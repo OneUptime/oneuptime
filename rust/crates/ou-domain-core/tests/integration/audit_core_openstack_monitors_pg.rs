@@ -1053,12 +1053,10 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(top["projectsByInstances"][0]["count"], json!(2));
+    assert_eq!(top["projectsByInstances"][0]["value"], json!(2));
 
     for (kind, ext) in [
         ("Hypervisor", "hv-01"),
-        ("AvailabilityZone", "nova-az1"),
-        ("Region", "RegionOne"),
         ("Project", "os-proj-alpha"),
         ("Instance", "inst-01"),
         ("Network", "net-01"),
@@ -1122,14 +1120,7 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     assert_eq!(st, StatusCode::OK);
     assert_eq!(rows_p2["rows"].as_array().map(Vec::len), Some(1));
 
-    for by in [
-        "status",
-        "regionName",
-        "availabilityZone",
-        "adminState",
-        "openStackProjectId",
-        "hypervisorName",
-    ] {
+    for by in ["flavor", "project"] {
         let (st, cnt) = req_json(
             &app,
             Method::POST,
@@ -1174,7 +1165,8 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(po["hostsDown"].as_array().map(Vec::len), Some(1));
+    // The host that is down is disabled too: it was taken out of service, and is no trouble.
+    assert_eq!(po["hostsDown"], json!([]));
 
     let (st, ds) = req_json(
         &app,
@@ -1210,7 +1202,12 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(topo["hypervisors"].as_array().map(Vec::len), Some(2));
+    let hypervisors = topo["rows"].as_array().map(|rows| {
+        rows.iter()
+            .filter(|row| row["kind"] == "Hypervisor")
+            .count()
+    });
+    assert_eq!(hypervisors, Some(2));
 
     let (st, roi) = req_json(
         &app,
@@ -1246,10 +1243,8 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(
-        k8s_mag["link"]["kubernetesClusterId"],
-        json!(k8s_id.to_string())
-    );
+    // That they have one name says nothing: `openstack_links_pg` has what does.
+    assert_eq!(k8s_mag, json!({ "link": null }));
 
     // storage-pool-ceph + storage-pool-ceph-confirm (link -> read -> isNotCeph -> read -> forget -> read -> bad payload)
     let (st, spc0) = req_json(
@@ -1262,7 +1257,7 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(spc0["link"]["state"], json!("unlinked"));
+    assert_eq!(spc0["link"]["state"], json!("unknown"));
     let (st, _) = req_json(
         &app,
         Method::POST,
@@ -1283,7 +1278,7 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(spc1["link"]["state"], json!("linked"));
+    assert_eq!(spc1["link"]["state"], json!("confirmed"));
     let (st, _) = req_json(
         &app,
         Method::POST,
@@ -1337,7 +1332,7 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ph["placement"]["externalId"], json!("inst-01"));
+    assert_eq!(ph, json!({ "placement": null }), "a name is no instance");
 
     let (st, psvc) = req_json(
         &app,
@@ -1349,7 +1344,7 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(psvc["placements"].as_array().map(Vec::len), Some(1));
+    assert_eq!(psvc, json!({ "placements": [] }), "nor is a service's");
 
     let (st, pkn) = req_json(
         &app,
@@ -1361,7 +1356,7 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(pkn["placement"]["externalId"], json!("inst-01"));
+    assert_eq!(pkn, json!({ "placement": null }), "nor is a node's");
 
     let (st, mck) = req_json(
         &app,
@@ -1373,7 +1368,7 @@ async fn openstack_all_cloud_resource_and_notice_actions_cover_full_pg_lifecycle
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(mck["link"]["externalId"], json!("magnum-01"));
+    assert_eq!(mck, json!({ "link": null }));
 
     // Exercise OpenStack Notice preview / turn-on (refusal + ok) / turn-off + ALL 7 notice cloud actions
     let (st, prev) = req_json(

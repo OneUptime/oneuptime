@@ -17,8 +17,8 @@ mod fleet;
 mod hosts_and_k8s;
 mod latency_matrix;
 mod openstack_cloud;
+mod openstack_links;
 mod openstack_notices;
-mod openstack_projects;
 mod openstack_status_pages;
 mod overview;
 mod rbac;
@@ -28,7 +28,7 @@ mod site_hierarchy;
 mod topology;
 
 use openstack_cloud::*;
-use openstack_projects::*;
+use openstack_links::*;
 
 use crate::app_platforms::app_service_activity::read_app_service_site_activity;
 use crate::app_platforms::summary::{app_platforms_summary, read_app_platforms_summary_windows};
