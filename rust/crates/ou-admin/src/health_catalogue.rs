@@ -809,6 +809,8 @@ pub enum UncheckedReason {
     /// The datastore it reads does not answer: that datastore's check, whose
     /// own finding says so.
     DatastoreDown(&'static str),
+    /// Some ClickHouse replicas did not answer it: which, by host, or how many of how many.
+    ReplicasUnanswered(Vec<String>),
     /// Its read did not answer within its deadline, of so many seconds.
     TimedOut(u64),
 }
@@ -858,6 +860,10 @@ pub fn unchecked(check: &str, reason: &UncheckedReason) -> HealthUnchecked {
             );
             catalogue.unchecked_words_of("datastore-down")
         }
+        UncheckedReason::ReplicasUnanswered(replicas) => {
+            values.insert("replicas".to_string(), replicas.join(", "));
+            catalogue.unchecked_words_of("replicas-unanswered")
+        }
         UncheckedReason::TimedOut(seconds) => {
             let seconds = catalogue.plural("seconds", *seconds);
             values.insert("seconds".to_string(), seconds.english());
@@ -877,12 +883,14 @@ pub fn unchecked(check: &str, reason: &UncheckedReason) -> HealthUnchecked {
 
 /// What a check that could not run says as a finding, worth a look, so the
 /// gap shows wherever findings do (`InstallationHealthUtil.uncheckedFindings`):
-/// one whose own read failed or ran out of time. One a datastore that does not
-/// answer left out has none - that datastore's finding says so, and fixing it
-/// is the fix - nor has one this release does not make.
+/// one whose own read failed or ran out of time, or that some ClickHouse replicas
+/// did not answer. One a datastore that does not answer left out has none - that
+/// datastore's finding says so, and fixing it is the fix - nor has one this
+/// release does not make.
 pub fn unchecked_finding(check: &str, reason: &UncheckedReason) -> Option<HealthFinding> {
     let fix = match reason {
         UncheckedReason::Failed(_) => "failed",
+        UncheckedReason::ReplicasUnanswered(_) => "replicasUnanswered",
         UncheckedReason::TimedOut(_) => "timedOut",
         UncheckedReason::NotMade(_) | UncheckedReason::DatastoreDown(_) => return None,
     };
@@ -911,7 +919,9 @@ pub fn unchecked_finding(check: &str, reason: &UncheckedReason) -> Option<Health
 /// finding ([`unchecked_finding`]) has no line.
 pub(crate) fn log_unchecked(check: &str, reason: &UncheckedReason) {
     match reason {
-        UncheckedReason::Failed(_) | UncheckedReason::TimedOut(_) => {
+        UncheckedReason::Failed(_)
+        | UncheckedReason::ReplicasUnanswered(_)
+        | UncheckedReason::TimedOut(_) => {
             let said = unchecked(check, reason);
             tracing::warn!("AdminHealth: {}. {}", said.title, said.sentence);
         }
@@ -933,6 +943,11 @@ mod tests {
         let failed = UncheckedReason::Failed("connection reset by peer".to_string());
         log_unchecked("postgres", &failed);
         log_unchecked("clickhouse", &UncheckedReason::TimedOut(5));
+        let away = vec!["clickhouse-1".to_string(), "clickhouse-2".to_string()];
+        log_unchecked(
+            "clickhouse-disk",
+            &UncheckedReason::ReplicasUnanswered(away),
+        );
         // Neither has a finding: nothing is asked of anybody.
         let not_made = UncheckedReason::NotMade(NOT_MADE_BY_THIS_RELEASE.to_string());
         log_unchecked("valkey", &not_made);
@@ -943,6 +958,7 @@ mod tests {
             [
                 "WARN AdminHealth: PostgreSQL. Could not be checked: connection reset by peer",
                 "WARN AdminHealth: ClickHouse. Could not be checked: no answer within 5 seconds.",
+                "WARN AdminHealth: ClickHouse disk. Could not be checked on clickhouse-1, clickhouse-2, which did not answer.",
             ]
         );
     }

@@ -16,6 +16,7 @@ use crate::address_check::AddressCheckProxy;
 use crate::clickhouse_health::{
     clickhouse_health_findings, ClickhouseHealthSnapshot, CLICKHOUSE_HEALTH_CHECK,
 };
+use crate::clickhouse_replica_disks::read_replica_disks;
 use crate::clickhouse_schema::clickhouse_schema_finding;
 use crate::clock_skew::{clock_findings, ClockReading};
 use crate::custom_channels::{custom_channel_findings, CustomChannelFact, CUSTOM_CHANNELS_CHECK};
@@ -339,7 +340,7 @@ impl PgInstallationHealthFindings {
                                 used_percent: (used_percent * 10.0).round() / 10.0,
                             });
                         }
-                        let found = self.disk_findings(ch, &disks).await;
+                        let found = self.disk_findings(checks, ch, &disks).await;
                         // Their fix is offered when automatic pruning is off.
                         let is_pruning_off =
                             !found.is_empty() && self.is_clickhouse_pruning_off().await;
@@ -394,23 +395,21 @@ impl PgInstallationHealthFindings {
         .is_ok_and(|enabled| enabled.flatten() != Some(true))
     }
 
-    /// The fullest disk, when less of it is free than the limits allow.
     /// ClickHouse's disks (`diskFindings`): the fullest, when it is short of
     /// room, and the one that fills soonest, within two weeks (#12799) - one
-    /// finding a disk, the forecast's when it names the fullest. Every
-    /// replica's disks that answer, named by their node, where they can be
-    /// read; else the disks of the replica asked.
+    /// finding a disk, the forecast's when it names the fullest. The disks of
+    /// every replica that answers, named by their node; `checks` is told of
+    /// those that do not. Where the replicas could not be read at all, it is
+    /// told why, and the disks of the replica asked are judged.
     pub(super) async fn disk_findings(
         &self,
+        checks: &mut Checks,
         client: &ClickHouseClient,
         local: &[ClickHouseDiskStatus],
     ) -> Vec<HealthFinding> {
         let now = Utc::now();
-        let (readings, forecast_reads) = tokio::join!(
-            within_deadline(crate::instance_capacity_read::read_clickhouse_disks(
-                client,
-                &self.clickhouse_cluster,
-            )),
+        let (replicas, forecast_reads) = tokio::join!(
+            within_deadline(read_replica_disks(client, &self.clickhouse_cluster)),
             within_deadline(
                 crate::clickhouse_growth::read_clickhouse_disk_forecast_reads(
                     client,
@@ -421,36 +420,28 @@ impl PgInstallationHealthFindings {
                 )
             ),
         );
+        let disks = match replicas {
+            Ok(Ok(read)) => {
+                if !read.unanswered.is_empty() {
+                    let away = UncheckedReason::ReplicasUnanswered(read.unanswered);
+                    checks.not_run("clickhouse-disk", away);
+                }
+                read.disks
+            }
+            Ok(Err(error)) => {
+                checks.failed("clickhouse-disk", error);
+                Vec::new()
+            }
+            Err(reason) => {
+                checks.not_run("clickhouse-disk", reason);
+                Vec::new()
+            }
+        };
         let disk_pairs: Vec<(
             ClickHouseDiskStatus,
             crate::clickhouse_growth::ClickhouseDiskForecastInput,
-        )> = match readings.ok().flatten() {
-            Some(readings) if !readings.is_empty() => readings
-                .into_iter()
-                .filter(|reading| reading.total_bytes > 0.0 && reading.used_bytes >= 0.0)
-                .map(|reading| {
-                    let total = reading.total_bytes as u64;
-                    let used_f = reading.used_bytes.min(reading.total_bytes);
-                    let used = used_f as u64;
-                    let status = ClickHouseDiskStatus {
-                        name: crate::instance_capacity::clickhouse_disk_scope(
-                            &reading.host,
-                            &reading.disk_name,
-                        ),
-                        free_bytes: total.saturating_sub(used),
-                        total_bytes: total,
-                        used_percent: used as f64 / total as f64 * 100.0,
-                    };
-                    let input = crate::clickhouse_growth::ClickhouseDiskForecastInput {
-                        host: reading.host,
-                        disk_name: reading.disk_name,
-                        used_in_bytes: used_f,
-                        total_in_bytes: reading.total_bytes,
-                    };
-                    (status, input)
-                })
-                .collect(),
-            _ => local
+        )> = if disks.is_empty() {
+            local
                 .iter()
                 .map(|disk| {
                     let (host, disk_name) = match disk.name.rsplit_once(' ') {
@@ -466,7 +457,32 @@ impl PgInstallationHealthFindings {
                     };
                     (disk.clone(), input)
                 })
-                .collect(),
+                .collect()
+        } else {
+            disks
+                .into_iter()
+                .map(|disk| {
+                    let total = disk.total_space as u64;
+                    let used_f = (disk.total_space - disk.free_space).max(0.0);
+                    let used = used_f as u64;
+                    let status = ClickHouseDiskStatus {
+                        name: crate::instance_capacity::clickhouse_disk_scope(
+                            &disk.host,
+                            &disk.disk_name,
+                        ),
+                        free_bytes: total.saturating_sub(used),
+                        total_bytes: total,
+                        used_percent: used as f64 / total as f64 * 100.0,
+                    };
+                    let input = crate::clickhouse_growth::ClickhouseDiskForecastInput {
+                        host: disk.host,
+                        disk_name: disk.disk_name,
+                        used_in_bytes: used_f,
+                        total_in_bytes: disk.total_space,
+                    };
+                    (status, input)
+                })
+                .collect()
         };
         let disks: Vec<ClickHouseDiskStatus> = disk_pairs
             .iter()
