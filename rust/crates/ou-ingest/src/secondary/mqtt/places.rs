@@ -2,14 +2,10 @@
 //! places each. They are for clients that have signed in. A connection whose client has not has a
 //! place of another kind, of which there are as many: one that never signs in takes no device's.
 
+use super::lines_per_minute::LinesPerMinute;
 use ou_runtime::app_metrics::telemetry_ingest::MQTT_ACTIVE_CONNECTIONS;
-use parking_lot::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-/// How often the log says that clients are refused.
-const SAID_EVERY: Duration = Duration::from_secs(60);
 
 /// The places of one way in.
 #[derive(Debug)]
@@ -20,7 +16,7 @@ pub(super) struct Places {
     max: usize,
     signing_in: Arc<AtomicUsize>,
     signed_in: Arc<AtomicUsize>,
-    said_at: Mutex<Option<Instant>>,
+    refusals: LinesPerMinute,
 }
 
 /// A place, taken until this is dropped.
@@ -37,7 +33,7 @@ impl Places {
             max: max.max(1),
             signing_in: Arc::default(),
             signed_in: Arc::default(),
-            said_at: Mutex::new(None),
+            refusals: LinesPerMinute::default(),
         }
     }
 
@@ -75,13 +71,9 @@ impl Places {
     }
 
     fn say_refused(&self, has_signed_in: bool) {
-        let now = Instant::now();
-        let mut said_at = self.said_at.lock();
-        if said_at.is_some_and(|at| now.duration_since(at) < SAID_EVERY) {
+        if self.refusals.count_one() > 1 {
             return;
         }
-        *said_at = Some(now);
-        drop(said_at);
         let Self { way, max, .. } = self;
         let as_many = if has_signed_in {
             "are connected"
