@@ -1066,7 +1066,7 @@ fn measured_values() -> Vec<Row> {
             slow(over("All Values")),
             "a0..10=900",
             MET,
-            "",
+            "Response Time (in ms) over the last 10 minutes was 900 in all 11 readings, above the 500 threshold.",
         ),
         row(
             "all, over the whole window but its first check",
@@ -1138,14 +1138,21 @@ fn measured_values() -> Vec<Row> {
             slow(over("Any Value")),
             "a0=900",
             MET,
-            "",
+            "Response Time (in ms) over the last 10 minutes was 900 in 1 reading, above the 500 threshold.",
         ),
         row(
             "any, on an earlier check of another probe",
             slow(over("Any Value")),
             "a0..10=100 b4=900",
             MET,
-            "",
+            "Response Time (in ms) over the last 10 minutes was 900 in 1 of 12 readings, above the 500 threshold.",
+        ),
+        row(
+            "any, on two that differ",
+            slow(over("Any Value")),
+            "a0=900 a1=100 a2=700",
+            MET,
+            "Response Time (in ms) over the last 10 minutes ranged from 700 to 900 across 2 of 3 readings, above the 500 threshold.",
         ),
         row(
             "any, on none",
@@ -1159,7 +1166,7 @@ fn measured_values() -> Vec<Row> {
             slow(over("Average")),
             "a0=900 a1=300",
             MET,
-            "",
+            "The average of Response Time (in ms) over the last 10 minutes was 600, above the 500 threshold.",
         ),
         row(
             "an average of nothing",
@@ -1175,13 +1182,19 @@ fn measured_values() -> Vec<Row> {
             MET,
             "",
         ),
-        row("a sum", slow(over("Sum")), "a0..1=300", MET, ""),
+        row(
+            "a sum",
+            slow(over("Sum")),
+            "a0..1=300",
+            MET,
+            "The sum of Response Time (in ms) over the last 10 minutes was 600, above the 500 threshold.",
+        ),
         row(
             "the largest",
             slow(over("Maximum Value")),
             "a0=100 a7=501",
             MET,
-            "",
+            "The maximum of Response Time (in ms) over the last 10 minutes was 501, above the 500 threshold.",
         ),
         row(
             "the smallest",
@@ -1195,7 +1208,7 @@ fn measured_values() -> Vec<Row> {
             slow(over("Percentile")),
             "a0=400 a1=510",
             MET,
-            "",
+            "The p95 of Response Time (in ms) over the last 10 minutes was 504.5, above the 500 threshold.",
         ),
         row(
             "the median, between two checks",
@@ -1216,7 +1229,7 @@ fn measured_values() -> Vec<Row> {
             offline(over("All Values")),
             "a0..10=0",
             MET,
-            "",
+            "All values of Is Online over the last 10 minutes is false.",
         ),
         row(
             "down on the first check",
@@ -1244,7 +1257,7 @@ row(
 full("*", over("All Values")),
 "r0..10=20 d0..10=95",
 MET,
-"",
+"Disk Usage (in %) on disk /data over the last 10 minutes was 95 in all 11 readings, above the 90 threshold.",
 ),
 row(
 "every disk, none of them full for the whole window",

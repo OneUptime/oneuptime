@@ -24,13 +24,13 @@ use crate::criteria_types::{
     extra_check_on, is_check_of_trap, is_infrastructure_monitor_type, is_telemetry_monitor_type,
     monitor_type, waits_for_window,
 };
+use crate::evaluation_details::{evaluation_details, DescribedCheck};
 use crate::evaluation_summary::{
     MonitorEvaluationEvent, MonitorEvaluationSummary, MonitorEvaluationWindow,
     SkippedIncomingRequestsNote,
 };
 use crate::evidence_redaction::{
-    configured_destination_of_step, redact_json, redact_text, redact_url, strip_agent_credentials,
-    to_stored_check,
+    configured_destination_of_step, redact_json, strip_agent_credentials, to_stored_check,
 };
 use crate::grouping::{
     collect_recoveries, decide_for_matched_criteria, is_grouping_configured, GroupingDecision,
@@ -51,8 +51,8 @@ use crate::lock_renewal::{
     DistributedLockRenewer, EvaluationLockGuard, LockLeaseRenewer, EVALUATION_LOCK_REFRESH_INTERVAL,
 };
 use crate::maintenance_suppression::{
-    is_every_breach_under_maintenance, record_monitor_suppressed, record_series_suppressed,
-    MaintenanceSuppressionCache, MonitorMaintenanceSuppressionResult,
+    is_every_breach_under_maintenance, MaintenanceSuppressionCache,
+    MonitorMaintenanceSuppressionResult,
 };
 use crate::metric_list::MetricList;
 use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, PauseReason, PresentedKey};
@@ -79,6 +79,7 @@ use crate::records::{
     Resolution, Resolving,
 };
 use crate::retry_hints::has_recovery_condition;
+use crate::schedule::interval_in_ms;
 use crate::stored_check::{with_fewer_series, CheckToKeep};
 use crate::telemetry_monitor::telemetry_query;
 use async_trait::async_trait;
@@ -547,25 +548,6 @@ fn ensure_lock_held(guard: &EvaluationLockGuard) -> Result<(), EvaluationError> 
     guard
         .ensure_held()
         .map_err(|msg| EvaluationError::Locked(msg.to_string()))
-}
-
-/// Why the monitor's status changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StatusMove {
-    /// A met criteria sets it (`updateMonitorStatusTimeline`).
-    Criteria,
-    /// The monitor goes back to its default status (`moveToDefaultStatus`).
-    BackToDefault,
-}
-
-impl StatusMove {
-    /// What Node says it skips when the status lock cannot be taken.
-    const fn skipped(self) -> &'static str {
-        match self {
-            Self::Criteria => "this status change",
-            Self::BackToDefault => "revert to default status",
-        }
-    }
 }
 
 /// Every metric written by a device management (MDM/Esper/Intune/Workspace ONE/SOTI)

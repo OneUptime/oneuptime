@@ -2,6 +2,7 @@ use super::silent::WindowOfStep;
 use super::*;
 use crate::criteria::date_at;
 use crate::criteria_types::is_only_missed;
+use crate::evaluation_events::probe_agreement;
 use crate::incoming_request::iso_time;
 use crate::probe_agreement::{left_out_event, take_out_late, AssignedProbeRow};
 use ou_model_hooks::probe_disagreement::{self, ProbeCheck};
@@ -306,16 +307,13 @@ impl PgMonitorEvaluator {
             )
             .await;
 
+            let agreed = of_probes.agreed_criteria_id.as_deref();
+            let sets_status = decides_status_of(&monitor.steps, agreed);
+            let told = probe_agreement(&of_probes, sets_status, now);
+            summary.events.extend(told);
             if !of_probes.has_agreement && !of_probes.status_agreement.has_agreement {
                 let previous_status = self.read_current_status(&monitor, monitor_id).await?;
-                populate_summary_events(
-                    &mut summary,
-                    &evaluation,
-                    Some(&of_probes),
-                    true,
-                    now,
-                    started,
-                );
+                end_evaluation(&mut summary, &monitor, started);
                 self.write_monitor_log(WriteMonitorLogRequest {
                     monitor: &monitor,
                     monitor_id,
@@ -338,6 +336,14 @@ impl PgMonitorEvaluator {
         }
 
         let agreement = agreement.as_ref();
+        if agreement.is_none() {
+            let alone = ProbeAgreementResult::of_one_probe(active_probes_count);
+            let met = verdict.first_met.as_ref();
+            let met = met.map(|met| met.criteria_id.as_str());
+            let sets_status = decides_status_of(&monitor.steps, met);
+            let told = probe_agreement(&alone, sets_status, now);
+            summary.events.extend(told);
+        }
         self.apply_verdict(ApplyVerdictRequest {
             monitor: &monitor,
             monitor_id,

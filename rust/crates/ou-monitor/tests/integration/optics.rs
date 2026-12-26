@@ -150,6 +150,7 @@ fn the_checks_of_optics_say_what_node_says() -> TestResult {
             };
             let fields = filter.as_object().ok_or("a filter")?;
             let said = judge_extended_filter(monitor, &check, fields)?;
+            let said = said.map(|said| said.to_string());
             assert_eq!(&json!(said), by_node, "{} for {filter}", set["name"]);
         }
     }

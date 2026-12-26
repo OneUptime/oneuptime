@@ -8,7 +8,10 @@ use super::{
     DISK_PATH_ATTRIBUTE, PROBE_ID_ATTRIBUTE,
 };
 use crate::criteria::filter_type;
+use crate::criteria::nearness::Nearness;
+use crate::criteria_types::MetricOutcome;
 use chrono::{DateTime, Utc};
+use ou_monitor_text::evaluation_sentence::EvaluationText;
 use uuid::Uuid;
 
 /// How much longer than usual a monitor's checks may be apart, or away from an end of a
@@ -41,21 +44,42 @@ pub(crate) struct CheckMatch<'a> {
     pub(crate) matched: bool,
 }
 
-/// What a window says of a filter, in words either way (`CheckWindowJudgement`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a filter makes of a check, or of a window of them (`CheckWindowJudgement`).
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CheckJudgement {
     pub(crate) is_met: bool,
-    pub(crate) message: String,
+    /// Why, for one that is met, and what says more than its values for one that is not.
+    pub(crate) message: Option<EvaluationText>,
+    /// How near its series is to meeting it, for a filter on a metric that is not met yet.
+    pub(crate) nearness: Option<Nearness>,
     /// Whether what it is judged by, the check itself, the ones before it or the same hour of the
     /// earlier weeks, could not be read, or its expression did not get to its end. It is not met
     /// then, and nobody knows whether it should be.
     pub(crate) is_unread: bool,
 }
 
-impl From<Option<String>> for CheckJudgement {
+impl From<Option<EvaluationText>> for CheckJudgement {
     /// What a filter found on a check alone: nothing when it is not met.
-    fn from(finding: Option<String>) -> Self {
-        Self::of(finding.is_some(), finding.unwrap_or_default())
+    fn from(finding: Option<EvaluationText>) -> Self {
+        Self {
+            is_met: finding.is_some(),
+            message: finding,
+            nearness: None,
+            is_unread: false,
+        }
+    }
+}
+
+impl From<MetricOutcome> for CheckJudgement {
+    fn from(outcome: MetricOutcome) -> Self {
+        match outcome {
+            MetricOutcome::Met(reason) => Some(reason).into(),
+            MetricOutcome::NotMet => Self::not_found(),
+            MetricOutcome::NotYet { nearness, why } => Self {
+                nearness: Some(nearness),
+                ..Self::not_met(why)
+            },
+        }
     }
 }
 
@@ -63,9 +87,15 @@ impl CheckJudgement {
     pub(super) fn of(is_met: bool, message: String) -> Self {
         Self {
             is_met,
-            message,
+            message: Some(message.into()),
+            nearness: None,
             is_unread: false,
         }
+    }
+
+    /// The judgement of a filter that is not met, and says no more of it.
+    pub(crate) fn not_found() -> Self {
+        None.into()
     }
 
     pub(super) fn met(message: String) -> Self {
@@ -77,8 +107,12 @@ impl CheckJudgement {
     }
 
     /// What was found, when it is met.
-    pub(crate) fn finding(self) -> Option<String> {
-        self.is_met.then_some(self.message)
+    pub(crate) fn finding(self) -> Option<EvaluationText> {
+        if self.is_met {
+            self.message
+        } else {
+            None
+        }
     }
 
     /// The judgement by what could not be read.
@@ -91,10 +125,12 @@ impl CheckJudgement {
 
     /// The judgement of one of several disks.
     pub(crate) fn of_disk(self, disk_path: &str) -> Self {
-        Self {
-            message: format!("Disk {disk_path} - {}", self.message),
-            ..self
-        }
+        let message = self.message.map(|message| match message {
+            // A sentence names its disk by itself.
+            EvaluationText::Sentence(_) => message,
+            EvaluationText::English(_) => format!("Disk {disk_path} - {message}").into(),
+        });
+        Self { message, ..self }
     }
 }
 
@@ -266,6 +302,9 @@ pub struct CheckSummary {
     pub last_matched: bool,
     /// The longest time between two of them, in ms: 0 with fewer than two.
     pub widest_gap_ms: i64,
+    /// The lowest and the highest value of those that met it.
+    pub lowest: Option<f64>,
+    pub highest: Option<f64>,
 }
 
 impl CheckSummary {
@@ -290,6 +329,18 @@ impl CheckSummary {
         self.first_at = self.first_at.or(Some(at));
         self.last_at = Some(at);
         self.last_matched = matched;
+    }
+
+    /// The lowest and the highest of `values` that meet `condition`, beside those read before.
+    pub(super) fn read(
+        &mut self,
+        values: impl IntoIterator<Item = f64>,
+        condition: &CheckCondition,
+    ) {
+        for value in values.into_iter().filter(|value| condition.is_met(*value)) {
+            self.lowest = Some(self.lowest.map_or(value, |lowest| lowest.min(value)));
+            self.highest = Some(self.highest.map_or(value, |highest| highest.max(value)));
+        }
     }
 
     /// How far apart the checks are on average, in ms, when they are at all.

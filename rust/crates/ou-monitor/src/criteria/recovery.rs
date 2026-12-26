@@ -91,6 +91,14 @@ pub(crate) fn may_wait_for_series(
 
 /// The first of the series as a person knows them, and how many more there are.
 pub(crate) fn names_of_series(series: &[SeriesOfCheck]) -> String {
+    match first_names(series) {
+        (names, 0) => names,
+        (names, more) => format!("{names} and {more} more"),
+    }
+}
+
+/// The names of the first of the series, and how many more there are.
+pub(crate) fn first_names(series: &[SeriesOfCheck]) -> (String, usize) {
     let names: Vec<String> = series
         .iter()
         .take(SERIES_NAMED)
@@ -104,11 +112,8 @@ pub(crate) fn names_of_series(series: &[SeriesOfCheck]) -> String {
                 .unwrap_or_else(|| one.fingerprint.clone())
         })
         .collect();
-    let names = names.join("; ");
-    match series.len().saturating_sub(SERIES_NAMED) {
-        0 => names,
-        unnamed => format!("{names} and {unnamed} more"),
-    }
+    let more = series.len().saturating_sub(SERIES_NAMED);
+    (names.join("; "), more)
 }
 
 /// What a monitor that is judged as a whole keeps its status for while no criteria of its step

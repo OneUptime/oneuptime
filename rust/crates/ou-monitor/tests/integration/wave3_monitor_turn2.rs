@@ -690,11 +690,12 @@ async fn issue_14211_incoming_request_persists_evaluation_summary_in_pg_and_clic
     assert_eq!(criteria_results[1]["met"], true);
 
     let events = pg_summary["events"].as_array().ok_or("events array")?;
+    let says_status = |event: &Value| {
+        event["type"] == "monitor-status-changed" && event["title"] == "Monitor status updated"
+    };
     assert!(
-        events
-            .iter()
-            .any(|e| e["type"] == "status-changed" && e["relatedStatusId"] == UP_STATUS_ID),
-        "expected status-changed event in PG evaluationSummary: {events:?}"
+        events.iter().any(says_status),
+        "expected monitor-status-changed event in PG evaluationSummary: {events:?}"
     );
 
     // 2. MonitorLogV4.logBody also carries evaluationSummary and redacted requestBody.
@@ -728,7 +729,7 @@ async fn issue_14211_incoming_request_persists_evaluation_summary_in_pg_and_clic
     );
     assert!(log_body["evaluationSummary"]["events"]
         .as_array()
-        .is_some_and(|arr| arr.iter().any(|e| e["type"] == "status-changed")));
+        .is_some_and(|arr| arr.iter().any(says_status)));
 
     Ok(())
 }

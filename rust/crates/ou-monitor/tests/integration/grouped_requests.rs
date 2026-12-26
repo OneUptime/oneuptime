@@ -34,7 +34,7 @@ const DASHBOARD_MONITORS: &str = include_str!("../fixtures/dashboard_request_mon
 /// What a request opens, and what it resolves.
 fn answer_of(request: &Value, criteria: &Map<String, Value>) -> Value {
     let mut answer = Map::new();
-    match decide_for_matched_criteria(request, criteria, false) {
+    match decide_for_matched_criteria(request, criteria, false).decision {
         GroupingDecision::PerKeys { matches, .. } => {
             let opens = matches
                 .iter()
@@ -97,7 +97,7 @@ fn a_request_of_many_recoveries_is_read_to_its_end() -> TestResult {
     let request = json!({ "requestBody": { "status": "firing", "alerts": alerts } });
 
     let GroupingDecision::PerKeys { matches, left_out } =
-        decide_for_matched_criteria(&request, criteria, false)
+        decide_for_matched_criteria(&request, criteria, false).decision
     else {
         return Err("nothing fires".into());
     };
@@ -118,7 +118,7 @@ fn a_blank_path_groups_nothing() -> TestResult {
         root_cause_note: None,
     };
     assert_eq!(
-        decide_for_matched_criteria(&request, criteria, false),
+        decide_for_matched_criteria(&request, criteria, false).decision,
         whole_monitor
     );
     Ok(())

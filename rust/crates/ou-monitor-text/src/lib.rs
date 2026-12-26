@@ -20,6 +20,7 @@ pub mod evaluation_sentence;
 pub mod evidence_redaction;
 pub mod infrastructure;
 pub mod json;
+pub mod json_text;
 pub mod monitor_types;
 pub mod record_text;
 pub mod rolling_time;

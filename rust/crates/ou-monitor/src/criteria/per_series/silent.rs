@@ -9,6 +9,7 @@
 use super::behind_status::MAX_SERIES_BEHIND_STATUS;
 use super::grouped::{grouped_check, identity_of, judge_each_series, GroupedCheck};
 use super::*;
+use crate::evaluation_summary::MonitorEvaluationEventType;
 use crate::silent_series::{judges_silence, labels_of_resources, SilentSeries};
 
 /// How many silent resources the evaluation names.
@@ -144,41 +145,39 @@ pub(super) fn event(
     let resources: BTreeMap<&str, DateTime<Utc>> = kept_for
         .map(|one| (one.resource.as_str(), one.last_heard_at))
         .collect();
-    let mut named: Vec<String> = resources
-        .iter()
-        .take(RESOURCES_NAMED)
-        .map(|(resource, at)| format!("{resource} since {}", at.format("%Y-%m-%d %H:%M:%S UTC")))
-        .collect();
-    let unnamed = resources.len().saturating_sub(RESOURCES_NAMED);
-    if unnamed > 0 {
-        named.push(format!("{unnamed} more"));
-    }
-    let named = named.join("; ");
+    let since = |at: &DateTime<Utc>| at.format("%Y-%m-%d %H:%M:%S UTC").to_string();
+    let (resource, first_at) = resources.first_key_value()?;
     let message = match resources.len() {
-        0 => return None,
-        1 => format!(
-            "Nothing has been heard of {named}, so nobody knows whether it has recovered. What is \
-             open for it stays open, and the monitor keeps a status that it has from it, until it \
-             reports again, is archived, or has been silent for 24 hours."
-        ),
-        count => format!(
-            "Nothing has been heard of {count} resources, so nobody knows whether they have \
-             recovered: {named}. What is open for them stays open, and the monitor keeps a status \
-             that it has from them, until they report again, are archived, or have been silent \
-             for 24 hours."
-        ),
+        1 => EvaluationSentence::new(
+            "Nothing has been heard of {{resource}} since {{since}}, so nobody knows whether it \
+             has recovered. What is open for it stays open, and the monitor keeps a status that it \
+             has from it, until it reports again, is archived, or has been silent for 24 hours.",
+        )
+        .with("resource", *resource)
+        .with("since", since(first_at)),
+        count => {
+            let named = resources.iter().take(RESOURCES_NAMED);
+            let mut named: Vec<String> = named
+                .map(|(resource, at)| format!("{resource} since {}", since(at)))
+                .collect();
+            let unnamed = count.saturating_sub(RESOURCES_NAMED);
+            if unnamed > 0 {
+                named.push(format!("{unnamed} more"));
+            }
+            EvaluationSentence::new(
+                "Nothing has been heard of {{count}} resources, so nobody knows whether they have \
+                 recovered: {{resources}}. What is open for them stays open, and the monitor keeps \
+                 a status that it has from them, until they report again, are archived, or have \
+                 been silent for 24 hours.",
+            )
+            .with("count", count.to_string())
+            .with("resources", named.join("; "))
+        }
     };
-    Some(MonitorEvaluationEvent {
-        event_type: "series-silent".to_string(),
-        title: "Series gone silent".to_string(),
-        message: Some(message),
-        at: Some(input.ctx.monitor.now),
-        related_status_id: None,
-        related_incident_id: None,
-        related_alert_id: None,
-        series_fingerprint: None,
-        not_evaluated_reason: None,
-    })
+    let title = EvaluationSentence::new("Series gone silent");
+    let kind = MonitorEvaluationEventType::SeriesSilent;
+    let now = input.ctx.monitor.now;
+    Some(MonitorEvaluationEvent::new(kind, title, message, now))
 }
 
 /// Who sends the series that this check acted on and those that stay behind the status (`after`):
