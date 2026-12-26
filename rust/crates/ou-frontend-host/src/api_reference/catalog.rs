@@ -1,14 +1,10 @@
-//! APIReference resource catalog, data-type catalog, categories, and generated code examples.
+//! APIReference resource catalog, data-type catalog and categories.
 
 use super::guides::guides_of;
-use ou_schema_ir::{
-    ch_tables, effective_pg_column_create_permissions, effective_pg_column_read_permissions,
-    is_api_excluded_permissions, is_pg_column_required_in_create_schema,
-    is_pg_relation_required_in_create_schema, pg_fields_required_on_create, pg_tables,
-    ChTableDescriptor, PgTableDescriptor,
-};
+use ou_db_pg::DatabaseRequestType;
+use ou_schema_ir::{ch_tables, pg_tables, ChTableDescriptor, PgTableDescriptor};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Cache-Control header emitted for `/reference/search-index/:lang.json`.
 pub const REFERENCE_SEARCH_INDEX_CACHE_CONTROL: &str =
@@ -477,25 +473,41 @@ pub const REFERENCE_DATA_TYPES: &[ReferenceDataType] = &[
     },
 ];
 
-/// A documented column extracted from `ou-schema-ir`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReferenceColumnDoc {
-    /// Column / field name.
-    pub name: String,
-    /// Logical type name.
-    pub column_type: String,
-    /// Whether this field is required on creation.
-    pub required: bool,
-    /// Whether this field is nullable.
-    pub nullable: bool,
-    /// Whether this field is a secret (redacted on reads).
-    pub secret: bool,
+/// The table that holds a resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResourceTable {
+    /// Records, in PostgreSQL.
+    Records(&'static PgTableDescriptor),
+    /// Telemetry, in ClickHouse.
+    Telemetry(&'static ChTableDescriptor),
 }
 
-/// A documented Postgres or ClickHouse resource derived from `ou-schema-ir`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+impl ResourceTable {
+    /// The name of one of its records, as the server's refusals say it.
+    pub(super) fn singular_name(self) -> &'static str {
+        match self {
+            Self::Records(table) => table.singular_name,
+            Self::Telemetry(table) => table.singular_name,
+        }
+    }
+
+    /// The permissions any one of which allows `operation`: none for one nobody may do.
+    pub(super) fn permissions(self, operation: DatabaseRequestType) -> &'static [&'static str] {
+        match (self, operation) {
+            (Self::Records(table), DatabaseRequestType::Create) => table.create_permissions(),
+            (Self::Records(table), DatabaseRequestType::Read) => table.read_permissions(),
+            (Self::Records(table), DatabaseRequestType::Update) => table.update_permissions(),
+            (Self::Records(table), DatabaseRequestType::Delete) => table.delete_permissions(),
+            (Self::Telemetry(table), DatabaseRequestType::Create) => table.create_permissions(),
+            (Self::Telemetry(table), DatabaseRequestType::Read) => table.read_permissions(),
+            (Self::Telemetry(table), DatabaseRequestType::Update) => table.update_permissions(),
+            (Self::Telemetry(table), DatabaseRequestType::Delete) => table.delete_permissions(),
+        }
+    }
+}
+
+/// A documented resource of the API.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceResource {
     /// Table name in `ou-schema-ir` (e.g. `"Monitor"`, `"LogItemV3"`).
     pub table_name: String,
@@ -513,301 +525,9 @@ pub struct ReferenceResource {
     pub is_featured: bool,
     /// What the resource is, in a sentence or two.
     pub description: String,
-    /// Documented columns.
-    pub columns: Vec<ReferenceColumnDoc>,
-}
-
-/// Generated CRUD code examples (`JSON`, `curl`, and JavaScript `fetch`) for a resource.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelCodeExamples {
-    /// Endpoint base URL (e.g. `"https://oneuptime.com/api/monitor"`).
-    pub endpoint_url: String,
-    /// Example JSON request payload for `POST /get-list`.
-    pub list_request_json: String,
-    /// Example JSON request payload for `POST /` (create).
-    pub create_request_json: String,
-    /// Example JSON response payload.
-    pub response_json: String,
-    /// Copyable `curl` example for listing items.
-    pub curl_list: String,
-    /// Copyable `curl` example for creating an item.
-    pub curl_create: String,
-    /// Copyable JavaScript `fetch` example for listing items.
-    pub js_list: String,
-    /// Copyable JavaScript `fetch` example for creating an item.
-    pub js_create: String,
-}
-
-fn sample_value_for_type(col_name: &str, col_type: &str) -> serde_json::Value {
-    let lower_type = col_type.to_ascii_lowercase();
-    if col_name == "_id"
-        || col_name.ends_with("Id")
-        || lower_type.contains("objectid")
-        || lower_type == "uuid"
-    {
-        return serde_json::json!("01900000-0000-7000-8000-000000000001");
-    }
-    if lower_type.contains("bool") {
-        return serde_json::json!(true);
-    }
-    if lower_type.contains("number")
-        || lower_type.contains("int")
-        || lower_type.contains("float")
-        || lower_type.contains("decimal")
-    {
-        return serde_json::json!(1);
-    }
-    if lower_type.contains("date") || lower_type.contains("time") {
-        return serde_json::json!("2026-01-01T00:00:00.000Z");
-    }
-    if lower_type.contains("email") {
-        return serde_json::json!("ops@example.com");
-    }
-    if lower_type.contains("url") {
-        return serde_json::json!("https://example.com");
-    }
-    if lower_type.contains("color") {
-        return serde_json::json!("#2563eb");
-    }
-    if lower_type.contains("json") || lower_type.contains("map") {
-        return serde_json::json!({});
-    }
-    if lower_type.contains("array") {
-        return serde_json::json!([]);
-    }
-    serde_json::json!(format!("Example {col_name}"))
-}
-
-fn sample_value_for_column(
-    col_name: &str,
-    col_type: &str,
-    allowed_values: &[&str],
-) -> serde_json::Value {
-    if let Some(first) = allowed_values.first() {
-        return serde_json::json!(first);
-    }
-    if col_type == "Monitor Type" {
-        return serde_json::json!("Website");
-    }
-    if col_type == "Custom Field Type" {
-        return serde_json::json!("Text");
-    }
-    if col_type == "Workflow Status" {
-        return serde_json::json!("Scheduled");
-    }
-    if col_name.eq_ignore_ascii_case("name") {
-        return serde_json::json!("Production API");
-    }
-    if col_name.eq_ignore_ascii_case("title") {
-        return serde_json::json!("Database latency elevated");
-    }
-    if col_name.eq_ignore_ascii_case("description") {
-        return serde_json::json!("Monitors primary API health and availability.");
-    }
-    sample_value_for_type(col_name, col_type)
-}
-
-const NON_CREATABLE_BASE_COLUMNS: &[&str] = &[
-    "_id",
-    "createdAt",
-    "updatedAt",
-    "deletedAt",
-    "version",
-    "archivedAt",
-    "archivedByUserId",
-    "createdByUserId",
-    "createdByActorId",
-    "createdByActorType",
-    "deletedByUserId",
-    "lastModifiedAt",
-    "lastModifiedByUserId",
-    "lastModifiedByActorId",
-    "lastModifiedByActorType",
-    "projectId",
-    "slug",
-];
-
-pub(super) fn is_api_excluded_perms(perms: &[&str]) -> bool {
-    is_api_excluded_permissions(perms)
-}
-
-/// Generates deterministic JSON, `curl`, and JavaScript `fetch` examples directly from `resource`
-/// and `ou-schema-ir`, picking valid required & creatable columns for Create requests (never
-/// server-owned or archive columns like `archivedAt` / `createdByActorId`).
-pub fn generate_model_code_examples(
-    resource: &ReferenceResource,
-    public_origin: &str,
-) -> ModelCodeExamples {
-    let base = public_origin.trim_end_matches('/');
-    let endpoint_url = format!("{base}/api{}", resource.crud_api_path);
-
-    let mut select_map = serde_json::Map::new();
-    let mut create_data = serde_json::Map::new();
-    let mut response_item = serde_json::Map::new();
-
-    if let Some(pg_table) = ou_schema_ir::find_pg_table(&resource.table_name) {
-        // 1. Create payload: ALL fields required by the create schema (matching Node's
-        //    ModelSchema, including required M2M relations), then up to 3 human-meaningful
-        //    optional creatable columns (`name`, `title`, `description`, etc.), strictly excluding
-        //    primary, computed, hidden, server-owned, archive, actor, and non-creatable columns.
-        let mut required_creatable = Vec::new();
-        let mut optional_creatable = Vec::new();
-        for col in pg_table.columns() {
-            if is_pg_column_required_in_create_schema(pg_table, col) {
-                required_creatable.push(col);
-                continue;
-            }
-            if col.primary
-                || col.computed
-                || col.hide_column_in_documentation
-                || col.server_owned == Some("always")
-                || col.secret
-                || col.hashed
-                || NON_CREATABLE_BASE_COLUMNS.contains(&col.name)
-                || is_api_excluded_perms(effective_pg_column_create_permissions(pg_table, col))
-            {
-                continue;
-            }
-            optional_creatable.push(col);
-        }
-        // Prefer recognizable human fields (`name`, `title`, `description`, `email`) for optional examples.
-        optional_creatable.sort_by_key(|c| match c.name {
-            "name" => 0,
-            "title" => 1,
-            "description" => 2,
-            "email" => 3,
-            "url" | "endpoint" | "host" => 4,
-            _ => 10,
-        });
-
-        for col in &required_creatable {
-            let col_type = col.column_type.unwrap_or(col.sql_type);
-            let sample = sample_value_for_column(col.name, col_type, col.allowed_values());
-            create_data.insert(col.name.to_string(), sample);
-        }
-        for rel in pg_table.relations() {
-            if is_pg_relation_required_in_create_schema(rel) {
-                create_data.insert(
-                    rel.property_name.to_string(),
-                    serde_json::json!([{ "_id": "01900000-0000-7000-8000-000000000001" }]),
-                );
-            }
-        }
-        for col in optional_creatable.iter().copied().take(3) {
-            if create_data.len() >= 6 {
-                break;
-            }
-            let col_type = col.column_type.unwrap_or(col.sql_type);
-            let sample = sample_value_for_column(col.name, col_type, col.allowed_values());
-            create_data.insert(col.name.to_string(), sample);
-        }
-
-        // 2. Select & response item: `_id`, `createdAt`, `updatedAt`, plus created/readable fields.
-        select_map.insert("_id".to_string(), serde_json::Value::Bool(true));
-        response_item.insert(
-            "_id".to_string(),
-            serde_json::json!("01900000-0000-7000-8000-000000000001"),
-        );
-        for (k, v) in &create_data {
-            let readable = if let Some(col) = pg_table.find_column(k) {
-                !col.secret
-                    && !col.hashed
-                    && !col.shown_once
-                    && !effective_pg_column_read_permissions(pg_table, col).is_empty()
-            } else {
-                pg_table
-                    .relations()
-                    .iter()
-                    .find(|rel| rel.property_name == k.as_str())
-                    .is_some_and(|rel| !rel.read_permissions().is_empty())
-            };
-            if readable {
-                select_map.insert(k.clone(), serde_json::Value::Bool(true));
-                response_item.insert(k.clone(), v.clone());
-            }
-        }
-        for col in pg_table.columns() {
-            if select_map.len() >= 8 {
-                break;
-            }
-            if select_map.contains_key(col.name)
-                || col.secret
-                || col.hashed
-                || col.shown_once
-                || col.read_permissions().is_empty()
-            {
-                continue;
-            }
-            if matches!(
-                col.name,
-                "name" | "title" | "description" | "createdAt" | "updatedAt"
-            ) || select_map.len() < 5
-            {
-                let col_type = col.column_type.unwrap_or(col.sql_type);
-                select_map.insert(col.name.to_string(), serde_json::Value::Bool(true));
-                response_item.insert(
-                    col.name.to_string(),
-                    sample_value_for_column(col.name, col_type, col.allowed_values()),
-                );
-            }
-        }
-    } else {
-        for col in resource.columns.iter().filter(|c| !c.secret).take(6) {
-            select_map.insert(col.name.clone(), serde_json::Value::Bool(true));
-            let sample = sample_value_for_type(&col.name, &col.column_type);
-            response_item.insert(col.name.clone(), sample.clone());
-            if !NON_CREATABLE_BASE_COLUMNS.contains(&col.name.as_str()) {
-                create_data.insert(col.name.clone(), sample);
-            }
-        }
-        if !select_map.contains_key("_id") {
-            select_map.insert("_id".to_string(), serde_json::Value::Bool(true));
-        }
-    }
-
-    let list_req = serde_json::json!({
-        "query": {},
-        "select": select_map,
-        "limit": 10,
-        "skip": 0
-    });
-    let create_req = serde_json::json!({
-        "data": create_data
-    });
-    let resp = serde_json::json!({
-        "data": [response_item],
-        "count": 1
-    });
-
-    // A Value's alternate Display is serde_json's pretty printer, which cannot fail.
-    let list_request_json = format!("{list_req:#}");
-    let create_request_json = format!("{create_req:#}");
-    let response_json = format!("{resp:#}");
-
-    let curl_list = format!(
-        "curl -X POST \"{endpoint_url}/get-list\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"APIKey: YOUR_API_KEY\" \\\n  -d '{list_request_json}'"
-    );
-    let curl_create = format!(
-        "curl -X POST \"{endpoint_url}\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"APIKey: YOUR_API_KEY\" \\\n  -d '{create_request_json}'"
-    );
-    let js_list = format!(
-        "const response = await fetch(\"{endpoint_url}/get-list\", {{\n  method: \"POST\",\n  headers: {{ \"Content-Type\": \"application/json\", \"APIKey\": \"YOUR_API_KEY\" }},\n  body: JSON.stringify({list_request_json}),\n}});\nconst data = await response.json();"
-    );
-    let js_create = format!(
-        "const response = await fetch(\"{endpoint_url}\", {{\n  method: \"POST\",\n  headers: {{ \"Content-Type\": \"application/json\", \"APIKey\": \"YOUR_API_KEY\" }},\n  body: JSON.stringify({create_request_json}),\n}});\nconst data = await response.json();"
-    );
-
-    ModelCodeExamples {
-        endpoint_url,
-        list_request_json,
-        create_request_json,
-        response_json,
-        curl_list,
-        curl_create,
-        js_list,
-        js_create,
-    }
+    /// Whether a self-hosted server writes its records only with an Enterprise license.
+    pub(super) needs_enterprise: bool,
+    pub(super) table: ResourceTable,
 }
 
 /// Complete catalog of API Reference models built from `ou-schema-ir`.
@@ -834,25 +554,15 @@ fn is_in_api_reference(
     enable_documentation && !(is_billing_enabled && is_master_admin_api_table(table_name))
 }
 
-fn pg_table_to_resource(t: &'static PgTableDescriptor) -> ReferenceResource {
+fn pg_table_to_resource(
+    t: &'static PgTableDescriptor,
+    is_billing_enabled: bool,
+) -> ReferenceResource {
     let path = pascal_case_to_dashes(t.table_name);
     // A model without a CRUD route is listed at its path, as RenderContext.ts lists it.
     let crud_api_path = t
         .crud_api_path
         .map_or(format!("/{path}"), ToString::to_string);
-    let required_on_create: HashSet<&'static str> =
-        pg_fields_required_on_create(t).into_iter().collect();
-    let columns = t
-        .columns()
-        .iter()
-        .map(|c| ReferenceColumnDoc {
-            name: c.name.to_string(),
-            column_type: c.column_type.unwrap_or(c.sql_type).to_string(),
-            required: required_on_create.contains(c.name),
-            nullable: c.nullable,
-            secret: c.secret,
-        })
-        .collect();
     ReferenceResource {
         table_name: t.table_name.to_string(),
         name: t.singular_name.to_string(),
@@ -862,7 +572,9 @@ fn pg_table_to_resource(t: &'static PgTableDescriptor) -> ReferenceResource {
         is_analytics: false,
         is_featured: FEATURED_RESOURCE_TABLES.contains(&t.table_name),
         description: t.table_description.unwrap_or_default().to_string(),
-        columns,
+        // With billing on, a project's plan decides instead.
+        needs_enterprise: t.requires_enterprise && !is_billing_enabled,
+        table: ResourceTable::Records(t),
     }
 }
 
@@ -875,17 +587,6 @@ fn ch_table_to_resource(
 ) -> ReferenceResource {
     let path = crud_api_path.trim_start_matches('/').to_string();
     let crud_api_path = crud_api_path.to_string();
-    let columns = t
-        .columns()
-        .iter()
-        .map(|c| ReferenceColumnDoc {
-            name: c.key.to_string(),
-            column_type: c.column_type.to_string(),
-            required: c.required,
-            nullable: !c.required,
-            secret: false,
-        })
-        .collect();
     ReferenceResource {
         table_name: t.table_name.to_string(),
         name: t.singular_name.to_string(),
@@ -898,7 +599,8 @@ fn ch_table_to_resource(
             .iter()
             .find(|(table, _)| *table == t.table_name)
             .map_or_else(String::new, |(_, description)| (*description).to_string()),
-        columns,
+        needs_enterprise: false,
+        table: ResourceTable::Telemetry(t),
     }
 }
 
@@ -910,7 +612,7 @@ impl ReferenceCatalog {
             .filter(|t| {
                 is_in_api_reference(t.table_name, t.enable_documentation, is_billing_enabled)
             })
-            .map(pg_table_to_resource)
+            .map(|t| pg_table_to_resource(t, is_billing_enabled))
             .collect();
         // An analytics model needs a CRUD route too, and is one AnalyticsModels/Index.ts exports.
         resources.extend(
@@ -962,6 +664,12 @@ impl ReferenceCatalog {
         guides_of(self.is_billing_enabled).any(|guide| guide.slug == page)
             || self.data_types_by_path.contains_key(page)
             || self.resources_by_path.contains_key(page)
+    }
+
+    /// The documented model of the table `table_name`.
+    pub(super) fn resource_of(&self, table_name: &str) -> Option<&ReferenceResource> {
+        let mut resources = self.resources.iter();
+        resources.find(|resource| resource.table_name == table_name)
     }
 
     /// Looks up a documented model by slug `path`.

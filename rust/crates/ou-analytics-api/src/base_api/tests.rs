@@ -93,6 +93,35 @@ fn parse_aggregate_request_validates_group_by_against_table_schema() -> TestResu
     Ok(())
 }
 
+/// Rows counted by the column that puts them in time are counted as by any other. A sum or an
+/// average of that column is refused, with what to name instead.
+#[test]
+fn the_column_of_the_time_can_be_counted_and_nothing_else() -> TestResult {
+    let table = schema_table("MetricItemV3")?;
+    let of_the_time = |kind: &str| {
+        let mut body = base_agg_body();
+        body.insert("aggregationType".to_string(), json!(kind));
+        body.insert("aggregateColumnName".to_string(), json!("time"));
+        parse_aggregate_request(table, &body, None)
+    };
+    let counted = of_the_time("Count")?;
+    assert_eq!(
+        (
+            counted.aggregate_column_name.as_str(),
+            counted.aggregation_timestamp_column_name.as_str()
+        ),
+        ("_id", "time")
+    );
+    for kind in ["Sum", "Avg", "Max"] {
+        let refused = of_the_time(kind).err().ok_or(kind)?;
+        assert!(
+            matches!(&refused, AnalyticsApiError::BadData(words) if words.contains("Name another column")),
+            "{kind}: {refused:?}"
+        );
+    }
+    Ok(())
+}
+
 /// What `POST /cloud-cost/aggregate` reads in a question for a week's costs with `asked` in it.
 fn costs(asked: Value) -> Result<AggregateRequest, AnalyticsApiError> {
     let week = json!({

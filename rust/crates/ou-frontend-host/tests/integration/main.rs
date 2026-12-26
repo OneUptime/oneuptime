@@ -13,5 +13,6 @@ mod lib_api_reference_suite;
 mod node_answers_suite;
 mod pg_resolver_suite;
 mod public_pages_suite;
+mod reference_resources_suite;
 mod spa_docs_reference_suite;
 mod spa_node_page_suite;

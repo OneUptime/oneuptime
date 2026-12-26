@@ -33,6 +33,17 @@ const VIEWS: &[(&str, &str)] = &[
     ("code.html", include_str!("views/code.html")),
     ("code_tabs.html", include_str!("views/code_tabs.html")),
     ("method_badge.html", include_str!("views/method_badge.html")),
+    ("resource.html", include_str!("views/resource.html")),
+    (
+        "schema_property.html",
+        include_str!("views/schema_property.html"),
+    ),
+    ("endpoint.html", include_str!("views/endpoint.html")),
+    ("param_list.html", include_str!("views/param_list.html")),
+    (
+        "response_tabs.html",
+        include_str!("views/response_tabs.html"),
+    ),
     ("introduction.html", include_str!("views/introduction.html")),
     (
         "authentication.html",

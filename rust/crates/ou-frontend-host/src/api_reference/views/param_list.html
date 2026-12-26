@@ -1,0 +1,17 @@
+<h3 class="ref-params__heading">{{ t(list.headingKey) }}</h3>
+<div class="ref-params">
+   <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
+      {% for item in list.items %}
+      <li class="ref-param">
+         <dl class="m-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+            <dt class="sr-only">{{ t("ui.srName") }}</dt>
+            <dd><code class="inline-code">{{ item.name }}</code></dd>
+            <dt class="sr-only">{{ t("ui.srType") }}</dt>
+            <dd class="ref-param__type">{{ item.type }}</dd>
+            <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
+            <dd class="ref-param__description">{{ t(item.descriptionKey, title=pageData.title, fields=pageData.groupedBy) }}{% if item.more %} <a class="ref-param__link" target="_blank" href="/reference/{{ lang }}/data-types#{{ item.more.section }}">{{ t(item.more.words) }}</a>{% endif %}</dd>
+         </dl>
+      </li>
+      {% endfor %}
+   </ul>
+</div>
