@@ -155,5 +155,18 @@
   "Unable to play video.": "無法播放影片。",
   "Open video": "開啟影片",
   "[video: {{alt}}]": "[影片：{{alt}}]",
-  "[video]": "[影片]"
+  "[video]": "[影片]",
+  "All": "全部",
+  "All arrays": "全部陣列",
+  "All clouds": "全部雲端",
+  "All clusters": "全部叢集",
+  "All hosts": "所有主機",
+  "All pools": "全部資源池",
+  "All vCenters": "所有 vCenter",
+  "Loading…": "載入中…",
+  "No matches found": "找不到相符項目",
+  "No options available": "沒有可用的選項",
+  "Search values": "搜尋值",
+  "{{count}} selected": "已選取 {{count}} 項",
+  "{{count}} selected_one": "已選取 {{count}} 項"
 }

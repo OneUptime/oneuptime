@@ -8,7 +8,12 @@ import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import LayeredPopover from "../Tooltip/LayeredPopover";
-import Dropdown, { DropdownOption, DropdownValue } from "../Dropdown/Dropdown";
+import Dropdown, {
+  DROPDOWN_LOADING_MESSAGE,
+  DropdownOption,
+  DropdownValue,
+  getDropdownNoOptionsMessage,
+} from "../Dropdown/Dropdown";
 import {
   findDropdownOption,
   getNamedDropdownOption,
@@ -31,46 +36,64 @@ export interface ComponentProps {
   variable: DashboardVariable;
   dynamicOptions?: Array<string> | undefined;
   isLoadingOptions?: boolean | undefined;
+  // What is typed into the picker: it may be a part of a value not read yet.
+  onSearchTextChange?: ((text: string) => void) | undefined;
+  // The values that hold it are on their way.
+  isSearchingOptions?: boolean | undefined;
   onVariableValueChange: (
     variableId: string,
     change: VariableValueChange,
   ) => void;
 }
 
+// A list of more choices than these has a field to search them.
+const OPTION_SEARCH_THRESHOLD: number = 8;
+
 const MultiSelectPopover: FunctionComponent<{
   options: Array<DashboardVariableOption>;
   selected: Array<string>;
   label: string;
   isLoading: boolean;
+  isSearching: boolean;
   // What nothing picked means: "All", or "All hosts" for a kind's variable.
   allLabel: string;
   maxSelections?: number | undefined;
   unavailableLabel?: string | undefined;
+  onSearchTextChange?: ((text: string) => void) | undefined;
   onChange: (next: Array<string>) => void;
 }> = ({
   options,
   selected,
   label,
   isLoading,
+  isSearching,
   allLabel,
   maxSelections,
   unavailableLabel,
+  onSearchTextChange,
   onChange,
 }: {
   options: Array<DashboardVariableOption>;
   selected: Array<string>;
   label: string;
   isLoading: boolean;
+  isSearching: boolean;
   allLabel: string;
   maxSelections?: number | undefined;
   unavailableLabel?: string | undefined;
+  onSearchTextChange?: ((text: string) => void) | undefined;
   onChange: (next: Array<string>) => void;
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const [open, setOpen] = useState<boolean>(false);
+  const [searchText, setSearchText] = useState<string>("");
   const buttonRef: React.RefObject<HTMLButtonElement> =
     useRef<HTMLButtonElement>(null);
 
+  const selectedText: string = translator.translatePlural(
+    { one: "{{count}} selected", other: "{{count}} selected" },
+    selected.length,
+  );
   const buttonText: string =
     selected.length === 0
       ? isLoading
@@ -82,7 +105,38 @@ const MultiSelectPopover: FunctionComponent<{
           })?.label ||
           unavailableLabel ||
           (selected[0] as string)
-        : `${selected.length} selected`;
+        : selectedText;
+
+  const search: (text: string) => void = (text: string): void => {
+    setSearchText(text);
+    onSearchTextChange?.(text);
+  };
+
+  const show: (isShown: boolean) => void = (isShown: boolean): void => {
+    setOpen(isShown);
+    search("");
+  };
+
+  /*
+   * The list may lack a picked value: one from a link, or one that is not
+   * among the first by name. It comes first, so that it can be taken back.
+   */
+  const unlisted: Array<string> = unavailableLabel
+    ? []
+    : selected.filter((value: string) => {
+        return !options.some((option: DashboardVariableOption) => {
+          return option.value === value;
+        });
+      });
+  const searchTerm: string = searchText.trim().toLowerCase();
+  const shownOptions: Array<DashboardVariableOption> = [
+    ...unlisted.map((value: string): DashboardVariableOption => {
+      return { label: value, value };
+    }),
+    ...options,
+  ].filter((option: DashboardVariableOption) => {
+    return option.label.toLowerCase().includes(searchTerm);
+  });
 
   const toggle: (value: string) => void = (value: string): void => {
     if (selected.includes(value)) {
@@ -104,7 +158,7 @@ const MultiSelectPopover: FunctionComponent<{
         className="text-xs border border-gray-200 rounded-md px-2.5 py-1.5 bg-white text-gray-700 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-300 transition-colors flex items-center gap-1"
         disabled={isLoading}
         onClick={() => {
-          setOpen(!open);
+          show(!open);
         }}
         title={label}
         aria-label={`${label}: ${buttonText}`}
@@ -121,30 +175,42 @@ const MultiSelectPopover: FunctionComponent<{
           align="end"
           gap={4}
           onClose={() => {
-            setOpen(false);
+            show(false);
           }}
         >
           <div className="w-56 max-w-[calc(100vw-1rem)] max-h-72 overflow-auto rounded-md border border-gray-200 bg-white shadow-lg py-1">
-            <div className="flex items-center justify-between px-3 py-1.5 border-b border-gray-100 text-xs text-gray-500">
-              <span>
-                {translator.translatePlural(
-                  { one: "{{count}} selected", other: "{{count}} selected" },
-                  selected.length,
-                )}
-              </span>
-              <button
-                type="button"
-                className={`text-blue-600 ${getHandDrawnButtonStateClassName({
-                  isLocked: selected.length === 0,
-                  hoverClassName: "hover:underline",
-                })}`}
-                disabled={selected.length === 0}
-                onClick={() => {
-                  onChange([]);
-                }}
-              >
-                {translator.translateText("Clear")}
-              </button>
+            <div className="sticky top-0 bg-white">
+              <div className="flex items-center justify-between px-3 py-1.5 border-b border-gray-100 text-xs text-gray-500">
+                <span>{selectedText}</span>
+                <button
+                  type="button"
+                  className={`text-blue-600 ${getHandDrawnButtonStateClassName({
+                    isLocked: selected.length === 0,
+                    hoverClassName: "hover:underline",
+                  })}`}
+                  disabled={selected.length === 0}
+                  onClick={() => {
+                    onChange([]);
+                  }}
+                >
+                  {translator.translateText("Clear")}
+                </button>
+              </div>
+              {options.length > OPTION_SEARCH_THRESHOLD && (
+                <div className="px-3 py-1.5 border-b border-gray-100">
+                  <input
+                    data-unsaved-changes-ignore
+                    type="text"
+                    aria-label={translator.translateText("Search values")}
+                    placeholder={translator.translateText("Search values")}
+                    className="block w-full text-xs border border-gray-200 rounded-md px-2 py-1 bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-300 transition-colors"
+                    value={searchText}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                      search(e.target.value);
+                    }}
+                  />
+                </div>
+              )}
             </div>
             {maxSelections !== undefined &&
               selected.length >= maxSelections && (
@@ -158,37 +224,38 @@ const MultiSelectPopover: FunctionComponent<{
                   )}
                 </p>
               )}
-            {options.length === 0 ? (
+            {shownOptions.map((option: DashboardVariableOption) => {
+              const checked: boolean = selected.includes(option.value);
+              return (
+                <label
+                  key={option.value}
+                  className="flex items-center gap-2 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    className="h-3.5 w-3.5"
+                    checked={checked}
+                    disabled={
+                      !checked &&
+                      maxSelections !== undefined &&
+                      selected.length >= maxSelections
+                    }
+                    onChange={() => {
+                      toggle(option.value);
+                    }}
+                  />
+                  <span className="truncate">{option.label}</span>
+                </label>
+              );
+            })}
+            {(isSearching || shownOptions.length === 0) && (
               <div className="px-3 py-2 text-xs text-gray-500">
                 {translator.translateText(
-                  isLoading ? "Loading options…" : "No options available",
+                  isLoading || isSearching
+                    ? DROPDOWN_LOADING_MESSAGE
+                    : getDropdownNoOptionsMessage(searchText),
                 )}
               </div>
-            ) : (
-              options.map((option: DashboardVariableOption) => {
-                const checked: boolean = selected.includes(option.value);
-                return (
-                  <label
-                    key={option.value}
-                    className="flex items-center gap-2 px-3 py-1.5 text-xs text-gray-700 hover:bg-gray-50 cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      className="h-3.5 w-3.5"
-                      checked={checked}
-                      disabled={
-                        !checked &&
-                        maxSelections !== undefined &&
-                        selected.length >= maxSelections
-                      }
-                      onChange={() => {
-                        toggle(option.value);
-                      }}
-                    />
-                    <span className="truncate">{option.label}</span>
-                  </label>
-                );
-              })
             )}
           </div>
         </LayeredPopover>
@@ -230,8 +297,8 @@ const DashboardVariableControl: FunctionComponent<ComponentProps> = (
    * With no option for its value the browser would show "All", while
    * VariableInterpolation still filters every widget by that value. A project
    * label can be deleted or disallowed. A telemetry attribute only lists the
-   * first 100 values seen in the last day, and its default is free text, so
-   * its value can be missing from the list and still match data. Skipped
+   * first 100 values of the last day by name, and its default is free text,
+   * so its value can be missing from the list and still match data. Skipped
    * while those values load: the picker reads "Loading…" until they arrive.
    */
   const isUnavailableSelection: boolean = Boolean(
@@ -297,9 +364,11 @@ const DashboardVariableControl: FunctionComponent<ComponentProps> = (
           selected={variable.selectedValues || []}
           label={label}
           isLoading={Boolean(props.isLoadingOptions)}
+          isSearching={Boolean(props.isSearchingOptions)}
           allLabel={allLabel}
           maxSelections={isProjectLabel ? 100 : undefined}
           unavailableLabel={isProjectLabel ? "Unavailable label" : undefined}
+          onSearchTextChange={props.onSearchTextChange}
           onChange={(next: Array<string>) => {
             props.onVariableValueChange(variable.id, { selectedValues: next });
           }}
@@ -330,6 +399,8 @@ const DashboardVariableControl: FunctionComponent<ComponentProps> = (
           options={selectOptions}
           value={findDropdownOption(selectOptions, selectedValue)}
           disabled={props.isLoadingOptions}
+          isLoading={props.isSearchingOptions}
+          onSearchTextChange={props.onSearchTextChange}
           onChange={(next: DropdownValue | Array<DropdownValue> | null) => {
             props.onVariableValueChange(variable.id, {
               selectedValue: readPickedDropdownValue(next) ?? "",
