@@ -7,7 +7,9 @@
 //!   What AWS does on its own (signing in, KMS, network interfaces of managed services, tags)
 //!   is left out. A snapshot shared with another account says it grants access; a DynamoDB
 //!   table's encryption, deletion protection, replicas or stream changed says it changes the
-//!   table's posture.
+//!   table's posture, and a bucket's versioning or access logging says whether it was turned
+//!   off. A call on a database's snapshot names the snapshot, and the database where the record
+//!   does.
 //! - **AWS Health.** `DescribeEvents` of the issues, scheduled changes and investigations
 //!   updated since the last read, each with its latest description. An account without a
 //!   Business or Enterprise support plan has no Health API: it is asked again a day later.
@@ -88,6 +90,39 @@ const NOISY_OPERATIONS: [&str; 16] = [
 pub const AWS_SNAPSHOT_SHARING_EVENTS: [&str; 2] = [
     "ModifyDBSnapshotAttribute",
     "ModifyDBClusterSnapshotAttribute",
+];
+/// The RDS calls that make, copy, share or export a snapshot.
+const AWS_SNAPSHOT_EVENTS: [&str; 7] = [
+    "CreateDBSnapshot",
+    "CreateDBClusterSnapshot",
+    "CopyDBSnapshot",
+    "CopyDBClusterSnapshot",
+    "ModifyDBSnapshotAttribute",
+    "ModifyDBClusterSnapshotAttribute",
+    "StartExportTask",
+];
+/// Where the record of such a call names the snapshots and the database they are of, in what was
+/// asked or in what AWS answered, and the type of what is named there.
+const AWS_SNAPSHOT_NAMES: [(&str, Option<&str>); 9] = [
+    ("dBSnapshotIdentifier", Some("AWS::RDS::DBSnapshot")),
+    (
+        "dBClusterSnapshotIdentifier",
+        Some("AWS::RDS::DBClusterSnapshot"),
+    ),
+    ("sourceDBSnapshotIdentifier", Some("AWS::RDS::DBSnapshot")),
+    (
+        "sourceDBClusterSnapshotIdentifier",
+        Some("AWS::RDS::DBClusterSnapshot"),
+    ),
+    ("targetDBSnapshotIdentifier", Some("AWS::RDS::DBSnapshot")),
+    (
+        "targetDBClusterSnapshotIdentifier",
+        Some("AWS::RDS::DBClusterSnapshot"),
+    ),
+    // What is exported: the ARN of a snapshot, or of a cluster.
+    ("sourceArn", None),
+    ("dBInstanceIdentifier", Some("AWS::RDS::DBInstance")),
+    ("dBClusterIdentifier", Some("AWS::RDS::DBCluster")),
 ];
 /// The DynamoDB call whose parameters may change a table's posture.
 pub const AWS_TABLE_UPDATE_EVENT: &str = "UpdateTable";
@@ -225,6 +260,80 @@ pub fn read_table_update_posture(
     )
 }
 
+/// Whether a bucket's versioning or access logging was turned off by a call that turns it on or
+/// off. `None` when it is no such call or its parameters were not recorded.
+fn read_bucket_protection_change(
+    event_source: &str,
+    event_name: &str,
+    trail: &Map<String, Value>,
+) -> Option<bool> {
+    if event_source.to_lowercase() != "s3.amazonaws.com" {
+        return None;
+    }
+    let parameters = read_object(trail.get("requestParameters"));
+    match event_name {
+        "PutBucketVersioning" => {
+            let versioning = read_object(parameter_of(&parameters, "VersioningConfiguration"));
+            match read_text(parameter_of(&versioning, "Status")).as_str() {
+                "Suspended" => Some(true),
+                "Enabled" => Some(false),
+                _ => None,
+            }
+        }
+        // Turned off, the call names no place the logs go to.
+        "PutBucketLogging" if !parameters.is_empty() => {
+            let logging = read_object(parameter_of(&parameters, "BucketLoggingStatus"));
+            Some(parameter_of(&logging, "LoggingEnabled").is_none())
+        }
+        _ => None,
+    }
+}
+
+/// What a call touched: what CloudTrail lists of it, and for a call on a database's snapshot
+/// what the record itself names. The list may leave out the database, or be empty, and then
+/// nobody could tell whose data was shared.
+fn read_touched_resources(
+    event: &Value,
+    event_source: &str,
+    event_name: &str,
+    trail: &Map<String, Value>,
+) -> Vec<TouchedResource> {
+    let mut resources: Vec<TouchedResource> = read_array(event.get("Resources"))
+        .iter()
+        .map(|resource| TouchedResource {
+            id: read_text(resource.get("ResourceName")),
+            resource_type: Some(read_text(resource.get("ResourceType")))
+                .filter(|resource_type| !resource_type.is_empty()),
+        })
+        .filter(|resource| !resource.id.is_empty())
+        .collect();
+    if event_source.to_lowercase() != "rds.amazonaws.com"
+        || !AWS_SNAPSHOT_EVENTS.contains(&event_name)
+    {
+        return resources;
+    }
+    let asked = read_object(trail.get("requestParameters"));
+    let answered = read_object(trail.get("responseElements"));
+    for (name, resource_type) in AWS_SNAPSHOT_NAMES {
+        for said in [&asked, &answered] {
+            let id = read_text(parameter_of(said, name));
+            let named = id.to_lowercase();
+            // An ARN in the list names it already.
+            let is_listed = resources.iter().any(|resource| {
+                let listed = resource.id.to_lowercase();
+                listed == named || listed.ends_with(&format!(":{named}"))
+            });
+            if !named.is_empty() && !is_listed {
+                resources.push(TouchedResource {
+                    id,
+                    resource_type: resource_type.map(str::to_string),
+                });
+            }
+        }
+    }
+    resources
+}
+
 /// A time AWS gives in seconds since 1970, or as text (`new Date(...)`).
 fn aws_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
     match value {
@@ -268,6 +377,7 @@ pub fn read_aws_trail_event(event: &Value, account_id: &str, region: &str) -> Op
     let actor_session = could_be_oneuptime_aws_session(&session).then_some(session);
     let grants_access = read_snapshot_sharing_grant(&event_source, &event_name, &trail);
     let changes_posture = read_table_update_posture(&event_source, &event_name, &trail);
+    let removes_protection = read_bucket_protection_change(&event_source, &event_name, &trail);
     let trail_region = read_text(trail.get("awsRegion"));
     Some(CloudChange {
         kind: ChangeKind::Change,
@@ -286,15 +396,8 @@ pub fn read_aws_trail_event(event: &Value, account_id: &str, region: &str) -> Op
         actor_session,
         grants_access,
         changes_posture,
-        resources: read_array(event.get("Resources"))
-            .iter()
-            .map(|resource| TouchedResource {
-                id: read_text(resource.get("ResourceName")),
-                resource_type: Some(read_text(resource.get("ResourceType")))
-                    .filter(|resource_type| !resource_type.is_empty()),
-            })
-            .filter(|resource| !resource.id.is_empty())
-            .collect(),
+        removes_protection,
+        resources: read_touched_resources(event, &event_source, &event_name, &trail),
         failed: !read_text(trail.get("errorCode")).is_empty(),
         title: None,
         description: None,
@@ -513,6 +616,7 @@ pub async fn read_aws_health_events(
                     actor_session: None,
                     grants_access: None,
                     changes_posture: None,
+                    removes_protection: None,
                     resources: Vec::new(),
                     failed: false,
                     title: Some(format!(
@@ -842,6 +946,135 @@ mod tests {
             assert_eq!(or_null(read), case[1], "{}", case[0]);
         }
         Ok(())
+    }
+
+    /// The call that turns a bucket's versioning or access logging on also turns it off.
+    #[test]
+    fn a_bucket_s_protection_says_which_way_it_went() {
+        let removed = |event_name: &str, parameters: Value| {
+            let event = json!({
+                "EventId": "e-1", "EventName": event_name, "EventSource": "s3.amazonaws.com",
+                "EventTime": 1_796_083_200, "Username": "alice",
+                "CloudTrailEvent": json!({ "requestParameters": parameters }).to_string(),
+            });
+            read_aws_trail_event(&event, "111122223333", "us-east-1")
+                .and_then(|change| change.removes_protection)
+        };
+        let versioning = |status: &str| {
+            json!({ "bucketName": "example-store",
+                    "VersioningConfiguration": { "Status": status, "xmlns": "http://s3.amazonaws.com/doc/2006-03-01/" } })
+        };
+        assert_eq!(
+            removed("PutBucketVersioning", versioning("Suspended")),
+            Some(true)
+        );
+        assert_eq!(
+            removed("PutBucketVersioning", versioning("Enabled")),
+            Some(false)
+        );
+        // Nothing recorded is nothing said.
+        assert_eq!(removed("PutBucketVersioning", Value::Null), None);
+        assert_eq!(removed("PutBucketLogging", Value::Null), None);
+        let logging =
+            |status: Value| json!({ "bucketName": "example-store", "BucketLoggingStatus": status });
+        assert_eq!(
+            removed(
+                "PutBucketLogging",
+                logging(json!({ "xmlns": "http://doc.s3.amazonaws.com/2006-03-01" }))
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            removed(
+                "PutBucketLogging",
+                logging(
+                    json!({ "LoggingEnabled": { "TargetBucket": "example-logs", "TargetPrefix": "" } })
+                )
+            ),
+            Some(false)
+        );
+        assert_eq!(removed("PutBucketPolicy", versioning("Suspended")), None);
+    }
+
+    fn named(event_name: &str, listed: Value, asked: Value, answered: Value) -> Vec<String> {
+        let event = json!({
+            "EventId": "e-1", "EventName": event_name, "EventSource": "rds.amazonaws.com",
+            "EventTime": 1_796_083_200, "Username": "alice", "Resources": listed,
+            "CloudTrailEvent": json!({ "requestParameters": asked, "responseElements": answered }).to_string(),
+        });
+        read_aws_trail_event(&event, "111122223333", "us-east-1")
+            .map(|change| change.resources)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|named| format!("{} {}", named.resource_type.unwrap_or_default(), named.id))
+            .collect()
+    }
+
+    /// CloudTrail's list does not always say whose snapshot was shared, copied or exported: the
+    /// record does.
+    #[test]
+    fn a_call_on_a_snapshot_names_the_snapshot_and_its_database() {
+        assert_eq!(
+            named(
+                "CreateDBSnapshot",
+                json!([]),
+                json!({ "dBSnapshotIdentifier": "orders-copy", "dBInstanceIdentifier": "orders" }),
+                json!({ "dBSnapshotIdentifier": "orders-copy", "dBInstanceIdentifier": "orders" }),
+            ),
+            [
+                "AWS::RDS::DBSnapshot orders-copy",
+                "AWS::RDS::DBInstance orders"
+            ]
+        );
+        // What was asked names no database here, what AWS answered does.
+        assert_eq!(
+            named(
+                "CopyDBSnapshot",
+                json!([]),
+                json!({ "sourceDBSnapshotIdentifier": "rds:orders-2026-12-24-03-10",
+                        "targetDBSnapshotIdentifier": "orders-copy" }),
+                json!({ "dBSnapshotIdentifier": "orders-copy", "dBInstanceIdentifier": "orders" }),
+            ),
+            [
+                "AWS::RDS::DBSnapshot orders-copy",
+                "AWS::RDS::DBSnapshot rds:orders-2026-12-24-03-10",
+                "AWS::RDS::DBInstance orders"
+            ]
+        );
+        assert_eq!(
+            named(
+                "ModifyDBClusterSnapshotAttribute",
+                json!([{ "ResourceType": "AWS::RDS::DBClusterSnapshot",
+                         "ResourceName": "arn:aws:rds:us-east-1:111122223333:cluster-snapshot:ledger-nightly" }]),
+                json!({ "dBClusterSnapshotIdentifier": "ledger-nightly", "attributeName": "restore",
+                        "valuesToAdd": ["444455556666"] }),
+                Value::Null,
+            ),
+            ["AWS::RDS::DBClusterSnapshot arn:aws:rds:us-east-1:111122223333:cluster-snapshot:ledger-nightly"]
+        );
+        assert_eq!(
+            named(
+                "StartExportTask",
+                json!([{ "ResourceType": "AWS::S3::Bucket", "ResourceName": "example-exports" }]),
+                json!({ "exportTaskIdentifier": "e", "s3BucketName": "example-exports",
+                        "sourceArn": "arn:aws:rds:us-east-1:111122223333:snapshot:orders-copy" }),
+                Value::Null,
+            ),
+            [
+                "AWS::S3::Bucket example-exports",
+                " arn:aws:rds:us-east-1:111122223333:snapshot:orders-copy"
+            ]
+        );
+        // Every other call keeps CloudTrail's own list.
+        assert_eq!(
+            named(
+                "RestoreDBInstanceFromDBSnapshot",
+                json!([]),
+                json!({ "dBSnapshotIdentifier": "orders-copy", "dBInstanceIdentifier": "restored" }),
+                Value::Null,
+            ),
+            [""; 0]
+        );
     }
 
     #[test]

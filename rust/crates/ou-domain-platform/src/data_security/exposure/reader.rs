@@ -25,7 +25,8 @@
 
 use super::breach_laws::BreachPlace;
 use super::changes::{
-    attribute, closes_exposure, store_changes, StoreChangeMatcher, StoreForChange, CLOUD_SOURCE,
+    attribute, closes_exposure, snapshot_ids_of_posture, store_changes, StoreChangeMatcher,
+    StoreForChange, CLOUD_SOURCE,
 };
 use super::checklist::{checklist_answers, ChecklistAnswer, ChecklistTask};
 use super::log_reads::{LogRead, LogUnreadReason};
@@ -45,6 +46,7 @@ use crate::caller_guard::{holds_any_of, Model};
 use crate::data_security::ai::engine::read_data_types;
 use crate::data_security::ai::input::{effective_sensitivity_of, DataTypeNamer, StoreRecord};
 use crate::data_security::cloud_region_country::cloud_region_location;
+use crate::data_security::posture::Posture;
 use crate::security_signals::entities::{read_security_entities, ENTITY_DATA_STORE};
 use chrono::{DateTime, Duration, Utc};
 use ou_data_classifier::data_type_catalog::built_in_data_type;
@@ -849,6 +851,7 @@ async fn read_store_changes(
                 cloud_resource_id: store.cloud_resource_id.map(|id| id.to_string()),
                 provider_resource_id: store.provider_resource_id.clone(),
                 cloud_account_number: store.cloud_account_number.clone(),
+                snapshot_ids: snapshot_ids_of_posture(&Posture::of(store.posture.as_ref())),
             }]);
             store_changes(&rows, &matcher)
         }

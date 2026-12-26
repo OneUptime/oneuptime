@@ -1193,6 +1193,7 @@ mod tests {
                 actor_session: session,
                 grants_access: None,
                 changes_posture: None,
+                removes_protection: None,
                 resources: Vec::new(),
                 failed: false,
                 title: None,
