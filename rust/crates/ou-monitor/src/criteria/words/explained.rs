@@ -102,3 +102,6 @@ fn beside_expected(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
