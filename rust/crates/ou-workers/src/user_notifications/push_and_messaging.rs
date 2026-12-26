@@ -6,7 +6,7 @@ use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, Deli
 use ou_notifications::email_log::clip_text;
 use ou_notifications::messaging_push::{
     send_signed_webhook, telegram_failure_reason, whatsapp_failure_reason, ExpoPushTarget,
-    TelegramMessage,
+    TelegramMessage, WEBHOOK_RETRY_DELAYS,
 };
 // A project's paid messaging - its channel switches, its balance and what each message costs -
 // which the Notification service's internal send routes and the workflows check too.
@@ -24,7 +24,6 @@ use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_addre
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::time::Duration;
 use uuid::Uuid;
 
 struct WhatsAppTemplateMessage<'a> {
@@ -916,7 +915,7 @@ impl ChannelDispatcher {
                 secret,
                 event_type,
                 payload,
-                [Duration::from_millis(50), Duration::from_millis(100)],
+                WEBHOOK_RETRY_DELAYS,
             )
             .outside()
             .await
