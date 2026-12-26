@@ -4,7 +4,7 @@
 //! - It uses the ServiceAccount of its own pod and refuses a job that carries a credential.
 //! - Each command gets a private directory with a kubeconfig that names the mounted token and
 //!   CA, an environment of its own, and a bounded `[stdout]`/`[stderr]` output (1 MB, of which
-//!   the last 8 kB are stderr's).
+//!   the last 8 kB are stderr's), sent with the credentials in it masked.
 //!
 //! What it does with OneUptime is in [`agent`].
 
@@ -24,6 +24,7 @@ use crate::spawn_sandbox::{
     SandboxCapture, SandboxRequest,
 };
 use async_trait::async_trait;
+use ou_command_redaction::redact_kubectl_output;
 use ou_config::EnvSource;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -639,8 +640,9 @@ fn names_a_request_timeout(args: &[String]) -> bool {
     })
 }
 
-/// What kubectl did, as OneUptime stores it. A command that was cut off begins with "Killed (",
-/// by which OneUptime knows that it ran.
+/// What kubectl did, as OneUptime stores it: what it printed with the credentials masked, which
+/// OneUptime does once more. A command that was cut off begins with "Killed (", by which
+/// OneUptime knows that it ran.
 fn report_of(captured: SandboxCapture, timeout: Duration) -> JobReport {
     if let Some(problem) = captured.setup_error {
         return JobReport::never_started(format!(
@@ -660,6 +662,7 @@ fn report_of(captured: SandboxCapture, timeout: Duration) -> JobReport {
         (stderr, captured.stderr_truncated),
         MAX_OUTPUT_BYTES,
     );
+    let output = redact_kubectl_output(&output).text;
     let error_message = if captured.timed_out {
         let has_printed = !stdout.trim().is_empty() || !stderr.trim().is_empty();
         Some(if has_printed {
@@ -674,7 +677,7 @@ fn report_of(captured: SandboxCapture, timeout: Duration) -> JobReport {
     } else {
         let code = captured.exit_code;
         let code = code.map_or_else(|| "?".to_string(), |code| code.to_string());
-        let reason = last_stderr_line(stderr);
+        let reason = redact_kubectl_output(&last_stderr_line(stderr)).text;
         let reason = Some(reason).filter(|reason| !reason.is_empty());
         let reason = reason
             .map(|reason| format!(": {reason}"))
