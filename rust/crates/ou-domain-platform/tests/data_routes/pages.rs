@@ -412,3 +412,44 @@ async fn quality_is_measured_of_the_projects_own_alerts() -> TestResult {
     );
     Ok(())
 }
+
+/// A collection writes only the tables in which something changed: that it read the others too is
+/// kept with their database.
+#[tokio::test]
+async fn quality_counts_each_table_that_was_read_today_whether_it_changed_or_not() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("Viewer").await?;
+    watched(&platform, false).await?;
+    for (change, percent) in [
+        (
+            r#"UPDATE "DataAsset" SET "lastCollectedAt" = now() - interval '3 days'"#,
+            0,
+        ),
+        (
+            r#"UPDATE "DataStore" SET "tableHealthCollectedAt" = now()"#,
+            100,
+        ),
+        // The collection left one of the two out.
+        (
+            r#"UPDATE "DataAsset" SET "collectionState" = '{"leftOut": true}' WHERE "assetKey" = 'public.refunds'"#,
+            50,
+        ),
+        (
+            r#"UPDATE "DataStore" SET "tableHealthCollectedAt" = now() - interval '2 days'"#,
+            0,
+        ),
+        // Nobody watches the database any more.
+        (
+            r#"UPDATE "DataStore" SET "tableHealthCollectedAt" = now()"#,
+            50,
+        ),
+        (r#"UPDATE "DataAsset" SET "lastCollectedAt" = NULL"#, 0),
+    ] {
+        platform.run(&[change]).await?;
+        let quality = platform.ask(&ada, "/quality", json!({})).await?;
+        assert_eq!(quality["coveragePercent"], percent, "{change}");
+    }
+    Ok(())
+}
