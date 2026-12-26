@@ -17,6 +17,7 @@ import {
   WhoIsToldPolicy,
   WhoIsToldResult,
   WhoIsToldServerChannel,
+  WhoIsToldStatusPage,
   WhoIsToldWorkspaceEventKind,
   WhoIsToldWorkspaceRule,
   getChannelsSwitchedOff,
@@ -2936,6 +2937,8 @@ describe("what opens, grouped into an episode that pages (#12124)", () => {
         groupingRules?: Array<string>;
         ownerRules?: Array<string>;
         workspaceRules?: Array<string>;
+        statusPages?: Array<string>;
+        monitorGroups?: Array<string>;
       },
       opened: WhoIsToldEvent = withEpisode,
     ): WhoIsToldResult {
@@ -2944,7 +2947,8 @@ describe("what opens, grouped into an episode that pages (#12124)", () => {
         readablePolicyIds: new Set<string>(readable.policies || []),
         readableRuleIds: new Set<string>(),
         readableOwnerRuleIds: new Set<string>(readable.ownerRules || []),
-        readableStatusPageIds: new Set<string>(),
+        readableStatusPageIds: new Set<string>(readable.statusPages || []),
+        readableMonitorGroupIds: new Set<string>(readable.monitorGroups || []),
         readableWorkspaceRuleIds: new Set<string>(
           readable.workspaceRules || [],
         ),
@@ -2999,6 +3003,40 @@ describe("what opens, grouped into an episode that pages (#12124)", () => {
           },
         ),
       ).not.toContain(WhoIsToldBreakKind.NobodyPaged);
+    });
+
+    test("the status pages it shows on are named to who may read them, and keep their places for the rest (#20123)", () => {
+      const groupId: string = "6810eeee-0000-4000-8000-000000000002";
+      const page: WhoIsToldStatusPage = {
+        id: STATUS_PAGE_ID,
+        name: "Payments status",
+        groups: [{ id: groupId, name: "Checkout" }],
+      };
+      const shown: WhoIsToldEvent = grouped({
+        episode: episode({ statusPages: [page] }),
+      });
+      const pagesTold: (
+        result: WhoIsToldResult,
+      ) => Array<WhoIsToldStatusPage> | undefined = (
+        result: WhoIsToldResult,
+      ): Array<WhoIsToldStatusPage> | undefined => {
+        return result.criteria[0]!.events[0]!.groupingRule!.episode!
+          .statusPages;
+      };
+
+      expect(
+        pagesTold(
+          redacted(
+            { statusPages: [STATUS_PAGE_ID], monitorGroups: [groupId] },
+            shown,
+          ),
+        ),
+      ).toEqual([page]);
+      expect(pagesTold(redacted({}, shown))).toEqual([
+        { id: STATUS_PAGE_ID, name: "", groups: [{ id: groupId, name: "" }] },
+      ]);
+      // One that shows on none is not said to show on any.
+      expect(pagesTold(redacted({}))).toBeUndefined();
     });
 
     test("whom it emails, the rules that add them and the chats that post it are told as a record's own are (#19183)", () => {

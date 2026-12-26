@@ -564,6 +564,49 @@ const ChatChannelsRow: FunctionComponent<{
   );
 };
 
+/*
+ * The status pages an incident shows on, or its episode (#20123): one
+ * wrapping line, each page with the group it shows the monitor through named
+ * after it (#7214). One that would show there but for being private says so.
+ */
+const StatusPagesRow: FunctionComponent<{
+  shown: Pick<WhoIsToldEpisode, "statusPages" | "isPrivateOffStatusPages">;
+  testId: string;
+}> = (props: {
+  shown: Pick<WhoIsToldEpisode, "statusPages" | "isPrivateOffStatusPages">;
+  testId: string;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const pages: Array<WhoIsToldStatusPage> = props.shown.statusPages || [];
+
+  if (pages.length === 0 && !props.shown.isPrivateOffStatusPages) {
+    return <></>;
+  }
+
+  return (
+    <ChainRow
+      label={translator.translateText("Status pages") || ""}
+      testId={props.testId}
+    >
+      {pages.length > 0 ? (
+        <IsolatedLine
+          as="span"
+          text={formatList(
+            pages.map((page: WhoIsToldStatusPage): string => {
+              return getStatusPageText(page, translator);
+            }),
+            translator,
+          )}
+        />
+      ) : (
+        <span className="text-gray-600">
+          {translator.translateText(PRIVATE_WORDS.offStatusPages)}
+        </span>
+      )}
+    </ChainRow>
+  );
+};
+
 // Rules or status pages by name; one the reader can't see, as hiddenName says.
 function namesText(data: {
   items: ReadonlyArray<{ name: string }>;
@@ -608,9 +651,9 @@ const SentenceLines: FunctionComponent<{
  * whom its own Created email reaches and the owner rules that add them
  * (#19183), the label rules whose labels change which episode on-call rules
  * match it, the rules that match, the policies it pages - the rule's own
- * and theirs - with who each reaches right now, and the chats that post it.
- * One that pages nobody has no policy row: that is no gap while the record
- * pages for itself.
+ * and theirs - with who each reaches right now, the status pages an incident
+ * episode shows on (#20123) and the chats that post it. One that pages
+ * nobody has no policy row: that is no gap while the record pages for itself.
  */
 const EpisodeBlock: FunctionComponent<{ episode: WhoIsToldEpisode }> = (props: {
   episode: WhoIsToldEpisode;
@@ -698,6 +741,10 @@ const EpisodeBlock: FunctionComponent<{ episode: WhoIsToldEpisode }> = (props: {
       ) : (
         <></>
       )}
+      <StatusPagesRow
+        shown={episode}
+        testId="who-is-told-episode-status-pages"
+      />
       <ChatChannelsRow
         rules={episode.workspaceRules}
         testId="who-is-told-episode-workspace-rules"
@@ -967,37 +1014,7 @@ const EventBlock: FunctionComponent<{
       ) : (
         <></>
       )}
-      {event.statusPages.length > 0 ? (
-        <ChainRow
-          label={translator.translateText("Status pages") || ""}
-          testId="who-is-told-status-pages"
-        >
-          {/*
-           * One wrapping line, each page with the group it shows the
-           * monitor through named after it (#7214).
-           */}
-          <IsolatedLine
-            as="span"
-            text={formatList(
-              event.statusPages.map((page: WhoIsToldStatusPage): string => {
-                return getStatusPageText(page, translator);
-              }),
-              translator,
-            )}
-          />
-        </ChainRow>
-      ) : event.isPrivateOffStatusPages ? (
-        <ChainRow
-          label={translator.translateText("Status pages") || ""}
-          testId="who-is-told-status-pages"
-        >
-          <span className="text-gray-600">
-            {translator.translateText(PRIVATE_WORDS.offStatusPages)}
-          </span>
-        </ChainRow>
-      ) : (
-        <></>
-      )}
+      <StatusPagesRow shown={event} testId="who-is-told-status-pages" />
       <ChatChannelsRow
         rules={event.workspaceRules}
         testId="who-is-told-workspace-rules"

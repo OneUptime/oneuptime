@@ -19,7 +19,7 @@ use crate::who_is_told::context::ServerSettings;
 use crate::who_is_told::criteria::MonitorOfChain;
 use crate::who_is_told::model::RecordKind;
 use crate::who_is_told::owners::OwnersReached;
-use crate::who_is_told::reader::{read_hidden_from_caller, CardReader};
+use crate::who_is_told::reader::{read_hidden_from_caller, CardReader, HiddenFromCaller};
 use crate::who_is_told::record_rules::InheritSource;
 use crate::who_is_told::resolve::{
     resolve_monitor_card, ResolvedCardCriteria, ResolvedCardEvent, ResolvedCardGroupingMeta,
@@ -34,14 +34,26 @@ use sqlx::{PgPool, Row};
 const MAX_CARD_ROWS: i64 = 10_000;
 const MAX_MAINTENANCE_WINDOWS: i64 = 20;
 
-const WORKFLOW_TRIGGER_IDS: &[&str] = &[
-    "monitor-status-timeline-on-create",
-    "monitor-on-update",
-    "monitor-on-create-or-update",
-    "incident-on-create",
-    "incident-on-create-or-update",
-    "alert-on-create",
-    "alert-on-create-or-update",
+/// What the card says starts a workflow that hears of the monitor's status.
+const STATUS_CHANGES: &str = "MonitorStatusUpdated";
+
+/// The triggers of the workflows that the card lists, each with what it says starts them
+/// (`WhoIsToldWorkflowTrigger`).
+const WORKFLOW_TRIGGERS: &[(&str, &str)] = &[
+    ("monitor-status-timeline-on-create", STATUS_CHANGES),
+    ("monitor-on-update", STATUS_CHANGES),
+    ("monitor-on-create-or-update", STATUS_CHANGES),
+    ("incident-on-create", "IncidentCreated"),
+    ("incident-on-create-or-update", "IncidentCreated"),
+    ("alert-on-create", "AlertCreated"),
+    ("alert-on-create-or-update", "AlertCreated"),
+    ("incident-episode-on-create", "IncidentEpisodeCreated"),
+    (
+        "incident-episode-on-create-or-update",
+        "IncidentEpisodeCreated",
+    ),
+    ("alert-episode-on-create", "AlertEpisodeCreated"),
+    ("alert-episode-on-create-or-update", "AlertEpisodeCreated"),
 ];
 
 /// Input parameters for PostgreSQL-backed monitor `WhoIsTold` card resolution.
@@ -90,11 +102,17 @@ pub(super) struct LoadedWorkflow {
     pub(super) trigger_arguments: Value,
 }
 
+/// A status page with the monitor on it.
 #[derive(Debug, Clone)]
 pub(super) struct LoadedStatusPage {
     pub(super) id: String,
     pub(super) name: String,
+    /// The monitor groups it shows the monitor through, by id and name.
     pub(super) groups: Vec<(String, String)>,
+    /// Whether it shows incidents.
+    pub(super) shows_incidents: bool,
+    /// Whether it shows incident episodes.
+    pub(super) shows_episodes: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -224,7 +242,8 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
         ));
     }
 
-    let matched_workflows = match_triggered_workflows(&workflows, &card.criteria, &readable);
+    let matched_workflows =
+        match_triggered_workflows(&workflows, &card.criteria, &hidden, &readable);
     let workflow_count = matched_workflows.len();
 
     let deps_json: Vec<Value> = dependencies
@@ -277,7 +296,11 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
 
     let breaks_json = serialize_breaks(&card, &hidden, &readable);
 
-    let mut status_page_ids: Vec<String> = status_pages.iter().map(|p| p.id.clone()).collect();
+    let mut status_page_ids: Vec<String> = status_pages
+        .iter()
+        .filter(|page| page.shows_incidents)
+        .map(|page| page.id.clone())
+        .collect();
     if status_page_ids.is_empty() {
         status_page_ids = monitor.status_page_ids.clone();
     }
@@ -727,16 +750,20 @@ async fn resolve_card_owner_names(
     Ok((users_map, teams_map))
 }
 
-/// The pages that show an incident of the monitor as it opens: not those that show only the
-/// incidents limited to them, as one a monitor opens is limited to none.
+/// The pages that show an incident of the monitor as it opens, or the episode it is grouped into:
+/// not those that show only the incidents limited to them, as one a monitor opens is limited to
+/// none.
 async fn read_status_pages_for_monitor(
     pool: &PgPool,
     project_uuid: Uuid,
     monitor_uuid: Uuid,
 ) -> Result<Vec<LoadedStatusPage>, DomainError> {
-    let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+    type PageRow = (String, String, bool, bool, Option<String>, Option<String>);
+    let rows: Vec<PageRow> = sqlx::query_as(
         r#"SELECT sp."_id"::text AS "spId",
                   COALESCE(sp."name", '') AS "spName",
+                  COALESCE(sp."showIncidentsOnStatusPage", TRUE) AS "showsIncidents",
+                  COALESCE(sp."showEpisodesOnStatusPage", TRUE) AS "showsEpisodes",
                   mg."_id"::text AS "mgId",
                   mg."name" AS "mgName"
            FROM "StatusPageResource" spr
@@ -747,7 +774,8 @@ async fn read_status_pages_for_monitor(
              AND sp."projectId" = $1
              AND sp."deletedAt" IS NULL
              AND COALESCE(sp."isArchived", FALSE) = FALSE
-             AND COALESCE(sp."showIncidentsOnStatusPage", TRUE) = TRUE
+             AND (COALESCE(sp."showIncidentsOnStatusPage", TRUE)
+                  OR COALESCE(sp."showEpisodesOnStatusPage", TRUE))
              AND sp."onlyShowScopedIncidents" = FALSE
              AND (
                spr."monitorId" = $2
@@ -769,52 +797,34 @@ async fn read_status_pages_for_monitor(
     .await
     .map_err(|e| DomainError::Internal(format!("Could not read status pages: {e}")))?;
 
-    struct StatusPageAcc {
-        name: String,
-        is_direct: bool,
-        groups: Vec<(String, String)>,
-    }
-    let mut order: Vec<String> = Vec::new();
-    let mut by_id: HashMap<String, StatusPageAcc> = HashMap::new();
-    for (sp_id, sp_name, mg_id, mg_name) in rows {
-        let key = sp_id.to_lowercase();
-        let entry = by_id.entry(key.clone()).or_insert_with(|| {
-            order.push(sp_id.clone());
-            StatusPageAcc {
-                name: sp_name,
-                is_direct: false,
+    // A page's rows follow each other. One that lists the monitor itself names no group.
+    let mut pages: Vec<LoadedStatusPage> = Vec::new();
+    let mut lists_it_itself: HashSet<String> = HashSet::new();
+    for (id, name, shows_incidents, shows_episodes, group_id, group_name) in rows {
+        if group_id.is_none() {
+            lists_it_itself.insert(id.clone());
+        }
+        if pages.last().is_none_or(|page| page.id != id) {
+            pages.push(LoadedStatusPage {
+                id,
+                name,
                 groups: Vec::new(),
+                shows_incidents,
+                shows_episodes,
+            });
+        }
+        if let (Some(page), Some(group_id)) = (pages.last_mut(), group_id) {
+            if !page.groups.iter().any(|(known, _)| *known == group_id) {
+                page.groups.push((group_id, group_name.unwrap_or_default()));
             }
-        });
-        match mg_id {
-            None => {
-                // Direct listing supersedes group listings (Node `getMonitorGroupsOfPage`).
-                entry.is_direct = true;
-                entry.groups.clear();
-            }
-            Some(gid) if !entry.is_direct => {
-                if !entry
-                    .groups
-                    .iter()
-                    .any(|(id, _)| id.eq_ignore_ascii_case(&gid))
-                {
-                    entry.groups.push((gid, mg_name.unwrap_or_default()));
-                }
-            }
-            Some(_) => {}
         }
     }
-    Ok(order
-        .into_iter()
-        .filter_map(|id| {
-            let acc = by_id.remove(&id.to_lowercase())?;
-            Some(LoadedStatusPage {
-                id,
-                name: acc.name,
-                groups: acc.groups,
-            })
-        })
-        .collect())
+    for page in &mut pages {
+        if lists_it_itself.contains(&page.id) {
+            page.groups.clear();
+        }
+    }
+    Ok(pages)
 }
 
 async fn read_workspace_rules(
@@ -1048,6 +1058,7 @@ async fn read_enabled_workflows(
     project_uuid: Uuid,
 ) -> Result<Vec<LoadedWorkflow>, DomainError> {
     type WorkflowRow = (String, Option<String>, Option<String>, Option<Value>);
+    let trigger_ids: Vec<&str> = WORKFLOW_TRIGGERS.iter().map(|(id, _)| *id).collect();
     let rows: Vec<WorkflowRow> = sqlx::query_as(
         r#"SELECT "_id"::text, "name", "triggerId", "triggerArguments"
            FROM "Workflow"
@@ -1060,7 +1071,7 @@ async fn read_enabled_workflows(
            LIMIT $3"#,
     )
     .bind(project_uuid)
-    .bind(WORKFLOW_TRIGGER_IDS)
+    .bind(trigger_ids)
     .bind(MAX_CARD_ROWS)
     .fetch_all(pool)
     .await
@@ -1091,67 +1102,57 @@ fn workflow_watches_monitor_status(args: &Value) -> bool {
             .any(|k| *k == "currentMonitorStatusId" || *k == "currentMonitorStatus")
 }
 
+/// What the opening of `event` starts workflows by: itself, and the episode it is grouped into,
+/// each unless it is private.
+fn workflow_triggers_of(event: &ResolvedCardEvent) -> impl Iterator<Item = &'static str> {
+    let (record, episode) = match event.event.kind {
+        RecordKind::Incident => ("IncidentCreated", "IncidentEpisodeCreated"),
+        RecordKind::Alert => ("AlertCreated", "AlertEpisodeCreated"),
+    };
+    let grouped = event.grouping_rule_meta.as_ref();
+    let opens_episode = grouped.is_some_and(|rule| !rule.is_private);
+    let itself = (!event.event.is_private).then_some(record);
+    itself.into_iter().chain(opens_episode.then_some(episode))
+}
+
+/// The workflows that start when the monitor goes down, each with what starts it. Of a private
+/// record that is hidden from the reader nothing is said, its episode neither.
 fn match_triggered_workflows(
     workflows: &[LoadedWorkflow],
     criteria: &[ResolvedCardCriteria],
+    hidden: &HiddenFromCaller,
     readable: &ReadableIdSets,
 ) -> Vec<Value> {
-    if workflows.is_empty() {
-        return Vec::new();
-    }
-    let changes_status = criteria.iter().any(|c| c.status_name.is_some());
-    let mut opens_public_incident = false;
-    let mut opens_public_alert = false;
-    for c in criteria {
-        for ev in &c.events {
-            if !ev.event.is_private {
-                match ev.event.kind {
-                    RecordKind::Incident => opens_public_incident = true,
-                    RecordKind::Alert => opens_public_alert = true,
-                }
-            }
-            if let Some(ref decl) = ev.declares {
-                if !decl.incident.event.is_private {
-                    opens_public_incident = true;
-                }
-            }
+    let mut starting: HashSet<&str> = HashSet::new();
+    for item in criteria {
+        starting.extend(item.status_name.is_some().then_some(STATUS_CHANGES));
+        for event in &item.events {
+            let declared = event.declares.iter().map(|rule| &rule.incident);
+            let shown = std::iter::once(event)
+                .chain(declared)
+                .take_while(|opened| !hidden.is_hidden(&opened.event));
+            starting.extend(shown.flat_map(workflow_triggers_of));
         }
     }
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push_wf = |wf: &LoadedWorkflow, trigger: &'static str| {
-        if seen.insert((wf.id.to_lowercase(), trigger)) {
-            let name = if readable.can_read("Workflow", &wf.id) {
-                wf.name.as_str()
+    workflows
+        .iter()
+        .filter_map(|workflow| {
+            let trigger_id = workflow.trigger_id.as_str();
+            let (_, trigger) = WORKFLOW_TRIGGERS.iter().find(|(id, _)| *id == trigger_id)?;
+            let hears_of_it = !trigger_id.starts_with("monitor-on-")
+                || workflow_watches_monitor_status(&workflow.trigger_arguments);
+            if !hears_of_it || !starting.contains(trigger) {
+                return None;
+            }
+            let is_readable = readable.can_read("Workflow", &workflow.id);
+            let name = if is_readable {
+                workflow.name.as_str()
             } else {
                 ""
             };
-            out.push(json!({
-                "id": wf.id,
-                "name": name,
-                "trigger": trigger,
-            }));
-        }
-    };
-    for wf in workflows {
-        let tid = wf.trigger_id.as_str();
-        if changes_status
-            && (tid == "monitor-status-timeline-on-create"
-                || ((tid == "monitor-on-update" || tid == "monitor-on-create-or-update")
-                    && workflow_watches_monitor_status(&wf.trigger_arguments)))
-        {
-            push_wf(wf, "MonitorStatusUpdated");
-        }
-        if opens_public_incident
-            && (tid == "incident-on-create" || tid == "incident-on-create-or-update")
-        {
-            push_wf(wf, "IncidentCreated");
-        }
-        if opens_public_alert && (tid == "alert-on-create" || tid == "alert-on-create-or-update") {
-            push_wf(wf, "AlertCreated");
-        }
-    }
-    out
+            Some(json!({ "id": workflow.id, "name": name, "trigger": trigger }))
+        })
+        .collect()
 }
 
 /// The monitors that `monitor_uuid` depends on, but for those in a circle with it, which hold

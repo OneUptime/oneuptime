@@ -633,14 +633,44 @@ fn serialize_owner_matches(ev: &ResolvedCardEvent, ctx: &SerializeCtx<'_>) -> Ve
         .collect()
 }
 
+/// The status pages with the monitor on them that `shows` keeps, each with the monitor groups it
+/// shows the monitor through.
+fn serialize_status_pages(
+    ctx: &SerializeCtx<'_>,
+    shows: fn(&LoadedStatusPage) -> bool,
+) -> Vec<Value> {
+    let named = |table: &'static str, id: &str, name: &str| {
+        let is_readable = ctx.readable.can_read(table, id);
+        let mut named = Map::new();
+        named.insert("id".to_string(), json!(id));
+        let name = if is_readable { name } else { "" };
+        named.insert("name".to_string(), json!(name));
+        named
+    };
+    ctx.status_pages
+        .iter()
+        .filter(|page| shows(page))
+        .map(|page| {
+            let mut shown = named("StatusPage", &page.id, &page.name);
+            if !page.groups.is_empty() {
+                let groups = page.groups.iter();
+                let groups = groups.map(|(id, name)| named("MonitorGroup", id, name));
+                shown.insert("groups".to_string(), groups.collect());
+            }
+            Value::Object(shown)
+        })
+        .collect()
+}
+
 /// The grouping rule that groups an incident or alert, and the episode it opens for it.
 fn serialize_grouping_rule(
-    kind: RecordKind,
+    ev: &ResolvedCardEvent,
     rule: &GroupingRule,
     meta: &ResolvedCardGroupingMeta,
     ctx: &SerializeCtx<'_>,
     acc: &mut CardSerializationAcc,
 ) -> Value {
+    let kind = ev.event.kind;
     let of = rule_tables(kind);
     let name = if ctx.readable.can_read(of.grouping, &rule.id) {
         meta.name.as_str()
@@ -659,7 +689,7 @@ fn serialize_grouping_rule(
     }
     if let Some(episode) = &rule.episode {
         let records_to_open = rule.records_to_open;
-        let mut episode = serialize_episode(kind, episode, meta, ctx, acc);
+        let mut episode = serialize_episode(ev, episode, meta, ctx, acc);
         if records_to_open > 1 {
             episode.insert("recordsToOpen".to_string(), json!(records_to_open));
         }
@@ -668,14 +698,15 @@ fn serialize_grouping_rule(
     Value::Object(obj)
 }
 
-/// The episode a grouping rule opens, and whom it tells.
+/// The episode a grouping rule opens for `ev`, and whom it tells.
 fn serialize_episode(
-    kind: RecordKind,
+    ev: &ResolvedCardEvent,
     episode: &Episode,
     meta: &ResolvedCardGroupingMeta,
     ctx: &SerializeCtx<'_>,
     acc: &mut CardSerializationAcc,
 ) -> Map<String, Value> {
+    let kind = ev.event.kind;
     let of = rule_tables(kind);
     let mut obj = Map::new();
     let rules = serialize_rule_list(&meta.episode_rules, of.episode_on_call, ctx.readable);
@@ -700,6 +731,15 @@ fn serialize_episode(
     obj.insert("owners".to_string(), owners);
     let rules = serialize_rule_list(&meta.owners.owner_rules, of.episode_owner, ctx.readable);
     obj.insert("ownerRules".to_string(), Value::Array(rules));
+    // An episode shows on a page through an incident in it that may show there.
+    if meta.shows_on_status_pages && ev.shows_on_status_pages && !ev.event.is_private {
+        let pages = serialize_status_pages(ctx, |page| page.shows_episodes);
+        if !pages.is_empty() && meta.is_private {
+            obj.insert("isPrivateOffStatusPages".to_string(), json!(true));
+        } else if !pages.is_empty() {
+            obj.insert("statusPages".to_string(), Value::Array(pages));
+        }
+    }
     let rules = match_episode_workspace_rules(
         ctx.workspace_rules,
         ctx.first_states,
@@ -780,49 +820,20 @@ fn serialize_event(
         .collect();
     obj.insert("policies".to_string(), Value::Array(policies_json));
 
-    let show_status_pages = ev.shows_on_status_pages && !ev.event.is_private;
-    let status_pages_json: Vec<Value> = if show_status_pages {
-        ctx.status_pages
-            .iter()
-            .map(|sp| {
-                let sp_name = if ctx.readable.can_read("StatusPage", &sp.id) {
-                    sp.name.as_str()
-                } else {
-                    ""
-                };
-                let mut sp_obj = Map::new();
-                sp_obj.insert("id".to_string(), json!(sp.id));
-                sp_obj.insert("name".to_string(), json!(sp_name));
-                if !sp.groups.is_empty() {
-                    let groups: Vec<Value> = sp
-                        .groups
-                        .iter()
-                        .map(|(gid, gname)| {
-                            let n = if ctx.readable.can_read("MonitorGroup", gid) {
-                                gname.as_str()
-                            } else {
-                                ""
-                            };
-                            json!({ "id": gid, "name": n })
-                        })
-                        .collect();
-                    sp_obj.insert("groups".to_string(), Value::Array(groups));
-                }
-                Value::Object(sp_obj)
-            })
-            .collect()
+    let mut pages = if ev.shows_on_status_pages {
+        serialize_status_pages(ctx, |page| page.shows_incidents)
     } else {
         Vec::new()
     };
-    obj.insert("statusPages".to_string(), Value::Array(status_pages_json));
-
     if ev.event.is_private {
         obj.insert("isPrivate".to_string(), json!(true));
         obj.insert("privacyRules".to_string(), Value::Array(privacy_rules()));
-        if ev.shows_on_status_pages && !ctx.status_pages.is_empty() {
+        if !pages.is_empty() {
             obj.insert("isPrivateOffStatusPages".to_string(), json!(true));
+            pages.clear();
         }
     }
+    obj.insert("statusPages".to_string(), Value::Array(pages));
 
     // No chat hears of an alert that is left to its episode.
     let ws_rules = if ev.event.is_left_to_episode() {
@@ -842,7 +853,7 @@ fn serialize_event(
     }
 
     if let (Some(rule), Some(meta)) = (&ev.event.grouping_rule, &ev.grouping_rule_meta) {
-        let rule = serialize_grouping_rule(ev.event.kind, rule, meta, ctx, acc);
+        let rule = serialize_grouping_rule(ev, rule, meta, ctx, acc);
         obj.insert("groupingRule".to_string(), rule);
     }
 

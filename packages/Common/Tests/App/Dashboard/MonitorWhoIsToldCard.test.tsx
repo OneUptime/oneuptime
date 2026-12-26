@@ -102,6 +102,7 @@ import {
   WhoIsToldPolicy,
   WhoIsToldResult,
   WhoIsToldServerChannel,
+  WhoIsToldWorkflowTrigger,
   WhoIsToldWorkspaceEventKind,
   getWhoIsToldBreaks,
   makeWhoIsToldBreak,
@@ -124,7 +125,7 @@ import {
 } from "../../../Types/Exception/UnexplainedError";
 import fs from "fs";
 import path from "path";
-import { isolated } from "../../Helpers/IsolateMarks";
+import { isolated, withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 
 /*
  * "WHEN THIS GOES DOWN" ON A MONITOR'S OVERVIEW (#6810): what happens and
@@ -3025,6 +3026,80 @@ describe("what the record's own rules make of it", () => {
     });
 
     /*
+     * THE STATUS PAGES IT SHOWS ON (#20123): an incident episode shows on
+     * pages of its own, by its grouping rule's option and theirs, and its
+     * own privacy decides, not that of the incident that opens it.
+     */
+    describe("the status pages it shows on (#20123)", () => {
+      async function chainOf(
+        shown: Partial<WhoIsToldEpisode>,
+      ): Promise<HTMLElement> {
+        renderWith(
+          result([
+            offline({
+              events: [
+                event({
+                  statusPages: [{ id: "s", name: "Public status", groups: [] }],
+                  groupingRule: groupingRule({
+                    kind: OnCallTestPageRecordKind.Incident,
+                    episode: episode(shown),
+                  }),
+                }),
+              ],
+            }),
+          ]),
+        );
+
+        return await openChain();
+      }
+
+      test("are a row under the grouping rule, each with the group it shows the monitor through, one the reader can't see as such", async () => {
+        const chain: HTMLElement = await chainOf({
+          statusPages: [
+            {
+              id: "s2",
+              name: "Payments status",
+              groups: [{ id: "g1", name: "Checkout" }],
+            },
+            { id: "s3", name: "" },
+          ],
+        });
+
+        expect(
+          within(within(chain).getByTestId("who-is-told-episode")).getByTestId(
+            "who-is-told-episode-status-pages",
+          ),
+        ).toHaveTextContent(
+          "Payments status (through Checkout), A status page you can't see",
+        );
+        expect(
+          within(chain).getByTestId("who-is-told-status-pages"),
+        ).toHaveTextContent("Public status");
+      });
+
+      test("are none when it is private, though its incident shows on one", async () => {
+        const chain: HTMLElement = await chainOf({
+          isPrivateOffStatusPages: true,
+        });
+
+        expect(
+          within(chain).getByTestId("who-is-told-episode-status-pages"),
+        ).toHaveTextContent("None: it's private");
+        expect(
+          within(chain).getByTestId("who-is-told-status-pages"),
+        ).toHaveTextContent("Public status");
+      });
+
+      test("have no row when it shows on none", async () => {
+        expect(
+          within(await chainOf({})).queryByTestId(
+            "who-is-told-episode-status-pages",
+          ),
+        ).not.toBeInTheDocument();
+      });
+    });
+
+    /*
      * A RULE THAT NOTIFIES ON THE EPISODE INSTEAD OF EACH ALERT (#18921). An
      * alert in its episode pages nobody, emails no owners and posts nothing
      * in chat itself: from the first alert, or once the rule has waited for
@@ -3185,6 +3260,58 @@ describe("what the record's own rules make of it", () => {
         ).not.toBeInTheDocument();
       });
     });
+  });
+
+  test("each workflow says what starts it, a new incident or alert episode too (#20123)", async () => {
+    renderWith(
+      result([offline()], {
+        workflows: [
+          {
+            id: "w1",
+            name: "Post the status",
+            trigger: WhoIsToldWorkflowTrigger.MonitorStatusUpdated,
+          },
+          {
+            id: "w2",
+            name: "Open a ticket",
+            trigger: WhoIsToldWorkflowTrigger.IncidentCreated,
+          },
+          {
+            id: "w3",
+            name: "Restart it",
+            trigger: WhoIsToldWorkflowTrigger.AlertCreated,
+          },
+          {
+            id: "w4",
+            name: "Call a meeting",
+            trigger: WhoIsToldWorkflowTrigger.IncidentEpisodeCreated,
+          },
+          {
+            id: "w5",
+            name: "",
+            trigger: WhoIsToldWorkflowTrigger.AlertEpisodeCreated,
+          },
+        ],
+      }),
+    );
+
+    const row: HTMLElement = within(await openChain()).getByTestId(
+      "who-is-told-workflows",
+    );
+
+    expect(
+      within(row)
+        .getAllByRole("listitem")
+        .map((item: HTMLElement): string => {
+          return withoutIsolateMarks(item.textContent || "");
+        }),
+    ).toEqual([
+      "Post the status (on monitor status change)",
+      "Open a ticket (on incident created)",
+      "Restart it (on alert created)",
+      "Call a meeting (on incident episode created)",
+      "A workflow you can't see (on alert episode created)",
+    ]);
   });
 
   describe("owners no Created email reaches (#7572)", () => {

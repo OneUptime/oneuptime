@@ -325,6 +325,9 @@ export enum WhoIsToldWorkflowTrigger {
   MonitorStatusUpdated = "MonitorStatusUpdated",
   IncidentCreated = "IncidentCreated",
   AlertCreated = "AlertCreated",
+  // The episode a grouping rule opens for them, unless it is private (#20123).
+  IncidentEpisodeCreated = "IncidentEpisodeCreated",
+  AlertEpisodeCreated = "AlertEpisodeCreated",
 }
 
 // An enabled workflow that runs when this monitor updates or opens a record.
@@ -432,6 +435,18 @@ export interface WhoIsToldEpisode {
    * rules, so the labels those add change nothing here.
    */
   ownerRules?: Array<WhoIsToldRule> | undefined;
+  /*
+   * The status pages an incident episode shows on (#20123): those that show
+   * episodes and have the monitor on them, while the grouping rule shows its
+   * episodes there and the incident itself may show there. Left out when it
+   * shows on none.
+   */
+  statusPages?: Array<WhoIsToldStatusPage> | undefined;
+  /*
+   * True when it would show on some, but a privacy rule for episodes makes it
+   * private, whatever the incident is.
+   */
+  isPrivateOffStatusPages?: boolean | undefined;
   // The chat notification rules that post it as it opens. Left out when none does.
   workspaceRules?: Array<WhoIsToldWorkspaceRule> | undefined;
 }
@@ -450,7 +465,7 @@ export interface WhoIsToldMonitorGroup {
   name: string;
 }
 
-// A status page an incident from the monitor shows on.
+// A status page an incident from the monitor, or its episode, shows on.
 export interface WhoIsToldStatusPage {
   id: string;
   // Empty while the caller may not read the status page.
@@ -2075,6 +2090,30 @@ export function redactWhoIsTold(data: {
     return told;
   };
 
+  const redactStatusPages: (
+    pages: Array<WhoIsToldStatusPage>,
+  ) => Array<WhoIsToldStatusPage> = (
+    pages: Array<WhoIsToldStatusPage>,
+  ): Array<WhoIsToldStatusPage> => {
+    return pages.map((page: WhoIsToldStatusPage): WhoIsToldStatusPage => {
+      const named: WhoIsToldStatusPage = withNameIfReadable(
+        page,
+        data.readableStatusPageIds,
+      );
+
+      return page.groups
+        ? {
+            ...named,
+            groups: page.groups.map(
+              (group: WhoIsToldMonitorGroup): WhoIsToldMonitorGroup => {
+                return withNameIfReadable(group, readableMonitorGroupIds);
+              },
+            ),
+          }
+        : named;
+    });
+  };
+
   const redactEpisode: (episode: WhoIsToldEpisode) => WhoIsToldEpisode = (
     episode: WhoIsToldEpisode,
   ): WhoIsToldEpisode => {
@@ -2106,6 +2145,10 @@ export function redactWhoIsTold(data: {
 
     if (ownerRules) {
       redacted.ownerRules = ownerRules;
+    }
+
+    if (episode.statusPages) {
+      redacted.statusPages = redactStatusPages(episode.statusPages);
     }
 
     const workspaceRules: Array<WhoIsToldWorkspaceRule> | undefined =
@@ -2142,25 +2185,7 @@ export function redactWhoIsTold(data: {
       rules: event.rules.map((rule: WhoIsToldRule): WhoIsToldRule => {
         return withNameIfReadable(rule, data.readableRuleIds);
       }),
-      statusPages: event.statusPages.map(
-        (page: WhoIsToldStatusPage): WhoIsToldStatusPage => {
-          const named: WhoIsToldStatusPage = withNameIfReadable(
-            page,
-            data.readableStatusPageIds,
-          );
-
-          return page.groups
-            ? {
-                ...named,
-                groups: page.groups.map(
-                  (group: WhoIsToldMonitorGroup): WhoIsToldMonitorGroup => {
-                    return withNameIfReadable(group, readableMonitorGroupIds);
-                  },
-                ),
-              }
-            : named;
-        },
-      ),
+      statusPages: redactStatusPages(event.statusPages),
       policies: policies,
     };
 
