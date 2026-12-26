@@ -2,8 +2,9 @@
 //! token it keeps for the next commands, where the token's catalog says each service answers, and
 //! the version of its API a service is asked for.
 
+use super::answer::read_api_error_message;
 use super::connection::{OpenStackConnection, OpenStackCredential, AI_OPENSTACK_CA_FILE_ENV};
-use super::executor::{read_api_error_message, text_of};
+use super::executor::text_of;
 use super::{
     to_service_base_url, OpenStackApiService, MANILA_MICROVERSION, PLACEMENT_MICROVERSION,
     VOLUME_MICROVERSION, WANTED_COMPUTE_MICROVERSION,
@@ -286,14 +287,28 @@ pub(super) struct OpenStackServiceCall<'a> {
     pub(super) body: Option<&'a Value>,
 }
 
-/// What a service answered.
+/// What a service answered, and as whom it was asked.
 pub(super) struct ServiceResponse {
     pub(super) status: u16,
+    /// What the status line says after the number.
+    pub(super) reason: String,
     pub(super) body_text: String,
     /// The answer was longer than the agent reads.
     pub(super) is_cut: bool,
-    /// A whole answer that is JSON.
-    pub(super) json: Option<Value>,
+    /// Where the credential comes from, as messages name it.
+    pub(super) credential_source: String,
+    /// The credential may only make some calls.
+    pub(super) has_access_rules: bool,
+    /// The region the service answered for, where the cloud names any.
+    pub(super) region: Option<String>,
+}
+
+impl ServiceResponse {
+    /// The answer, where it is whole and JSON.
+    pub(super) fn json(&self) -> Option<Value> {
+        let body = (!self.is_cut).then_some(&self.body_text)?;
+        serde_json::from_str(body).ok()
+    }
 }
 
 /// Why a call got no answer.
@@ -556,12 +571,14 @@ impl<'a> CloudSession<'a> {
                 message: self.describe_no_answer(&error, &what, &base, time.whole),
                 may_have_been_sent: error.may_have_been_sent(),
             })?;
-        let json = serde_json::from_str(&answer.body).ok();
         Ok(ServiceResponse {
             status: answer.status,
-            json: json.filter(|_| !answer.truncated),
-            is_cut: answer.truncated,
+            reason: answer.reason,
             body_text: answer.body,
+            is_cut: answer.truncated,
+            credential_source: self.connection.credential_source.clone(),
+            has_access_rules: token.has_access_rules,
+            region: self.region_of(token).map(str::to_string),
         })
     }
 

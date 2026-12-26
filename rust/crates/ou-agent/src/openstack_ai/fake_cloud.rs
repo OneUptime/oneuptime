@@ -88,6 +88,8 @@ fn catalog() -> Value {
         ("identity", "identity"),
         ("sharev2", "share/v2"),
         ("dns", "dns"),
+        ("object-store", "swift/v1/AUTH_abc"),
+        ("database", "database/v1.0/abc"),
     ];
     let services: Vec<Value> = paths
         .iter()

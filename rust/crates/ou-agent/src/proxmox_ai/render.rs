@@ -1,18 +1,51 @@
-//! What the API answered, as the agent prints it (`renderProxmoxData`).
+//! What the API answered, as the agent prints it (`renderProxmoxData`). What an OpenStack cloud
+//! answers is printed the same way.
 
+use crate::resource_ai::MAX_RESOURCE_OUTPUT_BYTES;
 use ou_command_redaction::REDACTED_MARKER;
 use ou_config::js_json::{self, JsValue};
 use ou_resource_policy::core::utf16_len;
 use ou_resource_policy::proxmox::ProxmoxOutputFormat;
+use std::collections::HashMap;
+
+/// How much of an answer is printed before it is redacted and cut to what OneUptime keeps:
+/// enough to fill that, without redacting megabytes nobody sees.
+pub(crate) const RENDER_BUDGET_BYTES: usize = 4 * MAX_RESOURCE_OUTPUT_BYTES;
 
 /// The columns of a table that come first, where it has them.
 const LEADING_COLUMNS: [&str; 6] = ["id", "type", "node", "vmid", "name", "status"];
 
 /// What is printed of an answer, and how many list entries, or fields, were left out of it.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Rendered {
-    pub(super) text: String,
-    pub(super) omitted: usize,
+pub(crate) struct Rendered {
+    pub(crate) text: String,
+    pub(crate) omitted: usize,
+}
+
+/// Which names are a secret's: those behind which the redactor masks what stands. It is asked
+/// once for each.
+pub(crate) struct SecretNames {
+    redact: fn(&str) -> String,
+    known: HashMap<String, bool>,
+}
+
+impl SecretNames {
+    pub(crate) fn new(redact: fn(&str) -> String) -> Self {
+        Self {
+            redact,
+            known: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn has(&mut self, name: &str) -> bool {
+        if let Some(is_secret) = self.known.get(name) {
+            return *is_secret;
+        }
+        let line = format!("{name}: oneuptime-column-probe");
+        let is_secret = (self.redact)(&line) != line;
+        self.known.insert(name.to_string(), is_secret);
+        is_secret
+    }
 }
 
 /// `data` in the format a command asks for: JSON, indented or on one line, or text. As text a
@@ -23,7 +56,7 @@ pub(super) struct Rendered {
 /// used up: a secret is never cut in half, where the redactor would not know it. The redactor
 /// does not see a name next to a value in a table, so what `is_secret_name` says is one has its
 /// column masked here.
-pub(super) fn render(
+pub(crate) fn render(
     data: &JsValue,
     format: ProxmoxOutputFormat,
     budget_bytes: usize,
@@ -37,13 +70,26 @@ pub(super) fn render(
 }
 
 /// One value as text: a word or a number as it is, anything nested as JSON on one line.
-pub(super) fn text_value(value: &JsValue) -> String {
+pub(crate) fn text_value(value: &JsValue) -> String {
     match value {
         JsValue::Null => String::new(),
         // A line break in it would break the lines the redactor reads.
         JsValue::String(text) if !text.contains(|c: char| c.is_ascii_control()) => text.clone(),
         other => js_json::stringify(other),
     }
+}
+
+/// A body that is not the API's JSON, cut at a line when it is long (`limitRawText`).
+pub(crate) fn limited(body: &str) -> String {
+    if body.len() <= RENDER_BUDGET_BYTES {
+        return body.to_string();
+    }
+    let head = body.floor_char_boundary(RENDER_BUDGET_BYTES);
+    let kept = body
+        .get(..head)
+        .and_then(|head| head.rsplit_once('\n'))
+        .map_or("", |(lines, _)| lines);
+    format!("{kept}\n... [the rest of the answer is not shown]")
 }
 
 /// How many of `sizes`, in their order, fit the budget: always the first, and never a part of

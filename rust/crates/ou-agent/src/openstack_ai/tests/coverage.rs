@@ -1,13 +1,17 @@
 //! Comprehensive unit & mock-Keystone/Nova/Neutron/Cinder/Placement/Manila HTTP coverage tests
 //! for `openstack_ai` and `openstack_ai::executor`.
 
+use super::super::answer::mask_secret_fields;
 use super::super::clouds::parse_clouds_yaml;
+use super::super::columns::project_list_rows;
 use super::super::connection::{
     resolve_openstack_read_connection, resolve_openstack_write_connection, OpenStackCredential,
 };
 use super::super::session::build_keystone_auth_body;
 use super::super::*;
+use crate::proxmox_ai::render::SecretNames;
 use crate::resource_ai::{evaluate_resource_argv, GuardedCommand, ResourceAiConfig};
+use ou_config::js_json::{self, JsValue};
 use ou_config::EnvSource;
 use ou_resource_policy::openstack::read_openstack_change_reach;
 use ou_resource_policy::{tokenize_resource_command, AiResourceType};
@@ -333,17 +337,21 @@ other_top_level:
             })
         })
         .collect();
-    let proj_s = project_list_rows("server list", &servers);
+    let projected = |route: &str, rows: &[Value]| {
+        let rows: Vec<JsValue> = rows.iter().map(JsValue::from).collect();
+        project_list_rows(route, &rows)
+    };
+    let proj_s = projected("server list", &servers);
     assert_eq!(proj_s[0]["power_state"], "NOSTATE");
     assert_eq!(proj_s[1]["power_state"], "Running");
     assert_eq!(proj_s[2]["power_state"], "Paused");
     assert_eq!(proj_s[3]["power_state"], "Shutdown");
     assert_eq!(proj_s[4]["power_state"], "Crashed");
     assert_eq!(proj_s[5]["power_state"], "Suspended");
-    assert_eq!(proj_s[6]["power_state"], 99);
+    assert_eq!(proj_s[6]["power_state"], json!(99));
 
     assert_eq!(
-        project_list_rows(
+        projected(
             "server event list",
             &[json!({"action": "reboot", "request_id": "r1"})]
         )
@@ -351,7 +359,7 @@ other_top_level:
         1
     );
     assert_eq!(
-        project_list_rows(
+        projected(
             "compute service list",
             &[json!({"id": 1, "binary": "nova-compute", "host": "h1"})]
         )
@@ -359,18 +367,18 @@ other_top_level:
         1
     );
     assert_eq!(
-        project_list_rows("hypervisor list", &[json!({"id": 1, "hypervisor_hostname": "h1", "service": {"host": "h1", "disabled_reason": "maint"}})]).len(),
+        projected("hypervisor list", &[json!({"id": 1, "hypervisor_hostname": "h1", "service": {"host": "h1", "disabled_reason": "maint"}})]).len(),
         1
     );
     assert_eq!(
-        project_list_rows(
+        projected(
             "resource provider list",
             &[json!({"uuid": "rp-1", "name": "h1", "generation": 2})]
         )[0]["id"],
         "rp-1"
     );
     assert_eq!(
-        project_list_rows(
+        projected(
             "network agent list",
             &[json!({"id": "a1", "binary": "neutron-openvswitch-agent", "alive": true})]
         )
@@ -378,25 +386,26 @@ other_top_level:
         1
     );
     assert_eq!(
-        project_list_rows(
+        projected(
             "volume service list",
             &[json!({"binary": "cinder-volume", "host": "h1", "state": "up"})]
         )
         .len(),
         1
     );
-    assert_eq!(
-        project_list_rows("other route", &[json!({"x": 1})]).len(),
-        1
-    );
+    assert_eq!(projected("other route", &[json!({"x": 1})]).len(), 1);
 
     // 4. mask_secret_fields depth limit & array handling + format_resource_output
     let mut deep = json!({"a": 1});
     for _ in 0..36 {
         deep = json!({"nested": deep});
     }
-    let masked = mask_secret_fields(&json!([deep, {"password": "s", "empty_secret": ""}]), 0);
-    assert!(masked.to_string().contains(OPENSTACK_REDACTED_MARKER));
+    let masked = mask_secret_fields(
+        JsValue::from(json!([deep, {"password": "s", "empty_secret": ""}])),
+        &mut SecretNames::new(redact_openstack_text),
+        0,
+    );
+    assert!(js_json::stringify(&masked).contains(OPENSTACK_REDACTED_MARKER));
     let fmt = format_resource_output(&ResourceCommandExecutionResult {
         success: false,
         exit_code: 1,
@@ -671,7 +680,7 @@ async fn openstack_executor_end_to_end_reads_dry_runs_writes_and_errors() -> Tes
         execute_openstack_guarded_command(&cfg, &env, &mk_guarded("openstack share service list")?)
             .await;
     assert!(r_manila.success, "{r_manila:?}");
-    assert!(r_manila.stdout.contains("(no rows)"));
+    assert_eq!(r_manila.stdout, "[No services in this answer.]");
 
     // 2. Dry runs: evacuate while host is up (wouldBeRefused), evacuate while host is down (lists left-behind), host disable, network agent disable
     let dr_up = execute_openstack_guarded_command(
@@ -1021,8 +1030,10 @@ async fn openstack_executor_error_paths_ca_validation_facts_failures_and_write_e
         "openstack share service list",
     ] {
         let r = execute_openstack_guarded_command(&cfg, &env, &mk_guarded(cmd)?).await;
-        assert!(r.success, "{cmd}: {r:?}");
+        assert_eq!((r.success, r.exit_code), (false, 1), "{cmd}: {r:?}");
         assert!(r.stdout.contains("plain-text-answer"));
+        let why = r.error.unwrap_or_default();
+        assert!(why.contains("its answer is not JSON"), "{why}");
     }
 
     // 4. Dry-run fact collection errors: missing "server" key, Nova 500, host & on-host 500, Neutron agent 500

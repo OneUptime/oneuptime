@@ -1,12 +1,15 @@
 mod coverage;
 
+use super::answer::mask_secret_fields;
 use super::*;
+use crate::proxmox_ai::render::SecretNames;
 use crate::resource_ai::{render_resource_display_command, tokenize_resource_command};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use ou_config::js_json::JsValue;
 use ou_resource_policy::openstack::read_openstack_change_reach;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -428,12 +431,13 @@ fn change_reach_round_trips_and_masks_user_data() {
     assert_eq!(parsed, Some(reach));
 
     let masked = mask_secret_fields(
-        &json!({
+        JsValue::from(json!({
             "id": "srv-1",
             "OS-EXT-SRV-ATTR:user_data": "cGFzc3dvcmQ6IHNlY3JldA==",
             "empty_user_data": "",
             "null_user_data": null
-        }),
+        })),
+        &mut SecretNames::new(redact_openstack_text),
         0,
     );
     assert_eq!(masked["OS-EXT-SRV-ATTR:user_data"], "[redacted]");

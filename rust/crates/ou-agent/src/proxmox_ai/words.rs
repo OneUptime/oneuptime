@@ -4,9 +4,9 @@ use super::connection::{
     PveConnection, PveNode, AI_PVE_API_TOKEN_ID_ENV, AI_PVE_API_TOKEN_SECRET_ENV, PVE_CA_FILE_ENV,
     PVE_HOST_ENV, PVE_NODES_ENV, PVE_PORT_ENV, PVE_VERIFY_SSL_ENV,
 };
-use super::render::text_value;
+use super::render::{limited, text_value};
 use super::run::{PveEnvelope, Unanswered};
-use super::{finish, redact_text, shown_answer, PveCall, RENDER_BUDGET_BYTES};
+use super::{finish, redact_text, shown_answer, PveCall};
 use crate::direct_http::{DirectError, DirectResponse, FailureKind};
 use crate::proxmox::DEFAULT_PVE_PORT;
 use crate::resource_ai::{never_ran, ResourceCommandExecutionResult};
@@ -167,19 +167,6 @@ pub(super) fn not_the_api(
         &format!("HTTP {status}: the answer is not the Proxmox VE API's JSON{kind}"),
         Some(format!("Exit code 1: the server at {endpoint} answered, but not as the Proxmox VE API does (its answer is not JSON). Check that {PVE_HOST_ENV} and {PVE_PORT_ENV} point at a Proxmox VE node's API (port {DEFAULT_PVE_PORT} by default).")),
     )
-}
-
-/// A body that is not the API's JSON, cut at a line when it is long (`limitRawText`).
-fn limited(body: &str) -> String {
-    if body.len() <= RENDER_BUDGET_BYTES {
-        return body.to_string();
-    }
-    let head = body.floor_char_boundary(RENDER_BUDGET_BYTES);
-    let kept = body
-        .get(..head)
-        .and_then(|head| head.rsplit_once('\n'))
-        .map_or("", |(lines, _)| lines);
-    format!("{kept}\n... [the rest of the answer is not shown]")
 }
 
 /// What the API has against single parameters, as one line (`describeParameterErrors`).
