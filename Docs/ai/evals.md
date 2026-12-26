@@ -24,6 +24,8 @@ Every command here reads its model key from the environment only: `AI_EVAL_LLM_A
 and show in the process list. They call the model you name directly: no project is billed, and nothing is written to
 the database.
 
+Four of them also run in GitHub Actions: see [In CI](#in-ci).
+
 ## What is recorded
 
 An incident or alert investigation keeps a recording (`AIRunRecording`) once it completes, when the server's sample
@@ -86,23 +88,6 @@ code's), `--fail-under=<n>` or `--fail-under=<p>%` (exit 1 when fewer than `n` s
 them, for a CI job), and `--report-markdown=<path>` (add the report, in Markdown, to the end of a file, such as a CI
 job's summary). Every answer and score, with the summary, is written to `./ai-benchmark-results.json`. A scenario's
 run is one investigation (up to 40 model calls), plus one judge call.
-
-### In CI
-
-When configured, an AI Benchmark workflow runs `npm run ai-benchmark` with `claude-opus-5-5`:
-
-- on a pull request that changes the investigation itself: its persona and prompt (`rust/crates/ou-ai/src/investigation_engine.rs`),
-  the loop (`rust/crates/ou-ai/src/agentic.rs`), how the toolbox offers tools and writes their results
-  (`rust/crates/ou-ai/src/toolbox.rs`, `redaction.rs`, `tool_frame.rs`), how an answer is read, the LLM client, or the
-  benchmark (`rust/crates/ou-ai-eval/`);
-- nightly on main;
-- by hand (**Run workflow**), with how many runs a scenario gets and which scenarios run.
-
-It reads the model's key from the repository secret `AI_EVAL_LLM_API_KEY`. Without it (not set, or a pull request
-from a fork, which GitHub hands no secrets) the job says so in its summary and passes, having run nothing. The pass
-table goes to the job's summary and every answer to the `ai-benchmark-results` artifact. The job fails when fewer than
-`AI_BENCHMARK_FAIL_UNDER` of the scenarios pass, but the check is not required: a red run warns the reviewer and blocks
-no merge. Raise the threshold to a little below the pass count the runs settle at.
 
 ### Adding a scenario
 
@@ -200,10 +185,6 @@ Options: `--task=<id>[,<id>]`, `--time-limit=<minutes>` (each task's, 30 by defa
 (the most one command may run, 10 by default), `--fail-under=<n>`, `--keep-repositories` (to read what the agent left)
 and `--require-key`. Without `AI_EVAL_LLM_API_KEY` it skips and exits 0, unless `--require-key` asks it to fail; a model
 you run yourself (`--llm-type=Ollama` or `OpenAICompatible`, with `--base-url`) needs no key.
-
-When configured in CI, a **Code Agent Benchmark** workflow runs `npm run ai-code-agent-benchmark` by hand and weekly,
-putting the table in the run's summary. It runs only when the model's key is set in `AI_EVAL_LLM_API_KEY` (for example
-from a repository secret); without the key, every run skips cleanly and exits 0.
 
 ### Adding a task
 
@@ -339,6 +320,46 @@ under the call's own definitions. Write cases whose answer a person would not ar
 `rust/crates/ou-ai-eval/data/fast_model_cases.json`, and run
 `cargo nextest run --manifest-path rust/Cargo.toml -p ou-ai-eval fast_model`.
 
+## In CI
+
+Four workflows run these tools with a real model:
+
+| Workflow (`.github/workflows/`) | Runs                              | When                                                                                                  | Its evaluation job fails when                                     | The model's key                    |
+| ------------------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------- |
+| `ai-benchmark.yml`              | `npm run ai-benchmark`            | Every night on `main`, on a pull request that changes the investigation, and by hand                  | Fewer than `AI_BENCHMARK_FAIL_UNDER` (50%) of the scenarios pass  | `AI_EVAL_LLM_API_KEY`              |
+| `data-security-ai-eval.yml`     | `npm run ai-data-security-eval`   | Every night on `main`, on a pull request that changes a feature, and by hand, as before every release | A feature scores under its threshold                              | `AI_EVAL_LLM_API_KEY`              |
+| `code-agent-benchmark.yml`      | `npm run ai-code-agent-benchmark` | Every Monday on `main`, and by hand                                                                   | The benchmark cannot run: a task that fails is a row of its table | `CODE_AGENT_BENCHMARK_LLM_API_KEY` |
+| `ask-ai-eval.yml`               | `npm run ask-ai-eval`             | By hand                                                                                               | Fewer cases pass than the run was asked for                       | `AI_EVAL_LLM_API_KEY`              |
+
+**The key.** Each key is a repository secret, which a maintainer adds under **Settings → Secrets and variables →
+Actions**. Without it, and on a pull request from a fork, which GitHub hands no secrets, the evaluation job is
+**skipped**: the run is green, and its summary says in one line that no model was called. Such a run has measured
+nothing, so look for the evaluation job and its report, not for the run's color. The program is built before the key is
+there, and gets it in its environment, never as an argument.
+
+**The model.** `claude-opus-5-5`, pinned in the workflow, so that one run can be compared with the next; another model
+starts a new series of scores. The Code agent benchmark runs Anthropic's default model, unless the run by hand names
+another, or the repository variables `CODE_AGENT_BENCHMARK_LLM_TYPE`, `CODE_AGENT_BENCHMARK_MODEL` and
+`CODE_AGENT_BENCHMARK_LLM_BASE_URL` do.
+
+**By hand.** **Actions → the workflow → Run workflow**, or the command below, on any branch. Each asks which cases to
+run, and all but the Code agent benchmark how many runs a case gets:
+
+```bash
+gh workflow run data-security-ai-eval.yml --ref my-branch -f features=ExplainIssue,FixIssue -f repeat=3
+gh workflow run ask-ai-eval.yml --ref my-branch -f suite=setup
+```
+
+**On a pull request.** `ai-benchmark.yml` runs when the investigation itself changes: its persona and prompt, the loop
+that runs it, which tools it is offered and how their results are written, how its answer is read, the model client, or
+the benchmark. Its check is not required: a red run warns the reviewer and blocks no merge. Raise its threshold to a
+little below the pass count the runs settle at. `data-security-ai-eval.yml` runs only the features whose files the pull
+request changes, as `FEATURES_OF_FILE` in `rust/crates/ou-ai-eval/src/data_security.rs` maps them.
+`Tests/Ops/AiEvalWorkflows.test.js` fails when the paths the workflow watches and that map differ: add a feature's new
+file to both.
+
+**Results.** The report is in the run's summary, and every answer and score in its artifact, kept 30 days.
+
 ## Where the code is
 
 - `rust/crates/ou-ai/src/investigation_recording.rs`: the recorder (`AIRunRecording`, Brotli `compressedRecording` and
@@ -359,4 +380,5 @@ under the call's own definitions. Write cases whose answer a person would not ar
   features, 101 cases calling `ou-domain-platform`'s production builders and verifiers).
 - `rust/crates/ou-ai-eval/src/fast_model.rs` and `data/fast_model_cases.json`: fast model eval (18 confidence
   classification and grading cases).
+- `.github/actions/ai-eval` and the workflows of [In CI](#in-ci): how GitHub Actions builds and runs four of them.
 - `rust/crates/ou-ai/src/outcomes.rs` and `POST /ai-activity/outcomes`: what the AI Results page counts.

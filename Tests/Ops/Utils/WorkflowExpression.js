@@ -4,10 +4,10 @@
  * GitHub's `${{ }}` expressions, read for the tests that work out what a
  * workflow comes to for a given run.
  *
- *   - evaluateExpressions: the strings a workflow's concurrency groups write.
- *     Only a context path (`github.workflow`, `inputs.release_run_id`) and
- *     `||` between them, which yields the first truthy operand, else the last
- *     one.
+ *   - evaluateExpressions: the strings a workflow's concurrency groups and
+ *     environments write. Only context paths (`github.workflow`,
+ *     `inputs.release_run_id`), 'string' literals and `||` between them, which
+ *     yields the first truthy operand, else the last one.
  *   - stepRuns and playJob: whether each step of a job runs, given how the
  *     steps before it ended - a step's `if`, with the status functions
  *     (success(), failure(), cancelled(), always()), `!`, `&&`, `||`, `==`,
@@ -28,12 +28,16 @@ function evaluateExpressions(template, context) {
     let value;
     for (const operand of expression.split("||")) {
       const contextPath = operand.trim();
-      if (!/^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)+$/.test(contextPath)) {
+      const literal = /^'((?:[^']|'')*)'$/.exec(contextPath);
+      if (literal) {
+        value = literal[1].replace(/''/g, "'");
+      } else if (/^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)+$/.test(contextPath)) {
+        value = resolvePath(contextPath, context);
+      } else {
         throw new Error(
-          `This reader cannot evaluate "${contextPath}" in "${template}": it reads context paths and "||" only`,
+          `This reader cannot evaluate "${contextPath}" in "${template}": it reads context paths, 'strings' and "||" only`,
         );
       }
-      value = resolvePath(contextPath, context);
       if (value) {
         break;
       }

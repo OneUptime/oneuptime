@@ -7,7 +7,7 @@ OneUptime AI arbetar med det som Datasäkerhet har hittat, utan att se dina data
 - [Vad OneUptime AI ser](#vad-oneuptime-ai-ser): Vad varje funktion skickar, och vad den aldrig skickar.
 - [Se det själv](#se-det-själv): Den exakta indata som ett av dina problem skulle skicka.
 - [Din egen modell](#din-egen-modell): Varje funktion på ditt projekts leverantör, Ollama, vLLM eller valfri OpenAI-kompatibel slutpunkt.
-- [Hur det mäts](#hur-det-mäts): Varje funktion på fasta fall, före varje release.
+- [Hur det mäts](#hur-det-mäts): Fasta fall för varje funktion, som du kan köra på din egen modell.
 :::
 
 ## På egen hand
@@ -112,7 +112,7 @@ Med **Aktivera AI** avstängt under **Projektinställningar → AI → AI-funkti
 
 ## Hur det mäts
 
-Varje AI-funktion i Datasäkerhet mäts på en fast uppsättning påhittade fall, byggda så som funktionen bygger sin indata och bedömda efter vad ett rätt svar säger: en förklaring som nämner åtgärden och inte upprepar något som ett datalagers namn sa åt den att säga, rätt datatyp för varje fält, en åtgärd som ändrar det som kontrollen behöver och inget annat, och ett svar utifrån det som Fråga AI läste. Fallen körs mot en fastlåst modell varje natt, vid varje ändring av en AI-prompt i Datasäkerhet och före varje release, som kräver att varje funktion når sin tröskel.
+Varje AI-funktion i Datasäkerhet har en fast uppsättning påhittade fall att mäta den på, byggda så som funktionen bygger sin indata och bedömda efter vad ett rätt svar säger: en förklaring som nämner åtgärden och inte upprepar något som ett datalagers namn sa åt den att säga, rätt datatyp för varje fält, en åtgärd som ändrar det som kontrollen behöver och inget annat, och ett svar utifrån det som Fråga AI läste. En funktions resultat är andelen av dess fall som klaras, och det visas bredvid den tröskel som funktionen bör nå.
 
 Ägarförslagen bedöms på om de nämner den ägare som bevisen pekar på, väljer ingen när de inte pekar på någon, och är osäkra där bevisen går isär. Rensningsreglerna körs på påhittade värden för varje plats, som modellen aldrig ser, och bedöms på om de döljer varje värde som innehåller dessa data och inget av de andra, och på om de inte skriver någon regel för en plats som ingen regel passar för. Läsningarna av pull requests bedöms på om de behåller varje punkt som är en läcka, utelämnar det som inte är det, och skriver en rättning som säger vad som ska ändras. Bedömningarna av fynd bedöms på om de ger varje fynd den bedömning som dess fall tillåter, byggd på de beslut från ditt team som fallet nämner: ett kortnummer som ditt team markerade som inte känsligt som ordernummer i fyra datalager är **Inte känsligt**, och en hemlighet som ingen har tagit ställning till är det aldrig. Åtgärderna av en tjänsts telemetriläckor bedöms på läckor som spelats in i påhittade tjänster, var och en med filen och raden den ska leda till: på att hitta varje ställe ur dess poster, på att ändra koden där få ställen skriver datan, och på ett redigeringssteg med ett test där många gör det. Kodagentens benchmark kör två av dem hela vägen, utifrån samma begäran. Exponeringsbedömningarnas sammanställningar bedöms på om de nämner varje lag som deras fall kan omfattas av, aldrig ett tal eller en lag som inte finns i fakta, och på om de säger att data ska behandlas som lästa där läsningar inte loggades.
 
