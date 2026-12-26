@@ -975,19 +975,53 @@ impl<S: tracing::Subscriber> Layer<S> for LogLineCounter {
     }
 }
 
-/// Visitor that checks whether a `sqlx::query` event carries `slow_threshold` (emitted only
-/// when `QueryLogger::finish` flags a statement as slow).
+/// What a `sqlx::query` event says of a statement (sqlx's `QueryLogger::finish`).
 #[derive(Default)]
-struct SlowThresholdVisitor {
-    saw_slow_threshold: bool,
+struct StatementTold {
+    elapsed_secs: Option<f64>,
+    /// From when on one is slow, such as `250ms`. Only the event of a slow one says so.
+    slow_from: Option<String>,
 }
 
-impl Visit for SlowThresholdVisitor {
-    fn record_debug(&mut self, field: &Field, _value: &dyn std::fmt::Debug) {
-        if field.name() == "slow_threshold" {
-            self.saw_slow_threshold = true;
+impl Visit for StatementTold {
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        if field.name() == "elapsed_secs" {
+            self.elapsed_secs = Some(value);
         }
     }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "slow_threshold" {
+            self.slow_from = Some(format!("{value:?}"));
+        }
+    }
+}
+
+impl StatementTold {
+    /// Why the statement was slow, if it was: the database took that long, or it did not and its
+    /// answer waited until this process, held up, read it.
+    fn slow_cause(&self) -> Option<database::SlowQueryCause> {
+        let slow_from = seconds_in(self.slow_from.as_deref()?);
+        let held_up = app_metrics::process::held_up_before_now();
+        let waited = match (self.elapsed_secs, held_up, slow_from) {
+            (Some(took), Some(held_up), Some(slow)) => took - held_up.as_secs_f64() < slow,
+            _ => false,
+        };
+        Some(if waited {
+            database::SlowQueryCause::EventLoop
+        } else {
+            database::SlowQueryCause::Database
+        })
+    }
+}
+
+/// The seconds in a `Duration`'s text, such as `250ms` or `1.5s`.
+fn seconds_in(text: &str) -> Option<f64> {
+    let (number, in_a_second) = match text.strip_suffix("ms") {
+        Some(number) => (number, 1000.0),
+        None => (text.strip_suffix('s')?, 1.0),
+    };
+    Some(number.parse::<f64>().ok()? / in_a_second)
 }
 
 struct SqlxSlowQueryLayer;
@@ -997,20 +1031,17 @@ impl<S: tracing::Subscriber> Layer<S> for SqlxSlowQueryLayer {
         if event.metadata().target() != "sqlx::query" {
             return;
         }
-        let mut visitor = SlowThresholdVisitor::default();
-        event.record(&mut visitor);
-        if visitor.saw_slow_threshold {
-            database::record_slow_query(
-                database::DbSystem::Postgres,
-                database::SlowQueryCause::Database,
-            );
+        let mut statement = StatementTold::default();
+        event.record(&mut statement);
+        if let Some(cause) = statement.slow_cause() {
+            database::record_slow_query(database::DbSystem::Postgres, cause);
         }
     }
 }
 
 /// A per-layer filtered tracing layer that counts `sqlx::query` slow-statement warnings in
-/// `db.client.slow_query.count{db.system.name="postgresql", cause="database"}` regardless of
-/// the process's `LOG_LEVEL` filter (#14608).
+/// `db.client.slow_query.count{db.system.name="postgresql"}`, by what made each slow, regardless
+/// of the process's `LOG_LEVEL` filter (#14608).
 pub fn sqlx_slow_query_layer<S>() -> impl Layer<S>
 where
     S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
@@ -2139,6 +2170,43 @@ mod tests {
             0.0,
             "LOG_LEVEL=error must keep sqlx WARN events out of oneuptime.log.count"
         );
+    }
+
+    // One worker, so that what holds it up holds everything up.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_statement_whose_answer_waited_for_this_process_is_not_slow_by_the_database() {
+        let counted = |cause: &'static str| {
+            database::SLOW_QUERY_COUNT.sum_of(&[("db.system.name", "postgresql"), ("cause", cause)])
+        };
+        let told = |elapsed_secs: f64| {
+            let subscriber = Registry::default().with(sqlx_slow_query_layer());
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::warn!(
+                    target: "sqlx::query",
+                    elapsed_secs,
+                    slow_threshold = ?Duration::from_millis(250),
+                    "slow statement: execution time exceeded alert threshold"
+                );
+            });
+        };
+
+        let _measuring = app_metrics::process::measure();
+        let give_up = Instant::now() + Duration::from_secs(20);
+        while counted("event_loop") == 0.0 && Instant::now() < give_up {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            std::thread::sleep(Duration::from_millis(400));
+            told(0.6);
+        }
+        assert_eq!(counted("event_loop"), 1.0);
+        let by_the_database = counted("database");
+        told(3600.0);
+        assert_eq!(counted("database"), by_the_database + 1.0);
+        assert_eq!(counted("event_loop"), 1.0);
+
+        for (text, seconds) in [("250ms", 0.25), ("1s", 1.0), ("1.5s", 1.5)] {
+            assert_eq!(seconds_in(text), Some(seconds), "{text}");
+        }
+        assert_eq!(seconds_in("900µs"), None);
     }
 
     #[tokio::test]

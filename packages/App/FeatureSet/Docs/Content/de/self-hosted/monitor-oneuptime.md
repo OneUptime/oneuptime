@@ -449,8 +449,8 @@ Die Logs, Metriken, Traces und das Übrige, das OneUptime für seine Projekte an
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | Zähler | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | Aufnahme-Anfragen, nach `outcome`: `accepted`, `rejected` oder `error` |
-| `telemetry.ingest.request.duration` | Histogramm | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | Wie lange die Beantwortung jeder Anfrage dauerte |
+| `telemetry.ingest.request.count` | Zähler | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | Aufnahme-Anfragen, nach `outcome`: `accepted`, `rejected` oder `error`. Ein Chunk einer Sitzungswiedergabe kann auch `refused` sein, wenn er nicht aufgezeichnet werden soll, oder `dropped`, nachdem er angenommen wurde. `reason`, `reason.detail` und `drop.reason` sagen, warum |
+| `telemetry.ingest.request.duration` | Histogramm | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | Wie lange die Beantwortung jeder Anfrage dauerte |
 | `telemetry.ingest.request.payload.size` | Histogramm | `By` | `telemetry.signal`, `telemetry.surface` | Die Größe des Bodys jeder Anfrage, wie er ankam, bevor er dekomprimiert wird |
 | `telemetry.ingest.bytes` | Zähler | `By` | `telemetry.signal`, `telemetry.surface` | Empfangene Bytes, bevor sie dekomprimiert werden |
 | `telemetry.ingest.decoded.bytes` | Zähler | `By` | `telemetry.signal` | Gelesene Bytes, nach dem Dekomprimieren und Dekodieren |

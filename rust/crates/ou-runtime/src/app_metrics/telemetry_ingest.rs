@@ -19,6 +19,8 @@ pub static REQUEST_COUNT: Metric = counter(
         "telemetry.signal",
         "telemetry.surface",
         "outcome",
+        "reason",
+        "reason.detail",
         "drop.reason",
     ],
     "Number of telemetry ingestion requests received, partitioned by signal, surface and outcome.",
@@ -26,7 +28,13 @@ pub static REQUEST_COUNT: Metric = counter(
 pub static REQUEST_DURATION: Metric = histogram(
     "telemetry.ingest.request.duration",
     "ms",
-    &["telemetry.signal", "telemetry.surface", "outcome"],
+    &[
+        "telemetry.signal",
+        "telemetry.surface",
+        "outcome",
+        "reason",
+        "reason.detail",
+    ],
     INGEST_DURATION_BUCKETS_IN_MS,
     "Duration of telemetry ingestion request handling.",
 );

@@ -62,11 +62,16 @@ pub static ALL: [&Metric; 5] = [
 const TOLD_OF: Duration = Duration::from_secs(60);
 /// How often it wakes to see how late it is, as Node's monitorEventLoopDelay did.
 const WAKES_EVERY: Duration = Duration::from_millis(20);
+/// How much later than due is no more than usual (`EVENT_LOOP_STALL_MS`).
+const USUALLY_LATE: Duration = Duration::from_millis(20);
 /// How often what the process used is noted.
 const NOTES_USE_EVERY: Duration = Duration::from_secs(5);
 
 /// When this process started, or was first asked.
 static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// When it woke last, and how late, while it is measured.
+static LAST_WAKE: Mutex<Option<(Instant, Duration)>> = Mutex::new(None);
 
 /// Notes that this process starts now.
 pub(crate) fn starts_now() {
@@ -189,7 +194,31 @@ pub fn measure() -> JoinSet<()> {
     measuring
 }
 
+/// Forgets the last wake once nobody measures the process any more.
+struct Measuring;
+
+impl Drop for Measuring {
+    fn drop(&mut self) {
+        *LAST_WAKE.lock() = None;
+    }
+}
+
+/// For how long this process was held up right before now, if it was: what others answered it
+/// meanwhile, it reads only now.
+pub(crate) fn held_up_before_now() -> Option<Duration> {
+    let (woke, late) = (*LAST_WAKE.lock())?;
+    held_up(Instant::now().saturating_duration_since(woke), late)
+}
+
+/// As [`held_up_before_now`], when it last woke `since` ago and was `late` then: it is overdue to
+/// wake again, or has only just woken.
+fn held_up(since: Duration, late: Duration) -> Option<Duration> {
+    let held_up = since.checked_sub(WAKES_EVERY).unwrap_or(late);
+    (held_up > USUALLY_LATE).then_some(held_up)
+}
+
 async fn note_and_tell() {
+    let _measuring = Measuring;
     let runtime = Handle::current().metrics();
     let noted = Arc::new(Mutex::new(Noted::default()));
     let memory_bytes = read_process_rss_bytes_async().await;
@@ -201,9 +230,13 @@ async fn note_and_tell() {
         let due = Instant::now() + WAKES_EVERY;
         tokio::time::sleep_until(due).await;
         let now = Instant::now();
-        noted.lock().woke(now, now.saturating_duration_since(due));
+        let late = now.saturating_duration_since(due);
+        noted.lock().woke(now, late);
+        *LAST_WAKE.lock() = Some((now, late));
         if now >= next_note {
             next_note = now + NOTES_USE_EVERY;
+            // It is due to wake again only once this is read.
+            *LAST_WAKE.lock() = None;
             let memory_bytes = read_process_rss_bytes_async().await;
             noted.lock().uses(Used::now(&runtime), memory_bytes);
         }
@@ -249,9 +282,9 @@ mod tests {
     // One worker, so that whatever holds it up holds everything up.
     #[tokio::test(flavor = "current_thread")]
     async fn a_process_that_is_held_up_shows_it() {
-        let _measuring = measure();
+        let measuring = measure();
         let give_up = Instant::now() + Duration::from_secs(20);
-        while told(&EVENT_LOOP_LAG, Some("max")).is_none() && Instant::now() < give_up {
+        while LAST_WAKE.lock().is_none() && Instant::now() < give_up {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let before = cpu_time().unwrap_or_default();
@@ -261,6 +294,8 @@ mod tests {
         {
             std::hint::spin_loop();
         }
+        let held_up = held_up_before_now().unwrap_or_default();
+        assert!(held_up >= Duration::from_millis(350), "{held_up:?}");
         tokio::time::sleep(Duration::from_millis(60)).await;
 
         let late = |quantile| told(&EVENT_LOOP_LAG, Some(quantile)).unwrap_or_default();
@@ -289,6 +324,27 @@ mod tests {
             );
         }
         assert!(scraped.contains("\nprocess_runtime_nodejs_eventloop_lag{quantile=\"p99\"} "));
+
+        // Nobody knows of a process that is no longer measured.
+        drop(measuring);
+        while LAST_WAKE.lock().is_some() && Instant::now() < give_up {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(*LAST_WAKE.lock(), None);
+    }
+
+    #[test]
+    fn it_is_held_up_while_its_next_wake_is_overdue_and_just_after_a_late_one() {
+        let ms = Duration::from_millis;
+        for (since, late, held) in [
+            (5, 1, None),
+            (35, 1, None),
+            (420, 1, Some(ms(400))),
+            (2, 400, Some(ms(400))),
+            (30, 400, None),
+        ] {
+            assert_eq!(held_up(ms(since), ms(late)), held, "{since} {late}");
+        }
     }
 
     #[test]

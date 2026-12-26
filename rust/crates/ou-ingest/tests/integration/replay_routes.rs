@@ -2001,6 +2001,10 @@ async fn a_chunk_request_is_counted_by_the_replays_own_outcomes() -> TestResult 
             ("reason", reason),
         ];
         attributes.extend(detail.map(|detail| ("reason.detail", detail)));
+        // Each is one the page about these metrics lists.
+        for (name, _) in &attributes {
+            assert!(REQUEST_COUNT.attributes.contains(name), "{name}");
+        }
         REQUEST_COUNT.sum_of(&attributes)
     };
     let Some(replay) = build(Backend::Memory, Options::default()).await? else {

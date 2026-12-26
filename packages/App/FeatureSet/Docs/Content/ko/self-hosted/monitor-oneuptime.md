@@ -449,8 +449,8 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | 카운터 | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | 수집 요청, `outcome`별: `accepted`, `rejected` 또는 `error` |
-| `telemetry.ingest.request.duration` | 히스토그램 | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | 각 요청에 응답하기까지 걸린 시간 |
+| `telemetry.ingest.request.count` | 카운터 | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | 수집 요청, `outcome`별: `accepted`, `rejected` 또는 `error`. 세션 리플레이 청크는 녹화하지 않을 때 `refused`, 수락된 뒤 버려졌을 때 `dropped`일 수도 있음. 이유는 `reason`, `reason.detail`, `drop.reason`에 있음 |
+| `telemetry.ingest.request.duration` | 히스토그램 | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | 각 요청에 응답하기까지 걸린 시간 |
 | `telemetry.ingest.request.payload.size` | 히스토그램 | `By` | `telemetry.signal`, `telemetry.surface` | 압축을 풀기 전, 들어온 그대로의 각 요청 본문 크기 |
 | `telemetry.ingest.bytes` | 카운터 | `By` | `telemetry.signal`, `telemetry.surface` | 압축을 풀기 전에 받은 바이트 |
 | `telemetry.ingest.decoded.bytes` | 카운터 | `By` | `telemetry.signal` | 압축을 풀고 디코딩한 뒤 읽은 바이트 |

@@ -449,8 +449,8 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | 計數器 | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | 擷取請求，依 `outcome` 區分：`accepted`、`rejected` 或 `error` |
-| `telemetry.ingest.request.duration` | 直方圖 | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | 回應每個請求所花的時間 |
+| `telemetry.ingest.request.count` | 計數器 | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | 擷取請求，依 `outcome` 區分：`accepted`、`rejected` 或 `error`。工作階段重播的區塊在不應錄製時還可以是 `refused`，在被接受之後捨棄時還可以是 `dropped`。`reason`、`reason.detail` 和 `drop.reason` 說明原因 |
+| `telemetry.ingest.request.duration` | 直方圖 | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | 回應每個請求所花的時間 |
 | `telemetry.ingest.request.payload.size` | 直方圖 | `By` | `telemetry.signal`, `telemetry.surface` | 每個請求本文送達時的大小，在解壓縮之前 |
 | `telemetry.ingest.bytes` | 計數器 | `By` | `telemetry.signal`, `telemetry.surface` | 收到的位元組，在解壓縮之前 |
 | `telemetry.ingest.decoded.bytes` | 計數器 | `By` | `telemetry.signal` | 解壓縮並解碼後讀取的位元組 |

@@ -449,8 +449,8 @@ Les journaux, métriques, traces et le reste que OneUptime ingère pour ses proj
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | Compteur | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `drop.reason` | Requêtes d'ingestion, par `outcome` : `accepted`, `rejected` ou `error` |
-| `telemetry.ingest.request.duration` | Histogramme | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome` | Le temps mis à répondre à chaque requête |
+| `telemetry.ingest.request.count` | Compteur | `1` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail`, `drop.reason` | Requêtes d'ingestion, par `outcome` : `accepted`, `rejected` ou `error`. Un fragment d'une relecture de session peut aussi être `refused`, quand il ne doit pas être enregistré, ou `dropped` après avoir été accepté. `reason`, `reason.detail` et `drop.reason` disent pourquoi |
+| `telemetry.ingest.request.duration` | Histogramme | `ms` | `telemetry.signal`, `telemetry.surface`, `outcome`, `reason`, `reason.detail` | Le temps mis à répondre à chaque requête |
 | `telemetry.ingest.request.payload.size` | Histogramme | `By` | `telemetry.signal`, `telemetry.surface` | La taille du corps de chaque requête tel qu'il est arrivé, avant décompression |
 | `telemetry.ingest.bytes` | Compteur | `By` | `telemetry.signal`, `telemetry.surface` | Octets reçus, avant décompression |
 | `telemetry.ingest.decoded.bytes` | Compteur | `By` | `telemetry.signal` | Octets lus, une fois décompressés et décodés |

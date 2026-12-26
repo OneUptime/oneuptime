@@ -449,8 +449,8 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
-| `telemetry.ingest.request.count` | شمارنده | `1` | `telemetry.signal`، `telemetry.surface`، `outcome`، `drop.reason` | درخواست‌های دریافت داده، بر اساس `outcome`: `accepted`، `rejected` یا `error` |
-| `telemetry.ingest.request.duration` | هیستوگرام | `ms` | `telemetry.signal`، `telemetry.surface`، `outcome` | پاسخ دادن به هر درخواست چقدر طول کشید |
+| `telemetry.ingest.request.count` | شمارنده | `1` | `telemetry.signal`، `telemetry.surface`، `outcome`، `reason`، `reason.detail`، `drop.reason` | درخواست‌های دریافت داده، بر اساس `outcome`: `accepted`، `rejected` یا `error`. قطعه‌ای از بازپخش نشست می‌تواند `refused` هم باشد، وقتی نباید ضبط شود، یا `dropped`، پس از آنکه پذیرفته شد. `reason`، `reason.detail` و `drop.reason` می‌گویند چرا |
+| `telemetry.ingest.request.duration` | هیستوگرام | `ms` | `telemetry.signal`، `telemetry.surface`، `outcome`، `reason`، `reason.detail` | پاسخ دادن به هر درخواست چقدر طول کشید |
 | `telemetry.ingest.request.payload.size` | هیستوگرام | `By` | `telemetry.signal`، `telemetry.surface` | اندازهٔ بدنهٔ هر درخواست همان‌طور که رسید، پیش از آنکه از حالت فشرده خارج شود |
 | `telemetry.ingest.bytes` | شمارنده | `By` | `telemetry.signal`، `telemetry.surface` | بایت‌های دریافت‌شده، پیش از آنکه از حالت فشرده خارج شوند |
 | `telemetry.ingest.decoded.bytes` | شمارنده | `By` | `telemetry.signal` | بایت‌های خوانده‌شده، پس از خارج شدن از حالت فشرده و رمزگشایی |
