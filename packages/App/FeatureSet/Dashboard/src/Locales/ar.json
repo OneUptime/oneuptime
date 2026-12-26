@@ -10929,6 +10929,7 @@
   "Containers Paused": "الحاويات المتوقفة مؤقتًا",
   "Containers Running": "الحاويات قيد التشغيل",
   "Containers Stopped": "الحاويات المتوقفة",
+  "Containers left to the next scan, which starts with them: {{count}} of {{total}}.": "الحاويات المتروكة للفحص التالي الذي يبدأ بها: {{count}} من أصل {{total}}.",
   "Containers may add only the capabilities the Baseline policy lists, such as NET_BIND_SERVICE or CHOWN.": "لا يجوز للحاويات أن تضيف إلا القدرات التي تسردها سياسة Baseline، مثل NET_BIND_SERVICE أو CHOWN.",
   "Containers must be required to run as a user other than root.": "يجب إلزام الحاويات بالعمل بمستخدم غير root.",
   "Containers must drop ALL capabilities, and may add back only NET_BIND_SERVICE.": "يجب أن تُسقط الحاويات كل القدرات (ALL)، ولا يجوز أن تعيد إضافة إلا NET_BIND_SERVICE.",

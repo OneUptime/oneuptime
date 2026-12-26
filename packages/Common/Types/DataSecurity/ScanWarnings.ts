@@ -153,6 +153,7 @@ export type ScanWarningKey =
   | "objectsPatternsNotSampled"
   | "objectsTimeLimitAfterObjects"
   | "objectsBytesAfterObjects"
+  | "objectsContainersLeft"
   | "objectsCouldNotRead"
   | "objectsCouldNotClassify"
   | "patternFormatNotSupported"
@@ -405,6 +406,12 @@ export const SCAN_WARNINGS: Readonly<
       "The scan read its {{bytes}} bytes after {{read}} of {{total}} objects.",
     ),
     values: { bytes: COUNT, read: COUNT, total: COUNT },
+  },
+  objectsContainersLeft: {
+    english: translationKey(
+      "Containers left to the next scan, which starts with them: {{count}} of {{total}}.",
+    ),
+    values: { count: COUNT, total: COUNT },
   },
   objectsCouldNotRead: {
     english: translationKey("Could not read {{key}}: {{error}}"),

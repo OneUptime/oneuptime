@@ -10929,6 +10929,7 @@
   "Containers Paused": "کانتینرهای مکث‌شده",
   "Containers Running": "کانتینرهای در حال اجرا",
   "Containers Stopped": "کانتینرهای متوقف‌شده",
+  "Containers left to the next scan, which starts with them: {{count}} of {{total}}.": "کانتینرهایی که برای اسکن بعدی مانده‌اند و آن اسکن از آن‌ها شروع می‌کند: {{count}} از {{total}}.",
   "Containers may add only the capabilities the Baseline policy lists, such as NET_BIND_SERVICE or CHOWN.": "کانتینرها فقط می‌توانند قابلیت‌هایی را اضافه کنند که سیاست Baseline فهرست کرده است، مانند NET_BIND_SERVICE یا CHOWN.",
   "Containers must be required to run as a user other than root.": "کانتینرها باید ملزم شوند با کاربری غیر از root اجرا شوند.",
   "Containers must drop ALL capabilities, and may add back only NET_BIND_SERVICE.": "کانتینرها باید همه قابلیت‌ها (ALL) را کنار بگذارند و فقط NET_BIND_SERVICE را می‌توانند دوباره اضافه کنند.",

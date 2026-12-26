@@ -10929,6 +10929,7 @@
   "Containers Paused": "Conteneurs en pause",
   "Containers Running": "Conteneurs en cours d'exécution",
   "Containers Stopped": "Conteneurs arrêtés",
+  "Containers left to the next scan, which starts with them: {{count}} of {{total}}.": "Conteneurs laissés à la prochaine analyse, qui commence par eux : {{count}} sur {{total}}.",
   "Containers may add only the capabilities the Baseline policy lists, such as NET_BIND_SERVICE or CHOWN.": "Les conteneurs ne peuvent ajouter que les capacités que liste la politique Baseline, comme NET_BIND_SERVICE ou CHOWN.",
   "Containers must be required to run as a user other than root.": "Les conteneurs doivent être tenus de s'exécuter avec un utilisateur autre que root.",
   "Containers must drop ALL capabilities, and may add back only NET_BIND_SERVICE.": "Les conteneurs doivent supprimer toutes les capacités (ALL) et ne peuvent rajouter que NET_BIND_SERVICE.",

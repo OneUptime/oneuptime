@@ -10929,6 +10929,7 @@
   "Containers Paused": "Containers Paused",
   "Containers Running": "Containers Running",
   "Containers Stopped": "Containers Stopped",
+  "Containers left to the next scan, which starts with them: {{count}} of {{total}}.": "留给下次扫描的容器：{{total}} 个中的 {{count}} 个。下次扫描从这些容器开始。",
   "Containers may add only the capabilities the Baseline policy lists, such as NET_BIND_SERVICE or CHOWN.": "容器只能添加 Baseline 策略所列的权能，例如 NET_BIND_SERVICE 或 CHOWN。",
   "Containers must be required to run as a user other than root.": "必须要求容器以 root 以外的用户运行。",
   "Containers must drop ALL capabilities, and may add back only NET_BIND_SERVICE.": "容器必须丢弃所有权能（ALL），且只能重新添加 NET_BIND_SERVICE。",

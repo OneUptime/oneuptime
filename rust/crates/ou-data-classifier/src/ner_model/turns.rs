@@ -48,6 +48,11 @@ impl ScanPlaces {
         }
     }
 
+    /// The number of the one of `names` with which the next scan begins.
+    pub fn start_in(&self, names: &[String]) -> usize {
+        position_of(names, self.scan.as_deref())
+    }
+
     /// Puts them into a store's state, instead of those it had.
     pub fn write_to(&self, state: &mut Map<String, Value>) {
         state.remove(RESUME_AT_KEY);
@@ -102,7 +107,7 @@ pub struct ScanTurns {
 impl ScanTurns {
     /// The turns of `names` in a scan that goes on at the places `last` of the one before it.
     pub fn new(names: Vec<String>, model: Option<&ModelScanContext>, last: ScanPlaces) -> Self {
-        let scan_at = position_of(&names, last.scan.as_deref());
+        let scan_at = last.start_in(&names);
         let model_at = position_of(&names, last.model.as_deref().or(last.scan.as_deref()));
         Self {
             is_read: vec![false; names.len()],
