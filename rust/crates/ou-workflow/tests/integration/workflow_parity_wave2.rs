@@ -64,6 +64,7 @@ use ou_workflow::production_verify::{
     ServiceRequests,
 };
 use ou_workflow::run_as::grant_from_workflow_run_as;
+use ou_workflow::run_memory::RunMemory;
 use ou_workflow::scheduler::{
     WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
 };
@@ -681,6 +682,7 @@ async fn every_static_component_in_registry_is_implemented_by_live_backend() -> 
             integration_backend: Arc::clone(&backend) as Arc<dyn IntegrationBackend>,
             child_invoker: Arc::new(NoChild),
             logs: &mut logs,
+            memory: &RunMemory::default(),
         };
         let result = registry.execute(&desc.id, &JsObject::new(), &mut ctx).await;
         match result {

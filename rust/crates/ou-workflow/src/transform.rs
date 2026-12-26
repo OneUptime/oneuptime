@@ -21,8 +21,7 @@ use regex_automata::Input;
 use regex_syntax::hir::{Capture, Hir, HirKind};
 
 use crate::components::{
-    ComponentRunOutcome, MAX_MADE_MB, TRANSFORM_MAX_REGEX_INPUT_LEN,
-    TRANSFORM_MAX_REGEX_PATTERN_LEN,
+    ComponentRunOutcome, TRANSFORM_MAX_REGEX_INPUT_LEN, TRANSFORM_MAX_REGEX_PATTERN_LEN,
 };
 use crate::js;
 use crate::step_log::StepLog;
@@ -531,8 +530,12 @@ fn delimiter(value: Option<&JsValue>, default: &str) -> String {
 }
 
 /// Runs the Transform Data step.
-pub(crate) fn run_transform_data(args: &JsObject, logs: &mut StepLog) -> ComponentRunOutcome {
-    transform_data(args, logs, &TextRoom::of_megabytes(MAX_MADE_MB))
+pub(crate) fn run_transform_data(
+    args: &JsObject,
+    logs: &mut StepLog,
+    room: &TextRoom,
+) -> ComponentRunOutcome {
+    transform_data(args, logs, room)
         .unwrap_or_else(|too_long| failure("", format!("The result comes to {too_long}.")))
 }
 
@@ -617,7 +620,8 @@ mod tests {
     fn transform(args: Value) -> (String, Value, Vec<String>) {
         let mut logs = StepLog::default();
         let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
-        let outcome = run_transform_data(&args.into(), &mut logs);
+        let room = TextRoom::of_megabytes(1);
+        let outcome = run_transform_data(&args.into(), &mut logs, &room);
         (
             outcome.execute_port,
             outcome.return_values.into(),
