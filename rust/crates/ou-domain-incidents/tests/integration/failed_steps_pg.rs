@@ -3,14 +3,17 @@
 //! follow-up job does what was left: the project then holds what it holds after a create whose
 //! steps were all done, and the same job run once more adds nothing.
 
-use super::cut_creates_pg::{assert_none, differences, Acme, Create, Server, Trouble};
+use super::cut_creates_pg::{
+    assert_none, differences, service_telling, Acme, Create, Server, Trouble,
+};
 use super::quiet_alerts_pg::{on_a_deep_stack, worker_with, TestResult};
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::RecordingWorkflowEmitter;
 use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
 use ou_model_hooks::network_device_owners::DEVICE_WITH_OWNERS_UNREAD;
 use ou_workers::queues::QueueName;
 use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerRuntime};
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::AssertSqlSafe;
 use std::sync::Arc;
 
@@ -428,6 +431,54 @@ fn a_record_is_private_until_its_projects_privacy_rules_are_read() -> TestResult
             }
         }
         assert_none(&wrong);
+        Ok(())
+    })
+}
+
+/// The workflows that wait for a new record start for no private one. They are told of it again once
+/// the privacy rules are read, as the rules leave it.
+#[test]
+fn the_workflows_of_a_new_record_are_told_what_its_privacy_rules_make_of_it() -> TestResult {
+    on_a_deep_stack(|| async {
+        let Some(server) = Server::start().await? else {
+            return Ok(());
+        };
+        let workflows = Arc::new(RecordingWorkflowEmitter::default());
+        let service = service_telling(&server.pool, Some(workflows.clone()))?;
+        let failing = service_telling(&server.failing_pool, Some(workflows.clone()))?;
+        let queue = Arc::new(PgQueueBackend::new(server.pool.clone()));
+        let channels = Arc::clone(&server.channels);
+        let run_starter = RunStarterRelay::default();
+        let worker = worker_with(&server.pool, &service, queue, run_starter, |deps| {
+            deps.with_workspace_messaging(channels)
+        })
+        .await?;
+        for create in WITH_PRIVACY_RULES {
+            for has_rule in [true, false] {
+                let table = create.table();
+                let acme = Acme::seed(&server.pool, has_rule).await?;
+                let project = acme.project.to_string();
+                let were_private = || -> Vec<Option<bool>> {
+                    (workflows.events().iter())
+                        .filter(|event| event.tenant_id.as_ref() == Some(&project))
+                        .filter(|event| event.table_name == table && event.trigger == "on-create")
+                        .map(|event| event.data.get("isPrivate").and_then(Value::as_bool))
+                        .collect()
+                };
+                let rules = format!("{table}PrivacyRule");
+                server.hide(&rules).await?;
+                let descriptor = find_table(table).ok_or("no table")?;
+                failing
+                    .create_with(descriptor, create.in_project(&acme))
+                    .await?;
+                server.show(&rules).await?;
+                assert_eq!(were_private(), [Some(true)], "{create:?}, {has_rule}");
+                let ran = run_once(&server, &worker).await?;
+                assert!(ran.iter().all(|succeeded| *succeeded), "{create:?}");
+                let told = [Some(true), Some(has_rule)];
+                assert_eq!(were_private(), told, "{create:?}, {has_rule}");
+            }
+        }
         Ok(())
     })
 }

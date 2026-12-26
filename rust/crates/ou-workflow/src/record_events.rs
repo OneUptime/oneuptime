@@ -15,6 +15,9 @@
 //! `miscData.updatedFields`. It is queued as [`PgRunQueue`] queues it, on the queue the
 //! runner reads. Nothing here fails the write: what fails is logged.
 //!
+//! A new record's runs are known by the record: whoever goes on with its create, when its server
+//! stopped or could not start them for a moment, asks for the same ones again, and each starts once.
+//!
 //! Each update event reports only the columns whose stored values changed (including M2M
 //! list changes and `updatedCustomFields`), carries `isPartOfCreate` (so `-on-create-or-update`
 //! triggers skip updates made during the record's own create) and `heardOnlyWhereWatched`
@@ -27,14 +30,16 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_base_api::wire_response::encode_row_for_wire;
-use ou_db_pg::{find_table, WorkflowTriggerEmitter, WorkflowTriggerEvent, LAST_MODIFIED_COLUMNS};
+use ou_db_pg::{
+    find_table, DbError, WorkflowTriggerEmitter, WorkflowTriggerEvent, LAST_MODIFIED_COLUMNS,
+};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
 use crate::components::pascal_case_to_dashes;
 use crate::private_records::is_about_private_record;
-use crate::run_queue::{PgRunQueue, QueuedRun, RunQueueError, RunRequest};
+use crate::run_queue::{run_id_of, PgRunQueue, QueuedRun, RunQueueError, RunRequest};
 
 /// The runs of on-call policies, a test page's among them.
 const ON_CALL_RUNS: &str = "OnCallDutyPolicyExecutionLog";
@@ -89,6 +94,16 @@ impl WorkflowTriggerEmitter for PgWorkflowTriggerEmitter {
             );
         }
     }
+
+    async fn emit_create(&self, event: WorkflowTriggerEvent) -> Result<(), DbError> {
+        let runs = self.start(&event, true).await;
+        let runs = runs.map_err(|error| DbError::Database(error.to_string()))?;
+        let mut failures = runs.into_iter().filter_map(Result::err);
+        match failures.find(|error| !error.is_refusal()) {
+            Some(error) => Err(DbError::Database(error.to_string())),
+            None => Ok(()),
+        }
+    }
 }
 
 impl PgWorkflowTriggerEmitter {
@@ -102,6 +117,16 @@ impl PgWorkflowTriggerEmitter {
     pub async fn start_runs(
         &self,
         event: &WorkflowTriggerEvent,
+    ) -> Result<Vec<Result<QueuedRun, RunQueueError>>, sqlx::Error> {
+        self.start(event, false).await
+    }
+
+    /// [`Self::start_runs`], each workflow once for the event's record where `is_once`, however
+    /// often it is asked.
+    async fn start(
+        &self,
+        event: &WorkflowTriggerEvent,
+        is_once: bool,
     ) -> Result<Vec<Result<QueuedRun, RunQueueError>>, sqlx::Error> {
         let Some(table) = find_table(&event.table_name) else {
             return Ok(Vec::new());
@@ -161,7 +186,12 @@ impl PgWorkflowTriggerEmitter {
                 return_values,
             };
             let workflow_id = run.workflow_id.clone();
-            let queued = self.runs.add_workflow_to_queue(run).await;
+            let queued = if is_once {
+                let run_id = run_id_of(&[&event.trigger, &workflow_id, &event.record_id]);
+                self.runs.add_run_to_queue(&run_id, run).await
+            } else {
+                self.runs.add_workflow_to_queue(run).await
+            };
             if let Err(error) = &queued {
                 tracing::error!(%workflow_id, %error, "Could not start a workflow on a record's write");
             }

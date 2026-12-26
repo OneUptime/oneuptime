@@ -1,19 +1,29 @@
 //! The workflows that wait for what the server does itself (#17122), on the server as it is
 //! composed: its own workers move a page on, fire a burn rate rule and find a missed deadline,
-//! and each of them starts the workflow that listens for it.
+//! and each of them starts the workflow that listens for it. So does each new record, once, also
+//! where a server stopped while it created it (#18198).
 
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use chrono::{Duration, Utc};
+use ou_app::features::Composition;
 use ou_app::workers;
 use ou_db_ch::testing::fresh_clickhouse_tables;
+use ou_db_pg::{
+    find_table, DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
+    WorkflowTriggerEmitter, WorkflowTriggerEvent,
+};
 use ou_testkit::or_skip;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
-use crate::support::{composition, logged, Services, TestResult, LIMIT};
+use crate::support::{composition, logged, on_a_stack_of_its_own, Services, TestResult, LIMIT};
 
 /// What the evaluation of an SLO over a monitor's uptime writes.
 const SLO_TABLES: [&str; 3] = ["MetricItemV3", "SloHistory", "SpanItemV3"];
@@ -228,4 +238,216 @@ async fn a_writer_with_only_a_pool_starts_workflows_through_the_servers_service(
     assert_eq!(runs_of(&pool, workflow).await?, 1);
     comp.gate.begin_shutdown();
     Ok(())
+}
+
+/// What goes wrong where the workflows of a new record start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trouble {
+    None,
+    /// The server stops before they start.
+    StopBefore,
+    /// The server stops right after they started.
+    StopAfter,
+    /// They cannot be started for a moment.
+    Failure,
+}
+
+/// The server's emitter, with `trouble` where the workflows of a new record of `table` start.
+struct Troubled {
+    real: Arc<dyn WorkflowTriggerEmitter>,
+    table: &'static str,
+    trouble: Trouble,
+    stopped: Notify,
+}
+
+#[async_trait]
+impl WorkflowTriggerEmitter for Troubled {
+    async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
+        self.real.emit_workflow(event).await;
+    }
+
+    async fn emit_create(&self, event: WorkflowTriggerEvent) -> Result<(), DbError> {
+        if event.table_name != self.table || self.trouble == Trouble::None {
+            return self.real.emit_create(event).await;
+        }
+        match self.trouble {
+            Trouble::Failure => return Err(DbError::Database("no connection".to_string())),
+            Trouble::StopAfter => self.real.emit_create(event).await?,
+            Trouble::StopBefore | Trouble::None => {}
+        }
+        self.stopped.notify_one();
+        std::future::pending().await
+    }
+}
+
+/// Creates a record of `table` on another server than the one of `comp`, which has `trouble`.
+async fn create_in_trouble(
+    comp: &Composition,
+    (table, record): (&'static str, Map<String, Value>),
+    trouble: Trouble,
+) -> TestResult {
+    let emitter = Arc::new(Troubled {
+        real: comp.database.emitters().workflow,
+        table,
+        trouble,
+        stopped: Notify::new(),
+    });
+    let config = PgServiceConfig {
+        workflow_emitter: Some(emitter.clone()),
+        ..comp.database.config()
+    };
+    let executor = SqlxPgExecutor::new(comp.datastores.postgres.clone(), None);
+    let service = PgService::new(Arc::new(executor), config);
+    let table = find_table(table).ok_or("the record's table")?;
+    let root = InteractionProps::root();
+    let stops = matches!(trouble, Trouble::StopBefore | Trouble::StopAfter);
+    tokio::select! {
+        created = service.create(table, record, &root, Vec::new()) => {
+            created?;
+            assert!(!stops, "{trouble:?}: the create came to its end");
+        }
+        () = emitter.stopped.notified() => assert!(stops, "{trouble:?}"),
+    }
+    Ok(())
+}
+
+/// Waits until the server has done what the follow-up jobs of new records ask for, which are due
+/// at once, and every run has ended.
+async fn follow_up(pool: &PgPool) -> TestResult {
+    let done = tokio::time::timeout(LIMIT, async {
+        loop {
+            let left: i64 = sqlx::query_scalar(
+                r#"SELECT (SELECT COUNT(*) FROM "ou_jobs"
+                           WHERE "queue" = 'RecordCreatedFollowUp'
+                             AND "status" IN ('queued', 'running'))
+                        + (SELECT COUNT(*) FROM "WorkflowLog"
+                           WHERE "workflowStatus" IN ('Scheduled', 'Running'))"#,
+            )
+            .fetch_one(pool)
+            .await?;
+            if left == 0 {
+                return Ok::<(), sqlx::Error>(());
+            }
+            sqlx::query(
+                r#"UPDATE "ou_jobs" SET "available_at" = NOW()
+                   WHERE "queue" = 'RecordCreatedFollowUp' AND "status" = 'queued'
+                     AND "available_at" > NOW()"#,
+            )
+            .execute(pool)
+            .await?;
+            sqlx::query("SELECT pg_notify('ou_jobs_available', 'RecordCreatedFollowUp')")
+                .execute(pool)
+                .await?;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    });
+    (done.await).map_err(|_| "a new record's follow-up job or a run did not end")??;
+    Ok(())
+}
+
+/// The states a new record of each kind needs, and a severity of incidents and one of alerts,
+/// which have one id.
+async fn seed_states_and_severity(pool: &PgPool, project: Uuid) -> TestResult<Uuid> {
+    let severity = Uuid::new_v4();
+    execute(
+        pool,
+        format!(
+            r##"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order",
+                   "isCreatedState", "isAcknowledgedState", "isResolvedState")
+               VALUES (gen_random_uuid(), 1, '{project}', 'Identified', 'identified', '#dc2626', 1, true, false, false),
+                      (gen_random_uuid(), 1, '{project}', 'Acknowledged', 'acknowledged', '#eab308', 2, false, true, false),
+                      (gen_random_uuid(), 1, '{project}', 'Resolved', 'resolved', '#22c55e', 3, false, false, true);
+               INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order",
+                   "isCreatedState", "isAcknowledgedState", "isResolvedState")
+               VALUES (gen_random_uuid(), 1, '{project}', 'Identified', '#dc2626', 1, true, false, false),
+                      (gen_random_uuid(), 1, '{project}', 'Acknowledged', '#eab308', 2, false, true, false),
+                      (gen_random_uuid(), 1, '{project}', 'Resolved', '#22c55e', 3, false, false, true);
+               INSERT INTO "ScheduledMaintenanceState" ("_id", "version", "projectId", "name", "slug", "color", "order",
+                   "isScheduledState", "isOngoingState", "isEndedState", "isResolvedState")
+               VALUES (gen_random_uuid(), 1, '{project}', 'Scheduled', 'scheduled', '#3b82f6', 1, true, false, false, false),
+                      (gen_random_uuid(), 1, '{project}', 'Ongoing', 'ongoing', '#eab308', 2, false, true, false, false),
+                      (gen_random_uuid(), 1, '{project}', 'Ended', 'ended', '#22c55e', 3, false, false, true, false),
+                      (gen_random_uuid(), 1, '{project}', 'Completed', 'completed', '#22c55e', 4, false, false, false, true);
+               INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ('{severity}', 1, '{project}', 'Critical', 'critical', '#dc2626', 1);
+               INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ('{severity}', 1, '{project}', 'Critical', 'critical', '#dc2626', 1)"##
+        ),
+    )
+    .await?;
+    Ok(severity)
+}
+
+/// A new incident, alert, episode and maintenance event starts the workflow that listens for it
+/// once: when its create ends as usual, when its server stops before or right after the workflow
+/// started, and when it could not be started for a moment. The server that is left makes up for it.
+#[test]
+fn a_new_record_starts_its_workflow_once_whatever_its_create_meets() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        logged();
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let comp = composition(&services, &[]).await?;
+        let pool = comp.datastores.postgres.clone();
+        workers::ensure_queue(&pool).await?;
+        let project = seed_project(&pool).await?;
+        let severity = seed_states_and_severity(&pool, project).await?;
+        let jobs = workers::start(&comp).await?;
+        for (table, trigger, more) in [
+            (
+                "Incident",
+                "incident-on-create",
+                json!({ "incidentSeverityId": severity }),
+            ),
+            (
+                "Alert",
+                "alert-on-create",
+                json!({ "alertSeverityId": severity }),
+            ),
+            (
+                "IncidentEpisode",
+                "incident-episode-on-create",
+                json!({ "incidentSeverityId": severity }),
+            ),
+            (
+                "AlertEpisode",
+                "alert-episode-on-create",
+                json!({ "alertSeverityId": severity }),
+            ),
+            (
+                "ScheduledMaintenance",
+                "scheduled-maintenance-on-create",
+                json!({
+                    "startsAt": "2090-01-05T10:00:00.000Z",
+                    "endsAt": "2090-01-05T12:00:00.000Z",
+                }),
+            ),
+        ] {
+            let workflow = listen(&pool, project, trigger, &[]).await?;
+            for (created_before, trouble) in [
+                Trouble::None,
+                Trouble::StopBefore,
+                Trouble::StopAfter,
+                Trouble::Failure,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut record = more.as_object().cloned().unwrap_or_default();
+                record.insert("projectId".to_string(), json!(project));
+                record.insert("title".to_string(), json!(format!("Checkout {trouble:?}")));
+                create_in_trouble(&comp, (table, record), trouble).await?;
+                follow_up(&pool).await?;
+                assert_eq!(
+                    runs_of(&pool, workflow).await?,
+                    i64::try_from(created_before)? + 1,
+                    "{table}, {trouble:?}"
+                );
+            }
+        }
+        comp.gate.begin_shutdown();
+        let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+        Ok(())
+    })
 }
