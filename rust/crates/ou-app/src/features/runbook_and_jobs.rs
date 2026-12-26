@@ -453,7 +453,7 @@ impl AiBackedRunbookStepExecutor {
         );
         req.max_tokens = max_tokens;
         req.temperature = Some(temperature);
-        req.request_timeout_in_ms = Some(step.timeout_in_ms.max(10_000));
+        // No time of its own for a call of the model: it has what the step has left.
         req.enable_observability_toolbox = enable_toolbox;
         if enable_toolbox {
             req.max_tool_calls = Some(DEFAULT_AGENTIC_MAX_TOOL_CALLS);
@@ -1406,13 +1406,9 @@ mod tests {
         }
     }
 
-    /// Regression test for `A4-T6-11`: agentic observability toolbox loop executes multi-turn
-    /// read-only tools and cancellation probe halts execution cleanly.
-    #[tokio::test]
-    async fn ai_step_runs_observability_toolbox_loop_and_honors_cancellation_probe() {
-        let project_id = Uuid::new_v4();
-        let tool_call_reply = AiLogResponse {
-            content: String::new(),
+    /// A model's answer that asks for the project's incidents.
+    fn incidents_asked_for(project_id: Uuid) -> AiLogResponse {
+        AiLogResponse {
             tool_calls: Some(vec![ou_ai::llm::LLMToolCall {
                 id: "call_1".to_owned(),
                 name: "query_incidents".to_owned(),
@@ -1420,10 +1416,59 @@ mod tests {
                 arguments_parse_error: None,
             }]),
             stop_reason: Some(ou_ai::llm::StopReason::ToolUse),
-            reasoning: None,
-            llm_log_id: Uuid::new_v4(),
-            llm_log: LlmLogRecord::new(project_id, LlmLogStatus::Success),
+            ..text_reply(project_id, "")
+        }
+    }
+
+    /// A model may think for longer than a script runs: its answer is waited for as long as the
+    /// step has time left, with tools and without.
+    #[tokio::test]
+    async fn a_model_has_the_time_its_step_has_left() -> Result<(), Box<dyn std::error::Error>> {
+        let project_id = Uuid::new_v4();
+        let llm = Arc::new(ScriptedProjectLlm::with_replies(vec![
+            text_reply(project_id, "Restart it."),
+            incidents_asked_for(project_id),
+            text_reply(project_id, "Restart it."),
+        ]));
+        let exec = AiBackedRunbookStepExecutor::new(Arc::clone(&llm) as Arc<dyn ProjectLlm>)
+            .with_observability_override(Arc::new(StubObservabilityExecutor {
+                calls: Mutex::new(Vec::new()),
+            }));
+        let ctx = AiStepExecutionContext {
+            project_id,
+            runbook_id: Uuid::new_v4(),
+            execution_id: Uuid::new_v4(),
+            runbook_name: "Restart API",
+            incident_id: None,
+            alert_id: None,
+            scheduled_maintenance_id: None,
+            triggered_by_user_id: None,
+            previous_steps: &[],
         };
+        for with_tools in [false, true] {
+            let step =
+                ai_step(json!({ "prompt": "What now?", "enableObservabilityToolbox": with_tools }));
+            let done = exec
+                .execute_ai_step_with_context(&ctx, &step, &Map::new())
+                .await;
+            assert!(done.success, "{done:?}");
+        }
+        let asked = llm.requests.lock().map_err(|_| "a request panicked")?;
+        let minutes: Vec<Option<u64>> = asked
+            .iter()
+            .map(|request| request.request_timeout_in_ms.map(|ms| ms / 60_000))
+            .collect();
+        // Of the hour a step may take, all but what its end needs.
+        assert_eq!(minutes, [Some(59); 3]);
+        Ok(())
+    }
+
+    /// Regression test for `A4-T6-11`: agentic observability toolbox loop executes multi-turn
+    /// read-only tools and cancellation probe halts execution cleanly.
+    #[tokio::test]
+    async fn ai_step_runs_observability_toolbox_loop_and_honors_cancellation_probe() {
+        let project_id = Uuid::new_v4();
+        let tool_call_reply = incidents_asked_for(project_id);
         let final_reply = text_reply(
             project_id,
             "Confirmed active Critical incident: Payments DB pool saturated.",
