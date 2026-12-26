@@ -1,10 +1,10 @@
 //! Nobody who changes who is on call waits for a provider, and neither does a job that tells people
-//! of their shifts and of open incidents (#17663). The mail service here takes each
+//! of their shifts, missed deadlines and open incidents (#17663). The mail service here takes each
 //! message and never answers, and neither does the chat: everybody is told by push and by SMS all
 //! the same, at once.
 //!
-//! And who is on call now and whose shift begins soon is emailed at once, however many emails came
-//! before (#17032).
+//! And who is on call now, whose shift begins soon and which deadline was missed is emailed at once,
+//! however many emails came before (#17032).
 
 use crate::on_call_world::{
     run_sql, Kind, Level, OnCallWorld, Severity, TestResult, ADA, BOB, CAT, DAN, PROJECT,
@@ -21,13 +21,14 @@ use ou_domain_incidents::policy_runs::schedule_handoff::{
     EVENT_NO_LONGER_ON_CALL_ROSTER, EVENT_ON_CALL_ROSTER,
 };
 use ou_domain_incidents::policy_runs::shift_reminders::EVENT_BEFORE_SHIFT_STARTS;
+use ou_domain_incidents::sla_breach_notice::TELL_OWNERS_OF_BREACH_JOB;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::telephony_config::{record_or_defer_owner_email, EmailRollupDecision};
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
-use ou_workers::user_notifications::EVENT_INCIDENT_REMINDER;
+use ou_workers::user_notifications::{EVENT_INCIDENT_REMINDER, EVENT_INCIDENT_SLA_BREACHED};
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -47,6 +48,7 @@ const RULE_SCHEDULES: &str = "OnCallDutyPolicyEscalationRuleSchedule";
 const STARTED: &str = "On-Call Shift Started";
 const ENDED: &str = "On-Call Shift Ended";
 const BEGINS_SOON: &str = "On-call shift reminder";
+const MISSED: &str = "SLA breached: Incident #1";
 
 /// Long enough for a busy machine.
 const SOON: Duration = Duration::from_secs(20);
@@ -186,6 +188,45 @@ impl World {
         Ok(())
     }
 
+    /// Nobody acknowledges an incident of `owners` in time.
+    async fn acknowledged_too_late(&self, owners: &[Uuid]) -> TestResult {
+        let pool = &self.on_call.pool;
+        let critical = Kind::Incident.severity(Severity::Critical);
+        let rule = Uuid::new_v4();
+        let rules = format!(
+            r#"INSERT INTO "IncidentSlaRule"
+                   ("_id", "version", "projectId", "name", "order", "isEnabled", "responseTimeInMinutes", "resolutionTimeInMinutes")
+               VALUES ('{rule}', 1, '{PROJECT}', 'Critical SLA', 1, TRUE, 10, 60);
+               INSERT INTO "IncidentSlaRuleIncidentSeverity" ("incidentSlaRuleId", "incidentSeverityId")
+               VALUES ('{rule}', '{critical}');"#
+        );
+        run_sql(pool, rules).await?;
+        let opened = self.on_call.open(Kind::Incident, Severity::Critical, &[]);
+        let incident = at_once(opened).await?;
+        for owner in owners {
+            let owner = format!(
+                r#"INSERT INTO "IncidentOwnerUser" ("version", "projectId", "incidentId", "userId", "isOwnerNotified")
+                   VALUES (1, '{PROJECT}', '{incident}', '{owner}', TRUE)"#
+            );
+            run_sql(pool, owner).await?;
+        }
+        let too_late = r#"
+            UPDATE "IncidentSla" SET "slaStartedAt" = now() - interval '20 minutes',
+                "responseDeadline" = now() - interval '10 minutes',
+                "resolutionDeadline" = now() + interval '40 minutes'"#;
+        run_sql(pool, too_late.to_string()).await?;
+        self.run("IncidentSla:CheckSlaBreaches", json!({})).await?;
+        let notice: Value = sqlx::query_scalar(
+            r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' = $1 RETURNING "payload""#,
+        )
+        .bind(TELL_OWNERS_OF_BREACH_JOB)
+        .fetch_one(pool)
+        .await?;
+        let told = self.run(TELL_OWNERS_OF_BREACH_JOB, notice).await?;
+        assert_eq!(told, u64::try_from(owners.len())?);
+        Ok(())
+    }
+
     /// Everybody just had four emails about incidents and four about policies. A fifth of either
     /// is held back, to go out with others.
     async fn had_many_emails(&self) -> TestResult {
@@ -291,6 +332,7 @@ fn listening() -> String {
             EVENT_ON_CALL_ROSTER,
             EVENT_NO_LONGER_ON_CALL_ROSTER,
             EVENT_BEFORE_SHIFT_STARTS,
+            EVENT_INCIDENT_SLA_BREACHED,
             EVENT_INCIDENT_REMINDER,
         ] {
             let event = event.replace('\'', "''");
@@ -426,7 +468,7 @@ async fn a_schedule_is_put_on_a_rule_and_taken_off_without_waiting_for_a_provide
 }
 
 #[tokio::test]
-async fn reminders_wait_for_no_provider() -> TestResult {
+async fn reminders_and_missed_deadlines_wait_for_no_provider() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
     let pool = &world.on_call.pool;
 
@@ -443,15 +485,8 @@ async fn reminders_wait_for_no_provider() -> TestResult {
            VALUES (1, '{PROJECT}', 'Every half hour', 1, TRUE, 30, 'Resolved', 'OwnersAndWorkspaceChannels')"#
     );
     run_sql(pool, every_half_hour).await?;
-    let opened = world.on_call.open(Kind::Incident, Severity::Critical, &[]);
-    let incident = at_once(opened).await?;
-    for owner in [ADA, CAT] {
-        let owner = format!(
-            r#"INSERT INTO "IncidentOwnerUser" ("version", "projectId", "incidentId", "userId", "isOwnerNotified")
-               VALUES (1, '{PROJECT}', '{incident}', '{owner}', TRUE)"#
-        );
-        run_sql(pool, owner).await?;
-    }
+    world.acknowledged_too_late(&[ADA, CAT]).await?;
+    world.are_told(&[("ada", MISSED), ("cat", MISSED)]).await?;
 
     // It is still open, and its channels hear so too.
     let due = r#"UPDATE "Incident" SET "nextReminderNotificationAt" = now() - interval '1 minute'"#;
@@ -472,8 +507,8 @@ async fn reminders_wait_for_no_provider() -> TestResult {
     .await
 }
 
-/// Six schedules hand over at the same moment, and a shift begins soon: each is an email of its
-/// own, at once, and none of them waits for the others.
+/// Six schedules hand over at the same moment, a shift begins soon and a deadline was missed: each
+/// is an email of its own, at once, and none of them waits for the others.
 #[tokio::test]
 async fn what_cannot_wait_is_emailed_at_once_however_many_emails_came_before() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
@@ -492,6 +527,8 @@ async fn what_cannot_wait_is_emailed_at_once_however_many_emails_came_before() -
     // Ada is on call again tomorrow.
     world.reminded(&[ADA]).await?;
     world.are_told(&[("ada", BEGINS_SOON); 6]).await?;
+    world.acknowledged_too_late(&[ADA]).await?;
+    world.are_told(&[("ada", MISSED)]).await?;
 
     // Only the others are collected.
     let collected: Vec<String> = sqlx::query_scalar(
@@ -510,12 +547,13 @@ async fn what_cannot_wait_is_emailed_at_once_however_many_emails_came_before() -
         ("ada", "You are no longer on-call for", 6),
         ("bob", "You are now on-call for", 6),
         ("ada", "On-call in 23 hours", 6),
+        ("ada", "[SLA breached] Incident", 1),
     ] {
         let said = emails
             .iter()
             .filter(|(to, subject)| to == person && subject.starts_with(begins));
         assert_eq!(said.count(), count, "{person}: {begins}: {emails:?}");
     }
-    assert_eq!(emails.len(), 24);
+    assert_eq!(emails.len(), 25);
     Ok(())
 }
