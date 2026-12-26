@@ -459,6 +459,13 @@ impl From<ou_db_pg::DbError> for AiError {
                 Self::NotFound(m)
             }
             ou_db_pg::DbError::Conflict(m) => Self::Conflict(m),
+            ou_db_pg::DbError::TooManyRequestsWithRetryAfter {
+                message,
+                retry_after_secs,
+            } => Self::TooManyRequestsRetryAfter {
+                message,
+                retry_after_seconds: retry_after_secs,
+            },
             ou_db_pg::DbError::TooManyRequests(m) => Self::TooManyRequests(m),
             ou_db_pg::DbError::Database(m) => Self::Internal(m),
             ou_db_pg::DbError::Failed(m) => Self::Failed(m),

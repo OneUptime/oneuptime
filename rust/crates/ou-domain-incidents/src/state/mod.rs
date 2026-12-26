@@ -131,6 +131,7 @@ impl From<DbError> for DomainError {
             DbError::SsoRequired(m) => Self::SsoRequired(m),
             DbError::PaymentRequired(m) => Self::PaymentRequired(m),
             DbError::Conflict(m) => Self::Conflict(m),
+            DbError::TooManyRequestsWithRetryAfter { message: m, .. } => Self::TooManyRequests(m),
             DbError::TooManyRequests(m) => Self::TooManyRequests(m),
             DbError::ServiceUnavailable(m) => Self::ServiceUnavailable(m),
             DbError::QueryTimeout(m) => Self::QueryTimeout(m),
