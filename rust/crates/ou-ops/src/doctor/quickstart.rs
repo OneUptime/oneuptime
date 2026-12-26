@@ -8,7 +8,8 @@
 //! docker compose -f compose.quickstart.yml run --rm doctor
 //! ```
 //!
-//! Checks PostgreSQL, Valkey, ClickHouse, the app's `/status/ready`, and
+//! Checks PostgreSQL, ClickHouse, Valkey when `.env` names one, the app's
+//! `/status/ready`, and
 //! OneUptime's own `POST /api/admin/health/doctor` using the cluster key from
 //! `/run/oneuptime-secrets/ONEUPTIME_SECRET` (read-only volume written by
 //! `init-secrets`), plus the project's containers when the operator mounts the
@@ -84,8 +85,8 @@ impl Endpoint {
 pub struct Datastores {
     /// PostgreSQL endpoint.
     pub postgres: Endpoint,
-    /// Valkey endpoint.
-    pub valkey: Endpoint,
+    /// Valkey endpoint; none when OneUptime keeps its cache itself.
+    pub valkey: Option<Endpoint>,
     /// ClickHouse HTTP endpoint.
     pub clickhouse: Endpoint,
 }
@@ -142,8 +143,8 @@ pub struct HttpAnswer {
 pub struct DatastoreAnswers {
     /// PostgreSQL TCP probe outcome.
     pub postgres: Result<String, ProbeError>,
-    /// Valkey TCP `PING` probe outcome.
-    pub valkey: Result<String, ProbeError>,
+    /// Valkey TCP `PING` probe outcome; none where there is no Valkey to ask.
+    pub valkey: Option<Result<String, ProbeError>>,
     /// ClickHouse `GET /ping` probe outcome.
     pub clickhouse: Result<HttpAnswer, ProbeError>,
 }
@@ -203,17 +204,20 @@ pub fn secret_of(folder: &Path, name: &str) -> String {
 }
 
 /// The datastores where the app reaches them: by service name on the
-/// quickstart network, or where `.env` points them.
+/// quickstart network, or where `.env` points them. The app has a Valkey only
+/// when `.env` names one.
 pub fn datastores_of(env: &dyn Fn(&str) -> Option<String>) -> Datastores {
     Datastores {
         postgres: Endpoint {
             host: non_empty_env(env, "DATABASE_HOST").unwrap_or_else(|| "postgres".to_string()),
             port: port_of(env, "DATABASE_PORT", 5432),
         },
-        valkey: Endpoint {
-            host: non_empty_env(env, "VALKEY_HOST").unwrap_or_else(|| "valkey".to_string()),
-            port: port_of(env, "VALKEY_PORT", 6379),
-        },
+        valkey: non_empty_env(env, "VALKEY_HOST")
+            .or_else(|| non_empty_env(env, "REDIS_HOST"))
+            .map(|host| Endpoint {
+                host,
+                port: port_of(env, "VALKEY_PORT", 6379),
+            }),
         clickhouse: Endpoint {
             host: non_empty_env(env, "CLICKHOUSE_HOST").unwrap_or_else(|| "clickhouse".to_string()),
             port: port_of(env, "CLICKHOUSE_PORT", 8123),
@@ -299,23 +303,30 @@ pub fn datastore_findings_of(stores: &Datastores, answers: &DatastoreAnswers) ->
         )),
     }
 
-    match &answers.valkey {
-        Err(error) => findings.push(finding_with_component(
+    match stores.valkey.as_ref().zip(answers.valkey.as_ref()) {
+        None => findings.push(finding_with_component(
+            "valkey-not-used",
+            "valkey",
+            Level::Ok,
+            "OneUptime runs without Valkey and keeps its cache itself.",
+            None,
+        )),
+        Some((store, Err(error))) => findings.push(finding_with_component(
             "valkey",
             "valkey",
             Level::Fix,
             format!(
                 "Valkey does not answer at {} ({}), so nobody can sign in, and open pages no longer update by themselves.",
-                stores.valkey.where_at(),
-                reason_of(error, &stores.valkey.host, stores.valkey.port)
+                store.where_at(),
+                reason_of(error, &store.host, store.port)
             ),
-            Some(start_fix("valkey", &stores.valkey, "VALKEY_HOST")),
+            Some(start_fix("valkey", store, "VALKEY_HOST")),
         )),
-        Ok(_) => findings.push(finding_with_component(
+        Some((store, Ok(_))) => findings.push(finding_with_component(
             "valkey-ok",
             "valkey",
             Level::Ok,
-            format!("Valkey answers at {}.", stores.valkey.where_at()),
+            format!("Valkey answers at {}.", store.where_at()),
             None,
         )),
     }
@@ -1008,12 +1019,11 @@ pub async fn run(
             None,
             context.check_timeout
         ),
-        tcp_connect(
-            &stores.valkey.host,
-            stores.valkey.port,
-            Some(b"PING\r\n"),
-            context.check_timeout
-        ),
+        async {
+            let store = stores.valkey.as_ref()?;
+            let hello: Option<&[u8]> = Some(b"PING\r\n");
+            Some(tcp_connect(&store.host, store.port, hello, context.check_timeout).await)
+        },
         http_get(
             &stores.clickhouse.host,
             stores.clickhouse.port,

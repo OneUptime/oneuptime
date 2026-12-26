@@ -164,7 +164,7 @@ docker compose -f compose.quickstart.yml logs app | grep "Create the admin accou
 docker compose -f compose.quickstart.yml run --rm doctor
 ```
 
-PostgreSQL, Valkey, ClickHouse가 응답하는지와 앱이 준비되었는지 확인하고, `npm run doctor`처럼 OneUptime이 스스로 보는 것을 물어본 다음, 잘못된 것을 가장 심각한 것부터 각각의 해결 방법과 함께 나열하고, 이어서 어떤 제품이 꺼져 있는지처럼 문제는 아니지만 알아 둘 만한 것을 • 표시와 함께 나열합니다. ✗ 표시된 항목을 고쳐야 하면 `1`로 종료하며, `npm run doctor`처럼 `--json`과 `--quiet`를 받습니다. 컨테이너 자체는 보지 못하므로 `docker compose -f compose.quickstart.yml ps`로 확인하라고 알려 주는데, 그 실행에 Docker 소켓을 읽기 전용으로 넘겨주면 컨테이너도 확인합니다:
+PostgreSQL과 ClickHouse(`.env`에 Valkey가 지정되어 있으면 Valkey도)가 응답하는지와 앱이 준비되었는지 확인하고, `npm run doctor`처럼 OneUptime이 스스로 보는 것을 물어본 다음, 잘못된 것을 가장 심각한 것부터 각각의 해결 방법과 함께 나열하고, 이어서 어떤 제품이 꺼져 있는지처럼 문제는 아니지만 알아 둘 만한 것을 • 표시와 함께 나열합니다. ✗ 표시된 항목을 고쳐야 하면 `1`로 종료하며, `npm run doctor`처럼 `--json`과 `--quiet`를 받습니다. 컨테이너 자체는 보지 못하므로 `docker compose -f compose.quickstart.yml ps`로 확인하라고 알려 주는데, 그 실행에 Docker 소켓을 읽기 전용으로 넘겨주면 컨테이너도 확인합니다:
 
 ```bash
 docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.sock:/var/run/docker.sock:ro doctor
