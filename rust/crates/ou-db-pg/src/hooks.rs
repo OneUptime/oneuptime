@@ -383,6 +383,10 @@ impl StepsLeft {
 pub struct OnCreate {
     /// The create, as the hook leaves it: the create goes on with its data and props.
     pub create_by: CreateBy,
+    /// What the create answers instead of its record, which is kept: a hook that could not do all
+    /// that was asked for with the record says so here, and everything that follows the create is
+    /// done first.
+    pub shortfall: Option<DbError>,
     /// What the hook hands on to the create's later hooks.
     pub carry_forward: CarryForward,
     /// Rows of other tables to write in the transaction that writes the record, which
@@ -415,6 +419,7 @@ impl OnCreate {
     pub fn with_carry_forward(create_by: CreateBy, carry_forward: CarryForward) -> Self {
         Self {
             create_by,
+            shortfall: None,
             carry_forward,
             rows: Vec::new(),
             starts_workflows: true,
