@@ -6,7 +6,8 @@ use chrono::{DateTime, Duration, Utc};
 use ou_ai::read_widgets::{ReadWidget, Series};
 use ou_ai::setup_actions::words::{number as plain_number, text as said, Sentence};
 use ou_analytics_api::metric_baseline::{
-    coverage, hour_baseline, hour_of_week, HourBaseline, MetricOf, MIN_SAMPLES,
+    coverage, hour_baseline, hour_of_week, numbers_of, HourBaseline, MetricNumbers, MetricOf,
+    MIN_SAMPLES,
 };
 use ou_sandbox::js::value::number_to_js_string;
 use serde_json::{json, Map, Value};
@@ -86,6 +87,14 @@ fn metric_query(
     query
 }
 
+/// The minutes before `at` whose average is judged.
+fn judged_minutes(at: DateTime<Utc>) -> TimeRange {
+    TimeRange {
+        start: at - Duration::minutes(CURRENT_WINDOW_MINUTES),
+        end: at,
+    }
+}
+
 /// The metric's average in the minutes before `at`, as the caller reads it; none without data.
 async fn current_value(
     read: Reader<'_>,
@@ -93,10 +102,7 @@ async fn current_value(
     entity: Option<&str>,
     at: DateTime<Utc>,
 ) -> Result<Option<f64>, ToolError> {
-    let window = TimeRange {
-        start: at - Duration::minutes(CURRENT_WINDOW_MINUTES),
-        end: at,
-    };
+    let window = judged_minutes(at);
     let query = metric_query(metric, entity, window.start, window.end);
     let answer = aggregate(read, "Avg", &query, window, Value::Null).await?;
     let values: Vec<f64> = rows_of(&answer, "data")
@@ -111,6 +117,7 @@ async fn current_value(
 async fn expected_and_actual(
     read: Reader<'_>,
     of: MetricOf<'_>,
+    numbers: MetricNumbers,
     at: DateTime<Utc>,
     sigmas: f64,
     window_days: u32,
@@ -119,7 +126,7 @@ async fn expected_and_actual(
     let analytics = read.analytics()?;
     let hours = (0..=CHART_HOURS).map(|hours| start + Duration::hours(hours));
     let baselines = futures::future::try_join_all(
-        hours.map(|hour| hour_baseline(&analytics.client, of, hour, window_days)),
+        hours.map(|hour| hour_baseline(&analytics.client, of, numbers, hour, window_days)),
     )
     .await?;
     let bands: Vec<(DateTime<Utc>, (f64, f64))> = (0..=CHART_HOURS * 60 / CHART_MINUTES)
@@ -235,7 +242,24 @@ pub(super) async fn baseline_anomaly(
         }
         None => Sentence::of("Expected range of {{metric}} at {{at}}", values),
     };
-    let baseline = hour_baseline(&analytics.client, of, at, window_days).await?;
+    let judged = (judged_minutes(at).start, at);
+    let numbers = numbers_of(&analytics.client, of, judged, window_days).await?;
+    if numbers == MetricNumbers::RunningTotal {
+        let row: Row = vec![
+            ("verdict", json!("cannot judge \u{2014} the metric is a counter that only grows, so its total is always above what it was a week ago")),
+            ("detail", json!("Do NOT treat this as anomalous or as normal. Compare how much it grew instead: call query_metrics for this hour and for the same hour a week before.")),
+            ("metricName", json!(metric)),
+            ("entityId", json!(entity)),
+            ("evaluatedAt", json!(iso(at))),
+            ("hourOfWeek", json!(hour)),
+        ];
+        return Ok(ToolOutput::of(
+            serialize_rows(&[row], HIDE_ALL),
+            label,
+            target,
+        ));
+    }
+    let baseline = hour_baseline(&analytics.client, of, numbers, at, window_days).await?;
 
     // No baseline, or too short a one: it cannot judge, which is not the same as normal.
     let Some(baseline) = baseline.as_ref().filter(|baseline| baseline.is_reliable) else {
@@ -248,10 +272,14 @@ pub(super) async fn baseline_anomaly(
             None => "no baseline data".to_owned(),
         };
         let oldest = oldest.map_or_else(String::new, |day| format!(", oldest day {day}"));
+        let kept = match numbers {
+            MetricNumbers::Measurements => " A histogram is judged by its own data points, which are kept only as long as the project keeps metrics.",
+            _ => "",
+        };
         let row: Row = vec![
             ("verdict", json!("insufficient baseline data")),
             ("detail", json!(format!(
-                "The metric has {has} for this hour of week (needs two earlier weeks of it, and at least {MIN_SAMPLES} samples). Baseline coverage overall: {} total sample(s){oldest}. Do NOT treat this as \"not anomalous\" \u{2014} the baseline simply cannot judge yet.",
+                "The metric has {has} for this hour of week (needs two earlier weeks of it, and at least {MIN_SAMPLES} samples). Baseline coverage overall: {} total sample(s){oldest}. Do NOT treat this as \"not anomalous\" \u{2014} the baseline simply cannot judge yet.{kept}",
                 number_to_js_string(total)
             ))),
             ("metricName", json!(metric)),
@@ -303,7 +331,7 @@ pub(super) async fn baseline_anomaly(
         ("sensitivity", json!(sensitivity)),
     ];
     // The chart only shows what the verdict says: without it the verdict still stands.
-    let chart = expected_and_actual(read, of, at, sigmas, window_days)
+    let chart = expected_and_actual(read, of, numbers, at, sigmas, window_days)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(error = %error.message, "the chart of a metric's expected range was not read");

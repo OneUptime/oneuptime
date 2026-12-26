@@ -1,15 +1,21 @@
 //! What a metric is like at this hour of the week, learned from its earlier weeks
-//! (`MetricBaselineService`, `Utils/Monitor/MetricHourBaseline.ts`): its mean and spread, read from
-//! the hourly rollup `MetricBaselineHourly`, with how far its level moves from one week to the
-//! next added to the spread. What judges whether a value is normal for a metric at that time.
+//! (`MetricBaselineService`, `Utils/Monitor/MetricHourBaseline.ts`): its mean and spread, with how
+//! far its level moves from one week to the next added to the spread. What judges whether a value
+//! is normal for a metric at that time.
+//!
+//! A plain metric is read from the hourly rollup `MetricBaselineHourly`. Of a histogram that holds
+//! the sum of each point, which is on no scale of its average: one is read from its own points, a
+//! minute at a time, as the monitors read it.
 //!
 //! These are raw reads of a project, which no permission narrows: the caller of these functions
 //! holds whoever it reads for to what they may read ([`crate::AnalyticsApiState::read_scope_of`]).
 
-use chrono::{DateTime, Datelike, Days, NaiveDate, Timelike, Utc};
+use chrono::{DateTime, Datelike, Days, Duration, NaiveDate, Timelike, Utc};
 use ou_db_ch::{
-    ChParamType, ClickHouseClient, ClickHouseError, ParamOptions, QueryGuardrailTier,
-    QuerySettings, Statement,
+    distribution_aware_aggregation_expression, format_clickhouse_datetime64, measured_rows,
+    AggregationType, ChParamType, ClickHouseClient, ClickHouseError, MeasuredFigure,
+    MeasuredPoints, MeasuredSteps, ParamOptions, QueryGuardrailTier, QuerySettings, Statement,
+    DISTRIBUTION_POINT_TYPES, METRIC_ROW_HAS_RECORDED_VALUE_SQL,
 };
 use ou_model_hooks::metric_name::stored_metric_name;
 use serde_json::{Map, Value};
@@ -98,11 +104,72 @@ struct DayRow {
     max: f64,
 }
 
-/// `FROM MetricBaselineHourly` with the project, the metric and the entity it is of.
-fn push_source(stmt: &mut Statement, database: &str, of: MetricOf<'_>) {
+/// What the numbers of a metric are, which says what its average can be held against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetricNumbers {
+    /// Samples, as those of a gauge.
+    Samples,
+    /// Histograms or summaries: an average is that of what they measured.
+    Measurements,
+    /// A counter that only grows: its total is always above what it was a week ago.
+    RunningTotal,
+}
+
+/// What the numbers of a metric are, of which the time from `judged` until `at` is judged: those of
+/// its points in that time or, when there are none, of one in the `window_days` days before.
+pub async fn numbers_of(
+    client: &ClickHouseClient,
+    of: MetricOf<'_>,
+    (judged, at): (DateTime<Utc>, DateTime<Utc>),
+    window_days: u32,
+) -> Result<MetricNumbers, ClickHouseError> {
+    let window = Duration::days(i64::from(window_days.min(MAX_WINDOW_DAYS)));
+    for (from, most) in [(judged, ""), (at - window, " LIMIT 1")] {
+        let mut stmt = Statement::from_sql(format!(
+            "SELECT count() AS points, \
+             countIf(ifNull(metricPointType, '') IN ('{}')) AS measurements, \
+             countIf(ifNull(isMonotonic, false) \
+                 AND ifNull(aggregationTemporality, '') = 'Cumulative') AS totals \
+             FROM (SELECT metricPointType, isMonotonic, aggregationTemporality",
+            DISTRIBUTION_POINT_TYPES.join("', '")
+        ));
+        push_source(&mut stmt, client.database(), "MetricItemV3", of);
+        for (bound, time) in [(" AND time >= ", from), (" AND time <= ", at)] {
+            stmt.push_sql(bound);
+            stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(time));
+        }
+        stmt.push_sql(&format!("{most})"));
+        let rows = client
+            .query_statement_json_values(&stmt, &read_settings())
+            .await?;
+        let count = |of: &str| json_to_f64(rows.first().and_then(|row| row.get(of)));
+        if count("measurements") > 0.0 {
+            return Ok(MetricNumbers::Measurements);
+        }
+        if count("totals") > 0.0 {
+            return Ok(MetricNumbers::RunningTotal);
+        }
+        if count("points") > 0.0 {
+            break;
+        }
+    }
+    Ok(MetricNumbers::Samples)
+}
+
+fn read_settings() -> QuerySettings {
+    QuerySettings::interactive().with_tier(QueryGuardrailTier::Interactive)
+}
+
+/// `FROM` a table of metrics with the project, the metric and the entity it is of.
+fn push_source(stmt: &mut Statement, database: &str, table: &str, of: MetricOf<'_>) {
     stmt.push_sql(" FROM ");
     stmt.push_identifier(database);
-    stmt.push_sql(".MetricBaselineHourly WHERE projectId = ");
+    stmt.push_sql(&format!(".{table} WHERE "));
+    push_metric(stmt, of);
+}
+
+fn push_metric(stmt: &mut Statement, of: MetricOf<'_>) {
+    stmt.push_sql("projectId = ");
     stmt.push_param(ChParamType::String, of.project_id.to_owned());
     stmt.push_sql(" AND name = ");
     stmt.push_text_param(&stored_metric_name(of.metric), ParamOptions::plain());
@@ -112,9 +179,25 @@ fn push_source(stmt: &mut Statement, database: &str, of: MetricOf<'_>) {
     }
 }
 
-/// What `at`'s hour of the week was like for a metric in the `window_days` days before it
-/// (`getBaseline`); none when it has no sample of it.
+/// What `at`'s hour of the week was like for a metric of such `numbers` in the `window_days` days
+/// before it (`getBaseline`); none when it has no sample of it.
 pub async fn hour_baseline(
+    client: &ClickHouseClient,
+    of: MetricOf<'_>,
+    numbers: MetricNumbers,
+    at: DateTime<Utc>,
+    window_days: u32,
+) -> Result<Option<HourBaseline>, ClickHouseError> {
+    let window_days = window_days.min(MAX_WINDOW_DAYS);
+    if numbers == MetricNumbers::Measurements {
+        measured_hour(client, of, at, window_days).await
+    } else {
+        sampled_hour(client, of, at, window_days).await
+    }
+}
+
+/// The hour from the hourly rollup of the metric's samples.
+async fn sampled_hour(
     client: &ClickHouseClient,
     of: MetricOf<'_>,
     at: DateTime<Utc>,
@@ -122,7 +205,6 @@ pub async fn hour_baseline(
 ) -> Result<Option<HourBaseline>, ClickHouseError> {
     let hour = hour_of_week(at);
     let judged_day = at.date_naive();
-    let window_days = window_days.min(MAX_WINDOW_DAYS);
     let from = judged_day - Days::new(u64::from(window_days));
 
     let mut cell = Statement::from_sql(
@@ -130,7 +212,7 @@ pub async fn hour_baseline(
          stddevPopMerge(stddevState) AS stddev, quantileBFloat16Merge(0.5)(medianState) AS median, \
          quantileBFloat16Merge(0.95)(p95State) AS p95",
     );
-    push_source(&mut cell, client.database(), of);
+    push_source(&mut cell, client.database(), "MetricBaselineHourly", of);
     cell.push_sql(&format!(
         " AND hourOfWeek = {} AND day >= toDate('{from}') AND day < toDate('{judged_day}')",
         stored_hour(hour)
@@ -144,13 +226,13 @@ pub async fn hour_baseline(
         "SELECT toString(toDate(day)) AS rowDay, hourOfWeek, countMerge(sampleCountState) AS sampleCount, \
          avgMerge(meanState) AS mean, minMerge(minObsState) AS minObserved, maxMerge(maxObsState) AS maxObserved",
     );
-    push_source(&mut days, client.database(), of);
+    push_source(&mut days, client.database(), "MetricBaselineHourly", of);
     days.push_sql(&format!(
         " AND hourOfWeek IN ({}) AND day >= toDate('{from}') GROUP BY rowDay, hourOfWeek",
         hours.join(", ")
     ));
 
-    let settings = QuerySettings::interactive().with_tier(QueryGuardrailTier::Interactive);
+    let settings = read_settings();
     let (cell, days) = futures::try_join!(
         client.query_statement_json_values(&cell, &settings),
         client.query_statement_json_values(&days, &settings),
@@ -189,6 +271,110 @@ pub async fn hour_baseline(
     }))
 }
 
+/// The hour from the points of a histogram or a summary, each minute's average as one sample
+/// (`getDataPointRows`).
+async fn measured_hour(
+    client: &ClickHouseClient,
+    of: MetricOf<'_>,
+    at: DateTime<Utc>,
+    window_days: u32,
+) -> Result<Option<HourBaseline>, ClickHouseError> {
+    let hour = hour_of_week(at);
+    let judged_day = at.date_naive();
+    let statement = minutes_by_day(client.database(), of, at, window_days);
+    let rows = client
+        .query_statement_json_values(&statement, &read_settings())
+        .await?;
+    let mut days: Vec<DayRow> = Vec::new();
+    let mut earlier: Vec<f64> = Vec::new();
+    for row in &rows {
+        let day = row.get("rowDay").and_then(Value::as_str);
+        let day = day.and_then(|day| day.parse::<NaiveDate>().ok());
+        let averages = row.get("averages").and_then(Value::as_array);
+        let (Some(day), Some(averages)) = (day, averages) else {
+            continue;
+        };
+        let averages: Vec<f64> = averages.iter().map(|one| json_to_f64(Some(one))).collect();
+        let day = DayRow {
+            day,
+            hour_of_week: day.weekday().num_days_from_monday() * 24 + at.hour(),
+            sample_count: averages.len() as f64,
+            mean: mean_of(&averages),
+            min: averages.iter().copied().fold(f64::INFINITY, f64::min),
+            max: averages.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        };
+        if day.day < judged_day && day.hour_of_week == hour {
+            earlier.extend(averages);
+        }
+        days.push(day);
+    }
+    if earlier.is_empty() {
+        return Ok(None);
+    }
+    earlier.sort_by(f64::total_cmp);
+    let mean = mean_of(&earlier);
+    let squares: Vec<f64> = earlier.iter().map(|one| (one - mean).powi(2)).collect();
+    let quantile = |level: f64| {
+        let place = ((earlier.len() - 1) as f64 * level).round() as usize;
+        earlier.get(place).copied().unwrap_or(mean)
+    };
+    let spread = mean_of(&squares).sqrt();
+    let reading = read_hour(&days, hour, judged_day, spread, window_days);
+    Ok(Some(HourBaseline {
+        sample_count: earlier.len() as f64,
+        mean,
+        stddev: reading.stddev,
+        median: quantile(0.5),
+        p95: quantile(0.95),
+        is_reliable: reading.is_reliable,
+        left_flat_history: reading.left_flat_history,
+    }))
+}
+
+fn mean_of(values: &[f64]) -> f64 {
+    values.iter().sum::<f64>() / values.len() as f64
+}
+
+/// The average of what a metric measured in each minute of `at`'s hour and of the same hour of the
+/// `window_days` days before it, a row a day. Of a histogram that is sent as running totals that
+/// is what a minute has more than the one before it.
+fn minutes_by_day(
+    database: &str,
+    of: MetricOf<'_>,
+    at: DateTime<Utc>,
+    window_days: u32,
+) -> Statement {
+    let into_the_hour = Duration::seconds(at.timestamp().rem_euclid(3600))
+        + Duration::nanoseconds(i64::from(at.timestamp_subsec_nanos()));
+    let starts: Vec<DateTime<Utc>> = (0..=i64::from(window_days))
+        .map(|days| at - into_the_hour - Duration::days(days))
+        .collect();
+    let mut table = Statement::new();
+    table.push_identifier(database);
+    table.push_sql(".MetricItemV3");
+    let mut taken = Statement::from_sql(" AND ");
+    push_metric(&mut taken, of);
+    taken.push_sql(&format!(
+        " AND retentionDate >= now() AND {METRIC_ROW_HAS_RECORDED_VALUE_SQL}"
+    ));
+    let points = MeasuredPoints::of_each_day(table, &taken, &starts, Duration::hours(1));
+
+    let minute = "toDateTime64(toStartOfMinute(time, 'UTC'), 9, 'UTC')";
+    let average = distribution_aware_aggregation_expression(AggregationType::Avg, "value");
+    let mut statement = Statement::from_sql(format!(
+        "SELECT toString(toDate(minute)) AS rowDay, groupArray(average) AS averages \
+         FROM (SELECT {minute} AS minute, {average} AS average FROM "
+    ));
+    statement.append(&measured_rows(
+        &points,
+        MeasuredSteps::From(&Statement::from_sql(minute)),
+        MeasuredFigure::Average,
+        &[],
+    ));
+    statement.push_sql(" GROUP BY minute) WHERE isFinite(average) GROUP BY rowDay");
+    statement
+}
+
 /// How many samples a metric's baseline holds in all, and the oldest day of them (`getCoverage`).
 pub async fn coverage(
     client: &ClickHouseClient,
@@ -197,15 +383,12 @@ pub async fn coverage(
     let mut stmt = Statement::from_sql(
         "SELECT countMerge(sampleCountState) AS totalSamples, toString(toDate(min(day))) AS oldestDay",
     );
-    push_source(&mut stmt, client.database(), of);
+    push_source(&mut stmt, client.database(), "MetricBaselineHourly", of);
     stmt.push_sql(&format!(
         " AND day >= today() - INTERVAL {MAX_WINDOW_DAYS} DAY"
     ));
     let rows = client
-        .query_statement_json_values(
-            &stmt,
-            &QuerySettings::interactive().with_tier(QueryGuardrailTier::Interactive),
-        )
+        .query_statement_json_values(&stmt, &read_settings())
         .await?;
     let row = rows.first().and_then(Value::as_object);
     let total = json_to_f64(row.and_then(|row| row.get("totalSamples")));
