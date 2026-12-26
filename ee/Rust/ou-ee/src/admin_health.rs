@@ -23,7 +23,8 @@ use fred::interfaces::ClientLike;
 use fred::types::{ClusterHash, CustomCommand};
 use ou_cache::ValkeyCacheBackend;
 use ou_jobs::{
-    DeadLetter, JobError, PgJobQueue, QueueLivenessSnapshot, OVERDUE_SCHEDULED_JOB_AFTER,
+    queue_of, DeadLetter, JobError, PgJobQueue, QueueLivenessSnapshot, OVERDUE_SCHEDULED_JOB_AFTER,
+    QUEUE_OF_SQL,
 };
 use ou_workers::queues::ALL_QUEUES;
 use regex_automata::meta::Regex;
@@ -733,14 +734,14 @@ fn count_of(row: &PgRow, column: &str) -> u64 {
     u64::try_from(row.try_get::<i64, _>(column).unwrap_or(0)).unwrap_or(0)
 }
 
-/// Each of `queues`' counts; a queue with no jobs counts zero of each.
+/// Each of `queues`' counts, its parts' included; a queue with no jobs counts zero of each.
 pub async fn read_queue_counts(
     pool: &PgPool,
     queues: &[&str],
 ) -> Result<HashMap<String, QueueCounts>, sqlx::Error> {
     let names: Vec<String> = queues.iter().map(|name| (*name).to_string()).collect();
-    let job_rows = sqlx::query(
-        r#"SELECT "queue",
+    let job_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {QUEUE_OF_SQL} AS "of_queue",
                   COUNT(*) FILTER (WHERE "status" = 'queued' AND "available_at" <= NOW()) AS waiting,
                   COUNT(*) FILTER (WHERE "status" = 'running') AS active,
                   COUNT(*) FILTER (WHERE "status" = 'completed') AS completed,
@@ -751,18 +752,18 @@ pub async fn read_queue_counts(
                              OR starts_with(COALESCE("idempotency_key", ''), 'repeat:'))
                   ) AS scheduled
            FROM "ou_jobs"
-           WHERE "queue" = ANY($1::text[])
-           GROUP BY "queue""#,
-    )
+           WHERE {QUEUE_OF_SQL} = ANY($1::text[])
+           GROUP BY 1"#
+    )))
     .bind(&names)
     .fetch_all(pool)
     .await?;
-    let failed_rows = sqlx::query(
-        r#"SELECT "queue", COUNT(*) AS failed
+    let failed_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {QUEUE_OF_SQL} AS "of_queue", COUNT(*) AS failed
            FROM "ou_job_dead_letters"
-           WHERE "queue" = ANY($1::text[])
-           GROUP BY "queue""#,
-    )
+           WHERE {QUEUE_OF_SQL} = ANY($1::text[])
+           GROUP BY 1"#
+    )))
     .bind(&names)
     .fetch_all(pool)
     .await?;
@@ -772,7 +773,7 @@ pub async fn read_queue_counts(
         .collect();
     for row in &job_rows {
         let entry = counts
-            .entry(row.try_get::<String, _>("queue").unwrap_or_default())
+            .entry(row.try_get::<String, _>("of_queue").unwrap_or_default())
             .or_default();
         entry.waiting = count_of(row, "waiting");
         entry.active = count_of(row, "active");
@@ -782,7 +783,7 @@ pub async fn read_queue_counts(
     }
     for row in &failed_rows {
         counts
-            .entry(row.try_get::<String, _>("queue").unwrap_or_default())
+            .entry(row.try_get::<String, _>("of_queue").unwrap_or_default())
             .or_default()
             .failed = count_of(row, "failed");
     }
@@ -855,12 +856,12 @@ pub async fn read_recent_queue_failures(
     now: DateTime<Utc>,
 ) -> Result<HashMap<String, Value>, sqlx::Error> {
     let names: Vec<String> = queues.iter().map(|name| (*name).to_string()).collect();
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "queue", "payload", "last_error", "failed_at"
            FROM "ou_job_dead_letters"
-           WHERE "queue" = ANY($1::text[]) AND "failed_at" >= $2
-           ORDER BY "failed_at" DESC, "id" DESC"#,
-    )
+           WHERE {QUEUE_OF_SQL} = ANY($1::text[]) AND "failed_at" >= $2
+           ORDER BY "failed_at" DESC, "id" DESC"#
+    )))
     .bind(&names)
     .bind(now - ChronoDuration::hours(1))
     .fetch_all(pool)
@@ -874,7 +875,7 @@ pub async fn read_recent_queue_failures(
         let queue: String = row.try_get("queue").unwrap_or_default();
         let failed_at: DateTime<Utc> = row.try_get("failed_at").unwrap_or(now);
         let summary = summaries
-            .entry(queue.clone())
+            .entry(queue_of(&queue).to_string())
             .or_insert_with(no_recent_failures);
         let last_hour = summary["lastHour"].as_u64().unwrap_or(0) + 1;
         let last_fifteen = summary["lastFifteenMinutes"].as_u64().unwrap_or(0)

@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
+use ou_jobs::queue_of;
 use sqlx::PgPool;
 
 use crate::health_catalogue::{catalogue, finding, FindingBuilder, HealthFinding};
@@ -47,18 +48,6 @@ const WAITING_JOBS_SQL: &str = r#"SELECT "queue", COUNT(*) AS "waiting",
  WHERE "status" = 'queued'
    AND "available_at" <= $1
  GROUP BY "queue""#;
-
-/// The queue whose workers take the jobs that `ou_jobs` keeps under `name`.
-/// `MonitorIngest` waits in parts, one for each kind of report
-/// (`incoming-email`): a part's name begins with a small letter, a queue's
-/// with a capital one.
-pub fn queue_of(name: &str) -> &str {
-    if name.starts_with(|first: char| first.is_ascii_lowercase()) {
-        MONITOR_INGEST_QUEUE
-    } else {
-        name
-    }
-}
 
 /// The jobs of one queue that wait for a worker.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -908,14 +897,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn the_parts_of_monitor_ingest_are_that_queue() {
-        assert_eq!(queue_of("incoming-email"), "MonitorIngest");
-        assert_eq!(queue_of("MonitorIngest"), "MonitorIngest");
-        assert_eq!(queue_of("WorkerCritical"), "WorkerCritical");
-        assert_eq!(queue_of(""), "");
     }
 
     #[test]

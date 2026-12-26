@@ -205,6 +205,54 @@ async fn seed_queues(pool: &PgPool) -> TestResult {
     Ok(())
 }
 
+/// The workers of `MonitorIngest` take what probes, agents and emails report, which waits under
+/// names of its own.
+#[tokio::test]
+async fn background_queues_count_each_kind_of_report_with_its_queue() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
+           VALUES ('incoming-email', '{}', 'queued', NOW() - INTERVAL '1 minute'),
+                  ('probe-offline-report', '{}', 'queued', NOW() - INTERVAL '1 minute'),
+                  ('server-monitor-ingest', '{}', 'running', NOW()),
+                  ('MonitorIngest', '{}', 'queued', NOW() - INTERVAL '1 minute')"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ou_job_dead_letters"
+               ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at")
+           VALUES (1, 'incoming-email', '{"subject":"Down"}', 3, 'refused', NOW()),
+                  (2, 'MonitorIngest', '{"jobName":"Process"}', 3, 'refused', NOW() - INTERVAL '1 minute')"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let queues = queue_stats(&pool, Utc::now()).await;
+    assert_eq!(queues.len(), support_queue_names().len());
+    let ingest = queues
+        .iter()
+        .find(|queue| queue["name"] == "MonitorIngest")
+        .ok_or("MonitorIngest")?;
+    assert_eq!(ingest["waiting"], 3, "{ingest}");
+    assert_eq!(ingest["active"], 1, "{ingest}");
+    assert_eq!(ingest["failed"], 2, "{ingest}");
+    assert_eq!(ingest["recentFailures"]["lastHour"], 2, "{ingest}");
+    assert_eq!(
+        ingest["recentFailures"]["job"], "incoming-email",
+        "{ingest}"
+    );
+
+    let failed = failed_jobs_for_queue(&pool, "MonitorIngest").await?;
+    let names: Vec<&Value> = failed.iter().map(|job| &job["name"]).collect();
+    assert_eq!(names, ["incoming-email", "Process"]);
+    assert!(failed_jobs_for_queue(&pool, "Worker").await?.is_empty());
+    Ok(())
+}
+
 /// What a webhook's request failed for, its password in its words.
 #[derive(Debug)]
 struct Refused;
