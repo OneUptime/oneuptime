@@ -15,11 +15,6 @@ use sqlx::Row;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
-/// How often the server has an image that is written into an answer as a list of numbers: as the
-/// database gave it, as it was read from that, and as the text of the answer, where each byte takes
-/// up to four letters.
-const COPIES_AS_NUMBERS: usize = 6;
-
 struct MonitorStatusInfo {
     name: String,
     color: String,
@@ -772,7 +767,6 @@ impl PgPlatformStore {
         &self,
         status_page_id: &str,
         include_customizations: bool,
-        include_image_files: bool,
     ) -> StoreResult<Option<StatusPageMasterPageRecord>> {
         let Some(page_id) = id_of(status_page_id) else {
             return Ok(None);
@@ -888,15 +882,12 @@ impl PgPlatformStore {
         let favicon_file_uuid: Option<Uuid> = row.try_get("faviconFileId").map_err(failed)?;
 
         let images_by_id = self
-            .load_master_page_images(
-                [
-                    cover_image_file_uuid,
-                    logo_file_uuid,
-                    dark_theme_logo_file_uuid,
-                    favicon_file_uuid,
-                ],
-                include_image_files,
-            )
+            .load_master_page_images([
+                cover_image_file_uuid,
+                logo_file_uuid,
+                dark_theme_logo_file_uuid,
+                favicon_file_uuid,
+            ])
             .await?;
 
         let (sso_count, header_links, footer_links, forms) =
@@ -1025,75 +1016,34 @@ impl PgPlatformStore {
         }))
     }
 
+    /// Which of the page's image files there are, and whose each is.
     async fn load_master_page_images(
         &self,
         maybe_ids: [Option<Uuid>; 4],
-        include_image_files: bool,
     ) -> StoreResult<HashMap<Uuid, StatusPageMasterPageImage>> {
-        let mut file_uuids: Vec<Uuid> = Vec::new();
-        for uuid in maybe_ids.into_iter().flatten() {
-            if !file_uuids.contains(&uuid) {
-                file_uuids.push(uuid);
-            }
-        }
-        let mut images_by_id: HashMap<Uuid, StatusPageMasterPageImage> = HashMap::new();
+        let file_uuids: Vec<Uuid> = maybe_ids.into_iter().flatten().collect();
         if file_uuids.is_empty() {
-            return Ok(images_by_id);
+            return Ok(HashMap::new());
         }
-        if include_image_files {
-            self.hold_files(&file_uuids, COPIES_AS_NUMBERS).await?;
-            let file_rows = sqlx::query(
-                r#"SELECT "_id", "projectId", "name", "fileType", "file"
-                   FROM "File"
-                   WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
-            )
-            .bind(&file_uuids)
-            .fetch_all(self.pool())
-            .await
-            .map_err(failed)?;
-            for frow in &file_rows {
-                let fid: Uuid = frow.try_get("_id").map_err(failed)?;
-                let fproj: Option<Uuid> = frow.try_get("projectId").map_err(failed)?;
-                let fname: String = frow.try_get("name").map_err(failed)?;
-                let ftype: String = frow.try_get("fileType").map_err(failed)?;
-                let bytes: Vec<u8> = frow.try_get("file").map_err(failed)?;
-                images_by_id.insert(
-                    fid,
-                    StatusPageMasterPageImage {
-                        id: fid.to_string(),
-                        project_id: fproj.map(|u| u.to_string()),
-                        name: fname,
-                        file_type: ftype,
-                        bytes: Some(bytes),
-                    },
-                );
-            }
-        } else {
-            let file_rows = sqlx::query(
-                r#"SELECT "_id", "projectId"
-                   FROM "File"
-                   WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
-            )
-            .bind(&file_uuids)
-            .fetch_all(self.pool())
-            .await
-            .map_err(failed)?;
-            for frow in &file_rows {
-                let fid: Uuid = frow.try_get("_id").map_err(failed)?;
-                let fproj: Option<Uuid> = frow.try_get("projectId").map_err(failed)?;
-                images_by_id.insert(
-                    fid,
-                    StatusPageMasterPageImage {
-                        id: fid.to_string(),
-                        project_id: fproj.map(|u| u.to_string()),
-                        name: String::new(),
-                        file_type: String::new(),
-                        bytes: None,
-                    },
-                );
-            }
-        }
-        Ok(images_by_id)
+        let files: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT "_id", "projectId"
+               FROM "File"
+               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&file_uuids)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(files
+            .into_iter()
+            .map(|(id, project_id)| {
+                let image = StatusPageMasterPageImage {
+                    id: id.to_string(),
+                    project_id: project_id.map(|project_id| project_id.to_string()),
+                };
+                (id, image)
+            })
+            .collect())
     }
 
     async fn load_master_page_links_and_forms(

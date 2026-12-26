@@ -330,18 +330,15 @@ impl TwinStore {
                 }
                 None => None,
             };
-            let name = if maybe_img.name.is_empty() {
-                "asset.png"
-            } else {
-                maybe_img.name.as_str()
-            };
-            let file_type = if maybe_img.file_type.is_empty() {
-                "image/png"
-            } else {
-                maybe_img.file_type.as_str()
-            };
-            let bytes = maybe_img.bytes.as_deref().unwrap_or(b"PNG");
-            insert_file(pool, file_id, file_project, name, file_type, bytes).await?;
+            insert_file(
+                pool,
+                file_id,
+                file_project,
+                "asset.png",
+                "image/png",
+                b"PNG",
+            )
+            .await?;
         }
 
         let cover_id = record

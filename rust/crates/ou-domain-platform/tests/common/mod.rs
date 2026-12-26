@@ -570,15 +570,10 @@ impl PlatformStore for ScriptedStore {
         &self,
         status_page_id: &str,
         include_customizations: bool,
-        include_image_files: bool,
     ) -> StoreResult<Option<StatusPageMasterPageRecord>> {
         self.gate("get_status_page_master_page")?;
         self.inner
-            .get_status_page_master_page(
-                status_page_id,
-                include_customizations,
-                include_image_files,
-            )
+            .get_status_page_master_page(status_page_id, include_customizations)
             .await
     }
 

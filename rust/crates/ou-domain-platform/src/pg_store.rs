@@ -800,14 +800,9 @@ impl PlatformStore for PgPlatformStore {
         &self,
         status_page_id: &str,
         include_customizations: bool,
-        include_image_files: bool,
     ) -> StoreResult<Option<StatusPageMasterPageRecord>> {
-        self.pg_get_status_page_master_page(
-            status_page_id,
-            include_customizations,
-            include_image_files,
-        )
-        .await
+        self.pg_get_status_page_master_page(status_page_id, include_customizations)
+            .await
     }
 
     async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>> {

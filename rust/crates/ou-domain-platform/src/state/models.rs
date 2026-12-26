@@ -421,7 +421,8 @@ pub struct StatusPageMasterPageForm {
     pub require_sign_in: bool,
 }
 
-/// Ownership metadata (and optional bytes for `POST /master-page`) of a status page image.
+/// Whose file a status page's image is. The page's settings have no more of it than that
+/// (`PlatformStore::images_of` reads the image itself).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusPageMasterPageImage {
@@ -429,12 +430,6 @@ pub struct StatusPageMasterPageImage {
     pub id: String,
     /// Owning project UUID (used by `keepOwnStatusPageImages`, never serialized).
     pub project_id: Option<String>,
-    /// File name.
-    pub name: String,
-    /// File MIME type.
-    pub file_type: String,
-    /// Raw file bytes (populated only on `POST /master-page`).
-    pub bytes: Option<Vec<u8>>,
 }
 
 /// Complete settings row and related metadata read by `GET|POST /status-page/master-page/{id}`.
@@ -463,7 +458,7 @@ pub struct StatusPageMasterPageRecord {
     pub dark_theme_logo_file_id: Option<String>,
     /// Favicon file UUID.
     pub favicon_file_id: Option<String>,
-    /// Cover image file record (for ownership check and POST inlining).
+    /// Cover image file record (for the ownership check).
     pub cover_image_file: Option<StatusPageMasterPageImage>,
     /// Logo file record.
     pub logo_file: Option<StatusPageMasterPageImage>,
