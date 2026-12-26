@@ -43,6 +43,10 @@ use crate::workspace_user_groups::organization;
 
 use super::workspace_common::*;
 
+mod answer;
+mod form_origin;
+mod page;
+
 /// `POST /api/slack/events`
 pub(crate) async fn handle_slack_events(
     State(state): State<Arc<NotificationRouterState>>,
@@ -194,6 +198,7 @@ pub(crate) async fn handle_slack_events(
                                     person,
                                     &refusal.text(workspace),
                                     None,
+                                    None,
                                 )
                                 .await;
                         }
@@ -328,7 +333,6 @@ fn note_of_form(callback_id: &str) -> Option<(ChatRecordKind, &'static str)> {
 }
 
 const SUBMIT_NEW_INCIDENT: &str = "SubmitNewIncident";
-const SUBMIT_PAGE_SOMEONE: &str = "SubmitPageSomeone";
 
 /// Builds the Slack modal for `/oneuptime new|declare|incident [title]` (`A4-T3-17`).
 fn build_new_incident_modal(
@@ -402,74 +406,6 @@ fn build_new_incident_modal(
         "submit": { "type": "plain_text", "text": "Declare" },
         "close": { "type": "plain_text", "text": "Cancel" },
         "blocks": blocks
-    })
-}
-
-/// Builds the Slack modal for `/oneuptime page [policy] [message]` (`A4-T3-17`).
-fn build_page_someone_modal(
-    policies: &[(String, String)],
-    preselected_policy_id: Option<&str>,
-    initial_message: &str,
-    project_id: Uuid,
-) -> Value {
-    let options: Vec<Value> = policies
-        .iter()
-        .take(100)
-        .map(|(id, name)| {
-            json!({
-                "text": { "type": "plain_text", "text": name },
-                "value": id
-            })
-        })
-        .collect();
-    let mut policy_elem = json!({
-        "type": "static_select",
-        "action_id": "pageTargets",
-        "placeholder": { "type": "plain_text", "text": "Select an on-call duty policy" },
-        "options": options
-    });
-    if let Some(sel_id) = preselected_policy_id {
-        if let Some(opt) = options
-            .iter()
-            .find(|o| o.get("value").and_then(Value::as_str) == Some(sel_id))
-        {
-            if let Some(obj) = policy_elem.as_object_mut() {
-                obj.insert("initial_option".to_owned(), opt.clone());
-            }
-        }
-    }
-    let mut msg_elem = json!({
-        "type": "plain_text_input",
-        "action_id": "pageMessage",
-        "multiline": true,
-        "placeholder": { "type": "plain_text", "text": "Why are you paging on-call?" }
-    });
-    if !initial_message.trim().is_empty() {
-        if let Some(obj) = msg_elem.as_object_mut() {
-            obj.insert("initial_value".to_owned(), json!(initial_message.trim()));
-        }
-    }
-    json!({
-        "type": "modal",
-        "callback_id": SUBMIT_PAGE_SOMEONE,
-        "private_metadata": project_id.to_string(),
-        "title": { "type": "plain_text", "text": "Page someone" },
-        "submit": { "type": "plain_text", "text": "Page" },
-        "close": { "type": "plain_text", "text": "Cancel" },
-        "blocks": [
-            {
-                "type": "input",
-                "block_id": "pageTargets",
-                "label": { "type": "plain_text", "text": "On-Call Duty Policy" },
-                "element": policy_elem
-            },
-            {
-                "type": "input",
-                "block_id": "pageMessage",
-                "label": { "type": "plain_text", "text": "Message" },
-                "element": msg_elem
-            }
-        ]
     })
 }
 
@@ -589,114 +525,8 @@ async fn submit_new_incident_modal(
     }
 }
 
-async fn execute_page_on_call_policy(
-    service: &PgService,
-    member: &ChatMember,
-    policy_id: Uuid,
-    policy_name: &str,
-    message: &str,
-) -> Result<String, ChatRefusal> {
-    let mut data = Map::new();
-    data.insert(
-        "onCallDutyPolicyId".to_owned(),
-        json!(policy_id.to_string()),
-    );
-    data.insert(
-        "userNotificationEventType".to_owned(),
-        json!("AlertCreated"),
-    );
-    data.insert(
-        "triggeredByUserId".to_owned(),
-        json!(member.user_id.to_string()),
-    );
-    // `status` and `statusMessage` are `ServerOwned.Always` on `OnCallDutyPolicyExecutionLog`.
-    let mut server_set = Map::new();
-    server_set.insert("status".to_owned(), json!("Scheduled"));
-    server_set.insert(
-        "statusMessage".to_owned(),
-        json!(if message.trim().is_empty() {
-            format!("Paged on-call duty policy {policy_name} from Slack.")
-        } else {
-            message.trim().to_owned()
-        }),
-    );
-    create_as_member(
-        service,
-        member,
-        "OnCallDutyPolicyExecutionLog",
-        data,
-        server_set,
-        "page this on-call duty policy",
-    )
-    .await?;
-    Ok(format!("📟 Paging on-call duty policy *{policy_name}*."))
-}
-
-async fn submit_page_someone_modal(
-    state: &NotificationRouterState,
-    pool: &PgPool,
-    service: &PgService,
-    workspace: ChatWorkspace<'_>,
-    slack_user_id: &str,
-    payload: &Value,
-) -> Response {
-    let policy_id_str = payload
-        .pointer("/view/state/values/pageTargets/pageTargets/selected_option/value")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let policy_name = payload
-        .pointer("/view/state/values/pageTargets/pageTargets/selected_option/text/text")
-        .and_then(Value::as_str)
-        .unwrap_or("On-Call Policy");
-    let message = payload
-        .pointer("/view/state/values/pageMessage/pageMessage/value")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let Ok(policy_id) = Uuid::parse_str(policy_id_str) else {
-        return (
-            StatusCode::OK,
-            Json(json!({
-                "response_action": "errors",
-                "errors": { "pageTargets": "Please choose an on-call duty policy to page." }
-            })),
-        )
-            .into_response();
-    };
-    let member = match member_in_workspace(
-        pool,
-        state.auth_resolver.as_deref(),
-        workspace,
-        slack_user_id,
-    )
-    .await
-    {
-        Ok(m) => m,
-        Err(refusal) => {
-            return (
-                StatusCode::OK,
-                Json(json!({
-                    "response_action": "errors",
-                    "errors": { "pageTargets": refusal.text(workspace) }
-                })),
-            )
-                .into_response();
-        }
-    };
-    match execute_page_on_call_policy(service, &member, policy_id, policy_name, message).await {
-        Ok(_) => (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response(),
-        Err(refusal) => (
-            StatusCode::OK,
-            Json(json!({
-                "response_action": "errors",
-                "errors": { "pageTargets": refusal.text(workspace) }
-            })),
-        )
-            .into_response(),
-    }
-}
-
+/// The reason a public note is rejected for, sent: the form stays open while the reason is not
+/// one to send; else what came of it is answered where Reject was pressed.
 async fn submit_reject_public_note_modal(
     state: &NotificationRouterState,
     pool: &PgPool,
@@ -1169,16 +999,13 @@ pub(crate) async fn handle_slack_actions(
             )
             .await;
         }
-        if callback_id == Some(SUBMIT_PAGE_SOMEONE) {
-            return submit_page_someone_modal(
-                &state,
-                pool,
-                service,
-                workspace,
+        if callback_id == Some(page::SUBMIT_PAGE_SOMEONE) {
+            return page::submit_form(
+                Arc::clone(&state),
+                req_workspace.clone(),
                 slack_user_id,
                 &payload,
-            )
-            .await;
+            );
         }
         return note_form_submitted(&state, pool, service, workspace, slack_user_id, &payload)
             .await;
@@ -1317,41 +1144,6 @@ async fn upcoming_maintenance_of(service: &PgService, member: &ChatMember) -> St
     lines.join("\n")
 }
 
-/// The first on-call policy `member` may read whose name has `words` in it: `(id, name)`.
-async fn policy_named(
-    service: &PgService,
-    member: &ChatMember,
-    words: &str,
-) -> Option<(Uuid, String)> {
-    let mut query = Map::new();
-    query.insert(
-        "name".to_owned(),
-        json!({ "_type": "Search", "value": words }),
-    );
-    let mut select = Map::new();
-    select.insert("_id".to_owned(), Value::Bool(true));
-    select.insert("name".to_owned(), Value::Bool(true));
-    let mut sort = Map::new();
-    sort.insert("name".to_owned(), json!("ASC"));
-    find_readable(
-        service,
-        member,
-        "OnCallDutyPolicy",
-        query,
-        &select,
-        &sort,
-        1,
-    )
-    .await
-    .into_iter()
-    .next()
-    .and_then(|row| {
-        let id = text_of(&row, "_id").and_then(|s| Uuid::parse_str(&s).ok())?;
-        let name = text_of(&row, "name")?;
-        Some((id, name))
-    })
-}
-
 async fn readable_id_names(
     service: &PgService,
     member: &ChatMember,
@@ -1376,66 +1168,32 @@ pub(crate) async fn handle_slack_command(
     body: Bytes,
 ) -> Response {
     let form = parse_form_params(&body);
-    let command = form
-        .get("command")
-        .and_then(|v| v.first())
-        .map(String::as_str)
-        .unwrap_or("/oneuptime");
-    let raw_text = form
-        .get("text")
-        .and_then(|v| v.first())
-        .map(|s| s.trim())
-        .unwrap_or("");
-    let team_id = form
-        .get("team_id")
-        .and_then(|v| v.first())
-        .map(String::as_str)
-        .unwrap_or("");
-    let enterprise_id = form
-        .get("enterprise_id")
-        .and_then(|v| v.first())
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let is_enterprise_install = form
-        .get("is_enterprise_install")
-        .and_then(|v| v.first())
-        .is_some_and(|s| s == "true");
-    let req_workspace = SlackRequestWorkspace {
-        team_id: team_id.to_owned(),
-        enterprise_id,
-        is_enterprise_install,
+    // A field that is there and not blank.
+    let field = |name: &str| {
+        let value = form.get(name)?.first()?.trim();
+        (!value.is_empty()).then(|| value.to_owned())
     };
-    let slack_user_id = form
-        .get("user_id")
-        .and_then(|v| v.first())
-        .map(String::as_str)
-        .unwrap_or("");
-    let channel_id = form
-        .get("channel_id")
-        .and_then(|v| v.first())
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let response_url = form
-        .get("response_url")
-        .and_then(|v| v.first())
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let trigger_id = form
-        .get("trigger_id")
-        .and_then(|v| v.first())
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    let command = field("command").unwrap_or_else(|| "/oneuptime".to_owned());
+    let command = command.as_str();
+    let raw_text = field("text").unwrap_or_default();
+    let raw_text = raw_text.as_str();
+    let req_workspace = SlackRequestWorkspace {
+        team_id: field("team_id").unwrap_or_default(),
+        enterprise_id: field("enterprise_id"),
+        is_enterprise_install: field("is_enterprise_install").as_deref() == Some("true"),
+    };
+    let slack_user_id = field("user_id").unwrap_or_default();
+    let slack_user_id = slack_user_id.as_str();
+    let channel_id = field("channel_id");
+    let response_url = field("response_url");
+    let trigger_id = field("trigger_id");
 
     let mut parts = raw_text.split_whitespace();
     let sub = parts.next().unwrap_or("help").to_ascii_lowercase();
     let rest: String = parts.collect::<Vec<_>>().join(" ");
 
     let help_text = format!(
-        "*{command} commands:*\n• `{command} incident [title]` — list open incidents or view status\n• `{command} maintenance` — list scheduled maintenance events\n• `{command} oncall` — see who is currently on call\n• `{command} page <policy>` — page an on-call duty policy\n• `{command} ask <question>` — ask OneUptime about current incidents and alerts\n• `{command} help` — show this help"
+        "*{command} commands:*\n• `{command} incident [title]` — list open incidents or view status\n• `{command} maintenance` — list scheduled maintenance events\n• `{command} oncall` — see who is currently on call\n• `{command} page [who] [message]` — page people, a team or a schedule\n• `{command} ask <question>` — ask OneUptime about current incidents and alerts\n• `{command} help` — show this help"
     );
     let ephemeral = |text: String| {
         (
@@ -1508,42 +1266,18 @@ pub(crate) async fn handle_slack_command(
         "maintenance" => upcoming_maintenance_of(service, &member).await,
         "oncall" | "on-call" => summarize_for_member(service, &member).await,
         "page" => {
-            let matched = if !rest.is_empty() {
-                policy_named(service, &member, &rest).await
-            } else {
-                None
-            };
-            if let (Some(tid), Some(bot_token)) = (
-                trigger_id.as_deref(),
-                bot_token_of(&state, member.project_id, "Slack").await,
-            ) {
-                let policies =
-                    readable_id_names(service, &member, "OnCallDutyPolicy", "name").await;
-                if policies.is_empty() {
-                    "No on-call duty policies found in this project.".to_owned()
-                } else {
-                    let preselected = matched.as_ref().map(|(id, _)| id.to_string());
-                    let initial_msg = if matched.is_some() { "" } else { rest.as_str() };
-                    let view = build_page_someone_modal(
-                        &policies,
-                        preselected.as_deref(),
-                        initial_msg,
-                        member.project_id,
-                    );
-                    let slack = slack_client_for_state(&state);
-                    let _ = slack.views_open(&bot_token, tid, &view).await;
-                    "Opened Page someone dialog.".to_owned()
-                }
-            } else if rest.is_empty() {
-                format!("Usage: `{command} page <policy name>`")
-            } else if let Some((policy_id, name)) = matched {
-                match execute_page_on_call_policy(service, &member, policy_id, &name, "").await {
-                    Ok(msg) => msg,
-                    Err(refusal) => refusal.text(workspace),
-                }
-            } else {
-                format!("No on-call duty policy matched `{rest}`.")
-            }
+            return page::run_command(
+                Arc::clone(&state),
+                member,
+                page::PageCommand {
+                    text: raw_text.to_owned(),
+                    slack_user_id: slack_user_id.to_owned(),
+                    channel_id,
+                    channel_name: field("channel_name"),
+                    response_url,
+                    trigger_id,
+                },
+            );
         }
         "ask" => {
             if rest.trim().is_empty() {

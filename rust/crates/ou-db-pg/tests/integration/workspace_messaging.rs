@@ -6,12 +6,12 @@
 
 use async_trait::async_trait;
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, SloChanges, WorkspaceAccount,
-    WorkspaceChannelNameSource, WorkspaceChannelToSkip, WorkspaceChannelsCreated,
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention, WorkspaceMessage,
-    WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessagesOfMany, WorkspaceMessaging,
-    WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
-    WorkspaceType, WorkspaceUpdateKind,
+    ChannelMembersNotAdded, OnCallRunEnding, OnCallRunMessage, OnCallRunReader, PlaybookApproval,
+    SloChanges, WorkspaceAccount, WorkspaceChannelNameSource, WorkspaceChannelToSkip,
+    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention,
+    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessagesOfMany,
+    WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -22,6 +22,19 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const KINDS: &str = include_str!("../fixtures/node_workspace_kinds.json");
 const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
 const SLO: &str = "33333333-3333-4333-8333-333333333333";
+
+/// A run there is nothing to tell of.
+struct NothingToTell;
+
+#[async_trait]
+impl OnCallRunReader for NothingToTell {
+    async fn read_run(
+        &self,
+        _told_as: Option<&OnCallRunEnding>,
+    ) -> Result<Option<OnCallRunMessage>, String> {
+        Ok(None)
+    }
+}
 
 fn texts(value: &Value) -> Result<Vec<&str>, String> {
     value
@@ -176,8 +189,15 @@ impl WorkspaceMessaging for Recording {
         self.ask(format!("card {}", record.id));
     }
 
-    fn refresh_on_call_policy_run_message(&self, execution_log_id: &str) {
-        self.ask(format!("run {execution_log_id}"));
+    async fn draw_on_call_run(
+        &self,
+        project_id: &str,
+        run_id: &str,
+        reader: &dyn OnCallRunReader,
+    ) -> Result<(), String> {
+        let told = reader.read_run(None).await?;
+        self.ask(format!("run {run_id} of {project_id}: {}", told.is_some()));
+        Ok(())
     }
 
     async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
@@ -275,7 +295,9 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
     relay.archive_record_channels(&record, "Resolved.").await;
     relay.refresh_channel_topic(&record).await;
     relay.refresh_announcement_card(&record).await;
-    relay.refresh_on_call_policy_run_message("execution-log");
+    relay
+        .draw_on_call_run(PROJECT, "run-1", &NothingToTell)
+        .await?;
     let approval = PlaybookApproval {
         project_id: PROJECT.to_string(),
         run_id: "run-1".to_string(),
@@ -300,7 +322,7 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
             "archive incident-7 Resolved.",
             "topic incident-7",
             "card incident-7",
-            "run execution-log",
+            "run run-1 of 11111111-1111-4111-8111-111111111111: false",
             "approval run-1 3",
             "approvals 11111111-1111-4111-8111-111111111111 run-1",
         ]

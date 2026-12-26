@@ -75,6 +75,10 @@ pub trait RecordOnCallPolicyStarter: Send + Sync {
     /// Starts none of the policies of such an alert, and sees that its feed says so.
     async fn leave_paging_to_episode(&self, project_id: Uuid, alert_id: Uuid)
         -> Result<(), String>;
+
+    /// Draws the chat messages of the runs that page about a record: they come after the message
+    /// that says what the record is.
+    async fn draw_runs_of_record(&self, record_type: &str, record_id: Uuid) -> Result<(), String>;
 }
 
 /// Which monitors an auto import rule's devices have from the template the rule uses: a change

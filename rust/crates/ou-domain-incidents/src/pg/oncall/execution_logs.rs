@@ -95,6 +95,9 @@ impl PgOnCallStore {
     /// paging (`pagingStartsAt`), and the workflow whose step started it - written once, as
     /// the run is created (`onCreatePermitted`).
     ///
+    /// What whoever asked for a direct page wrote to the people it pages is written as the run is
+    /// created too (`pageMessage`).
+    ///
     /// The status it had is read in the same statement, so the record's feed hears once of a
     /// run that waited starting to page, and of how a run ended (`onUpdateSuccess`).
     ///
@@ -102,6 +105,7 @@ impl PgOnCallStore {
     pub(super) async fn upsert_execution_log_impl(
         &self,
         log: ExecutionLogRecord,
+        page_message: Option<&str>,
     ) -> Result<(), DomainError> {
         let is_test_page = log.is_test_page || log.record_kind == TriggeredRecordKind::TestPage;
         let triggered = triggered_by_column(log.record_kind).filter(|_| !is_test_page);
@@ -165,6 +169,12 @@ impl PgOnCallStore {
         } else {
             None
         };
+        // A test page's title is kept as its message: it has no record that has one.
+        let page_message = if is_test_page {
+            Some(log.trigger_title.as_str())
+        } else {
+            page_message
+        };
         let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id_to_write(&log.id)?)
             .bind(id_to_write(&log.project_id)?)
@@ -188,7 +198,7 @@ impl PgOnCallStore {
             .bind(log.acknowledged_at)
             .bind(log.created_at)
             .bind(test_page_record_kind)
-            .bind(is_test_page.then(|| fit(&log.trigger_title, 500)))
+            .bind(page_message.map(|message| fit(message, 500)))
             .bind(optional_id(Some(&log.record_id))?)
             .bind(optional_id(log.started_by_user_id.as_deref())?)
             .bind(log.walks_escalation)
@@ -213,6 +223,18 @@ impl PgOnCallStore {
             .try_get::<Option<String>, _>("status")
             .ok()
             .flatten();
+        if status_before.is_none() && !is_test_page && log.started_by_user_id.is_some() {
+            // Whoever asked for a page of people is who started its run, too: they are named
+            // to whom it pages.
+            sqlx::query(
+                r#"UPDATE "OnCallDutyPolicyExecutionLog" SET "triggeredByUserId" = "createdByUserId"
+                   WHERE "_id" = $1"#,
+            )
+            .bind(id_to_write(&log.id)?)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        }
         if status_before.is_none()
             && !is_test_page
             && !log.on_call_duty_policy_id.trim().is_empty()

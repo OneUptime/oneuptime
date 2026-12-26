@@ -144,9 +144,19 @@ pub struct SlackUploadOutcome {
     pub error: Option<String>,
 }
 
+/// What Slack tells others of one of its members.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SlackUserProfile {
+    /// The name others see: the one they chose to be shown, else their full name, else their
+    /// user name.
+    pub display_name: Option<String>,
+    /// Their email address, when the app may read it (`users:read.email`).
+    pub email: Option<String>,
+}
+
 /// Escapes `&`, `<` and `>` as Slack reads them in a message's top-level `text`,
 /// so a name such as `<!channel>` notifies nobody (Node `SlackUtil.escapeSlackText`).
-pub(super) fn escape_slack_text(text: &str) -> String {
+pub(crate) fn escape_slack_text(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -1400,15 +1410,35 @@ impl SlackClient {
         auth_token: &str,
         user_id: &str,
     ) -> Result<Option<String>, SlackError> {
+        let user = self.user_of(auth_token, user_id).await?;
+        Ok(first_text(&user, &["/name"]))
+    }
+
+    /// What Slack tells others of member `user_id`, via `users.info`
+    /// (`SlackUtil.getUserProfile`).
+    pub async fn users_info(
+        &self,
+        auth_token: &str,
+        user_id: &str,
+    ) -> Result<SlackUserProfile, SlackError> {
+        let user = self.user_of(auth_token, user_id).await?;
+        let names = [
+            "/profile/display_name",
+            "/profile/real_name",
+            "/real_name",
+            "/name",
+        ];
+        Ok(SlackUserProfile {
+            display_name: first_text(&user, &names),
+            email: first_text(&user, &["/profile/email"]),
+        })
+    }
+
+    async fn user_of(&self, auth_token: &str, user_id: &str) -> Result<Value, SlackError> {
         let url = format!("{}/users.info", self.api_base_url.trim_end_matches('/'));
         let form = vec![("user", user_id.trim().to_owned())];
         match self.post_form_api(&url, auth_token, &form).await {
-            Ok(body) => Ok(body
-                .pointer("/user/name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned)),
+            Ok(mut body) => Ok(body["user"].take()),
             Err(code) => Err(SlackError::Api {
                 code: code.clone(),
                 message: code,
@@ -1416,7 +1446,8 @@ impl SlackClient {
         }
     }
 
-    /// Posts an ephemeral message visible only to `user` in `channel`.
+    /// Posts an ephemeral message visible only to `user` in `channel`, in the thread `thread_ts`
+    /// when there is one.
     pub async fn chat_post_ephemeral(
         &self,
         auth_token: &str,
@@ -1424,6 +1455,7 @@ impl SlackClient {
         user: &str,
         text: &str,
         blocks: Option<&[Value]>,
+        thread_ts: Option<&str>,
     ) -> Result<Value, SlackError> {
         let mut payload = Map::new();
         payload.insert("channel".to_owned(), json!(channel));
@@ -1431,6 +1463,9 @@ impl SlackClient {
         payload.insert("text".to_owned(), json!(escape_slack_text(text)));
         if let Some(b) = blocks {
             payload.insert("blocks".to_owned(), json!(b));
+        }
+        if let Some(ts) = thread_ts {
+            payload.insert("thread_ts".to_owned(), json!(ts));
         }
         self.post_json_api("chat.postEphemeral", auth_token, &Value::Object(payload))
             .await
@@ -1471,8 +1506,27 @@ impl SlackClient {
                 message: resp.text().await.unwrap_or_default(),
             });
         }
+        // An address Slack takes no longer is told in the body of a 200.
+        let body: Value = resp.json().await.unwrap_or_default();
+        if body.get("ok") == Some(&Value::Bool(false)) {
+            let code = first_text(&body, &["/error"]).unwrap_or_default();
+            return Err(SlackError::Api {
+                message: code.clone(),
+                code,
+            });
+        }
         Ok(())
     }
+}
+
+/// The first of `pointers` that is a text and not blank, trimmed.
+fn first_text(json: &Value, pointers: &[&str]) -> Option<String> {
+    pointers
+        .iter()
+        .filter_map(|pointer| json.pointer(pointer)?.as_str())
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

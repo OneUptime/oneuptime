@@ -377,7 +377,7 @@ impl RecordChannels {
         let data = json!({ "userIds": named });
         if let Some(kept) = &kept {
             return self
-                .update_kept(project_id, connection, kept, &blocks, &data)
+                .update_kept(project_id, connection, kept, &blocks, None, &data)
                 .await;
         }
         let text = match names.split_last() {

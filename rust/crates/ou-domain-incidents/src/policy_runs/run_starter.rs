@@ -243,4 +243,8 @@ impl OnCallRunFeedTeller for RunTeller {
     async fn recover_waiting_run(&self, run_id: Uuid) {
         self.feed.recover_waiting_run(run_id).await;
     }
+
+    fn draw_run(&self, run_id: Uuid) {
+        self.feed.draw_run(run_id);
+    }
 }

@@ -13,7 +13,6 @@ use crate::paging_feed::effects::{
     feed_event_of_status, notifications_created, notifications_status_written, step_written,
 };
 use crate::paging_feed::PagingFeedDeps;
-use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -39,16 +38,6 @@ pub(super) fn register(
     let feed = Arc::new(FeedOfPages {
         pool: deps.postgres.clone(),
         dashboard_url: deps.dashboard_url.clone(),
-        run_messages: deps.postgres.clone().map(|pool| {
-            RunMessageRefresher::new(
-                pool,
-                RunMessageConfig {
-                    encryption_secret: deps.encryption_secret.clone(),
-                    previous_encryption_secret: deps.previous_encryption_secret.clone(),
-                    ..RunMessageConfig::default()
-                },
-            )
-        }),
         workspace_messaging: Arc::new(deps.workspace_messaging.clone()),
         cache: deps.cache.clone(),
     });
@@ -73,7 +62,6 @@ pub(super) fn register(
 struct FeedOfPages {
     pool: Option<PgPool>,
     dashboard_url: DashboardUrl,
-    run_messages: Option<RunMessageRefresher>,
     workspace_messaging: Arc<dyn WorkspaceMessaging>,
     cache: Option<Arc<dyn CacheBackend>>,
 }
@@ -83,7 +71,6 @@ impl std::fmt::Debug for FeedOfPages {
         f.debug_struct("FeedOfPages")
             .field("has_pool", &self.pool.is_some())
             .field("dashboard_url", &self.dashboard_url)
-            .field("has_run_messages", &self.run_messages.is_some())
             .field("has_cache", &self.cache.is_some())
             .finish()
     }
@@ -96,8 +83,7 @@ impl FeedOfPages {
             pool: self.pool.as_ref()?,
             service,
             dashboard_url: &self.dashboard_url,
-            run_messages: self.run_messages.as_ref(),
-            workspace_messaging: Some(self.workspace_messaging.as_ref()),
+            workspace_messaging: Some(&self.workspace_messaging),
             cache: self.cache.as_deref(),
         })
     }
