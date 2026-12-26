@@ -97,7 +97,7 @@ const catalogKeys: Array<[string]> = RESOURCE_FACET_CATALOG_KEYS.map(
 describe("Dashboard LogsViewer facet request", () => {
   test("imports the facet helpers from LogsFacetFilters", () => {
     expect(LOGS_VIEWER).toContain(
-      'import{LOGS_EXPLORER_FACET_KEYS,buildLogsFacetFiltersFromQuery,getLogsFacetChipDisplayKey,getLogsQueryValues}from"./LogsFacetFilters";',
+      'import{LOGS_EXPLORER_FACET_KEYS,buildLogsFacetFiltersFromQuery,buildLogsSearchTextFromQuery,getLogsFacetChipDisplayKey,getLogsQueryValues}from"./LogsFacetFilters";',
     );
   });
 

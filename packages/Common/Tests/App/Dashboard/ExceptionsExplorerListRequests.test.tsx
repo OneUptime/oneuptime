@@ -500,6 +500,30 @@ describe("a page load reads everything once (#4709)", () => {
     expect(splitPairCounts()).toBe(1);
   });
 
+  test("an attribute named constructor is filtered by like any other, typed and as a chip", async () => {
+    await openAt(
+      `?search=${encodeURIComponent(
+        "@constructor:Check*",
+      )}&filters=${encodeURIComponent(
+        JSON.stringify([
+          ["attributes.constructor", "Checkout"],
+          ["!attributes.constructor", "Check-in"],
+        ]),
+      )}`,
+    );
+
+    expect(fingerprintReads()).toHaveLength(1);
+    expect(
+      JSON.parse(JSON.stringify(fingerprintReads()[0]!.query["attributes"])),
+    ).toEqual({
+      constructor: [
+        { _type: "EqualTo", value: "Checkout" },
+        { _type: "Wildcard", value: ["Check*"] },
+        { _type: "NotEqual", value: "Check-in" },
+      ],
+    });
+  });
+
   test("an attribute chip waits for its fingerprints, then reads once with them, never the sentinel", async () => {
     fingerprintGate = defer();
 

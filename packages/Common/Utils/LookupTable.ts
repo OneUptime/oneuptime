@@ -74,6 +74,28 @@ export function writeOwnValue<T>(
 }
 
 /*
+ * Adds values to the list a record keeps under a key somebody typed - the
+ * chips of one attribute, the words typed for one field - and starts the
+ * list when the record does not hold the key itself. The usual
+ * `if (!record[key]) { record[key] = []; }` finds a function under
+ * "constructor", takes it for the list, and breaks at the push.
+ */
+export function addToOwnList<T>(
+  record: Record<string, Array<T>>,
+  key: string,
+  ...values: Array<T>
+): void {
+  const list: Array<T> | undefined = readOwnValue(record, key);
+
+  if (list) {
+    list.push(...values);
+    return;
+  }
+
+  writeOwnValue(record, key, [...values]);
+}
+
+/*
  * Copies every own key of each source onto `target`, in order, as
  * Object.assign does - "__proto__" included, as the target's own key.
  * Object.assign assigns each key, so it drops a "__proto__" key, and makes

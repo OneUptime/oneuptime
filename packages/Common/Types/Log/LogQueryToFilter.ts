@@ -9,6 +9,7 @@
  */
 
 import Search from "../BaseDatabase/Search";
+import { readOwnValue, writeOwnValue } from "../../Utils/LookupTable";
 import { normalizeLogSeverity } from "./LogSeverity";
 import {
   SearchToken,
@@ -201,12 +202,17 @@ export function queryStringToFilter(queryString: string): LogFilter {
       filter.attributes = {};
     }
 
-    filter.attributes[canonical.key] = joinAttributeConditions(
-      filter.attributes[canonical.key] as
-        | SearchQueryValue
-        | Array<SearchQueryValue>
-        | undefined,
-      compiled,
+    // Any name can be typed: only a condition the map holds itself is one.
+    writeOwnValue(
+      filter.attributes,
+      canonical.key,
+      joinAttributeConditions(
+        readOwnValue(filter.attributes, canonical.key) as
+          | SearchQueryValue
+          | Array<SearchQueryValue>
+          | undefined,
+        compiled,
+      ),
     );
   }
 

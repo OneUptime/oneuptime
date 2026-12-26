@@ -13,6 +13,11 @@
  */
 
 import { toLikePattern } from "Common/Types/BaseDatabase/WildcardPattern";
+import {
+  addToOwnList,
+  readOwnValue,
+  writeOwnValue,
+} from "Common/Utils/LookupTable";
 import escapeRegExp from "Common/Utils/RegExpEscape";
 import {
   SearchQueryValue,
@@ -335,7 +340,8 @@ type AssignAttributeFunction = (
  * Two filters on one key AND together rather than the second overwriting the
  * first: `@k:a* @k:*b` is "starts with a and ends with b". The analytics
  * compiler accepts an array of operators on a map sub-key and compiles each
- * one (joinAttributeConditions).
+ * one (joinAttributeConditions). Any name can be typed, so only a filter that
+ * the map holds itself is the first one.
  */
 const assignAttribute: AssignAttributeFunction = (
   target: MetricsAttributeFilters,
@@ -343,10 +349,10 @@ const assignAttribute: AssignAttributeFunction = (
   value: MetricsAttributeFilterValue,
 ): void => {
   const joined: MetricsAttributeFilterValue | undefined =
-    joinAttributeConditions(target[key], value);
+    joinAttributeConditions(readOwnValue(target, key), value);
 
   if (joined !== undefined) {
-    target[key] = joined;
+    writeOwnValue(target, key, joined);
   }
 };
 
@@ -485,15 +491,11 @@ export function mergeMetricsAttributeFilters(
       continue;
     }
 
-    const key: string = chip.facetKey.substring(ATTRIBUTE_FACET_PREFIX.length);
-    const existing: Array<string> | undefined = chipValuesByKey[key];
-
-    if (existing) {
-      existing.push(chip.value);
-      continue;
-    }
-
-    chipValuesByKey[key] = [chip.value];
+    addToOwnList(
+      chipValuesByKey,
+      chip.facetKey.substring(ATTRIBUTE_FACET_PREFIX.length),
+      chip.value,
+    );
   }
 
   for (const [key, values] of Object.entries(chipValuesByKey)) {

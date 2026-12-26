@@ -110,6 +110,7 @@ import {
   buildExceptionQueryScope,
 } from "../../Utils/ExceptionQueryScope";
 import TelemetryQueryTimeRange from "Common/Utils/Telemetry/TelemetryQueryTimeRange";
+import { addToOwnList, readOwnValue } from "Common/Utils/LookupTable";
 import {
   EXCEPTION_ERROR_CLASS_COLUMN,
   EXCEPTION_FIELD_ALIASES,
@@ -1324,10 +1325,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   const facetGroups: Record<string, Array<string>> = useMemo(() => {
     const groups: Record<string, Array<string>> = {};
     for (const filter of activeFilters) {
-      if (!groups[filter.facetKey]) {
-        groups[filter.facetKey] = [];
-      }
-      groups[filter.facetKey]!.push(filter.value);
+      addToOwnList(groups, filter.facetKey, filter.value);
     }
     return groups;
   }, [activeFilters]);
@@ -1346,11 +1344,8 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       values: Array<string>,
     ): void => {
       for (const value of values) {
-        if (!merged[column]) {
-          merged[column] = [];
-        }
-        if (!merged[column]!.includes(value)) {
-          merged[column]!.push(value);
+        if (!readOwnValue(merged, column)?.includes(value)) {
+          addToOwnList(merged, column, value);
         }
       }
     };
@@ -1516,11 +1511,15 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     const attributePredicates: Dictionary<Array<SearchQueryValue>> = {};
 
     for (const attributeKey of Object.keys(parsedSearch.attributePredicates)) {
-      attributePredicates[attributeKey] = (
-        parsedSearch.attributePredicates[attributeKey] || []
-      ).map((predicate: SearchValuePredicate): SearchQueryValue => {
-        return predicateToQueryValue(predicate);
-      });
+      addToOwnList(
+        attributePredicates,
+        attributeKey,
+        ...(parsedSearch.attributePredicates[attributeKey] || []).map(
+          (predicate: SearchValuePredicate): SearchQueryValue => {
+            return predicateToQueryValue(predicate);
+          },
+        ),
+      );
     }
 
     /*
@@ -1530,10 +1529,11 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     for (const [attributeKey, values] of Object.entries(
       exclusions.attributes,
     )) {
-      attributePredicates[attributeKey] = [
-        ...(attributePredicates[attributeKey] || []),
+      addToOwnList(
+        attributePredicates,
+        attributeKey,
         toExcludedExceptionValue(values),
-      ];
+      );
     }
 
     const columnPredicates: Dictionary<Array<SearchQueryValue>> = {

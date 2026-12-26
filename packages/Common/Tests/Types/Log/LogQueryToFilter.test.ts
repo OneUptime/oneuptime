@@ -4,6 +4,7 @@ import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import IsNull from "../../../Types/BaseDatabase/IsNull";
 import LessThan from "../../../Types/BaseDatabase/LessThan";
+import LessThanOrEqual from "../../../Types/BaseDatabase/LessThanOrEqual";
 import NotContains from "../../../Types/BaseDatabase/NotContains";
 import NotEqual from "../../../Types/BaseDatabase/NotEqual";
 import NotNull from "../../../Types/BaseDatabase/NotNull";
@@ -344,6 +345,25 @@ describe("queryStringToFilter - free text", () => {
       "https://example.com/x",
     );
   });
+});
+
+describe("queryStringToFilter - an attribute named like an object's own members", () => {
+  test.each(["constructor", "toString", "valueOf", "__proto__"])(
+    "@%s is one filter, and a second one stands beside it",
+    (name: string) => {
+      expect(
+        Object.entries(queryStringToFilter(`@${name}:Checkout`).attributes!),
+      ).toEqual([[name, "Checkout"]]);
+
+      expect(
+        Object.entries(
+          queryStringToFilter(`@${name}:>=500 @${name}:<=599`).attributes!,
+        ),
+      ).toEqual([
+        [name, [new GreaterThanOrEqual(500), new LessThanOrEqual(599)]],
+      ]);
+    },
+  );
 });
 
 describe("queryStringToFilter - combinations", () => {
