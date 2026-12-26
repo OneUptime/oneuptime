@@ -8,6 +8,7 @@ mod ai_readiness_live;
 mod ai_rules;
 mod ai_run_data_security_readers;
 mod ai_run_reads;
+mod ai_run_subject_readers;
 mod ask_ai;
 mod ask_ai_operational_actions_live;
 mod ask_ai_viewer_scoping_live;

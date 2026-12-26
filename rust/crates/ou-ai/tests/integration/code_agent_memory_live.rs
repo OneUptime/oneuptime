@@ -332,6 +332,90 @@ async fn a_project_that_narrows_nobody_tells_every_record_but_a_private_one() ->
     Ok(())
 }
 
+/// The fixes for an exception, for an AI insight and for the traces of a service: told of
+/// checkout's, and of payroll's, which a label sets apart from Ops, only where nobody reads
+/// services for a label. One for an exception that is gone is not told.
+#[tokio::test]
+async fn a_brief_tells_of_the_fixes_whose_subject_every_reader_may_read() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let id = |number: usize| format!("c0de5000-0000-4000-8000-{number:012x}");
+    let mut sql = r#"DELETE FROM "AIAgentTaskPullRequest";"#.to_string();
+    // Of each fix: its title, its kind, what it is for, and whether it is told in a project that
+    // limits nobody and in one that does.
+    let mut fixes = vec![(
+        "Look into an error that is gone".to_string(),
+        "FixException",
+        format!("'{}', NULL, NULL", id(0x700)),
+        [false, false],
+    )];
+    for (name, service, number) in [("checkout", CHECKOUT, 0x500), ("payroll", PAYROLL, 0x600)] {
+        let (exception, insight) = (id(number), id(number + 1));
+        sql.push_str(&format!(
+            r#"INSERT INTO "TelemetryException" ("_id", "projectId", "primaryEntityId", "fingerprint", "version")
+               VALUES ('{exception}', '{PROJECT}', '{service}', '{name}', 1);
+               INSERT INTO "AIInsight" ("_id", "projectId", "insightType", "status", "severity", "fingerprint", "title",
+                      "detailMarkdown", "resourceType", "resourceId", "firstSeenAt", "lastSeenAt", "version")
+               VALUES ('{insight}', '{PROJECT}', 'TraceSlowOperation', 'ActionRequired', 'High', '{name}', 'Slow',
+                      'Slow', 'Service', '{service}', now(), now(), 1);"#
+        ));
+        for (what, task_type, about) in [
+            (
+                "error",
+                "FixException",
+                format!("'{exception}', NULL, NULL"),
+            ),
+            (
+                "insight",
+                "FixPerformance",
+                format!("NULL, '{insight}', NULL"),
+            ),
+            (
+                "traces",
+                "ImproveTracing",
+                format!(r#"NULL, NULL, '{{"telemetryServiceId": "{service}"}}'::jsonb"#),
+            ),
+        ] {
+            let title = format!("Look into the {what} of {name}");
+            fixes.push((title, task_type, about, [true, service == CHECKOUT]));
+        }
+    }
+    for (nth, (title, task_type, about, _)) in fixes.iter().enumerate() {
+        let (run, number) = (id(0x800 + nth), 200 + nth);
+        sql.push_str(&format!(
+            r#"INSERT INTO "AIRun" ("_id", "projectId", "runType", "codeFixTaskType", "status", "codeRepositoryId",
+                      "version", "triggeredByTelemetryExceptionId", "triggeredByAiInsightId", "taskContext")
+               VALUES ('{run}', '{PROJECT}', 'CodeFix', '{task_type}', 'Completed', '{REPOSITORY}', 1, {about});
+               INSERT INTO "AIAgentTaskPullRequest" ("projectId", "aiRunId", "codeRepositoryId", "pullRequestNumber",
+                      "title", "pullRequestState", "productionStatus", "productionStatusAt", "version")
+               VALUES ('{PROJECT}', '{run}', '{REPOSITORY}', {number}, '{title}', 'closed', 'Verified', now(), 1);"#
+        ));
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await?;
+
+    for is_narrowed in [false, true] {
+        if is_narrowed {
+            narrow(&pool).await?;
+        }
+        for (title, _, _, is_told) in &fixes {
+            // A brief holds a few fixes: each is asked for by itself.
+            sqlx::query(
+                r#"UPDATE "AIAgentTaskPullRequest" SET "pullRequestState" =
+                     CASE WHEN "title" = $1 THEN 'merged' ELSE 'closed' END"#,
+            )
+            .bind(title)
+            .execute(&pool)
+            .await?;
+            let (brief, _) = brief_for(&pool, &[CHECKOUT.to_string()], None).await?;
+            let is_told = is_told[usize::from(is_narrowed)];
+            assert_eq!(brief.contains(title.as_str()), is_told, "{title}: {brief}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_service_is_found_by_its_name_and_one_set_apart_is_not() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

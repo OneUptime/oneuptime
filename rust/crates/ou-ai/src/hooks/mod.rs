@@ -5,15 +5,15 @@
 //!   says otherwise, a project has one default (`ProjectDefaultRow`), and only those who may
 //!   read a provider's API key change where it is sent (its Base URL).
 //! - `LlmObservabilityConnection`, once one is deleted: see `ai_tool_readers`.
-//! - `AIConversation`, `AIConversationMessage` and `AIRunEvent` (`pinQueryToRequestingUser`):
-//!   a person's AI conversations, and the events of their AI runs, are theirs alone - reads
-//!   (and a conversation's updates and deletes) are held to the person's own.
+//! - `AIConversation` and `AIConversationMessage` (`pinQueryToRequestingUser`): a person's AI
+//!   conversations are theirs alone - reads (and a conversation's updates and deletes) are held
+//!   to the person's own.
 //! - `ExternalMcpServer` (`ExternalMcpServerService`): see [`external_mcp_server`].
 //! - `ExternalMcpToolReadOnlyMark` (`ExternalMcpToolReadOnlyMarkService`): see
 //!   [`external_mcp_tool_read_only_mark`].
-//! - `AIRun` and `AIAgentTaskPullRequest` (`AIRunService`, `AIAgentTaskPullRequestService`):
-//!   who reads OneUptime AI's runs and the pull requests they opened, and what a run created
-//!   through the API carries; see [`ai_run`].
+//! - `AIRun`, `AIRunEvent` and `AIAgentTaskPullRequest` (`AIRunService`, `AIRunEventService`,
+//!   `AIAgentTaskPullRequestService`): who reads OneUptime AI's runs, their steps and the pull
+//!   requests they opened, and what a run created through the API carries; see [`ai_run`].
 //! - `LlmObservabilityConnection` (`LlmObservabilityConnectionService`): see
 //!   [`llm_connections`].
 //!
@@ -43,7 +43,7 @@ pub mod external_mcp_tool_read_only_mark;
 pub mod llm_connections;
 
 pub use ai_run::{
-    AiAgentTaskPullRequestHooks, AiRunHooks, AI_RUNS_ARE_PERSONAL_MESSAGE,
+    AiAgentTaskPullRequestHooks, AiRunEventHooks, AiRunHooks, AI_RUNS_ARE_PERSONAL_MESSAGE,
     PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE,
 };
 pub use external_mcp_server::ExternalMcpServerHooks;
@@ -183,9 +183,9 @@ impl ModelHooks for LlmProviderHooks {
     }
 }
 
-/// The hooks that keep a person's AI conversations, and their runs' events, theirs: reads, and
-/// with `pins_writes` updates and deletes, are held to the rows whose `user_column` is the
-/// caller (`pinQueryToRequestingUser`).
+/// The hooks that keep a person's AI conversations theirs: reads, and with `pins_writes` updates
+/// and deletes, are held to the rows whose `user_column` is the caller
+/// (`pinQueryToRequestingUser`).
 #[derive(Debug, Clone, Copy)]
 pub struct PersonalRecordHooks {
     /// The column that names the record's person.
@@ -317,15 +317,7 @@ fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 6] {
                 pins_writes: false,
             }),
         ),
-        // `AIRunEventService.onBeforeFind`: its updates and deletes are no one's but
-        // OneUptime's (the table permits none).
-        (
-            "AIRunEvent",
-            Arc::new(PersonalRecordHooks {
-                user_column: "userId",
-                pins_writes: false,
-            }),
-        ),
+        ("AIRunEvent", Arc::new(AiRunEventHooks)),
     ]
 }
 
