@@ -16,13 +16,16 @@ use crate::js::{self, JsonValue, View};
 use crate::types::{WorkflowError, WorkflowVariable, WorkflowVariableType};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Utc};
+use ou_config::js::is_line_terminator;
 use ou_config::js_json::{self, JsObject, JsValue};
-use ou_config::{TextRoom, TextTooLong};
+use ou_config::placeholders::{self, closing_braces, placeholders, Placeholder};
+use ou_config::{each_once, TextRoom, TextTooLong};
 use ou_db_pg::{unwrap_typed_wire_scalar, DbError, InteractionProps};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Debug};
 use std::time::{Duration, Instant};
 
@@ -276,7 +279,8 @@ impl TemplateEngine {
             return Ok(JsValue::String(template.to_string()));
         }
         // Asked of the template as written, before any loop is expanded.
-        let whole = find_first_placeholder(template)
+        let whole = placeholders(template)
+            .next()
             .filter(|first| first.text == js::js_trim(template))
             .and_then(|first| {
                 find_value(
@@ -833,27 +837,6 @@ fn is_json(text: &str) -> Result<bool, TextTooLong> {
 // Placeholders
 // ============================================================================
 
-/// One `{{...}}` of a template (`TemplatePlaceholder`).
-#[derive(Debug, Clone)]
-struct PlaceholderSpan<'a> {
-    start: usize,
-    end: usize,
-    text: &'a str,
-    inner: &'a str,
-}
-
-/// What JavaScript's `.` does not match: the four line terminators.
-fn is_line_terminator(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-}
-
-/// Where the line `from` is on ends: its line terminator, or the end.
-fn line_end(text: &str, from: usize) -> usize {
-    text[from..]
-        .find(is_line_terminator)
-        .map_or(text.len(), |at| from + at)
-}
-
 /// Whether text right after `{{` opens one of a loop's own tags:
 /// `#each`, `/each` or `@index` followed by a word boundary.
 fn is_loop_tag(after_braces: &str) -> bool {
@@ -871,19 +854,12 @@ fn is_loop_tag(after_braces: &str) -> bool {
 /// (`parseTemplateExpressions`, of kind `Reference`): every placeholder but a
 /// loop's own tags - `{{#each ...}}`, `{{/each}}`, `{{@index}}` and
 /// `{{this}}`, read from what is between the braces, trimmed.
-fn value_references(text: &str) -> Vec<&str> {
-    let mut references = Vec::new();
-    let mut from = 0;
-    while let Some(placeholder) = find_next_placeholder(text, from, false) {
-        let inner = js::js_trim(placeholder.inner);
-        let is_loop_tag =
-            inner.starts_with("#each") || matches!(inner, "/each" | "@index" | "this");
-        if !is_loop_tag {
-            references.push(placeholder.text);
-        }
-        from = placeholder.end;
-    }
-    references
+fn value_references(text: &str) -> impl Iterator<Item = &str> {
+    let is_reference =
+        |inner: &str| !inner.starts_with("#each") && !matches!(inner, "/each" | "@index" | "this");
+    placeholders(text)
+        .filter(move |placeholder| is_reference(js::js_trim(placeholder.inner)))
+        .map(|placeholder| placeholder.text)
 }
 
 /// A setting's value as text to look for `{{...}}` in (`getTextForReferenceCheck`): text
@@ -910,50 +886,56 @@ pub fn unresolved_references(before: &Value, after: &JsValue) -> Vec<String> {
     ) else {
         return Vec::new();
     };
-    let mut unresolved: Vec<String> = Vec::new();
-    for reference in value_references(&before) {
-        if after.contains(reference) && !unresolved.iter().any(|seen| seen == reference) {
-            unresolved.push(reference.to_string());
+    let references = each_once(value_references(&before));
+    let asked: HashSet<&str> = references.iter().copied().collect();
+    let left = left_as_written(&after, &asked);
+    let unresolved = references.iter().filter(|text| left.contains(*text));
+    unresolved.map(|text| (*text).to_string()).collect()
+}
+
+/// Which of `references` stand in `text`. A value filled in may leave braces open before one, so
+/// each `}}` is read with any of the last few `{{` before it.
+fn left_as_written<'a>(text: &'a str, references: &HashSet<&str>) -> HashSet<&'a str> {
+    const OPENINGS: usize = 8;
+    let mut left = HashSet::new();
+    for line in text.split(is_line_terminator) {
+        let mut from = 0;
+        for (close, braces) in line.match_indices("}}") {
+            let end = close + braces.len();
+            let is_opening = |at: &usize| line.as_bytes()[*at..].starts_with(b"{{");
+            let openings = (from..close).rev().filter(is_opening).take(OPENINGS);
+            let candidates = openings.map(|at| &line[at..end]);
+            left.extend(candidates.filter(|text| references.contains(text)));
+            from = end;
         }
     }
-    unresolved
+    left
 }
 
-fn find_first_placeholder(text: &str) -> Option<PlaceholderSpan<'_>> {
-    find_next_placeholder(text, 0, false)
-}
-
-/// The next placeholder from `from`, as `/{{(.*?)}}|{{.*/g` finds them
-/// (`findTemplatePlaceholders`): `{{`, the fewest characters other than a
-/// line terminator, then `}}`. A `{{` with no `}}` after it on its line
-/// takes the rest of the line with it, unread. With `skip_loop_tags` a
-/// `{{` that opens `#each`, `/each` or `@index` is passed over, as
+/// The next of [`placeholders`] from `from`. With `skip_loop_tags` a `{{`
+/// that opens `#each`, `/each` or `@index` is passed over, as Node's
 /// `LOOP_VARIABLE_OR_REST_OF_LINE` passes over them.
-fn find_next_placeholder(
-    text: &str,
-    from: usize,
-    skip_loop_tags: bool,
-) -> Option<PlaceholderSpan<'_>> {
+fn find_next_placeholder(text: &str, from: usize, skip_loop_tags: bool) -> Option<Placeholder<'_>> {
     let mut cursor = from;
     loop {
-        let open = cursor + text[cursor..].find("{{")?;
-        let inner_start = open + 2;
+        let start = cursor + text[cursor..].find("{{")?;
+        let inner_start = start + 2;
         if skip_loop_tags && is_loop_tag(&text[inner_start..]) {
-            cursor = open + 1;
+            cursor = start + 1;
             continue;
         }
-        let line_end = line_end(text, inner_start);
-        let Some(close) = text[inner_start..line_end].find("}}") else {
-            cursor = line_end;
-            continue;
-        };
-        let end = inner_start + close + 2;
-        return Some(PlaceholderSpan {
-            start: open,
-            end,
-            text: &text[open..end],
-            inner: &text[inner_start..inner_start + close],
-        });
+        match closing_braces(text, inner_start) {
+            Ok(close) => {
+                let end = close + 2;
+                return Some(Placeholder {
+                    start,
+                    end,
+                    text: &text[start..end],
+                    inner: &text[inner_start..close],
+                });
+            }
+            Err(line_end) => cursor = line_end,
+        }
     }
 }
 
@@ -962,7 +944,7 @@ fn find_next_placeholder(
 /// then the fewest characters other than a line terminator up to `}}`. One
 /// with no `}}` on its line takes the rest of the line with it, unread, up
 /// to a `{{#each` left open at the end of a line.
-fn find_each_opening(text: &str, from: usize) -> Option<PlaceholderSpan<'_>> {
+fn find_each_opening(text: &str, from: usize) -> Option<Placeholder<'_>> {
     const OPENING: &str = "{{#each";
     let mut cursor = from;
     loop {
@@ -976,17 +958,16 @@ fn find_each_opening(text: &str, from: usize) -> Option<PlaceholderSpan<'_>> {
             continue;
         }
         let path_start = after_tag + whitespace;
-        let line_end = line_end(text, path_start);
-        let Some(close) = text[path_start..line_end].find("}}") else {
+        let Ok(close) = closing_braces(text, path_start) else {
             cursor = skip_rest_of_each_line(text, path_start);
             continue;
         };
-        let end = path_start + close + 2;
-        return Some(PlaceholderSpan {
+        let end = close + 2;
+        return Some(Placeholder {
             start,
             end,
             text: &text[start..end],
-            inner: &text[path_start..path_start + close],
+            inner: &text[path_start..close],
         });
     }
 }
@@ -1119,50 +1100,7 @@ fn deep_find_step<'a>(
     }
     match read_own(record, key) {
         Some(found) => Some((found, index + 1)),
-        None => find_dotted_key(record, segments, index),
-    }
-}
-
-/// `findDottedKey`: a key of the object at hand with dots of its own that
-/// the segments from `start` spell out; the key taking the fewest segments
-/// wins.
-fn find_dotted_key<'a>(
-    record: Record<'_, 'a>,
-    segments: &[&str],
-    start: usize,
-) -> Option<(Found<'a>, usize)> {
-    let mut best: Option<(String, usize)> = None;
-    for key in object_keys(record) {
-        let parts: Vec<&str> = key.split('.').collect();
-        let end = start + parts.len();
-        if parts.len() > 1
-            && end <= segments.len()
-            && best.as_ref().is_none_or(|(_, best_end)| end < *best_end)
-            && parts
-                .iter()
-                .zip(&segments[start..])
-                .all(|(part, segment)| part == segment)
-        {
-            best = Some((key, end));
-        }
-    }
-    let (key, end) = best?;
-    Some((read_own(record, &key)?, end))
-}
-
-/// `Object.keys` of an object; none for anything else. A list spread into
-/// the scope of an `{{#each}}` path adds only indexes, never a key with a dot.
-fn object_keys(record: Record<'_, '_>) -> Vec<String> {
-    match record {
-        Record::Map(object) | Record::Data(JsValue::Object(object)) => object.keys(),
-        Record::Spread(layers) => layers
-            .iter()
-            .flat_map(|layer| match layer {
-                Layer::Object(object) => object.keys(),
-                Layer::List(_) => Vec::new(),
-            })
-            .collect(),
-        Record::Data(_) | Record::Made(_) => Vec::new(),
+        None => placeholders::find_dotted_key(segments, index, |key| read_own(record, key)),
     }
 }
 
@@ -1308,7 +1246,7 @@ fn canonical_index(key: &str) -> Option<usize> {
 // ============================================================================
 
 /// Scope of a referenced workflow variable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VariableScopeRef {
     /// `local.variables.<name>`
     Local,
@@ -1327,7 +1265,7 @@ impl VariableScopeRef {
 }
 
 /// Extracted reference to a workflow variable inside step arguments.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WorkflowVariableReference {
     /// Local or global scope.
     pub scope: VariableScopeRef,
@@ -1348,18 +1286,7 @@ pub fn extract_referenced_variables(value: &Value) -> Vec<WorkflowVariableRefere
         Value::Array(_) | Value::Object(_) => js::json_stringify(value),
         _ => return Vec::new(),
     };
-    let mut references: Vec<WorkflowVariableReference> = Vec::new();
-    let mut position = 0;
-    while let Some(placeholder) = find_next_placeholder(&text, position, false) {
-        position = placeholder.end;
-        let Some(reference) = variable_reference(js::js_trim(placeholder.inner)) else {
-            continue;
-        };
-        if !references.contains(&reference) {
-            references.push(reference);
-        }
-    }
-    references
+    each_once(placeholders(&text).filter_map(|found| variable_reference(js::js_trim(found.inner))))
 }
 
 /// Whether a schedule names the variable `name` of `scope` (`local` or `global`)
@@ -1367,14 +1294,7 @@ pub fn extract_referenced_variables(value: &Value) -> Vec<WorkflowVariableRefere
 /// `<scope>.variables.<name>`.
 pub(crate) fn schedule_names_variable(schedule: &str, scope: &str, name: &str) -> bool {
     let path = format!("{scope}.variables.{name}");
-    let mut position = 0;
-    while let Some(placeholder) = find_next_placeholder(schedule, position, false) {
-        position = placeholder.end;
-        if js::js_trim(placeholder.inner) == path {
-            return true;
-        }
-    }
-    false
+    placeholders(schedule).any(|placeholder| js::js_trim(placeholder.inner) == path)
 }
 
 /// The variable a placeholder's trimmed inner text refers to, read as
@@ -1547,15 +1467,18 @@ pub async fn refresh_referenced_oauth_variables(
     deadline: Instant,
 ) -> Result<OAuth2RefreshOutcome, WorkflowError> {
     let mut outcome = OAuth2RefreshOutcome::default();
+    // Of two with one name, the last (`findVariableForReference`).
+    let by_reference: HashMap<WorkflowVariableReference, usize> = variables
+        .iter()
+        .enumerate()
+        .filter_map(|(at, variable)| Some((oauth_reference(variable)?, at)))
+        .collect();
     for reference in component_variable_references(arguments) {
         if reference.scope == VariableScopeRef::Global && withhold_global_variables {
             continue;
         }
-        let Some(variable) = variables
-            .iter_mut()
-            .rev()
-            .find(|variable| refers_to(&reference, variable))
-        else {
+        let place = by_reference.get(&reference);
+        let Some(variable) = place.and_then(|at| variables.get_mut(*at)) else {
             continue;
         };
         let last_refreshed_at = storage.oauth_token_refreshed_at.get(&variable.id).copied();
@@ -1646,27 +1569,26 @@ fn to_iso_string(at: DateTime<Utc>) -> String {
 /// `getVariableReferencesOfComponent`: the references of every argument,
 /// each once.
 fn component_variable_references(arguments: &Map<String, Value>) -> Vec<WorkflowVariableReference> {
-    let mut references: Vec<WorkflowVariableReference> = Vec::new();
-    for reference in arguments.values().flat_map(extract_referenced_variables) {
-        if !references.contains(&reference) {
-            references.push(reference);
-        }
-    }
-    references
+    each_once(arguments.values().flat_map(extract_referenced_variables))
 }
 
-/// `findVariableForReference` among the OAuth 2.0 variables that have an
-/// id: the same name, and a workflow for a local reference, none for a
-/// global one.
-fn refers_to(reference: &WorkflowVariableReference, variable: &WorkflowVariable) -> bool {
+/// How a step names an OAuth 2.0 variable that has an id: a workflow's own as a local one, any
+/// other as a global one.
+fn oauth_reference(variable: &WorkflowVariable) -> Option<WorkflowVariableReference> {
     let is_local = variable
         .workflow_id
         .as_deref()
         .is_some_and(|id| !id.is_empty());
-    variable.variable_type == WorkflowVariableType::OAuth2
-        && !variable.id.is_empty()
-        && variable.name == reference.name
-        && is_local == (reference.scope == VariableScopeRef::Local)
+    let scope = if is_local {
+        VariableScopeRef::Local
+    } else {
+        VariableScopeRef::Global
+    };
+    let is_oauth = variable.variable_type == WorkflowVariableType::OAuth2;
+    (is_oauth && !variable.id.is_empty()).then(|| WorkflowVariableReference {
+        scope,
+        name: variable.name.clone(),
+    })
 }
 
 /// `max(1 s, min(20 s, what is left of the run))`.
@@ -1765,6 +1687,37 @@ mod tests {
         assert!(unresolved(&json!("{{a}}"), &json!(null)).is_empty());
         // A "{{" with no "}}" on its line is no reference.
         assert!(unresolved(&json!("{{a\n}}"), &json!("{{a\n}}")).is_empty());
+    }
+
+    /// A value filled in may leave braces open before a reference that names nothing.
+    #[test]
+    fn a_reference_left_as_written_is_found_behind_open_braces() {
+        let unresolved =
+            |after: &str| unresolved_references(&json!("{{v}} {{ {{x}}"), &after.into());
+        assert_eq!(unresolved("{{ {{ {{ {{x}}"), ["{{ {{x}}"]);
+        assert_eq!(unresolved("}}{{v}}}"), ["{{v}}"]);
+        assert!(unresolved("{{v\n}} {{ x}} {{v }}").is_empty());
+    }
+
+    #[test]
+    fn many_placeholders_of_a_line_are_filled_in_a_time_in_line_with_their_number() {
+        const MANY: usize = 100_000;
+        let configured = json!("{{a.b}}{{x}}".repeat(MANY));
+        let room = TextRoom::of_megabytes(MAX_SETTINGS_MB);
+        let filled = TemplateEngine::render_value(&data(), &configured, false, None, &room);
+        let filled = filled.unwrap_or_default();
+        assert_eq!(filled, JsValue::String("5{{x}}".repeat(MANY)));
+        assert_eq!(unresolved_references(&configured, &filled), ["{{x}}"]);
+    }
+
+    #[test]
+    fn many_references_are_read_in_a_time_in_line_with_their_number() {
+        const MANY: usize = 200_000;
+        let names = (0..MANY).map(|n| format!("{{{{global.variables.v{n}}}}}"));
+        let configured = json!(names.collect::<String>());
+        assert_eq!(extract_referenced_variables(&configured).len(), MANY);
+        let unresolved = unresolved_references(&configured, &JsValue::from(&configured));
+        assert_eq!(unresolved.len(), MANY);
     }
 
     #[test]

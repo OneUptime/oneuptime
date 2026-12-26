@@ -11,6 +11,7 @@
 use super::series_pass::{fingerprint_of_a_series, SeriesToOpen};
 use super::*;
 use ou_config::js;
+use ou_config::placeholders::placeholders;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_markdown::series_labels::{
     build_inline_summary, display_labels_in_context, format_inline_labels,
@@ -196,43 +197,8 @@ fn names_a_series(template: &str, rendered: &str) -> bool {
             .split(|ch| js::is_whitespace(ch) || matches!(ch, '.' | '#' | '/'))
             .any(|word| SERIES_RENDERINGS.contains(&word))
     };
-    !placeholders(rendered).is_empty()
-        || placeholders(template)
-            .iter()
-            .any(|placeholder| is_of_a_series(placeholder.inner))
-}
-
-/// A `{{...}}` of a text.
-struct Placeholder<'a> {
-    start: usize,
-    end: usize,
-    inner: &'a str,
-}
-
-/// Each `{{...}}` that is closed on its own line, in order.
-fn placeholders(text: &str) -> Vec<Placeholder<'_>> {
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(offset) = text[from..].find("{{") {
-        let start = from + offset;
-        let after = start + 2;
-        let line = text[after..]
-            .split(['\n', '\r', '\u{2028}', '\u{2029}'])
-            .next()
-            .unwrap_or_default();
-        let Some(length) = line.find("}}") else {
-            from = after + line.len();
-            continue;
-        };
-        let end = after + length + 2;
-        found.push(Placeholder {
-            start,
-            end,
-            inner: &line[..length],
-        });
-        from = end;
-    }
-    found
+    placeholders(rendered).next().is_some()
+        || placeholders(template).any(|placeholder| is_of_a_series(placeholder.inner))
 }
 
 /// A text without the placeholders left in it, on one line.

@@ -311,6 +311,8 @@ fn starts_as_duration(value: &str) -> bool {
 pub fn with_sample_values(text: &str, sample_value: &dyn Fn(&str) -> Option<String>) -> String {
     let mut result = String::with_capacity(text.len());
     let mut quote: Option<char> = None;
+    // Where the last "}}" is: a "{{" after it is no variable.
+    let last_close = text.rfind("}}").unwrap_or(0);
     let mut chars = text.char_indices().peekable();
     while let Some((index, c)) = chars.next() {
         if let Some(open) = quote {
@@ -329,7 +331,7 @@ pub fn with_sample_values(text: &str, sample_value: &dyn Fn(&str) -> Option<Stri
             result.push(c);
             continue;
         }
-        if c == '{' && text[index + 1..].starts_with('{') {
+        if c == '{' && index < last_close && text[index + 1..].starts_with('{') {
             if let Some(end) = text[index + 2..].find("}}").map(|end| index + 2 + end) {
                 let name = text[index + 2..end].trim();
                 let before = result.trim_end();
