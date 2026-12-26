@@ -17,14 +17,16 @@
 //!   the marketplace's next usage report. Any other project needs a payment method, and is
 //!   invoiced "SMS or Call Balance Recharge" on it, the invoice emailed as the project asks. The
 //!   balance is credited in one statement, which re-arms the owners' balance notices, and the
-//!   operator's Slack channel hears of the refill.
+//!   operator's Slack channel hears of the refill. A payment provider that keeps what it charged
+//!   for credits the balance itself, exactly once (#18233).
 //! - **A charge that fails** is remembered for an hour
 //!   (`sms-or-call-auto-recharge-failed-<projectId>`, which Project Settings reads as Auto
 //!   Recharge's state), so the messages sent meanwhile do not each try the card again. The
 //!   project's owners are told what to put right at most once a day
 //!   (`billing-failure-notice-<projectId>-sms-and-call-recharge-failed`; told anyway when the
 //!   shared cache cannot say), and `failedCallAndSMSBalanceChargeNotificationSentToOwners` is
-//!   set when they are.
+//!   set when they are. A charge whose answer did not come makes Auto Recharge wait too, and the
+//!   owners are told nothing: it may have gone through.
 //! - **A recharge somebody asks for** takes the same lock, so that a message that finds the
 //!   balance low meanwhile waits for it and charges nothing. One that fails is told to whoever
 //!   asked, with where to change the card, and to nobody else. One by hand that went through is
@@ -37,8 +39,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_billing::{
-    cloud_marketplace_display_name, BillingError, BillingProvider, InvoiceCharge,
-    InvoiceEmailOptions, MarketplaceBalanceRecharge, MarketplaceBalanceType,
+    cloud_marketplace_display_name, BalanceRecharge, BalanceRecharged, BillingError,
+    BillingProvider, InvoiceCharge, InvoiceEmailOptions, MarketplaceBalanceRecharge,
+    MarketplaceBalanceType,
 };
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, DistributedLock, RenewableLockGuard, RenewableLockOptions,
@@ -47,7 +50,7 @@ use ou_db_pg::project_people::owners;
 use ou_db_pg::{DbError, PgService};
 use ou_markdown::escape_markdown_value;
 use serde_json::{json, Map};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::email_log::EmailAbout;
@@ -118,6 +121,21 @@ const CREDIT_BALANCE: &str = r#"WITH "updated" AS (
  RETURNING "smsOrCallCurrentBalanceInUSDCents"
 ) SELECT "smsOrCallCurrentBalanceInUSDCents" FROM "updated""#;
 
+/// Adds `amount_in_usd_cents` to the project's SMS and call balance on `connection`; the balance
+/// afterwards, `None` without the project. A payment provider that adds what it charged does it
+/// with this, in the transaction that says the recharge is added.
+pub async fn add_sms_or_call_balance(
+    connection: &mut PgConnection,
+    project_id: Uuid,
+    amount_in_usd_cents: i64,
+) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar(CREDIT_BALANCE)
+        .bind(project_id)
+        .bind(amount_in_usd_cents)
+        .fetch_optional(connection)
+        .await
+}
+
 /// The owners were told a charge failed.
 const MARK_OWNERS_TOLD: &str = r#"UPDATE "Project"
    SET "failedCallAndSMSBalanceChargeNotificationSentToOwners" = TRUE,
@@ -166,9 +184,10 @@ enum AskedBy {
     /// A message that found the balance low. Nobody pressed anything: the owners are told what
     /// to put right, and Auto Recharge waits before it tries the card again.
     Message,
-    /// Somebody who recharges by hand or saves Auto Recharge, and reads what failed where they
-    /// asked for it.
-    Somebody,
+    /// Somebody who saves Auto Recharge while the balance is low, and reads what failed there.
+    SavingAutoRecharge,
+    /// Somebody who adds an amount of their own by hand, and reads what failed there.
+    Hand,
 }
 
 /// Why the balance was not recharged.
@@ -365,7 +384,7 @@ impl SmsOrCallAutoRecharge {
     ) -> Result<i32, DbError> {
         let lock = self.take_lock(project_id).await;
         let recharged = self
-            .charge_and_credit(project_id, amount_in_usd, AskedBy::Somebody)
+            .charge_and_credit(project_id, amount_in_usd, AskedBy::Hand)
             .await;
         if let Some(lock) = lock {
             self.release_lock(project_id, lock).await;
@@ -424,7 +443,7 @@ impl SmsOrCallAutoRecharge {
         if self.waits(project_id, &project, change).await {
             return Ok(project.balance_in_usd_cents);
         }
-        let asked_by = change.map_or(AskedBy::Message, |_| AskedBy::Somebody);
+        let asked_by = change.map_or(AskedBy::Message, |_| AskedBy::SavingAutoRecharge);
         let amount_in_usd = f64::from(project.settings.recharge_by_in_usd);
         let (_, balance) = self
             .charge_and_credit(project_id, amount_in_usd, asked_by)
@@ -511,36 +530,53 @@ impl SmsOrCallAutoRecharge {
             .billing_row(project_id)
             .await?
             .ok_or(AutoRechargeError::NoProject)?;
-        if let Err(error) = self
+        let charged = match self
             .charge(project_id, &project, amount_in_usd, asked_by)
             .await
         {
-            tracing::error!(
-                %project_id,
-                %error,
-                "SMS and call balance: project {project_id} could not be charged."
-            );
-            return Err(error);
-        }
-        // Added to whatever the balance is now; one too large for it is refused by PostgreSQL.
-        let credited: Result<i32, AutoRechargeError> = sqlx::query_scalar(CREDIT_BALANCE)
-            .bind(project_id)
-            .bind((amount_in_usd * 100.0).round() as i64)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(AutoRechargeError::from)
-            .and_then(|balance| balance.ok_or(AutoRechargeError::ProjectGone(project_id)));
-        let updated = match credited {
-            Ok(balance) => balance,
+            Ok(charged) => charged,
             Err(error) => {
-                tracing::error!(%project_id, "SMS and call balance: project {project_id} was charged {amount_in_usd} USD for SMS and call balance, and the balance could not be added: {error}");
+                tracing::error!(
+                    %project_id,
+                    %error,
+                    "SMS and call balance: project {project_id} could not be charged."
+                );
                 return Err(error);
+            }
+        };
+        let (amount_in_usd, updated) = match charged {
+            BalanceRecharged::Credited {
+                amount_in_cents,
+                balance_in_cents,
+            } => (
+                amount_in_cents as f64 / 100.0,
+                i32::try_from(balance_in_cents).unwrap_or(i32::MAX),
+            ),
+            BalanceRecharged::Charged => {
+                let credited = self.credit(project_id, amount_in_usd).await;
+                (amount_in_usd, credited?)
             }
         };
         // The card works: Auto Recharge need not wait any more.
         self.forget_failure(project_id).await;
         self.tell_operator_of_refill(project_id, &project, amount_in_usd, updated, asked_by);
         Ok((project, updated))
+    }
+
+    /// Credits the balance with what the project was charged: added to whatever it is now; one
+    /// too large for it is refused by PostgreSQL.
+    async fn credit(&self, project_id: Uuid, amount_in_usd: f64) -> Result<i32, AutoRechargeError> {
+        let add = async {
+            let mut connection = self.pool.acquire().await?;
+            let cents = (amount_in_usd * 100.0).round() as i64;
+            let balance = add_sms_or_call_balance(&mut connection, project_id, cents).await?;
+            balance.ok_or(AutoRechargeError::ProjectGone(project_id))
+        };
+        let credited = add.await;
+        if let Err(error) = &credited {
+            tracing::error!(%project_id, "SMS and call balance: project {project_id} was charged {amount_in_usd} USD for SMS and call balance, and the balance could not be added: {error}");
+        }
+        credited
     }
 
     /// The charge itself, through the cloud marketplace that bills the project or else on its
@@ -552,7 +588,7 @@ impl SmsOrCallAutoRecharge {
         project: &BillingRow,
         amount_in_usd: f64,
         asked_by: AskedBy,
-    ) -> Result<(), AutoRechargeError> {
+    ) -> Result<BalanceRecharged, AutoRechargeError> {
         let charged = if project.marketplace().is_some() {
             // There is no card: the top-up is billed there with its next usage report, while the
             // purchase is active there.
@@ -564,21 +600,30 @@ impl SmsOrCallAutoRecharge {
                     is_automatic: asked_by == AskedBy::Message,
                 })
                 .await
-                .map(drop)
+                .map(|_| BalanceRecharged::Charged)
                 .map_err(AutoRechargeError::from)
         } else {
-            self.charge_card(project_id, project, amount_in_usd).await
+            self.charge_card(project_id, project, amount_in_usd, asked_by)
+                .await
         };
         if let (Err(error), AskedBy::Message) = (&charged, asked_by) {
             // Auto Recharge waits before it tries the card again, so the messages sent while
             // the balance is low do not each try it once more.
             self.remember_failure(project_id).await;
-            self.tell_owners_auto_recharge_failed(
-                project_id,
-                project,
-                &auto_recharge_failed_text(project, error),
-            )
-            .await;
+            // As long as nobody knows whether the card was charged, the owners have nothing to
+            // put right.
+            let is_known = !matches!(
+                error,
+                AutoRechargeError::Charge(BillingError::PaymentOutcomeUnknown(_))
+            );
+            if is_known {
+                self.tell_owners_auto_recharge_failed(
+                    project_id,
+                    project,
+                    &auto_recharge_failed_text(project, error),
+                )
+                .await;
+            }
         }
         charged
     }
@@ -590,7 +635,8 @@ impl SmsOrCallAutoRecharge {
         project_id: Uuid,
         project: &BillingRow,
         amount_in_usd: f64,
-    ) -> Result<(), AutoRechargeError> {
+        asked_by: AskedBy,
+    ) -> Result<BalanceRecharged, AutoRechargeError> {
         let Some(customer_id) = customer_id(project) else {
             return Err(AutoRechargeError::NoPaymentMethods);
         };
@@ -600,21 +646,25 @@ impl SmsOrCallAutoRecharge {
         let recipients = parse_email_list(project.finance_accounting_email.as_deref());
         let recipients: Vec<&str> = recipients.iter().map(String::as_str).collect();
         let project_text = project_id.to_string();
-        self.provider
-            .generate_invoice_and_charge_customer_with_email(
-                InvoiceCharge {
+        let recharged = self
+            .provider
+            .recharge_balance(BalanceRecharge {
+                project_id: &project_text,
+                balance: MarketplaceBalanceType::SmsOrCall,
+                charge: InvoiceCharge {
                     customer_id,
                     item_text: SMS_OR_CALL_BALANCE_RECHARGE_ITEM,
                     amount_in_usd,
                 },
-                Some(InvoiceEmailOptions {
+                email: InvoiceEmailOptions {
                     send_invoice_by_email: project.send_invoices_by_email,
                     recipient_emails: &recipients,
                     project_id: Some(&project_text),
-                }),
-            )
+                },
+                fills_low_balance: asked_by != AskedBy::Hand,
+            })
             .await?;
-        Ok(())
+        Ok(recharged)
     }
 
     /// Tells the project's owners of a recharge by hand, in the background: a mail server that
@@ -918,7 +968,7 @@ fn balance_refilled_text(
     let text = |value: &str| escape_markdown_value(value, false);
     let recharge_type = match asked_by {
         AskedBy::Message => "Auto Recharge",
-        AskedBy::Somebody => "Manual",
+        AskedBy::SavingAutoRecharge | AskedBy::Hand => "Manual",
     };
     let mut lines = vec![
         "**SMS and Call Balance Refilled:**".to_string(),
@@ -1059,7 +1109,7 @@ mod tests {
                 created_owner_email: email.map(str::to_string),
                 ..BillingRow::default()
             };
-            let text = balance_refilled_text(project_id, &project, 10.0, 10.0, AskedBy::Somebody);
+            let text = balance_refilled_text(project_id, &project, 10.0, 10.0, AskedBy::Hand);
             let lines: Vec<&str> = text.lines().collect();
             assert_eq!(lines.get(1), Some(&"*Project Name:* N/A"));
             assert_eq!(lines.get(5), Some(&"*Recharge Type:* Manual"));

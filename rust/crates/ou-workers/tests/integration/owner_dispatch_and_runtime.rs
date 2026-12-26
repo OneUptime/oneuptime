@@ -55,8 +55,8 @@ fn complete_catalog_inventory_invariants_353_core_jobs_without_ee_specs() -> Res
 
     assert_eq!(core.len(), CORE_JOB_COUNT);
     assert_eq!(CORE_JOB_COUNT, 353);
-    assert_eq!(ENTERPRISE_SCHEDULED_JOB_COUNT, 19);
-    assert_eq!(ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES.len(), 19);
+    assert_eq!(ENTERPRISE_SCHEDULED_JOB_COUNT, 20);
+    assert_eq!(ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES.len(), 20);
     assert_eq!(all_jobs(false).len(), 353);
     assert_eq!(all_jobs(true).len(), 353);
 
@@ -421,7 +421,7 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
         init_report.catalog.dispatched_owner_jobs,
         65 - not_run_core_jobs(|spec| spec.kind == JobKind::OwnerDispatched)
     );
-    assert_eq!(init_report.catalog.enterprise_placeholders, 19);
+    assert_eq!(init_report.catalog.enterprise_placeholders, 20);
     assert!(!init_report.startup_jobs_enqueued.is_empty());
     assert!(init_report.startup_jobs_deduplicated.is_empty());
 

@@ -1,0 +1,712 @@
+//! A project's prepaid balances are recharged by card on a live PostgreSQL, with a stand-in for
+//! Stripe whose answers can be lost (#18233): whatever is lost, and wherever the server ends, the
+//! customer is charged once and the balance gets what was paid for, once.
+
+#[path = "support/identity.rs"]
+mod identity;
+#[path = "support/stripe_invoices.rs"]
+mod stripe_invoices;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use chrono::Utc;
+use identity::Identities;
+use ou_ai::billing::RechargeGuard;
+use ou_billing::{
+    BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, InvoiceCharge,
+    InvoiceEmailOptions, MarketplaceBalanceType,
+};
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_config::EnvSource;
+use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
+use ou_ee::billing::{
+    build_pg_billing_router, sign_stripe_webhook_payload, EnterpriseBillingProvider,
+    PgBillingApiState, PgBillingStore, StripeBillingProvider, SETTLE_BALANCE_RECHARGES_JOB,
+};
+use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
+use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
+use ou_ee::pg_license::PgLicenseStore;
+use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
+use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
+use ou_notifications::sms_or_call_auto_recharge::SmsOrCallAutoRecharge;
+use ou_workers::catalog::DomainJobExecutor;
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use stripe_invoices::{Lost, Pays, Step, StripeInvoices};
+use tokio::sync::Semaphore;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const WEBHOOK_SECRET: &str = "whsec_of_the_endpoint";
+
+const BALANCES: [MarketplaceBalanceType; 2] = [
+    MarketplaceBalanceType::Ai,
+    MarketplaceBalanceType::SmsOrCall,
+];
+
+/// What both balances of the project are at the start.
+const AT_THE_START: i64 = 300;
+
+/// A server of OneUptime Cloud, Stripe, and a project that pays by card.
+#[derive(Clone)]
+struct World {
+    pool: PgPool,
+    stripe: StripeInvoices,
+    provider: Arc<dyn BillingProvider>,
+    cache: Arc<dyn CacheBackend>,
+    project: Uuid,
+}
+
+impl World {
+    async fn on(pool: PgPool) -> TestResult<Self> {
+        let project = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" (_id, version, name, slug, "paymentProviderCustomerId",
+                   "aiCurrentBalanceInUSDCents", "smsOrCallCurrentBalanceInUSDCents")
+               VALUES ($1, 1, 'Acme', 'acme', 'cus_acme', $2, $2)"#,
+        )
+        .bind(project)
+        .bind(AT_THE_START)
+        .execute(&pool)
+        .await?;
+        let stripe = StripeInvoices::default();
+        let calls = StripeBillingProvider::new("sk_test_acme", Some(stripe.serve().await?))?
+            .with_retry_scale_ms(1);
+        let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+        let provider = EnterpriseBillingProvider::new(Arc::new(calls), pool.clone(), None, "")
+            .with_cache(Arc::clone(&cache));
+        Ok(Self {
+            stripe,
+            provider: Arc::new(provider),
+            cache,
+            project,
+            pool,
+        })
+    }
+
+    async fn ask(
+        &self,
+        balance: MarketplaceBalanceType,
+        usd: f64,
+        fills_low_balance: bool,
+    ) -> Result<BalanceRecharged, BillingError> {
+        let project = self.project.to_string();
+        let recharge = BalanceRecharge {
+            project_id: &project,
+            balance,
+            charge: InvoiceCharge {
+                customer_id: "cus_acme",
+                item_text: "Balance Recharge",
+                amount_in_usd: usd,
+            },
+            email: InvoiceEmailOptions {
+                project_id: Some(&project),
+                send_invoice_by_email: true,
+                recipient_emails: &[],
+            },
+            fills_low_balance,
+        };
+        self.provider.recharge_balance(recharge).await
+    }
+
+    /// Somebody recharges by hand.
+    async fn recharge(
+        &self,
+        balance: MarketplaceBalanceType,
+        usd: f64,
+    ) -> Result<BalanceRecharged, BillingError> {
+        self.ask(balance, usd, false).await
+    }
+
+    /// The job that finds out what became of the recharges that nobody has an answer for.
+    async fn job(&self) -> Result<u64, String> {
+        let words = |error: &dyn std::fmt::Display| error.to_string();
+        let clickhouse = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))
+            .map_err(|error| words(&error))?;
+        let license = Arc::new(LicenseProvider::new(
+            Arc::new(PgLicenseStore::new(self.pool.clone())),
+            TrustedLicenseKeyRing::empty(),
+        ));
+        let sessions = PgSessionLengthStore::new(self.pool.clone());
+        let recorder =
+            PgAuditLogRecorder::new(self.pool.clone(), clickhouse.clone(), license.clone(), true);
+        let context = EnterpriseJobContext::new(
+            self.pool.clone(),
+            None,
+            EnvSource::from_pairs([("BILLING_ENABLED", "true")]),
+            license,
+            Arc::new(SessionLengthProvider::new(Arc::new(sessions))),
+            Arc::new(recorder),
+            Arc::new(PgGovernanceStore::new(self.pool.clone(), clickhouse, None)),
+            Some(Arc::clone(&self.provider)),
+        );
+        let name = SETTLE_BALANCE_RECHARGES_JOB;
+        let job = enterprise_job_catalog().iter().find(|job| job.name == name);
+        let job = job.ok_or("no such job")?;
+        let run = WorkerJobContext::new(name, job.queue, json!({}), JobDeadline::none());
+        let done = EnterpriseJobExecutor::new(Arc::new(context))
+            .execute(job, &run)
+            .await;
+        done.map(|done| done.records_processed)
+            .map_err(|error| words(&error))
+    }
+
+    /// Stripe tells this server that `invoice` was paid.
+    async fn is_told_of(&self, invoice: &Value) -> TestResult<StatusCode> {
+        let state = PgBillingApiState::new(
+            true,
+            WEBHOOK_SECRET,
+            None,
+            Arc::new(PgBillingStore::new(self.pool.clone())),
+        )
+        .with_cache(Some(Arc::clone(&self.cache)));
+        let data = json!({ "object": invoice });
+        let body = json!({ "id": "evt_1", "type": "invoice.paid", "data": data }).to_string();
+        let now = Utc::now().timestamp();
+        let signature = sign_stripe_webhook_payload(body.as_bytes(), WEBHOOK_SECRET, now)?;
+        let request = Request::post("/billing/webhook")
+            .header("stripe-signature", signature)
+            .body(Body::from(body))?;
+        let api = build_pg_billing_router(Arc::new(state), Identities::new().auth());
+        Ok(api.oneshot(request).await?.status())
+    }
+
+    /// What was added to a balance since the start.
+    async fn added_to(&self, balance: MarketplaceBalanceType) -> TestResult<i64> {
+        let (ai, sms_or_call): (i32, i32) = sqlx::query_as(
+            r#"SELECT "aiCurrentBalanceInUSDCents", "smsOrCallCurrentBalanceInUSDCents"
+                 FROM "Project" WHERE _id = $1"#,
+        )
+        .bind(self.project)
+        .fetch_one(&self.pool)
+        .await?;
+        let is_ai = balance == MarketplaceBalanceType::Ai;
+        Ok(i64::from(if is_ai { ai } else { sms_or_call }) - AT_THE_START)
+    }
+
+    /// Whoever was busy with a recharge is not heard of any more.
+    async fn ten_minutes_pass(&self) -> TestResult {
+        sqlx::query(r#"UPDATE "ou_balance_recharges" SET "busy_until" = now()"#)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Lets the server end while it waits for Stripe's answer to the payment of $20, which
+    /// Stripe has done.
+    async fn ends_after_the_payment(&self, balance: MarketplaceBalanceType) -> TestResult {
+        let never = Arc::new(Semaphore::new(0));
+        self.stripe.take_asked();
+        self.stripe.loses(Step::Pay, Lost::DoneAndKept(never));
+        let world = self.clone();
+        let recharge = tokio::spawn(async move { world.recharge(balance, 20.0).await });
+        self.stripe.until_asked(Step::Pay).await?;
+        recharge.abort();
+        assert!(recharge.await.is_err(), "it was still waiting");
+        self.stripe.answers_again();
+        Ok(())
+    }
+}
+
+/// What a recharge of `usd` answers that brings a balance to `added` cents above its start.
+fn credited(usd: i64, added: i64) -> Result<BalanceRecharged, BillingError> {
+    Ok(BalanceRecharged::Credited {
+        amount_in_cents: usd * 100,
+        balance_in_cents: AT_THE_START + added,
+    })
+}
+
+fn says(answer: &Result<BalanceRecharged, BillingError>, words: &str) -> bool {
+    matches!(answer, Err(error) if error.to_string().contains(words))
+}
+
+/// An answer is lost at each step, whether Stripe did it or not, and also when the server looks
+/// what became of it. The customer pays when Stripe did the payment, and is told so, or that
+/// nobody knows yet; otherwise nothing of the recharge can be charged later. The balance gets
+/// what was paid, once the job has looked.
+#[tokio::test]
+async fn whatever_answer_is_lost_the_balance_gets_what_was_paid_for_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    let mut paid = 0;
+    for step in [Step::Make, Step::AddItem, Step::Finalize, Step::Pay] {
+        for (lost, is_done) in [(Lost::NotDone, false), (Lost::Done, true)] {
+            for is_looked_up in [true, false] {
+                for balance in BALANCES {
+                    let what = format!("{step:?} {lost:?}, {balance:?}, looked up: {is_looked_up}");
+                    let before = world.added_to(balance).await?;
+                    world.stripe.loses(step, lost.clone());
+                    if !is_looked_up {
+                        world.stripe.loses(Step::Look, Lost::NotDone);
+                    }
+                    let answer = world.recharge(balance, 20.0).await;
+                    world.stripe.answers_again();
+
+                    let is_paid = step == Step::Pay && is_done;
+                    let may_be_paid = matches!(step, Step::Finalize | Step::Pay);
+                    if is_paid && is_looked_up {
+                        assert_eq!(answer, credited(20, before + 2000), "{what}");
+                    } else if may_be_paid && !is_looked_up {
+                        assert!(says(&answer, "it is not known yet"), "{what}: {answer:?}");
+                    } else {
+                        assert!(says(&answer, "nothing was charged"), "{what}: {answer:?}");
+                    }
+
+                    world.job().await?;
+                    let now_paid = if is_paid { 2000 } else { 0 };
+                    paid += now_paid;
+                    assert_eq!(world.stripe.taken(), paid, "{what}");
+                    assert_eq!(world.added_to(balance).await?, before + now_paid, "{what}");
+                    let left = world.stripe.could_still_be_charged();
+                    assert!(left.is_empty(), "{what}: {left:?}");
+                    assert_eq!(world.job().await?, 0, "{what}: nothing is open any more");
+                }
+            }
+        }
+    }
+    // The project was not harmed by any of it.
+    let before = world.added_to(MarketplaceBalanceType::Ai).await?;
+    let answer = world.recharge(MarketplaceBalanceType::Ai, 45.5).await;
+    let expected = BalanceRecharged::Credited {
+        amount_in_cents: 4550,
+        balance_in_cents: AT_THE_START + before + 4550,
+    };
+    assert_eq!(answer, Ok(expected));
+    Ok(())
+}
+
+/// The server ends after Stripe took the money. For some minutes the recharge is the ended
+/// server's, and nothing is charged for another; Stripe's event adds it at once, and otherwise
+/// the job or the next recharge finds it. Whoever hears of it after that adds nothing.
+#[tokio::test]
+async fn a_recharge_is_added_when_the_server_ended_after_the_payment() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    for balance in BALANCES {
+        for (at, found_by) in ["the event", "the job", "the next recharge"]
+            .iter()
+            .enumerate()
+        {
+            let before = world.added_to(balance).await?;
+            assert_eq!(before, 2000 * at as i64);
+            let taken = world.stripe.taken();
+            world.ends_after_the_payment(balance).await?;
+            assert_eq!(world.job().await?, 0, "it may still be at work");
+            let answer = world.recharge(balance, 20.0).await;
+            assert!(says(&answer, "still under way"), "{answer:?}");
+            assert_eq!(world.added_to(balance).await?, before);
+
+            let invoice = world.stripe.newest_invoice();
+            match *found_by {
+                "the event" => assert_eq!(world.is_told_of(&invoice).await?, StatusCode::OK),
+                "the job" => {
+                    world.ten_minutes_pass().await?;
+                    assert_eq!(world.job().await?, 1);
+                }
+                _ => {
+                    world.ten_minutes_pass().await?;
+                    let answer = world.recharge(balance, 20.0).await;
+                    assert_eq!(answer, credited(20, before + 2000));
+                }
+            }
+            assert_eq!(world.is_told_of(&invoice).await?, StatusCode::OK);
+            world.ten_minutes_pass().await?;
+            assert_eq!(world.job().await?, 0);
+            assert_eq!(world.added_to(balance).await?, before + 2000, "{found_by}");
+            assert_eq!(world.stripe.taken(), taken + 2000, "{found_by}");
+        }
+    }
+    assert!(world.stripe.could_still_be_charged().is_empty());
+    Ok(())
+}
+
+/// Stripe may send an event twice, and at the same time as the job looks the recharge up or the
+/// request that charged it has its answer.
+#[tokio::test]
+async fn the_same_payment_heard_of_from_all_sides_is_added_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    let balance = MarketplaceBalanceType::SmsOrCall;
+    world.ends_after_the_payment(balance).await?;
+    world.ten_minutes_pass().await?;
+    let invoice = world.stripe.newest_invoice();
+    let (first, second, job, third) = tokio::join!(
+        world.is_told_of(&invoice),
+        world.is_told_of(&invoice),
+        world.job(),
+        world.is_told_of(&invoice),
+    );
+    assert_eq!([first?, second?, third?], [StatusCode::OK; 3]);
+    assert!(job? <= 1);
+    assert_eq!(world.added_to(balance).await?, 2000);
+
+    // The event comes while the request still tries to find out what became of its payment.
+    let told = Arc::new(Semaphore::new(0));
+    world.stripe.take_asked();
+    world.stripe.loses(Step::Pay, Lost::Done);
+    let kept = Lost::DoneAndKept(Arc::clone(&told));
+    world.stripe.loses(Step::Look, kept);
+    let asking = world.clone();
+    let recharge = tokio::spawn(async move { asking.recharge(balance, 20.0).await });
+    world.stripe.until_asked(Step::Look).await?;
+    let invoice = world.stripe.newest_invoice();
+    assert_eq!(world.is_told_of(&invoice).await?, StatusCode::OK);
+    assert_eq!(world.added_to(balance).await?, 4000);
+    told.add_permits(1);
+    assert_eq!(
+        recharge.await?,
+        credited(20, 4000),
+        "it is told what it paid for"
+    );
+    assert_eq!(world.added_to(balance).await?, 4000);
+    assert_eq!(world.stripe.taken(), 4000);
+    Ok(())
+}
+
+/// The database refuses to add what was paid for. Nobody is told that the payment failed, Stripe
+/// is asked for its event again, and the first who can adds it.
+#[tokio::test]
+async fn what_the_database_could_not_add_is_added_later() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    for balance in BALANCES {
+        let refuses = r#"ALTER TABLE "Project" ADD CONSTRAINT "not_now" CHECK
+            ("aiCurrentBalanceInUSDCents" + "smsOrCallCurrentBalanceInUSDCents" < 2000) NOT VALID"#;
+        sqlx::query(refuses).execute(&world.pool).await?;
+        let answer = world.recharge(balance, 20.0).await;
+        assert!(says(&answer, "Your payment went through"), "{answer:?}");
+        let invoice = world.stripe.newest_invoice();
+        assert_eq!(
+            world.is_told_of(&invoice).await?,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let job = world.job().await;
+        assert!(job.is_err_and(|error| error.contains("0 balance recharge(s) are settled, and 1")));
+        assert_eq!(world.added_to(balance).await?, 0);
+
+        sqlx::query(r#"ALTER TABLE "Project" DROP CONSTRAINT "not_now""#)
+            .execute(&world.pool)
+            .await?;
+        if balance == MarketplaceBalanceType::Ai {
+            assert_eq!(world.job().await?, 1);
+        }
+        assert_eq!(world.is_told_of(&invoice).await?, StatusCode::OK);
+        assert_eq!(world.job().await?, 0);
+        assert_eq!(world.added_to(balance).await?, 2000, "{balance:?}");
+    }
+    assert_eq!(world.stripe.taken(), 4000);
+    Ok(())
+}
+
+/// Whoever was told that nobody knows whether the payment went through tries again. When it had,
+/// nothing is charged: the same amount, and one that only fills the balance up, count as paid by
+/// it, and whoever wants another amount is told of it first.
+#[tokio::test]
+async fn whoever_tries_again_is_not_charged_for_the_same_recharge() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    let balance = MarketplaceBalanceType::Ai;
+    let mut added = 0;
+    for (usd, fills_low_balance, is_told) in [
+        (20.0, false, false),
+        (50.0, true, false),
+        (50.0, false, true),
+    ] {
+        world.stripe.loses(Step::Pay, Lost::Done);
+        world.stripe.loses(Step::Look, Lost::NotDone);
+        let first = world.recharge(balance, 20.0).await;
+        assert!(says(&first, "Please look at the balance"), "{first:?}");
+        // Stripe still does not answer: nothing is charged as long as it does not.
+        world.stripe.loses(Step::List, Lost::NotDone);
+        let second = world.ask(balance, usd, fills_low_balance).await;
+        assert!(says(&second, "nothing was charged now"), "{second:?}");
+        assert_eq!(world.added_to(balance).await?, added);
+
+        world.stripe.answers_again();
+        let third = world.ask(balance, usd, fills_low_balance).await;
+        added += 2000;
+        if is_told {
+            assert!(
+                says(
+                    &third,
+                    "An earlier payment of $20.00 for this balance went through"
+                ),
+                "{third:?}"
+            );
+        } else {
+            assert_eq!(third, credited(20, added));
+        }
+        assert_eq!(world.added_to(balance).await?, added);
+        assert_eq!(world.stripe.taken(), added);
+    }
+    // They know now, and still want it.
+    assert_eq!(
+        world.recharge(balance, 50.0).await,
+        credited(50, added + 5000)
+    );
+    assert_eq!(world.stripe.taken(), added + 5000);
+    Ok(())
+}
+
+/// One that was not paid does not keep anybody from trying again: what is left of it is taken
+/// back first, its item too, which would be on the customer's next invoice.
+#[tokio::test]
+async fn an_unpaid_recharge_is_taken_back_before_the_next_is_charged() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    let balance = MarketplaceBalanceType::SmsOrCall;
+    for (at, step) in [Step::AddItem, Step::Finalize].into_iter().enumerate() {
+        world.stripe.loses(step, Lost::Done);
+        world.stripe.loses(Step::Look, Lost::NotDone);
+        assert!(world.recharge(balance, 20.0).await.is_err());
+        assert_eq!(world.stripe.could_still_be_charged().len(), 1);
+        world.stripe.answers_again();
+        let added = 3000 * (at as i64 + 1);
+        assert_eq!(world.recharge(balance, 30.0).await, credited(30, added));
+        assert!(world.stripe.could_still_be_charged().is_empty(), "{step:?}");
+        assert_eq!(world.stripe.taken(), added);
+    }
+    // A draft that is deleted without an answer is gone all the same.
+    world.stripe.loses(Step::AddItem, Lost::Done);
+    world.stripe.loses(Step::Delete, Lost::Done);
+    let answer = world.recharge(balance, 20.0).await;
+    assert!(says(&answer, "nothing was charged"), "{answer:?}");
+    assert!(world.stripe.could_still_be_charged().is_empty());
+    world.stripe.answers_again();
+    assert_eq!(world.job().await?, 0);
+    // Stripe has never charged a customer that it does not have.
+    sqlx::query(
+        r#"INSERT INTO "ou_balance_recharges"
+               ("id", "project_id", "balance", "amount_in_cents", "customer_id", "busy_until")
+           VALUES ($1, $2, $3, 2000, 'cus_gone', now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(world.project)
+    .bind(balance.as_str())
+    .execute(&world.pool)
+    .await?;
+    assert_eq!(world.job().await?, 1);
+    // Two at the same time: one is charged, and the other is told to wait or is charged after it.
+    let (one, other) = tokio::join!(world.recharge(balance, 10.0), world.recharge(balance, 10.0));
+    assert!(one.is_ok() || other.is_ok(), "{one:?}, {other:?}");
+    assert_eq!(world.stripe.taken(), world.added_to(balance).await?);
+    Ok(())
+}
+
+/// A declined card is what the customer reads, also when Stripe does not take the invoice back at
+/// once: that is done later. One that the customer paid meanwhile on Stripe's own page is paid.
+#[tokio::test]
+async fn a_declined_card_leaves_nothing_that_is_charged_later() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    let balance = MarketplaceBalanceType::SmsOrCall;
+    let declined = Err(BillingError::StripeApi {
+        status: 402,
+        message: "Your card was declined.".to_string(),
+    });
+    world.stripe.customer_pays(Pays::WithADeclinedCard);
+    for lost in [None, Some(Lost::Done)] {
+        if let Some(lost) = lost {
+            world.stripe.loses(Step::Void, lost);
+        }
+        assert_eq!(world.recharge(balance, 20.0).await, declined);
+        assert!(world.stripe.could_still_be_charged().is_empty());
+        assert_eq!(world.job().await?, 0);
+    }
+
+    world.stripe.loses(Step::Void, Lost::NotDone);
+    assert_eq!(world.recharge(balance, 20.0).await, declined);
+    assert_eq!(world.stripe.could_still_be_charged().len(), 1);
+    let job = world.job().await;
+    assert!(job.is_err_and(|error| error.contains("1 are not")));
+    world.stripe.answers_again();
+    assert_eq!(world.job().await?, 1);
+    assert!(world.stripe.could_still_be_charged().is_empty());
+
+    world.stripe.customer_pays(Pays::OnStripesPage);
+    assert_eq!(world.recharge(balance, 20.0).await, credited(20, 2000));
+    assert_eq!(world.stripe.taken(), 2000);
+    Ok(())
+}
+
+/// A debit from a bank account is on its way for days. The balance has it at once, also when the
+/// answer to it was lost, and Stripe's event that it arrived adds nothing.
+#[tokio::test]
+async fn a_bank_debit_is_added_when_it_is_on_its_way() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    world.stripe.customer_pays(Pays::FromABankAccount);
+    for (at, lost) in [None, Some(Lost::Done)].into_iter().enumerate() {
+        if let Some(lost) = lost {
+            world.stripe.loses(Step::Pay, lost);
+        }
+        let added = 2000 * (at as i64 + 1);
+        let answer = world.recharge(MarketplaceBalanceType::Ai, 20.0).await;
+        assert_eq!(answer, credited(20, added));
+        world.stripe.answers_again();
+        let arrived = world.stripe.newest_invoice();
+        assert_eq!(world.is_told_of(&arrived).await?, StatusCode::OK);
+        assert_eq!(world.added_to(MarketplaceBalanceType::Ai).await?, added);
+        assert_eq!(world.stripe.taken(), added);
+    }
+    Ok(())
+}
+
+/// Auto Recharge waits an hour after a recharge that failed. When it is known what became of it,
+/// paid or not, there is nothing left to wait for.
+#[tokio::test]
+async fn auto_recharge_does_not_wait_for_a_recharge_that_is_settled() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    let keys = [
+        RechargeGuard::failure_key(world.project),
+        SmsOrCallAutoRecharge::failure_key(world.project),
+    ];
+    for lost in [Lost::NotDone, Lost::Done] {
+        for (balance, key) in BALANCES.into_iter().zip(&keys) {
+            world.stripe.loses(Step::Pay, lost.clone());
+            world.stripe.loses(Step::Look, Lost::NotDone);
+            assert!(world.ask(balance, 20.0, true).await.is_err());
+            world.stripe.answers_again();
+            for key in &keys {
+                let hour = Duration::from_secs(3600);
+                world
+                    .cache
+                    .set(key, "not known yet".to_string(), hour)
+                    .await?;
+            }
+            assert_eq!(world.job().await?, 1);
+            for other in &keys {
+                let is_waited = world.cache.get(other).await?.is_some();
+                assert_eq!(is_waited, other != key, "{lost:?}, {balance:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The project is deleted before what was paid for could be added: there is no balance to add it
+/// to, which the people who run the server read, once.
+#[tokio::test]
+async fn a_payment_for_a_deleted_project_is_reported_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    world
+        .ends_after_the_payment(MarketplaceBalanceType::Ai)
+        .await?;
+    sqlx::query(r#"DELETE FROM "Project" WHERE _id = $1"#)
+        .bind(world.project)
+        .execute(&world.pool)
+        .await?;
+    world.ten_minutes_pass().await?;
+    assert!(world
+        .job()
+        .await
+        .is_err_and(|error| error.contains("1 are not")));
+    assert_eq!(world.job().await?, 0);
+    let invoice = world.stripe.newest_invoice();
+    assert_eq!(world.is_told_of(&invoice).await?, StatusCode::OK);
+    let is_credited: bool =
+        sqlx::query_scalar(r#"SELECT "credited_at" IS NOT NULL FROM "ou_balance_recharges""#)
+            .fetch_one(&world.pool)
+            .await?;
+    assert!(!is_credited);
+    Ok(())
+}
+
+/// The invoice says what it was for, so that a server whose database was restored, and does not
+/// know the recharge, adds it too, once. Other invoices, and those of projects that are not
+/// here, add nothing.
+#[tokio::test]
+async fn a_paid_invoice_says_itself_what_it_was_for() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    for balance in BALANCES {
+        world.ends_after_the_payment(balance).await?;
+        sqlx::query(r#"DELETE FROM "ou_balance_recharges""#)
+            .execute(&world.pool)
+            .await?;
+        let invoice = world.stripe.newest_invoice();
+        let mut others = vec![json!({ "id": "in_plan", "customer": "cus_acme" })];
+        for (name, value) in [
+            ("rechargeId", "not an id".to_string()),
+            ("projectId", Uuid::new_v4().to_string()),
+            ("balance", "Plan".to_string()),
+            ("amountInCents", "much".to_string()),
+        ] {
+            let mut other = invoice.clone();
+            other["metadata"][name] = json!(value);
+            others.push(other);
+        }
+        let mut discounted = invoice.clone();
+        discounted["total_discount_amounts"] = json!([{ "amount": 500 }]);
+        others.push(discounted);
+        for other in others {
+            assert_eq!(world.is_told_of(&other).await?, StatusCode::OK);
+            assert_eq!(world.added_to(balance).await?, 0, "{other}");
+        }
+        for _ in 0..2 {
+            assert_eq!(world.is_told_of(&invoice).await?, StatusCode::OK);
+            assert_eq!(world.added_to(balance).await?, 2000, "{balance:?}");
+        }
+        assert_eq!(world.job().await?, 0);
+    }
+    Ok(())
+}
+
+/// A prepaid balance has no discount: an invoice that has one adds nothing, also when it is paid
+/// (#11862).
+#[tokio::test]
+async fn an_invoice_with_a_discount_adds_nothing() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    let balance = MarketplaceBalanceType::Ai;
+    world.stripe.loses(Step::Finalize, Lost::Done);
+    world.stripe.loses(Step::Look, Lost::NotDone);
+    assert!(world.recharge(balance, 20.0).await.is_err());
+    world.stripe.answers_again();
+    world.stripe.newest_has_a_discount_and_is_paid();
+    assert_eq!(world.job().await?, 1);
+    assert_eq!(world.added_to(balance).await?, 0);
+    assert_eq!(world.job().await?, 0);
+    Ok(())
+}
+
+/// Without the database nothing is charged, as nobody could say later what it was for.
+#[tokio::test]
+async fn nothing_is_charged_that_cannot_be_written_down() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::on(pool).await?;
+    let balance = MarketplaceBalanceType::Ai;
+    let nobody = BalanceRecharge {
+        project_id: "acme",
+        balance,
+        charge: InvoiceCharge {
+            customer_id: "cus_acme",
+            item_text: "Balance Recharge",
+            amount_in_usd: 20.0,
+        },
+        email: InvoiceEmailOptions::default(),
+        fills_low_balance: false,
+    };
+    let answer = world.provider.recharge_balance(nobody).await;
+    assert!(says(&answer, "Invalid project ID"), "{answer:?}");
+    world.ends_after_the_payment(balance).await?;
+    let invoice = world.stripe.newest_invoice();
+    world.stripe.take_asked();
+
+    world.pool.close().await;
+    let answer = world.recharge(balance, 20.0).await;
+    assert!(says(&answer, "nothing was charged"), "{answer:?}");
+    assert!(world.job().await.is_err());
+    assert!(world.stripe.take_asked().is_empty());
+    let status = world.is_told_of(&invoice).await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    Ok(())
+}

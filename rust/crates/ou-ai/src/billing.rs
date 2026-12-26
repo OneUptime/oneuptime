@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_billing::payment_not_completed_message;
+use ou_billing::{payment_not_completed_message, BalanceRecharged};
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, DistributedLock, LockLease, RenewableLockGuard,
     RenewableLockOptions,
@@ -143,6 +143,8 @@ pub struct CustomerCharge {
     pub recipient_emails: Vec<String>,
     /// The project.
     pub project_id: Uuid,
+    /// Whether it fills low credits up, rather than adding an amount that somebody chose.
+    pub fills_low_balance: bool,
 }
 
 /// Why a charge did not go through.
@@ -151,6 +153,10 @@ pub enum ChargeError {
     /// The payment provider refused the payment (a Stripe error): its words, if it gave any.
     #[error("The payment provider refused the payment: {0}")]
     Refused(String),
+    /// The payment provider's answer did not come: the payment may have gone through, and the
+    /// credits are added later if it did.
+    #[error("{0}")]
+    OutcomeUnknown(String),
     /// Anything else, as the caller is told it.
     #[error(transparent)]
     Failed(#[from] DbError),
@@ -162,6 +168,7 @@ impl ChargeError {
     fn for_who_asked(self) -> DbError {
         match self {
             Self::Refused(words) => DbError::BadData(payment_not_completed_message(&words)),
+            Self::OutcomeUnknown(words) => DbError::ServiceUnavailable(words),
             Self::Failed(error) => error,
         }
     }
@@ -170,6 +177,7 @@ impl ChargeError {
     fn into_logged(self) -> DbError {
         match self {
             Self::Refused(_) => DbError::BadData(self.to_string()),
+            Self::OutcomeUnknown(words) => DbError::ServiceUnavailable(words),
             Self::Failed(error) => error,
         }
     }
@@ -192,8 +200,12 @@ pub trait AiCreditCharger: Send + Sync + fmt::Debug {
     async fn has_payment_methods(&self, customer_id: Option<&str>) -> Result<bool, ChargeError>;
 
     /// Invoices the customer and charges the payment method
-    /// (`BillingService.generateInvoiceAndChargeCustomer`).
-    async fn charge_customer(&self, charge: &CustomerCharge) -> Result<(), ChargeError>;
+    /// (`BillingService.generateInvoiceAndChargeCustomer`). A payment provider that adds the
+    /// credits itself says so; after any other the caller adds them.
+    async fn charge_customer(
+        &self,
+        charge: &CustomerCharge,
+    ) -> Result<BalanceRecharged, ChargeError>;
 }
 
 /// The recharge lock and the memory of a failed automatic charge, in Valkey
@@ -634,14 +646,15 @@ impl AiBilling {
         }
     }
 
-    /// Charges the project's payment method and adds the credits (`chargeAndCredit`); the
-    /// balance after.
+    /// Charges the project's payment method and adds the credits (`chargeAndCredit`), which the
+    /// payment provider may have done itself; the balance after. Nobody waits for one that
+    /// `is_automatic`; one that `is_by_hand` adds an amount somebody chose.
     async fn charge_and_credit(
         &self,
         project_id: Uuid,
         amount_in_usd: f64,
         is_automatic: bool,
-        send_owner_confirmation_email: bool,
+        is_by_hand: bool,
     ) -> Result<i64, DbError> {
         let Some(project) = self.projects.project_billing_details(project_id).await? else {
             return Ok(0);
@@ -680,7 +693,7 @@ impl AiBilling {
                         .await;
                     }
                 }
-                res
+                res.map(|()| BalanceRecharged::Charged)
             }
             None => {
                 let customer_id = project.payment_provider_customer_id.as_deref();
@@ -695,6 +708,7 @@ impl AiBilling {
                                 project.finance_accounting_email.as_deref(),
                             ),
                             project_id,
+                            fills_low_balance: !is_by_hand,
                         };
                         charger.charge_customer(&charge).await
                     }
@@ -718,42 +732,56 @@ impl AiBilling {
                 }
             }
         };
-        if let Err(error) = charged {
-            if is_automatic {
-                // Auto Recharge waits before it tries the card again.
-                self.guard.remember_failure(project_id).await;
-                if !owners_already_told_about_this_failure {
-                    self.tell_owners_auto_recharge_failed(
-                        project_id,
-                        &project,
-                        AiAutoRechargeFailedOwnerNotice::charge_failed_body(
-                            project.name.as_deref(),
-                        ),
-                    )
-                    .await;
+        let charged = match charged {
+            Ok(charged) => charged,
+            Err(error) => {
+                if is_automatic {
+                    // Auto Recharge waits before it tries the card again.
+                    self.guard.remember_failure(project_id).await;
+                    // As long as nobody knows whether the card was charged, the owners have
+                    // nothing to put right.
+                    let is_known = !matches!(error, ChargeError::OutcomeUnknown(_));
+                    if is_known && !owners_already_told_about_this_failure {
+                        self.tell_owners_auto_recharge_failed(
+                            project_id,
+                            &project,
+                            AiAutoRechargeFailedOwnerNotice::charge_failed_body(
+                                project.name.as_deref(),
+                            ),
+                        )
+                        .await;
+                    }
                 }
+                tracing::error!(%project_id, %error, "AI credits: the recharge did not go through.");
+                return Err(if is_automatic {
+                    error.into_logged()
+                } else {
+                    error.for_who_asked()
+                });
             }
-            tracing::error!(%project_id, %error, "AI credits: the recharge was not charged.");
-            return Err(if is_automatic {
-                error.into_logged()
-            } else {
-                error.for_who_asked()
-            });
-        }
-        let cents = (amount_in_usd * 100.0).round() as i64;
-        if let Err(error) = self.projects.credit_ai_balance(project_id, cents).await {
-            tracing::error!(%project_id, amount_in_usd, %error, "AI credits: the project was charged for AI credits, and the credits could not be added.");
-            return Err(error);
+        };
+        if charged == BalanceRecharged::Charged {
+            let cents = (amount_in_usd * 100.0).round() as i64;
+            if let Err(error) = self.projects.credit_ai_balance(project_id, cents).await {
+                tracing::error!(%project_id, amount_in_usd, %error, "AI credits: the project was charged for AI credits, and the credits could not be added.");
+                return Err(error);
+            }
         }
         self.guard.forget_failure(project_id).await;
-        let updated_amount = self
-            .projects
-            .project_ai_row(project_id)
-            .await?
-            .map_or(0, |project| project.ai_current_balance_in_usd_cents);
+        let (amount_in_usd, updated_amount) = match charged {
+            BalanceRecharged::Credited {
+                amount_in_cents,
+                balance_in_cents,
+            } => (amount_in_cents as f64 / 100.0, balance_in_cents),
+            BalanceRecharged::Charged => {
+                let project = self.projects.project_ai_row(project_id).await?;
+                let balance = project.map_or(0, |row| row.ai_current_balance_in_usd_cents);
+                (amount_in_usd, balance)
+            }
+        };
 
         // Confirmation email is sent for manual recharges only (suppressed for Auto Recharge).
-        if send_owner_confirmation_email {
+        if is_by_hand {
             let recipients = match self.projects.project_owner_recipients(project_id).await {
                 Ok(recipients) => recipients,
                 Err(error) => {

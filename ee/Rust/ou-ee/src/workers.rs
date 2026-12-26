@@ -1,6 +1,6 @@
 //! Enterprise Edition background worker job catalog and executors (`#13706`, `#13991`).
 //!
-//! Owns all **22** Enterprise worker job specifications (`ENTERPRISE_JOBS`) and
+//! Owns all **23** Enterprise worker job specifications (`ENTERPRISE_JOBS`) and
 //! registers PostgreSQL / ClickHouse / Valkey / Stripe executors for each.
 //! Several still do less than Node's `ee/Server/*/Jobs` did: the Community
 //! server's `ou_workers::not_ported` register names them with what is missing
@@ -20,6 +20,7 @@ use crate::marketplace_clients::HttpSelfHostedUsageTransport;
 use crate::pg_billing::{
     billing_settings_from_env, end_subscriptions, subscription_plans_from_env, BillingMailer,
     MeteredReportTuning, PgBillingStore, PgPayAsYouGoService, END_SUBSCRIPTIONS_JOB,
+    SETTLE_BALANCE_RECHARGES_JOB,
 };
 use crate::pg_governance::{
     AuditLogExportRunOptions, PgAuditLogRecorder, PgGovernanceStore, AUDIT_LOG_EXPORT_LOCK_TIMEOUT,
@@ -54,7 +55,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Shared dependencies for all 22 Enterprise worker job executors.
+/// Shared dependencies for all 23 Enterprise worker job executors.
 pub struct EnterpriseJobContext {
     /// PostgreSQL pool.
     pub pool: PgPool,
@@ -273,7 +274,7 @@ impl EnterpriseJobContext {
     }
 }
 
-/// Executor dispatching all 22 Enterprise Edition worker jobs to their
+/// Executor dispatching all 23 Enterprise Edition worker jobs to their
 /// PostgreSQL / ClickHouse / Valkey / Stripe domain stores.
 #[derive(Debug)]
 pub struct EnterpriseJobExecutor {
@@ -765,6 +766,16 @@ impl EnterpriseJobExecutor {
                     (count, format!("notified {count} overdue project(s)"))
                 }
             }
+            SETTLE_BALANCE_RECHARGES_JOB => match self.ctx.billing_provider.as_deref() {
+                None => (
+                    0,
+                    "billing is not enabled: no balance is recharged".to_string(),
+                ),
+                Some(provider) => {
+                    let count = provider.settle_balance_recharges().await.map_err(job_err)?;
+                    (count, format!("settled {count} balance recharge(s)"))
+                }
+            },
             "PaymentProvider:UpdateTeamMembersIfNull" => {
                 if !is_billing_enabled(&self.ctx.env) {
                     (
@@ -854,6 +865,7 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
             | END_SUBSCRIPTIONS_JOB
             | "PaymentProvider:PopulatePlanNameInProject"
             | "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue"
+            | SETTLE_BALANCE_RECHARGES_JOB
             | "PaymentProvider:UpdateTeamMembersIfNull"
             | "TeamMember:SyncSubscriptionSeats" => {
                 return self.execute_billing_job(spec, ctx, &plans, now).await;
@@ -872,8 +884,8 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
     }
 }
 
-/// Exact count of Enterprise worker jobs (19 scheduled + 3 billing one-offs).
-pub const ENTERPRISE_TOTAL_JOB_COUNT: usize = 22;
+/// Exact count of Enterprise worker jobs (20 scheduled + 3 billing one-offs).
+pub const ENTERPRISE_TOTAL_JOB_COUNT: usize = 23;
 
 /// Complete Enterprise Edition worker job catalog (owned strictly under `ee/`, #13991).
 pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
@@ -1132,6 +1144,19 @@ pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
         is_enterprise: true,
     },
     JobSpec {
+        name: SETTLE_BALANCE_RECHARGES_JOB,
+        domain: JobDomain::EnterpriseBilling,
+        kind: JobKind::ScheduledCron {
+            schedule: "*/5 * * * *",
+            dev_schedule: Some("* * * * *"),
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 600000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
         name: "PaymentProvider:UpdateTeamMembersIfNull",
         domain: JobDomain::EnterpriseBilling,
         kind: JobKind::ScheduledCron {
@@ -1155,12 +1180,12 @@ pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
     },
 ];
 
-/// Returns all **22** Enterprise Edition worker job descriptors (19 scheduled + 3 billing one-offs).
+/// Returns all **23** Enterprise Edition worker job descriptors (20 scheduled + 3 billing one-offs).
 pub fn enterprise_job_catalog() -> &'static [JobSpec] {
     &ENTERPRISE_JOBS
 }
 
-/// Registers all **22** Enterprise Edition worker job specs and executors into `executors`.
+/// Registers all **23** Enterprise Edition worker job specs and executors into `executors`.
 pub fn register_enterprise_worker_jobs(
     executors: &mut DomainExecutorRegistry,
     ctx: Arc<EnterpriseJobContext>,

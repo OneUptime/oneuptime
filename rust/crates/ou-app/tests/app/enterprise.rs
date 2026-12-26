@@ -937,6 +937,7 @@ impl EnterpriseModule for BillingModule {
 async fn ai_credit_charger_bridges_billing_provider_and_clears_lack() -> TestResult {
     use ou_ai::billing::{AiCreditCharger, ChargeError, CustomerCharge, AI_BALANCE_RECHARGE_ITEM};
     use ou_app::ai_billing::{map_billing_error, BillingProviderAiCreditCharger};
+    use ou_billing::BalanceRecharged;
 
     let provider = Arc::new(RecordingBillingProvider {
         has_methods: true,
@@ -959,8 +960,13 @@ async fn ai_credit_charger_bridges_billing_provider_and_clears_lack() -> TestRes
         send_invoice_by_email: false,
         recipient_emails: Vec::new(),
         project_id,
+        fills_low_balance: true,
     };
-    charger.charge_customer(&charge).await?;
+    // The balance is credited by whoever asked: this provider only charges.
+    assert_eq!(
+        charger.charge_customer(&charge).await?,
+        BalanceRecharged::Charged
+    );
     let recorded = provider.charged.lock().map_err(|e| e.to_string())?.clone();
     assert_eq!(
         recorded,
