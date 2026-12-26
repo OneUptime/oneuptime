@@ -91,7 +91,7 @@ Chaque changement d'état d'une alerte est vérifié par rapport à la liste, qu
 - **Passer à l'état où elle se trouve déjà est refusé** : « Alert state cannot be same as previous state. »
 - **Les sélecteurs ne proposent que les états après l'état actuel**, si bien que personne ne se voit proposer un changement qui serait refusé.
 
-Les épisodes d'alertes suivent la même liste, avec leurs propres messages (« Episode cannot transition to … »). Le seul retour vers le haut de la liste est le fait de OneUptime : une règle de regroupement qui rouvre un épisode résolu récemment. Pour corriger un état posé par erreur, supprimez sa ligne sur la page **Chronologie d'état** de l'alerte ; l'alerte revient à l'état de sa dernière ligne restante.
+Les épisodes d'alertes suivent la même liste, avec leurs propres messages (« Episode cannot transition to … »). Le seul retour vers le haut de la liste est le fait de OneUptime : une règle de regroupement qui rouvre un épisode résolu récemment. Pour corriger un état posé par erreur, supprimez sa ligne sur la page **Chronologie d'état** de l'alerte ; l'alerte revient à l'état de sa dernière ligne restante. Si l'alerte n'est alors plus prise en compte, OneUptime reprend là où il s'était arrêté : chaque politique d'astreinte alerte son niveau suivant, et les personnes dont les règles ont encore quelque chose à envoyer le reçoivent.
 
 ## Les gravités prédéfinies
 
