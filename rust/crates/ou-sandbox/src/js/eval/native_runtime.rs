@@ -232,7 +232,7 @@ impl Evaluator {
     ) -> Result<JsValue, SandboxError> {
         match handle {
             NativeHandle::ValueMethod(pair) => {
-                let (orig_receiver, meth_name) = pair.as_ref();
+                let (orig_receiver, meth_name, _) = pair.as_ref();
                 match method {
                     "call" => {
                         let mut iter = args.into_iter();
@@ -287,7 +287,7 @@ impl Evaluator {
                 }
             }
             NativeHandle::NativeMethod(pair) => {
-                let (orig_receiver, meth_name) = pair.as_ref();
+                let (orig_receiver, meth_name, _) = pair.as_ref();
                 match method {
                     "supportedLocalesOf" if matches!(orig_receiver, NativeHandle::IntlNs) => {
                         self.supported_locales_of(meth_name, &args)
