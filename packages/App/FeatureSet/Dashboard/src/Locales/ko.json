@@ -25860,8 +25860,8 @@
   "Log Pipeline Processors": "로그 파이프라인 프로세서",
   "Log Pipelines": "로그 파이프라인",
   "Log Query": "로그 쿼리",
-  "Log Recording Rule": "Log Recording Rule",
-  "Log Recording Rules": "Log Recording Rules",
+  "Log Recording Rule": "로그 기록 규칙",
+  "Log Recording Rules": "로그 기록 규칙",
   "Log Records": "로그 레코드",
   "Log Saved View": "로그 저장된 보기",
   "Log Saved Views": "로그 저장된 보기",
@@ -70309,5 +70309,9 @@
   "Ports This Probe Cannot Listen On": "이 프로브가 수신할 수 없는 포트",
   "Syslog, TCP port {{port}}": "Syslog, TCP 포트 {{port}}",
   "Syslog, UDP port {{port}}": "Syslog, UDP 포트 {{port}}",
-  "The probe's system gave this reason: {{code}}.": "프로브의 시스템이 알려 준 이유: {{code}}."
+  "The probe's system gave this reason: {{code}}.": "프로브의 시스템이 알려 준 이유: {{code}}.",
+  "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "출력 메트릭 이름 {{metric}}은(는) 이미 이 프로젝트의 다른 기록 규칙에서 사용하고 있습니다. 두 규칙의 값이 섞이지 않도록 이 규칙에는 다른 출력 메트릭 이름을 지정하세요.",
+  "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "여러 기록 규칙이 {{metric}}을(를) 쓰고 있어 모든 차트에서 값이 섞입니다: {{rules}}. 각 규칙에 고유한 출력 메트릭 이름을 지정하세요.",
+  "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "출력 메트릭 이름 {{metric}}은(는) 이미 {{kind}} \"{{rule}}\"에서 사용하고 있습니다. 두 규칙의 값이 섞이지 않도록 이 규칙에는 다른 출력 메트릭 이름을 지정하세요.",
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
 }

@@ -25860,8 +25860,8 @@
   "Log Pipeline Processors": "Processors der Protokoll-Pipeline",
   "Log Pipelines": "Protokoll-Pipelines",
   "Log Query": "Protokollabfrage",
-  "Log Recording Rule": "Log Recording Rule",
-  "Log Recording Rules": "Log Recording Rules",
+  "Log Recording Rule": "Aufzeichnungsregel für Protokolle",
+  "Log Recording Rules": "Aufzeichnungsregeln für Protokolle",
   "Log Records": "Protokolleinträge",
   "Log Saved View": "Gespeicherte Protokollansicht",
   "Log Saved Views": "Gespeicherte Protokollansichten",
@@ -70309,5 +70309,9 @@
   "Ports This Probe Cannot Listen On": "Ports, auf denen diese Sonde nicht empfangen kann",
   "Syslog, TCP port {{port}}": "Syslog, TCP-Port {{port}}",
   "Syslog, UDP port {{port}}": "Syslog, UDP-Port {{port}}",
-  "The probe's system gave this reason: {{code}}.": "Das System der Sonde nannte diesen Grund: {{code}}."
+  "The probe's system gave this reason: {{code}}.": "Das System der Sonde nannte diesen Grund: {{code}}.",
+  "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Eine andere Aufzeichnungsregel dieses Projekts verwendet für ihre Ausgabemetrik bereits den Namen {{metric}}. Geben Sie der Ausgabemetrik dieser Regel einen anderen, damit sich die Werte der beiden Regeln nicht vermischen.",
+  "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "Mehrere Aufzeichnungsregeln schreiben {{metric}}, deshalb vermischen sich ihre Werte in jedem Diagramm: {{rules}}. Geben Sie der Ausgabemetrik jeder Regel einen eigenen Namen.",
+  "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Die {{kind}} \"{{rule}}\" verwendet für ihre Ausgabemetrik bereits den Namen {{metric}}. Geben Sie der Ausgabemetrik dieser Regel einen anderen, damit sich die Werte der beiden Regeln nicht vermischen.",
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
 }

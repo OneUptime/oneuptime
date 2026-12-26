@@ -15,10 +15,19 @@ import MetricRecordingRule from "Common/Models/DatabaseModels/MetricRecordingRul
 import RecordingRuleDefinition, {
   RecordingRuleDefinitionUtil,
 } from "Common/Types/Metrics/RecordingRuleDefinition";
-import { getOutputMetricNameFromRuleName } from "Common/Types/Metrics/RecordingRuleOutputMetricName";
-import { getRecordingRuleAdvancedSummary } from "../../../Components/Metrics/RecordingRule/RecordingRuleForm";
+import {
+  getOutputMetricNameFromRuleName,
+  isOutputMetricNameTakenRefusal,
+} from "Common/Types/Metrics/RecordingRuleOutputMetricName";
+import {
+  getRecordingRuleAdvancedSummary,
+  OUTPUT_METRIC_NAME_IS_ONE_RULES_HELP,
+} from "../../../Components/Metrics/RecordingRule/RecordingRuleForm";
+import useSharedOutputMetricNames, {
+  SharedOutputMetricNames,
+} from "../../../Components/Metrics/RecordingRule/UseSharedOutputMetricNames";
 import MetricRecordingRuleDefinitionEditor from "../../../Components/Metrics/RecordingRule/MetricRecordingRuleDefinitionEditor";
-import { METRIC_RECORDING_RULES_TABLE_ID } from "../../../Components/Metrics/RecordingRule/RecordingRulesRoute";
+import { METRIC_RECORDING_RULES } from "../../../Components/Metrics/RecordingRule/RecordingRulesRoute";
 import ProjectUtil from "Common/UI/Utils/Project";
 import React, { FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -39,6 +48,8 @@ A recording rule makes a new metric out of the metrics you already have, one poi
 - **Group By**: an attribute key, such as \`service.name\`, for one point per value of it.
 
 The metric's name is made from the rule's name ("HTTP 5xx error rate" writes \`http_5xx_error_rate\`), unless you select **Edit** beside it and type your own.
+
+${OUTPUT_METRIC_NAME_IS_ONE_RULES_HELP}
 
 ## When Points Are Written
 
@@ -66,6 +77,9 @@ const MetricRecordingRules: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const sharedNames: SharedOutputMetricNames = useSharedOutputMetricNames(
+    METRIC_RECORDING_RULES,
+  );
   return (
     <ModelTable<MetricRecordingRule>
       modelType={MetricRecordingRule}
@@ -74,10 +88,10 @@ const MetricRecordingRules: FunctionComponent<
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
       }}
-      id={METRIC_RECORDING_RULES_TABLE_ID}
+      id={METRIC_RECORDING_RULES.tableId}
       name="Metrics > Settings > Recording Rules"
       // Also the key of its filter in the address, which a rule's link sets (RecordingRulesRoute).
-      userPreferencesKey={METRIC_RECORDING_RULES_TABLE_ID}
+      userPreferencesKey={METRIC_RECORDING_RULES.tableId}
       isDeleteable={true}
       isEditable={true}
       isCreateable={true}
@@ -97,6 +111,9 @@ const MetricRecordingRules: FunctionComponent<
         description:
           "Compute derived metrics from expressions over your existing metrics. Results are materialized as new series, so dashboards and alerts can query cheap pre-computed values.",
       }}
+      // Rules that shared an output metric name before one was refused (#18721).
+      topContent={sharedNames.notice}
+      onFetchSuccess={sharedNames.readRules}
       helpContent={{
         title: "How Recording Rules Work",
         description:
@@ -126,6 +143,7 @@ const MetricRecordingRules: FunctionComponent<
           placeholder: "e.g. http.error_rate",
           description:
             "The name the new derived metric will be written under. Must be unique per project.",
+          ownsServerError: isOutputMetricNameTakenRefusal,
         }),
         // On Edit, a rule's output metric can still be renamed.
         {
@@ -137,6 +155,7 @@ const MetricRecordingRules: FunctionComponent<
           required: true,
           placeholder: "e.g. http.error_rate",
           doNotShowWhenCreating: true,
+          ownsServerError: isOutputMetricNameTakenRefusal,
         },
         {
           field: { definition: true },

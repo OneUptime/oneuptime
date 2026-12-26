@@ -13,6 +13,7 @@
 //! - `on_before_delete`: refuses deleting built-in (`isSystemDefined == true`) measurements.
 
 use super::extract_str;
+use super::key_from_name::KeyFormat;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::metadata::find_table;
@@ -23,14 +24,16 @@ use ou_db_pg::{
 use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
-use unicode_normalization::char::is_combining_mark;
-use unicode_normalization::UnicodeNormalization;
 
 /// `MEASUREMENT_KEY_MAX_LENGTH` (`Common/Types/Measurement/MeasurementKey.ts`).
 const MEASUREMENT_KEY_MAX_LENGTH: usize = 50;
 
-/// `MEASUREMENT_KEY_FALLBACK` (`Common/Types/Measurement/MeasurementKey.ts`).
-const MEASUREMENT_KEY_FALLBACK: &str = "measurement";
+/// `MEASUREMENT_KEY_FORMAT` (`Common/Types/Measurement/MeasurementKey.ts`).
+const MEASUREMENT_KEY: KeyFormat = KeyFormat {
+    separator: '-',
+    max_length: MEASUREMENT_KEY_MAX_LENGTH,
+    fallback: "measurement",
+};
 
 /// Anchor type for entering a specific state.
 const STATE_ENTERED_ANCHOR: &str = "State Entered";
@@ -117,82 +120,6 @@ pub(super) const MEASUREMENT_SPECS: &[MeasurementSpec] = &[
     ALERT_MEASUREMENT_SPEC,
     SCHEDULED_MAINTENANCE_MEASUREMENT_SPEC,
 ];
-
-/// Transliterates Latin letters (`KeyFromName.transliterateToAscii`) before key derivation.
-fn transliterate_to_ascii(text: &str) -> String {
-    let mut mapped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        let replacement = match ch {
-            'ß' | 'ẞ' => Some("ss"),
-            'æ' | 'Æ' => Some("ae"),
-            'œ' | 'Œ' => Some("oe"),
-            'ø' | 'Ø' => Some("o"),
-            'đ' | 'Đ' | 'ð' | 'Ð' => Some("d"),
-            'þ' | 'Þ' => Some("th"),
-            'ł' | 'Ł' => Some("l"),
-            'ı' => Some("i"),
-            'ħ' | 'Ħ' => Some("h"),
-            'ŧ' | 'Ŧ' => Some("t"),
-            'ŋ' | 'Ŋ' => Some("ng"),
-            'ĸ' => Some("k"),
-            _ => None,
-        };
-        match replacement {
-            Some(rep) => mapped.push_str(rep),
-            None => mapped.push(ch),
-        }
-    }
-    mapped.nfkd().filter(|ch| !is_combining_mark(*ch)).collect()
-}
-
-/// Cuts `key` to `max_len` ASCII bytes without leaving trailing `-` (`trimKeyToLength`).
-fn trim_hyphen_key(key: &str, max_len: usize) -> &str {
-    let end = key.len().min(max_len);
-    key[..end].trim_end_matches('-')
-}
-
-/// Derives a base measurement key from `name` (`getMeasurementKeyFromName`).
-pub(super) fn make_measurement_key_from_name(name: &str) -> String {
-    let ascii = transliterate_to_ascii(name).to_ascii_lowercase();
-    let mut out = String::with_capacity(ascii.len());
-    let mut prev_sep = true;
-    for ch in ascii.chars() {
-        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
-            out.push(ch);
-            prev_sep = false;
-        } else if !prev_sep {
-            out.push('-');
-            prev_sep = true;
-        }
-    }
-    let trimmed = trim_hyphen_key(out.trim_matches('-'), MEASUREMENT_KEY_MAX_LENGTH);
-    if trimmed.is_empty() {
-        MEASUREMENT_KEY_FALLBACK.to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-/// Deduplicates a derived measurement key against `existing` using `-2`, `-3`, ...
-/// (`generateMeasurementKey` / `makeUniqueKey`).
-pub(super) fn generate_unique_measurement_key(name: &str, existing: &HashSet<String>) -> String {
-    let base = make_measurement_key_from_name(name);
-    if !existing.contains(&base) {
-        return base;
-    }
-    for suffix in 2..=(existing.len() + 2) {
-        let ending = format!("-{suffix}");
-        let prefix = trim_hyphen_key(
-            &base,
-            MEASUREMENT_KEY_MAX_LENGTH.saturating_sub(ending.len()),
-        );
-        let candidate = format!("{prefix}{ending}");
-        if !existing.contains(&candidate) {
-            return candidate;
-        }
-    }
-    base
-}
 
 /// Validates a user-supplied measurement key (`MeasurementDefinitionValidator.validateKey`).
 pub(super) fn validate_measurement_key(key: &str) -> Result<(), DbError> {
@@ -567,7 +494,7 @@ impl ModelHooks for MeasurementHooks {
         let assigned_key = if requested_key.trim().is_empty() {
             let name = extract_str(create_by.data.get("name")).unwrap_or_default();
             let existing = self.keys_in_project(ctx, project_id.as_deref()).await?;
-            generate_unique_measurement_key(&name, &existing)
+            MEASUREMENT_KEY.unused_key_from(&name, &existing)
         } else {
             validate_measurement_key(requested_key)?;
             let existing = self.keys_in_project(ctx, project_id.as_deref()).await?;
@@ -756,22 +683,6 @@ impl ModelHooks for MeasurementHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn key_generation_transliterates_and_deduplicates() {
-        assert_eq!(
-            make_measurement_key_from_name("  Café — Größe (EU)"),
-            "cafe-grosse-eu"
-        );
-        assert_eq!(make_measurement_key_from_name("!!!"), "measurement");
-
-        let existing =
-            HashSet::from(["time-to-detect".to_string(), "time-to-detect-2".to_string()]);
-        assert_eq!(
-            generate_unique_measurement_key("Time to Detect", &existing),
-            "time-to-detect-3"
-        );
-    }
 
     #[test]
     fn measurement_key_validation_matches_node_rules() {

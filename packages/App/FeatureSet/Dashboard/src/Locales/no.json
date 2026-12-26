@@ -25860,8 +25860,8 @@
   "Log Pipeline Processors": "Prosessorer i logg-pipeline",
   "Log Pipelines": "Logg-pipelines",
   "Log Query": "Loggspørring",
-  "Log Recording Rule": "Log Recording Rule",
-  "Log Recording Rules": "Log Recording Rules",
+  "Log Recording Rule": "Opptaksregel for logger",
+  "Log Recording Rules": "Opptaksregler for logger",
   "Log Records": "Loggposter",
   "Log Saved View": "Logg Lagret visning",
   "Log Saved Views": "Logg Lagrede visninger",
@@ -55429,8 +55429,8 @@
   "Trace Pipeline Processor": "Trace Pipeline Prosessor",
   "Trace Pipeline Processors": "Trace Pipeline Prosessorer",
   "Trace Pipelines": "Trase-pipelines",
-  "Trace Recording Rule": "Trace Opptak Regel",
-  "Trace Recording Rules": "Trace Opptak Regler",
+  "Trace Recording Rule": "Opptaksregel for spor",
+  "Trace Recording Rules": "Opptaksregler for spor",
   "Trace Saved View": "Trace Saved View",
   "Trace Saved Views": "Trace Saved Views",
   "Trace Scrub Rule": "Trace Scrub Regel",
@@ -70309,5 +70309,9 @@
   "Ports This Probe Cannot Listen On": "Porter som denne sonden ikke kan lytte på",
   "Syslog, TCP port {{port}}": "Syslog, TCP-port {{port}}",
   "Syslog, UDP port {{port}}": "Syslog, UDP-port {{port}}",
-  "The probe's system gave this reason: {{code}}.": "Systemet til sonden oppga denne årsaken: {{code}}."
+  "The probe's system gave this reason: {{code}}.": "Systemet til sonden oppga denne årsaken: {{code}}.",
+  "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "En annen opptaksregel i dette prosjektet bruker allerede navnet {{metric}} på utdata-målingen sin. Gi utdata-målingen til denne regelen et annet, slik at verdiene fra de to reglene ikke blandes.",
+  "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "Flere opptaksregler skriver {{metric}}, så verdiene deres blandes i alle diagrammer: {{rules}}. Gi utdata-målingen til hver regel sitt eget navn.",
+  "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "\"{{rule}}\" ({{kind}}) bruker allerede navnet {{metric}} på utdata-målingen sin. Gi utdata-målingen til denne regelen et annet, slik at verdiene fra de to reglene ikke blandes.",
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
 }

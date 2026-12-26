@@ -1,8 +1,17 @@
 import {
+  getRefusalText,
+  readRefusalValues,
+} from "../../../Types/Exception/RefusalWithValues";
+import {
+  OUTPUT_METRIC_NAME_TAKEN_BY_ANOTHER_REFUSAL,
+  OUTPUT_METRIC_NAME_TAKEN_REFUSAL,
   RECORDING_RULE_OUTPUT_METRIC_NAME_FORMAT,
   generateOutputMetricName,
   getOutputMetricNameFromRuleName,
+  getStoredOutputMetricName,
+  isOutputMetricNameTakenRefusal,
 } from "../../../Types/Metrics/RecordingRuleOutputMetricName";
+import { translatableTerm } from "../../../Types/Translator";
 import SessionReplayBudgetMetricTypeUtil from "../../../Utils/SessionReplay/SessionReplayBudgetMetricType";
 import { describe, expect, test } from "@jest/globals";
 
@@ -89,5 +98,61 @@ describe("RECORDING_RULE_OUTPUT_METRIC_NAME_FORMAT", () => {
       maxLength: 64,
       fallback: "recording_rule",
     });
+  });
+});
+
+/*
+ * An output metric name another recording rule of the project has (#18721):
+ * the server's two sentences, and what the form reads back out of them. The
+ * Rust server's own test holds its sentences to these.
+ */
+describe("an output metric name another recording rule has", () => {
+  const named: string = getRefusalText(OUTPUT_METRIC_NAME_TAKEN_REFUSAL, {
+    kind: "trace recording rule",
+    rule: 'Errors of "checkout". All of them',
+    metric: "http.server.error_rate",
+  });
+  const unnamed: string = getRefusalText(
+    OUTPUT_METRIC_NAME_TAKEN_BY_ANOTHER_REFUSAL,
+    { metric: "Orders per minute" },
+  );
+
+  test("is refused with the rule that has it, or without for who may not read it", () => {
+    expect(named).toBe(
+      'The trace recording rule "Errors of "checkout". All of them" already has the output metric name http.server.error_rate. Give this rule another one, so that the numbers of the two rules do not mix.',
+    );
+    expect(unnamed).toBe(
+      "Another recording rule of this project already has the output metric name Orders per minute. Give this rule another one, so that the numbers of the two rules do not mix.",
+    );
+  });
+
+  test("reads back with its values, the kind as the product's own word", () => {
+    expect(readRefusalValues(OUTPUT_METRIC_NAME_TAKEN_REFUSAL, named)).toEqual({
+      kind: translatableTerm("Trace Recording Rule", { inSentence: true }),
+      rule: 'Errors of "checkout". All of them',
+      metric: "http.server.error_rate",
+    });
+    expect(
+      readRefusalValues(OUTPUT_METRIC_NAME_TAKEN_BY_ANOTHER_REFUSAL, unnamed),
+    ).toEqual({ metric: "Orders per minute" });
+  });
+
+  test("is about the form's Output Metric Name, as no other refusal is", () => {
+    expect(isOutputMetricNameTakenRefusal(named)).toBe(true);
+    expect(isOutputMetricNameTakenRefusal(unnamed)).toBe(true);
+    expect(isOutputMetricNameTakenRefusal("Output metric name is needed")).toBe(
+      false,
+    );
+    expect(isOutputMetricNameTakenRefusal("")).toBe(false);
+  });
+
+  test("is compared as the metric store has it: trimmed, its capitals kept", () => {
+    expect(getStoredOutputMetricName("  Orders per minute ")).toBe(
+      "Orders per minute",
+    );
+    expect(getStoredOutputMetricName("orders")).not.toBe(
+      getStoredOutputMetricName("Orders"),
+    );
+    expect(getStoredOutputMetricName(undefined)).toBe("");
   });
 });

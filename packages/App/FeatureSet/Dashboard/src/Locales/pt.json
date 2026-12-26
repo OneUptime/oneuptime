@@ -25860,8 +25860,8 @@
   "Log Pipeline Processors": "Log Pipeline Processadores",
   "Log Pipelines": "Pipelines de registros",
   "Log Query": "Consulta de registros",
-  "Log Recording Rule": "Log Recording Rule",
-  "Log Recording Rules": "Log Recording Rules",
+  "Log Recording Rule": "Regra de gravação de registros",
+  "Log Recording Rules": "Regras de gravação de registros",
   "Log Records": "Registros de log",
   "Log Saved View": "Log Visualização salva",
   "Log Saved Views": "Log Visualizações salvas",
@@ -55429,8 +55429,8 @@
   "Trace Pipeline Processor": "Trace Pipeline Processador",
   "Trace Pipeline Processors": "Trace Pipeline Processadores",
   "Trace Pipelines": "Pipelines de rastreamentos",
-  "Trace Recording Rule": "Trace Gravação Regra",
-  "Trace Recording Rules": "Trace Gravação Regras",
+  "Trace Recording Rule": "Regra de gravação de traços",
+  "Trace Recording Rules": "Regras de gravação de traços",
   "Trace Saved View": "Trace Saved View",
   "Trace Saved Views": "Trace Saved Views",
   "Trace Scrub Rule": "Trace Limpar Regra",
@@ -70309,5 +70309,9 @@
   "Ports This Probe Cannot Listen On": "Portas em que esta sonda não consegue escutar",
   "Syslog, TCP port {{port}}": "Syslog, porta TCP {{port}}",
   "Syslog, UDP port {{port}}": "Syslog, porta UDP {{port}}",
-  "The probe's system gave this reason: {{code}}.": "O sistema da sonda deu este motivo: {{code}}."
+  "The probe's system gave this reason: {{code}}.": "O sistema da sonda deu este motivo: {{code}}.",
+  "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Outra regra de gravação deste projeto já usa o nome da métrica de saída {{metric}}. Dê outro a esta regra, para que os valores das duas regras não se misturem.",
+  "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "Várias regras de gravação gravam {{metric}}, por isso os valores delas se misturam em todos os gráficos: {{rules}}. Dê a cada uma o seu próprio nome da métrica de saída.",
+  "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "A {{kind}} \"{{rule}}\" já usa o nome da métrica de saída {{metric}}. Dê outro a esta regra, para que os valores das duas regras não se misturem.",
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
 }

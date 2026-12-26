@@ -25860,8 +25860,8 @@
   "Log Pipeline Processors": "Processors van logpipeline",
   "Log Pipelines": "Logpipelines",
   "Log Query": "Logquery",
-  "Log Recording Rule": "Log Recording Rule",
-  "Log Recording Rules": "Log Recording Rules",
+  "Log Recording Rule": "Opnameregel voor logboeken",
+  "Log Recording Rules": "Opnameregels voor logboeken",
   "Log Records": "Logrecords",
   "Log Saved View": "Logboek Opgeslagen weergave",
   "Log Saved Views": "Logboek Opgeslagen weergaven",
@@ -70309,5 +70309,9 @@
   "Ports This Probe Cannot Listen On": "Poorten waarop deze sonde niet kan luisteren",
   "Syslog, TCP port {{port}}": "Syslog, TCP-poort {{port}}",
   "Syslog, UDP port {{port}}": "Syslog, UDP-poort {{port}}",
-  "The probe's system gave this reason: {{code}}.": "Het systeem van de sonde gaf deze reden: {{code}}."
+  "The probe's system gave this reason: {{code}}.": "Het systeem van de sonde gaf deze reden: {{code}}.",
+  "Another recording rule of this project already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Een andere opnameregel in dit project gebruikt voor de uitvoermetriek al de naam {{metric}}. Kies voor de uitvoermetriek van deze regel een andere, zodat de waarden van de twee regels niet door elkaar lopen.",
+  "Several recording rules write {{metric}}, so their numbers mix in every chart: {{rules}}. Give each one an output metric name of its own.": "Meerdere opnameregels schrijven {{metric}}, waardoor hun waarden in elke grafiek door elkaar lopen: {{rules}}. Geef de uitvoermetriek van elke regel een eigen naam.",
+  "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "De {{kind}} \"{{rule}}\" gebruikt voor de uitvoermetriek al de naam {{metric}}. Kies voor de uitvoermetriek van deze regel een andere, zodat de waarden van de twee regels niet door elkaar lopen.",
+  "{{rule}} ({{kind}})": "{{rule}} ({{kind}})"
 }

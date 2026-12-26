@@ -300,6 +300,7 @@ describe("the pure view-model", () => {
       "../../Types/Database/UniqueValueTaken",
       "../../Types/Exception/RefusalWithValues",
       "../../Types/Exception/UnexplainedError",
+      "../../Types/Metrics/RecordingRuleOutputMetricName",
       "../../Types/OnCallDutyPolicy/EscalationRuleResponderOnce",
       "../../Types/SecurityCase/SecurityCasePullRequestLink",
       "../../Types/Translator",
@@ -340,6 +341,24 @@ describe("the pure view-model", () => {
         ),
       ),
     ).toEqual(["../Exception/RefusalWithValues", "../Translator"]);
+    /*
+     * An output metric name that another recording rule has (#18721): the refusal lives beside
+     * the rule that makes such a name from a rule's name.
+     */
+    expect(
+      importsOf(
+        readRaw(
+          COMMON_ROOT,
+          "Types",
+          "Metrics",
+          "RecordingRuleOutputMetricName.ts",
+        ),
+      ),
+    ).toEqual([
+      "../../Utils/KeyFromName",
+      "../Exception/RefusalWithValues",
+      "../Translator",
+    ]);
     // A data check's refusals (#7530), said in the reader's words the same way.
     expect(
       importsOf(
