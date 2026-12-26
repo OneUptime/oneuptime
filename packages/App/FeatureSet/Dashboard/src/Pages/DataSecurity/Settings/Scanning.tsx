@@ -382,7 +382,7 @@ const OPEN_CASES_SWITCH: ScanningSwitch = {
   column: "openCasesForCriticalIssues",
   title: translationKey("Open security cases for Critical issues"),
   description: translationKey(
-    "Open a security case, grouped by store, when a Critical issue opens.",
+    "Open a security case, grouped by store, when an issue opens as Critical or becomes Critical.",
   ),
   dataTestId: "data-security-open-cases",
 };
@@ -391,7 +391,7 @@ const RAISE_ALERTS_SWITCH: ScanningSwitch = {
   column: "raiseAlertsForCriticalIssues",
   title: translationKey("Raise alerts for Critical issues"),
   description: translationKey(
-    "Raise an alert, which pages whoever is on call, when a Critical issue opens.",
+    "Raise an alert, which pages whoever is on call, when an issue opens as Critical or becomes Critical.",
   ),
   dataTestId: "data-security-raise-alerts",
 };
@@ -400,7 +400,7 @@ const DECLARE_INCIDENTS_SWITCH: ScanningSwitch = {
   column: "declareIncidentsForCriticalIssues",
   title: translationKey("Declare incidents for Critical issues"),
   description: translationKey(
-    "Declare an incident, which runs your incident process - on-call, status pages and a postmortem - when a Critical issue opens.",
+    "Declare an incident, which runs your incident process - on-call, status pages and a postmortem - when an issue opens as Critical or becomes Critical.",
   ),
   dataTestId: "data-security-declare-incidents",
 };

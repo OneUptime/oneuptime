@@ -5,7 +5,7 @@ Gegevensbeveiliging heeft geen eigen oproepsysteem of beveiligingswachtrij. Het 
 :::cards
 - [Security Operations](#security-operations): Een beveiligingszaak voor elke opslag met een kritiek probleem.
 - [Was het een datalek?](#was-het-een-datalek): Elke kritieke blootstelling beoordeeld: hoe lang, wie de gegevens kon lezen, van wie ze waren, en de datalekwetten die van toepassing kunnen zijn.
-- [Waarschuwingen en on-call](#waarschuwingen-en-on-call): De dienstdoende oproepen wanneer er een kritiek probleem opent.
+- [Waarschuwingen en on-call](#waarschuwingen-en-on-call): De dienstdoende oproepen wanneer een probleem als kritiek opent of kritiek wordt.
 - [Incidenten](#incidenten): Een incident melden voor een inbreuk die je incidentproces moet afhandelen.
 - [Eigenaren](#eigenaren): Een probleem analyseren, een pull request openen die het oplost, of AI vragen vragen naar uw gegevens en het laten handelen, met uw goedkeuring.
 - [OneUptime AI](#oneuptime-ai): Een probleem laten uitleggen, een pull request openen die het oplost, of AI vragen gebruiken om vragen over je gegevens te stellen.
@@ -14,9 +14,10 @@ Gegevensbeveiliging heeft geen eigen oproepsysteem of beveiligingswachtrij. Het 
 
 ## Hoe het werkt
 
-```mermaid title="Wat er volgt op een nieuw probleem"
+```mermaid title="Wat er volgt op een probleem"
 flowchart TB
     issue["Een probleem<br/>opent,<br/>of opent opnieuw"] --> critical{"Is het kritiek?"}
+    worse["Een open probleem<br/>wordt kritiek"] --> critical
     critical -->|"Ja"| soc["Een<br/>beveiligingszaak<br/>over de opslag"]
     critical -->|"Ja, als waarschuwingen<br/>aan staan"| alert["Een waarschuwing<br/>die<br/>de dienstdoende<br/>oproept"]
     critical -->|"Ja, als incidenten<br/>aan staan"| incident["Een incident<br/>dat je<br/>proces afhandelt"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Workflows die<br/>problemen volgen"]
 ```
 
-Elk hiervan draait wanneer een evaluatie een probleem opent, of opnieuw opent, en geen ervan wacht tot de andere opslagen van het project zijn gecontroleerd. Wat een probleem in gang zet, wordt samen met het probleem geschreven: als de database net dan niet antwoordt of de server opnieuw start, probeert OneUptime het een kwartier lang opnieuw. De zaak, de waarschuwing, het incident en de e-mail komen één keer, telkens als het probleem opent, en niet een tweede keer omdat iemand er intussen een heeft opgelost of verwijderd. De waarschuwing van een probleem dat sluit, wordt op dezelfde manier opgelost. Wat elk ervan deed, en wat niet lukte, wordt in de **Tijdlijn** van het probleem geschreven, en de pagina van het probleem linkt naar de zaak, de waarschuwing en het incident die erdoor zijn gestart.
+Elk hiervan draait wanneer een evaluatie een probleem opent, of opnieuw opent, en geen ervan wacht tot de andere opslagen van het project zijn gecontroleerd. Een open probleem dat kritiek wordt, zoals dat van een openbare bucket waarin een scan daarna kaartnummers vindt, start op dat moment zijn zaak, zijn waarschuwing en zijn incident. Wat een probleem in gang zet, wordt samen met het probleem geschreven: als de database net dan niet antwoordt of de server opnieuw start, probeert OneUptime het een kwartier lang opnieuw. De zaak, de waarschuwing, het incident en de e-mail komen één keer, telkens als het probleem opent, en niet een tweede keer omdat iemand er intussen een heeft opgelost of verwijderd, of omdat het probleem een tijd minder ernstig was. De waarschuwing van een probleem dat sluit, wordt op dezelfde manier opgelost. Wat elk ervan deed, en wat niet lukte, wordt in de **Tijdlijn** van het probleem geschreven, en de pagina van het probleem linkt naar de zaak, de waarschuwing en het incident die erdoor zijn gestart.
 
 | Instelling | Standaard | Wat het doet |
 | --- | --- | --- |

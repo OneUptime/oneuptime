@@ -59,6 +59,10 @@ import React, {
 
 export const DATA_SECURITY_CHECKS_TEST_ID: string = "data-security-checks";
 
+const OPEN_ISSUES_NOTE: string = translationKey(
+  "Changes here also count for issues that are open. Turning a check off resolves its issues. An issue that becomes Critical opens a security case, an alert or an incident, as your settings say.",
+);
+
 // What the severity picker says while the check keeps the shipped severities.
 const BY_SENSITIVITY: string = "BySensitivity";
 
@@ -581,6 +585,12 @@ const DataSecurityChecks: FunctionComponent<
       ) : (
         <></>
       )}
+      <p
+        className="mb-4 text-sm text-gray-500"
+        data-testid={`${DATA_SECURITY_CHECKS_TEST_ID}-open-issues`}
+      >
+        {translator.translateText(OPEN_ISSUES_NOTE) || OPEN_ISSUES_NOTE}
+      </p>
       <div className="space-y-6" data-testid={DATA_SECURITY_CHECKS_TEST_ID}>
         {ALL_DATA_SECURITY_CHECK_GROUPS.map(
           (group: DataSecurityCheckGroup): ReactElement => {

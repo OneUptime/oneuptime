@@ -5,7 +5,7 @@ Datasäkerhet har ingen egen personsökning eller säkerhetskö. Den lämnar det
 :::cards
 - [Security Operations](#security-operations): Ett säkerhetsärende för varje datalager med ett kritiskt problem.
 - [Var det ett dataintrång?](#var-det-ett-dataintrång): Varje kritisk exponering bedöms: hur länge, vem som kunde läsa data, vems data det var och vilka lagar om dataintrång som kan gälla.
-- [Larm och jour](#larm-och-jour): Larma den som har jour när ett kritiskt problem öppnas.
+- [Larm och jour](#larm-och-jour): Larma den som har jour när ett problem öppnas som kritiskt eller blir kritiskt.
 - [Incidenter](#incidenter): Deklarera en incident för ett intrång som din incidentprocess ska hantera.
 - [Ägare](#ägare): Analysera ett problem, öppna en pull request som åtgärdar det, eller fråga Fråga AI om dina data och låt det agera, med ditt godkännande.
 - [OneUptime AI](#oneuptime-ai): Förklara ett problem, öppna en pull request som åtgärdar det, eller ställ frågor om dina data till Fråga AI.
@@ -14,9 +14,10 @@ Datasäkerhet har ingen egen personsökning eller säkerhetskö. Den lämnar det
 
 ## Så fungerar det
 
-```mermaid title="Vad som följer på ett nytt problem"
+```mermaid title="Vad som följer på ett problem"
 flowchart TB
     issue["Ett problem<br/>öppnas,<br/>eller<br/>öppnas igen"] --> critical{"Är det kritiskt?"}
+    worse["Ett öppet problem<br/>blir kritiskt"] --> critical
     critical -->|"Ja"| soc["Ett<br/>säkerhetsärende<br/>om datalagret"]
     critical -->|"Ja, om larm är på"| alert["Ett larm som når<br/>den som har jour"]
     critical -->|"Ja, om<br/>incidenter är på"| incident["En incident<br/>som din<br/>process hanterar"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Arbetsflöden som<br/>bevakar problem"]
 ```
 
-Var och en av dessa körs när en utvärdering öppnar ett problem, eller öppnar ett igen, och ingen av dem väntar tills projektets andra datalager har kontrollerats. Det som ett problem startar skrivs tillsammans med problemet: om databasen inte svarar eller servern startar om just då försöker OneUptime igen i en kvart. Ärendet, larmet, incidenten och e-postmeddelandet kommer en gång varje gång problemet öppnas, och inte en gång till för att någon har löst eller tagit bort något av dem under tiden. Larmet för ett problem som stängs löses på samma sätt. Det som var och en gjorde, och det som inte gick att göra, skrivs till problemets **Tidslinje**, och problemets sida länkar till ärendet, larmet och incidenten som det startade.
+Var och en av dessa körs när en utvärdering öppnar ett problem, eller öppnar ett igen, och ingen av dem väntar tills projektets andra datalager har kontrollerats. Ett öppet problem som blir kritiskt, som när en skanning hittar kortnummer i en bucket som redan är offentlig, startar sitt ärende, sitt larm och sin incident i det ögonblicket. Det som ett problem startar skrivs tillsammans med problemet: om databasen inte svarar eller servern startar om just då försöker OneUptime igen i en kvart. Ärendet, larmet, incidenten och e-postmeddelandet kommer en gång varje gång problemet öppnas, och inte en gång till för att någon har löst eller tagit bort något av dem under tiden, eller för att problemet en tid var mindre allvarligt. Larmet för ett problem som stängs löses på samma sätt. Det som var och en gjorde, och det som inte gick att göra, skrivs till problemets **Tidslinje**, och problemets sida länkar till ärendet, larmet och incidenten som det startade.
 
 | Inställning | Standard | Vad den gör |
 | --- | --- | --- |

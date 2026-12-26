@@ -5,7 +5,7 @@ Seguridad de datos no tiene un sistema de avisos ni una cola de seguridad propio
 :::cards
 - [Operaciones de seguridad](#operaciones-de-seguridad): Un caso de seguridad por cada almacén con un problema crítico.
 - [¿Fue una brecha de datos?](#fue-una-brecha-de-datos): Cada exposición crítica, evaluada: cuánto tiempo, quién podía leer los datos, de quién eran y las leyes sobre brechas de datos que pueden aplicarse.
-- [Alertas y guardia](#alertas-y-guardia): Avisa a quien esté de guardia cuando se abre un problema crítico.
+- [Alertas y guardia](#alertas-y-guardia): Avisa a quien esté de guardia cuando un problema se abre como crítico o pasa a serlo.
 - [Incidentes](#incidentes): Declara un incidente para una brecha de seguridad que deba gestionar tu proceso de incidentes.
 - [Propietarios](#propietarios): Analiza un problema, abre una pull request que lo corrija, o pregunta a Preguntar a la IA sobre tus datos y deja que actúe, con tu aprobación.
 - [OneUptime AI](#oneuptime-ai): Explica un problema, abre una pull request que lo corrige o consulta tus datos con Preguntar a la IA.
@@ -14,9 +14,10 @@ Seguridad de datos no tiene un sistema de avisos ni una cola de seguridad propio
 
 ## Cómo funciona
 
-```mermaid title="Qué sigue a un problema nuevo"
+```mermaid title="Qué sigue a un problema"
 flowchart TB
     issue["Se abre un<br/>problema,<br/>o se vuelve<br/>a abrir"] --> critical{"¿Es crítico?"}
+    worse["Un problema<br/>abierto pasa<br/>a ser crítico"] --> critical
     critical -->|"Sí"| soc["Un caso de<br/>seguridad<br/>sobre el almacén"]
     critical -->|"Sí, con las<br/>alertas activadas"| alert["Una alerta<br/>que avisa<br/>a quien esté<br/>de guardia"]
     critical -->|"Sí, con los<br/>incidentes activados"| incident["Un incidente<br/>gestionado<br/>por tu proceso"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Workflows que<br/>vigilan los<br/>problemas"]
 ```
 
-Cada una de estas acciones se ejecuta cuando una evaluación abre un problema, o lo vuelve a abrir, y ninguna espera a que se comprueben los demás almacenes del proyecto. Lo que un problema inicia se escribe junto con el problema: si justo entonces la base de datos no responde o el servidor se reinicia, OneUptime lo vuelve a intentar durante un cuarto de hora. El caso, la alerta, el incidente y el correo llegan una vez cada vez que se abre el problema, y no una segunda vez porque alguien haya resuelto o eliminado alguno entretanto. La alerta de un problema que se cierra se resuelve de la misma manera. Lo que hizo cada una, y lo que no se pudo hacer, se escribe en la **Cronología** del problema, y la página del problema enlaza al caso, a la alerta y al incidente que originó.
+Cada una de estas acciones se ejecuta cuando una evaluación abre un problema, o lo vuelve a abrir, y ninguna espera a que se comprueben los demás almacenes del proyecto. Un problema abierto que pasa a ser crítico, como el de un bucket público en el que un escaneo encuentra después números de tarjeta, inicia en ese momento su caso, su alerta y su incidente. Lo que un problema inicia se escribe junto con el problema: si justo entonces la base de datos no responde o el servidor se reinicia, OneUptime lo vuelve a intentar durante un cuarto de hora. El caso, la alerta, el incidente y el correo llegan una vez cada vez que se abre el problema, y no una segunda vez porque alguien haya resuelto o eliminado alguno entretanto, ni porque el problema haya sido menos grave durante un tiempo. La alerta de un problema que se cierra se resuelve de la misma manera. Lo que hizo cada una, y lo que no se pudo hacer, se escribe en la **Cronología** del problema, y la página del problema enlaza al caso, a la alerta y al incidente que originó.
 
 | Ajuste | Por defecto | Qué hace |
 | --- | --- | --- |

@@ -13,9 +13,10 @@
 //! - "Not an issue" is a person's verdict and stays.
 //!
 //! What changes is written to the issue's timeline. Unchanged issues are touched only to note
-//! the check still fails, and at most hourly. The jobs of what an issue that opens starts are
-//! queued in the transaction that opens it ([`super::opened_issues`]), and the one that resolves
-//! the alert of an issue that closes in the one that closes it ([`super::issue_alerts`]).
+//! the check still fails, and at most hourly. The jobs of what an issue that opens starts, or an
+//! open one that becomes worse, are queued in the transaction that opens or changes it
+//! ([`super::opened_issues`]), and the one that resolves the alert of an issue that closes in the
+//! one that closes it ([`super::issue_alerts`]).
 
 use super::checks::{CheckResult, EvaluatedCheck};
 use super::feed::{
@@ -158,6 +159,8 @@ pub struct ReconcileInput<'a> {
 pub struct ReconcileOutput {
     /// The issues that opened, or opened again.
     pub opened: Vec<Uuid>,
+    /// The open issues that are more severe than they were.
+    pub worse: Vec<Uuid>,
     /// How many issues it resolved.
     pub closed: usize,
     /// The store's open issues.
@@ -169,7 +172,7 @@ pub struct ReconcileOutput {
 }
 
 impl ReconcileInput<'_> {
-    /// What is queued with an issue that opens on the store.
+    /// What is queued with an issue that opens on the store, or becomes worse.
     fn starts(&self) -> Arc<dyn WritesWithRecord> {
         Arc::new(StartsWithIssue {
             project_id: self.project_id,
@@ -472,6 +475,7 @@ impl Reconciler<'_> {
         }
         // Open, and still failing: change what changed.
         let severity_changed = issue.severity != severity.as_str();
+        let is_worse = Some(severity) > Severity::parse(&issue.severity);
         let changed = severity_changed
             || i64::from(issue.risk_score) != risk.score
             || issue.evidence.as_deref().unwrap_or_default() != evidence;
@@ -486,7 +490,7 @@ impl Reconciler<'_> {
                     "lastDetectedAt": iso(now),
                     "dataTypeIds": issue_data_types(input),
                 }),
-                None,
+                is_worse.then(|| input.starts()),
             )
             .await?;
             if severity_changed {
@@ -514,6 +518,9 @@ impl Reconciler<'_> {
                     &line,
                 )
                 .await;
+            }
+            if is_worse {
+                output.worse.push(issue.id);
             }
         } else {
             self.touch(issue, now).await?;

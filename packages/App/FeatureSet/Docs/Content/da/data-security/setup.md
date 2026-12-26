@@ -286,10 +286,10 @@ Datasikkerheds indstillinger er ét sæt pr. projekt i sektionen **Indstillinger
 | **Find navne og gadeadresser** | Til | Gennemsøger fritekst efter personers navne og gadeadresser med en lille model inde i scanneren. Modellen er ikke OneUptime AI, og teksten forlader aldrig scanneren. Se [Navne og gadeadresser i fritekst](/docs/data-security/data-types#navne-og-gadeadresser-i-fritekst). |
 | **Find navne og gadeadresser i telemetri** | Fra | Den timevise telemetriscanning læser også logbrødtekster, undtagelsesbeskeder og AI-samtaler med modellen, op til ét minut hver time. Kun mens indstillingen ovenfor er slået til. |
 | **Gem maskerede prøver** | Til | Gemmer op til tre maskerede prøver med hvert fund. Slået fra gemmes kun antal. |
-| **Åbn sikkerhedssager** | Til | Åbner en sikkerhedssag, grupperet efter datalager, når et kritisk problem åbnes. |
-| **Udløs advarsler** | Fra | Udløser en advarsel, som tilkalder den, der har vagt, når et kritisk problem åbnes. |
+| **Åbn sikkerhedssager** | Til | Åbner en sikkerhedssag, grupperet efter datalager, når et problem åbnes som kritisk eller bliver kritisk. |
+| **Udløs advarsler** | Fra | Udløser en advarsel, som tilkalder den, der har vagt, når et problem åbnes som kritisk eller bliver kritisk. |
 | **Advarselsalvor** | Tom | Alvorligheden af disse advarsler. Tom betyder projektets mest alvorlige. |
-| **Erklær hændelser** | Fra | Erklærer en hændelse, som din hændelsesproces håndterer, når et kritisk problem åbnes. |
+| **Erklær hændelser** | Fra | Erklærer en hændelse, som din hændelsesproces håndterer, når et problem åbnes som kritisk eller bliver kritisk. |
 | **Hændelsesalvor** | Tom | Alvorligheden af disse hændelser. Tom betyder projektets mest alvorlige. |
 | **Underret ejere** | Til | Sender e-mail til et datalagers ejere, når et problem åbnes på det. |
 | **Objekter pr. scanning** | 2.000 | Det højeste antal objekter, én scanning af en bucket læser, fra 10 til 50.000. |

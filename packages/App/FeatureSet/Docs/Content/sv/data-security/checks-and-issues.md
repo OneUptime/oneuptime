@@ -285,7 +285,7 @@ Listan innehåller de fynd som kontrollen räknar: de som är minst medelsäkra,
 **Datasäkerhet → Inställningar → Kontroller** listar varje kontroll efter grupp, med vad den letar efter och den allvarlighetsgrad som ett underkännande får för varje känslighet. Varje kontroll kan justeras för projektet, och varje ändring sparas direkt:
 
 - **Dess reglage** stänger av kontrollen, när den inte passar hur du arbetar. Dess öppna och accepterade problem löses och anger att kontrollen inte längre körs.
-- **Dess allvarlighetsgrad** är **Efter känslighet** från start, eller en enda allvarlighetsgrad som varje underkännande av kontrollen får, oavsett vad datalagret innehåller.
+- **Dess allvarlighetsgrad** är **Efter känslighet** från start, eller en enda allvarlighetsgrad som varje underkännande av kontrollen får, oavsett vad datalagret innehåller. Den gäller även för kontrollens öppna problem, och ett som blir kritiskt av den startar då sitt ärende och sitt larm (se [Integrationer för Datasäkerhet](/docs/data-security/integrations)).
 
 För att tysta en kontroll på bara ett datalager accepterar du risken på det datalagrets problem, eller markerar problemet som inte ett problem. För ett fynd som är fel, snarare än ett problem som inte spelar någon roll, markerar du i stället fyndet som inte känsligt (se [Känsliga datatyper](/docs/data-security/data-types#inte-känsligt-och-aldrig-känsligt)).
 

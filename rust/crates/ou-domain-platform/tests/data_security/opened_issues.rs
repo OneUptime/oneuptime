@@ -325,7 +325,7 @@ async fn wait_for_locks(h: &Harness, which: &str, there: bool) -> TestResult {
 }
 
 /// Has each of `emails` own the project's stores.
-async fn owners(h: &Harness, emails: &[&str]) -> TestResult {
+pub async fn owners(h: &Harness, emails: &[&str]) -> TestResult {
     for email in emails {
         let owner = h.member(email).await?;
         h.run(&[&format!(

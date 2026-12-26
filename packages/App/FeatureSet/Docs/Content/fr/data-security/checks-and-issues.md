@@ -285,7 +285,7 @@ La liste contient les détections que le contrôle compte : celles au moins moye
 **Sécurité des données → Paramètres → Vérifications** liste chaque contrôle par groupe, avec ce qu'il recherche et la gravité qu'obtient un échec pour chaque sensibilité. Chaque contrôle peut être ajusté pour le projet, et chaque modification s'enregistre aussitôt :
 
 - **Son interrupteur** désactive le contrôle, quand il ne correspond pas à votre façon de travailler. Ses problèmes ouverts et acceptés sont résolus, et indiquent que le contrôle ne s'exécute plus.
-- **Sa gravité** est **Par sensibilité** par défaut, ou une seule gravité qu'obtient chaque échec du contrôle, quoi que contienne son magasin de données.
+- **Sa gravité** est **Par sensibilité** par défaut, ou une seule gravité qu'obtient chaque échec du contrôle, quoi que contienne son magasin de données. Elle vaut aussi pour les problèmes ouverts du contrôle, et un problème qu'elle rend Critique déclenche alors son dossier et son alerte (voir [Intégrations de Sécurité des données](/docs/data-security/integrations)).
 
 Pour faire taire un contrôle sur un seul magasin de données, acceptez le risque sur le problème de ce magasin de données, ou marquez le problème comme n'étant pas un problème. Pour une détection erronée plutôt qu'un problème sans importance, marquez plutôt la détection comme non sensible (voir [Types de données sensibles](/docs/data-security/data-types#non-sensible-et-jamais-sensible)).
 

@@ -285,7 +285,7 @@ A lista contém as descobertas que a verificação conta: as de confiança pelo 
 **Segurança de dados → Configurações → Verificações** lista cada verificação por grupo, com o que ela procura e a gravidade que uma falha recebe para cada sensibilidade. Cada verificação pode ser ajustada para o projeto, e cada mudança é salva na hora:
 
 - **O interruptor dela** desativa a verificação, quando ela não se encaixa na sua forma de trabalhar. Os problemas abertos e aceitos dela são resolvidos, e dizem que a verificação não é mais executada.
-- **A gravidade dela** é **Por sensibilidade**, como vem por padrão, ou uma única gravidade que toda falha da verificação recebe, seja o que for que o repositório dela contenha.
+- **A gravidade dela** é **Por sensibilidade**, como vem por padrão, ou uma única gravidade que toda falha da verificação recebe, seja o que for que o repositório dela contenha. Ela vale também para os problemas abertos da verificação, e um que se torna Crítico por causa dela inicia então o caso e o alerta dele (veja [Integrações da Segurança de dados](/docs/data-security/integrations)).
 
 Para silenciar uma verificação em um único repositório, aceite o risco no problema desse repositório, ou marque o problema como não sendo um problema. Para uma descoberta que está errada, e não um problema que não importa, marque a descoberta como não sensível (veja [Tipos de dados sensíveis](/docs/data-security/data-types#não-sensível-e-nunca-sensível)).
 

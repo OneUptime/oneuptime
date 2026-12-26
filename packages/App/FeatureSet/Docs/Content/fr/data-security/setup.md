@@ -286,10 +286,10 @@ Les paramètres de Sécurité des données forment un seul ensemble par projet, 
 | **Repérer les noms et les adresses postales** | Activé | Lit le texte libre à la recherche de noms de personnes et d'adresses postales, avec un petit modèle intégré au scanner. Ce n'est pas OneUptime AI, et le texte ne quitte jamais le scanner. Voir [Noms et adresses postales dans le texte libre](/docs/data-security/data-types#noms-et-adresses-postales-dans-le-texte-libre). |
 | **Repérer les noms et les adresses postales dans la télémétrie** | Désactivé | L'analyse horaire de la télémétrie lit aussi avec le modèle les corps de journaux, les messages d'exception et les conversations IA, jusqu'à une minute par heure. Uniquement tant que le paramètre ci-dessus est activé. |
 | **Conserver les échantillons masqués** | Activé | Conserve jusqu'à trois échantillons masqués avec chaque détection. Désactivé, ne conserve que des comptages. |
-| **Ouvrir des dossiers de sécurité** | Activé | Ouvre un dossier de sécurité, regroupé par magasin de données, quand un problème Critique s'ouvre. |
-| **Déclencher des alertes** | Désactivé | Déclenche une alerte, qui prévient la personne d'astreinte, quand un problème Critique s'ouvre. |
+| **Ouvrir des dossiers de sécurité** | Activé | Ouvre un dossier de sécurité, regroupé par magasin de données, quand un problème s'ouvre comme Critique ou le devient. |
+| **Déclencher des alertes** | Désactivé | Déclenche une alerte, qui prévient la personne d'astreinte, quand un problème s'ouvre comme Critique ou le devient. |
 | **Gravité de l'alerte** | Vide | La gravité de ces alertes. Vide correspond à la plus élevée du projet. |
-| **Déclarer des incidents** | Désactivé | Déclare un incident, que votre processus de gestion des incidents prend en charge, quand un problème Critique s'ouvre. |
+| **Déclarer des incidents** | Désactivé | Déclare un incident, que votre processus de gestion des incidents prend en charge, quand un problème s'ouvre comme Critique ou le devient. |
 | **Gravité de l'incident** | Vide | La gravité de ces incidents. Vide correspond à la plus élevée du projet. |
 | **Notifier les propriétaires** | Activé | Envoie un e-mail aux propriétaires d'un magasin de données quand un problème s'y ouvre. |
 | **Objets par analyse** | 2 000 | Le nombre maximal d'objets que lit une analyse d'un bucket, de 10 à 50 000. |

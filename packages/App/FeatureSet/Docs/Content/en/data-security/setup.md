@@ -286,10 +286,10 @@ Data Security's settings are one set per project, in the **Settings** section of
 | **Find Names And Street Addresses** | On | Reads free text for people's names and street addresses with a small model inside the scanner. It is not OneUptime AI, and the text never leaves the scanner. See [Names and street addresses in free text](/docs/data-security/data-types#names-and-street-addresses-in-free-text). |
 | **Find Names And Street Addresses In Telemetry** | Off | The hourly telemetry scan reads log bodies, exception messages and AI conversations with the model too, up to a minute each hour. Only while the setting above is on. |
 | **Keep Masked Samples** | On | Keeps up to three masked samples with each finding. Off keeps counts only. |
-| **Open Security Cases** | On | Opens a security case, grouped by store, when a Critical issue opens. |
-| **Raise Alerts** | Off | Raises an alert, which pages whoever is on call, when a Critical issue opens. |
+| **Open Security Cases** | On | Opens a security case, grouped by store, when an issue opens as Critical or becomes Critical. |
+| **Raise Alerts** | Off | Raises an alert, which pages whoever is on call, when an issue opens as Critical or becomes Critical. |
 | **Alert Severity** | Empty | The severity of those alerts. Empty is the project's most severe. |
-| **Declare Incidents** | Off | Declares an incident, which your incident process runs, when a Critical issue opens. |
+| **Declare Incidents** | Off | Declares an incident, which your incident process runs, when an issue opens as Critical or becomes Critical. |
 | **Incident Severity** | Empty | The severity of those incidents. Empty is the project's most severe. |
 | **Notify Owners** | On | Emails a store's owners when an issue opens on it. |
 | **Objects Per Scan** | 2,000 | The most objects one scan of a bucket reads, from 10 to 50,000. |

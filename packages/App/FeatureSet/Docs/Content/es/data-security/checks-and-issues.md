@@ -285,7 +285,7 @@ La lista contiene los hallazgos que cuenta la comprobación: los de confianza al
 **Seguridad de datos → Ajustes → Comprobaciones** enumera cada comprobación por grupo, con lo que busca y la gravedad que recibe un fallo para cada sensibilidad. Cada comprobación se puede ajustar para el proyecto, y cada cambio se guarda al momento:
 
 - **Su interruptor** desactiva la comprobación, cuando no encaja con tu forma de trabajar. Sus problemas abiertos y aceptados se resuelven, e indican que la comprobación ya no se ejecuta.
-- **Su gravedad** es **Por sensibilidad** tal como viene, o una sola gravedad que recibe cada fallo de la comprobación, contenga lo que contenga su almacén.
+- **Su gravedad** es **Por sensibilidad** tal como viene, o una sola gravedad que recibe cada fallo de la comprobación, contenga lo que contenga su almacén. También vale para los problemas abiertos de la comprobación, y el que pasa a ser crítico por ella inicia entonces su caso y su alerta (consulta [Integraciones de Seguridad de datos](/docs/data-security/integrations)).
 
 Para silenciar una comprobación solo en un almacén, acepta el riesgo en el problema de ese almacén, o marca el problema como que no es un problema. Para un hallazgo que es erróneo, y no un problema que no importa, marca en su lugar el hallazgo como no sensible (consulta [Tipos de datos sensibles](/docs/data-security/data-types#no-sensible-y-nunca-sensible)).
 

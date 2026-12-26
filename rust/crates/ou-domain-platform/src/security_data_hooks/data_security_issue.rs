@@ -13,6 +13,7 @@ use crate::data_security::feed::{
     friendly_time, write_issue_line, IssueLine, BLUE_500, GRAY_500, GREEN_500, YELLOW_500,
 };
 use crate::data_security::issue_alerts::{settle_proposals, EndsItsAlert};
+use crate::data_security::opened_issues::OpenedByPerson;
 use crate::data_security::reconciler::status;
 use crate::data_security::resolution::{resolved, ResolutionDetails};
 use async_trait::async_trait;
@@ -245,6 +246,8 @@ impl ModelHooks for DataSecurityIssueHooks {
         // An issue no longer open ends its alert: nobody is paged for it.
         if let Some(why) = closed_by_person_why(&to) {
             update_by.writes.push(Arc::new(EndsItsAlert { why }));
+        } else {
+            update_by.writes.push(Arc::new(OpenedByPerson));
         }
         Ok(())
     }

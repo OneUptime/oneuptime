@@ -5,7 +5,7 @@ Datensicherheit betreibt keinen eigenen Pager und keine eigene Sicherheitswartes
 :::cards
 - [Security Operations](#security-operations): Ein Sicherheitsfall für jeden Datenspeicher mit einem kritischen Problem.
 - [War es eine Datenschutzverletzung?](#war-es-eine-datenschutzverletzung): Jede kritische Exponierung bewertet: wie lange, wer die Daten lesen konnte, wessen Daten es waren und welche Gesetze zu Datenschutzverletzungen gelten können.
-- [Warnungen und Bereitschaft](#warnungen-und-bereitschaft): Alarmieren, wer gerade Bereitschaft hat, wenn sich ein kritisches Problem öffnet.
+- [Warnungen und Bereitschaft](#warnungen-und-bereitschaft): Alarmieren, wer gerade Bereitschaft hat, wenn sich ein Problem als kritisch öffnet oder kritisch wird.
 - [Vorfälle](#vorfälle): Einen Vorfall für eine Datenpanne melden, die Ihren Vorfallsprozess durchlaufen soll.
 - [Eigentümer](#eigentümer): Ein Problem analysieren, einen Pull Request öffnen, der es behebt, oder KI fragen zu Ihren Daten befragen und es mit Ihrer Zustimmung handeln lassen.
 - [OneUptime AI](#oneuptime-ai): Ein Problem erklären, einen Pull Request öffnen, der es behebt, oder „KI fragen“ nach Ihren Daten fragen.
@@ -14,9 +14,10 @@ Datensicherheit betreibt keinen eigenen Pager und keine eigene Sicherheitswartes
 
 ## So funktioniert es
 
-```mermaid title="Was auf ein neues Problem folgt"
+```mermaid title="Was auf ein Problem folgt"
 flowchart TB
     issue["Ein Problem<br/>öffnet sich<br/>oder öffnet<br/>sich erneut"] --> critical{"Ist es Kritisch?"}
+    worse["Ein offenes<br/>Problem wird<br/>Kritisch"] --> critical
     critical -->|"Ja"| soc["Ein<br/>Sicherheitsfall<br/>zum<br/>Datenspeicher"]
     critical -->|"Ja, wenn<br/>Warnungen an sind"| alert["Eine Warnung,<br/>die alarmiert,<br/>wer Bereitschaft<br/>hat"]
     critical -->|"Ja, wenn<br/>Vorfälle an sind"| incident["Ein Vorfall,<br/>der Ihren<br/>Prozess<br/>durchläuft"]
@@ -24,7 +25,7 @@ flowchart TB
     issue --> flows["Workflows, die<br/>Probleme<br/>beobachten"]
 ```
 
-Jede davon läuft, wenn eine Auswertung ein Problem eröffnet oder erneut öffnet, und keine wartet, bis die anderen Datenspeicher des Projekts geprüft sind. Was ein Problem auslöst, wird zusammen mit dem Problem geschrieben: Antwortet die Datenbank gerade dann nicht oder startet der Server neu, versucht OneUptime es eine Viertelstunde lang erneut. Der Fall, die Warnung, der Vorfall und die E-Mail kommen jedes Mal, wenn sich das Problem öffnet, einmal, und nicht ein zweites Mal, weil jemand in der Zwischenzeit etwas davon behoben oder gelöscht hat. Die Warnung eines Problems, das sich schließt, wird auf dieselbe Weise behoben. Was jede getan hat und was nicht möglich war, wird in die **Zeitachse** des Problems geschrieben, und die Seite des Problems verlinkt den Fall, die Warnung und den Vorfall, die es ausgelöst hat.
+Jede davon läuft, wenn eine Auswertung ein Problem eröffnet oder erneut öffnet, und keine wartet, bis die anderen Datenspeicher des Projekts geprüft sind. Ein offenes Problem, das kritisch wird, etwa wenn ein Scan in einem bereits öffentlichen Bucket Kartennummern findet, löst seinen Fall, seine Warnung und seinen Vorfall in diesem Moment aus. Was ein Problem auslöst, wird zusammen mit dem Problem geschrieben: Antwortet die Datenbank gerade dann nicht oder startet der Server neu, versucht OneUptime es eine Viertelstunde lang erneut. Der Fall, die Warnung, der Vorfall und die E-Mail kommen jedes Mal, wenn sich das Problem öffnet, einmal, und nicht ein zweites Mal, weil jemand in der Zwischenzeit etwas davon behoben oder gelöscht hat oder weil das Problem eine Zeit lang weniger schwer war. Die Warnung eines Problems, das sich schließt, wird auf dieselbe Weise behoben. Was jede getan hat und was nicht möglich war, wird in die **Zeitachse** des Problems geschrieben, und die Seite des Problems verlinkt den Fall, die Warnung und den Vorfall, die es ausgelöst hat.
 
 | Einstellung | Standard | Was sie tut |
 | --- | --- | --- |

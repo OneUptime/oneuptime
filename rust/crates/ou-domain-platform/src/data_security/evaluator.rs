@@ -12,9 +12,9 @@
 //! 5. its summary - open issues, worst severity, risk - for every list.
 //!
 //! Flows and copies are worked out first, because a copy of production data is evidence for a
-//! check. What a store's new issues start - alerts, incidents, cases, risk, the owners' email,
-//! OneUptime AI's work - starts as soon as that store is through, in jobs of its own
-//! ([`super::opened_issues`]), as the alert of an issue that closes is resolved in one
+//! check. What a store's issues start when they open or become worse - alerts, incidents, cases,
+//! risk, the owners' email, OneUptime AI's work - starts as soon as that store is through, in jobs
+//! of its own ([`super::opened_issues`]), as the alert of an issue that closes is resolved in one
 //! ([`super::issue_alerts`]). Then every identity the stores' grants name is worked out from them,
 //! and the project's Entity Criticality lists the stores that turned out to be sensitive.
 
@@ -382,7 +382,8 @@ impl StoreEvaluation<'_> {
         .bind(self.last_activity_at)
         .execute(&deps.pool)
         .await;
-        opened_issues::start(&deps.pool, store.id, &output.opened).await;
+        let starting = [output.opened.as_slice(), output.worse.as_slice()].concat();
+        opened_issues::start(&deps.pool, store.id, &starting).await;
         written.map_err(|error| error.to_string())?;
         Ok((output, sensitivity, computed))
     }

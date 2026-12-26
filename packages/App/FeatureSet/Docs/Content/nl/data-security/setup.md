@@ -286,10 +286,10 @@ De instellingen van Gegevensbeveiliging zijn één set per project, in de sectie
 | **Namen en straatadressen vinden** | Aan | Doorzoekt vrije tekst op namen en straatadressen van personen, met een klein model in de scanner. Het model is niet OneUptime AI, en de tekst verlaat de scanner nooit. Zie [Namen en straatadressen in vrije tekst](/docs/data-security/data-types#namen-en-straatadressen-in-vrije-tekst). |
 | **Namen en straatadressen in telemetrie vinden** | Uit | De telemetriescan van elk uur leest logbody's, uitzonderingsberichten en AI-gesprekken ook met het model, tot een minuut per uur. Alleen zolang de instelling hierboven aan staat. |
 | **Gemaskeerde voorbeelden bewaren** | Aan | Bewaart tot drie gemaskeerde voorbeelden bij elke bevinding. Uit bewaart alleen tellingen. |
-| **Beveiligingszaken openen** | Aan | Opent een beveiligingszaak, gegroepeerd per opslag, wanneer een kritiek probleem opent. |
-| **Waarschuwingen aanmaken** | Uit | Maakt een waarschuwing aan, die de dienstdoende oproept, wanneer een kritiek probleem opent. |
+| **Beveiligingszaken openen** | Aan | Opent een beveiligingszaak, gegroepeerd per opslag, wanneer een probleem als kritiek opent of kritiek wordt. |
+| **Waarschuwingen aanmaken** | Uit | Maakt een waarschuwing aan, die de dienstdoende oproept, wanneer een probleem als kritiek opent of kritiek wordt. |
 | **Ernst van waarschuwing** | Leeg | De ernst van die waarschuwingen. Leeg is de zwaarste ernst van het project. |
-| **Incidenten melden** | Uit | Meldt een incident, dat je incidentproces afhandelt, wanneer een kritiek probleem opent. |
+| **Incidenten melden** | Uit | Meldt een incident, dat je incidentproces afhandelt, wanneer een probleem als kritiek opent of kritiek wordt. |
 | **Ernst van incident** | Leeg | De ernst van die incidenten. Leeg is de zwaarste ernst van het project. |
 | **Eigenaren op de hoogte stellen** | Aan | Mailt de eigenaren van een opslag wanneer er een probleem op opent. |
 | **Objecten per scan** | 2.000 | Het maximale aantal objecten dat één scan van een bucket leest, van 10 tot 50.000. |

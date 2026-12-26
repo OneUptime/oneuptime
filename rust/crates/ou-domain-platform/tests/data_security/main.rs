@@ -23,3 +23,4 @@ mod registry;
 mod rules;
 mod support;
 mod unread_configuration;
+mod worse_issues;
