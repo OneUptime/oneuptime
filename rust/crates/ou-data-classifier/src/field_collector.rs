@@ -144,6 +144,16 @@ impl FieldCollector {
     }
 }
 
+/// Whether an exclusion leaves the field at `path` out: whether it is `named` so, or an object or
+/// a list that it is in. A list may be named with its `[]`, as findings name it, or without.
+pub fn is_left_out(path: &str, named: &str) -> bool {
+    let [path, named] = [path, named].map(|name| name.replace("[]", "").to_lowercase());
+    !named.is_empty()
+        && path
+            .strip_prefix(&named)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,5 +217,23 @@ mod tests {
         let mut collector = FieldCollector::new(limits);
         collector.add_value(&JsString::from("x"), FieldValue::from("abcd"));
         assert_eq!(collector.into_fields()[0].values, [FieldValue::from("abc")]);
+    }
+
+    #[test]
+    fn a_field_is_left_out_by_its_place_or_by_what_it_is_in() {
+        for (path, named, is_out) in [
+            ("items[].sku", "items[].sku", true),
+            ("items[].sku", "Items.SKU", true),
+            ("items.sku", "items[].sku", true),
+            ("items[].sku", "items[]", true),
+            ("customer.email", "customer", true),
+            ("customer.email", "customer.email", true),
+            ("customer.email", "custom", false),
+            ("customer.email", "email", false),
+            ("customer", "customer.email", false),
+            ("customer.email", "[]", false),
+        ] {
+            assert_eq!(is_left_out(path, named), is_out, "{path} by {named}");
+        }
     }
 }

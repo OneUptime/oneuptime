@@ -18,7 +18,7 @@ use ou_data_classifier::content_fields::{
     classify_collected_fields, DataStoreLocationKind, FieldsScan, LocationFindings,
 };
 use ou_data_classifier::field_classifier::ModelRecognitions;
-use ou_data_classifier::field_collector::{FieldCollector, FieldCollectorLimits};
+use ou_data_classifier::field_collector::{is_left_out, FieldCollector, FieldCollectorLimits};
 use ou_data_classifier::field_value::FieldValue;
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
 use ou_data_classifier::index_mapping::{MappedFields, MappingRules};
@@ -965,17 +965,15 @@ fn is_search_field_excluded(
     field_path: &str,
     exclusion_lines: &[String],
 ) -> bool {
-    let field = field_path.replace("[]", "").to_lowercase();
-    let names = [
-        group.name.to_lowercase(),
-        group.target.to_lowercase(),
-        group.mapping_index.to_lowercase(),
-    ];
+    let names = [&group.name, &group.target, &group.mapping_index].map(|name| name.to_lowercase());
     exclusion_lines.iter().any(|line| {
-        let lower = line.to_lowercase();
-        names.iter().any(|idx| {
-            lower == format!("{idx}.{field}")
-                || lower == format!("{idx}{LOCATION_SEPARATOR}{field}")
+        let line = line.to_lowercase();
+        names.iter().any(|index| {
+            let after = line.strip_prefix(index.as_str()).unwrap_or_default();
+            let named = after
+                .strip_prefix('.')
+                .or_else(|| after.strip_prefix(LOCATION_SEPARATOR));
+            named.is_some_and(|named| is_left_out(field_path, named))
         })
     })
 }
@@ -1887,6 +1885,15 @@ mod tests {
             "user.email",
             &["orders-2026 › user.email".to_string()]
         ));
+        // As a finding shows it, and by the object it is in.
+        let left_out = |path, line: &str| is_search_field_excluded(&grp, path, &[line.to_string()]);
+        assert!(left_out(
+            "items[].secret_note",
+            "orders-* › items[].secret_note"
+        ));
+        assert!(left_out("user.email", "orders-*.user"));
+        assert!(!left_out("user.email", "orders-*.use"));
+        assert!(!left_out("user.email", "orders-*"));
     }
 
     #[tokio::test]
