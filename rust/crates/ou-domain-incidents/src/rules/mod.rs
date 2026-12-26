@@ -29,7 +29,7 @@ pub use alert_incident::*;
 pub(crate) use conditions::{conditions_hold, AskedRecord, OWNERS_FIELD};
 pub use label_privacy::*;
 pub use owner_runbook::*;
-pub(crate) use patterns::{all, any, columns_match, texts_meet};
+pub(crate) use patterns::{all, any, columns_match, set_pattern, texts_meet};
 pub use sla_reminders::*;
 
 use crate::grouping::EpisodeGroupingKey;
@@ -325,8 +325,8 @@ fn matches_legacy_filter(filter: &LegacyRuleFilter, subject: &RuleSubject) -> Op
     let wanted_monitor_type = wanted_monitor_type(filter.monitor_type.as_deref());
 
     let has_monitor_criteria = !filter.monitor_label_ids.is_empty()
-        || filter.monitor_name_pattern.is_some()
-        || filter.monitor_description_pattern.is_some()
+        || set_pattern(filter.monitor_name_pattern.as_deref()).is_some()
+        || set_pattern(filter.monitor_description_pattern.as_deref()).is_some()
         || wanted_monitor_type.is_some();
 
     let monitor_meets = |monitor: &MonitorRuleInfo| {

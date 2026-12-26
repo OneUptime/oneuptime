@@ -160,7 +160,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
         return Ok((GroupingOutcome::NoRuleMatched, false));
     };
 
-    // 4. Match first enabled rule by priority ASC.
+    // 4. The first rule that matches, in the order of their list.
     let evaluation = RuleEvaluation::of(rule_table, Some(project_id));
     let first_match = rules
         .iter()

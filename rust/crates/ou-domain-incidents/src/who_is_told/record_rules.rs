@@ -16,7 +16,10 @@
 //! so "Monitor type is Website" never held there (#15374).
 
 use super::model::{RecordKind, Rule};
-use crate::rules::{all, any, columns_match, is_of_monitor_type, texts_meet, wanted_monitor_type};
+use crate::grouping::GROUPING_RULE_ORDER;
+use crate::rules::{
+    all, any, columns_match, is_of_monitor_type, set_pattern, texts_meet, wanted_monitor_type,
+};
 use crate::state::DomainError;
 use ou_model_hooks::rule_criteria::validation_error;
 use ou_model_hooks::rule_evaluation::RuleEvaluation;
@@ -67,7 +70,7 @@ impl RuleEngine {
     /// tie by id.
     fn order_by(self) -> &'static str {
         match self {
-            Self::Grouping => r#""priority" ASC, "createdAt" ASC, "_id" ASC"#,
+            Self::Grouping => GROUPING_RULE_ORDER,
             Self::AlertIncident => r#""order" ASC, "createdAt" ASC, "_id" ASC"#,
             _ => r#""createdAt" DESC, "_id" ASC"#,
         }
@@ -438,11 +441,6 @@ pub struct DraftRecord<'a> {
     pub owner_ids: Option<&'a [String]>,
 }
 
-/// A pattern a rule sets: one empty is no criterion (`if (rule.monitorNamePattern)`).
-fn set(pattern: &Option<String>) -> Option<&str> {
-    pattern.as_deref().filter(|pattern| !pattern.is_empty())
-}
-
 fn any_of(rule: &[String], record: &[String]) -> bool {
     rule.iter().any(|id| record.contains(id))
 }
@@ -464,8 +462,8 @@ fn matches_columns(columns: &RuleColumns, record: &DraftRecord<'_>) -> Option<bo
     }
     let monitor_type = wanted_monitor_type(columns.monitor_type.as_deref());
     let has_monitor_criteria = !columns.monitor_labels.is_empty()
-        || set(&columns.monitor_name_pattern).is_some()
-        || set(&columns.monitor_description_pattern).is_some()
+        || set_pattern(columns.monitor_name_pattern.as_deref()).is_some()
+        || set_pattern(columns.monitor_description_pattern.as_deref()).is_some()
         || monitor_type.is_some();
     let mut its_texts_match = Some(true);
     if has_monitor_criteria {
@@ -483,10 +481,10 @@ fn matches_columns(columns: &RuleColumns, record: &DraftRecord<'_>) -> Option<bo
             return Some(false);
         }
         its_texts_match = columns_match([
-            (&monitor.name, set(&columns.monitor_name_pattern)),
+            (&monitor.name, columns.monitor_name_pattern.as_deref()),
             (
                 &monitor.description,
-                set(&columns.monitor_description_pattern),
+                columns.monitor_description_pattern.as_deref(),
             ),
         ]);
         if its_texts_match == Some(false) {
@@ -494,8 +492,8 @@ fn matches_columns(columns: &RuleColumns, record: &DraftRecord<'_>) -> Option<bo
         }
     }
     let texts_match = columns_match([
-        (record.title, set(&columns.title_pattern)),
-        (record.description, set(&columns.description_pattern)),
+        (record.title, columns.title_pattern.as_deref()),
+        (record.description, columns.description_pattern.as_deref()),
     ]);
     all([its_texts_match, texts_match])
 }

@@ -231,7 +231,7 @@ async fn add_rules(
     Ok(())
 }
 
-async fn add_record(
+pub(crate) async fn add_record(
     service: &PgService,
     project: &HashMap<&'static str, Uuid>,
     kind: &str,

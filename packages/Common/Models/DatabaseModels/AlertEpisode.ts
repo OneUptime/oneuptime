@@ -1186,7 +1186,7 @@ export default class AlertEpisode extends BaseModel {
     required: false,
     title: "Grouping Key",
     description:
-      "Key used for grouping alerts into this episode. Generated from groupByFields of the matching rule. When a private alert opened the episode, its title is in the key only as a keyed hash.",
+      "Key used for grouping alerts into this episode. Generated from the Group By settings of the matching rule. When a private alert opened the episode, its title is in the key only as a keyed hash.",
     serverOwned: ServerOwned.Always,
   })
   public groupingKey?: string = undefined;

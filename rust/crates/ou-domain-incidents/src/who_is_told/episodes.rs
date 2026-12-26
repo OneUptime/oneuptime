@@ -232,12 +232,9 @@ fn matches_columns(columns: &EpisodeColumns, episode: &PlannedEpisode) -> bool {
     {
         return false;
     }
-    fn set(pattern: &Option<String>) -> Option<&str> {
-        pattern.as_deref().filter(|pattern| !pattern.is_empty())
-    }
     columns_match([
-        (&episode.title, set(&columns.title_pattern)),
-        (&episode.description, set(&columns.description_pattern)),
+        (&episode.title, columns.title_pattern.as_deref()),
+        (&episode.description, columns.description_pattern.as_deref()),
     ]) == Some(true)
 }
 
