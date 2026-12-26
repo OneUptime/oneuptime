@@ -226,7 +226,7 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 OneUptime のプロジェクトでは、セレクターを省いた式を監視し、比較を **アラートする条件** に移した [メトリクス モニター](/docs/monitor/metrics-monitor) を作成します。
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+OneUptime のプロジェクトに `pod` というラベルはありません。式がこれでグループ化している箇所には、代わりに `resource_k8s_pod_name` を、Kubernetes 以外では `resource_host_name` を書いてください。プロセスごとに別々のアラートになります。
 
 ### OneUptimeCriticalJobFailing
 

@@ -226,7 +226,7 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 در یک پروژهٔ OneUptime، یک [مانیتور متریک‌ها](/docs/monitor/metrics-monitor) بسازید که این عبارت را بدون انتخابگر زیر نظر دارد، و مقایسهٔ آن را به **چه وقت هشدار داده شود** منتقل کنید.
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+یک پروژهٔ OneUptime برچسبی به نام `pod` ندارد. هر جا عبارتی بر پایهٔ آن گروه‌بندی می‌کند، به‌جایش `resource_k8s_pod_name` بنویسید، یا بیرون از Kubernetes `resource_host_name`، تا هر فرایند هشدار خودش را بگیرد.
 
 ### OneUptimeCriticalJobFailing
 

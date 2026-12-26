@@ -226,7 +226,7 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 OneUptime प्रोजेक्ट में, एक [मेट्रिक्स मॉनिटर](/docs/monitor/metrics-monitor) बनाएँ जो एक्सप्रेशन पर नज़र रखे, सिलेक्टर हटाकर, और उसकी तुलना को **कब अलर्ट करें** में ले जाकर।
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+OneUptime प्रोजेक्ट में `pod` नाम का लेबल नहीं होता। जहाँ कोई एक्सप्रेशन उसके आधार पर समूह बनाता है, वहाँ उसकी जगह `resource_k8s_pod_name` लिखें, या Kubernetes के बाहर `resource_host_name`, और हर प्रोसेस को अपना अलर्ट मिलता है।
 
 ### OneUptimeCriticalJobFailing
 

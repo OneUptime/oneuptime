@@ -226,7 +226,7 @@ Sju varsler de fleste installasjoner vil ha, med tersklene som PrometheusRule-en
 
 I et OneUptime-prosjekt oppretter du en [målingsmonitor](/docs/monitor/metrics-monitor) som følger med på uttrykket, med selektoren utelatt og sammenligningen flyttet til **Når det skal varsles**.
 
-A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+Et OneUptime-prosjekt har ingen etikett `pod`. Der et uttrykk grupperer etter den, skriver du `resource_k8s_pod_name` i stedet, eller `resource_host_name` utenfor Kubernetes, og hver prosess får sitt eget varsel.
 
 ### OneUptimeCriticalJobFailing
 
