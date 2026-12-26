@@ -26,6 +26,7 @@ pub mod live_notifications;
 mod maintenance_phase;
 pub mod maintenance_schedule;
 pub mod monitor_pause;
+mod next_reminders;
 pub mod node_dates;
 pub mod on_call_duty;
 pub mod on_call_page;

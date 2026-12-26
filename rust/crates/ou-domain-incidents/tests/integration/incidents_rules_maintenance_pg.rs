@@ -107,6 +107,42 @@ pub(crate) async fn run_domain_job(deps: &ExecutorDeps, job_name: &str) -> TestR
     Ok(res.records_processed)
 }
 
+/// The job that works out the next reminders once a reminder rule changed.
+const WORK_OUT_NEXT_REMINDERS: &str = "ReminderRule:WorkOutNextReminders";
+
+/// The changes of reminder rules a job waits for: the job's id, and what it is told.
+pub(crate) async fn reminder_rule_changes(pool: &PgPool) -> TestResult<Vec<(i64, Value)>> {
+    let waiting = sqlx::query_as(
+        r#"SELECT "id", "payload" FROM "ou_jobs"
+           WHERE "queue" = 'Worker' AND "status" = 'queued' AND "payload" ->> 'jobName' = $1
+           ORDER BY "id""#,
+    );
+    let waiting = waiting.bind(WORK_OUT_NEXT_REMINDERS).fetch_all(pool);
+    Ok(waiting.await?)
+}
+
+/// Runs the job for each change of a reminder rule that waits, as the worker does: how many there
+/// were. One that fails goes on waiting for its next try.
+pub(crate) async fn work_out_next_reminders(deps: &ExecutorDeps) -> TestResult<usize> {
+    let mut registry = DomainExecutorRegistry::ported_only();
+    register_executors(&mut registry, deps);
+    let mut jobs = registry.extra_jobs().iter().copied();
+    let spec = jobs
+        .find(|spec| spec.name == WORK_OUT_NEXT_REMINDERS)
+        .ok_or("the worker does not know the job")?;
+    let waiting = reminder_rule_changes(&deps.pool).await?;
+    for (id, payload) in &waiting {
+        let ctx =
+            WorkerJobContext::new(spec.name, spec.queue, payload.clone(), JobDeadline::none());
+        registry.resolve(spec).execute(spec, &ctx).await?;
+        sqlx::query(r#"DELETE FROM "ou_jobs" WHERE "id" = $1"#)
+            .bind(id)
+            .execute(&deps.pool)
+            .await?;
+    }
+    Ok(waiting.len())
+}
+
 pub(crate) async fn ensure_ou_jobs_table(pool: &PgPool) -> TestResult {
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
     Ok(())
@@ -2112,7 +2148,7 @@ async fn a_state_change_does_not_put_off_a_reminder() -> TestResult {
 
 /// A new, changed or deleted reminder rule reaches every open record, however many are open:
 /// the older ones are those somebody should be reminded of. Here the reminders of a thousand newer
-/// ones are off.
+/// ones are off. Whoever saves the rule waits for none of them: a job works them out.
 #[test]
 fn a_reminder_rule_reaches_every_open_record_pg() -> TestResult {
     on_a_deep_stack(a_reminder_rule_reaches_every_open_record)
@@ -2124,6 +2160,7 @@ async fn a_reminder_rule_reaches_every_open_record() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let p = seed_project(&pool).await?;
     let service = build_service(&pool)?;
+    let deps = build_executor_deps(&pool, build_service(&pool)?);
     let root = InteractionProps::root();
     for (record, state, severity, insert) in [
         (
@@ -2191,21 +2228,26 @@ async fn a_reminder_rule_reaches_every_open_record() -> TestResult {
             )
             .await?;
         let rule = id_of(&rule.record)?;
-        let hourly = how_many("< NOW() + INTERVAL '1 hour'").await?;
-        assert_eq!(hourly, OLDER, "{record}");
+        assert_eq!(how_many("IS NULL").await?, NEWER + OLDER, "{record}");
+        assert_eq!(work_out_next_reminders(&deps).await?, 1, "{record}");
+        let hourly = "< NOW() + INTERVAL '1 hour'";
+        assert_eq!(how_many(hourly).await?, OLDER, "{record}");
 
         let twice_a_day = obj(json!({ "reminderIntervalInMinutes": 720 }));
         service
             .update_by(rules, UpdateBy::by_id(rule, twice_a_day, root.clone()))
             .await?;
-        let twice_a_day = how_many("> NOW() + INTERVAL '10 hours'").await?;
-        assert_eq!(twice_a_day, OLDER, "{record}");
+        assert_eq!(how_many(hourly).await?, OLDER, "{record}");
+        assert_eq!(work_out_next_reminders(&deps).await?, 1, "{record}");
+        let twice_a_day = "> NOW() + INTERVAL '10 hours'";
+        assert_eq!(how_many(twice_a_day).await?, OLDER, "{record}");
 
         service
             .delete_by(rules, DeleteBy::by_id(rule, root.clone()))
             .await?;
-        let never = how_many("IS NULL").await?;
-        assert_eq!(never, NEWER + OLDER, "{record}");
+        assert_eq!(how_many(twice_a_day).await?, OLDER, "{record}");
+        assert_eq!(work_out_next_reminders(&deps).await?, 1, "{record}");
+        assert_eq!(how_many("IS NULL").await?, NEWER + OLDER, "{record}");
     }
     Ok(())
 }

@@ -1645,15 +1645,13 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     .bind(s.project_id)
     .execute(&pool)
     .await?;
-    refresh_open_records_for_reminder_rule(&pool, ReminderRecordKind::Alert, s.project_id, now)
-        .await?;
-    refresh_open_records_for_reminder_rule(
-        &pool,
+    for kind in [
+        ReminderRecordKind::Alert,
         ReminderRecordKind::ScheduledMaintenance,
-        s.project_id,
-        now,
-    )
-    .await?;
+    ] {
+        let deadline = JobDeadline::none();
+        refresh_open_records_for_reminder_rule(&pool, kind, s.project_id, now, &deadline).await?;
+    }
 
     // 3. IncidentGroupingRule with minimumIncidentCount=2 (waiting buffer!) + reopenWindowMinutes=30 (reopen!)
     sqlx::query(

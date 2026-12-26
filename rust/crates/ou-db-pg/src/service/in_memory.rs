@@ -18,6 +18,7 @@ use crate::record_privacy::{
 };
 use crate::record_rows::RowInsert;
 use crate::related_columns::filter_conditions;
+use crate::writes_with_record::WritesWithRecord;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_schema_ir::PgTableDescriptor;
@@ -1395,7 +1396,11 @@ impl LockedList for InMemoryLockedList<'_> {
         &self.places
     }
 
-    async fn write(self: Box<Self>, changed: &[MovedRow]) -> Result<(), DbError> {
+    async fn write(
+        self: Box<Self>,
+        changed: &[MovedRow],
+        _writes: &[(Uuid, Arc<dyn WritesWithRecord>)],
+    ) -> Result<(), DbError> {
         if changed.is_empty() {
             return Ok(());
         }
