@@ -20,16 +20,15 @@ fred-socket2.workspace = true
 futures.workspace = true
 hex.workspace = true
 moka = { workspace = true, features = ["sync"] }
+native-tls.workspace = true
 ou-config.workspace = true
-# The roots a TLS connection trusts without VALKEY_TLS_CA: this process's.
-ou-http-kit.workspace = true
 # The metrics of Valkey, its lookups and its locks (the Monitor OneUptime page's).
 ou-runtime.workspace = true
 ou-testkit = { workspace = true, optional = true }
+ou-tls.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
@@ -42,12 +41,10 @@ uuid.workspace = true
 ou-cache = { workspace = true, features = ["testing"] }
 # The child processes of the tests of what TLS trusts without VALKEY_TLS_CA.
 ou-http-kit = { workspace = true, features = ["testing"] }
+ou-tls = { workspace = true, features = ["testing"] }
 # Certificates for the TLS tests are made when they run: no key is committed.
 rcgen.workspace = true
-# The binaries hold both of rustls' crypto providers (ring comes with reqwest), so the
-# tests do too: a TLS connection must not depend on rustls choosing one by itself.
-rustls = { workspace = true, features = ["ring"] }
+rustls.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
-webpki-roots.workspace = true

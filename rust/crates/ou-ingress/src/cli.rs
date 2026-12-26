@@ -23,8 +23,8 @@ use ou_admin::certificates::{EncryptionSecrets, PgCertificateRows};
 use ou_config::datastores::{DatastoreConfig, PostgresSettings};
 use ou_config::EnvSource;
 use ou_db_pg::password_file::{follow_password_file, PasswordFileNews};
-use ou_http_kit::process_extra_certificates_pem;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use ou_db_pg::tls::with_tls;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, Connection};
 #[cfg(unix)]
 use tokio::signal::unix::{signal, SignalKind};
@@ -169,28 +169,7 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
         .database(&settings.database)
         .application_name("oneuptime-ingress")
         .disable_statement_logging();
-    let Some(tls) = &settings.tls else {
-        return options.ssl_mode(PgSslMode::Disable);
-    };
-    let mut options = options.ssl_mode(if tls.verify {
-        PgSslMode::VerifyFull
-    } else {
-        PgSslMode::Require
-    });
-    // Without a CA of its own, the server's certificate chains to this process's
-    // roots, as Node checks it: sqlx trusts the certificates of the file
-    // NODE_EXTRA_CA_CERTS names beside the web PKI's.
-    let ca = tls.ca_pem.as_ref().map(|ca| ca.as_bytes().to_vec());
-    if let Some(ca) = ca.or_else(process_extra_certificates_pem) {
-        options = options.ssl_root_cert_from_pem(ca);
-    }
-    if let Some(cert) = &tls.cert_pem {
-        options = options.ssl_client_cert_from_pem(cert.as_bytes());
-    }
-    if let Some(key) = &tls.key_pem {
-        options = options.ssl_client_key_from_pem(key.as_bytes());
-    }
-    options
+    with_tls(options, settings.tls.as_ref())
 }
 
 /// As the Node.js sidecar's `Index.ts` did: the status checks answered on

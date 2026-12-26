@@ -123,7 +123,11 @@ impl TrustedCas {
         self.certificates
             .iter()
             .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok())
-            .fold(builder, reqwest::ClientBuilder::add_root_certificate)
+            .fold(
+                // Named, as reqwest prefers OpenSSL in a program that has it for ClickHouse.
+                builder.use_rustls_tls(),
+                reqwest::ClientBuilder::add_root_certificate,
+            )
     }
 }
 

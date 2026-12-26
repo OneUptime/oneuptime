@@ -11,6 +11,8 @@ members = [
     "crates/ou-ical",
     "crates/ou-tz",
     "crates/ou-network-events",
+    "crates/ou-tls",
+    "crates/native-tls",
     "crates/ou-http-kit",
     "crates/ou-auth",
     "crates/ou-billing",
@@ -116,7 +118,7 @@ data-encoding = "2"
 encoding_rs = "0.8"
 fancy-regex = "0.21"
 flate2 = "1"
-fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
+fred = { version = "10", default-features = false, features = ["enable-native-tls", "i-keys", "i-pubsub", "i-scripts"] }
 # The socket2 fred uses, for its feature "all" alone: fred's "tcp-user-timeouts" needs it, and
 # does not ask for it.
 fred-socket2 = { package = "socket2", version = "0.5", features = ["all"] }
@@ -142,7 +144,14 @@ memchr = "2"
 minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
 moka = { version = "0.12", features = ["future"] }
 mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }
+# The workspace's own: see `[patch.crates-io]`.
+native-tls = "0.2"
 object_store = { version = "0.11", features = ["aws", "gcp", "azure"] }
+# The TLS of the server's connections to others (ou-tls), as Node's was OpenSSL's. Built from the
+# source openssl-src carries, so tests, CI and every image have the same one. A security release of
+# OpenSSL is taken with `cargo update -p openssl-src`. The lock file names 400.0.3 (OpenSSL 4.0.4):
+# 400.1.0 has a higher number but holds 4.1.0, without the fixes of 1 December 2026.
+openssl = { version = "0.10", features = ["vendored"] }
 oracledb = { version = "26.0.0-beta.7", features = ["chrono"] }
 parking_lot = "0.12"
 percent-encoding = "2"
@@ -190,6 +199,7 @@ thiserror = "2"
 # The SQL Server driver of the probe's SQL Query and Database monitors (TDS over tokio, rustls for TLS).
 tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "chrono"] }
 tokio = { version = "1", features = ["full"] }
+tokio-openssl = "0.6"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = "0.29"
 tokio-util = { version = "0.7", features = ["compat"] }
@@ -203,6 +213,8 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 # Your own certificate for HOST, read as the ingress serves it (oneuptime-ingress).
 x509-parser = "0.18"
 webpki-roots = "0.26"
+# The same roots as whole certificates, which OpenSSL needs (ou-tls).
+webpki-root-certs = "1"
 # The host agent as a Windows service: it answers the service manager, and configure registers it (oneuptime-agent, #14469).
 windows-service = "0.8"
 # What the host agent asks Windows for in a report: its API and its management classes, WMI (ou-agent).
@@ -264,10 +276,16 @@ ou-security-rules = { version = "18.8.0", path = "crates/ou-security-rules" }
 ou-setup = { version = "18.8.0", path = "crates/ou-setup" }
 ou-sip-gateway = { version = "18.8.0", path = "crates/ou-sip-gateway" }
 ou-telemetry = { version = "18.8.0", path = "crates/ou-telemetry" }
+ou-tls = { version = "18.8.0", path = "crates/ou-tls" }
 ou-testkit = { version = "18.8.0", path = "crates/ou-testkit" }
 ou-tz = { version = "18.8.0", path = "crates/ou-tz" }
 ou-network-events = { version = "18.8.0", path = "crates/ou-network-events" }
 ou-wire = { version = "18.8.0", path = "crates/ou-wire" }
+
+[patch.crates-io]
+# reqwest, sqlx, fred and tiberius make their TLS connections through this crate. The workspace's
+# makes them with ou-tls. A workspace of its own (ee/Rust) needs the same line.
+native-tls = { path = "crates/native-tls" }
 
 [profile.dev]
 # Keep file and line tables for panics and backtraces without full DWARF
