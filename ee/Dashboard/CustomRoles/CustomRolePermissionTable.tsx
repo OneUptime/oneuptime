@@ -187,7 +187,13 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
     value: unknown,
   ): Promise<void> => {
     await formRef.current.setFieldValue("labels", [], true);
-    if (value && !PermissionHelper.isScopeApplicable(value as Permission)) {
+    if (
+      value &&
+      !PermissionHelper.isScopeApplicable(value as Permission) &&
+      !selectedMultiPermissionsRef.current.some((perm: Permission): boolean => {
+        return PermissionHelper.isScopeApplicable(perm);
+      })
+    ) {
       await formRef.current.setFieldValue("scope", PermissionScope.All, true);
     }
   };
@@ -221,7 +227,14 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
   const roleScopeAndLabelsFields: Array<ModelField<CustomRolePermission>> =
     getPermissionScopeFields<CustomRolePermission>({
       isScopeShown: (values: FormValues<CustomRolePermission>): boolean => {
-        return isScopeShownFor(values["permission"]);
+        return (
+          isScopeShownFor(values["permission"]) ||
+          selectedMultiPermissionsRef.current.some(
+            (perm: Permission): boolean => {
+              return isScopeShownFor(perm);
+            },
+          )
+        );
       },
       getScopes: (): Array<PermissionScope> => {
         return getRoleScopes();
@@ -286,7 +299,7 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
         modalType?: ModalType,
       ): Promise<CustomRolePermission> => {
         const extras: Array<Permission> =
-          modalType === ModalType.Create && !isRoleBased
+          modalType === ModalType.Create
             ? selectedMultiPermissionsRef.current.filter(
                 (perm: Permission): boolean => {
                   return perm !== createdItem.permission;
@@ -305,8 +318,11 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
             extraRow.projectId = projectId;
             extraRow.permission = extraPermission;
 
-            const allowedScopes: Array<PermissionScope> =
-              PermissionScopeNarrowing.getScopes(extraPermission);
+            const allowedScopes: Array<PermissionScope> = isRoleBased
+              ? PermissionHelper.isScopeApplicable(extraPermission)
+                ? getRoleScopes()
+                : [PermissionScope.All]
+              : PermissionScopeNarrowing.getScopes(extraPermission);
             const chosenScope: PermissionScope =
               createdItem.scope && allowedScopes.includes(createdItem.scope)
                 ? createdItem.scope
@@ -377,6 +393,10 @@ const CustomRolePermissionTable: FunctionComponent<ComponentProps> = (
               getRolePickerFormField<CustomRolePermission>({
                 excludeRoles: PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE,
                 startOn: RoleReach.OneArea,
+                isMultiSelect: !isEditingRow,
+                onMultiChange: (values: Array<Permission>): void => {
+                  selectedMultiPermissionsRef.current = values;
+                },
                 onChange: onRolePicked,
                 // The Scope below shows for a role that takes one.
                 isMoreFieldsShownFor: isScopeShownFor,

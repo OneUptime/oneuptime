@@ -28,6 +28,10 @@ export interface RolePickerFormFieldOptions {
   excludeRoles?: ReadonlyArray<Permission> | undefined;
   // The answer the picker opens on when nothing is picked yet.
   startOn?: RoleReach | undefined;
+  // Multi-select mode (#20360): lets users add or block several roles at once.
+  isMultiSelect?: boolean | undefined;
+  onMultiChange?: ((values: Array<Permission>) => void) | undefined;
+  enforceGrantCeiling?: boolean | undefined;
   /*
    * What the table does when the role changes - clear the labels picked
    * for the last one, set the scope a role without one reaches.
@@ -75,6 +79,9 @@ export const getRolePickerFormField: <TEntity extends BaseModel>(
           onChange={(value: Permission | null) => {
             customElementProps.onChange?.(value);
           }}
+          isMultiSelect={options?.isMultiSelect}
+          onMultiChange={options?.onMultiChange}
+          enforceGrantCeiling={options?.enforceGrantCeiling}
           error={customElementProps.error}
           excludeRoles={options?.excludeRoles}
           startOn={options?.startOn}

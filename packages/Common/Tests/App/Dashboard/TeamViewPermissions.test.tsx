@@ -480,6 +480,7 @@ async function openModal(trigger: HTMLElement): Promise<HTMLElement> {
   await waitFor(() => {
     expect(
       within(modal).queryAllByRole("radio").length > 0 ||
+        within(modal).queryAllByRole("checkbox").length > 0 ||
         within(modal).queryByPlaceholderText("Search permissions...") !== null,
     ).toBe(true);
   });
@@ -661,9 +662,9 @@ describe("what the team's members can do", () => {
     );
     expect(
       within(modal)
-        .getAllByRole("radio")
-        .map((radio: HTMLElement): string => {
-          return radio.getAttribute("value") || "";
+        .getAllByRole("checkbox")
+        .map((checkbox: HTMLElement): string => {
+          return checkbox.getAttribute("value") || "";
         }),
     ).toEqual([
       Permission.ProjectOwner,
@@ -787,17 +788,20 @@ describe("what the team's members can do", () => {
     expect(line()).not.toBeNull();
     expect(room()).toBeNull();
 
-    // Project Admin takes none: the room again.
+    // Uncheck Project Member and pick Project Admin (takes none): the room again.
+    await pickRow(Permission.ProjectMember);
     await pickRow(Permission.ProjectAdmin);
     expect(line()).toBeNull();
     expect(room()).not.toBeNull();
 
-    // An area's role that takes a scope, and Billing, which takes none.
+    // Uncheck Project Admin, then check an area's role that takes a scope, then switch to Billing alone.
+    await pickRow(Permission.ProjectAdmin);
     await pickAreaRole(modal, "Telemetry", "Viewer");
     expect(line()).not.toBeNull();
     expect(room()).toBeNull();
 
     await act(async (): Promise<void> => {
+      fireEvent.click(within(modal).getByTestId("role-picker-area-Telemetry"));
       fireEvent.click(within(modal).getByTestId("role-picker-area-Billing"));
     });
     await settleForm();

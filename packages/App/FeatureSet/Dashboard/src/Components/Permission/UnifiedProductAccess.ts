@@ -1274,6 +1274,195 @@ export const STARTER_TEAM_PRESETS: ReadonlyArray<StarterTeamPreset> = [
   },
 ];
 
+export const NON_OPERATIONAL_PRODUCT_KEYS: ReadonlyArray<UnifiedProductKey> = [
+  "settings",
+  "billing",
+];
+
+// All 37 operational products (everything except Settings and Billing).
+export const OPERATIONAL_PRODUCT_KEYS: ReadonlyArray<UnifiedProductKey> =
+  UNIFIED_PRODUCTS.map(
+    (product: UnifiedProductDefinition): UnifiedProductKey => {
+      return product.key;
+    },
+  ).filter((key: UnifiedProductKey): boolean => {
+    return !NON_OPERATIONAL_PRODUCT_KEYS.includes(key);
+  });
+
+/*
+ * Expands ProjectMember into individual per-product permissions so admins can
+ * remove or adjust a single product (e.g. Status Pages) without adding a
+ * global Block permission that overrides other teams (#20359).
+ */
+export const PROJECT_MEMBER_BY_PRODUCT_PRESET: StarterTeamPreset = {
+  id: "project-member-by-product",
+  title: translationKey("Project Member (by product)"),
+  description: translationKey(
+    "Set every operational product to Member so you can clear or adjust individual ones, such as Status Pages.",
+  ),
+  icon: IconProp.Team,
+  permissions: UNIFIED_PRODUCTS.filter(
+    (product: UnifiedProductDefinition): boolean => {
+      return OPERATIONAL_PRODUCT_KEYS.includes(product.key);
+    },
+  )
+    .map((product: UnifiedProductDefinition): Permission | undefined => {
+      return (
+        product.permissions[ProductLevel.Member] ||
+        product.permissions[ProductLevel.Viewer]
+      );
+    })
+    .filter((permission: Permission | undefined): permission is Permission => {
+      return Boolean(permission);
+    }),
+};
+
+export const TEAM_PRODUCT_ACCESS_PRESETS: ReadonlyArray<StarterTeamPreset> = [
+  ...STARTER_TEAM_PRESETS,
+  PROJECT_MEMBER_BY_PRODUCT_PRESET,
+];
+
+export const CUSTOM_ROLE_STARTER_PRESETS: ReadonlyArray<StarterTeamPreset> = [
+  PROJECT_MEMBER_BY_PRODUCT_PRESET,
+  ...STARTER_TEAM_PRESETS,
+];
+
+export const API_KEY_STARTER_PRESETS: ReadonlyArray<StarterTeamPreset> = [
+  PROJECT_MEMBER_BY_PRODUCT_PRESET,
+  ...STARTER_TEAM_PRESETS,
+];
+
+export interface BulkPlannedAction {
+  productKey: UnifiedProductKey;
+  change: UnifiedProductAccessChange;
+}
+
+export interface BulkSkippedProduct {
+  productKey: UnifiedProductKey;
+  permission: Permission;
+}
+
+export interface BulkUnifiedPlanResult {
+  actions: Array<BulkPlannedAction>;
+  skippedUngrantable: Array<BulkSkippedProduct>;
+}
+
+/*
+ * Plans bulk Level + Scope/Labels changes across multiple products in the
+ * Unified Product Access Matrix (#20359).
+ *
+ * - Products without Member (AI / LLM, Inventory, Forms) map Member -> Viewer.
+ * - Products/surfaces that do not support the chosen scope fall back to All.
+ * - Products the caller may not grant are skipped and returned separately.
+ */
+export const planBulkUnifiedProductAccessChanges: (data: {
+  entries: ReadonlyArray<UnifiedProductAccessEntry>;
+  selectedProductKeys: ReadonlySet<UnifiedProductKey>;
+  targetLevel: ProductLevel | null;
+  targetScope: PermissionScope;
+  targetLabelIds: ReadonlyArray<string>;
+  supportsOwnedScope: boolean;
+  mayGive: (permission: Permission) => boolean;
+}) => BulkUnifiedPlanResult = (data: {
+  entries: ReadonlyArray<UnifiedProductAccessEntry>;
+  selectedProductKeys: ReadonlySet<UnifiedProductKey>;
+  targetLevel: ProductLevel | null;
+  targetScope: PermissionScope;
+  targetLabelIds: ReadonlyArray<string>;
+  supportsOwnedScope: boolean;
+  mayGive: (permission: Permission) => boolean;
+}): BulkUnifiedPlanResult => {
+  const actions: Array<BulkPlannedAction> = [];
+  const skippedUngrantable: Array<BulkSkippedProduct> = [];
+
+  for (const entry of data.entries) {
+    if (!data.selectedProductKeys.has(entry.product.key)) {
+      continue;
+    }
+
+    if (data.targetLevel === null) {
+      const clearChange: UnifiedProductAccessChange =
+        planUnifiedProductAccessChange(entry, {
+          level: null,
+          scope: PermissionScope.All,
+          labelIds: [],
+        });
+
+      if (!isUnifiedNoChange(clearChange)) {
+        actions.push({
+          productKey: entry.product.key,
+          change: clearChange,
+        });
+      }
+
+      continue;
+    }
+
+    const effectiveLevel: ProductLevel | null = entry.product.levels.includes(
+      data.targetLevel,
+    )
+      ? data.targetLevel
+      : data.targetLevel === ProductLevel.Member &&
+          entry.product.levels.includes(ProductLevel.Viewer)
+        ? ProductLevel.Viewer
+        : null;
+
+    if (!effectiveLevel) {
+      continue;
+    }
+
+    const permission: Permission | undefined =
+      entry.product.permissions[effectiveLevel];
+
+    if (!permission) {
+      continue;
+    }
+
+    if (entry.level !== effectiveLevel && !data.mayGive(permission)) {
+      skippedUngrantable.push({
+        productKey: entry.product.key,
+        permission: permission,
+      });
+      continue;
+    }
+
+    const applicableScopes: Array<PermissionScope> = getUnifiedApplicableScopes(
+      {
+        permission: permission,
+        supportsOwnedScope: data.supportsOwnedScope,
+      },
+    );
+    const effectiveScope: PermissionScope = applicableScopes.includes(
+      data.targetScope,
+    )
+      ? data.targetScope
+      : PermissionScope.All;
+    const effectiveLabelIds: Array<string> =
+      effectiveScope === PermissionScope.Labels ? [...data.targetLabelIds] : [];
+
+    const change: UnifiedProductAccessChange = planUnifiedProductAccessChange(
+      entry,
+      {
+        level: effectiveLevel,
+        scope: effectiveScope,
+        labelIds: effectiveLabelIds,
+      },
+    );
+
+    if (!isUnifiedNoChange(change)) {
+      actions.push({
+        productKey: entry.product.key,
+        change: change,
+      });
+    }
+  }
+
+  return {
+    actions: actions,
+    skippedUngrantable: skippedUngrantable,
+  };
+};
+
 // Additional words introduced by the Unified Product Access Matrix & presets.
 export const UNIFIED_PRODUCT_ACCESS_WORDS: ReadonlyArray<string> = [
   translationKey("All resources"),
@@ -1293,10 +1482,28 @@ export const UNIFIED_PRODUCT_ACCESS_WORDS: ReadonlyArray<string> = [
   translationKey(
     "Some roles in this preset are above your permissions to grant.",
   ),
+  translationKey("Bulk edit"),
+  translationKey("Done"),
+  translationKey("Apply"),
+  translationKey("Operational products"),
+  translationKey("All visible"),
+  translationKey("Clear selection"),
+  translationKey("Select category"),
+  translationKey("Deselect category"),
+  translationKey("{{count}} product selected"),
+  translationKey("{{count}} products selected"),
+  translationKey("Skipped {{count}} product you cannot grant."),
+  translationKey("Skipped {{count}} products you cannot grant."),
+  translationKey("Select {{name}}"),
+  translationKey("Level"),
+  translationKey("Scope"),
+  translationKey("Labels"),
   translationKey("Logs, Metrics, Traces, Profiles, and Exceptions"),
   translationKey("Security Events and Data Security"),
   translationKey("Project settings, integrations, and audit logs"),
   translationKey("Plans, invoices, usage, and billing contacts"),
+  PROJECT_MEMBER_BY_PRODUCT_PRESET.title,
+  PROJECT_MEMBER_BY_PRODUCT_PRESET.description,
   ...STARTER_TEAM_PRESETS.flatMap(
     (preset: StarterTeamPreset): Array<string> => {
       return [preset.title, preset.description];

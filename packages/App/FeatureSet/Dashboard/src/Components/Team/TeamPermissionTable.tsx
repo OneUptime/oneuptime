@@ -229,8 +229,7 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
         modalType?: ModalType,
       ): Promise<TeamPermission> => {
         const extras: Array<Permission> =
-          modalType === ModalType.Create &&
-          createPermissionType === CreatePermissionType.Granular
+          modalType === ModalType.Create
             ? selectedMultiPermissionsRef.current.filter(
                 (perm: Permission): boolean => {
                   return perm !== createdItem.permission;
@@ -242,6 +241,8 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
 
         if (extras.length > 0 && currentProject && currentProject._id) {
           const projectId: ObjectID = new ObjectID(currentProject._id);
+          const isRoleBased: boolean =
+            createPermissionType === CreatePermissionType.RoleBased;
 
           for (const extraPermission of extras) {
             const extraRow: TeamPermission = new TeamPermission();
@@ -250,12 +251,15 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
             extraRow.permission = extraPermission;
             extraRow.isBlockPermission = isBlock;
 
-            const allowedScopes: Array<PermissionScope> =
-              PermissionScopeNarrowing.getScopes(extraPermission).filter(
-                (scope: PermissionScope): boolean => {
-                  return !isBlock || scope !== PermissionScope.Owned;
-                },
-              );
+            const allowedScopes: Array<PermissionScope> = (
+              isRoleBased
+                ? PermissionHelper.isScopeApplicable(extraPermission)
+                  ? getRoleScopes({ isBlock: isBlock })
+                  : [PermissionScope.All]
+                : PermissionScopeNarrowing.getScopes(extraPermission)
+            ).filter((scope: PermissionScope): boolean => {
+              return !isBlock || scope !== PermissionScope.Owned;
+            });
             const chosenScope: PermissionScope =
               createdItem.scope && allowedScopes.includes(createdItem.scope)
                 ? createdItem.scope
@@ -340,13 +344,23 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
                */
               getRolePickerFormField<TeamPermission>({
                 startOn: isBlock ? RoleReach.OneArea : RoleReach.WholeProject,
+                isMultiSelect: !isEditingRow,
+                enforceGrantCeiling: isBlock ? false : undefined,
+                onMultiChange: (values: Array<Permission>): void => {
+                  selectedMultiPermissionsRef.current = values;
+                },
                 // The Scope below shows for a role that takes one.
                 isMoreFieldsShownFor: isScopeShownFor,
                 onChange: async (value: unknown): Promise<void> => {
                   await formRef.current.setFieldValue("labels", [], true);
                   if (
                     value &&
-                    !PermissionHelper.isScopeApplicable(value as Permission)
+                    !PermissionHelper.isScopeApplicable(value as Permission) &&
+                    !selectedMultiPermissionsRef.current.some(
+                      (perm: Permission): boolean => {
+                        return PermissionHelper.isScopeApplicable(perm);
+                      },
+                    )
                   ) {
                     await formRef.current.setFieldValue(
                       "scope",
@@ -362,7 +376,14 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
                */
               ...getPermissionScopeFields<TeamPermission>({
                 isScopeShown: (values: FormValues<TeamPermission>): boolean => {
-                  return isScopeShownFor(values["permission"]);
+                  return (
+                    isScopeShownFor(values["permission"]) ||
+                    selectedMultiPermissionsRef.current.some(
+                      (perm: Permission): boolean => {
+                        return isScopeShownFor(perm);
+                      },
+                    )
+                  );
                 },
                 getScopes: (): Array<PermissionScope> => {
                   return getRoleScopes({ isBlock: isBlock });
@@ -391,7 +412,8 @@ const TeamPermissionTable: FunctionComponent<ComponentProps> = (
                   );
                 },
                 title: "Permission",
-                description: "One permission, for exactly what the team needs.",
+                description:
+                  "Pick one or more permissions for exactly what the team needs.",
                 fieldType: FormFieldSchemaType.CustomComponent,
                 required: true,
                 placeholder: "Search permissions...",
