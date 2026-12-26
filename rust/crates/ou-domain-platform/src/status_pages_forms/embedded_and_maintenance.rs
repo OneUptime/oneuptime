@@ -637,6 +637,14 @@ pub(super) enum FormPage<'a> {
 }
 
 impl<'a> FormPage<'a> {
+    /// The address of the private user signed in to the status page the form is open on.
+    pub(super) fn reader(self) -> Option<String> {
+        match self {
+            Self::Own => None,
+            Self::StatusPage { reader, .. } => parse_follow_up_email(reader),
+        }
+    }
+
     /// The status page the form is open on, if it is open on one.
     pub(super) const fn status_page_id(self) -> Option<&'a str> {
         match self {
@@ -656,7 +664,7 @@ pub(super) async fn signed_in_form_visitor(
     page: FormPage<'_>,
 ) -> Result<Option<String>, PlatformError> {
     match page {
-        FormPage::StatusPage { reader, .. } => Ok(parse_follow_up_email(reader)),
+        FormPage::StatusPage { .. } => Ok(page.reader()),
         FormPage::Own => Ok(find_signed_in_form_session(state, form, headers, settings)
             .await?
             .map(|session| session.email)),

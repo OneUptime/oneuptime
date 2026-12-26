@@ -545,6 +545,8 @@ pub(super) fn read_follow_up_access(payload: &Value) -> Result<FollowUpAccess, P
 /// - When `form.require_sign_in` is true, requires a verified live form private-user
 ///   session (a link credential alone is never enough) and checks that the signed-in
 ///   email follows the submission (or `allow_signed_in_visitors_to_see_all_requests`).
+/// - A private user signed in to the status page that shows the form is asked the same,
+///   whatever the form asks for, unless they come with a link.
 /// - Otherwise, verifies the `<followerId>-<64_hex_token>` credential in constant time
 ///   against the stored `FormSubmissionFollower.accessToken` scoped to this form.
 pub(super) async fn find_follow_up_reader(
@@ -562,7 +564,11 @@ pub(super) async fn find_follow_up_reader(
         ));
     }
 
-    if form.require_sign_in {
+    let has_link = access
+        .credential
+        .as_deref()
+        .is_some_and(|link| !link.is_empty());
+    if form.require_sign_in || (!has_link && page.reader().is_some()) {
         let visitor = signed_in_form_visitor(state, form, headers, settings, page)
             .await?
             .ok_or_else(|| {
