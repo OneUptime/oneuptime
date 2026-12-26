@@ -257,3 +257,27 @@ async fn a_group_stays_while_one_store_comes_and_goes() -> TestResult {
     assert!(h.read(GROUPS).await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn buckets_named_alike_in_their_cloud_are_one_group_whatever_people_call_them() -> TestResult
+{
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    h.run(&[
+        r#"INSERT INTO "DataStore" ("version", "projectId", "name", "nameAtSource", "storeKey", "kind", "provider")
+           VALUES (1, '{project}', 'Customer invoices', 'acme-exports-01', 'a', 'AWS S3 Bucket', 'aws'),
+                  (1, '{project}', 'acme-exports-02', NULL, 'b', 'AWS S3 Bucket', 'aws'),
+                  (1, '{project}', 'acme books', 'ledger', 'c', 'AWS S3 Bucket', 'aws'),
+                  (1, '{project}', 'acme salaries', 'payroll', 'd', 'AWS S3 Bucket', 'aws')"#,
+        r#"INSERT INTO "DataSecurityIssue" ("version", "projectId", "dataStoreId", "issueKey", "checkId", "title", "severity", "status")
+           SELECT 1, '{project}', "_id", "storeKey", 'public-read', 'Anyone can read it', 'High', 'Open'
+           FROM "DataStore" WHERE "storeKey" IN ('a', 'b')"#,
+    ])
+    .await?;
+    group(&h).await?;
+    let groups = h.read(GROUPS).await?;
+    assert_eq!(texts(&groups, "cause"), ["NamePattern"], "{groups:?}");
+    assert_eq!(groups[0]["issueCount"], json!(2));
+    Ok(())
+}

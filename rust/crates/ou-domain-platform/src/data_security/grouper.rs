@@ -507,7 +507,8 @@ impl Grouper<'_> {
             return Ok(CommonWords::default());
         }
         let stores: Vec<(String, String)> = sqlx::query_as(
-            r#"SELECT COALESCE("provider", ''), COALESCE("name", '') FROM "DataStore"
+            r#"SELECT COALESCE("provider", ''), COALESCE("nameAtSource", "name", '')
+               FROM "DataStore"
                WHERE "projectId" = $1 AND "isArchived" = false AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
@@ -614,8 +615,8 @@ impl Grouper<'_> {
             }
         }
         let rows: Vec<Row> = sqlx::query_as(
-            r#"SELECT "_id", "name", "kind", "provider", "region", "cloudAccountNumber", "cloudTags",
-                      "providerResourceId", "cloudResourceId"
+            r#"SELECT "_id", COALESCE("nameAtSource", "name") AS "name", "kind", "provider", "region",
+                      "cloudAccountNumber", "cloudTags", "providerResourceId", "cloudResourceId"
                FROM "DataStore"
                WHERE "projectId" = $1 AND "_id" = ANY($2) AND "isArchived" = false
                  AND "deletedAt" IS NULL"#,
