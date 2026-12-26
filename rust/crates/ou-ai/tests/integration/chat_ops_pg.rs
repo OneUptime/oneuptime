@@ -1100,14 +1100,22 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
     .await?;
     assert_eq!(status, StatusCode::OK);
 
-    // A question is answered behind the request that brought it.
-    bot_framework.wait_for_calls(2).await?;
+    // A question is answered behind the request that brought it. Nobody wrote in this chat
+    // before, so the bot asks who is in it.
+    bot_framework.wait_for_calls(3).await?;
     let bf_calls = bot_framework.calls();
-    assert_eq!(bf_calls.len(), 2, "expected typing + AI answer activity");
-    let typing_payload: Value = serde_json::from_str(&bf_calls[0].body)?;
+    assert_eq!(
+        bf_calls.len(),
+        3,
+        "expected who is in the chat + typing + AI answer activity"
+    );
+    assert_eq!(bf_calls[0].method, "GET");
+    let asked = &bf_calls[0].path;
+    assert!(asked.ends_with("/pagedmembers"), "{asked}");
+    let typing_payload: Value = serde_json::from_str(&bf_calls[1].body)?;
     assert_eq!(typing_payload["type"], "typing");
 
-    let answer_payload: Value = serde_json::from_str(&bf_calls[1].body)?;
+    let answer_payload: Value = serde_json::from_str(&bf_calls[2].body)?;
     assert_eq!(answer_payload["type"], "message");
     assert_eq!(
         answer_payload["entities"][0]["type"],
@@ -1198,25 +1206,25 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
     .await?;
     assert_eq!(ch_status, StatusCode::OK);
 
-    bot_framework.wait_for_calls(5).await?;
+    bot_framework.wait_for_calls(6).await?;
     let bf_calls_after = bot_framework.calls();
     assert_eq!(
         bf_calls_after.len(),
-        5,
+        6,
         "expected team-details backfill GET + placeholder POST + in-place PUT update: {bf_calls_after:?}"
     );
-    assert_eq!(bf_calls_after[2].method, "GET");
-    assert_eq!(bf_calls_after[2].path, "/v3/teams/team-123");
-    assert_eq!(bf_calls_after[3].method, "POST");
-    let ph_payload: Value = serde_json::from_str(&bf_calls_after[3].body)?;
+    assert_eq!(bf_calls_after[3].method, "GET");
+    assert_eq!(bf_calls_after[3].path, "/v3/teams/team-123");
+    assert_eq!(bf_calls_after[4].method, "POST");
+    let ph_payload: Value = serde_json::from_str(&bf_calls_after[4].body)?;
     assert_eq!(ph_payload["text"], "Looking into it…");
-    assert_eq!(bf_calls_after[4].method, "PUT");
+    assert_eq!(bf_calls_after[5].method, "PUT");
     assert!(
-        bf_calls_after[4].path.ends_with("/activities/teams-msg-3"),
+        bf_calls_after[5].path.ends_with("/activities/teams-msg-3"),
         "{}",
-        bf_calls_after[4].path
+        bf_calls_after[5].path
     );
-    let updated_payload: Value = serde_json::from_str(&bf_calls_after[4].body)?;
+    let updated_payload: Value = serde_json::from_str(&bf_calls_after[5].body)?;
     assert_eq!(
         updated_payload["entities"][0]["additionalType"],
         json!(["AIGeneratedContent"])
