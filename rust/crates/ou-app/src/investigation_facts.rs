@@ -112,9 +112,9 @@ impl InvestigationFacts for ServerInvestigationFacts {
         }
     }
 
-    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>) {
+    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>) -> bool {
         let Some(deps) = &self.clouds else {
-            return;
+            return false;
         };
         let about = look_back::InvestigatedClouds {
             project_id: clouds.project_id,
@@ -128,6 +128,7 @@ impl InvestigationFacts for ServerInvestigationFacts {
             record_id = %clouds.record_id, connections = read.connections, stored = read.recorded,
             "The clouds of an investigated record were read for their changes"
         );
+        !read.may_miss_changes
     }
 
     async fn data_alert(&self, alert_id: Uuid, audience: &ReadAudience) -> Result<String, String> {

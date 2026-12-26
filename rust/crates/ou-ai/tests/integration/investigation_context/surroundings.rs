@@ -3,6 +3,7 @@
 //! the commits that changed the lines that fail since a deploy. And what was changed in the clouds
 //! of its resources a moment ago (#18100), and what is next to the data of an alert (#18162).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode, Uri};
@@ -92,8 +93,9 @@ impl InvestigationFacts for Surroundings {
         }
     }
 
-    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>) {
+    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>) -> bool {
         self.asked.lock().push(format!("{clouds:?}"));
+        true
     }
 
     async fn data_alert(&self, alert_id: Uuid, audience: &ReadAudience) -> Result<String, String> {
@@ -438,6 +440,8 @@ type AskedRead = (Uuid, Vec<Uuid>, [DateTime<Utc>; 2]);
 struct ReadAsAsked {
     changes: Mutex<Vec<Value>>,
     asked: Mutex<Vec<AskedRead>>,
+    /// Whether the clouds tell all of their changes.
+    tells_all: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -464,9 +468,9 @@ impl InvestigationFacts for ReadAsAsked {
         OpenStackFacts::default()
     }
 
-    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>) {
+    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>) -> bool {
         let [resource] = clouds.cloud_resource_ids else {
-            return;
+            return false;
         };
         let of_it = json!({
             "cloud.provider": "aws", "oneuptime.resource.id": resource,
@@ -480,6 +484,7 @@ impl InvestigationFacts for ReadAsAsked {
             clouds.cloud_resource_ids.to_vec(),
             [clouds.since, clouds.until],
         ));
+        self.tells_all.load(Ordering::SeqCst)
     }
 
     async fn data_alert(&self, _alert: Uuid, _audience: &ReadAudience) -> Result<String, String> {
@@ -488,7 +493,8 @@ impl InvestigationFacts for ReadAsAsked {
 }
 
 /// The clouds of the resources that a record is linked to are read before its changes are: the
-/// investigation names one that no regular read of the account has brought in yet.
+/// investigation names one that no regular read of the account has brought in yet. Where a cloud
+/// could not be read whole, it is told that a change may be missing (#19254).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_was_changed_in_the_cloud_of_a_resource_a_moment_ago_is_told() -> TestResult {
     const STOPPED: &str = "ec2:StopInstances on web-1";
@@ -534,19 +540,29 @@ async fn what_was_changed_in_the_cloud_of_a_resource_a_moment_ago_is_told() -> T
     let alert = shop.alert(1, "web-1 is down", false, about).await?;
     shop.link("AlertCloudResource", ("alertId", alert), to_machine)
         .await?;
-    for (subject, record, feature) in [
+    for (subject, record, feature, tells_all) in [
         (
             "triggeredByIncidentId",
             incident,
             AI_INCIDENT_INVESTIGATION_FEATURE,
+            true,
         ),
-        ("triggeredByAlertId", alert, AI_ALERT_INVESTIGATION_FEATURE),
+        (
+            "triggeredByAlertId",
+            alert,
+            AI_ALERT_INVESTIGATION_FEATURE,
+            false,
+        ),
     ] {
         clouds.changes.lock().clear();
+        clouds.tells_all.store(tells_all, Ordering::SeqCst);
         let llm = ScriptedProjectLlm::judging(&pool, vec![Reply::Report], "INCONCLUSIVE");
         shop.investigate(subject, record, &llm).await?;
         let (_, question) = first_request(&llm, feature)?;
-        assert_says(section(&question, "# Recent changes"), &[STOPPED]);
+        let told = section(&question, "# Recent changes");
+        assert_says(told, &[STOPPED]);
+        let may_miss = told.contains("a change made there may be missing");
+        assert_eq!(may_miss, !tells_all, "{told}");
         assert_eq!(
             std::mem::take(&mut *clouds.asked.lock()),
             [(record, vec![machine], looked_at)]

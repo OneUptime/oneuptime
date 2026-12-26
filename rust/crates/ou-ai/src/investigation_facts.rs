@@ -46,9 +46,9 @@ pub trait InvestigationFacts: Debug + Send + Sync {
     async fn openstack(&self, record: InvestigatedRecord<'_>) -> OpenStackFacts;
 
     /// Reads what was changed in the clouds of a record's resources and stores it with the other
-    /// changes, as the regular reads of their accounts may not have come to it yet. What stops it
-    /// is logged.
-    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>);
+    /// changes, as the regular reads of their accounts may not have come to it yet: whether all of
+    /// it is stored now. What stops it is logged.
+    async fn read_cloud_changes(&self, clouds: InvestigatedClouds<'_>) -> bool;
 
     /// The section about the data of the alert `alert_id`: the runs of the pipelines that write
     /// its table, what else writes it, and what it is built from. Empty for an alert that is about

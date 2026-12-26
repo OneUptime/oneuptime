@@ -19,7 +19,7 @@ use chrono::{DateTime, Duration, SecondsFormat, SubsecRound, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
-use ou_db_ch::ClickHouseClient;
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::cloud_reads::changes::ChangeSink;
 use ou_domain_core::cloud_reads::lanes::{run_changes, LaneAsk};
@@ -322,6 +322,17 @@ impl World {
         read_clouds_of_record(&self.deps, about).await
     }
 
+    /// Has the shared cache say `says` under `key`, as another server would.
+    async fn claim(&self, key: &str, says: &str) -> TestResult {
+        let for_long = std::time::Duration::from_secs(600);
+        let claimed = self
+            .deps
+            .claims
+            .set_if_absent(key, says.to_string(), for_long);
+        assert!(claimed.await?, "{key} is taken");
+        Ok(())
+    }
+
     /// What the clouds were asked since the last time.
     fn asked(&self) -> Vec<(String, Value)> {
         let mut asked = std::mem::take(&mut *self.clouds.asked.lock());
@@ -399,6 +410,7 @@ impl World {
 const NOTHING: LookBackOutcome = LookBackOutcome {
     connections: 0,
     recorded: 0,
+    may_miss_changes: false,
 };
 
 #[tokio::test]
@@ -413,6 +425,7 @@ async fn a_change_that_no_regular_read_has_come_to_yet_is_stored_and_stored_once
     let one = LookBackOutcome {
         connections: 1,
         recorded: 1,
+        may_miss_changes: false,
     };
     assert_eq!(w.look_back(Uuid::new_v4(), &[web]).await, one);
     // Of the three Regions the account is read in, the one the machine is in, and the home Region.
@@ -446,7 +459,7 @@ async fn a_change_that_no_regular_read_has_come_to_yet_is_stored_and_stored_once
     assert_eq!(of_the_region["StartTime"], from.timestamp());
     let none_new = LookBackOutcome {
         connections: 1,
-        recorded: 0,
+        ..NOTHING
     };
     assert_eq!(w.look_back(Uuid::new_v4(), &[web]).await, none_new);
     assert_eq!(w.stored().await?.len(), 1);
@@ -493,6 +506,7 @@ async fn of_azure_and_google_cloud_the_account_of_the_resource_is_read_and_no_ot
     let two = LookBackOutcome {
         connections: 2,
         recorded: 2,
+        may_miss_changes: false,
     };
     assert_eq!(
         w.look_back(Uuid::new_v4(), &[in_azure, in_google]).await,
@@ -549,8 +563,13 @@ async fn a_look_back_reads_no_more_than_it_may() -> TestResult {
         .map(|number| format!("AKIAREADER{number} us-east-1"))
         .collect();
     assert_eq!(w.logs_read(), read);
-    // Another run of the same record, such as the decision of its fix, reads nothing more.
-    assert_eq!(w.look_back(record, &machines).await, NOTHING);
+    // Another run of the same record, such as the decision of its fix, reads nothing more. It is
+    // told of the connection that was not read.
+    let sixth_not_read = LookBackOutcome {
+        may_miss_changes: true,
+        ..NOTHING
+    };
+    assert_eq!(w.look_back(record, &machines).await, sixth_not_read);
     assert_eq!(w.logs_read(), [""; 0]);
 
     // The resource after the first twenty is another connection's.
@@ -596,6 +615,7 @@ async fn a_connection_that_is_off_refused_or_silent_holds_up_neither_the_others_
     let told = LookBackOutcome {
         connections: 2,
         recorded: 1,
+        may_miss_changes: true,
     };
     assert_eq!(w.look_back(Uuid::new_v4(), &machines).await, told);
     let read = w.logs_read();
@@ -660,5 +680,60 @@ async fn nothing_is_read_where_no_telemetry_is_taken_nor_of_a_time_long_past() -
         .execute(&w.pool)
         .await?;
     assert_eq!(w.look_back(record, &[web]).await.recorded, 1);
+    Ok(())
+}
+
+/// A change that is not stored yet is not passed over: the run is told that one may be missing,
+/// and the next run of the record brings it in (#19254).
+#[tokio::test]
+async fn a_change_that_is_not_stored_yet_is_told_of_and_read_again() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse_tables(&["ChangeEventV1"]).await?);
+    let mut w = World::new(pool, clickhouse).await?;
+    let connection = w.aws("AKIAREADER").await?;
+    let web = w.instance(connection, "eu-west-1").await?;
+    let one = LookBackOutcome {
+        connections: 1,
+        recorded: 1,
+        may_miss_changes: false,
+    };
+    let left = LookBackOutcome {
+        recorded: 0,
+        may_miss_changes: true,
+        ..one
+    };
+
+    // ClickHouse is away for a moment.
+    let away = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:9"))?;
+    let clickhouse = std::mem::replace(&mut w.deps.clickhouse, away);
+    let record = Uuid::new_v4();
+    assert_eq!(w.look_back(record, &[web]).await, left);
+    w.deps.clickhouse = clickhouse;
+    assert_eq!(w.look_back(record, &[web]).await, one);
+    assert_eq!(w.stored().await?.len(), 1);
+    // It is stored now, and the record's clouds were read whole.
+    assert_eq!(w.look_back(record, &[web]).await, NOTHING);
+
+    // Another read is writing the change, and stops before it has.
+    let of_the_change = format!(
+        "cloud-change-recorded-{}:aws:{ACCOUNT}:e-stop",
+        w.project_id
+    );
+    let record = Uuid::new_v4();
+    w.deps.cache.delete(&of_the_change).await?;
+    w.claim(&of_the_change, "writing").await?;
+    assert_eq!(w.look_back(record, &[web]).await, left);
+    w.deps.cache.delete(&of_the_change).await?;
+    assert_eq!(w.look_back(record, &[web]).await, one);
+
+    // A run that asks while another one of its record still reads knows no more either.
+    let record = Uuid::new_v4();
+    let of_the_record = format!("cloud-change-look-back-{record}");
+    w.claim(&of_the_record, "reading").await?;
+    let not_read = LookBackOutcome {
+        may_miss_changes: true,
+        ..NOTHING
+    };
+    assert_eq!(w.look_back(record, &[web]).await, not_read);
     Ok(())
 }
