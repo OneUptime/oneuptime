@@ -44,6 +44,15 @@ impl ModelHooks for EpisodeTimelineHooks {
             &create_by.props,
         )
         .await?;
+        name_who_changed_state(
+            ctx,
+            &self.feeds.dashboard_url,
+            &mut create_by,
+            &project_id,
+            "Episode state created by ",
+        )
+        .await?;
+        let data = &mut create_by.data;
         let lock = TimelineStateLock::acquire(names.timeline_table, &record_id).await;
 
         let starts_at = timeline_starts_at(data.get("startsAt"));
