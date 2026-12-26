@@ -27,6 +27,7 @@ fn unreachable() -> TestResult<Datastores> {
             tls: None,
         })?,
         cache: None,
+        left_in_valkey: None,
         blob: ou_blob::BlobStore::from_config(&ou_blob::BlobBackendConfig::Memory)?,
         local_cache: std::sync::Arc::new(ou_cache::LocalCacheBackend::new(1024)),
     })

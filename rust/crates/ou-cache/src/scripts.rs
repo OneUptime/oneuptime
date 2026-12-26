@@ -503,7 +503,7 @@ pub trait CacheStructures: CacheBackend {
 impl<T: CacheBackend + ?Sized> CacheStructures for T {}
 
 /// An entry of a stream as Valkey answers it: its id, and its fields with their values.
-fn stream_entry(entry: Value) -> Option<StreamEntry> {
+pub(crate) fn stream_entry(entry: Value) -> Option<StreamEntry> {
     let mut parts = entry.into_array().into_iter();
     let id = valkey_reply_to_string(&parts.next()?)?;
     let mut flat = parts.next()?.into_array().into_iter();

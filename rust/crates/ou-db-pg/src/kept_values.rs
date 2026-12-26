@@ -1,17 +1,16 @@
-//! What a server without Valkey keeps in PostgreSQL and not in its memory: what the next server
-//! needs when this one is killed, such as the pages that were under way (#17552) and the recorded
-//! sessions that were erased (#17582). A value has the key and the form it would have in Valkey,
-//! in `ou_kept_values`, and is sealed where it holds a secret. The members of a set are in
-//! `ou_kept_members`.
+//! What a server keeps in PostgreSQL and not in its cache, be that its own memory or a Valkey
+//! (#18722): what the next server needs when this one is killed, such as the pages that were under
+//! way (#17552) and the recorded sessions that were erased (#17582). A value has the key and the
+//! form it would have in Valkey, in `ou_kept_values`, and is sealed where it holds a secret. The
+//! members of a set are in `ou_kept_members`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use ou_cache::{
-    is_in_namespace, AtomicCacheBackend, CacheBackend, CacheError, CacheStructures, KeptSets,
-};
+use ou_cache::{is_in_namespace, AtomicCacheBackend, CacheBackend, CacheError, KeptSets};
 use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::seal::Seal;
@@ -19,11 +18,13 @@ use crate::seal::Seal;
 /// How often the rows whose time is over are deleted at most.
 const CLEAN_UP_EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// How many values, or members of sets, are handed over to a Valkey from one read.
-const HANDED_OVER_AT_ONCE: i64 = 500;
-
 const READ_SQL: &str = r#"
     SELECT "value" FROM "ou_kept_values" WHERE "key" = $1 AND "expires_at" > now()"#;
+
+const IS_KEPT_SQL: &str = r#"
+    SELECT EXISTS (
+        SELECT 1 FROM "ou_kept_values" WHERE "key" = $1 AND "expires_at" > now()
+    )"#;
 
 const WRITE_SQL: &str = r#"
     INSERT INTO "ou_kept_values" ("key", "value", "expires_at")
@@ -38,26 +39,39 @@ const WRITE_IF_ABSENT_SQL: &str = r#"
     SET "value" = excluded."value", "expires_at" = excluded."expires_at"
     WHERE kept."expires_at" <= now()"#;
 
+/// Two servers may find the same value in the Valkey at once. What one of them has taken over, and
+/// has used up since, the other does not write again: which value it was is remembered for a while.
+///
+/// The values of one namespace last as long from when they were written, so of two under one key
+/// the one that lasts longer was written later.
+const TAKE_OVER_SQL: &str = r#"
+    WITH taken AS (
+        INSERT INTO "ou_kept_values" AS mark ("key", "value", "expires_at")
+        VALUES ('taken-over:' || $1, $4, now() + interval '10 minutes')
+        ON CONFLICT ("key") DO UPDATE
+        SET "value" = excluded."value", "expires_at" = excluded."expires_at"
+        WHERE mark."value" <> excluded."value" OR mark."expires_at" <= now()
+        RETURNING "key"
+    )
+    INSERT INTO "ou_kept_values" AS kept ("key", "value", "expires_at")
+    SELECT $1, $2, now() + make_interval(secs => $3) FROM taken
+    ON CONFLICT ("key") DO UPDATE
+    SET "value" = excluded."value", "expires_at" = excluded."expires_at"
+    WHERE kept."expires_at" < excluded."expires_at""#;
+
 const TAKE_SQL: &str = r#"
     DELETE FROM "ou_kept_values" WHERE "key" = $1 AND "expires_at" > now() RETURNING "value""#;
 
 const DELETE_IF_VALUE_SQL: &str = r#"
     DELETE FROM "ou_kept_values" WHERE "key" = $1 AND "value" = $2 AND "expires_at" > now()"#;
 
-const KEPT_SQL: &str = r#"
-    SELECT "key", "value", extract(epoch FROM "expires_at" - now())::float8
-    FROM "ou_kept_values" WHERE "expires_at" > now() AND "key" > $1 ORDER BY "key" LIMIT $2"#;
-
-/// The members of one set after the other, those that stay longest last.
-const KEPT_MEMBERS_SQL: &str = r#"
-    SELECT "key", "member", extract(epoch FROM "expires_at" - now())::float8
-    FROM "ou_kept_members" WHERE "expires_at" > now() ORDER BY "key", "expires_at" LIMIT $1"#;
-
+/// One that is there stays for as long as it did at least.
 const ADD_MEMBERS_SQL: &str = r#"
-    INSERT INTO "ou_kept_members" ("key", "member", "expires_at")
+    INSERT INTO "ou_kept_members" AS kept ("key", "member", "expires_at")
     SELECT $1, added."member", now() + make_interval(secs => $3)
     FROM (SELECT DISTINCT unnest($2::text[]) AS "member") AS added
-    ON CONFLICT ("key", "member") DO UPDATE SET "expires_at" = excluded."expires_at""#;
+    ON CONFLICT ("key", "member") DO UPDATE
+    SET "expires_at" = GREATEST(kept."expires_at", excluded."expires_at")"#;
 
 const HAS_MEMBER_SQL: &str = r#"
     SELECT EXISTS (
@@ -76,10 +90,10 @@ pub(crate) fn refused(err: sqlx::Error) -> CacheError {
     CacheError::Backend(format!("PostgreSQL: {err}"))
 }
 
-/// `member` as PostgreSQL can hold it: a text there has no zero character, which an id that a
+/// `text` as PostgreSQL can hold it: a text there has no zero character, which an id that a
 /// browser made up may have.
-fn holdable(member: &str) -> String {
-    member.replace('\0', "\u{2400}")
+fn holdable(text: &str) -> String {
+    text.replace('\0', "\u{2400}")
 }
 
 /// When a table's rows whose time is over are deleted: at the first write, and once an hour from
@@ -99,13 +113,7 @@ impl CleanUps {
     }
 }
 
-/// The time a row has left, of which PostgreSQL said the seconds.
-fn time_left(seconds: f64) -> Duration {
-    let left = Duration::try_from_secs_f64(seconds).unwrap_or_default();
-    left.max(Duration::from_millis(1))
-}
-
-/// The values a server without Valkey keeps in its database.
+/// The values a server keeps in its database.
 #[derive(Debug, Clone)]
 pub struct PgKeptValues {
     pool: PgPool,
@@ -153,67 +161,34 @@ impl PgKeptValues {
         })
     }
 
-    /// Hands them all over to `valkey`, which the server was given since they were written: how
-    /// many. What Valkey holds under the key of one already is newer, and stays.
-    pub async fn hand_over_to<C>(&self, valkey: &C) -> Result<u64, CacheError>
-    where
-        C: CacheBackend + AtomicCacheBackend,
-    {
-        let (mut handed_over, mut after) = (0, String::new());
-        loop {
-            let kept: Vec<(String, String, f64)> = sqlx::query_as(KEPT_SQL)
-                .bind(&after)
-                .bind(HANDED_OVER_AT_ONCE)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(refused)?;
-            let Some((last, ..)) = kept.last() else {
-                break;
-            };
-            after.clone_from(last);
-            for (key, stored, seconds_left) in kept {
-                let value = match self.opened(&key, stored.clone()) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        tracing::warn!(%error, "A value kept in PostgreSQL cannot be handed over to Valkey");
-                        continue;
-                    }
-                };
-                valkey
-                    .set_if_absent(&key, value, time_left(seconds_left))
-                    .await?;
-                self.delete_stored(&key, &stored).await?;
-                handed_over += 1;
-            }
-        }
-        Ok(handed_over + self.hand_sets_over_to(valkey).await?)
+    /// Takes over a value that a Valkey holds, where it has `left` to last. One that is here and
+    /// was written later stays. Whoever reads it there once more, before it is deleted there, may
+    /// take it over again: that changes nothing here.
+    pub async fn take_over(
+        &self,
+        key: &str,
+        value: &str,
+        left: Duration,
+    ) -> Result<(), CacheError> {
+        let value = holdable(value);
+        let digest = hex::encode(Sha256::digest(&value));
+        sqlx::query(TAKE_OVER_SQL)
+            .bind(key)
+            .bind(self.stored(key, value))
+            .bind(left.as_secs_f64())
+            .bind(digest)
+            .execute(&self.pool)
+            .await
+            .map_err(refused)?;
+        self.clean_up().await;
+        Ok(())
     }
 
-    /// Hands over the sets: how many members. A set stays there as long as its last member would
-    /// have here.
-    async fn hand_sets_over_to<C: CacheBackend>(&self, valkey: &C) -> Result<u64, CacheError> {
-        let mut handed_over = 0;
-        loop {
-            let kept: Vec<(String, String, f64)> = sqlx::query_as(KEPT_MEMBERS_SQL)
-                .bind(HANDED_OVER_AT_ONCE)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(refused)?;
-            if kept.is_empty() {
-                return Ok(handed_over);
-            }
-            for set in kept.chunk_by(|(one, ..), (next, ..)| one == next) {
-                let Some((key, _, seconds_left)) = set.last() else {
-                    continue;
-                };
-                let members: Vec<String> =
-                    set.iter().map(|(_, member, _)| member.clone()).collect();
-                valkey
-                    .set_add_all_with_expiry(key, &members, time_left(*seconds_left))
-                    .await?;
-                self.remove_members(key, &members).await?;
-                handed_over += members.len() as u64;
-            }
+    /// As what `value` is kept at `key`.
+    fn stored(&self, key: &str, value: String) -> String {
+        match self.seal_of(key) {
+            Some(seal) => seal.close(&value),
+            None => value,
         }
     }
 
@@ -235,13 +210,9 @@ impl PgKeptValues {
         value: String,
         ttl: Duration,
     ) -> Result<bool, CacheError> {
-        let stored = match self.seal_of(key) {
-            Some(seal) => seal.close(&value),
-            None => value,
-        };
         let written = sqlx::query(sql)
             .bind(key)
-            .bind(stored)
+            .bind(self.stored(key, value))
             .bind(ttl.as_secs_f64())
             .execute(&self.pool)
             .await
@@ -356,6 +327,15 @@ impl AtomicCacheBackend for PgKeptValues {
         value: String,
         ttl: Duration,
     ) -> Result<bool, CacheError> {
+        // Most that ask find one there, which takes no lock on it.
+        let is_kept: bool = sqlx::query_scalar(IS_KEPT_SQL)
+            .bind(key)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(refused)?;
+        if is_kept {
+            return Ok(false);
+        }
         self.write(WRITE_IF_ABSENT_SQL, key, value, ttl).await
     }
 

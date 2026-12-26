@@ -365,13 +365,13 @@ valkey:
 The generated password lives in the `<release>-valkey` Secret under the key
 `valkey-password`.
 
-**Memory.** Valkey holds OneUptime's caches, locks and rate limit counters, and
-the workflow approvals nobody has answered yet. The background jobs are in
-PostgreSQL, and telemetry waits for ClickHouse on the disk of the pod that took
-it. Valkey runs with a memory cap, `maxmemory`, of 75% of its container's memory
-limit (3 GiB of the 4Gi default) and `maxmemory-policy noeviction`: at the cap it
-refuses writes with an OOM error, so nobody can sign in until there is room, and
-keeps serving reads. The remaining
+**Memory.** Valkey holds OneUptime's caches, locks and rate limit counters. The
+background jobs, and all else that must not be lost, are in PostgreSQL, and
+telemetry waits for ClickHouse on the disk of the pod that took it. Valkey runs
+with a memory cap, `maxmemory`, of 75% of its container's memory limit (3 GiB of
+the 4Gi default) and `maxmemory-policy noeviction`: at the cap it refuses writes
+with an OOM error, so nobody can sign in until there is room, and keeps serving
+reads. The remaining
 quarter of the limit is headroom for what `maxmemory` does not count, so the
 kernel never kills the server first. Raise `resources.limits.memory` to give it
 more, or set `maxmemory` itself (`"6gb"`, or a Kubernetes quantity such as
@@ -379,12 +379,12 @@ more, or set `maxmemory` itself (`"6gb"`, or a Kubernetes quantity such as
 Valkey without a cap, growing until its node runs out of memory.
 
 **Persistence.** Off by default: nothing is written to disk (`appendonly no`,
-`save ""`), so a restarted Valkey starts empty. That loses no job, and little
-that has to be kept: see
+`save ""`), so a restarted Valkey starts empty. That loses no job, and nothing
+else that has to be kept: see
 [What a restart of Valkey loses](#what-a-restart-of-valkey-loses). An append-only
 file is written as fast as what Valkey holds changes, and on a slow disk the
 fsync stalls Valkey's single thread. Turn `persistence.enabled` on, on a fast
-disk, for what must survive a restart: Valkey then writes an append-only file
+disk, for counters to survive a restart: Valkey then writes an append-only file
 (`appendfsync everysec`, at most a second of writes lost) to a
 PersistentVolumeClaim at `/data`, and its cap is derived at 60% of the limit to
 leave room for the fork that rewrites that file. Switching persistence on or off
@@ -446,10 +446,11 @@ both; `existingSecret.passwordKey` is `password` when empty. For TLS, see
 ### What a restart of Valkey loses
 
 No job and no telemetry: the jobs waiting to run are in PostgreSQL, and telemetry
-waits on the disk of the pod that took it. Valkey holds caches, rate limit
-counters, locks, live updates and other short-lived state, which OneUptime makes
-again as it goes, and two things it does not: the workflow approvals nobody has
-answered yet, and when each scheduled job last ran. `valkey.queue` and
+waits on the disk of the pod that took it. What else must not be lost is in
+PostgreSQL too, such as the pages under way, the workflow approvals nobody has
+answered yet and the webhooks that AI agents registered. Valkey holds caches,
+locks, live updates and counters, such as those of the rate limits, which
+OneUptime makes again as it goes: a restart starts them anew. `valkey.queue` and
 `externalValkey.queue`, which gave the queues a Valkey of their own up to 18.7.0,
 do nothing now.
 

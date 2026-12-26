@@ -727,9 +727,9 @@ const WRITTEN_SERVICES = [
     comment: [
       "Valkey as the full install runs it (docker-compose.base.yml), with its",
       "password from the server-secrets volume. VALKEY_APPEND_ONLY=yes in .env",
-      "keeps what it holds - caches, locks, counts and the workflow approvals",
-      "nobody has answered yet - across a restart of it, in an append-only file",
-      "in the valkey volume. The jobs waiting to run are in PostgreSQL.",
+      "keeps what it holds - caches, locks and counts - across a restart of it,",
+      "in an append-only file in the valkey volume. The jobs waiting to run, and",
+      "all else that must not be lost, are in PostgreSQL.",
     ],
   },
   {

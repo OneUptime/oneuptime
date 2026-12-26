@@ -59,6 +59,7 @@ pub mod ingest;
 pub mod investigation_facts;
 pub mod kept_keys;
 pub mod keys;
+pub mod left_in_valkey;
 pub mod licensing;
 pub mod mail;
 pub mod mcp_docs;

@@ -7,6 +7,10 @@ use sqlx::PgPool;
 /// Valkey. The table's own migrations have no `:` in their names.
 pub const NODE_QUEUES_READ: &str = "NodeQueues:Read";
 
+/// The mark in it that this server moved here what the Node.js release kept in Valkey alone and
+/// this one keeps in PostgreSQL (#18722).
+pub const NODE_CACHE_MOVED: &str = "NodeCache:Moved";
+
 /// How long after the update it is said that nobody read them.
 const SAID_FOR: Duration = Duration::days(3);
 
@@ -31,22 +35,30 @@ pub async fn taken_over_at(pool: &PgPool) -> Result<Option<DateTime<Utc>>, sqlx:
     .await
 }
 
+/// Whether the mark `name` was set in `DataMigrations`.
+///
+/// # Errors
+///
+/// When the database cannot be read.
+pub async fn is_marked(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "DataMigrations"
+               WHERE "name" = $1 AND "executed" = TRUE AND "deletedAt" IS NULL
+           )"#,
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+}
+
 /// [`taken_over_at`], for three days, while nobody has read the queues of that release since.
 ///
 /// # Errors
 ///
 /// When the database cannot be read.
 pub async fn queues_unread_since(pool: &PgPool) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-    let is_read: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM "DataMigrations"
-               WHERE "name" = $1 AND "executed" = TRUE AND "deletedAt" IS NULL
-           )"#,
-    )
-    .bind(NODE_QUEUES_READ)
-    .fetch_one(pool)
-    .await?;
-    if is_read {
+    if is_marked(pool, NODE_QUEUES_READ).await? {
         return Ok(None);
     }
     let since = taken_over_at(pool).await?;

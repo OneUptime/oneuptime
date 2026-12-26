@@ -1398,7 +1398,10 @@ pub fn session_replay_router(context: &Context<'_>) -> Router {
         chunk_storage = chunk_storage.with_threshold(usize::MAX);
     }
     let replay_valkey: Arc<dyn ReplayValkey> = match &context.datastores.cache {
-        Some(valkey) => Arc::new(ValkeyReplay::new(valkey.client().clone())),
+        Some(valkey) => Arc::new(
+            ValkeyReplay::new(valkey.client().clone())
+                .with_sets_in(context.datastores.cache_backend()),
+        ),
         None => Arc::new(CacheReplayValkey {
             cache: context.datastores.app_cache(),
             charging: tokio::sync::Mutex::new(()),

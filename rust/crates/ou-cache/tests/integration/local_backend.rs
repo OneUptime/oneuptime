@@ -1,8 +1,7 @@
 //! The single-node backend: in-process cache with TTLs, lease locks, and broadcast pub/sub.
 
 use ou_cache::{
-    AtomicCacheBackend, CacheBackend, CacheStructures, DistributedLock, LocalCacheBackend,
-    LockLease, PubSubBackend,
+    AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend, LockLease, PubSubBackend,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,71 +40,6 @@ async fn cached_value_is_gone_once_its_ttl_passes() -> TestResult {
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(cache.get("short").await?, None);
     assert_eq!(cache.get("long").await?.as_deref(), Some("stays"));
-    Ok(())
-}
-
-/// What the next server needs is where this one was told to keep it, however it is written, and
-/// not in this one's memory.
-#[tokio::test]
-async fn the_values_of_some_namespaces_outlive_the_process() -> TestResult {
-    let outside = Arc::new(LocalCacheBackend::new(100));
-    let server = || LocalCacheBackend::new(100).keeping_in(outside.clone(), &["levels", "moves"]);
-    let ttl = Duration::from_secs(60);
-    let cache = server();
-    for key in [
-        "levels-1",
-        "levels-2",
-        "levels-3",
-        "levels",
-        "levelsets-1",
-        "my-levels-1",
-    ] {
-        cache.set(key, "alice".to_string(), ttl).await?;
-        assert_eq!(cache.get(key).await?.as_deref(), Some("alice"), "{key}");
-    }
-    assert!(
-        cache
-            .set_if_absent("moves-1", "bob".to_string(), ttl)
-            .await?
-    );
-    assert!(
-        !cache
-            .set_if_absent("moves-1", "carol".to_string(), ttl)
-            .await?
-    );
-    assert_eq!(cache.increment_with_expiry("moves-2", ttl).await?, 1);
-
-    let next = server();
-    for (key, kept) in [
-        ("levels-1", Some("alice")),
-        ("moves-1", Some("bob")),
-        ("moves-2", Some("1")),
-        ("levels", None),
-        ("levelsets-1", None),
-        ("my-levels-1", None),
-    ] {
-        assert_eq!(next.get(key).await?.as_deref(), kept, "{key}");
-        assert_eq!(outside.get(key).await?.as_deref(), kept, "{key}");
-    }
-    next.delete("levels-1").await?;
-    assert_eq!(cache.get("levels-1").await?, None);
-    assert_eq!(next.take("levels-2").await?.as_deref(), Some("alice"));
-    assert_eq!(cache.get("levels-2").await?, None);
-    assert!(!next.delete_if_value("levels-3", "bob").await?);
-    assert!(next.delete_if_value("levels-3", "alice").await?);
-    assert_eq!(cache.get("levels-3").await?, None);
-
-    // Its sets too, and the keys that have a colon after the namespace.
-    let erased = "levels:erased";
-    cache.set_add_with_expiry(erased, "session-1", ttl).await?;
-    cache.set_add_with_expiry(erased, "session-2", ttl).await?;
-    let gone = ["session-2".to_string()];
-    cache.set_remove(erased, &gone).await?;
-    let next = server();
-    assert!(next.set_contains(erased, "session-1").await?);
-    assert!(!next.set_contains(erased, "session-2").await?);
-    assert_eq!(next.set_members(erased).await?, ["session-1"]);
-    assert_eq!(outside.set_members(erased).await?, ["session-1"]);
     Ok(())
 }
 

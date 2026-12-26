@@ -1642,7 +1642,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: translationKey("Valkey restarted"),
     guide: ONEUPTIME_HEALTH_GUIDES.valkeyRestarted,
     words: translationKey(
-      "{{instance}} restarted at {{restartedAt}} and came back empty. Background jobs are kept in PostgreSQL, so none was lost, but what OneUptime kept in Valkey was: workflow approvals nobody had answered yet, the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.",
+      "{{instance}} restarted at {{restartedAt}} and came back empty. Background jobs are kept in PostgreSQL, so none was lost, but what OneUptime kept in Valkey was: the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.",
     ),
     fix: translationKey(
       "Nothing queued was lost, and OneUptime makes its locks, counts and caches again as it goes. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory.",
