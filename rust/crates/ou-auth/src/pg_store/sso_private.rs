@@ -1282,7 +1282,9 @@ impl PgIdentityStore {
                "createdAt", "refreshTokenExpiresAt", "isRevoked",
                "{sso_col}" AS "ssoId", "{oidc_col}" AS "oidcId"
                FROM "{sessions}"
-               WHERE "refreshToken" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL
+               WHERE ("refreshToken" = $1
+               OR ("refreshToken" = $2 AND "updatedAt" > now() - make_interval(hours => $3)))
+               AND "isRevoked" = false AND "deletedAt" IS NULL
                AND ("additionalInfo" ->> '{login_code_key}') IS DISTINCT FROM 'login-code'
                LIMIT 1"#,
             sessions = tables.sessions,
@@ -1294,6 +1296,8 @@ impl PgIdentityStore {
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.hash(refresh_token))
+            .bind(self.hash(&self.successor(refresh_token)))
+            .bind(REPLACED_REFRESH_TOKEN_HOURS)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
@@ -1320,6 +1324,7 @@ impl PgIdentityStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        refresh_token: &str,
         client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
         let tables = private_tables(kind);
@@ -1376,7 +1381,7 @@ impl PgIdentityStore {
             expires_at = expires_at.min(ends_at);
         }
 
-        let renewed = Uuid::new_v4().to_string();
+        let renewed = self.successor(refresh_token);
         let sql = format!(
             r#"UPDATE "{sessions}" s SET "refreshToken" = $1,
                "refreshTokenExpiresAt" = LEAST($2, s."createdAt" + (
@@ -1389,7 +1394,8 @@ impl PgIdentityStore {
                "deviceOS" = COALESCE($8, s."deviceOS"),
                "deviceBrowser" = COALESCE($9, s."deviceBrowser"),
                "lastActiveAt" = now(), "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $3::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
+               WHERE "_id" = $3::uuid AND "refreshToken" IN ($1, $10)
+               AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
                "createdAt", "refreshTokenExpiresAt", "isRevoked",
                "{sso_col}" AS "ssoId", "{oidc_col}" AS "oidcId""#,
@@ -1406,6 +1412,7 @@ impl PgIdentityStore {
             .bind(expires_at)
             .bind(session_id);
         let row = bind_client(query, client)
+            .bind(self.hash(refresh_token))
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;

@@ -25,6 +25,8 @@ const PAGE_PROJECT: &str = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
 const PAGE_USER: &str = "6f1b8c2e-4d3a-4b5c-9d8e-7f6a5b4c3d2e";
 const OTHER_PAGE_USER: &str = "6f1b8c2e-4d3a-4b5c-9d8e-7f6a5b4c3d2f";
 const DASHBOARD_USER: &str = "6f1b8c2e-4d3a-4b5c-9d8e-7f6a5b4c3d30";
+const FORM: &str = "9c4e1f5b-3a4d-4e5f-8a1b-2c3d4e5f6071";
+const FORM_USER: &str = "6f1b8c2e-4d3a-4b5c-9d8e-7f6a5b4c3d31";
 const EXPIRES: &str = "Expires=Thu, 01 Jan 1970 00:00:00 GMT";
 const EXPIRED: &str = "Session expired. Please sign in again.";
 const ENDED: &str = "Your session has ended. Sign in again.";
@@ -107,6 +109,15 @@ fn set_cookies(headers: &HeaderMap) -> Vec<String> {
     values.map(ToString::to_string).collect()
 }
 
+/// The refresh token `cookies` give a visitor of `kind`'s `resource_id`.
+fn token_given(cookies: &[String], kind: PrivateResourceKind, resource_id: &str) -> Option<String> {
+    let prefix = format!("{}=", refresh_cookie(kind, resource_id));
+    cookies.iter().find_map(|cookie| {
+        let pair = cookie.split(';').next()?;
+        pair.strip_prefix(&prefix).map(ToString::to_string)
+    })
+}
+
 /// Signs Ada in to `kind`'s `resource_id`: the refresh token its cookie
 /// holds, and its session's id.
 async fn sign_in(
@@ -121,12 +132,7 @@ async fn sign_in(
     let login = route(kind, "login", resource_id);
     let (status, headers, answer) = app.post(&login, json!({ "data": data })).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let prefix = format!("{}=", refresh_cookie(kind, resource_id));
-    let cookies = set_cookies(&headers);
-    let token = cookies.iter().find_map(|cookie| {
-        let pair = cookie.split(';').next()?;
-        pair.strip_prefix(&prefix).map(ToString::to_string)
-    });
+    let token = token_given(&set_cookies(&headers), kind, resource_id);
     let token = token.ok_or("no refresh token cookie")?;
     let session = app.store.find_live_private_session(kind, &token).await?;
     Ok((token, session.ok_or("no session")?.id))
@@ -349,6 +355,49 @@ async fn private_sessions_are_refused_and_ended_as_nodes_are() -> TestResult {
     Ok(())
 }
 
+/// A visitor's token sent twice, as two tabs that open at once send it, is
+/// given the same session each time, on a status page, a dashboard and a
+/// form alike. Once the token they were given has been renewed itself, the
+/// one before it is spent.
+async fn a_visitors_token_sent_twice_is_given_the_same_session() -> TestResult {
+    let app = app()?;
+    for (kind, id, visitor) in [
+        (PrivateResourceKind::StatusPage, PAGE, PAGE_USER),
+        (PrivateResourceKind::Dashboard, DASHBOARD, DASHBOARD_USER),
+        (PrivateResourceKind::Form, FORM, FORM_USER),
+    ] {
+        seed(&app, kind, id, visitor).await?;
+        let (token, session) = sign_in(&app, kind, id).await?;
+        let own = sent(kind, id, &token);
+        let (first, second) = tokio::join!(
+            refresh(&app, kind, id, Some(&own), json!({})),
+            refresh(&app, kind, id, Some(&own), json!({})),
+        );
+        let later = refresh(&app, kind, id, Some(&own), json!({})).await;
+        let mut given = Vec::new();
+        for answered in [first, second, later] {
+            let (status, cookies, answer) = answered?;
+            assert_eq!(status, StatusCode::OK, "{kind:?}: {answer}");
+            given.push(token_given(&cookies, kind, id).ok_or("no refresh token cookie")?);
+        }
+        let renewed = given.first().ok_or("not renewed")?;
+        assert_ne!(renewed, &token);
+        assert!(
+            given.iter().all(|one| one == renewed),
+            "{kind:?}: {given:?}"
+        );
+        let live = app.store.find_live_private_session(kind, renewed).await?;
+        assert_eq!(live.ok_or("not live")?.id, session, "{kind:?}");
+
+        let next = sent(kind, id, renewed);
+        let (status, _, answer) = refresh(&app, kind, id, Some(&next), json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{kind:?}: {answer}");
+        let (status, _, _) = refresh(&app, kind, id, Some(&own), json!({})).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{kind:?}");
+    }
+    Ok(())
+}
+
 /// Asks `kind`'s `PAGE` to sign the browser holding `cookies` out.
 async fn sign_out(
     app: &App,
@@ -425,6 +474,7 @@ async fn a_visitors_sign_out_ends_their_session() -> TestResult {
 }
 
 ou_auth::twin_tests!(
+    a_visitors_token_sent_twice_is_given_the_same_session,
     private_sessions_are_refused_and_ended_as_nodes_are,
     a_visitors_sign_out_ends_their_session,
 );

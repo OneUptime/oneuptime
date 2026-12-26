@@ -533,7 +533,7 @@ pub(super) async fn private_refresh_common(
     };
     let client = private_session_client(headers, None, meta);
     let renewed = store
-        .renew_private_session(kind, &session.id, &client)
+        .renew_private_session(kind, &session.id, token, &client)
         .await?;
     let Some(session) = renewed else {
         return refuse(words.expired);

@@ -149,9 +149,12 @@ impl IdentityStore for MinimalTraitStore {
     async fn renew_session(
         &self,
         session_id: &str,
+        refresh_token: &str,
         renewal: &SessionRenewal,
     ) -> Result<Option<UserSessionRecord>, AuthError> {
-        self.0.renew_session(session_id, renewal).await
+        self.0
+            .renew_session(session_id, refresh_token, renewal)
+            .await
     }
     async fn end_session(
         &self,
@@ -511,9 +514,12 @@ impl IdentityStore for MinimalTraitStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
+        refresh_token: &str,
         client: &PrivateSessionClient,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
-        self.0.renew_private_session(kind, session_id, client).await
+        self.0
+            .renew_private_session(kind, session_id, refresh_token, client)
+            .await
     }
     async fn end_private_session(
         &self,

@@ -723,7 +723,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     assert_eq!(st, StatusCode::OK);
     assert_eq!(rev_others["revokedCount"], 2);
 
-    // Refresh token rotates and old refresh token is rejected
+    // Refresh token rotates and old refresh token is rejected once the new one was used
     let (st, _, ref_resp) = app
         .post_json(
             "/api/identity/refresh-token",
@@ -736,6 +736,14 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         ref_resp["refreshToken"].as_str(),
         Some(admin_refresh.as_str())
     );
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/refresh-token",
+            json!({"refreshToken": ref_resp["refreshToken"]}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
     let (st, _, _) = app
         .post_json(
             "/api/identity/refresh-token",
