@@ -2083,41 +2083,177 @@ async fn a_rule_says_beforehand_whether_it_will_post() -> TestResult {
         ),
     ];
     for (record, name, coming, conditions) in cases {
-        let will_post = coming.rule_matcher(record.event_type);
-        let rule = |how: &Value, check_on: &str, condition: &str, value: &Value| {
-            json!({
-                "shouldCreateNewChannel": true, "filterCondition": how,
-                "filters": [{ "checkOn": check_on, "conditionType": condition, "value": value }],
-            })
+        rules_say_beforehand(&world, &record, &name, coming, &conditions).await?;
+    }
+    Ok(())
+}
+
+/// The episode an incident or alert opens is on that card too (#19183): the rules for episodes
+/// answer for it beforehand as well.
+#[tokio::test]
+async fn a_rule_says_beforehand_whether_it_will_post_an_episode() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    let ada = world.person("Ada", "ada@acme.test", None).await?;
+    let (project, critical, created) = (world.project, world.severity, world.states[0].1);
+    let [team, urgent, open, slow, outage, slowness, other] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    for sql in [
+        format!(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ('{team}', 1, '{project}', 'Shop', 'shop')"#
+        ),
+        format!(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+               VALUES ('{urgent}', 1, '{project}', 'urgent', 'urgent', '#ef4444')"#
+        ),
+        format!(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order",
+                   "isCreatedState")
+               VALUES ('{open}', 1, '{project}', 'Open', '#dc2626', 1, TRUE)"#
+        ),
+        format!(
+            r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color",
+                   "order")
+               VALUES ('{slow}', 1, '{project}', 'Slow', 'slow', '#f59e0b', 1)"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentEpisode" ("_id", "version", "projectId", "title",
+                   "description", "episodeNumber", "currentIncidentStateId", "incidentSeverityId")
+               VALUES ('{outage}', 1, '{project}', 'Checkout is down', 'Cards are refused.', 3,
+                   '{created}', '{critical}')"#
+        ),
+        format!(
+            r#"INSERT INTO "AlertEpisode" ("_id", "version", "projectId", "title",
+                   "description", "episodeNumber", "currentAlertStateId", "alertSeverityId")
+               VALUES ('{slowness}', 1, '{project}', 'Checkout is slow', 'It answers late.', 4,
+                   '{open}', '{slow}')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentEpisodeLabel" ("incidentEpisodeId", "labelId")
+               VALUES ('{outage}', '{urgent}')"#
+        ),
+        format!(
+            r#"INSERT INTO "AlertEpisodeLabel" ("alertEpisodeId", "labelId")
+               VALUES ('{slowness}', '{urgent}')"#
+        ),
+        format!(
+            r#"INSERT INTO "IncidentEpisodeOwnerTeam" ("version", "projectId",
+                   "incidentEpisodeId", "teamId")
+               VALUES (1, '{project}', '{outage}', '{team}')"#
+        ),
+        format!(
+            r#"INSERT INTO "AlertEpisodeOwnerUser" ("version", "projectId", "alertEpisodeId",
+                   "userId")
+               VALUES (1, '{project}', '{slowness}', '{ada}')"#
+        ),
+    ] {
+        world.execute(sql).await?;
+    }
+    for (event_type, id, number, title, description, names, ids) in [
+        (
+            WorkspaceEventType::IncidentEpisode,
+            outage,
+            3,
+            "Checkout is down",
+            "Cards are refused.",
+            [
+                "Incident Episode Title",
+                "Incident Episode Description",
+                "Incident Episode State",
+                "Incident Episode Severity",
+                "Incident Episode Labels",
+                "Incident Episode Owner",
+            ],
+            [created, critical, urgent, team],
+        ),
+        (
+            WorkspaceEventType::AlertEpisode,
+            slowness,
+            4,
+            "Checkout is slow",
+            "It answers late.",
+            [
+                "Alert Episode Title",
+                "Alert Episode Description",
+                "Alert Episode State",
+                "Alert Episode Severity",
+                "Alert Episode Labels",
+                "Alert Episode Owner",
+            ],
+            [open, slow, urgent, ada],
+        ),
+    ] {
+        let mut conditions: Vec<Condition> = vec![
+            (names[0], "Contains", json!(title), json!("Search")),
+            (names[1], "Contains", json!(description), json!("Log in")),
+        ];
+        conditions.extend(names[2..].iter().zip(ids).map(|(name, id)| {
+            let (holds, fails) = (json!([other, id]), json!([other]));
+            (*name, "Contains Any", holds, fails)
+        }));
+        let [state, severity, label, owner] = ids.map(|id| id.to_string());
+        let coming = ComingRecord {
+            title: title.to_string(),
+            description: description.to_string(),
+            state_id: Some(state),
+            severity_id: Some(severity),
+            label_ids: vec![label],
+            owner_ids: vec![owner],
+            ..ComingRecord::default()
         };
-        let mut asked = Vec::new();
-        for (check_on, condition, holds, fails) in &conditions {
-            asked.push((rule(&json!("All"), check_on, condition, holds), true));
-            asked.push((rule(&json!("Any"), check_on, condition, fails), false));
-        }
-        // No form makes these: a rule that says neither "All" nor "Any" posts nothing, and a
-        // condition that does not say how it compares is none.
-        let (check_on, condition, holds, _) = &conditions[0];
-        asked.push((rule(&Value::Null, check_on, condition, holds), false));
-        asked.push((rule(&json!("All"), check_on, "", holds), true));
-        let mut rules = Vec::new();
-        for (rule, is_matched) in asked {
-            assert_eq!(will_post(&rule), is_matched, "{rule}");
-            let id = world
-                .rule_about(record.event_type.as_str(), "Slack", rule.clone())
-                .await?;
-            rules.push((id.to_string(), rule, is_matched));
-        }
-        // Every rule that matches opens the one channel, which names them all.
-        let opened = world
-            .engine
-            .open_record_channels(&record, &name, false)
-            .await;
-        assert_eq!(opened.channels.len(), 1);
-        let posting = &opened.channels[0].notification_rule_ids;
-        for (id, rule, is_matched) in rules {
-            assert_eq!(posting.contains(&id), is_matched, "{rule}");
-        }
+        let record = WorkspaceRecord::new(project.to_string(), event_type, id.to_string());
+        let name = WorkspaceChannelNameSource::Numbered {
+            number,
+            number_with_prefix: None,
+        };
+        rules_say_beforehand(&world, &record, &name, coming, &conditions).await?;
+    }
+    Ok(())
+}
+
+/// Asserts that a rule of each condition says of `coming` what it does of `record`, which is there
+/// already.
+async fn rules_say_beforehand(
+    world: &World,
+    record: &WorkspaceRecord,
+    name: &WorkspaceChannelNameSource,
+    coming: ComingRecord,
+    conditions: &[Condition],
+) -> TestResult {
+    let will_post = coming.rule_matcher(record.event_type);
+    let rule = |how: &Value, check_on: &str, condition: &str, value: &Value| {
+        json!({
+            "shouldCreateNewChannel": true, "filterCondition": how,
+            "filters": [{ "checkOn": check_on, "conditionType": condition, "value": value }],
+        })
+    };
+    let mut asked = Vec::new();
+    for (check_on, condition, holds, fails) in conditions {
+        asked.push((rule(&json!("All"), check_on, condition, holds), true));
+        asked.push((rule(&json!("Any"), check_on, condition, fails), false));
+    }
+    // No form makes these: a rule that says neither "All" nor "Any" posts nothing, and a condition
+    // that does not say how it compares is none.
+    let (check_on, condition, holds, _) = &conditions[0];
+    asked.push((rule(&Value::Null, check_on, condition, holds), false));
+    asked.push((rule(&json!("All"), check_on, "", holds), true));
+    let mut rules = Vec::new();
+    for (rule, is_matched) in asked {
+        assert_eq!(will_post(&rule), is_matched, "{rule}");
+        let id = world
+            .rule_about(record.event_type.as_str(), "Slack", rule.clone())
+            .await?;
+        rules.push((id.to_string(), rule, is_matched));
+    }
+    // Every rule that matches opens the one channel, which names them all.
+    let opened = world.engine.open_record_channels(record, name, false).await;
+    assert_eq!(opened.channels.len(), 1);
+    let posting = &opened.channels[0].notification_rule_ids;
+    for (id, rule, is_matched) in rules {
+        assert_eq!(posting.contains(&id), is_matched, "{rule}");
     }
     Ok(())
 }

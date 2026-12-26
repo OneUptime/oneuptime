@@ -2,9 +2,11 @@
 //! (#12124): the rule's own policies, and those of the episode on-call rules that match it -
 //! on the title and description the rule's templates give it (`planNewEpisode`,
 //! `getEpisodeTexts`), the severity of what opened it, and the labels the rule and the episode
-//! label rules give it (`WhoIsToldService.resolveEpisode`, `matchEpisodeWithLabels`).
+//! label rules give it (`WhoIsToldService.resolveEpisode`, `matchEpisodeWithLabels`) - and whom
+//! the episode owner rules that match it add to the owners the rule names (#19183).
 
 use super::model::{RecordKind, Rule};
+use super::owners::{owner_rule_additions, OwnerRuleAdditions};
 use super::record_rules::RecordRule;
 use crate::grouping::{EpisodeTemplates, EpisodeTexts, NamedAfter};
 use crate::rules::{columns_match, texts_meet};
@@ -27,7 +29,18 @@ impl From<RecordKind> for EpisodeKind {
     }
 }
 
-/// An episode on-call or label rule as its engine reads it.
+/// Which engine's rules about episodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EpisodeRuleEngine {
+    /// On-call rules: the policies they run.
+    OnCall,
+    /// Label rules: the labels they add.
+    Label,
+    /// Owner rules: the owners they add.
+    Owner,
+}
+
+/// An episode on-call, label or owner rule as its engine reads it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EpisodeRule {
     pub id: String,
@@ -41,6 +54,9 @@ pub struct EpisodeRule {
     pub policy_ids: Vec<String>,
     /// A label rule's labels to add.
     pub labels_to_add: Vec<String>,
+    /// An owner rule's people and teams to add.
+    pub owner_user_ids: Vec<String>,
+    pub owner_team_ids: Vec<String>,
 }
 
 impl From<&EpisodeRule> for Rule {
@@ -85,22 +101,26 @@ async fn link_ids(
     Ok(by_rule)
 }
 
-/// The project's enabled episode on-call rules (`is_on_call`) or label rules of a kind, as their
-/// engines read them (`getEnabledRules`).
+/// The project's enabled rules of an engine about episodes of a kind, as the engine reads them
+/// (`getEnabledRules`).
 pub async fn read_episode_rules(
     pool: &PgPool,
     project: Uuid,
     kind: RecordKind,
-    is_on_call: bool,
+    engine: EpisodeRuleEngine,
 ) -> Result<Vec<EpisodeRule>, DomainError> {
     let kind_word = kind.as_str();
     let lower = match kind {
         RecordKind::Incident => "incident",
         RecordKind::Alert => "alert",
     };
-    let engine = if is_on_call { "OnCall" } else { "Label" };
-    let table = format!("{kind_word}Episode{engine}Rule");
-    let fk = format!("{lower}Episode{engine}RuleId");
+    let engine_word = match engine {
+        EpisodeRuleEngine::OnCall => "OnCall",
+        EpisodeRuleEngine::Label => "Label",
+        EpisodeRuleEngine::Owner => "Owner",
+    };
+    let table = format!("{kind_word}Episode{engine_word}Rule");
+    let fk = format!("{lower}Episode{engine_word}RuleId");
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id"::text AS "id", "name", "criteria", "episodeTitlePattern",
                   "episodeDescriptionPattern"
@@ -122,26 +142,34 @@ pub async fn read_episode_rules(
         .filter_map(|row| text(row, "id"))
         .filter_map(|id| Uuid::parse_str(&id).ok())
         .collect();
-    let severities = link_ids(
-        pool,
-        &format!("{table}{kind_word}Severity"),
-        &fk,
+    let links = |suffix: &str, column: &str| {
+        let table = format!("{table}{suffix}");
+        let fk = fk.clone();
+        let column = column.to_string();
+        let ids = ids.clone();
+        async move { link_ids(pool, &table, &fk, &column, &ids).await }
+    };
+    let severities = links(
+        &format!("{kind_word}Severity"),
         &format!("{lower}SeverityId"),
-        &ids,
     )
     .await?;
-    let labels = link_ids(pool, &format!("{table}EpisodeLabel"), &fk, "labelId", &ids).await?;
-    let extra = if is_on_call {
-        link_ids(
-            pool,
-            &format!("{table}OnCallDutyPolicy"),
-            &fk,
-            "onCallDutyPolicyId",
-            &ids,
-        )
-        .await?
-    } else {
-        link_ids(pool, &format!("{table}LabelToAdd"), &fk, "labelId", &ids).await?
+    let labels = links("EpisodeLabel", "labelId").await?;
+    let empty = HashMap::new;
+    let policies = match engine {
+        EpisodeRuleEngine::OnCall => links("OnCallDutyPolicy", "onCallDutyPolicyId").await?,
+        _ => empty(),
+    };
+    let labels_to_add = match engine {
+        EpisodeRuleEngine::Label => links("LabelToAdd", "labelId").await?,
+        _ => empty(),
+    };
+    let (owner_users, owner_teams) = match engine {
+        EpisodeRuleEngine::Owner => (
+            links("OwnerUser", "userId").await?,
+            links("OwnerTeam", "teamId").await?,
+        ),
+        _ => (empty(), empty()),
     };
     Ok(rows
         .iter()
@@ -159,8 +187,10 @@ pub async fn read_episode_rules(
                 labels: of(&labels),
                 title_pattern: text(row, "episodeTitlePattern"),
                 description_pattern: text(row, "episodeDescriptionPattern"),
-                policy_ids: if is_on_call { of(&extra) } else { Vec::new() },
-                labels_to_add: if is_on_call { Vec::new() } else { of(&extra) },
+                policy_ids: of(&policies),
+                labels_to_add: of(&labels_to_add),
+                owner_user_ids: of(&owner_users),
+                owner_team_ids: of(&owner_teams),
                 id,
             })
         })
@@ -377,6 +407,28 @@ pub fn matching_episode_rules<'a>(
         .collect()
 }
 
+/// Whom the episode owner rules that match an episode add to its owners, and the rules that add
+/// anyone. They run before its label rules, so they are matched on the episode as its grouping
+/// rule opens it.
+pub fn episode_owner_additions(
+    kind: RecordKind,
+    episode: &PlannedEpisode,
+    owner_rules: &[EpisodeRule],
+) -> OwnerRuleAdditions {
+    let matched: Vec<RecordRule> = owner_rules
+        .iter()
+        .filter(|rule| episode_rule_matches(kind, rule, episode))
+        .map(|rule| RecordRule {
+            id: rule.id.clone(),
+            name: rule.name.clone(),
+            owner_user_ids: rule.owner_user_ids.clone(),
+            owner_team_ids: rule.owner_team_ids.clone(),
+            ..RecordRule::default()
+        })
+        .collect();
+    owner_rule_additions(&matched.iter().collect::<Vec<_>>(), &HashMap::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,5 +555,40 @@ mod tests {
         );
         // An incident episode's rules ask its incident severities.
         assert_eq!(matching(RecordKind::Incident, &labelled), 0);
+    }
+
+    #[test]
+    fn an_episode_s_owner_rules_that_match_it_add_their_people_and_teams() {
+        let episode = PlannedEpisode {
+            title: "Checkout".to_string(),
+            label_ids: vec!["ep".to_string()],
+            ..PlannedEpisode::default()
+        };
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let adding = |id: &str, labels: &[&str], people: &[&str], teams: &[&str]| EpisodeRule {
+            id: id.to_string(),
+            labels: ids(labels),
+            owner_user_ids: ids(people),
+            owner_team_ids: ids(teams),
+            ..EpisodeRule::default()
+        };
+        let additions = episode_owner_additions(
+            RecordKind::Alert,
+            &episode,
+            &[
+                adding("labelled", &["ep"], &["ada", "bob"], &[]),
+                adding("of another label", &["prod"], &["cat"], &["sales"]),
+                adding("of every episode", &[], &["bob"], &["support"]),
+                adding("adds nobody", &[], &[], &[]),
+            ],
+        );
+        assert_eq!(additions.user_ids, ["ada", "bob"]);
+        assert_eq!(additions.team_ids, ["support"]);
+        let rules = additions.rules.iter().map(|addition| &addition.rule.id);
+        assert_eq!(
+            rules.collect::<Vec<_>>(),
+            ["labelled", "of every episode"],
+            "the rules that add anyone, in the order they run"
+        );
     }
 }

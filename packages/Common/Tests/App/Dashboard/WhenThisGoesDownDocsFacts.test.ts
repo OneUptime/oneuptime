@@ -287,6 +287,23 @@ describe("Show the chain's rows are the card's", () => {
 
     expect(documented.sort()).toEqual(Array.from(drawn).sort());
   });
+
+  test("the Grouping rule row says whom the episode itself emails, who adds its owners and which chats post it, as the card draws them under the rule (#19183)", () => {
+    const card: string = readDashboard(
+      "Components",
+      "Monitor",
+      "Overview",
+      "MonitorWhoIsToldCard.tsx",
+    );
+
+    expect(section()).toContain(
+      "The row also says whom the episode's own Created email reaches, which episode owner rules add its owners, and which chat notification rules post about it.",
+    );
+
+    for (const row of ["emails", "owner-rules", "workspace-rules"]) {
+      expect(card).toContain(`testId="who-is-told-episode-${row}"`);
+    }
+  });
 });
 
 /*

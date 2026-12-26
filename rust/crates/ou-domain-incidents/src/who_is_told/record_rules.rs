@@ -148,11 +148,13 @@ pub struct RecordRule {
     pub notify_owners: Option<bool>,
     /// The resources a label or owner rule inherits from, in the form's order.
     pub inherits_from: Vec<InheritSource>,
-    /// A grouping rule's episode: its title and description templates and its labels; the
-    /// policies it pages are its `policy_ids`.
+    /// A grouping rule's episode: its title and description templates, its labels, and the people
+    /// and teams that own it; the policies it pages are its `policy_ids`.
     pub episode_title_template: Option<String>,
     pub episode_description_template: Option<String>,
     pub episode_label_ids: Vec<String>,
+    pub episode_owner_user_ids: Vec<String>,
+    pub episode_owner_team_ids: Vec<String>,
     /// How many ongoing records that match a grouping rule it waits for before it opens an
     /// episode; one or less is no wait.
     pub records_to_open_episode: i64,
@@ -311,9 +313,13 @@ pub async fn read_enabled_rules(
         }
         _ => empty(),
     };
-    let episode_labels = match engine {
-        RuleEngine::Grouping => links("EpisodeLabel", "labelId").await?,
-        _ => empty(),
+    let (episode_labels, episode_users, episode_teams) = match engine {
+        RuleEngine::Grouping => (
+            links("EpisodeLabel", "labelId").await?,
+            links("EpisodeOwnerUser", "userId").await?,
+            links("EpisodeOwnerTeam", "teamId").await?,
+        ),
+        _ => (empty(), empty(), empty()),
     };
     let labels_to_add = match engine {
         RuleEngine::Label => links("LabelToAdd", "labelId").await?,
@@ -382,6 +388,8 @@ pub async fn read_enabled_rules(
                 episode_title_template: text(row, "episodeTitleTemplate"),
                 episode_description_template: text(row, "episodeDescriptionTemplate"),
                 episode_label_ids: of(&episode_labels),
+                episode_owner_user_ids: of(&episode_users),
+                episode_owner_team_ids: of(&episode_teams),
                 records_to_open_episode: waits_for(row, RuleEngine::Grouping),
                 notifies_on_episode_only: row
                     .try_get::<Option<bool>, _>("suppressAlertNotifications")

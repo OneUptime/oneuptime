@@ -22,7 +22,8 @@ use crate::who_is_told::owners::OwnersReached;
 use crate::who_is_told::reader::read_hidden_from_caller;
 use crate::who_is_told::record_rules::InheritSource;
 use crate::who_is_told::resolve::{
-    resolve_monitor_card, ResolvedCardCriteria, ResolvedCardEvent, ResolvedMonitorCard,
+    resolve_monitor_card, ResolvedCardCriteria, ResolvedCardEvent, ResolvedCardGroupingMeta,
+    ResolvedMonitorCard,
 };
 use ou_config::EnvSource;
 use ou_db_pg::workspace_messaging::WorkspaceEventType;
@@ -632,20 +633,27 @@ async fn read_user_name(pool: &PgPool, user_id: &str) -> Result<Option<String>, 
     Ok(row.and_then(|(name, email)| name_of(name.as_deref(), email.as_deref())))
 }
 
-/// Everybody a record's owners are named by: whom its Created email names or is addressed to, and
-/// the owners that make an on-call rule match, each a team or a person.
+/// Everybody a record's owners are named by: whom its Created email and its episode's name or are
+/// addressed to, and the owners that make an on-call rule match, each a team or a person.
 fn collect_event_owner_ids(
     ev: &ResolvedCardEvent,
     user_ids: &mut HashSet<Uuid>,
     team_ids: &mut HashSet<Uuid>,
 ) {
     let uuid = |id: &String| Uuid::parse_str(id).ok();
-    let emailed = &ev.emailed;
-    let recipients = emailed.recipients.iter().map(|owner| &owner.user_id);
-    let matched = || ev.owner_matches.iter().flat_map(|found| &found.owner_ids);
-    let users = emailed.user_ids.iter().chain(recipients).chain(matched());
-    user_ids.extend(users.filter_map(uuid));
-    team_ids.extend(emailed.team_ids.iter().chain(matched()).filter_map(uuid));
+    let of_episode = ev.grouping_rule_meta.iter();
+    for emailed in of_episode
+        .map(|meta| &meta.owners.emailed)
+        .chain([&ev.emailed])
+    {
+        let recipients = emailed.recipients.iter().map(|owner| &owner.user_id);
+        user_ids.extend(emailed.user_ids.iter().chain(recipients).filter_map(uuid));
+        team_ids.extend(emailed.team_ids.iter().filter_map(uuid));
+    }
+    for id in ev.owner_matches.iter().flat_map(|found| &found.owner_ids) {
+        user_ids.extend(uuid(id));
+        team_ids.extend(uuid(id));
+    }
     if let Some(ref decl) = ev.declares {
         collect_event_owner_ids(&decl.incident, user_ids, team_ids);
     }
@@ -813,7 +821,8 @@ async fn read_workspace_rules(
         r#"SELECT "_id"::text, "name", "eventType", "workspaceType", "notificationRule"
            FROM "WorkspaceNotificationRule"
            WHERE "projectId" = $1
-             AND "eventType" IN ('Monitor', 'Incident', 'Alert')
+             AND "eventType" IN
+                 ('Monitor', 'Incident', 'Alert', 'Incident Episode', 'Alert Episode')
              AND "deletedAt" IS NULL
            ORDER BY "createdAt" ASC, "_id" ASC
            LIMIT $2"#,
@@ -976,6 +985,42 @@ pub(super) fn match_event_workspace_rules(
         label_ids: ev.label_ids.clone(),
         monitor_id: monitor.id.clone(),
         monitor_label_ids: monitor.label_ids.clone(),
+        owner_ids: owners
+            .user_ids
+            .iter()
+            .chain(&owners.team_ids)
+            .cloned()
+            .collect(),
+        ..ComingRecord::default()
+    };
+    rules_that_post(rules, of_its_kind, coming, readable)
+}
+
+/// The rules that post the episode a grouping rule opens for an incident or alert, as it opens.
+pub(super) fn match_episode_workspace_rules(
+    rules: &[LoadedWorkspaceRule],
+    first_states: &FirstStates,
+    kind: RecordKind,
+    meta: &ResolvedCardGroupingMeta,
+    readable: &ReadableIdSets,
+) -> Vec<Value> {
+    let (of_its_kind, first_state) = match kind {
+        RecordKind::Incident => (
+            (WorkspaceEventType::IncidentEpisode, "IncidentEpisode"),
+            &first_states.incident,
+        ),
+        RecordKind::Alert => (
+            (WorkspaceEventType::AlertEpisode, "AlertEpisode"),
+            &first_states.alert,
+        ),
+    };
+    let (episode, owners) = (&meta.episode, &meta.owners.owner_ids);
+    let coming = ComingRecord {
+        title: episode.title.clone(),
+        description: episode.description.clone(),
+        state_id: first_state.clone(),
+        severity_id: Some(episode.severity_id.clone()),
+        label_ids: episode.label_ids.clone(),
         owner_ids: owners
             .user_ids
             .iter()

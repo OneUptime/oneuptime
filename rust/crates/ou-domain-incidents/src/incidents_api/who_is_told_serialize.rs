@@ -2,8 +2,9 @@
 //! cards (`#16606`).
 
 use super::who_is_told_pg::{
-    match_event_workspace_rules, match_monitor_workspace_rules, FirstStates, LoadedDependency,
-    LoadedMaintenanceWindow, LoadedStatusPage, LoadedWorkflow, LoadedWorkspaceRule,
+    match_episode_workspace_rules, match_event_workspace_rules, match_monitor_workspace_rules,
+    FirstStates, LoadedDependency, LoadedMaintenanceWindow, LoadedStatusPage, LoadedWorkflow,
+    LoadedWorkspaceRule,
 };
 use super::*;
 use crate::who_is_told::criteria::MonitorOfChain;
@@ -11,6 +12,7 @@ use crate::who_is_told::model::{
     break_message, breaks_for_reader, can_channel_send_now, Break, BreakChannel, BreakKind,
     Channels, OwnerNotReached, OwnersSource, Person, Policy, RecordKind, Rule,
 };
+use crate::who_is_told::owners::EmailedOwners;
 use crate::who_is_told::reader::HiddenFromCaller;
 use crate::who_is_told::resolve::{ResolvedCardCriteria, ResolvedCardEvent, ResolvedMonitorCard};
 use crate::who_is_told::targets::NotPaged;
@@ -122,6 +124,7 @@ struct RuleTables {
     grouping: &'static str,
     episode_on_call: &'static str,
     episode_label: &'static str,
+    episode_owner: &'static str,
 }
 
 fn rule_tables(kind: RecordKind) -> RuleTables {
@@ -134,6 +137,7 @@ fn rule_tables(kind: RecordKind) -> RuleTables {
             grouping: "IncidentGroupingRule",
             episode_on_call: "IncidentEpisodeOnCallRule",
             episode_label: "IncidentEpisodeLabelRule",
+            episode_owner: "IncidentEpisodeOwnerRule",
         },
         RecordKind::Alert => RuleTables {
             owner: "AlertOwnerRule",
@@ -143,6 +147,7 @@ fn rule_tables(kind: RecordKind) -> RuleTables {
             grouping: "AlertGroupingRule",
             episode_on_call: "AlertEpisodeOnCallRule",
             episode_label: "AlertEpisodeLabelRule",
+            episode_owner: "AlertEpisodeOwnerRule",
         },
     }
 }
@@ -172,6 +177,7 @@ fn collect_event_ref_ids(ev: &ResolvedCardEvent, tables: &mut HashMap<&'static s
             ("OnCallDutyPolicy", meta.episode_policies.as_slice()),
             (of.episode_on_call, &meta.episode_rules),
             (of.episode_label, &meta.label_rules),
+            (of.episode_owner, &meta.owners.owner_rules),
         ]);
     }
     for (table, rules) in named {
@@ -272,6 +278,14 @@ pub(super) struct CardSerializationAcc {
     pub(super) workspace_rule_ids: HashSet<String>,
 }
 
+impl CardSerializationAcc {
+    /// Counts chat rules that post, each once.
+    fn count_workspace_rules(&mut self, rules: &[Value]) {
+        let ids = rules.iter().filter_map(|rule| rule.get("id")?.as_str());
+        self.workspace_rule_ids.extend(ids.map(str::to_lowercase));
+    }
+}
+
 pub(super) fn serialize_criteria(
     crit: &ResolvedCardCriteria,
     ctx: &SerializeCtx<'_>,
@@ -293,11 +307,7 @@ pub(super) fn serialize_criteria(
                 st_id,
                 ctx.readable,
             );
-            for wr in &status_ws_rules {
-                if let Some(id) = wr.get("id").and_then(Value::as_str) {
-                    acc.workspace_rule_ids.insert(id.to_lowercase());
-                }
-            }
+            acc.count_workspace_rules(&status_ws_rules);
             if !status_ws_rules.is_empty() {
                 obj.insert(
                     "statusWorkspaceRules".to_string(),
@@ -490,15 +500,17 @@ fn serialize_owner_not_reached(
     Value::Object(obj)
 }
 
-/// Whom the Created email of a record tells, as its reader may see it (`getWhoIsToldOwnersAsTold`,
-/// #8860). The email leaves out each owner a page has reached by the time it is sent, so one whom
-/// a policy pages as the record opens, by something that goes out now, is said to be paged and not
-/// to be emailed; a team stays while the email reaches a member of it. Whom a policy pages that the
-/// reader may not read is not said.
-fn serialize_owners(ev: &ResolvedCardEvent, ctx: &SerializeCtx<'_>) -> Value {
-    let paged_at_once: HashSet<String> = ev
-        .event
-        .policies
+/// Whom the Created email of a record that runs `policies` tells, as its reader may see it
+/// (`getWhoIsToldOwnersAsTold`, #8860). The email leaves out each owner a page has reached by the
+/// time it is sent, so one whom a policy pages as the record opens, by something that goes out now,
+/// is said to be paged and not to be emailed; a team stays while the email reaches a member of it.
+/// Whom a policy pages that the reader may not read is not said.
+fn serialize_emailed(
+    emailed: &EmailedOwners,
+    policies: &[Policy],
+    ctx: &SerializeCtx<'_>,
+) -> Map<String, Value> {
+    let paged_at_once: HashSet<String> = policies
         .iter()
         .filter(|policy| {
             policy.pages_at_once && ctx.readable.can_read("OnCallDutyPolicy", &policy.id)
@@ -516,7 +528,6 @@ fn serialize_owners(ev: &ResolvedCardEvent, ctx: &SerializeCtx<'_>) -> Value {
         let name = ctx.user_names.get(&id.to_lowercase()).cloned();
         (id.clone(), name.unwrap_or_default())
     };
-    let emailed = &ev.emailed;
     // Everyone the email is addressed to, and those of them it names.
     let (recipients, owners): (NamedPeople, NamedPeople) =
         if emailed.source == OwnersSource::ProjectOwners {
@@ -559,6 +570,12 @@ fn serialize_owners(ev: &ResolvedCardEvent, ctx: &SerializeCtx<'_>) -> Value {
     if !paged_owners.is_empty() {
         obj.insert("pagedOwners".to_string(), Value::Array(paged_owners));
     }
+    obj
+}
+
+/// Whom the Created email of an incident or alert tells, and the owners it never reaches.
+fn serialize_owners(ev: &ResolvedCardEvent, ctx: &SerializeCtx<'_>) -> Value {
+    let mut obj = serialize_emailed(&ev.emailed, &ev.event.policies, ctx);
     let not_reached = &ev.event.owners_not_reached;
     if !not_reached.is_empty() {
         let owner_rules = rule_tables(ev.event.kind).owner;
@@ -704,11 +721,7 @@ fn serialize_event(
             ctx.readable,
         )
     };
-    for wr in &ws_rules {
-        if let Some(id) = wr.get("id").and_then(Value::as_str) {
-            acc.workspace_rule_ids.insert(id.to_lowercase());
-        }
-    }
+    acc.count_workspace_rules(&ws_rules);
     if !ws_rules.is_empty() {
         obj.insert("workspaceRules".to_string(), Value::Array(ws_rules));
     }
@@ -737,6 +750,22 @@ fn serialize_event(
             }
             if gr.records_to_open > 1 {
                 obj.insert("recordsToOpen".to_string(), json!(gr.records_to_open));
+            }
+            let owners = serialize_emailed(&meta.owners.emailed, &ep.policies, ctx);
+            obj.insert("owners".to_string(), Value::Object(owners));
+            let rules =
+                serialize_rule_list(&meta.owners.owner_rules, of.episode_owner, ctx.readable);
+            obj.insert("ownerRules".to_string(), Value::Array(rules));
+            let rules = match_episode_workspace_rules(
+                ctx.workspace_rules,
+                ctx.first_states,
+                ev.event.kind,
+                meta,
+                ctx.readable,
+            );
+            acc.count_workspace_rules(&rules);
+            if !rules.is_empty() {
+                obj.insert("workspaceRules".to_string(), Value::Array(rules));
             }
             Value::Object(obj)
         });
