@@ -20,6 +20,7 @@
 
 use super::accounts::TaggedResource;
 use super::aws_resources::{self, Places, ResourceCostAsk};
+use super::days_to_read::is_for_its_own_costs;
 use super::records::{
     AccountOutcome, CostRecord, CostState, CostsRead, ReadBudget, ReadError, Window,
     BUDGET_SPENT_MESSAGE, CLOUD_COST_DEFAULT_CURRENCY, CLOUD_MAX_ORGANIZATION_ACCOUNTS,
@@ -568,8 +569,16 @@ pub struct CostAsk<'a> {
     pub account_id: &'a str,
     /// From an organization's management account: by account and service.
     pub group_by_account: bool,
+    /// The account's own costs only: without this a management account's hold those of every
+    /// account of its organization.
+    pub own_costs_only: bool,
     /// The days.
     pub window: Window,
+}
+
+/// Cost Explorer's filter for the costs of `account_id` alone.
+pub(super) fn costs_of(account_id: &str) -> Value {
+    json!({"Dimensions": {"Key": "LINKED_ACCOUNT", "Values": [account_id]}})
 }
 
 /// `readAwsCostMetrics`: every group of a window for one request's metrics, followed to its
@@ -583,6 +592,15 @@ async fn read_cost_metrics(
     budget: &ReadBudget,
     groups: &mut Groups,
 ) -> Result<bool, ReadError> {
+    let mut wanted = Vec::new();
+    if filtered {
+        wanted.push(
+            json!({"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}}),
+        );
+    }
+    if ask.own_costs_only {
+        wanted.push(costs_of(ask.account_id));
+    }
     let mut token = String::new();
     for _ in 0..AWS_COST_MAX_PAGES {
         let mut body = json!({
@@ -601,8 +619,10 @@ async fn read_cost_metrics(
                 ])
             },
         });
-        if filtered {
-            body["Filter"] = json!({"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}});
+        match wanted.as_slice() {
+            [] => {}
+            [only] => body["Filter"] = only.clone(),
+            all => body["Filter"] = json!({ "And": all }),
         }
         if !token.is_empty() {
             body["NextPageToken"] = json!(token);
@@ -962,10 +982,12 @@ pub async fn read_costs(
     // next read, which asks for the same days again.
     let is_widened = whole_window != window;
     let given_up_at = is_widened.then(|| super::summary::iso(now));
+    let account_id = accounts.first().map_or("", String::as_str);
     let ask = CostAsk {
         region,
-        account_id: accounts.first().map_or("", String::as_str),
+        account_id,
         group_by_account: organization,
+        own_costs_only: !organization && is_for_its_own_costs(state, account_id),
         window: whole_window,
     };
     let read = match read_cost_and_usage(clouds, keys, &ask, budget).await {
@@ -1030,6 +1052,7 @@ pub async fn read_costs(
             clouds,
             keys,
             region,
+            only_account: ask.own_costs_only.then_some(account_id),
             budget,
         };
         add_resource_costs(
@@ -1051,6 +1074,7 @@ struct CostReader<'a> {
     clouds: &'a Clouds,
     keys: &'a AwsKeys,
     region: &'a str,
+    only_account: Option<&'a str>,
     budget: &'a ReadBudget,
 }
 
@@ -1074,6 +1098,7 @@ async fn add_resource_costs(
             let ask = ResourceCostAsk {
                 region: reader.region,
                 services: &services,
+                only_account: reader.only_account,
                 window,
             };
             let read = aws_resources::read(reader.clouds, reader.keys, ask, reader.budget).await;
@@ -1371,6 +1396,7 @@ mod tests {
                 region: "us-east-1",
                 account_id: "123456789012",
                 group_by_account: true,
+                own_costs_only: false,
                 window,
             },
             &["UnblendedCost", "AmortizedCost", "NetAmortizedCost"],
@@ -1390,6 +1416,7 @@ mod tests {
                 region: "us-east-1",
                 account_id: "123456789012",
                 group_by_account: false,
+                own_costs_only: false,
                 window,
             },
             &["UnblendedCost"],
