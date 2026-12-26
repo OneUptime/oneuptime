@@ -1,13 +1,16 @@
-//! The records the chains would open that are hidden from one caller (#7213, #9370): private,
-//! and not theirs to see once they exist (`WhoIsToldService.readHiddenFromCaller`) - as each
-//! monitor's card hides them from the same caller.
+//! What the chains tell that is hidden from one caller. The records they would open that are
+//! private, and not theirs to see once they exist (#7213, #9370;
+//! `WhoIsToldService.readHiddenFromCaller`) - as each monitor's card hides them from the same
+//! caller. And on a card the owners that a record takes from a resource its reader may not read:
+//! a detail of one resource shown on another follows the first resource's permissions.
 
 use super::model::{is_event_hidden, Event, WhoIsToldResult};
 use crate::state::DomainError;
 use ou_db_pg::record_privacy::should_bypass_record_privacy;
-use ou_db_pg::{InteractionProps, UserType};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgService, UserType};
 use sqlx::PgPool;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The most rows of a kind read at once (`LIMIT_MAX`).
@@ -133,6 +136,61 @@ pub async fn read_hidden_from_caller(
         accepted_team_ids: read_caller_accepted_team_ids(pool, props, &private_owner_team_ids)
             .await?,
     })
+}
+
+/// Who a card is for: which of the resources that its records take owners from they may read, each
+/// asked about once.
+pub(crate) struct CardReader {
+    service: Arc<PgService>,
+    props: InteractionProps,
+    /// Whether they may read a record, by its table and lower-cased id.
+    known: HashMap<(&'static str, String), bool>,
+}
+
+impl CardReader {
+    pub(crate) fn new(service: Arc<PgService>, props: &InteractionProps, project_id: &str) -> Self {
+        Self {
+            service,
+            props: InteractionProps {
+                tenant_id: Some(project_id.to_string()),
+                is_multi_tenant_request: false,
+                ..props.clone()
+            },
+            known: HashMap::new(),
+        }
+    }
+
+    /// Those of `ids` that they may read, in their order: none of a table that they may not read
+    /// at all.
+    pub(crate) async fn readable(
+        &mut self,
+        table_name: &'static str,
+        ids: &[String],
+    ) -> Result<Vec<String>, DomainError> {
+        let asked: Vec<Uuid> = ids
+            .iter()
+            .filter(|id| !self.known.contains_key(&(table_name, id.to_lowercase())))
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        if !asked.is_empty() {
+            let table = find_table(table_name).ok_or_else(|| {
+                DomainError::Internal(format!("{table_name} table metadata missing"))
+            })?;
+            let read = self.service.ids_read_among(table, &asked, &self.props);
+            let readable = match read.await {
+                Ok(readable) => readable,
+                Err(DbError::NotAuthorized(_)) => Vec::new(),
+                Err(error) => return Err(error.into()),
+            };
+            for id in asked {
+                let may_read = readable.contains(&id);
+                self.known.insert((table_name, id.to_string()), may_read);
+            }
+        }
+        let may_read =
+            |id: &&String| self.known.get(&(table_name, id.to_lowercase())) == Some(&true);
+        Ok(ids.iter().filter(may_read).cloned().collect())
+    }
 }
 
 #[cfg(test)]

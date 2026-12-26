@@ -97,6 +97,14 @@ export interface WhoIsToldOwners {
    * a status change's owners.
    */
   notReached?: Array<WhoIsToldOwnerNotReached> | undefined;
+  /*
+   * OWNERS THE READER CAN'T SEE (#20117). Set when the Created email also
+   * goes to owners of a network device, host, cluster or service that the
+   * reader may not read: the server says that there are some, and not who
+   * they are. They are in none of the lists here. Absent when there are
+   * none, and from an older server's answer.
+   */
+  hasHiddenOwners?: boolean | undefined;
 }
 
 // Whom an owner is: a person or a team.

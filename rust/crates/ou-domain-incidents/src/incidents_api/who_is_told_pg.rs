@@ -19,7 +19,7 @@ use crate::who_is_told::context::ServerSettings;
 use crate::who_is_told::criteria::MonitorOfChain;
 use crate::who_is_told::model::RecordKind;
 use crate::who_is_told::owners::OwnersReached;
-use crate::who_is_told::reader::read_hidden_from_caller;
+use crate::who_is_told::reader::{read_hidden_from_caller, CardReader};
 use crate::who_is_told::record_rules::InheritSource;
 use crate::who_is_told::resolve::{
     resolve_monitor_card, ResolvedCardCriteria, ResolvedCardEvent, ResolvedCardGroupingMeta,
@@ -141,8 +141,19 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
         env: EnvSource::from_process_env().unwrap_or_default(),
         custom_channels_are_active: state.oncall_store.custom_channels_are_active(),
     };
-    let card =
-        resolve_monitor_card(pool, state, &server, project_uuid, &chain_monitor, creator).await?;
+    let service = pg_service_for_request(state).ok_or_else(|| {
+        DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+    })?;
+    let card = resolve_monitor_card(
+        pool,
+        state,
+        &server,
+        project_uuid,
+        &chain_monitor,
+        creator,
+        CardReader::new(service, props, project_id),
+    )
+    .await?;
     let hidden = read_hidden_from_caller(pool, props, std::slice::from_ref(&card.chain)).await?;
 
     let status_colors = read_status_colors(pool, project_uuid).await?;

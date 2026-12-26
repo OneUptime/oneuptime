@@ -219,7 +219,7 @@ Eigenaren die geen e-mail krijgen, staan na de onderbrekingen, elk met de reden 
 
 Het antwoord is hooguit een minuut oud, en **Opnieuw controleren** stelt het opnieuw vast. Mislukt een nieuwe controle, dan houdt de kaart het laatste antwoord en zegt eronder waarom.
 
-De kaart noemt alleen wat u mag lezen. Een bereikbaarheidsbeleid, een regel, een statuspagina of een monitorgroep die u niet kunt zien, houdt zijn plaats zonder zijn naam, en een privé-incident of privé-waarschuwing die u niet zult kunnen zien, zegt alleen dat het wordt geopend en dat het privé is.
+De kaart noemt alleen wat u mag lezen. Een bereikbaarheidsbeleid, een regel, een statuspagina of een monitorgroep die u niet kunt zien, houdt zijn plaats zonder zijn naam, en een privé-incident of privé-waarschuwing die u niet zult kunnen zien, zegt alleen dat het wordt geopend en dat het privé is. When an owner comes from a network device, host, cluster or service you can't see, the card says that owners you can't see are emailed too, without their names.
 
 ## Wat een incident of waarschuwing van de controle bewaart
 

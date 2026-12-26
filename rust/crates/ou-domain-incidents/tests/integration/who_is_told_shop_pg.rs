@@ -110,19 +110,7 @@ impl Shop {
         };
         let world = &site.world;
         let pool = &world.pool;
-        // The server can send email, so a page by email reaches somebody at once.
-        run(
-            pool,
-            r#"INSERT INTO "GlobalConfig" ("_id", "version", "emailServerType", "smtpHost", "smtpPort",
-                   "smtpFromEmail", "smtpFromName")
-               VALUES ($1, 1, 'Custom SMTP', 'smtp.example.com', 587, 'alerts@example.com', 'OneUptime')
-               ON CONFLICT ("_id") DO UPDATE SET
-                   "emailServerType" = EXCLUDED."emailServerType", "smtpHost" = EXCLUDED."smtpHost",
-                   "smtpPort" = EXCLUDED."smtpPort", "smtpFromEmail" = EXCLUDED."smtpFromEmail",
-                   "smtpFromName" = EXCLUDED."smtpFromName""#,
-            &[Uuid::nil()],
-        )
-        .await?;
+        site.set_up_email().await?;
         let owners = world.team("Owners", &[ADA]).await?;
         run(
             pool,
