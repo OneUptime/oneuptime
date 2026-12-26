@@ -294,7 +294,7 @@ async fn telegram_setup_routes_gate_master_admin_and_webhook_links_user_from_glo
         &app,
         "/api/notification/telegram/connect",
         &owner_hdr_refs,
-        &json!({ "botToken": "123456:ABCDEF-bot-token" }),
+        &json!({ "botToken": "123456:ABCdefGhIJKlmnoPQRstuVWxyz-0123456789" }),
     )
     .await?;
     assert_eq!(forbidden.status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -309,7 +309,7 @@ async fn telegram_setup_routes_gate_master_admin_and_webhook_links_user_from_glo
         &app,
         "/api/notification/telegram/connect",
         &admin_hdr_refs,
-        &json!({ "botToken": "123456:ABCDEF-bot-token" }),
+        &json!({ "botToken": "123456:ABCdefGhIJKlmnoPQRstuVWxyz-0123456789" }),
     )
     .await?;
     assert_eq!(

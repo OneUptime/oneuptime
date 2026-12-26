@@ -1732,7 +1732,7 @@ async fn pg_call_keypad_incoming_call_and_telegram_routes_end_to_end() -> TestRe
             &app,
             "/telegram/connect",
             &hdr_refs,
-            &json!({ "botToken": "12345:AAtest" })
+            &json!({ "botToken": "123456:ABCdefGhIJKlmnoPQRstuVWxyz-0123456789" })
         )
         .await?
         .status,
