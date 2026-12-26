@@ -9,7 +9,7 @@ mod on_call_render;
 use maintenance_render::serve_maintenance_feed;
 pub(super) use management::{
     build_feed_status_json, on_call_my_shifts, on_call_user_feed_current, on_call_user_feed_rotate,
-    publish_or_enable_feed, rotate_existing_feed,
+    publish_or_enable_feed, rotate_existing_feed, tell_link_turned_on,
 };
 use on_call_render::{serve_on_call_feed, OnCallFeedRequest};
 
