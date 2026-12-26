@@ -34,13 +34,17 @@
 //! turn that was over by the rotation start was a group's all the same, so
 //! [`first_turn`] counts the groups from the rotation's start on. A group of
 //! several people on call together becomes one layer per place in the group, as
-//! other tools' rotations with several people on call at once do. Times are
+//! other tools' rotations with several people on call at once do; a group with
+//! fewer people than another has its last person on the layers it does not
+//! fill, so that every layer hands over with the rotation. Times are
 //! kept in the rotation's time zone (UTC for a rotation made in Grafana's web
 //! UI, the schedule's for one made through the API), and come over in the
 //! schedule's. A schedule read from an iCal link has no rotations to read: it
 //! comes over without layers. One-off shifts and overrides do not come over.
 //! An escalation chain is a policy, and its steps are levels: the steps
-//! between two waits page together, and a wait is the level's wait.
+//! between two waits page together, and a wait is the level's wait. A chain
+//! that repeats waits before its first level each time, which the last level's
+//! wait holds.
 
 use super::DEFAULT_ESCALATE_AFTER_IN_MINUTES;
 use crate::tool_import::http::{HttpErrorKind, ReadError, ToolImportHttpClient};
@@ -1007,7 +1011,9 @@ pub fn to_rotations(
     );
     let first_hand_off_at = hands_off_at.filter(|at| *at != one_turn_later).map(iso);
     let starts_at = iso(starts_at);
-    // One layer per place in the groups, each with whoever stands there.
+    // One layer per place in the groups, each with whoever stands there. Where a group has
+    // nobody at a place, its last person has that layer too: left out, the layer would be a turn
+    // shorter, and page somebody of another group while this one is on call.
     let places = groups.iter().map(Vec::len).max().unwrap_or(0);
     if places > 1 {
         schedule_notes.push(note_with(
@@ -1032,11 +1038,8 @@ pub fn to_rotations(
     for place in 0..places {
         let line: Vec<String> = groups
             .iter()
-            .filter_map(|group| group.get(place).cloned())
+            .filter_map(|group| group.get(place).or(group.last()).cloned())
             .collect();
-        if line.is_empty() {
-            continue;
-        }
         rotations.push(ImportedRotation {
             key: if places > 1 {
                 format!("{shift_id}:{}", place + 1)
@@ -1190,6 +1193,10 @@ pub fn to_levels(
             "declare_incident" => note_once(&mut noted, notes, NoteCode::PolicyDeclaresIncident),
             _ => note_once(&mut noted, notes, NoteCode::PolicyUnknownTarget),
         }
+    }
+    if repeat_times > 0 {
+        // The chain starts again with the wait before its first level.
+        wait_since_last_level += wait_before_first_level;
     }
     if wait_since_last_level > 0.0 {
         if let Some(last) = levels.last_mut() {
@@ -2611,6 +2618,88 @@ mod tests {
         );
         assert_eq!(codes(&nobody_notes), vec![NoteCode::RotationNobody]);
         Ok(())
+    }
+
+    /// Groups of different sizes: each turn is on call alone, with nobody of another group.
+    #[test]
+    fn a_group_with_fewer_people_than_another_is_on_call_alone_in_its_turn() -> TestResult {
+        let index = PeopleIndex::new(&people());
+        let layers = |groups: Value| -> Vec<ImportedRotation> {
+            to_rotations(
+                &value!({
+                    "id": "OPAIR",
+                    "name": "Pairs",
+                    "type": "rolling_users",
+                    "start": "2026-01-05T09:00:00",
+                    "duration": 604800,
+                    "frequency": "weekly",
+                    "interval": 1,
+                    "rolling_users": groups,
+                }),
+                0,
+                "UTC",
+                "UTC",
+                &index,
+                NOW_MS,
+                &mut Vec::new(),
+            )
+        };
+        let people_of = |layers: &[ImportedRotation]| -> Vec<Vec<String>> {
+            let of_each = layers.iter().map(|layer| &layer.participant_source_ids);
+            of_each.cloned().collect()
+        };
+
+        let first_pair = layers(value!([[ALICE_ID, BOB_ID], [CAROL_ID]]));
+        assert_eq!(
+            people_of(&first_pair),
+            [ids(&[ALICE_ID, CAROL_ID]), ids(&[BOB_ID, CAROL_ID])]
+        );
+        // A week of alice and bob, and one of carol.
+        let weeks = ["2026-10-13T12:00:00Z", "2026-10-20T12:00:00Z"];
+        let mut on_call: [Vec<String>; 2] = Default::default();
+        for layer in &first_pair {
+            for (week, person) in on_call_at(layer, "UTC", &weeks)?.into_iter().enumerate() {
+                on_call[week].push(person);
+            }
+        }
+        on_call.sort();
+        let mut turns = [ids(&[ALICE_ID, BOB_ID]), ids(&[CAROL_ID, CAROL_ID])];
+        turns.sort();
+        assert_eq!(on_call, turns);
+
+        // Someone who does not come over leaves a smaller group, too.
+        assert_eq!(
+            people_of(&layers(value!([
+                [CAROL_ID, "UNOBODY0000"],
+                [ALICE_ID, BOB_ID]
+            ]))),
+            [ids(&[CAROL_ID, ALICE_ID]), ids(&[CAROL_ID, BOB_ID])]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_chain_that_waits_first_waits_again_each_time_it_repeats() {
+        let index = PeopleIndex::new(&people());
+        let waits = |after_the_last: Value| -> Vec<f64> {
+            let mut steps = vec![
+                value!({ "type": "wait", "duration": 300 }),
+                value!({ "type": "notify_persons", "persons_to_notify": [ALICE_ID] }),
+                value!({ "type": "wait", "duration": 600 }),
+                value!({ "type": "notify_persons", "persons_to_notify": [BOB_ID] }),
+            ];
+            steps.extend(as_array(&after_the_last).iter().cloned());
+            let (levels, _) = to_levels(&steps, &index, &mut Vec::new());
+            let waits = levels.iter().map(|level| level.escalate_after_minutes);
+            waits.collect()
+        };
+        let wait = value!({ "type": "wait", "duration": 900 });
+        let repeat = value!({ "type": "repeat_escalation" });
+        assert_eq!(waits(value!([wait, repeat])), [10.0, 20.0]);
+        assert_eq!(waits(value!([repeat])), [10.0, 5.0]);
+        // One that ends there keeps its own wait.
+        assert_eq!(waits(value!([wait])), [10.0, 15.0]);
+        assert_eq!(waits(value!([])), [10.0, 30.0]);
     }
 
     #[test]
