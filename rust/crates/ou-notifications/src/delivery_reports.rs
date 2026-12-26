@@ -317,7 +317,7 @@ pub fn count_whatsapp_report(
         channel: DeliveryChannel::WhatsApp,
         config: DeliveryConfig::Server,
         provider: DeliveryProvider::MetaWhatsApp,
-        is_on_call_page: moved.is_on_call_page,
+        is_on_call_page: moved.page.is_some(),
         status,
         time_to_status: time_since(moved.created_at),
         failure_reason,

@@ -64,6 +64,7 @@ mod teams_handlers;
 pub mod twilio_callbacks;
 pub mod user_routes;
 mod whatsapp_admin;
+mod whatsapp_reports;
 mod workspace_common;
 
 pub use admin_email::{

@@ -19,6 +19,7 @@ use ou_notifications::router::{
 };
 use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::smpp_session::{SmppDeliveryReceipt, SmppReceipts};
+use ou_notifications::PgWhatsAppStatusStore;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -32,7 +33,7 @@ type TestResult = Result<(), BoxError>;
 /// The token in the address of a message's reports.
 const TOKEN: &str = "token-of-the-message";
 /// What every provider signs with.
-const SECRET: &str = "the-secret-of-reports";
+pub(super) const SECRET: &str = "the-secret-of-reports";
 /// Every provider that says what became of an SMS, and of a call. Twilio says in a report of its
 /// own that a machine answered.
 const SMS_PROVIDERS: [&str; 8] = [
@@ -223,16 +224,16 @@ struct Paged {
     is_call: bool,
 }
 
-struct Installation {
+pub(super) struct Installation {
     _database: ou_testkit::TestPgDatabase,
-    pool: PgPool,
+    pub(super) pool: PgPool,
     service: Arc<PgService>,
     app: Router,
 }
 
 impl Installation {
     /// One whose own messages go out through Twilio.
-    async fn new() -> Result<Option<Self>, BoxError> {
+    pub(super) async fn new() -> Result<Option<Self>, BoxError> {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -253,6 +254,8 @@ impl Installation {
             PgServiceConfig::default(),
         ));
         let state = NotificationRouterState {
+            whatsapp_app_secret: Some(SECRET.to_owned()),
+            whatsapp_statuses: Arc::new(PgWhatsAppStatusStore::new(pool.clone())),
             twilio_public_base_url: PUBLIC_BASE.to_owned(),
             email_event_secrets: EmailEventSecrets {
                 postmark_basic_username: Some("postmark".to_owned()),
@@ -323,7 +326,7 @@ impl Installation {
     }
 
     /// No row of `table` can be changed until [`Self::writes_again`].
-    async fn cannot_write(&self, table: &str) -> TestResult {
+    pub(super) async fn cannot_write(&self, table: &str) -> TestResult {
         self.run(&format!(
             r#"CREATE TRIGGER failing BEFORE UPDATE ON "{table}"
                FOR EACH ROW EXECUTE FUNCTION fail_for_a_moment()"#
@@ -331,12 +334,12 @@ impl Installation {
         .await
     }
 
-    async fn writes_again(&self, table: &str) -> TestResult {
+    pub(super) async fn writes_again(&self, table: &str) -> TestResult {
         self.run(&format!(r#"DROP TRIGGER failing ON "{table}""#))
             .await
     }
 
-    async fn answers(&self, report: &Webhook) -> Result<StatusCode, BoxError> {
+    pub(super) async fn answers(&self, report: &Webhook) -> Result<StatusCode, BoxError> {
         Ok(report.post_to(&self.app).await?.status)
     }
 
