@@ -1044,6 +1044,15 @@ async fn the_executor_holds_every_command_to_its_budget_and_its_checks() -> Test
         error_of(&killed),
         "Killed (timeout 1500ms): db produced no output at all, so the MySQL server did not finish \"db sessions\" within its time budget: it may be overloaded, or the statement waited on a lock (the connection was dropped)."
     );
+    // The server may have done what a change asked for before the connection was dropped.
+    let mut change = guarded("db cancel-query 4711", None);
+    change.timeout_in_ms = 1_500;
+    let killed = executor.execute(&env(MYSQL_ENV), &change).await;
+    assert_eq!(killed.exit_code, -1);
+    assert_eq!(
+        error_of(&killed),
+        "Killed (timeout 1500ms): db produced no output at all, so the MySQL server did not finish \"db cancel-query 4711\" within its time budget: it may be overloaded, or the statement waited on a lock (the connection was dropped). It may have been carried out all the same: look with db sessions before running it again."
+    );
 
     // A server that accepts and never answers: the connect timeout, and what it may mean.
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

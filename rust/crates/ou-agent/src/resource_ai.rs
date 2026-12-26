@@ -4,6 +4,7 @@
 //!
 //! Replaces `agents/ResourceAIAgent` and `agents/HostAIAgent`.
 
+use crate::ai_agent::ingest::as_sentence;
 use crate::config::resolved_agent_version;
 use crate::data_observability::{
     data_observability_posture, report_target, resolve_data_observability_settings,
@@ -12,7 +13,7 @@ use crate::data_observability::{
 use crate::database_identity::{resolve_database_identity, DatabaseIdentity};
 use crate::framework::{build_http_client_with_proxy, AgentError, Collector, CollectorContext};
 use crate::redact::is_credential_key;
-use crate::spawn_sandbox::{self, JobPaths, SandboxCapture, SandboxRequest, DEFAULT_SPAWN_PATH};
+use crate::spawn_sandbox::{self, SandboxCapture, SandboxRequest, DEFAULT_SPAWN_PATH};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_command_redaction::redact_resource_command_output;
@@ -1090,6 +1091,21 @@ pub struct ResourceCommandExecutionResult {
     pub error: Option<String>,
 }
 
+impl ResourceCommandExecutionResult {
+    /// Whether the program printed anything.
+    pub(crate) fn has_printed(&self) -> bool {
+        !(self.stdout.trim().is_empty() && self.stderr.trim().is_empty())
+    }
+
+    /// The same, its error going on with what a person can do about it.
+    pub(crate) fn with_advice(mut self, advice: Option<String>) -> Self {
+        if let (Some(error), Some(advice)) = (&mut self.error, advice) {
+            *error = format!("{} {advice}", as_sentence(error));
+        }
+        self
+    }
+}
+
 /// The result of a command that never ran, and why: without output or an exit code, which would
 /// tell OneUptime that it did.
 pub(crate) fn never_ran(reason: String) -> ResourceCommandExecutionResult {
@@ -1138,7 +1154,8 @@ pub fn redact_output(resource_type: AiResourceType, program: &str, text: &str) -
 }
 
 /// What one sandboxed program did, as the job result OneUptime stores: stdout and stderr each
-/// redacted, the exit code, and why it failed (Node's `SpawnSandbox.toExecResult`).
+/// redacted, the exit code, and why it failed (Node's `SpawnSandbox.toExecResult`). What to do
+/// about it, and what it means that the program did not end in time, the caller adds.
 pub fn exec_result_from_capture(
     resource_type: AiResourceType,
     program: &str,
@@ -1172,17 +1189,8 @@ pub fn exec_result_from_capture(
     let (stderr, stderr_capped) = cap_output_bytes(&redacted_stderr, MAX_RESOURCE_OUTPUT_BYTES);
     let truncated =
         captured.stdout_truncated || captured.stderr_truncated || stdout_capped || stderr_capped;
-    let produced_output = !stdout.trim().is_empty() || !stderr.trim().is_empty();
     let (success, exit_code, error) = if captured.timed_out {
-        (
-            false,
-            -1,
-            Some(spawn_sandbox::describe_kill(
-                timeout,
-                produced_output,
-                program,
-            )),
-        )
+        (false, -1, Some(spawn_sandbox::describe_kill(timeout)))
     } else if captured.signaled {
         (
             false,
@@ -1223,30 +1231,6 @@ pub fn exec_result_from_capture(
     }
 }
 
-/// Run `binary` with `args` in the sandbox (Node's `SpawnSandbox.run`): the environment exactly
-/// as `build_env` builds it for this one command, a private job directory, no stdin, capped
-/// output, and the whole process group killed at the timeout. Output redacted as `program`'s on
-/// a `resource_type`.
-pub async fn run_sandboxed(
-    resource_type: AiResourceType,
-    program: &str,
-    binary: &str,
-    args: &[String],
-    private_dirs: &[&str],
-    timeout: Duration,
-    build_env: impl FnOnce(&JobPaths<'_>) -> Vec<(String, String)>,
-) -> ResourceCommandExecutionResult {
-    let request = SandboxRequest {
-        binary: binary.to_string(),
-        args: args.to_vec(),
-        private_dirs: private_dirs.iter().map(|dir| (*dir).to_string()).collect(),
-        timeout,
-        max_output_bytes: spawn_sandbox::MAX_OUTPUT_BYTES,
-    };
-    let captured = spawn_sandbox::capture(&request, build_env).await;
-    exec_result_from_capture(resource_type, program, binary, timeout, captured)
-}
-
 /// Execute a verified `GuardedCommand` directly (no shell) in the sandbox, with a host's closed
 /// environment; output redacted and capped.
 pub async fn execute_guarded_command(
@@ -1255,16 +1239,15 @@ pub async fn execute_guarded_command(
 ) -> ResourceCommandExecutionResult {
     let binary = program_override.unwrap_or(cmd.program.as_str());
     let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
-    run_sandboxed(
-        cmd.resource_type,
-        &cmd.program,
-        binary,
-        &cmd.args,
-        &[],
+    let request = SandboxRequest {
+        binary: binary.to_string(),
+        args: cmd.args.clone(),
+        private_dirs: Vec::new(),
         timeout,
-        |_| host_command_environment(),
-    )
-    .await
+        max_output_bytes: spawn_sandbox::MAX_OUTPUT_BYTES,
+    };
+    let captured = spawn_sandbox::capture(&request, |_| host_command_environment()).await;
+    exec_result_from_capture(cmd.resource_type, &cmd.program, binary, timeout, captured)
 }
 
 #[cfg(test)]

@@ -643,7 +643,7 @@ docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 | 修复因 `outside the targets` 或因代理保护了某个目标（`protects`）而被拒绝 | 调整 `ONEUPTIME_AI_WRITE_TARGETS` 或 `ONEUPTIME_AI_PROTECTED_TARGETS`，或把该更改留给人处理。 |
 | `OneUptime sent … as …, but this agent's policy reads it as …` | 代理和 OneUptime 运行的版本不同：请运行与您的服务器匹配的代理镜像版本。 |
 | `pipes and redirects are not supported; run one command` | 这是预期行为：命令从不通过 shell 运行。该拒绝会告诉 OneUptime AI 一次运行一条命令。 |
-| `Killed (timeout …)` | 资源没有及时应答；如果完全没有输出，说明代理无法访问它——请检查两者之间的网络。 |
+| `Killed (timeout …)` | 资源没有及时应答；如果完全没有输出，说明代理无法访问它——请检查两者之间的网络。更改仍可能被执行：消息中说明了如何检查。 |
 | Proxmox、vCenter、Ceph 或数据库报出缺少某项权限、角色或 cap 的错误 | 凭据是不可逾越的上限：授予消息中指出的内容（参见 [凭据与最小权限](#凭据与最小权限)），或把该更改留给人处理。 |
 | XCP-ng 资源池的代理什么都不运行，因为其读取令牌属于 Xen Orchestra 管理员（`belongs to a Xen Orchestra administrator`），或属于其角色允许更改的用户 | 只给该令牌的用户一个内置 **Read only** 角色的副本。修复使用 `ONEUPTIME_AI_XO_WRITE_TOKEN`，即另一个用户的令牌。 |
 | XCP-ng 资源池的代理无法连接 Xen Orchestra，因为证书没有写明地址（`the certificate names no address`） | Xen Orchestra 使用它为自己生成的证书，无论是否固定，任何 TLS 客户端都无法校验：请为它配置写明其地址的证书（[Xen Orchestra 的证书](/docs/telemetry/xcp-ng#xen-orchestra-的证书)），然后再次运行 XCP-ng 代理的 `install.sh`。 |

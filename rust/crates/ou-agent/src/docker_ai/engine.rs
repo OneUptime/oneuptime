@@ -239,7 +239,7 @@ impl DockerCli {
         timeout: Duration,
         has_printed: bool,
     ) -> String {
-        let killed = spawn_sandbox::describe_kill(timeout, true, DOCKER_PROGRAM);
+        let killed = spawn_sandbox::describe_kill(timeout);
         if guarded.tier != ResourceCommandTier::Read {
             let look = if guarded.policy.targets.is_empty() {
                 "ps -a".to_string()
