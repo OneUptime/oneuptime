@@ -531,10 +531,11 @@ pub struct TestPageUserPagingRules {
     pub is_opted_out: bool,
     /// Methods matched by those rules, ordered by `(notifyAfterMinutes ASC, createdAt ASC)`.
     pub methods: Vec<TestPagePreviewRuleMethod>,
-    /// With no rule: what the fallback picks of their methods (`getFallbackRules`).
+    /// What the fallback picks of their methods, for a page that no rule can send
+    /// (`getFallbackRules`): nothing for somebody who opted out.
     pub fallback: Vec<TestPagePreviewRuleMethod>,
-    /// With no rule: the channels they have a method a page may use on, also the ones that the
-    /// project has off.
+    /// The channels they have a method a page may use on, also the ones that the project has
+    /// off: none for somebody who opted out.
     pub verified_channels: Vec<String>,
 }
 
@@ -576,25 +577,21 @@ impl TestPageUserPagingRules {
                 is_verified: method.is_verified || method.is_usable_unverified,
             })
             .collect();
-        if cells.iter().any(|cell| cell.has_rule) {
-            return Self {
-                has_rule: true,
-                methods,
-                ..Self::default()
-            };
-        }
         let fallback: Vec<TestPagePreviewRuleMethod> = methods
-            .into_iter()
+            .iter()
             .filter(|method| method.is_verified)
+            .cloned()
             .collect();
+        let has_rule = cells.iter().any(|cell| cell.has_rule);
         Self {
+            has_rule,
             is_opted_out: !cells.is_empty() && cells.iter().all(|cell| cell.is_opt_out),
+            methods: if has_rule { methods } else { Vec::new() },
             verified_channels: fallback
                 .iter()
                 .map(|method| method.channel.clone())
                 .collect(),
             fallback,
-            ..Self::default()
         }
     }
 }

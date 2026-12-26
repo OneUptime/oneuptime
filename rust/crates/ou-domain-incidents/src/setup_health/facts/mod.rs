@@ -310,6 +310,8 @@ fn responder_fact(person: &PersonReadiness) -> ResponderFact {
     } else if first_reason == readiness::CANNOT_BE_REACHED {
         // Their methods are verified; the last pages sent to them were not delivered.
         ResponderReason::PagesNotDelivered
+    } else if first_reason == readiness::NONE_IS_USABLE {
+        ResponderReason::ChannelsOff
     } else {
         ResponderReason::NoVerifiedMethod
     };

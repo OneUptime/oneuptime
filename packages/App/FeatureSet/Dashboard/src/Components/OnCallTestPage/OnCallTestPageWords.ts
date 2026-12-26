@@ -37,6 +37,8 @@ import {
 } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
 import { NOTIFICATION_METHOD_NAMES } from "Common/UI/Utils/NotificationMethodUtil";
 import {
+  composedValue,
+  formatList,
   PluralTemplate,
   TemplateValue,
   translatableTerm,
@@ -299,6 +301,29 @@ export const WARNING_SENTENCES: Readonly<
   ),
   [OnCallTestPageWarningCode.NoRuleNothingToFallBackTo]: translationKey(
     "No on-call rule covers this severity, and no verified method can be used instead: the test sends nothing.",
+  ),
+};
+
+/*
+ * A person whose every rule for the severity goes through a channel that is
+ * off (#18293): what a test does, and what became of a test or a real page.
+ */
+export const CHANNELS_OFF_SENTENCES: Readonly<
+  Record<
+    | OnCallTestPageWarningCode.ChannelsOffFallsBack
+    | OnCallTestPageWarningCode.ChannelsOffNoFallback
+    | OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo,
+    string
+  >
+> = {
+  [OnCallTestPageWarningCode.ChannelsOffFallsBack]: translationKey(
+    "Every on-call rule for this severity goes through a channel that is off ({{channels}}), so their other verified methods are used instead.",
+  ),
+  [OnCallTestPageWarningCode.ChannelsOffNoFallback]: translationKey(
+    "Every on-call rule for this severity goes through a channel that is off ({{channels}}), and this project does not fall back to verified methods, so nothing is sent.",
+  ),
+  [OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo]: translationKey(
+    "Every on-call rule for this severity goes through a channel that is off ({{channels}}), and no other verified method can be used instead, so nothing is sent.",
   ),
 };
 
@@ -670,6 +695,29 @@ export function getReachedThroughWords(
   );
 }
 
+// One of the sentences above, with the channels in the reader's words; null when none is named.
+function getChannelsOffSentence(
+  translator: Translator,
+  sentence: string,
+  channels: ReadonlyArray<OnCallPageChannel> | undefined,
+): string | null {
+  if (!Array.isArray(channels) || channels.length === 0) {
+    return null;
+  }
+
+  return translator.translateTemplate(sentence, {
+    channels: composedValue((words: Translator): string => {
+      return formatList(
+        channels.map((channel: OnCallPageChannel): string => {
+          const name: string = CHANNEL_NAMES[channel] || channel;
+          return words.translateText(name) || name;
+        }),
+        words,
+      );
+    }),
+  });
+}
+
 /*
  * How many methods a fallback picked are said to be "above" when that is
  * not known: more than one, the general form of the sentence.
@@ -697,6 +745,16 @@ export function getWarningSentence(
     case OnCallTestPageWarningCode.NoRuleFallsBack:
     case OnCallTestPageWarningCode.NoRuleNothingToFallBackTo:
       return translator.translateTemplate(WARNING_SENTENCES[warning.code]);
+    case OnCallTestPageWarningCode.ChannelsOffFallsBack:
+    case OnCallTestPageWarningCode.ChannelsOffNoFallback:
+    case OnCallTestPageWarningCode.ChannelsOffNothingToFallBackTo:
+      return (
+        getChannelsOffSentence(
+          translator,
+          CHANNELS_OFF_SENTENCES[warning.code],
+          warning.channels,
+        ) || warning.message
+      );
     case OnCallTestPageWarningCode.ChannelOff: {
       const list: ChannelGatedMethodList | undefined = warning.channel
         ? CHANNEL_OFF_LISTS[warning.channel]
@@ -1250,6 +1308,14 @@ export function getResultLineSentence(
       );
     case OnCallTestPageLineCode.FallbackFailed:
       return translator.translateTemplate(RESULT_LINE_SENTENCES.fallbackFailed);
+    case OnCallTestPageLineCode.ChannelsOffFallsBack:
+    case OnCallTestPageLineCode.ChannelsOffNoFallback:
+    case OnCallTestPageLineCode.ChannelsOffNothingToFallBackTo:
+      return getChannelsOffSentence(
+        translator,
+        CHANNELS_OFF_SENTENCES[OnCallTestPageWarningCode[line.code]],
+        line.channels,
+      );
     case OnCallTestPageLineCode.NotProjectMember:
       return translator.translateTemplate(
         NOT_PAGED_SENTENCES.notProjectMember,

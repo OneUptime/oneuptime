@@ -608,7 +608,7 @@ export enum WhoIsToldBreakKind {
   ChannelOff = "ChannelOff",
   // OneUptime Cloud: nothing left to pay for SMS and calls.
   NoBalance = "NoBalance",
-  // Self-hosted: the server can't send email, SMS or calls yet.
+  // Self-hosted: the server can't send email, SMS or calls yet, or has push notifications turned off.
   ServerCannotSend = "ServerCannotSend",
 }
 
@@ -636,6 +636,7 @@ export enum WhoIsToldServerChannel {
   Email = "Email",
   SMS = "SMS",
   Call = "Call",
+  Push = "Push",
 }
 
 export interface WhoIsToldBreak {

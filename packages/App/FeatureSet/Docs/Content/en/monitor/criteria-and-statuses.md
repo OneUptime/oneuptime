@@ -208,7 +208,7 @@ It works the chain out as a real incident or alert does: with the owner rules, p
 | Someone a policy pages can't be reached: they opted out, have no verified method, are paged only where their last pages were not delivered, or have no rule for the severity in a project that doesn't fall back. | **Open Readiness** |
 | SMS, calls, WhatsApp or Telegram are off in the project. | **Open Notification Channels** |
 | The project has no balance left for SMS and calls (OneUptime Cloud). | **Open Billing** |
-| The server can't send email, SMS or calls yet. | **Open Admin Dashboard**, for the server's admins |
+| The server can't send email, SMS or calls yet, or push notifications are turned off on it. | **Open Admin Dashboard**, for the server's admins |
 
 An alert that an alert incident rule turns into an incident that pages someone is not a break: the incident's own policies are checked instead. Nor is an incident or alert paged only through the episode its grouping rule opens: the episode's policies are checked instead.
 

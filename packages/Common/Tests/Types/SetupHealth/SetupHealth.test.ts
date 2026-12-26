@@ -542,7 +542,7 @@ describe("the monitors' chains, as findings", () => {
     [
       WhoIsToldPersonProblem.NoRuleNoFallback,
       SetupHealthResponderReason.NoRuleNoFallback,
-      "Ana Lopez has no on-call rule for some pages an on-call policy sends them, and this project doesn't fall back to verified methods.",
+      "Ana Lopez has no on-call rule that works for some pages an on-call policy sends them, and this project doesn't fall back to verified methods.",
     ],
     [
       WhoIsToldPersonProblem.OptedOut,
@@ -974,6 +974,11 @@ describe("responders, from Readiness", () => {
     [
       SetupHealthResponderReason.NoVerifiedMethod,
       "Ben Ito has no verified notification method, so pages don't reach them.",
+    ],
+    // Their methods are verified, and every channel of them is off (#18293).
+    [
+      SetupHealthResponderReason.ChannelsOff,
+      "Ben Ito can be reached only by channels that are switched off, so pages don't reach them.",
     ],
     // Their methods are verified, and the last pages sent to them were not delivered (#12946).
     [

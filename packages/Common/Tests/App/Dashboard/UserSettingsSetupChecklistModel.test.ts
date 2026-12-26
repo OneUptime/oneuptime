@@ -778,6 +778,61 @@ describe("setup checklist - paging rules", () => {
     );
   });
 
+  // Rules, none of which can page: "no rule" would be untrue (#18293).
+  test("says of severities whose rules cannot page that none works, and which channels are off", () => {
+    const detailWith: (
+      names: Array<string>,
+      extra: Partial<ReadinessCoverageCellWire>,
+    ) => string = (
+      names: Array<string>,
+      extra: Partial<ReadinessCoverageCellWire>,
+    ): string => {
+      const checklist: SetupChecklist = buildSetupChecklist(
+        makeInput({
+          readiness: makeReadiness({
+            status: "PartiallyReady",
+            coverage: [
+              ...names.map((name: string): ReadinessCoverageCellWire => {
+                return {
+                  ...makeCell({
+                    ruleType: NotificationRuleType.ON_CALL_EXECUTED_INCIDENT,
+                    severityId: name,
+                    severityName: name,
+                    hasRule: false,
+                  }),
+                  hasUnusableRule: name !== "Unruled",
+                  ...(name === "Unruled" ? {} : extra),
+                };
+              }),
+            ],
+          }),
+        }),
+      );
+      const step: SetupStep = findStep(checklist, "incident-rules")!;
+
+      expect(step.status).toBe(SetupStepStatus.Incomplete);
+
+      return step.detail;
+    };
+
+    expect(detailWith(["Sev1"], { channelsOff: ["SMS", "Call"] })).toBe(
+      "Sev1: no rule works now. Switched off: SMS, Phone call.",
+    );
+    // A push device that no longer receives: no channel is off.
+    expect(detailWith(["Sev1", "Sev2"], {})).toBe(
+      "Sev1, Sev2: no rule works now.",
+    );
+    expect(
+      detailWith(["Sev1", "Sev2", "Sev3", "Sev4"], { channelsOff: ["Push"] }),
+    ).toBe(
+      "Sev1, Sev2, Sev3, …: no rule works now. Switched off: Push notification.",
+    );
+    // Beside one with no rule at all: each said.
+    expect(detailWith(["Unruled", "Sev1"], { channelsOff: ["SMS"] })).toBe(
+      "Unruled has no rule. Sev1: no rule works now. Switched off: SMS.",
+    );
+  });
+
   /*
    * An opted-out cell is deliberate silence, which readiness treats as covered.
    * The checklist must agree, or it will nag somebody about a choice they made
