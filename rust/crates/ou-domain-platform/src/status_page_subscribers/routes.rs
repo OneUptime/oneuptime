@@ -511,14 +511,14 @@ async fn make_subscription(
     emit_subscriber_hooks(
         state,
         SubscriberHookEvent {
-            operation: "Create",
             workflow_trigger: "on-create",
             realtime_event_type: "create",
             subscriber_id: &subscriber_id,
             project_id: &page.project_id,
             status_page_id: &page.id,
             fields,
-            change: None,
+            before: None,
+            after: &full,
         },
     )
     .await;
@@ -1099,14 +1099,14 @@ pub(crate) async fn confirm_subscription(
         emit_subscriber_hooks(
             &state,
             SubscriberHookEvent {
-                operation: "Update",
                 workflow_trigger: "on-update",
                 realtime_event_type: "update",
                 subscriber_id: &sub.record.id,
                 project_id: &sub.record.project_id,
                 status_page_id: &sub.record.status_page_id,
                 fields,
-                change: Some((&unconfirmed, &sub)),
+                before: Some(&unconfirmed),
+                after: &sub,
             },
         )
         .await;
@@ -1221,14 +1221,14 @@ pub(super) async fn perform_atomic_unsubscribe(
     emit_subscriber_hooks(
         state,
         SubscriberHookEvent {
-            operation: "Update",
             workflow_trigger: "on-update",
             realtime_event_type: "update",
             subscriber_id: &outcome.subscriber_id,
             project_id: &outcome.project_id,
             status_page_id: &outcome.status_page_id,
             fields,
-            change: Some((sub, &unsubscribed)),
+            before: Some(sub),
+            after: &unsubscribed,
         },
     )
     .await;
@@ -1672,14 +1672,14 @@ pub(crate) async fn update_subscription(
         emit_subscriber_hooks(
             &state,
             SubscriberHookEvent {
-                operation: "Update",
                 workflow_trigger: "on-update",
                 realtime_event_type: "update",
                 subscriber_id: &sub.record.id,
                 project_id: &sub.record.project_id,
                 status_page_id: &sub.record.status_page_id,
                 fields: updated_fields,
-                change: Some((&before, &sub)),
+                before: Some(&before),
+                after: &sub,
             },
         )
         .await;

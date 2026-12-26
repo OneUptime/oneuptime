@@ -25,6 +25,7 @@ use ou_security::{
 };
 use regex_automata::meta::Regex;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 use url::Url;
@@ -587,15 +588,16 @@ pub(super) fn no_store_json(status: StatusCode, payload: &Value) -> Response {
 }
 
 pub(super) struct SubscriberHookEvent<'a> {
-    pub(super) operation: &'a str,
     pub(super) workflow_trigger: &'a str,
     pub(super) realtime_event_type: &'a str,
     pub(super) subscriber_id: &'a str,
     pub(super) project_id: &'a str,
     pub(super) status_page_id: &'a str,
     pub(super) fields: Map<String, Value>,
-    /// The subscription as it was and as it is, for an update; `None` for a new one.
-    pub(super) change: Option<(&'a StatusPageSubscriberFull, &'a StatusPageSubscriberFull)>,
+    /// The subscription as it was, for an update; `None` for a new one.
+    pub(super) before: Option<&'a StatusPageSubscriberFull>,
+    /// The subscription as it is.
+    pub(super) after: &'a StatusPageSubscriberFull,
 }
 
 /// What the audit log tells of a subscription: what the subscriber chose, and the page's resources
@@ -646,29 +648,37 @@ async fn tell_subscription_changed(
         .await;
 }
 
+/// Tells the project's audit log of a visitor's new subscription, and of the page's resources it
+/// is for, which its row does not hold. An event of the system, as a change of it is.
+async fn tell_subscription_made(state: &PlatformDomainState, made: &StatusPageSubscriberFull) {
+    let Some(audit) = &state.audit_emitter else {
+        return;
+    };
+    let ids = made.record.subscribed_resource_ids.iter();
+    let picked: BTreeSet<Uuid> = ids.filter_map(|id| Uuid::parse_str(id).ok()).collect();
+    let mut lists = Map::new();
+    if !picked.is_empty() {
+        let records = picked.iter().map(|id| json!({ "_id": id }));
+        lists.insert("statusPageResources".to_string(), records.collect());
+    }
+    let event = AuditEvent::made_by(
+        &InteractionProps::root(),
+        "StatusPageSubscriber",
+        "create",
+        &made.record.id,
+        Some(made.record.project_id.clone()),
+    );
+    audit.record_create(event, lists).await;
+}
+
 /// Emits audit, workflow trigger, and realtime events for a subscriber write.
 pub(super) async fn emit_subscriber_hooks(
     state: &PlatformDomainState,
     event: SubscriberHookEvent<'_>,
 ) {
-    if let Some((before, after)) = event.change {
-        tell_subscription_changed(state, before, after).await;
-    } else if let Some(ref audit) = state.audit_emitter {
-        audit
-            .emit_audit(AuditEvent {
-                table_name: "StatusPageSubscriber".to_string(),
-                operation: event.operation.to_string(),
-                record_id: event.subscriber_id.to_string(),
-                tenant_id: Some(event.project_id.to_string()),
-                user_id: None,
-                actor_type: "System".to_string(),
-                actor_id: None,
-                api_key_name: None,
-                mcp_client_name: None,
-                workflow_name: None,
-                workflow_run_as_audit: None,
-            })
-            .await;
+    match event.before {
+        Some(before) => tell_subscription_changed(state, before, event.after).await,
+        None => tell_subscription_made(state, event.after).await,
     }
     if let Some(ref wf) = state.workflow_emitter {
         let mut data = event.fields;

@@ -210,6 +210,16 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
     );
     assert!(notifier.messages()[0].action_url.contains(&confirm_code));
     assert_eq!(audit.events().len(), 1);
+    // For everything on the page: its entry names no resources.
+    let told = audit.creates();
+    let [(event, lists)] = told.as_slice() else {
+        return Err(format!("one entry of the sign-up: {told:?}").into());
+    };
+    assert_eq!(event.table_name, "StatusPageSubscriber");
+    assert_eq!(event.record_id, alice_id);
+    assert_eq!(event.tenant_id.as_ref(), Some(&project_id));
+    assert_eq!(event.actor_type, "System");
+    assert!(lists.is_empty(), "{lists:?}");
     assert_eq!(workflow.events().len(), 1);
     assert_eq!(workflow.events()[0].trigger, "on-create");
     assert_eq!(realtime.events().len(), 1);
@@ -740,6 +750,34 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
     assert_eq!(was["statusPageResources"], json!([]));
     assert_eq!(now["statusPageResources"][0]["_id"], api);
     assert_eq!(now["language"], "da");
+
+    // 6. Whoever signs up for one thing the page shows: the entry of it names that, once.
+    assert!(audit.creates().is_empty());
+    let signed_up = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/subscribe/{page_id}"),
+        &[],
+        &json!({
+            "subscriberEmail": "reader@client.test",
+            "isSubscribedToAllResources": false,
+            "statusPageResources": [{ "_id": api }, { "_id": api.to_uppercase() }],
+        }),
+    )
+    .await?;
+    assert_eq!(signed_up.status, StatusCode::OK, "{}", signed_up.text()?);
+    let reader = signed_up.json()?["subscriberId"].clone();
+    let told = audit.creates();
+    let [(event, lists)] = told.as_slice() else {
+        return Err(format!("one entry of the sign-up: {told:?}").into());
+    };
+    assert_eq!(json!(event.record_id), reader);
+    assert_eq!(event.tenant_id, Some(project_id.to_string()));
+    assert_eq!(event.actor_type, "System");
+    assert_eq!(
+        json!(lists),
+        json!({ "statusPageResources": [{ "_id": api }] })
+    );
 
     pool.close().await;
     drop(db);
