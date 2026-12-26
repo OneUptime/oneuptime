@@ -404,8 +404,12 @@ impl ClickHouseClient {
         let WalRecord { table, payload } = record;
         // Kept until the rest is written: the log still holds them meanwhile.
         let refused = Mutex::new(Vec::new());
+        let on_received = |table: &str, rows: &[u8]| {
+            self.note_received_telemetry(table, rows);
+            on_flushed(table, rows);
+        };
         let delivered = self
-            .insert_in_parts(&table, payload.into(), on_flushed, &|payload, reason| {
+            .insert_in_parts(&table, payload.into(), &on_received, &|payload, reason| {
                 refused.lock().push((payload, reason.to_string()));
             })
             .await;
