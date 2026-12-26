@@ -58,7 +58,7 @@ use ou_model_hooks::monitor_template_change::{
     stamp_policies_on_template, within_criteria_change, CriteriaReplacedBecause,
 };
 use ou_model_hooks::probe_flags::{TELL_OWNERS_OF_GIVEN_MONITORS_JOB, TELL_OWNERS_OF_PROBES_JOB};
-use probes_news::{tell_owners_of_given_monitors, tell_whether_its_probes_check_it};
+use probes_news::{id_in, tell_owners_of_given_monitors, tell_whether_its_probes_check_it};
 use rule_move::{
     monitors_made_meanwhile, point_auto_import_rule, RuleMove, MAX_MONITORS_PER_CHANGE,
 };
@@ -422,62 +422,56 @@ pub(super) struct LoadedTemplate {
     pub(super) minimum_probe_agreement: Option<i32>,
 }
 
-/// Executes a one-off `MonitorTemplate:RunTemplateChanges` job for a specific change ID
-/// and/or drains remaining queued changes for `projectId` (`#14423` Finding 3).
+/// `MonitorTemplate:RunTemplateChanges` (`MonitorTemplateChangeRunner.runProjectChanges`): runs
+/// the changes of a project one after another, the oldest first, until none waits. What was asked
+/// for last is what stays.
 pub(super) async fn run_template_changes(
     deps: &ExecutorDeps,
     ctx: &WorkerJobContext,
 ) -> Result<u64, HandlerError> {
     let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-    let explicit_change_id = data
-        .get("monitorTemplateChangeId")
-        .or_else(|| data.get("changeId"))
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let explicit_project_id = data
-        .get("projectId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-
-    let mut processed_changes = 0u64;
-    let mut handled_ids: HashSet<Uuid> = HashSet::new();
-
-    if let Some(cid) = explicit_change_id {
-        if execute_single_template_change(deps, cid, &ctx.deadline).await? {
-            processed_changes = processed_changes.saturating_add(1);
-        }
-        handled_ids.insert(cid);
+    let project_id = id_in(data, "projectId")?;
+    let lock_name = format!("monitor-template-changes:{project_id}");
+    let mut had_its_turn = HashSet::new();
+    let mut processed = 0_u64;
+    while !ctx.deadline.has_passed() {
+        let next = next_template_change(&deps.pool, project_id, &had_its_turn).await?;
+        let Some(change_id) = next else {
+            break;
+        };
+        let lock = SharedLock::try_hold(&deps.pool, &lock_name).await;
+        let Some(lock) = lock.map_err(failed)? else {
+            // Whoever holds it looks for the next change after giving it back.
+            break;
+        };
+        had_its_turn.insert(change_id);
+        let result = execute_single_template_change(deps, change_id, &ctx.deadline).await;
+        lock.release().await;
+        processed += u64::from(result?);
     }
+    Ok(processed)
+}
 
-    if let Some(pid) = explicit_project_id {
-        while !ctx.deadline.has_passed() {
-            let next_id: Option<Uuid> = sqlx::query_scalar(
-                r#"SELECT "_id"
-                   FROM "MonitorTemplateChange"
-                   WHERE "projectId" = $1
-                     AND "deletedAt" IS NULL
-                     AND "status" IN ('Pending', 'Queued')
-                   ORDER BY "createdAt" ASC, "_id" ASC
-                   LIMIT 1"#,
-            )
-            .bind(pid)
-            .fetch_optional(&deps.pool)
-            .await
-            .map_err(failed)?;
-
-            let Some(cid) = next_id else {
-                break;
-            };
-            if !handled_ids.insert(cid) {
-                break;
-            }
-            if execute_single_template_change(deps, cid, &ctx.deadline).await? {
-                processed_changes = processed_changes.saturating_add(1);
-            }
-        }
-    }
-
-    Ok(processed_changes)
+/// The oldest change of a project that is not done, unless this job tried it already: another
+/// server still runs that one, or the sweep takes it up later, and none may overtake it.
+async fn next_template_change(
+    pool: &PgPool,
+    project_id: Uuid,
+    had_its_turn: &HashSet<Uuid>,
+) -> Result<Option<Uuid>, HandlerError> {
+    let oldest: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "MonitorTemplateChange"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND "status" IN ('Pending', 'Queued', 'Running')
+           ORDER BY "createdAt" ASC, "_id" ASC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+    Ok(oldest.filter(|id| !had_its_turn.contains(id)))
 }
 
 pub(super) async fn execute_single_template_change(
@@ -655,7 +649,8 @@ async fn claim_template_change_row(
              AND "deletedAt" IS NULL
              AND (
                  "status" IN ('Pending', 'Queued')
-                 OR ("status" = 'Running' AND COALESCE("resumeCount", 0) > 0)
+                 OR ("status" = 'Running'
+                     AND (COALESCE("resumeCount", 0) > 0 OR "stopRequestedAt" IS NOT NULL))
              )
            RETURNING "projectId", "monitorTemplateId", "monitorTemplateName",
                      "settings", "monitorIds", "results", "progress",

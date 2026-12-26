@@ -12,7 +12,7 @@ use uuid::Uuid;
 /// The dashboard translates it by these words.
 pub const MONITOR_NOT_REACHED_STOPPED: &str = "The change was stopped.";
 
-/// Queues the job that runs the change, unless it waits or runs already.
+/// Queues the job that runs the change once it is its turn, unless it waits or runs already.
 pub async fn queue_template_change(
     queue: &PgJobQueue,
     project_id: &str,
