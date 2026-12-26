@@ -93,14 +93,24 @@ pub const METRICKIT_DIAGNOSTIC_NAME_ATTRIBUTE: &str = "name";
 /// How long a MetricKit hang lasted, in seconds (`METRICKIT_HANG_DURATION_ATTRIBUTE`).
 pub const METRICKIT_HANG_DURATION_ATTRIBUTE: &str = "metrickit.diagnostic.hang.hang_duration";
 
+/// A crash of a mobile app, as OpenTelemetry's Android SDK names it.
+pub const APP_CRASH_EVENT_NAME: &str = "app.crash";
+
+/// What Android ends an app for that does not answer.
+pub const DEVICE_ANR_EVENT_NAME: &str = "device.anr";
+
 /// The event names each fault is reported under, in every SDK OneUptime reads
 /// (`MOBILE_APP_FAULT_EVENT_NAMES`), in Node's order of the kinds.
 const MOBILE_APP_FAULT_EVENT_NAMES: &[(MobileAppFaultKind, &[&str])] = &[
     (
         MobileAppFaultKind::Crash,
-        &["app.crash", "device.crash", METRICKIT_CRASH_EVENT_NAME],
+        &[
+            APP_CRASH_EVENT_NAME,
+            "device.crash",
+            METRICKIT_CRASH_EVENT_NAME,
+        ],
     ),
-    (MobileAppFaultKind::Anr, &["device.anr"]),
+    (MobileAppFaultKind::Anr, &[DEVICE_ANR_EVENT_NAME]),
     (MobileAppFaultKind::Hang, &[METRICKIT_HANG_EVENT_NAME]),
 ];
 
