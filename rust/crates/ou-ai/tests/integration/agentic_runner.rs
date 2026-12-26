@@ -1156,6 +1156,29 @@ async fn structured_output_is_repaired_within_what_is_left() -> TestResult {
     Ok(())
 }
 
+/// A schema's pattern is a JavaScript regular expression, so it can say what may not come first.
+#[tokio::test]
+async fn an_answer_is_held_to_a_pattern_with_a_look_ahead() -> TestResult {
+    let mut request = step();
+    request.output_schema = Some(json!({
+        "type": "object",
+        "properties": { "name": { "type": "string", "pattern": "^(?!test-).+$" } }
+    }));
+    let (run, script) = runner(vec![
+        answer("{\"name\": \"test-orders\"}"),
+        answer("{\"name\": \"orders\"}"),
+    ]);
+    let result = run.run(&request).await?;
+    assert_eq!(result.error_message, None);
+    assert_eq!(result.structured_output, Some(json!({ "name": "orders" })));
+    let asked_again = last_message(&script.asked.lock()[1]);
+    assert!(
+        asked_again.contains("$.name: string does not match pattern /^(?!test-).+$/"),
+        "{asked_again}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn tokens_are_counted_as_node_counts_them() -> TestResult {
     // A cache read counts a tenth and a cache write one and a quarter, each rounded up.
