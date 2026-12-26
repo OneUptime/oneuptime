@@ -55,6 +55,7 @@ mod in_memory;
 mod list_entries;
 mod media_and_files;
 mod owed_entries;
+mod reach;
 mod read;
 mod round_writes;
 mod slug_and_errors;

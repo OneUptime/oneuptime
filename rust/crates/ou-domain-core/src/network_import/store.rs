@@ -83,25 +83,54 @@ pub async fn latest_of_scan(
     .transpose()
 }
 
-/// The project's imports that have not finished, the oldest first, `limit` at most: of scans,
-/// of anything else, or of both.
+/// Which imports of a project a list has, of those made of scans and of those made of anything
+/// else.
+#[derive(Debug, Clone)]
+pub struct ListedImports {
+    /// The scans whose imports it has; `None` for every scan.
+    pub of_scans: Option<Vec<Uuid>>,
+    /// Whether it has everybody's of the others.
+    pub of_others: bool,
+    /// Who sees the others that they started, whatever `of_others` says.
+    pub started_by: Option<Uuid>,
+}
+
+/// The scans that the project's unfinished imports are made of.
+pub async fn scans_being_imported(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT DISTINCT i."networkDeviceDiscoveryScanId" FROM "NetworkDeviceDiscoveryImport" i
+           WHERE i."projectId" = $1 AND i."status" IN ('Queued', 'Running')
+             AND i."deletedAt" IS NULL AND i."networkDeviceDiscoveryScanId" IS NOT NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Those of the project's imports in `listed` that have not finished, the oldest first, `limit`
+/// at most.
 pub async fn active_imports(
     pool: &PgPool,
     project_id: Uuid,
-    of_scans: bool,
-    of_others: bool,
+    listed: &ListedImports,
     limit: i64,
 ) -> Result<Vec<ImportRow>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT {IMPORT_COLUMNS} FROM "NetworkDeviceDiscoveryImport" i
            WHERE i."projectId" = $1 AND i."status" IN ('Queued', 'Running')
              AND i."deletedAt" IS NULL
-             AND CASE WHEN i."networkDeviceDiscoveryScanId" IS NULL THEN $3 ELSE $2 END
-           ORDER BY i."createdAt" ASC, i."_id" ASC LIMIT $4"#
+             AND CASE WHEN i."networkDeviceDiscoveryScanId" IS NULL
+               THEN $3 OR i."createdByUserId" = $4
+               ELSE $2::uuid[] IS NULL OR i."networkDeviceDiscoveryScanId" = ANY($2) END
+           ORDER BY i."createdAt" ASC, i."_id" ASC LIMIT $5"#
     )))
     .bind(project_id)
-    .bind(of_scans)
-    .bind(of_others)
+    .bind(listed.of_scans.as_deref())
+    .bind(listed.of_others)
+    .bind(listed.started_by)
     .bind(limit)
     .fetch_all(pool)
     .await?

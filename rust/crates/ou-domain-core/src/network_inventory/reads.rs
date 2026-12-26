@@ -14,6 +14,7 @@ use serde_json::{json, Map, Number, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// The most records one read takes (`LIMIT_PER_PROJECT`).
 pub(super) const LIMIT_PER_PROJECT: u32 = 10_000;
@@ -95,6 +96,25 @@ impl ProjectReads {
         find.skip = u64::try_from(rows.skip).unwrap_or(u64::MAX);
         find.limit = rows.limit;
         Ok(self.service.find_with(table, find).await?.rows)
+    }
+
+    /// The ids of the records of `table` that the caller reads; `None` for every one the project
+    /// has.
+    pub(super) async fn ids(&self, table: &str) -> Result<Option<Vec<Uuid>>, DomainError> {
+        Ok(self
+            .service
+            .ids_read(table_called(table)?, &self.props)
+            .await?)
+    }
+
+    /// Those of `ids` that the caller reads in `table`.
+    pub(super) async fn ids_among(
+        &self,
+        table: &str,
+        ids: &[Uuid],
+    ) -> Result<Vec<Uuid>, DomainError> {
+        let table = table_called(table)?;
+        Ok(self.service.ids_read_among(table, ids, &self.props).await?)
     }
 
     /// How many records `query` asks for there are: all of them, not a page.

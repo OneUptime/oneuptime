@@ -110,19 +110,34 @@ pub(super) fn server_for(
     build_router(Arc::new(state))
 }
 
+/// What the person of `token` is answered to `body`, posted to `route`.
 pub(super) async fn ask(
     app: &Router,
     token: &str,
     route: &str,
     body: &Value,
 ) -> TestResult<(u16, Value)> {
+    send(app, token, (Method::POST, route), body.to_string()).await
+}
+
+/// What `route` shows the person of `token`.
+pub(super) async fn read(app: &Router, token: &str, route: &str) -> TestResult<(u16, Value)> {
+    send(app, token, (Method::GET, route), String::new()).await
+}
+
+async fn send(
+    app: &Router,
+    token: &str,
+    (method, route): (Method, &str),
+    body: String,
+) -> TestResult<(u16, Value)> {
     let request = Request::builder()
-        .method(Method::POST)
+        .method(method)
         .uri(format!("/api{route}"))
         .header("cookie", format!("user-token={token}"))
         .header(HEADER_PROJECT_ID, PROJECT)
         .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))?;
+        .body(Body::from(body))?;
     let response = app.clone().oneshot(request).await?;
     let status = response.status().as_u16();
     let bytes = response.into_body().collect().await?.to_bytes();

@@ -10,7 +10,9 @@ use chrono::Utc;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PermissionRefreshRelay, PgService};
-use ou_domain_core::monitors_probes::DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE;
+use ou_domain_core::monitors_probes::{
+    AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE, DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE,
+};
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_import::auto_import::AutoImporter;
 use ou_domain_core::network_import::rule_monitors::RuleMonitors;
@@ -325,9 +327,8 @@ impl Acme {
         .await?)
     }
 
-    /// Somebody who may edit the rules, and who works with the monitors and templates that carry
-    /// their label: the monitor of the device at `address`, and "Device Health".
-    async fn somebody_for_the_monitor_of(&self, address: &str) -> TestResult<Person> {
+    /// A label of the project, which "Device Health" carries.
+    async fn label_of_device_health(&self) -> TestResult<Uuid> {
         let label = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
@@ -337,6 +338,38 @@ impl Acme {
         .bind(self.scene.project)
         .execute(&self.scene.pool)
         .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplateLabel" ("monitorTemplateId", "labelId") VALUES ($1, $2)"#,
+        )
+        .bind(self.device_health)
+        .bind(label)
+        .execute(&self.scene.pool)
+        .await?;
+        Ok(label)
+    }
+
+    /// A team that holds `permission` for what carries `label`.
+    async fn team_for(&self, label: Uuid, permission: &str) -> TestResult<Uuid> {
+        let team = self.scene.team(permission).await?;
+        sqlx::query(
+            r#"WITH "held" AS (
+                   UPDATE "TeamPermission" SET "scope" = 'Labels' WHERE "teamId" = $1
+                   RETURNING "_id"
+               )
+               INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId")
+               SELECT "_id", $2 FROM "held""#,
+        )
+        .bind(team)
+        .bind(label)
+        .execute(&self.scene.pool)
+        .await?;
+        Ok(team)
+    }
+
+    /// Somebody who may edit the rules, and who works with the monitors and templates that carry
+    /// their label: the monitor of the device at `address`, and "Device Health".
+    async fn somebody_for_the_monitor_of(&self, address: &str) -> TestResult<Person> {
+        let label = self.label_of_device_health().await?;
         let labelled = sqlx::query(
             r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId")
                SELECT m."_id", $1 FROM "Monitor" m
@@ -348,13 +381,6 @@ impl Acme {
         .execute(&self.scene.pool)
         .await?;
         assert_eq!(labelled.rows_affected(), 1);
-        sqlx::query(
-            r#"INSERT INTO "MonitorTemplateLabel" ("monitorTemplateId", "labelId") VALUES ($1, $2)"#,
-        )
-        .bind(self.device_health)
-        .bind(label)
-        .execute(&self.scene.pool)
-        .await?;
 
         let mut teams = Vec::new();
         for held in [
@@ -369,20 +395,7 @@ impl Acme {
             "EditProjectMonitor",
             "DeleteMonitorTemplate",
         ] {
-            let team = self.scene.team(held).await?;
-            sqlx::query(
-                r#"WITH "held" AS (
-                       UPDATE "TeamPermission" SET "scope" = 'Labels' WHERE "teamId" = $1
-                       RETURNING "_id"
-                   )
-                   INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId")
-                   SELECT "_id", $2 FROM "held""#,
-            )
-            .bind(team)
-            .bind(label)
-            .execute(&self.scene.pool)
-            .await?;
-            teams.push(team);
+            teams.push(self.team_for(label, held).await?);
         }
         Ok(self.scene.person(false, &teams).await?.0)
     }
@@ -573,6 +586,39 @@ async fn a_move_takes_along_the_monitors_of_the_rule_s_own_devices_alone() -> Te
         said_of_the_rule(&change),
         json!({ "isAutoImportRulePointed": true })
     );
+    Ok(())
+}
+
+/// A rule is read by its template: a role limited to a label asks about those of the templates
+/// that carry it.
+#[tokio::test]
+async fn the_monitors_of_a_rule_are_told_to_who_reads_the_rule() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    let doors = acme
+        .rule("Doors", "10.0.3.0/24", Some(acme.camera_health))
+        .await?;
+    let label = acme.label_of_device_health().await?;
+    let rules = acme.team_for(label, "ReadNetworkDeviceAutoImportRule");
+    let teams = [rules.await?, acme.scene.team("ReadProjectMonitor").await?];
+    let (somebody, _) = acme.scene.person(false, &teams).await?;
+    for (who, rule, is_read) in [
+        (&acme.owner, acme.cameras, true),
+        (&acme.owner, doors, true),
+        (&somebody, acme.cameras, true),
+        (&somebody, doors, false),
+    ] {
+        let uri = format!("/api/monitor-template-change/auto-import-rule/{rule}/monitors");
+        let (status, form) = acme.scene.ask(who, Method::GET, &uri, None).await?;
+        let (expected, count, message) = if is_read {
+            (StatusCode::OK, json!(0), Value::Null)
+        } else {
+            let refusal = json!(AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE);
+            (StatusCode::BAD_REQUEST, Value::Null, refusal)
+        };
+        assert_eq!(status, expected, "{form}");
+        assert_eq!((&form["count"], &form["message"]), (&count, &message));
+    }
     Ok(())
 }
 

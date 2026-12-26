@@ -372,6 +372,16 @@ fn sign_in(
     id: Uuid,
     permissions: &[&str],
 ) -> Result<Person, AnyError> {
+    let permissions = permissions.iter().copied().map(UserPermission::allow);
+    sign_in_holding(resolver, project_id, id, permissions.collect())
+}
+
+fn sign_in_holding(
+    resolver: &InMemoryAuthResolver,
+    project_id: Uuid,
+    id: Uuid,
+    permissions: Vec<UserPermission>,
+) -> Result<Person, AnyError> {
     resolver.set_user_global_permissions(
         id.to_string(),
         UserGlobalAccessPermission {
@@ -384,11 +394,7 @@ fn sign_in(
         project_id.to_string(),
         UserTenantAccessPermission {
             is_sso_sign_in_awaited: false,
-            permissions: permissions
-                .iter()
-                .copied()
-                .map(UserPermission::allow)
-                .collect(),
+            permissions,
         },
         Vec::new(),
     );
@@ -2108,6 +2114,98 @@ async fn a_schedule_preview_says_what_it_stops_and_what_it_leaves() -> TestResul
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(message_of(&bad), "Name the schedule as its id.");
     assert!(w.fake.aws_actions().is_empty());
+    Ok(())
+}
+
+/// A role that is limited to a label works with the savings of the cloud resources that carry it,
+/// and a schedule shows it those resources: one over the whole project works with each.
+#[tokio::test]
+async fn a_role_limited_to_a_label_works_with_the_savings_it_reads() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let tags = json!({"Schedule": "office-hours", "env": "dev"});
+    let mut savings = Vec::new();
+    for (name, instance) in [
+        ("web-api", INSTANCE),
+        ("billing-api", "i-0aaaaaaaaaaaaaaa2"),
+    ] {
+        let resource = w.instance(name, instance, tags.clone()).await?;
+        let saving = w.saving(Some(resource), instance, "idle", "Stop", None, None, 10.0);
+        savings.push(saving.await?);
+    }
+    let label = Uuid::new_v4();
+    sqlx::query(
+        r#"WITH "label" AS (
+               INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+               VALUES ($1, 1, $2, 'Web', 'web', '#3b82f6') RETURNING "_id"
+           )
+           INSERT INTO "CloudResourceLabel" ("cloudResourceId", "labelId")
+           SELECT r."_id", l."_id" FROM "CloudResource" r, "label" l WHERE r."name" = 'web-api'"#,
+    )
+    .bind(label)
+    .bind(w.project_id)
+    .execute(&w.pool)
+    .await?;
+    let somebody = Uuid::new_v4();
+    add_user(&w.pool, somebody, "Pat Person").await?;
+    let holds = ["ReadCloudResource", "EditCloudResource"]
+        .map(|it| UserPermission::allow(it).with_labels([label.to_string()]));
+    let somebody = sign_in_holding(&w.resolver, w.project_id, somebody, holds.to_vec())?;
+
+    let not_found =
+        "This saving was not found: the recommender may no longer make it. Refresh the page.";
+    for (who, saving, is_read) in [
+        (&somebody, savings[0], true),
+        (&somebody, savings[1], false),
+        (&w.member, savings[1], true),
+    ] {
+        let body = json!({ "cloudCostRecommendationId": saving.to_string() });
+        for (action, answered) in [
+            ("offer", (StatusCode::OK, "")),
+            (
+                "fix-in-code",
+                (StatusCode::BAD_REQUEST, PULL_REQUEST_NOT_SERVED_MESSAGE),
+            ),
+            ("apply", (StatusCode::OK, "")),
+        ] {
+            let path = format!("/api/cloud-savings/{action}");
+            let (status, answer) = w.post(who, &path, body.clone()).await?;
+            let expected = if is_read {
+                answered
+            } else {
+                (StatusCode::NOT_FOUND, not_found)
+            };
+            assert_eq!(
+                (status, message_of(&answer).as_str()),
+                expected,
+                "{action}: {answer}"
+            );
+        }
+    }
+    assert_eq!(w.changes().await?, 2);
+
+    let schedule: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "CloudOffHoursSchedule" ("version", "projectId", "name", "isEnabled",
+               "tagKey", "tagValue", "timezone", "workingDays", "startTime", "stopTime")
+           VALUES (1, $1, 'Office hours', TRUE, 'Schedule', 'office-hours', 'UTC',
+                   '[1,2,3,4,5]'::jsonb, '08:00', '19:00')
+           RETURNING "_id""#,
+    )
+    .bind(w.project_id)
+    .fetch_one(&w.pool)
+    .await?;
+    let path = format!("/api/cloud-savings/schedule/{schedule}/preview");
+    for (who, names) in [
+        (&somebody, vec!["web-api"]),
+        (&w.member, vec!["billing-api", "web-api"]),
+    ] {
+        let (status, preview) = w.post(who, &path, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        let resources = preview["resources"].as_array().into_iter().flatten();
+        let mut shown: Vec<&str> = resources.filter_map(|it| it["name"].as_str()).collect();
+        shown.sort_unstable();
+        assert_eq!(shown, names);
+    }
     Ok(())
 }
 
