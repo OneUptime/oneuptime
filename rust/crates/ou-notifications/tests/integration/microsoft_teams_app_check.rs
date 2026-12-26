@@ -270,8 +270,10 @@ async fn a_check_that_gets_no_answer_says_so_and_keeps_the_bot_s_refusal() -> Te
     check_microsoft_teams_app(&pool, &app, Some(&closed), || now).await?;
 
     let entry = stored(&pool).await?;
-    let problem = entry["checkProblem"].as_str().unwrap_or_default();
-    assert!(!problem.is_empty(), "the check says why it could not ask");
+    assert_eq!(
+        entry["checkProblem"],
+        json!("Microsoft Entra ID could not be reached: the connection was refused.")
+    );
     assert_eq!(entry["lastCheckedAt"], json!(iso(now)));
     assert_eq!(
         entry["lastSignedInAt"],

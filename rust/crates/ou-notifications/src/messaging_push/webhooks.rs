@@ -1,4 +1,5 @@
 use super::*;
+use crate::no_answer::WhyNoAnswer;
 use ou_runtime::job_places::WaitsOutside;
 use rustls::CertificateError as Problem;
 
@@ -333,9 +334,10 @@ pub async fn send_unified_push(
     let builder = trusting_process_roots(Client::builder())
         .redirect(redirect::Policy::none())
         .timeout(Duration::from_secs(15));
+    let who = "The UnifiedPush server";
     let client = pinned_client(builder, &validated, resolved_ips)
         .build()
-        .map_err(transport_error)?;
+        .map_err(|error| not_answered(who, error))?;
     let request = || {
         client
             .post(validated.clone())
@@ -345,7 +347,7 @@ pub async fn send_unified_push(
             .header("urgency", urgency)
             .body(ciphertext.clone())
     };
-    push_to_endpoint("UnifiedPush", request).await
+    push_to_endpoint("UnifiedPush", who, request).await
 }
 
 // ============================================================================
@@ -371,6 +373,8 @@ pub struct SignedWebhookDelivery {
 
 /// User-Agent of every outgoing webhook (Node `WebhookService.ts`).
 pub const WEBHOOK_USER_AGENT: &str = "OneUptime-Webhook/1.0";
+/// What a message calls the server a webhook goes to.
+const WEBHOOK_ENDPOINT: &str = "Webhook endpoint";
 /// Longest webhook body sent, in characters (UTF-16 code units, as Node's `.length`).
 pub const MAX_WEBHOOK_BODY_LENGTH: usize = 200_000;
 /// Most of a webhook answer's body read, in bytes (`WEBHOOK_MAX_RESPONSE_BYTES`, 1 MiB).
@@ -647,13 +651,23 @@ pub enum CertificateRefusal {
 }
 
 /// A webhook sent with its receiver's certificate checked as asked: what became of it, and why
-/// the certificate was refused, when it was.
+/// the receiver gave no answer, when it gave none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedWebhookDelivery {
     /// What became of it.
     pub delivery: SignedWebhookDelivery,
+    /// Why the receiver did not answer the last time it was asked.
+    pub no_answer: Option<WhyNoAnswer>,
+}
+
+impl CheckedWebhookDelivery {
     /// Why the receiver's certificate was refused, when that is why it was not sent.
-    pub certificate_refusal: Option<CertificateRefusal>,
+    pub fn certificate_refusal(&self) -> Option<&CertificateRefusal> {
+        match &self.no_answer {
+            Some(WhyNoAnswer::Certificate(refusal)) => Some(refusal),
+            _ => None,
+        }
+    }
 }
 
 /// Why `error` refused the receiver's certificate, when it did: the TLS error somewhere in its
@@ -779,7 +793,7 @@ pub async fn send_signed_webhook_checked(
     // Never a client that is not pinned: a build failure fails the send.
     let client = pinned_client(builder, &validated, resolved_ips)
         .build()
-        .map_err(transport_error)?;
+        .map_err(|error| not_answered(WEBHOOK_ENDPOINT, error))?;
 
     let mut delivery = SignedWebhookDelivery {
         delivered: false,
@@ -788,7 +802,7 @@ pub async fn send_signed_webhook_checked(
         error: None,
         response_body: None,
     };
-    let mut certificate_refusal = None;
+    let mut unanswered;
     loop {
         delivery.attempts += 1;
         let retry_after = match client
@@ -811,9 +825,10 @@ pub async fn send_signed_webhook_checked(
                     delivery.error = None;
                     return Ok(CheckedWebhookDelivery {
                         delivery,
-                        certificate_refusal: None,
+                        no_answer: None,
                     });
                 }
+                unanswered = None;
                 delivery.error = Some(format!("HTTP {code}"));
                 if !is_retryable_webhook_status(code) {
                     break;
@@ -823,9 +838,9 @@ pub async fn send_signed_webhook_checked(
             Err(err) => {
                 delivery.status_code = None;
                 delivery.response_body = None;
-                delivery.error = Some(err.to_string());
-                certificate_refusal = certificate_refusal_of(&err);
-                if !err.is_connect() || certificate_refusal.is_some() {
+                let is_asked_again = err.is_connect() && certificate_refusal_of(&err).is_none();
+                unanswered = Some(err);
+                if !is_asked_again {
                     break;
                 }
                 None
@@ -836,8 +851,13 @@ pub async fn send_signed_webhook_checked(
         };
         tokio::time::sleep(retry_after.unwrap_or(backoff)).await;
     }
+    let no_answer = unanswered.as_ref().map(WhyNoAnswer::of);
+    if let Some(error) = unanswered {
+        let why = not_reached(WEBHOOK_ENDPOINT, error);
+        delivery.error = Some(tried(&why, delivery.attempts));
+    }
     Ok(CheckedWebhookDelivery {
         delivery,
-        certificate_refusal,
+        no_answer,
     })
 }

@@ -544,7 +544,7 @@ pub fn describe_slack_error(error: &SlackError) -> String {
                 None => describe_slack_refusal("no_answer"),
             }
         }
-        SlackError::Transport(_) => describe_slack_refusal("no_answer"),
+        SlackError::Transport(why) => why.clone(),
         SlackError::Validation(_) => error.to_string(),
     }
 }
@@ -652,9 +652,7 @@ pub fn describe_teams_error(error: &TeamsError) -> String {
             code.as_deref().unwrap_or_default(),
             &microsoft_message(message),
         ),
-        TeamsError::Transport(_) => {
-            describe_microsoft_teams_refusal(None, "REQUEST_SEND_ERROR", "")
-        }
+        TeamsError::Transport(why) | TeamsError::SignInNotReached(why) => why.clone(),
         TeamsError::TokenExchange(said) | TeamsError::SignInNotAnswered(said) => {
             let code = aadsts_code_in(said);
             let code = code.as_deref().unwrap_or("REQUEST_SEND_ERROR");
@@ -847,14 +845,21 @@ mod tests {
             describe_microsoft_teams_refusal(Some(400), "BadRequest", "Channel name is not valid"),
             "Microsoft Teams refused the request: Channel name is not valid. Microsoft Teams said: 400 BadRequest."
         );
-        let sign_in = |said: &str| describe_teams_error(&TeamsError::TokenExchange(said.into()));
+        let sign_in =
+            |said: &str| describe_teams_error(&TeamsError::SignInNotAnswered(said.into()));
         assert_eq!(
             sign_in("HTTP 401: AADSTS7000222: The secret of app 'made-up-app' is expired."),
             "Microsoft Teams refused the request. If it keeps happening, report it to support with Microsoft Teams' answer. Microsoft Teams said: AADSTS7000222."
         );
         assert_eq!(
-            sign_in("error sending request for url (https://sign-in.example.com/tenant-1)"),
+            sign_in("HTTP 503: the made-up answer of a proxy"),
             "Microsoft Teams could not answer just now. Try again in a few minutes. Microsoft Teams said: REQUEST_SEND_ERROR."
+        );
+        // Nobody answered: that is said, and not that Microsoft did.
+        let why = "Microsoft Entra ID could not be reached: its host name was not found.";
+        assert_eq!(
+            describe_teams_error(&TeamsError::SignInNotReached(why.to_owned())),
+            why
         );
     }
 

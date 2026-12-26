@@ -13,10 +13,12 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_http_kit::SsrfPolicy;
+use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use url::Url;
 use uuid::Uuid;
 
 use crate::another_try::AnotherTry;
@@ -30,6 +32,7 @@ use crate::sending_health::{
     ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
 };
 use crate::smtp_egress::SystemResolver;
+use crate::webhook_address::{mask_webhook_address_in, WEBHOOK_ADDRESS_MASK};
 use crate::webhook_target::allowed_webhook_target;
 
 /// Default OneUptime push relay send URL used by self-hosted servers when
@@ -509,14 +512,14 @@ impl SinglePushDispatchResult {
         Self {
             server_failure: Some(ServerSendingFailureScope::Server),
             another_try,
-            ..Self::refused(provider_label, clip_text(why, 500))
+            ..Self::refused(provider_label, why.to_owned())
         }
     }
 
     /// The push did not go to a browser: the server's keys for it could not be read.
     pub fn without_browser_keys(error: &MessagingError) -> Self {
         let why = format!("Could not read this server's keys for browser push: {error}");
-        Self::failed("Web Push", &why, error.another_try())
+        Self::failed("Web Push", &clip_text(&why, 500), error.another_try())
     }
 
     /// The device takes no more pushes at this address.
@@ -607,10 +610,61 @@ pub struct DevicePushMessage<'a> {
     pub require_interaction: bool,
 }
 
-/// Sends a push notification to one registered device, selecting Browser Web Push
-/// (RFC 8291 + VAPID), UnifiedPush (RFC 8291), or Expo Push (direct or OneUptime Relay)
-/// according to `UserPush.deviceType` (`#14453` Findings 1, 2, 3).
+/// The shortest part of a device's address that is taken for the secret in it.
+const SHORTEST_ADDRESS_SECRET: usize = 12;
+
+/// `text` without the address that pushes to the browser or the UnifiedPush phone with this
+/// `device_token` go to, which is its owner's secret: an error can quote the whole of it, and a
+/// push service the long part that stands for the device.
+fn without_device_address(text: &str, device_token: &str) -> String {
+    let subscription: Value = serde_json::from_str(device_token.trim()).unwrap_or(Value::Null);
+    let address = subscription.get("endpoint").and_then(Value::as_str);
+    let address = address.unwrap_or_default();
+    let mut said = mask_webhook_address_in(text, address);
+    let Ok(url) = Url::parse(address.trim()) else {
+        return said;
+    };
+    let in_query = url.query().unwrap_or_default().split(['&', '=']);
+    for part in url.path().split('/').chain(in_query) {
+        let is_a_word = part.bytes().all(|byte| byte.is_ascii_lowercase());
+        if part.len() >= SHORTEST_ADDRESS_SECRET && !is_a_word {
+            let decoded = percent_decode_str(part).decode_utf8_lossy();
+            said = said
+                .replace(part, WEBHOOK_ADDRESS_MASK)
+                .replace(decoded.as_ref(), WEBHOOK_ADDRESS_MASK);
+        }
+    }
+    said
+}
+
+/// Sends a push notification to one registered device, and says what became of it. The message
+/// never has the address of the device: it is kept in logs that a whole project reads.
 pub async fn send_push_to_device(
+    msg: &DevicePushMessage<'_>,
+    expo_client: &ExpoPushClient,
+    vapid_keys: Option<&VapidKeyPair>,
+    vapid_subject: &str,
+    enforce_web_push_allowlist: bool,
+    unified_push_ssrf_policy: &SsrfPolicy,
+) -> SinglePushDispatchResult {
+    let mut result = send_through_its_service(
+        msg,
+        expo_client,
+        vapid_keys,
+        vapid_subject,
+        enforce_web_push_allowlist,
+        unified_push_ssrf_policy,
+    )
+    .await;
+    let said = without_device_address(&result.status_message, msg.device_token);
+    result.status_message = clip_text(&said, 500);
+    result
+}
+
+/// Sends a push through what its device receives them by: Browser Web Push (RFC 8291 + VAPID),
+/// UnifiedPush (RFC 8291), or Expo Push (direct or OneUptime Relay), according to
+/// `UserPush.deviceType` (`#14453` Findings 1, 2, 3).
+async fn send_through_its_service(
     msg: &DevicePushMessage<'_>,
     expo_client: &ExpoPushClient,
     vapid_keys: Option<&VapidKeyPair>,
@@ -629,10 +683,10 @@ pub async fn send_push_to_device(
             };
             let sub: BrowserPushSubscription = match serde_json::from_str(msg.device_token.trim()) {
                 Ok(s) => s,
-                Err(err) => {
+                Err(_) => {
                     return SinglePushDispatchResult::refused(
                         "Web Push",
-                        format!("Invalid browser push subscription: {err}"),
+                        "This browser's push subscription cannot be read. Register the browser again to receive notifications.".to_owned(),
                     );
                 }
             };
