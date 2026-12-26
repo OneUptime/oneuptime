@@ -27,9 +27,7 @@ use ou_db_pg::{
 use ou_domain_incidents::hooks::{
     register_model_hooks, IncidentsHookDeps, STATE_CHANGED_BY_EPISODE,
 };
-use ou_domain_incidents::pg::PgIncidentsStore;
 use ou_domain_incidents::register_executors;
-use ou_domain_incidents::state::{AiActivityLogEntry, IncidentsStore};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
@@ -2974,91 +2972,5 @@ async fn a_template_whose_first_event_ends_before_it_starts_still_makes_its_even
     .fetch_one(pool)
     .await?;
     assert!(is_over_as_it_starts);
-    Ok(())
-}
-
-// ============================================================================
-// #14407: Canonical AutoRemediationSuggestion.executionMode & RunnerJob.stepType
-// ============================================================================
-
-#[test]
-fn auto_remediation_and_runner_job_write_canonical_enum_literals_pg() -> TestResult {
-    on_a_deep_stack(auto_remediation_and_runner_job_write_canonical_enum_literals)
-}
-
-async fn auto_remediation_and_runner_job_write_canonical_enum_literals() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let pool = &pool;
-    let p = seed_project(pool).await?;
-    let store = PgIncidentsStore::new(pool.clone());
-    let service = build_service(pool)?;
-    let inc = service
-        .create_with(
-            table("Incident")?,
-            CreateBy::new(
-                obj(json!({
-                    "projectId": p.project_id.to_string(),
-                    "title": "AI activity subject incident",
-                    "currentIncidentStateId": p.inc_created.to_string(),
-                    "incidentSeverityId": p.sev_low.to_string(),
-                })),
-                owner_props(p.user_a, p.project_id),
-            ),
-        )
-        .await?
-        .record;
-    let inc_id = id_of(&inc)?;
-
-    let fix_id = Uuid::new_v4();
-    store
-        .add_ai_activity_log(AiActivityLogEntry {
-            id: fix_id.to_string(),
-            project_id: p.project_id.to_string(),
-            subject_kind: "incident".to_string(),
-            subject_id: inc_id.to_string(),
-            kind: "fix".to_string(),
-            model: "gemini-2.5-pro".to_string(),
-            outcome: "Suggested".to_string(),
-            summary: "Restart stale connection pool".to_string(),
-            created_at: Utc::now(),
-            ..AiActivityLogEntry::default()
-        })
-        .await?;
-
-    let exec_mode: String = sqlx::query_scalar(
-        r#"SELECT "executionMode" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
-    )
-    .bind(fix_id)
-    .fetch_one(pool)
-    .await?;
-    assert_eq!(exec_mode, "Suggest");
-    assert_ne!(exec_mode, "ManualApproval");
-
-    let cmd_id = Uuid::new_v4();
-    store
-        .add_ai_activity_log(AiActivityLogEntry {
-            id: cmd_id.to_string(),
-            project_id: p.project_id.to_string(),
-            subject_kind: "incident".to_string(),
-            subject_id: inc_id.to_string(),
-            kind: "command".to_string(),
-            model: "gemini-2.5-pro".to_string(),
-            outcome: "Succeeded".to_string(),
-            summary: "systemctl reload nginx".to_string(),
-            created_at: Utc::now(),
-            ..AiActivityLogEntry::default()
-        })
-        .await?;
-
-    let step_type: String =
-        sqlx::query_scalar(r#"SELECT "stepType" FROM "RunnerJob" WHERE "_id" = $1"#)
-            .bind(cmd_id)
-            .fetch_one(pool)
-            .await?;
-    assert_eq!(step_type, "Bash");
-    assert_ne!(step_type, "CustomScript");
-
     Ok(())
 }

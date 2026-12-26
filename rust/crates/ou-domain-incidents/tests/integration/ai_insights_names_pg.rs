@@ -1,6 +1,6 @@
 //! AI Insights and AI Results, asked over HTTP on PostgreSQL by people who may read some of the
-//! project's records and not others. A monitor, a service, a finding, a held page or a pull
-//! request is told to those alone who may read it where it is listed itself.
+//! project's records and not others. A monitor, a service, a held page or a pull request is told
+//! to those alone who may read it where it is listed itself.
 
 use crate::ai_outcomes_pg::{ago, ids_of, world_with, TestResult, World, CANNOT_READ};
 use crate::on_call_world::run_sql;
@@ -15,13 +15,6 @@ use uuid::Uuid;
 
 /// The kinds of record whose AI Insights there are, as their addresses name them.
 const KINDS: [&str; 2] = ["incident", "alert"];
-
-/// The findings of AI Insights that are open: their titles and states, the newest first.
-const OPEN_FINDINGS: [(&str, &str); 3] = [
-    ("Nobody's logs got louder", "FixOpened"),
-    ("Checkout got slower", "Detected"),
-    ("Payroll got slower", "ActionRequired"),
-];
 
 /// A monitor and a service of the project.
 struct Watched {
@@ -54,7 +47,8 @@ async fn watched(w: &World, name: &str, label: Option<Uuid>) -> TestResult<Watch
     Ok(Watched { monitor, service })
 }
 
-/// Three incidents and three alerts titled `title`, each about `watched`.
+/// Three incidents and three alerts titled `title`, each about `watched`. OneUptime AI
+/// investigated one of each.
 async fn raise(w: &World, title: &str, watched: &Watched) -> TestResult {
     let Watched { monitor, service } = watched;
     let (project, at) = (w.project, ago(Duration::days(2)));
@@ -64,7 +58,7 @@ async fn raise(w: &World, title: &str, watched: &Watched) -> TestResult {
            INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
            VALUES ('{project}', 1, '{project}', 'High', 'high', '#000000', 1) ON CONFLICT DO NOTHING;"#
     );
-    for _ in 0..3 {
+    for place in 0..3 {
         let (incident, alert) = (w.incident(title, None).await?, Uuid::new_v4());
         sql.push_str(&format!(
             r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ('{incident}', '{monitor}');
@@ -74,6 +68,22 @@ async fn raise(w: &World, title: &str, watched: &Watched) -> TestResult {
                VALUES ('{alert}', 1, '{project}', '{title}', '{project}', '{project}', '{monitor}', '{at}');
                INSERT INTO "AlertService" ("alertId", "serviceId") VALUES ('{alert}', '{service}');"#
         ));
+        if place > 0 {
+            continue;
+        }
+        for (about, id) in [
+            ("triggeredByIncidentId", incident),
+            ("triggeredByAlertId", alert),
+        ] {
+            let investigation = json!({
+                "runType": "Investigation",
+                "status": "Completed",
+                "analysisTldr": "Too many requests",
+                (about): id,
+                "createdAt": at.to_rfc3339(),
+            });
+            w.keep("AIRun", investigation).await?;
+        }
     }
     run_sql(&w.pool, sql).await
 }
@@ -173,9 +183,8 @@ fn those_about(insights: &Value, problem: &Value) -> usize {
         .count()
 }
 
-/// A role limited to what its holder owns is named their own monitors and services, and told the
-/// open findings that AI Insights lists for them: those about a service of theirs, and those about
-/// no service. Whoever may read no finding is told of none.
+/// A role limited to what its holder owns is named their own monitors and services. An open
+/// finding is about no incident and no alert: these pages list none, to nobody.
 #[tokio::test]
 async fn a_role_limited_to_what_its_holder_owns_is_told_of_that() -> TestResult {
     let (_database, w) = ou_testkit::or_skip!(world_with(PgHookRegistry::new()).await?);
@@ -186,40 +195,34 @@ async fn a_role_limited_to_what_its_holder_owns_is_told_of_that() -> TestResult 
     let ada = Uuid::new_v4();
     let reads_all = ["ReadProjectIncident", "ReadAlert"].map(UserPermission::allow);
     let mut permissions = reads_all.to_vec();
-    let responder = w.person(permissions.clone()).await?;
     permissions.push(UserPermission::allow("ProjectMember").with_scope(PermissionScope::Owned));
     let owns_checkout = w.person_with_id(ada, permissions).await?;
     let owner = w.owner().await?;
 
     let project = w.project;
-    let mut sql = format!(
+    let owned = format!(
         r#"INSERT INTO "MonitorOwnerUser" ("version", "projectId", "userId", "monitorId")
            VALUES (1, '{project}', '{ada}', '{}');
            INSERT INTO "ServiceOwnerUser" ("version", "projectId", "userId", "serviceId")
            VALUES (1, '{project}', '{ada}', '{}');"#,
         checkout.monitor, checkout.service,
     );
-    let services = [None, Some(checkout.service), Some(payroll.service)];
-    let closed = ("Checkout is as fast as before", "Resolved");
-    let findings = OPEN_FINDINGS
-        .into_iter()
-        .zip(services)
-        .chain([(closed, Some(checkout.service))]);
-    for (hours, ((title, status), service)) in (1..).zip(findings) {
-        let (id, seen) = (Uuid::new_v4(), ago(Duration::hours(hours)));
-        let title = title.replace('\'', "''");
-        let service = service.map_or_else(|| "NULL".to_string(), |id| format!("'{id}'"));
-        sql.push_str(&format!(
-            r#"INSERT INTO "AIInsight" ("_id", "version", "projectId", "fingerprint", "title",
-                   "detailMarkdown", "insightType", "severity", "status", "occurrenceCount",
-                   "firstSeenAt", "lastSeenAt", "telemetryServiceId")
-               VALUES ('{id}', 1, '{project}', '{id}', '{title}', 'p99 rose', 'LatencyRegression',
-                   'High', '{status}', 4, '{seen}', '{seen}', {service});"#
-        ));
-    }
-    run_sql(&w.pool, sql).await?;
+    run_sql(&w.pool, owned).await?;
+    let seen = ago(Duration::hours(1)).to_rfc3339();
+    let finding = json!({
+        "fingerprint": "checkout-got-slower",
+        "title": "Checkout got slower",
+        "detailMarkdown": "p99 rose",
+        "insightType": "LatencyRegression",
+        "severity": "High",
+        "status": "Detected",
+        "occurrenceCount": 4,
+        "firstSeenAt": seen,
+        "lastSeenAt": seen,
+        "telemetryServiceId": checkout.service,
+    });
+    w.keep("AIInsight", finding).await?;
 
-    let every = OPEN_FINDINGS.map(|(title, _)| title);
     for kind in KINDS {
         let told = insights(&w, kind, &owns_checkout).await?;
         assert_eq!(
@@ -232,17 +235,11 @@ async fn a_role_limited_to_what_its_holder_owns_is_told_of_that() -> TestResult 
             ["Checkout service"],
             "{told}"
         );
-        let findings = &told["preventiveInsights"];
-        assert_eq!(each(findings, "title"), every[..2], "{told}");
-        assert_eq!(findings[1]["status"], "Detected", "{told}");
-        assert_eq!(findings[1]["severity"], "High", "{told}");
-        assert_eq!(findings[1]["occurrenceCount"], 4, "{told}");
         assert!(!told.to_string().contains("Payroll"), "{told}");
-
-        let told = insights(&w, kind, &owner).await?;
-        assert_eq!(each(&told["preventiveInsights"], "title"), every, "{told}");
-        let told = insights(&w, kind, &responder).await?;
-        assert_eq!(told["preventiveInsights"], json!([]), "{told}");
+        for reader in [&owns_checkout, &owner] {
+            let told = insights(&w, kind, reader).await?;
+            assert_eq!(told["preventiveInsights"], json!([]), "{told}");
+        }
     }
     Ok(())
 }
