@@ -30,6 +30,7 @@ ou-config.workspace = true
 ou-http-kit = { workspace = true, features = ["openssl"] }
 # What a caller hears while OneUptime does not answer, in the call's language.
 ou-i18n.workspace = true
+ou-runtime.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rustls.workspace = true

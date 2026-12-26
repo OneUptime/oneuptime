@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ou_config::EnvSource;
+use ou_runtime::printing::print;
+use ou_runtime::LogStream;
 
 use crate::inbound::{SipInboundServer, SipInboundServerConfig, SipInboundTransportMode};
 use crate::js;
@@ -241,7 +243,8 @@ async fn run_until(
             tts: Arc::new(settings.tts()),
         });
         let (udp_port, tcp_port) = server.start().await?;
-        println!("OneUptime Inbound SIP UAS listening (UDP:{udp_port}, TCP:{tcp_port})");
+        let said = format!("OneUptime Inbound SIP UAS listening (UDP:{udp_port}, TCP:{tcp_port})");
+        print(LogStream::Stdout, &said);
         inbound = Some(server);
     }
 
@@ -262,10 +265,11 @@ async fn run_until(
             tokio::spawn(async move {
                 first.start().await;
             });
-            println!(
+            let said = format!(
                 "OneUptime SIP REGISTER enabled for {host}:{pbx_port} (expires={}s)",
                 js::number_to_string(settings.register_expires)
             );
+            print(LogStream::Stdout, &said);
             registrar = Some(started);
         }
     }
@@ -282,13 +286,15 @@ async fn run_until(
         registrar: registrar.clone(),
     });
     let bound_port = server.start().await?;
-    println!("OneUptime SIP Voice Gateway listening on port {bound_port}");
+    let said = format!("OneUptime SIP Voice Gateway listening on port {bound_port}");
+    print(LogStream::Stdout, &said);
 
     shutdown.await;
-    println!(
+    let said = format!(
         "OneUptime SIP Voice Gateway is stopping: it takes no new calls, and those in progress go on for up to {} seconds",
         CALLS_GO_ON_FOR.as_secs()
     );
+    print(LogStream::Stdout, &said);
 
     let stop_registrar = async {
         if let Some(registrar) = registrar.as_ref() {
