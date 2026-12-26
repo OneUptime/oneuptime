@@ -1,6 +1,7 @@
 //! Code-fix runner task polling, status updates, logs, and task detail endpoints.
 
 use super::*;
+use crate::closed_loop::held_levels::held_at_manual;
 use crate::code_fix::data_security_fix::DataSecurityFix;
 use crate::code_fix::github_review::{
     CiRepairTaskContext, CodeHostPullRequestTaskContext, GitHubTaskContext,
@@ -1147,6 +1148,11 @@ pub(super) async fn incident_or_alert_task_details(
         ),
         (found, _) => found,
     };
+    if let Some(held) = held_where_it_resolved(state, run, recipe, resolution.as_ref()).await? {
+        answer["repositories"] = json!([]);
+        answer["resolutionError"] = json!(held);
+        return Ok(answer);
+    }
     match resolved_repository_for_agent(state, agent, run, resolution).await? {
         Some(repository) => {
             let incident_id = id(run.triggered_by_incident_id.as_ref());
@@ -1169,6 +1175,26 @@ pub(super) async fn incident_or_alert_task_details(
         }
     }
     Ok(answer)
+}
+
+/// Why a fix nobody asked for, queued before its repository was known, is not made in the one it
+/// resolved to: people hold the kind at Level 0 there. None for every other run: a person asked
+/// for it, or its level was read when it was queued.
+async fn held_where_it_resolved(
+    state: &AiState,
+    run: &AiRunRecord,
+    recipe: CodeFixTaskType,
+    resolution: Option<&RepositoryResolution>,
+) -> Result<Option<String>, AiError> {
+    let was_not_asked = run.user_id.is_none() && run.code_repository_id.is_none();
+    let (Some(pool), Some(resolution), true) =
+        (state.pipeline_store.pg_pool(), resolution, was_not_asked)
+    else {
+        return Ok(None);
+    };
+    let project_id = Uuid::parse_str(&run.project_id)
+        .map_err(|_| AiError::BadData("Task not found".to_string()))?;
+    Ok(held_at_manual(pool, project_id, recipe, Some(resolution.id)).await?)
 }
 
 /// The repository a Runner is told a fix works in, with how it resolved; none when it is no
@@ -1233,6 +1259,12 @@ pub(super) async fn trace_task_details(
         "findings": brief.findings,
         "spanSummaries": brief.span_summaries,
     });
+    let recipe = CodeFixTaskType::FixPerformance;
+    if let Some(held) = held_where_it_resolved(state, run, recipe, resolution.as_ref()).await? {
+        answer["repositories"] = json!([]);
+        answer["resolutionError"] = json!(held);
+        return Ok(answer);
+    }
     match resolved_repository_for_agent(state, agent, run, resolution).await? {
         Some(repository) => {
             let candidates = brief

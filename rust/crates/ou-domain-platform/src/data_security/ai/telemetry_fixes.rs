@@ -10,7 +10,7 @@ use super::owners::actions::{ChangeMade, Maker};
 use super::owners::writes::holds_any_of;
 use super::plan::{
     decide_work, without_asking_verdict, AskReason, Autonomy, ChangeFacts, ChangeSafety,
-    ProposalKind, RulesRead, WithoutAskingVerdict, Work, WorkDecision,
+    ProposalKind, RulesRead, WithoutAskingVerdict, Work, WorkDecision, ASKS_A_PERSON,
 };
 use super::proposals::{
     count_changes_without_asking_this_hour, propose_with_code_tasks, PlannedChange, Proposal,
@@ -26,8 +26,10 @@ use crate::data_security::telemetry::leak_types::{
     SERVICE_TELEMETRY_STORE_KINDS,
 };
 use chrono::{DateTime, Utc};
+use ou_ai::closed_loop::held_levels::held_at_manual;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::{AiPipelineStore as _, PgAiPipelinesStore};
+use ou_code_host::task_type::CodeFixTaskType;
 use ou_database_agent::js::{is_js_uuid, utf16_prefix};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow};
@@ -671,13 +673,23 @@ pub async fn propose_telemetry_fixes_for_project(
                 changes_without_asking_this_hour: changes_this_hour,
             });
             if verdict.run_without_asking {
-                match plan.repository.as_ref() {
-                    None => {
-                        verdict = WithoutAskingVerdict {
-                            run_without_asking: false,
-                            ask_reason: None,
-                        };
+                let kind = CodeFixTaskType::FixSensitiveDataInTelemetry;
+                let repository = plan.repository.as_ref().map(|repo| repo.id);
+                match held_at_manual(pool, project_id, kind, repository).await {
+                    Ok(None) => {}
+                    Ok(Some(_)) => verdict = ASKS_A_PERSON,
+                    Err(error) => {
+                        tracing::error!(
+                            "DataSecurity AI: could not decide on a telemetry fix of service {}: {error}",
+                            service.service_id
+                        );
+                        continue;
                     }
+                }
+            }
+            if verdict.run_without_asking {
+                match plan.repository.as_ref() {
+                    None => verdict = ASKS_A_PERSON,
                     Some(repo) => {
                         let opened = opened_this_run.get(&repo.id).copied().unwrap_or(0);
                         let allows = match open_pr_cap_allows(deps, project_id, repo.id, opened)

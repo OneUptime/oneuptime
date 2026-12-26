@@ -235,6 +235,42 @@ pub(super) fn lane_cap_key(
     )
 }
 
+/// The cap kept under one key (`getLaneCap`): the project's, or one repository's.
+async fn kept_lane_cap(
+    cache: &dyn CacheBackend,
+    project_id: &str,
+    task_type: CodeFixTaskType,
+    repository_id: Option<&str>,
+) -> Result<Option<AutonomyTrustLevel>, ou_cache::CacheError> {
+    let key = lane_cap_key(project_id, task_type, repository_id);
+    let kept = cached_object(cache, AUTONOMY_LANE_CAP_NAMESPACE, &key).await?;
+    Ok(kept
+        .filter(|kept| {
+            let text = |field: &str| kept.get(field).and_then(Value::as_str).unwrap_or_default();
+            text("projectId")
+                .trim()
+                .eq_ignore_ascii_case(project_id.trim())
+                && text("taskType") == task_type.as_str()
+        })
+        .and_then(|kept| AutonomyTrustLevel::from_json(kept.get("maxLevel")?)))
+}
+
+/// The level people hold a lane at: the lower of the project's cap and, in a repository, that
+/// repository's. None when neither is kept.
+pub(super) async fn lane_cap(
+    cache: &dyn CacheBackend,
+    project_id: &str,
+    task_type: CodeFixTaskType,
+    repository_id: Option<&str>,
+) -> Result<Option<AutonomyTrustLevel>, ou_cache::CacheError> {
+    let of_project = kept_lane_cap(cache, project_id, task_type, None).await?;
+    let of_repository = match repository_id {
+        Some(_) => kept_lane_cap(cache, project_id, task_type, repository_id).await?,
+        None => None,
+    };
+    Ok([of_project, of_repository].into_iter().flatten().min())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Lessons (`CodeRepositoryLessonStore.listLessons`), counted
 // ---------------------------------------------------------------------------------------------

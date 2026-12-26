@@ -17,6 +17,7 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::closed_loop::held_levels::held_at_manual;
 use ou_ai::closed_loop::{
     build_closed_loop_router, ClosedLoopState, ANOTHER_PROJECT_MESSAGE,
     CLOSED_LOOP_AUTONOMY_PERMISSION_DENIED_MESSAGE,
@@ -28,7 +29,9 @@ use ou_ai::unified_approval::{AutoRemediationApprovals, UnifiedApprovalState};
 use ou_ai::usage::AiUsage;
 use ou_ai::{AiState, LLMProviderConfig, LlmType};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_cache::CacheBackend;
+use ou_code_host::task_type::CodeFixTaskType;
+use ou_db_pg::kept_values::PgKeptValues;
 use ou_db_pg::{
     PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
@@ -47,7 +50,7 @@ struct Harness {
     _db: TestPgDatabase,
     pool: PgPool,
     app: Router,
-    cache: Arc<LocalCacheBackend>,
+    cache: Arc<PgKeptValues>,
     project: Uuid,
     other_project: Uuid,
     repository: Uuid,
@@ -339,7 +342,8 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
             AutoRemediationApprovals::new(pool.clone(), Arc::clone(&service)),
         )),
     );
-    let cache = Arc::new(LocalCacheBackend::new(10_000));
+    // Where the server keeps what people choose there.
+    let cache = Arc::new(PgKeptValues::new(pool.clone()));
     let state = ClosedLoopState::new(
         ai,
         approvals,
@@ -669,5 +673,109 @@ async fn a_lane_is_capped_and_freed_within_what_it_earned() -> TestResult {
         refused["message"],
         json!("A valid code-fix task type is required to adjust autonomy.")
     );
+    Ok(())
+}
+
+/// What a person holds at Level 0 there is what OneUptime AI starts no pull request of on its
+/// own: in one repository or in the whole project, of which the lower level counts.
+#[tokio::test]
+async fn the_level_a_person_holds_a_lane_at_is_the_one_oneuptime_ai_is_held_to() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    for number in 1..=3 {
+        let fix = Fix::merged("ImproveLogging", number, "Verified");
+        seed_fix(&h.pool, h.project, h.repository, fix).await?;
+    }
+    let held_in = |kind: CodeFixTaskType, repository: Option<Uuid>| {
+        held_at_manual(&h.pool, h.project, kind, repository)
+    };
+    let choose = |repository: Option<Uuid>, level: i64| {
+        h.autonomy(
+            &h.owner,
+            json!({
+                "taskType": "ImproveLogging", "targetLevel": level, "codeRepositoryId": repository,
+            }),
+        )
+    };
+    let (logging, here) = (CodeFixTaskType::ImproveLogging, Some(h.repository));
+    let held = Some("\"Logging Hygiene\" is held at \"Level 0: Manual\" under AI Insights > Autonomy, so OneUptime AI opens no pull request for it on its own.".to_string());
+    assert_eq!(held_in(logging, here).await?, None);
+
+    // In one repository: there alone.
+    assert_eq!(choose(here, 0).await?.0, StatusCode::OK);
+    assert_eq!(held_in(logging, here).await?, held);
+    assert_eq!(held_in(logging, None).await?, None);
+    assert_eq!(held_in(logging, Some(Uuid::new_v4())).await?, None);
+
+    // In the whole project: in each repository, and none is raised above it.
+    assert_eq!(choose(None, 0).await?.0, StatusCode::OK);
+    assert_eq!(held_in(logging, None).await?, held);
+    assert_eq!(held_in(logging, Some(Uuid::new_v4())).await?, held);
+    assert_eq!(held_in(CodeFixTaskType::ImproveTracing, None).await?, None);
+    let (status, refused) = choose(here, 1).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"],
+        json!("Cannot set Logging Hygiene to Level 1: Auto-PR in one repository because it is held at Level 0: Manual for the whole project.")
+    );
+
+    // Raised for the project, the repository is still held, until it is raised too.
+    assert_eq!(choose(None, 1).await?.0, StatusCode::OK);
+    assert_eq!(held_in(logging, None).await?, None);
+    assert_eq!(held_in(logging, here).await?, held);
+    assert_eq!(choose(here, 1).await?.0, StatusCode::OK);
+    assert_eq!(held_in(logging, here).await?, None);
+    Ok(())
+}
+
+/// A kind of fix can be held before it earned a level. While people hold it, it stays on the
+/// overview, and they let go of it there, also when it has earned none since.
+#[tokio::test]
+async fn a_held_lane_stays_on_the_overview_until_people_let_go_of_it() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let kind = CodeFixTaskType::FixPerformance;
+    let choose = |level: i64| {
+        h.autonomy(
+            &h.owner,
+            json!({ "taskType": "FixPerformance", "targetLevel": level }),
+        )
+    };
+    let (_, summary) = h.summary(&h.owner).await?;
+    assert!(lane(&summary, "FixPerformance").is_none());
+
+    let (status, adjusted) = choose(0).await?;
+    assert_eq!(status, StatusCode::OK, "{adjusted}");
+    assert_eq!(adjusted["lane"]["heldLevel"], json!(0));
+    assert!(held_at_manual(&h.pool, h.project, kind, None)
+        .await?
+        .is_some());
+    let (_, summary) = h.summary(&h.owner).await?;
+    let held = lane(&summary, "FixPerformance").ok_or("the held lane is not on the overview")?;
+    assert_eq!(held["earnedLevel"], json!(0));
+    assert_eq!(held["heldLevel"], json!(0));
+    assert_eq!(held["canTighten"], json!(false));
+    assert_eq!(held["canLoosen"], json!(true));
+
+    let (status, adjusted) = choose(1).await?;
+    assert_eq!(status, StatusCode::OK, "{adjusted}");
+    assert_eq!(adjusted["lane"]["activeLevel"], json!(0));
+    assert_eq!(adjusted["lane"]["heldLevel"], Value::Null);
+    assert_eq!(held_at_manual(&h.pool, h.project, kind, None).await?, None);
+    let (_, summary) = h.summary(&h.owner).await?;
+    assert!(lane(&summary, "FixPerformance").is_none());
+
+    // Nobody holds it any more, so a higher level is one it has to earn.
+    let (status, refused) = choose(1).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["message"],
+        json!("Cannot set Performance Fixes to Level 1: Auto-PR because its current earned trust level is Level 0: Manual.")
+    );
+
+    // Level 3 is one to earn also for a lane that is held.
+    for (level, expected) in [(0, StatusCode::OK), (3, StatusCode::BAD_REQUEST)] {
+        let request = json!({ "taskType": "ImproveLogging", "targetLevel": level });
+        let (status, answer) = h.autonomy(&h.owner, request).await?;
+        assert_eq!(status, expected, "{answer}");
+    }
     Ok(())
 }

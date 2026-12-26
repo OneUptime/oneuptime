@@ -72,6 +72,8 @@ use sqlx::{PgPool, Row};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+use super::held_level::{free, hold};
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const PROJ: &str = "c0de1000-0000-4000-8000-000000000001";
@@ -3599,6 +3601,26 @@ async fn a_regressed_fix_gets_one_second_round_on_its_own_where_its_project_opte
         "round2-daily-budget-exceeded",
         "{limited:?}"
     );
+
+    // Opted in, but people hold the kind of the fix, or requests in Code, at Level 0: nothing.
+    for (kind, name) in [
+        ("FixException", "Exception Fixes"),
+        ("CodeRequest", "Code Requests"),
+    ] {
+        hold(&h.pool, PROJ, Some(REPO_WEB), kind, 0).await?;
+        let held = h
+            .state
+            .start_automatic_round_two(&DailyLimit(false), project, pull_request, now)
+            .await;
+        assert_eq!(
+            (held.enqueued, held.outcome.as_str()),
+            (false, "round2-not-opted-in"),
+            "{held:?}"
+        );
+        let why = format!("\"{name}\" is held at \"Level 0: Manual\"");
+        assert!(held.reason.starts_with(&why), "{held:?}");
+        free(&h.pool, PROJ, Some(REPO_WEB), kind).await?;
+    }
 
     // Opted in, within its limits: one second round, as OneUptime.
     let started = h

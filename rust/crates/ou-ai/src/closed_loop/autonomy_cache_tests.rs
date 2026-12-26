@@ -88,6 +88,46 @@ async fn cached_object_keep_object_and_opt_in_parsers_cover_all_branches() -> Te
     Ok(())
 }
 
+/// A lane is held at the lower of the project's level and the repository's. What is no level, or
+/// is another project's, holds nothing.
+#[tokio::test]
+async fn a_lane_is_held_at_the_lower_of_the_projects_and_the_repositorys_level() -> TestResult {
+    use AutonomyTrustLevel::{AutoPullRequest, Manual};
+    let cache = LocalCacheBackend::new(16);
+    let kind = CodeFixTaskType::FixException;
+    let (project, repository) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let other_project = Uuid::new_v4().to_string();
+    let hold = |repository: Option<&str>, of: &str, level: Value| {
+        let key = lane_cap_key(&project, kind, repository);
+        let key = format!("{AUTONOMY_LANE_CAP_NAMESPACE}-{key}");
+        let held = json!({ "projectId": of, "taskType": kind.as_str(), "maxLevel": level });
+        let cache = &cache;
+        async move {
+            let a_minute = StdDuration::from_secs(60);
+            cache.set(&key, held.to_string(), a_minute).await
+        }
+    };
+    assert_eq!(
+        lane_cap(&cache, &project, kind, Some(&repository)).await?,
+        None
+    );
+    for (of_project, of_repository, in_project, in_repository) in [
+        (json!(1), json!(0), Some(AutoPullRequest), Some(Manual)),
+        (json!(0), json!(1), Some(Manual), Some(Manual)),
+        (json!(7), json!("0"), None, None),
+    ] {
+        hold(None, &project, of_project).await?;
+        hold(Some(&repository), &project, of_repository).await?;
+        let held = lane_cap(&cache, &project, kind, None).await?;
+        assert_eq!(held, in_project);
+        let held = lane_cap(&cache, &project, kind, Some(&repository)).await?;
+        assert_eq!(held, in_repository);
+    }
+    hold(None, &other_project, json!(0)).await?;
+    assert_eq!(lane_cap(&cache, &project, kind, None).await?, None);
+    Ok(())
+}
+
 #[test]
 fn lessons_filtering_and_sandbox_summary_cover_all_modes_and_rejections() {
     let pid = Uuid::new_v4().to_string();
