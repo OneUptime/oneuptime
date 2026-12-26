@@ -3,6 +3,7 @@
 //! not, the project's own, with a feed item naming the rules - as Node's engines give them.
 
 use crate::support::{admin, new_id, oneuptime, refusal, Harness, TestResult, PROJECT};
+use ou_db_pg::AuditUpdate;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -55,18 +56,11 @@ async fn found_table(
         .await?)
 }
 
-/// Who the audit log says updated the table, and in which project.
-fn updates_audited(h: &Harness, table: &str) -> Vec<(String, Option<String>)> {
-    h.audit
-        .events()
-        .into_iter()
-        .filter(|event| {
-            event.table_name == "DataAsset"
-                && event.record_id == table
-                && event.operation == "update"
-        })
-        .map(|event| (event.actor_type, event.tenant_id))
-        .collect()
+/// What the audit log says was changed in the table.
+fn updates_audited(h: &Harness, table: &str) -> Vec<AuditUpdate> {
+    let mut updates = h.audit.updates();
+    updates.retain(|told| told.event.table_name == "DataAsset" && told.event.record_id == table);
+    updates
 }
 
 /// The labels the table has.
@@ -209,11 +203,18 @@ async fn a_table_found_takes_its_labels_and_owners_from_the_projects_rules() -> 
     assert_eq!(labels_of(&h, &table).await?, expected);
     // The labels the rules attached are in the audit log, as OneUptime's own change of the table.
     let audited = updates_audited(&h, &table);
-    assert_eq!(
-        audited,
-        vec![("System".to_string(), Some(PROJECT.to_string()))],
-        "{audited:?}"
-    );
+    let [told] = audited.as_slice() else {
+        return Err(format!("not one entry: {audited:?}").into());
+    };
+    assert_eq!(told.event.actor_type, "System");
+    assert_eq!(told.event.tenant_id.as_deref(), Some(PROJECT));
+    assert_eq!(json!(told.before), json!({ "labels": [] }));
+    let mut attached = vec![
+        json!({ "_id": finance, "name": "Finance" }),
+        json!({ "_id": pii, "name": "PII" }),
+    ];
+    attached.sort_by_key(|label| label["_id"].to_string());
+    assert_eq!(json!(told.after), json!({ "labels": attached }));
     let owners: Vec<(Uuid, bool)> = sqlx::query_as(
         r#"SELECT "userId", "isOwnerNotified" FROM "DataAssetOwnerUser" WHERE "dataAssetId" = $1::uuid"#,
     )

@@ -405,9 +405,9 @@ pub(super) async fn on_call_schedule_feed_rotate(
         &state,
         CalendarFeedKind::OnCallSchedule,
         &project_id,
-        None,
         Some(&schedule_id),
         NO_SCHEDULE_FEED_MESSAGE,
+        headers.props()?,
     )
     .await?;
     Ok(Json(build_feed_status_json(
@@ -573,8 +573,8 @@ pub(super) async fn on_call_project_feed_rotate(
         CalendarFeedKind::OnCallProject,
         &project_id,
         None,
-        None,
         NO_PROJECT_ON_CALL_FEED_MESSAGE,
+        headers.props()?,
     )
     .await?;
     Ok(Json(build_feed_status_json(
@@ -736,8 +736,8 @@ pub(super) async fn maintenance_project_feed_rotate(
         CalendarFeedKind::ScheduledMaintenanceProject,
         &project_id,
         None,
-        None,
         NO_MAINTENANCE_FEED_MESSAGE,
+        headers.props()?,
     )
     .await?;
     Ok(Json(build_feed_status_json(

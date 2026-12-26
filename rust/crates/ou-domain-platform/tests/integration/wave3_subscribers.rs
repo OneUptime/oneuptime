@@ -11,6 +11,7 @@ use crate::common::{send, send_json, TestResult};
 use axum::http::{Method, StatusCode};
 use chrono::{Duration, Utc};
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::testing::store_record;
 use ou_db_pg::{
     AuditEmitter, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, RealtimeEvent,
     RealtimeEventEmitter, RecordingAuditEmitter, RecordingWorkflowEmitter, SqlxPgExecutor,
@@ -530,6 +531,13 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
 
     let config = PlatformConfig::default();
     let pg_store = Arc::new(PgPlatformStore::new(pool.clone(), &config));
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            audit_emitter: Some(Arc::clone(&audit) as Arc<dyn AuditEmitter>),
+            ..PgServiceConfig::default()
+        },
+    );
     let state = Arc::new(
         PlatformDomainState::with_components(
             config,
@@ -540,6 +548,7 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
         )
         .with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>)
         .with_audit_emitter(Arc::clone(&audit) as Arc<dyn AuditEmitter>)
+        .with_hooked_service(Arc::new(service))
         .with_workflow_emitter(Arc::clone(&workflow) as Arc<dyn WorkflowTriggerEmitter>)
         .with_realtime_emitter(Arc::clone(&realtime) as Arc<dyn RealtimeEventEmitter>),
     );
@@ -606,7 +615,7 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
         .await?
         .ok_or("sub missing")?;
     assert!(!still_active.record.is_unsubscribed);
-    assert!(audit.events().is_empty());
+    assert!(audit.updates().is_empty());
 
     // 2. Concurrent POST /unsubscribe -> atomic single-statement idempotency:
     //    BOTH answer 200 Unsubscribed, but hooks & team notice fire EXACTLY ONCE!
@@ -633,8 +642,16 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
     assert!(after.record.is_unsubscribed);
     assert!(after.unsubscribed_at.is_some());
 
-    assert_eq!(audit.events().len(), 1);
-    assert_eq!(audit.events()[0].operation, "Update");
+    let told = audit.updates();
+    let [told] = told.as_slice() else {
+        return Err(format!("one entry of the subscription's end: {told:?}").into());
+    };
+    assert_eq!(told.event.table_name, "StatusPageSubscriber");
+    assert_eq!(told.event.record_id, sub_id);
+    assert_eq!(told.event.tenant_id, Some(project_id.to_string()));
+    assert_eq!(told.event.actor_type, "System");
+    assert_eq!(json!(told.before), json!({ "isUnsubscribed": false }));
+    assert_eq!(json!(told.after), json!({ "isUnsubscribed": true }));
     assert_eq!(workflow.events().len(), 1);
     assert_eq!(workflow.events()[0].trigger, "on-update");
     assert_eq!(realtime.events().len(), 1);
@@ -679,8 +696,50 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
     let again = send(&router, Method::POST, &uri, &[], None).await?;
     assert_eq!(again.status, StatusCode::OK);
     assert_eq!(again.json()?["state"], "Unsubscribed");
-    assert_eq!(audit.events().len(), 2);
+    assert_eq!(audit.updates().len(), 2);
     assert_eq!(notifier.team_notices().len(), 1);
+
+    // 5. Subscribed again to one thing the page shows, in another language: one entry, of what
+    //    changed and nothing else.
+    sqlx::query(r#"UPDATE "StatusPage" SET "allowSubscribersToChooseResources" = true"#)
+        .execute(&pool)
+        .await?;
+    let api = Uuid::new_v4().to_string();
+    let shown = json!({
+        "_id": api, "projectId": project_id, "statusPageId": page_id, "displayName": "API",
+        "order": 1, "version": 1,
+    });
+    let shown = shown.as_object().ok_or("not a row")?;
+    store_record(&pool, "StatusPageResource", shown).await?;
+    let chosen = send_json(
+        &router,
+        Method::PUT,
+        &format!("/api/status-page/update-subscription/{page_id}/{sub_id}/{token}"),
+        &[],
+        &json!({ "data": {
+            "isUnsubscribed": false,
+            "isSubscribedToAllResources": false,
+            "statusPageResources": [{ "_id": api }],
+            "language": "da",
+        } }),
+    )
+    .await?;
+    assert_eq!(chosen.status, StatusCode::OK, "{}", chosen.text()?);
+    let told = audit.updates();
+    let told = told.get(2).ok_or("no entry of the choice")?;
+    let (was, now) = (&told.before, &told.after);
+    let changed = [
+        "isSubscribedToAllResources",
+        "isUnsubscribed",
+        "language",
+        "statusPageResources",
+    ];
+    assert_eq!(now.keys().collect::<Vec<_>>(), changed);
+    assert_eq!(was["isUnsubscribed"], true);
+    assert_eq!(now["isUnsubscribed"], false);
+    assert_eq!(was["statusPageResources"], json!([]));
+    assert_eq!(now["statusPageResources"][0]["_id"], api);
+    assert_eq!(now["language"], "da");
 
     pool.close().await;
     drop(db);

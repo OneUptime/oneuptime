@@ -24,7 +24,9 @@ use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
-use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService};
+use ou_db_pg::{
+    find_table, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, RecordChange,
+};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::member_name;
 use ou_notifications::chat_members::{read_as_member, ChatRecordKind, ChatRefusal};
@@ -701,6 +703,8 @@ pub async fn decide_step(
         "Cancelled"
     };
 
+    let results = Value::Array(results);
+
     // The step results are part of the compare: an undo written while the run waited is never
     // written over with the copy read here.
     let swapped = sqlx::query(
@@ -715,11 +719,11 @@ pub async fn decide_step(
              AND "stepResults" IS NOT DISTINCT FROM $6"#,
     )
     .bind(new_status)
-    .bind(Value::Array(results))
+    .bind(&results)
     .bind(!decision.approved)
     .bind(decision.run_id)
     .bind(decision.project_id)
-    .bind(stored_results)
+    .bind(&stored_results)
     .execute(pool)
     .await
     .map_err(internal)?
@@ -733,8 +737,21 @@ pub async fn decide_step(
 
     if let Some((service, props)) = decision.audit {
         if let Some(table) = find_table("SecurityPlaybookRun") {
+            let run = |status: &str, results: Value| {
+                PgRow::from_iter([
+                    ("status".to_string(), json!(status)),
+                    ("stepResults".to_string(), results),
+                ])
+            };
+            let before = run("Waiting for Approval", json!(stored_results));
+            let decided = RecordChange::new(
+                decision.run_id,
+                Some(decision.project_id),
+                Some(before),
+                run(new_status, results),
+            );
             service
-                .record_update_in_audit_log(table, decision.run_id, decision.project_id, props)
+                .record_update_in_audit_log(table, decided, props)
                 .await;
         }
     }

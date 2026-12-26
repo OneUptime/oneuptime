@@ -4,7 +4,7 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
-use ou_db_pg::{PlanType, UserPermission};
+use ou_db_pg::{AuditEvent, AuditUpdate, PlanType, UserPermission};
 use ou_domain_core::monitors_probes::{
     project_gone_message, AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE,
     DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE, MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE,
@@ -24,7 +24,7 @@ use ou_domain_core::{
     MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord, ProjectPlanLimits, ProjectRecord,
     StoredFileRecord,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 const NO_ACCESS: &str = "You are not authorized to access this project's data.";
@@ -3223,6 +3223,32 @@ async fn a_global_probe_is_added_to_the_probed_monitors_it_is_not_on() -> TestRe
 // PacketCaptureAPI
 // ============================================================================
 
+/// The audit log's entry number `sequence`: `OWNER` did `operation` to `capture` at `at_ms`.
+fn told_by_owner(sequence: u64, operation: &str, capture: &str, at_ms: i64) -> AuditLogEntry {
+    AuditLogEntry {
+        sequence,
+        update: AuditUpdate {
+            event: AuditEvent {
+                table_name: "PacketCapture".to_string(),
+                operation: operation.to_string(),
+                record_id: capture.to_string(),
+                tenant_id: Some(PROJECT.to_string()),
+                user_id: Some(OWNER.to_string()),
+                actor_type: "User".to_string(),
+                actor_id: Some(OWNER.to_string()),
+                api_key_name: None,
+                mcp_client_name: None,
+                workflow_name: None,
+                workflow_run_as_audit: None,
+            },
+            before: Map::new(),
+            after: Map::new(),
+            include_columns: Vec::new(),
+        },
+        recorded_at_ms: at_ms,
+    }
+}
+
 /// The capture's file, as base64, once the download is written to the
 /// project's audit log with who took it.
 #[tokio::test]
@@ -3245,29 +3271,14 @@ async fn a_completed_captures_file_is_downloaded_and_audited() -> TestResult {
         .insert_file(pcap_file(PCAP_FILE, Some(PROJECT), " "));
     let reply = fx.post(&uri).with_read_only_api_key().send().await?;
     assert_eq!(reply.json["fileName"], "packet-capture.pcap");
-    assert_eq!(
-        fx.store.list_audit_logs().await?,
-        [
-            AuditLogEntry {
-                sequence: 1,
-                project_id: PROJECT.to_string(),
-                action: "PacketCapture.Download".to_string(),
-                item_id: CAPTURE.to_string(),
-                actor_type: "User".to_string(),
-                actor_id: Some(OWNER.to_string()),
-                recorded_at_ms: fx.now_ms(),
-            },
-            AuditLogEntry {
-                sequence: 2,
-                project_id: PROJECT.to_string(),
-                action: "PacketCapture.Download".to_string(),
-                item_id: CAPTURE.to_string(),
-                actor_type: "ApiKey".to_string(),
-                actor_id: Some("0a000000-0000-4000-8000-0000000000a2".to_string()),
-                recorded_at_ms: fx.now_ms(),
-            },
-        ]
-    );
+    let by_owner = told_by_owner(1, "download", CAPTURE, fx.now_ms());
+    let mut by_key = told_by_owner(2, "download", CAPTURE, fx.now_ms());
+    let event = &mut by_key.update.event;
+    event.user_id = None;
+    event.actor_type = "ApiKey".to_string();
+    event.actor_id = Some("0a000000-0000-4000-8000-0000000000a2".to_string());
+    event.api_key_name = Some("Read only".to_string());
+    assert_eq!(fx.store.list_audit_logs().await?, [by_owner, by_key]);
     Ok(())
 }
 
@@ -3448,9 +3459,9 @@ async fn stopping_a_capture_takes_the_permission_to_start_one() -> TestResult {
 /// Only a running capture is asked to stop, as in Node
 /// (`PacketCaptureService.requestStop`): it stays Running, keeping when it
 /// was first asked however often it is asked again, for its probe to read
-/// when it next asks, and each request is the capture's update in the audit
-/// log. A capture not started yet is to be deleted instead, and one that has
-/// finished is left as it was.
+/// when it next asks. The audit log says once who asked, and when: asking
+/// again changes nothing. A capture not started yet is to be deleted instead,
+/// and one that has finished is left as it was.
 #[tokio::test]
 async fn only_a_running_capture_is_asked_to_stop() -> TestResult {
     let fx = Fixture::new()?;
@@ -3463,26 +3474,21 @@ async fn only_a_running_capture_is_asked_to_stop() -> TestResult {
             .send()
     };
     let first_asked = fx.now_ms();
-    let mut audited = Vec::new();
-    for sequence in 1..=2 {
+    for _ in 1..=2 {
         let reply = stop(RUNNING_CAPTURE).await?;
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "result": "ok" }));
-        audited.push(AuditLogEntry {
-            sequence,
-            project_id: PROJECT.to_string(),
-            action: "PacketCapture.Update".to_string(),
-            item_id: RUNNING_CAPTURE.to_string(),
-            actor_type: "User".to_string(),
-            actor_id: Some(OWNER.to_string()),
-            recorded_at_ms: fx.now_ms(),
-        });
         fx.advance_ms(60_000);
     }
     let running = stored_capture(&fx, RUNNING_CAPTURE).await?;
     assert_eq!(running.status, "Running");
     assert_eq!(running.stop_requested_at_ms, Some(first_asked));
-    assert_eq!(fx.store.list_audit_logs().await?, audited);
+    let stopped = told_by_owner(1, "update", RUNNING_CAPTURE, first_asked).telling(
+        "stopRequestedAt",
+        Value::Null,
+        json!("2026-01-01T00:00:00.000Z"),
+    );
+    assert_eq!(fx.store.list_audit_logs().await?, [stopped]);
 
     stop(PENDING_CAPTURE).await?.assert_error(
         StatusCode::BAD_REQUEST,
@@ -3515,7 +3521,7 @@ async fn only_a_running_capture_is_asked_to_stop() -> TestResult {
             (status, None)
         );
     }
-    assert_eq!(fx.store.list_audit_logs().await?.len(), 2);
+    assert_eq!(fx.store.list_audit_logs().await?.len(), 1);
     Ok(())
 }
 

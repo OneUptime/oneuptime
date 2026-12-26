@@ -15,7 +15,7 @@ use crate::common::{member_headers, send_json, HttpResponse, TestResult};
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
@@ -35,6 +35,11 @@ const KEPT_BY_URL: &str = "This watchlist is read from an address, which keeps i
 
 /// The server's records' service, every table's hooks registered.
 fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
+    service_telling(pool, Arc::default())
+}
+
+/// The same service, with the audit log it tells.
+fn service_telling(pool: &PgPool, audit: Arc<RecordingAuditEmitter>) -> TestResult<Arc<PgService>> {
     let mut hooks = PgHookRegistry::new();
     register_model_hooks(
         &mut hooks,
@@ -45,6 +50,7 @@ fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
         PgServiceConfig {
             hooks,
             encryption_secret: "security-watchlist-url-reads-test-secret-01".to_string(),
+            audit_emitter: Some(audit),
             ..PgServiceConfig::default()
         },
     )))
@@ -60,7 +66,15 @@ fn deps(pool: &PgPool, service: &Arc<PgService>) -> ExecutorDeps {
 
 /// The platform over `pool`, reading addresses through `api`.
 fn platform(pool: &PgPool, api: &Arc<FakeApi>) -> TestResult<Arc<PlatformDomainState>> {
-    let service = hooked_service(pool)?;
+    platform_of(pool, api, hooked_service(pool)?)
+}
+
+/// The same platform, over `service`.
+fn platform_of(
+    pool: &PgPool,
+    api: &Arc<FakeApi>,
+    service: Arc<PgService>,
+) -> TestResult<Arc<PlatformDomainState>> {
     let connections = SecurityConnections::new(deps(pool, &service)).with_transport(api.clone());
     Ok(Arc::new(
         PlatformDomainState::with_components(
@@ -398,7 +412,8 @@ async fn a_read_that_fails_keeps_the_lists_values_and_says_why() -> TestResult {
 async fn values_are_imported_as_the_person_importing_them() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let api = addresses(Vec::new());
-    let state = platform(&pool, &api)?;
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let state = platform_of(&pool, &api, service_telling(&pool, audit.clone())?)?;
     let project = seed_project(&pool).await?;
     let project_id = project.to_string();
     let list = seed_list(&pool, project, ("vip_users", "User"), None, None).await?;
@@ -446,6 +461,29 @@ async fn values_are_imported_as_the_person_importing_them() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert_eq!(created_by.map(|id| id.to_string()), Some(user.clone()));
+    // Each value is in the audit log by its ID, as one added by hand is.
+    let imported: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "SecurityWatchlistItem"
+           WHERE "securityWatchlistId" = $1 AND "value" <> 'zoe' ORDER BY "_id""#,
+    )
+    .bind(list)
+    .fetch_all(&pool)
+    .await?;
+    let mut told: Vec<String> = Vec::new();
+    for event in audit.events() {
+        assert_eq!(
+            (&event.table_name[..], &event.operation[..]),
+            ("SecurityWatchlistItem", "create")
+        );
+        assert_eq!(event.user_id.as_ref(), Some(&user));
+        assert_eq!(event.tenant_id.as_ref(), Some(&project_id));
+        told.push(event.record_id);
+    }
+    told.sort_unstable();
+    assert_eq!(
+        told,
+        imported.iter().map(Uuid::to_string).collect::<Vec<_>>()
+    );
     assert_eq!(
         list_of(&pool, list)
             .await?

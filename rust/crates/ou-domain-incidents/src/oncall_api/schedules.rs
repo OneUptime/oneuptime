@@ -343,14 +343,13 @@ pub(super) fn layers_after_save(
 ///    time logs via `ScheduleChangeTeller` in production).
 /// 2. Propagates shift config change (purges Valkey calendar feed caches for schedule & named
 ///    users and clears cached readiness summaries).
-/// 3. Emits `AuditEvent` entries for each deleted/updated layer and deleted/updated/created layer user.
+///
+/// The audit log is told by [`LayersAudit`].
 pub(super) async fn run_after_save_schedule_layers(
     state: &IncidentsDomainState,
-    props: &InteractionProps,
     project_id: &str,
     schedule_id: &str,
     plan: &ScheduleLayersSavePlan,
-    created_layer_user_ids: &[String],
 ) {
     // 1. Who is on call, worked out once for the whole save and told to the people it
     // reaches, then the schedule's shift version and its reminders
@@ -450,67 +449,6 @@ pub(super) async fn run_after_save_schedule_layers(
             let _ = cache.delete(&user_key).await;
         }
     }
-
-    // 3. Record audit log events for every written row (`ScheduleLayersSave.recordInAuditLog`).
-    let (actor_type, actor_id) = props.actor_attribution();
-    let emit = |table: &str, op: &str, record_id: String| AuditEvent {
-        table_name: table.to_string(),
-        operation: op.to_string(),
-        record_id,
-        tenant_id: Some(project_id.to_string()),
-        user_id: props.user_id.clone(),
-        actor_type: actor_type.to_string(),
-        actor_id: actor_id.clone(),
-        api_key_name: None,
-        mcp_client_name: None,
-        workflow_name: None,
-        workflow_run_as_audit: None,
-    };
-    for del in &plan.layer_deletes {
-        state
-            .record_audit_event(emit(
-                "OnCallDutyPolicyScheduleLayer",
-                "delete",
-                del.id.clone(),
-            ))
-            .await;
-    }
-    for upd in &plan.layer_order_updates {
-        state
-            .record_audit_event(emit(
-                "OnCallDutyPolicyScheduleLayer",
-                "update",
-                upd.layer.id.clone(),
-            ))
-            .await;
-    }
-    for del in &plan.layer_user_deletes {
-        state
-            .record_audit_event(emit(
-                "OnCallDutyPolicyScheduleLayerUser",
-                "delete",
-                del.id.clone(),
-            ))
-            .await;
-    }
-    for upd in &plan.layer_user_order_updates {
-        state
-            .record_audit_event(emit(
-                "OnCallDutyPolicyScheduleLayerUser",
-                "update",
-                upd.layer_user.id.clone(),
-            ))
-            .await;
-    }
-    for created_id in created_layer_user_ids {
-        state
-            .record_audit_event(emit(
-                "OnCallDutyPolicyScheduleLayerUser",
-                "create",
-                created_id.clone(),
-            ))
-            .await;
-    }
 }
 
 /// `POST /on-call-duty-policy-schedule/:id/save-layers` (`ScheduleLayersSave.save`): the
@@ -569,21 +507,19 @@ pub(super) async fn save_schedule_layers(
         .filter(|u| !existing_lu_ids.contains(&u.id.to_lowercase()))
         .map(|u| u.id.clone())
         .collect();
+    let audit = LayersAudit::before(&state, &props, &plan).await?;
     let saved = state
         .oncall_store
         .compare_and_save_schedule_layers(&existing.id, &request.based_on_version, new_layers)
         .await?;
 
-    // 6. Refresh roster, propagate shift config change, and record audit events.
-    run_after_save_schedule_layers(
-        &state,
-        &props,
-        &project_id,
-        &existing.id,
-        &plan,
-        &created_lu_ids,
-    )
-    .await;
+    // 6. Refresh roster, propagate shift config change, and tell the audit log.
+    run_after_save_schedule_layers(&state, &project_id, &existing.id, &plan).await;
+    if let Some(audit) = audit {
+        audit
+            .tell(&props, &project_id, &plan, &created_lu_ids)
+            .await;
+    }
 
     let version = ScheduleLayersSaveUtil::get_version(&saved);
     Ok(json_no_cache(&plan.result(version)))

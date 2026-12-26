@@ -3,6 +3,7 @@
 use crate::common::TestResult;
 use crate::support::{refused, Platform};
 use axum::http::StatusCode;
+use ou_db_pg::{find_table, InteractionProps};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -151,7 +152,7 @@ async fn a_badge_is_shown_to_whoever_has_its_link_until_it_is_reset() -> TestRes
     let Some(platform) = Platform::start(None).await? else {
         return Ok(());
     };
-    let ada = platform.member("ProjectAdmin").await?;
+    let (ada, ada_id) = platform.member_with(&[("ProjectAdmin", &[][..])]).await?;
     let product = Uuid::new_v4();
     platform
         .run(&[&format!(
@@ -200,6 +201,46 @@ async fn a_badge_is_shown_to_whoever_has_its_link_until_it_is_reset() -> TestRes
             .status,
         StatusCode::OK
     );
+
+    // The audit log says who ended the old link, and nobody reads the new one in the database.
+    let told = platform.changes_told("DataProduct");
+    let [told] = told.as_slice() else {
+        return Err(format!("one entry of the reset: {told:?}").into());
+    };
+    assert_eq!(told.event.record_id, product.to_string());
+    assert_eq!(told.event.tenant_id.as_deref(), Some(platform.project));
+    assert_eq!(told.event.user_id.as_deref(), Some(ada_id));
+    assert_eq!(told.after.keys().collect::<Vec<_>>(), ["badgeToken"]);
+    assert_eq!(told.include_columns, ["badgeToken"]);
+    let kept =
+        format!(r#"SELECT "badgeToken" AS "kept" FROM "DataProduct" WHERE "_id" = '{product}'"#);
+    assert_ne!(platform.read(&kept).await?, [json!({ "kept": token })]);
+    Ok(())
+}
+
+/// The link a new data product's badge has works at once, though its secret is kept encrypted.
+#[tokio::test]
+async fn a_new_products_badge_is_shown_by_the_link_it_was_made_with() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let service = platform.state.hooked_service.as_ref().ok_or("service")?;
+    let products = find_table("DataProduct").ok_or("DataProduct")?;
+    let row = json!({
+        "projectId": platform.project, "name": "Revenue", "maxDataAgeInMinutes": 60,
+    });
+    let row = row.as_object().cloned().ok_or("not a row")?;
+    let root = InteractionProps::root();
+    let made = service.create(products, row, &root, Vec::new()).await?;
+    let id = made.record["_id"].as_str().ok_or("no _id")?;
+    let select = json!({ "badgeToken": true });
+    let product = service
+        .find_one_by_id(products, id.parse()?, select.as_object(), &root)
+        .await?
+        .ok_or("no product")?;
+    let token = product["badgeToken"].as_str().ok_or("no token")?;
+    let badge = format!("/api/data-observability/data-products/{id}/badge?token={token}");
+    assert_eq!(platform.get(&badge).await?.status, StatusCode::OK);
     Ok(())
 }
 

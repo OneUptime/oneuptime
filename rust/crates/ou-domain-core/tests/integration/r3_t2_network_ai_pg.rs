@@ -23,9 +23,9 @@ use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_crypto::encrypt as encrypt_secret_value;
-use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::testing::{fresh_pool, store_record};
 use ou_db_pg::{
-    AuditEmitter, AuditEvent, PermissionScope, PgService, PgServiceConfig, PlanType,
+    AuditEmitter, AuditEvent, AuditUpdate, PermissionScope, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
@@ -33,7 +33,7 @@ use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
 use ou_testkit::or_skip;
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,11 +48,19 @@ const ENC_SECRET: &str = "r3-t2-network-ai-pg-enc-secret";
 #[derive(Default)]
 struct CapturingAuditEmitter {
     events: Mutex<Vec<AuditEvent>>,
+    updates: Mutex<Vec<AuditUpdate>>,
 }
 
 impl CapturingAuditEmitter {
     fn snapshot(&self) -> Vec<AuditEvent> {
         self.events.lock().clone()
+    }
+
+    /// What each update of the record changed, by whom.
+    fn updates_of(&self, record_id: Uuid) -> Vec<AuditUpdate> {
+        let mut updates = self.updates.lock().clone();
+        updates.retain(|update| update.event.record_id == record_id.to_string());
+        updates
     }
 }
 
@@ -60,6 +68,11 @@ impl CapturingAuditEmitter {
 impl AuditEmitter for CapturingAuditEmitter {
     async fn emit_audit(&self, event: AuditEvent) {
         self.events.lock().push(event);
+    }
+
+    async fn record_update(&self, update: AuditUpdate) {
+        self.events.lock().push(update.event.clone());
+        self.updates.lock().push(update);
     }
 }
 
@@ -719,13 +732,133 @@ async fn r3_t2_03_ai_access_rbac_human_only_org_skip_and_cache_invalidation_pg()
             .await?;
     assert!(acct_a_reset_at.is_some());
 
-    let audit_events = h.audit.snapshot();
-    assert!(audit_events
+    // The audit log says who reset each agent and who made the account's key: the one column that
+    // changed, named although only OneUptime writes it.
+    let told: Vec<AuditUpdate> = [cluster_a, acct_a]
+        .into_iter()
+        .flat_map(|record| h.audit.updates_of(record))
+        .collect();
+    let entries: Vec<(&str, Option<String>, Vec<&str>)> = told
         .iter()
-        .any(|e| e.table_name == "KubernetesCluster" && e.record_id == cluster_a.to_string()));
-    assert!(audit_events
-        .iter()
-        .any(|e| e.table_name == "CloudAccount" && e.record_id == acct_a.to_string()));
+        .map(|entry| {
+            let columns = entry.after.keys().map(String::as_str).collect();
+            let who = entry.event.user_id.clone();
+            (entry.event.table_name.as_str(), who, columns)
+        })
+        .collect();
+    let owner = Some(owner_id.to_string());
+    let key_maker = Some(org_split_id.to_string());
+    assert_eq!(
+        entries,
+        [
+            ("KubernetesCluster", owner.clone(), vec!["aiAgentResetAt"]),
+            ("CloudAccount", key_maker, vec!["aiAgentKeys"]),
+            ("CloudAccount", owner, vec!["aiAgentResetAt"]),
+        ]
+    );
+    for entry in &told {
+        assert_eq!(entry.event.tenant_id, Some(project_id.to_string()));
+        assert!(entry.after.keys().eq(entry.include_columns.iter()));
+        assert!(entry.before.values().all(Value::is_null), "{entry:?}");
+        assert!(entry.after.values().all(|now| !now.is_null()), "{entry:?}");
+    }
+    Ok(())
+}
+
+/// Who made a stream key, who turned streaming on and off, and who ran a discovery scan is in the
+/// audit log with what it changed, although only OneUptime writes those columns (#17283).
+#[tokio::test]
+async fn a_stream_and_a_discovery_run_are_told_with_who_asked_for_them_pg() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Streams Co").await?;
+    let h = build_harness(pool.clone(), project).await?;
+    let admin = seed_user(&pool, "admin@streams.test", "Admin").await?;
+    let owner = vec![UserPermission::allow("ProjectOwner")];
+    let jwt = register_user(&h.resolver, project, admin, owner)?;
+    let [aws, azure, scan, probe, host] = [(); 5].map(|()| Uuid::new_v4());
+    let connection = |id: Uuid, provider: &str| {
+        json!({
+            "_id": id, "version": 1, "projectId": project, "name": provider,
+            "provider": provider, "isEnabled": true, "config": {},
+            "secrets": encrypt_secret_value("{}", ENC_SECRET),
+        })
+    };
+    let done = json!({
+        "_id": scan, "version": 1, "projectId": project, "probeId": probe,
+        "cidr": "10.0.0.0/24", "status": "Completed",
+    });
+    for (table, row) in [
+        ("CloudConnection", connection(aws, "aws")),
+        ("CloudConnection", connection(azure, "azure")),
+        ("NetworkDeviceDiscoveryScan", done),
+    ] {
+        store_record(&pool, table, row.as_object().ok_or("a row")?).await?;
+    }
+
+    let connection = |id: Uuid, action: &str| format!("/cloud-connection/{id}/{action}");
+    for (path, body) in [
+        (connection(aws, "stream-key"), json!({})),
+        (connection(aws, "stop-streaming"), json!({})),
+        (
+            connection(azure, "start-streaming"),
+            json!({ "hostSubscriptionId": host }),
+        ),
+        (connection(azure, "stop-streaming"), json!({})),
+        (
+            format!("/network-device-discovery-scan/{scan}/run"),
+            json!({}),
+        ),
+    ] {
+        let (status, answer) = post_user(&h.app, &path, &jwt, project, body).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
+
+    let told = |record: Uuid| -> Vec<(Map<String, Value>, Map<String, Value>)> {
+        let updates = h.audit.updates_of(record);
+        for update in &updates {
+            assert_eq!(update.event.tenant_id, Some(project.to_string()));
+            assert_eq!(update.event.user_id, Some(admin.to_string()));
+            assert_eq!(update.event.actor_type, "User");
+        }
+        let changes = updates.into_iter();
+        changes
+            .map(|update| (update.before, update.after))
+            .collect()
+    };
+    let columns = |row: &Map<String, Value>| row.keys().cloned().collect::<Vec<_>>();
+
+    let key = ["streamKeyCreatedAt", "streamKeyHashes"];
+    let of_aws = told(aws);
+    let [(none, made), (held, stopped)] = of_aws.as_slice() else {
+        return Err("a key made, and streaming stopped".into());
+    };
+    assert_eq!(columns(made), key);
+    assert!(none.values().all(Value::is_null), "{none:?}");
+    assert!(made.values().all(|value| !value.is_null()), "{made:?}");
+    assert_eq!(held, made);
+    assert_eq!(columns(stopped), key);
+    assert!(stopped.values().all(Value::is_null), "{stopped:?}");
+
+    let of_azure = told(azure);
+    let [(none, on), (since, off)] = of_azure.as_slice() else {
+        return Err("streaming turned on and off".into());
+    };
+    assert_eq!(columns(on), ["streamKeyCreatedAt", "streamState"]);
+    assert!(none.values().all(Value::is_null), "{none:?}");
+    assert_eq!(on["streamState"]["hostSubscriptionId"], host.to_string());
+    assert_eq!(columns(off), ["streamKeyCreatedAt"]);
+    assert_eq!(since["streamKeyCreatedAt"], on["streamKeyCreatedAt"]);
+    assert_eq!(off["streamKeyCreatedAt"], Value::Null);
+
+    let of_scan = told(scan);
+    let [(before, after)] = of_scan.as_slice() else {
+        return Err("a run asked for".into());
+    };
+    assert_eq!(columns(after), ["runRequestedAt", "status"]);
+    assert_eq!(before["status"], "Completed");
+    assert_eq!(after["status"], "Pending");
+    assert_eq!(before["runRequestedAt"], Value::Null);
+    assert!(after["runRequestedAt"].is_string(), "{after:?}");
     Ok(())
 }
 

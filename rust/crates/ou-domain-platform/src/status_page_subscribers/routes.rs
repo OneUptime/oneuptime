@@ -518,6 +518,7 @@ async fn make_subscription(
             project_id: &page.project_id,
             status_page_id: &page.id,
             fields,
+            change: None,
         },
     )
     .await;
@@ -1027,6 +1028,7 @@ pub(crate) async fn confirm_subscription(
     }
 
     let was_confirmed = sub.record.is_confirmed;
+    let unconfirmed = sub.clone();
     if !was_confirmed
         && !state
             .store
@@ -1104,6 +1106,7 @@ pub(crate) async fn confirm_subscription(
                 project_id: &sub.record.project_id,
                 status_page_id: &sub.record.status_page_id,
                 fields,
+                change: Some((&unconfirmed, &sub)),
             },
         )
         .await;
@@ -1213,6 +1216,8 @@ pub(super) async fn perform_atomic_unsubscribe(
     let mut fields = Map::new();
     fields.insert("isUnsubscribed".to_string(), json!(true));
     fields.insert("unsubscribedAt".to_string(), json!(now.to_rfc3339()));
+    let mut unsubscribed = sub.clone();
+    unsubscribed.record.is_unsubscribed = true;
     emit_subscriber_hooks(
         state,
         SubscriberHookEvent {
@@ -1223,6 +1228,7 @@ pub(super) async fn perform_atomic_unsubscribe(
             project_id: &outcome.project_id,
             status_page_id: &outcome.status_page_id,
             fields,
+            change: Some((sub, &unsubscribed)),
         },
     )
     .await;
@@ -1557,6 +1563,7 @@ pub(crate) async fn update_subscription(
         assert_status_page_subscriber_page_open(policy)?;
     }
 
+    let mut before = sub.clone();
     let mut updated_fields = Map::new();
     let mut recognized_field = false;
     let new_res_ids = if body.get("subscribedResourceIds").is_some() {
@@ -1644,6 +1651,8 @@ pub(crate) async fn update_subscription(
         let unsubscribed_at =
             perform_atomic_unsubscribe(&state, &sub, "manage-subscription").await?;
         sub.record.is_unsubscribed = true;
+        // Told already, by itself.
+        before.record.is_unsubscribed = true;
         if let Some(at) = unsubscribed_at {
             sub.unsubscribed_at = Some(at);
         }
@@ -1670,6 +1679,7 @@ pub(crate) async fn update_subscription(
                 project_id: &sub.record.project_id,
                 status_page_id: &sub.record.status_page_id,
                 fields: updated_fields,
+                change: Some((&before, &sub)),
             },
         )
         .await;
