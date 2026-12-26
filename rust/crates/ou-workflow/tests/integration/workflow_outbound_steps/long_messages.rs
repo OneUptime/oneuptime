@@ -64,6 +64,64 @@ async fn a_long_slack_message_goes_as_sections_that_cut_no_link_apart() -> TestR
     Ok(())
 }
 
+/// The block a message to Slack shows a picture of this name with.
+type PictureBlock<'a> = &'a dyn Fn(&str) -> Value;
+
+// #19372: Slack takes 50 blocks in one message, and each picture is one, as is the text before it.
+#[tokio::test]
+async fn a_message_with_many_pictures_arrives_whole_in_a_connected_slack_channel() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let png = STANDARD.encode(b"\x89PNG\r\n\x1a\na screenshot");
+    let text: String = (1..=30)
+        .map(|n| format!("Step {n}\n\n![Shot {n}](data:image/png;base64,{png})\n\n"))
+        .collect();
+    let shown = |name: &str| {
+        json!({
+            "type": "image",
+            "slack_file": { "id": "F0LOGIN001" },
+            "alt_text": name,
+            "title": { "type": "plain_text", "text": name },
+        })
+    };
+    let named =
+        |name: &str| json!({ "type": "section", "text": { "type": "plain_text", "text": name } });
+    let pictures: [(bool, PictureBlock<'_>); 2] = [(false, &shown), (true, &named)];
+    for (shows_no_pictures, picture) in pictures {
+        let slack: SharedSlack = Arc::new(Mutex::new(FakeSlack {
+            channels: vec![("C0DEPLOYS1", "deployments", "T1", false)],
+            shows_no_pictures,
+            ..FakeSlack::default()
+        }));
+        let (project, backend) = connected_to(&slack, &pool, &json!({})).await?;
+        let args = json!({ "channel-name": "#deployments", "text": text });
+        let args = args.as_object().cloned().unwrap_or_default();
+        let posted = backend
+            .execute_integration(SLACK_STEP, &project, &args)
+            .await?;
+        assert_eq!(posted["ts"], "1700000001.0001");
+
+        let slack = slack.lock();
+        let messages = slack.posted.iter().map(|post| post["blocks"].as_array());
+        let messages: Vec<&Vec<Value>> = messages.flatten().collect();
+        let sizes: Vec<usize> = messages.iter().map(|blocks| blocks.len()).collect();
+        assert_eq!(sizes, [50, 10]);
+        let expected: Vec<Value> = (1..=30)
+            .flat_map(|n| {
+                let step = json!({ "type": "mrkdwn", "text": format!("Step {n}") });
+                let step = json!({ "type": "section", "text": step });
+                [step, picture(&format!("Shot {n}"))]
+            })
+            .collect();
+        assert_eq!(
+            messages.into_iter().flatten().collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>()
+        );
+    }
+    Ok(())
+}
+
 // #18660
 #[tokio::test]
 async fn a_long_teams_message_is_cut_to_what_a_webhook_takes_as_it_is_sent() -> TestResult {

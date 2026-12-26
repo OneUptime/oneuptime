@@ -7,7 +7,7 @@ use ou_markdown::{
 };
 use ou_notifications::slack::{
     build_slack_blocks, is_valid_slack_incoming_webhook_url, is_valid_slack_upload_url,
-    slack_image_block, SlackBlockInput, SlackButton,
+    slack_blocks_of_long_message, slack_image_block, slack_messages, SlackBlockInput, SlackButton,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -449,6 +449,42 @@ fn the_message_without_images_shares_out_the_blocks_its_images_leave() {
         built.blocks_without_images[47..],
         sections_cut_at("xxx")[..]
     );
+}
+
+#[test]
+fn what_one_message_cannot_hold_goes_out_in_the_next() {
+    let picture = || SlackBlockInput::Image {
+        file_id: "F_PNG".to_owned(),
+        alt_text: "chart".to_owned(),
+    };
+    let mut inputs = dividers(49);
+    inputs.push(picture());
+    let one = build_slack_blocks(&inputs, &uploaded_png(), false);
+    assert_eq!(slack_messages(&inputs, &uploaded_png()), (one, Vec::new()));
+
+    inputs.extend(dividers(51));
+    inputs.push(picture());
+    let (first, others) = slack_messages(&inputs, &uploaded_png());
+    let messages: Vec<_> = std::iter::once(first).chain(others).collect();
+    let sizes: Vec<usize> = messages.iter().map(|it| it.blocks.len()).collect();
+    assert_eq!(sizes, [50, 50, 2]);
+    let blocks: Vec<Value> = messages.iter().flat_map(|it| it.blocks.clone()).collect();
+    let all = slack_blocks_of_long_message(&inputs, &uploaded_png());
+    assert_eq!(blocks, all);
+
+    // Where Slack does not show a picture, its name is in its place.
+    let name = json!({ "type": "section", "text": { "type": "plain_text", "text": "chart" } });
+    let shown = slack_image_block("F_PNG", "chart");
+    for message in messages {
+        let named = message.blocks.iter().map(|block| {
+            if *block == shown {
+                name.clone()
+            } else {
+                block.clone()
+            }
+        });
+        assert_eq!(message.blocks_without_images, named.collect::<Vec<_>>());
+    }
 }
 
 #[test]
