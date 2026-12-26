@@ -6,20 +6,18 @@ use super::ai_access_types::{
     is_in_cluster_posture_for_cluster, is_kubernetes_agent_runner_name, normalize_allowlist,
     normalize_remediation_mode, parse_k8s_agent_posture, parse_k8s_runner_posture,
     parse_resource_agent_posture, AiResourceKind, K8S_AI_AGENT_AUTH_CACHE_PREFIX,
-    KUBERNETES_AI_AGENT_COMPONENT, KUBERNETES_AI_AGENT_DISPLAY_NAME,
-    RESOURCE_AI_AGENT_AUTH_CACHE_PREFIX,
+    KUBERNETES_AI_AGENT_DISPLAY_NAME, RESOURCE_AI_AGENT_AUTH_CACHE_PREFIX,
 };
-use crate::state::CoreDomainState;
+use crate::state::{CoreDomainConfig, CoreDomainState};
 use crate::DomainError;
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_model_hooks::resource_ai_access::readiness;
 use ou_model_hooks::resource_ai_access::settings::{Place, SettingsSource};
+use ou_model_hooks::resource_ai_access::{cluster_steps, readiness};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
-const CLUSTER_AI_AGENT_PAGE: &str = "the cluster's AI agent page (AI → Agent)";
 const RUNNER_ENQ_SEQ_TTL: StdDuration = StdDuration::from_secs(3600);
 
 /// Project-wide AI preconditions shared by Kubernetes cluster and infrastructure resource status.
@@ -267,14 +265,6 @@ fn resource_gap(gap: &readiness::Gap) -> Value {
     })
 }
 
-fn k8s_agent_logs_command(pod_namespace: Option<&str>) -> String {
-    let ns = pod_namespace
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("<namespace>");
-    format!("kubectl logs -n {ns} -l component={KUBERNETES_AI_AGENT_COMPONENT} --tail=100")
-}
-
 struct K8sAgentInfo {
     id: Uuid,
     is_online: bool,
@@ -305,10 +295,10 @@ fn evaluate_k8s_target_access(
     resolved_target: &K8sResolvedTarget,
     agent_info: Option<&K8sAgentInfo>,
     legacy_runner: Option<&K8sRunnerInfo>,
-    bound_runner_id: Option<Uuid>,
-    has_bound_runner_row: bool,
+    is_bound_runner_gone: bool,
     cluster_identifier: Option<&str>,
     remediation_mode: &str,
+    server_version: &str,
 ) -> K8sTargetEval {
     let mut gaps: Vec<Value> = Vec::new();
     match resolved_target {
@@ -341,9 +331,7 @@ fn evaluate_k8s_target_access(
                 .and_then(|p| p.get("podNamespace"))
                 .and_then(Value::as_str);
             if !*is_online {
-                let last_text = last_alive
-                    .map(iso_ms)
-                    .unwrap_or_else(|| "an unknown time".to_string());
+                let last_text = readiness::last_report(last_alive);
                 let desc = if conn_status == "disconnected" {
                     format!(
                         "The Kubernetes AI agent signed off after its last report at {last_text}: it was stopped, uninstalled, turned off with aiAgent.enabled=false, or reset, or its pod is being replaced."
@@ -351,10 +339,7 @@ fn evaluate_k8s_target_access(
                 } else {
                     format!("The Kubernetes AI agent last reported in at {last_text}.")
                 };
-                let next = format!(
-                    "Check the agent's pod: {}. It must be able to reach your OneUptime URL.",
-                    k8s_agent_logs_command(pod_ns)
-                );
+                let next = cluster_steps::check_the_agent(pod_ns);
                 transport_issue = Some((
                     "The Kubernetes AI agent is offline".to_string(),
                     next.clone(),
@@ -367,9 +352,7 @@ fn evaluate_k8s_target_access(
                     "both",
                 ));
             } else if !is_in_cluster_posture_for_cluster(posture_val.as_ref(), cluster_identifier) {
-                let next = format!(
-                    "Reset the agent on {CLUSTER_AI_AGENT_PAGE}; it reconnects on its own within a few minutes."
-                );
+                let next = cluster_steps::reset_the_agent();
                 transport_issue = Some((
                     "The Kubernetes AI agent has not reported this cluster".to_string(),
                     next.clone(),
@@ -391,10 +374,8 @@ fn evaluate_k8s_target_access(
                 gaps.push(k8s_gap(
                     "remediation_write_access_missing",
                     "The Kubernetes AI agent is read-only",
-                    "The agent does not have write access enabled for remediation.",
-                    &format!(
-                        "Upgrade the Kubernetes agent chart with --set aiAgent.fixes=ask-for-approval (or automatic, or bypass-approval); the complete command is on {CLUSTER_AI_AGENT_PAGE}."
-                    ),
+                    "The Kubernetes AI agent was installed without write access, so it cannot apply fixes.",
+                    &cluster_steps::let_the_agent_make_changes(),
                     "remediation",
                 ));
             }
@@ -405,7 +386,9 @@ fn evaluate_k8s_target_access(
                 gaps,
             }
         }
-        K8sResolvedTarget::LegacyRunner { is_online, .. } => {
+        K8sResolvedTarget::LegacyRunner {
+            name, is_online, ..
+        } => {
             let mut transport_issue: Option<(String, String)> = None;
             let mut summary = Map::new();
             let mut can_run_ai = false;
@@ -431,28 +414,28 @@ fn evaluate_k8s_target_access(
                 }
             }
             if !*is_online {
-                let next = format!("Check the Runner pod or upgrade to the Kubernetes AI agent on {CLUSTER_AI_AGENT_PAGE}.");
-                transport_issue = Some(("The bound Runner is offline".to_string(), next.clone()));
+                let next = cluster_steps::replace_the_runner(server_version);
+                let last = readiness::last_report(legacy_runner.and_then(|r| r.last_alive));
+                let title = "The previous in-cluster Runner is offline";
+                transport_issue = Some((title.to_string(), next.clone()));
                 gaps.push(k8s_gap(
                     "runner_offline",
-                    "The bound Runner is offline",
-                    "The in-cluster Runner bound to this cluster has not sent a recent heartbeat.",
+                    title,
+                    &format!("Runner \"{name}\" last reported in at {last}."),
                     &next,
                     "both",
                 ));
             }
             if !can_run_ai {
-                let next = format!("Enable AI commands on this Runner or upgrade to the Kubernetes AI agent on {CLUSTER_AI_AGENT_PAGE}.");
+                let next = cluster_steps::choose_the_runner_again();
+                let title = "The Runner does not accept AI commands";
                 if transport_issue.is_none() {
-                    transport_issue = Some((
-                        "AI commands are disabled on the bound Runner".to_string(),
-                        next.clone(),
-                    ));
+                    transport_issue = Some((title.to_string(), next.clone()));
                 }
                 gaps.push(k8s_gap(
                     "runner_ai_commands_disabled",
-                    "AI commands are disabled on the bound Runner",
-                    "The bound Runner does not allow AI commands.",
+                    title,
+                    &format!("Runner \"{name}\" does not run OneUptime AI's commands yet, so it will not be served kubectl work."),
                     &next,
                     "both",
                 ));
@@ -460,11 +443,9 @@ fn evaluate_k8s_target_access(
             if remediation_mode != "Disabled" && !allow_writes {
                 gaps.push(k8s_gap(
                     "remediation_write_access_missing",
-                    "The bound Runner is read-only",
-                    "The in-cluster Runner does not have write access enabled.",
-                    &format!(
-                        "Upgrade the Kubernetes agent chart with --set aiAgent.fixes=ask-for-approval; the complete command is on {CLUSTER_AI_AGENT_PAGE}."
-                    ),
+                    "The previous in-cluster Runner is read-only",
+                    "The Kubernetes agent was installed without write access, so kubectl changes would be refused by the cluster.",
+                    &cluster_steps::let_the_runner_make_changes(),
                     "remediation",
                 ));
             }
@@ -476,21 +457,19 @@ fn evaluate_k8s_target_access(
             }
         }
         K8sResolvedTarget::None => {
-            let (code, title, desc, next) = if bound_runner_id.is_some() && !has_bound_runner_row {
+            let (code, title, desc, next) = if is_bound_runner_gone {
                 (
                     "runner_missing",
                     "The bound Runner was just deleted",
                     "The Runner this cluster was bound to was deleted while its status was being read.",
-                    format!("Reload {CLUSTER_AI_AGENT_PAGE}."),
+                    cluster_steps::read_the_page_again(),
                 )
             } else {
                 (
                     "ai_agent_not_connected",
                     "The Kubernetes AI agent is not connected",
                     "OneUptime AI runs kubectl on this cluster through the Kubernetes AI agent, and no agent has connected for this cluster yet.",
-                    format!(
-                        "Install the Kubernetes AI agent from {CLUSTER_AI_AGENT_PAGE} (--set aiAgent.enabled=true)."
-                    ),
+                    cluster_steps::install_the_agent(server_version),
                 )
             };
             gaps.push(k8s_gap(code, title, desc, &next, "both"));
@@ -606,11 +585,7 @@ fn append_k8s_policy_gaps(
             "investigation_disabled",
             "AI investigation is turned off for this cluster",
             "OneUptime AI will investigate incidents and alerts on this cluster with OneUptime data only — it will not run kubectl.",
-            if is_set_by_agent {
-                "Set aiAgent.investigation=true on the Kubernetes agent chart."
-            } else {
-                "Turn on \"Investigate with kubectl\" on the cluster's AI agent page (AI → Agent)."
-            },
+            &cluster_steps::turn_on_investigation(is_set_by_agent),
             "investigation",
         ));
     }
@@ -620,11 +595,7 @@ fn append_k8s_policy_gaps(
             "remediation_disabled",
             "AI fixes are turned off for this cluster",
             "OneUptime AI will diagnose but never propose or apply a fix on this cluster.",
-            if is_set_by_agent {
-                "Set aiAgent.fixes to ask-for-approval, automatic or bypass-approval on the Kubernetes agent chart."
-            } else {
-                "Set \"Fixes\" to \"Ask for approval\", \"Automatic\" or \"Bypass approval\" on the cluster's AI agent page (AI → Agent)."
-            },
+            &cluster_steps::turn_on_fixes(is_set_by_agent),
             "remediation",
         ));
     }
@@ -634,7 +605,7 @@ fn append_k8s_policy_gaps(
             "project_ai_disabled",
             "AI is disabled for this project",
             "OneUptime AI is switched off at the project level.",
-            "Enable AI under Project Settings → AI → AI Features.",
+            readiness::TURN_AI_ON,
             "both",
         ));
     }
@@ -644,7 +615,7 @@ fn append_k8s_policy_gaps(
             "llm_provider_missing",
             "No LLM provider is configured",
             "OneUptime AI needs an LLM provider to investigate or remediate anything.",
-            "Add an LLM provider under Project Settings → AI → LLM Providers (or use OneUptime AI credits).",
+            readiness::ADD_A_PROVIDER,
             "both",
         ));
     }
@@ -654,7 +625,7 @@ fn append_k8s_policy_gaps(
             "ai_balance_insufficient",
             "The project is out of AI credits",
             blocker,
-            "Add AI credits or turn on auto-recharge under Project Settings → Billing → AI Balance.",
+            readiness::ADD_CREDITS,
             "both",
         ));
     }
@@ -664,9 +635,9 @@ fn append_k8s_policy_gaps(
 /// `KubernetesClusterAiAccessService.getStatusForClusterModel`).
 pub(super) async fn build_k8s_ai_access_status_pg(
     pool: &PgPool,
+    config: &CoreDomainConfig,
     project_id: Uuid,
     cluster_id: Uuid,
-    billing_enabled: bool,
 ) -> Result<Option<K8sStatusOutput>, DomainError> {
     let cluster_row = sqlx::query(
         r#"SELECT "_id", "name", "clusterIdentifier", "aiAccessRunnerId",
@@ -730,7 +701,7 @@ pub(super) async fn build_k8s_ai_access_status_pg(
         .is_some();
 
     let now = Utc::now();
-    let gates = load_project_ai_gates(pool, project_id, billing_enabled).await;
+    let gates = load_project_ai_gates(pool, project_id, config.billing_enabled).await;
 
     let agent_row = sqlx::query(
         r#"SELECT "_id", "agentVersion", "connectionStatus", "lastAliveAt",
@@ -804,10 +775,10 @@ pub(super) async fn build_k8s_ai_access_status_pg(
         &resolved_target,
         agent_info.as_ref(),
         legacy_runner,
-        bound_runner_id,
-        runner_info.is_some(),
+        bound_runner_id.is_some() && runner_info.is_none(),
         cluster_identifier.as_deref(),
         remediation_mode,
+        &config.server_version,
     );
     let mut gaps = target_eval.gaps;
     let runner_summary = target_eval.runner_summary;
@@ -926,7 +897,7 @@ pub(super) async fn build_k8s_ai_access_status_mem(
                     "ai_agent_offline",
                     "The Kubernetes AI agent is offline",
                     "The Kubernetes AI agent is disconnected.",
-                    "Check the agent's pod logs.",
+                    &cluster_steps::check_the_agent(None),
                     "both",
                 ));
             }
@@ -949,7 +920,7 @@ pub(super) async fn build_k8s_ai_access_status_mem(
                 "ai_agent_not_connected",
                 "The Kubernetes AI agent is not connected",
                 "No Kubernetes AI agent has connected for this cluster yet.",
-                "Install the Kubernetes AI agent (--set aiAgent.enabled=true).",
+                &cluster_steps::install_the_agent(&state.config.server_version),
                 "both",
             ));
             (Value::Null, Value::Null, "none")
@@ -959,14 +930,14 @@ pub(super) async fn build_k8s_ai_access_status_mem(
         "investigation_disabled",
         "AI investigation is turned off for this cluster",
         "OneUptime AI will not run kubectl on this cluster.",
-        "Turn on AI investigation on the cluster's AI agent page.",
+        &cluster_steps::turn_on_investigation(false),
         "investigation",
     ));
     gaps.push(k8s_gap(
         "remediation_disabled",
         "AI fixes are turned off for this cluster",
         "OneUptime AI will not propose or apply fixes on this cluster.",
-        "Set Fixes on the cluster's AI agent page.",
+        &cluster_steps::turn_on_fixes(false),
         "remediation",
     ));
     Ok(json!({

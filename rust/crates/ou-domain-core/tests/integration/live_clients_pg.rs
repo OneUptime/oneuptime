@@ -33,6 +33,7 @@ use ou_domain_core::{
     build_router, CloudConnectionClient, CoreDomainConfig, CoreDomainState, CoreStore,
     LiveCloudConnectionClient, LiveControllerProber,
 };
+use ou_model_hooks::resource_ai_access::cluster_steps;
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::Row;
@@ -860,9 +861,18 @@ async fn wave3_ai_agents_and_ouca_keys_on_postgres() -> TestResult {
     assert_eq!(before_test["ok"], false);
     assert_eq!(before_test["results"], json!([]));
     assert!(before_test["status"]["aiAgent"].is_null());
-    assert!(before_test["status"]["gaps"].as_array().is_some_and(|g| g
-        .iter()
-        .any(|item| item["code"] == "ai_agent_not_connected")));
+    let gaps = before_test["status"]["gaps"].as_array();
+    let not_connected = gaps
+        .into_iter()
+        .flatten()
+        .find(|gap| gap["code"] == "ai_agent_not_connected")
+        .ok_or("the agent is not connected")?;
+    // The page says how to install it, with the chart of the release this server runs.
+    let step = cluster_steps::install_the_agent(&CoreDomainConfig::default().server_version);
+    assert!(step.contains(" --version 18.7.0 "), "{step}");
+    assert_eq!(not_connected["nextStep"], json!(step));
+    let said = format!("The Kubernetes AI agent is not connected. {step}");
+    assert_eq!(before_test["message"], json!(said));
 
     // 2. Register live KubernetesAiAgent + LLM provider + cluster AI switches + AIRun + RunnerJob + AutoRemediationSuggestion.
     sqlx::query(

@@ -19,9 +19,6 @@ pub(super) const AI_ACCESS_ADMIN_PERMISSIONS: &[&str] =
 /// Display name used when a Kubernetes cluster's active access target is its Kubernetes AI agent.
 pub(super) const KUBERNETES_AI_AGENT_DISPLAY_NAME: &str = "Kubernetes AI agent";
 
-/// Component label used in `kubectl logs` instructions for the Kubernetes AI agent pod.
-pub(super) const KUBERNETES_AI_AGENT_COMPONENT: &str = "ai-agent";
-
 /// Runner name prefix used by legacy in-cluster Kubernetes agent Runners.
 pub(super) const KUBERNETES_AGENT_RUNNER_NAME_PREFIX: &str = "kubernetes-agent/";
 

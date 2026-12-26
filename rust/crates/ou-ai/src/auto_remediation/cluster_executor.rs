@@ -6,7 +6,8 @@
 //! thread, and a fix with its reads, its approval and its undo.
 
 use chrono::{DateTime, Duration, Utc};
-use ou_model_hooks::resource_ai_access::readiness;
+use ou_model_hooks::resource_ai_access::settings::{self, SettingsSource};
+use ou_model_hooks::resource_ai_access::{cluster_steps, readiness};
 use ou_model_hooks::runner::{is_kubernetes_agent_runner_of, reports_to_be_in};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -15,16 +16,13 @@ use uuid::Uuid;
 
 use crate::agent_command::Place;
 
-use super::target_access::{AiAccessGap, GapBlocks, KubernetesAgentPosture, CLUSTER_AI_AGENT_PAGE};
+use super::target_access::{AiAccessGap, GapBlocks, KubernetesAgentPosture};
 
 /// How long one counts as connected after it was last heard of.
 const ALIVE_MINUTES: i64 = 5;
 
 /// What a cluster's Kubernetes AI agent is called wherever what runs a command is named.
 pub(crate) const KUBERNETES_AI_AGENT: &str = "Kubernetes AI agent";
-
-/// The step out of every gap of the Runner in a cluster: nothing is to be repaired in it.
-const REPLACE_THE_RUNNER: &str = "Upgrade the Kubernetes agent chart: the Kubernetes AI agent replaces this Runner and your settings carry over.";
 
 /// What runs OneUptime AI's commands in a cluster.
 #[derive(Debug, Clone)]
@@ -80,12 +78,17 @@ impl ClusterExecutorSummary {
         };
         let mut gaps = Vec::new();
         let last = readiness::last_report(self.last_alive_at);
+        let namespace = self
+            .posture
+            .as_ref()
+            .and_then(|it| it.pod_namespace.as_deref());
+        let replace_it = || cluster_steps::replace_the_runner(cluster_steps::running_version());
         if !self.is_online && !self.is_legacy_runner {
             gaps.push(gap(
                 readiness::AGENT_OFFLINE,
                 &format!("The {name} is offline"),
                 format!("The {name} last reported in at {last}."),
-                format!("Check the agent's pod: it must be able to reach your OneUptime URL. The command that shows its logs is on {CLUSTER_AI_AGENT_PAGE}."),
+                cluster_steps::check_the_agent(namespace),
             ));
         }
         if !self.is_online && self.is_legacy_runner {
@@ -93,7 +96,7 @@ impl ClusterExecutorSummary {
                 "runner_offline",
                 "The previous in-cluster Runner is offline",
                 format!("Runner \"{name}\" last reported in at {last}."),
-                REPLACE_THE_RUNNER.to_string(),
+                replace_it(),
             ));
         }
         if !self.takes_ai_commands {
@@ -101,7 +104,7 @@ impl ClusterExecutorSummary {
                 "runner_ai_commands_disabled",
                 "The Runner does not accept AI commands",
                 format!("Runner \"{name}\" does not run OneUptime AI's commands yet, so it will not be served kubectl work."),
-                format!("Choose the Runner again on {CLUSTER_AI_AGENT_PAGE} to let OneUptime AI run kubectl on it."),
+                cluster_steps::choose_the_runner_again(),
             ));
         }
         if !self.is_in_its_cluster {
@@ -109,7 +112,7 @@ impl ClusterExecutorSummary {
                 "runner_cluster_mismatch",
                 "The previous in-cluster Runner has not reported this cluster",
                 format!("Runner \"{name}\" has not reported that it runs in cluster \"{cluster}\", so OneUptime AI does not use it."),
-                REPLACE_THE_RUNNER.to_string(),
+                replace_it(),
             ));
         }
         gaps
@@ -125,14 +128,14 @@ impl ClusterExecutorSummary {
             (
                 "The previous in-cluster Runner is read-only".to_string(),
                 "The Kubernetes agent was installed without write access, so kubectl changes would be refused by the cluster.".to_string(),
-                format!("{REPLACE_THE_RUNNER} Add --set aiAgent.fixes=ask-for-approval to the upgrade to let it apply fixes; the complete command is on {CLUSTER_AI_AGENT_PAGE}."),
+                cluster_steps::let_the_runner_make_changes(),
             )
         } else {
             let name = &self.name;
             (
                 format!("The {name} is read-only"),
                 format!("The {name} was installed without write access, so it cannot apply fixes."),
-                format!("Upgrade the Kubernetes agent chart with --set aiAgent.fixes=ask-for-approval (or automatic, or bypass-approval); the complete command is on {CLUSTER_AI_AGENT_PAGE}."),
+                cluster_steps::let_the_agent_make_changes(),
             )
         };
         Some(AiAccessGap {
@@ -155,6 +158,8 @@ pub(crate) struct ClusterCommands {
     pub(crate) agent_version: Option<String>,
     /// None where nothing reaches the cluster.
     pub(crate) executor: Option<ClusterExecutorSummary>,
+    /// Where its AI investigation and its fixes are set.
+    pub(crate) settings: SettingsSource,
     /// Whether the cluster is bound to a Runner that is not the one in it.
     pub(crate) has_a_foreign_runner: bool,
 }
@@ -199,7 +204,8 @@ impl ClusterCommands {
     fn of_row(row: &PgRow, now: DateTime<Utc>) -> Result<Self, sqlx::Error> {
         let identifier: Option<String> = row.try_get("clusterIdentifier")?;
         let identifier = identifier.unwrap_or_default();
-        let agent = agent_of(row, now)?;
+        let posture: Option<Value> = row.try_get("agentPosture")?;
+        let agent = agent_of(row, posture.as_ref(), now)?;
         let runner = runner_of(row, &identifier, now)?;
         let bound_to: Option<Uuid> = row.try_get("runnerId")?;
         let has_a_foreign_runner = bound_to.is_some() && runner.is_none();
@@ -217,6 +223,11 @@ impl ClusterCommands {
             identifier,
             agent_version: agent_version.filter(|_| !is_behind_a_runner),
             executor,
+            settings: SettingsSource::reported(
+                settings::Place::KubernetesCluster,
+                posture.as_ref(),
+                row.try_get("isConfigured")?,
+            ),
             has_a_foreign_runner,
         })
     }
@@ -235,6 +246,7 @@ fn is_online(
 
 fn agent_of(
     row: &PgRow,
+    posture: Option<&Value>,
     now: DateTime<Utc>,
 ) -> Result<Option<ClusterExecutorSummary>, sqlx::Error> {
     let Some(id) = row.try_get::<Option<Uuid>, _>("agentId")? else {
@@ -242,7 +254,6 @@ fn agent_of(
     };
     let status: Option<String> = row.try_get("agentStatus")?;
     let last_alive_at = row.try_get("agentAliveAt")?;
-    let posture: Option<Value> = row.try_get("agentPosture")?;
     Ok(Some(ClusterExecutorSummary {
         id,
         name: KUBERNETES_AI_AGENT.to_string(),
@@ -250,7 +261,7 @@ fn agent_of(
         is_legacy_runner: false,
         takes_ai_commands: true,
         is_in_its_cluster: true,
-        posture: KubernetesAgentPosture::parse(posture.as_ref()),
+        posture: KubernetesAgentPosture::parse(posture),
         last_alive_at,
     }))
 }
@@ -290,6 +301,7 @@ fn runner_of(
 /// The clusters of the project `$1`, each with its agent and the Runner it is bound to: all, or
 /// the one `$2` names.
 const CLUSTERS: &str = r#"SELECT c."_id" AS "clusterId", c."name", c."clusterIdentifier",
+       c."aiAccessConfiguredAt" IS NOT NULL AS "isConfigured",
        a."_id" AS "agentId", a."agentVersion", a."connectionStatus" AS "agentStatus",
        a."lastAliveAt" AS "agentAliveAt", a."posture" AS "agentPosture",
        r."_id" AS "runnerId", r."name" AS "runnerName", r."connectionStatus" AS "runnerStatus",

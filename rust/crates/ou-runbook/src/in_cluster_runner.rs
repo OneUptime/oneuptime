@@ -17,7 +17,7 @@ use ou_config::{js, setup::is_shipped_secret_value};
 use ou_crypto::timing_safe_equal;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{BLUE_500, GREEN_500, YELLOW_500};
-use ou_model_hooks::resource_ai_access::settings::FixesMode;
+use ou_model_hooks::resource_ai_access::{cluster_steps, settings::FixesMode};
 use ou_model_hooks::runner::{
     is_kubernetes_agent_runner_of, is_kubernetes_agent_runner_row, reports_another_cluster,
 };
@@ -578,18 +578,11 @@ impl Told<'_> {
         (line.into_string(), colour)
     }
 
-    /// Where to look why the cluster's AI agent is offline (`getAiAgentLogsCommand`).
+    /// Where to look why the cluster's AI agent is offline.
     fn agent_logs_command(&self) -> String {
-        let namespace = self
-            .access
-            .ai_agent
-            .as_ref()
-            .and_then(|posture| posture.get("podNamespace"))
-            .and_then(Value::as_str)
-            .map(js::trim)
-            .filter(|namespace| !namespace.is_empty())
-            .unwrap_or("<namespace>");
-        format!("kubectl logs -n {namespace} -l component=ai-agent --tail=100")
+        let posture = self.access.ai_agent.as_ref();
+        let namespace = posture.and_then(|posture| posture.get("podNamespace"));
+        cluster_steps::agent_logs_command(namespace.and_then(Value::as_str))
     }
 
     /// What the feed's line says beside, folded away.

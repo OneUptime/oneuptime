@@ -680,7 +680,7 @@ pub(super) async fn k8s_ai_access_status(
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
         let cid = Uuid::parse_str(&cluster_id)
             .map_err(|_| DomainError::BadData("Invalid clusterId.".to_string()))?;
-        let status = build_k8s_ai_access_status_pg(pool, pid, cid, state.config.billing_enabled)
+        let status = build_k8s_ai_access_status_pg(pool, &state.config, pid, cid)
             .await?
             .ok_or_else(|| DomainError::NotFound("Kubernetes cluster not found.".to_string()))?;
         return Ok(Json(status.json));
@@ -783,10 +783,9 @@ async fn run_k8s_access_test_reserved(
     user_id: &str,
 ) -> Result<Value, DomainError> {
     check_k8s_test_rate_limits(pool, project_id, cluster_id).await?;
-    let status =
-        build_k8s_ai_access_status_pg(pool, project_id, cluster_id, state.config.billing_enabled)
-            .await?
-            .ok_or_else(|| DomainError::NotFound("Kubernetes cluster not found.".to_string()))?;
+    let status = build_k8s_ai_access_status_pg(pool, &state.config, project_id, cluster_id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Kubernetes cluster not found.".to_string()))?;
 
     let cluster = TestedCluster {
         id: cluster_id,
@@ -883,11 +882,10 @@ async fn run_k8s_access_test_reserved(
         }
     }
 
-    let refreshed =
-        build_k8s_ai_access_status_pg(pool, project_id, cluster_id, state.config.billing_enabled)
-            .await?
-            .map(|s| s.json)
-            .unwrap_or(status.json);
+    let refreshed = build_k8s_ai_access_status_pg(pool, &state.config, project_id, cluster_id)
+        .await?
+        .map(|s| s.json)
+        .unwrap_or(status.json);
 
     let message = if all_succeeded {
         format!(
@@ -988,7 +986,7 @@ pub(super) async fn k8s_ai_access_reset_agent(
         };
         reset.tell(&state, pool, &props).await;
 
-        let status = build_k8s_ai_access_status_pg(pool, pid, cid, state.config.billing_enabled)
+        let status = build_k8s_ai_access_status_pg(pool, &state.config, pid, cid)
             .await?
             .map(|s| s.json);
         let mut resp = Map::new();

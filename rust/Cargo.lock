@@ -5217,6 +5217,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-kubectl-policy",
+ "ou-kubernetes",
  "ou-markdown",
  "ou-message-queues",
  "ou-monitor-text",
