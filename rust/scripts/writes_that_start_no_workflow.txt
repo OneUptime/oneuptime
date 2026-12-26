@@ -74,7 +74,6 @@ rust/crates/ou-db-pg/src/rule_emptied_limits.rs
 rust/crates/ou-domain-core/src/cloud_budgets/alerts.rs
   decide: UPDATE {} - the table is CloudBudget or OpenStackBudget, which have no workflows
   try_resolve_unchecked_alerts: UPDATE {table} - the table is CloudBudget or OpenStackBudget, which have no workflows
-  decide: UPDATE {} - the table is CloudBudget or OpenStackBudget, which have no workflows
 
 rust/crates/ou-domain-core/src/custom_domain_certificates/notices.rs
   write_notice: UPDATE {} - Node: CustomDomainCertificateNotices.writeNotice, raw SQL
