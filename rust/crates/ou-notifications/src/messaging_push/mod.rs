@@ -3,6 +3,7 @@
 //! RFC 8291 + RFC 8188 `aes128gcm` encryption/decryption, and DNS-pinned
 //! Outgoing Signed Webhooks.
 
+use crate::voice_sms::provider_tries::{tried, NoAnswer, Tries};
 use ou_runtime::job_places::WaitsOutside;
 
 pub(super) use crate::rules::is_js_truthy;
@@ -35,7 +36,7 @@ pub(super) use serde_json::{json, Map, Value};
 pub(super) use std::collections::{BTreeMap, HashMap};
 pub(super) use std::net::IpAddr;
 pub(super) use std::sync::Arc;
-pub(super) use std::time::{Duration, Instant};
+pub(super) use std::time::Duration;
 pub(super) use thiserror::Error;
 pub(super) use url::{Host, Url};
 
@@ -94,12 +95,14 @@ pub enum MessagingError {
     #[error("outbound target blocked by SSRF policy: {0}")]
     SsrfBlocked(String),
     /// Provider API returned an error response.
-    #[error("{provider} returned HTTP {status_code}: {message}")]
+    #[error("{}: {message}", tried(&format!("{provider} returned HTTP {status_code}"), *tries))]
     Provider {
         /// Provider display name.
         provider: String,
         /// HTTP status code.
         status_code: u16,
+        /// How often it was asked.
+        tries: u32,
         /// Scrubbed error detail.
         message: String,
     },
@@ -114,6 +117,25 @@ pub enum MessagingError {
     Transport(String),
 }
 
+/// Meta's codes for a WhatsApp message that it does not take now: it is busy, or fails itself. It
+/// may send them with the HTTP status 400 all the same, as if the message were wrong.
+const WHATSAPP_NOT_NOW: [i64; 10] = [
+    2, 4, 80_007, 130_429, 131_000, 131_016, 131_048, 131_056, 131_057, 133_004,
+];
+
+/// The code in Meta's refusal of a WhatsApp message.
+fn meta_error_code(answer: &[u8]) -> Option<i64> {
+    serde_json::from_slice::<Value>(answer)
+        .ok()?
+        .pointer("/error/code")?
+        .as_i64()
+}
+
+/// Whether Meta's `answer` to a WhatsApp message says that it takes it another time.
+pub(crate) fn is_whatsapp_not_now(answer: &[u8]) -> bool {
+    meta_error_code(answer).is_some_and(|code| WHATSAPP_NOT_NOW.contains(&code))
+}
+
 /// Why a WhatsApp message failed, as OneUptime Health > Delivery counts it: Meta's error code
 /// from its answer (`NotificationDeliveryReason.of(Meta, ...)`), else the HTTP status Meta
 /// answered. `None` when it says neither.
@@ -126,9 +148,7 @@ pub fn whatsapp_failure_reason(error: &MessagingError) -> Option<String> {
     else {
         return None;
     };
-    serde_json::from_str::<Value>(message)
-        .ok()
-        .and_then(|answer| answer.pointer("/error/code").and_then(Value::as_i64))
+    meta_error_code(message.as_bytes())
         .and_then(|code| ou_delivery_ledger::reason::of_number(ReasonSource::Meta, code))
         .or_else(|| ou_delivery_ledger::reason::of_http_status(*status_code))
 }
@@ -145,13 +165,15 @@ pub fn telegram_failure_reason(error: &MessagingError) -> Option<String> {
 }
 
 /// A request's transport failure.
-fn transport_error(error: reqwest::Error) -> MessagingError {
-    unanswered(&error, error.to_string())
+fn transport_error(unanswered: impl Into<NoAnswer>) -> MessagingError {
+    let unanswered = unanswered.into();
+    told_as(&unanswered, &unanswered.error.to_string())
 }
 
-/// What a request that failed with `error` is told as, in these `words`.
-fn unanswered(error: &reqwest::Error, words: String) -> MessagingError {
-    if error.is_connect() {
+/// What a request that got no answer is told as, in these `words`.
+fn told_as(unanswered: &NoAnswer, words: &str) -> MessagingError {
+    let words = tried(words, unanswered.tries);
+    if unanswered.error.is_connect() {
         MessagingError::NotReached(words)
     } else {
         MessagingError::Transport(words)
@@ -175,64 +197,6 @@ pub(crate) fn non_redirecting_client(timeout: Duration) -> Client {
         .timeout(timeout)
         .build()
         .unwrap_or_default()
-}
-
-/// When a request that never reached its destination is sent again
-/// (Node `Common/Server/Utils/Notification/NeverReachedRequest.ts`, #12947):
-/// its name did not resolve or its connection was refused, so nothing of it was
-/// sent. It is sent again at most twice, a second and then two after the try
-/// before, while that is inside the budget of its first try. A timeout, a reset
-/// or a hang-up may come after the destination took the message, and is never
-/// sent again — so no message goes out twice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NeverReachedRetry {
-    /// Waits before the first and the second re-send (`[1s, 2s]`).
-    pub delays: [Duration; 2],
-    /// How long after its first try a request may still be sent again (`10s`).
-    pub budget: Duration,
-}
-
-impl Default for NeverReachedRetry {
-    fn default() -> Self {
-        Self {
-            delays: [Duration::from_secs(1), Duration::from_secs(2)],
-            budget: Duration::from_secs(10),
-        }
-    }
-}
-
-impl NeverReachedRetry {
-    /// The wait before sending again a request that failed with `error` after
-    /// `retries` re-sends, or `None` when it is not sent again.
-    pub(crate) fn wait_after(
-        &self,
-        error: &reqwest::Error,
-        retries: usize,
-        first_tried_at: Instant,
-    ) -> Option<Duration> {
-        let wait = *self.delays.get(retries)?;
-        (error.is_connect() && first_tried_at.elapsed() + wait <= self.budget).then_some(wait)
-    }
-
-    /// Sends the request `request` builds, building it again for every re-send.
-    pub(crate) async fn send(
-        &self,
-        request: &(dyn Fn() -> RequestBuilder + Sync),
-    ) -> Result<Response, reqwest::Error> {
-        let first_tried_at = Instant::now();
-        let mut retries = 0;
-        loop {
-            let error = match request().send().outside().await {
-                Ok(response) => return Ok(response),
-                Err(error) => error,
-            };
-            let Some(wait) = self.wait_after(&error, retries, first_tried_at) else {
-                return Err(error);
-            };
-            retries += 1;
-            tokio::time::sleep(wait).await;
-        }
-    }
 }
 
 // ============================================================================
@@ -280,8 +244,8 @@ pub struct TelegramMessage {
 pub struct TelegramClient {
     /// API base URL (`https://api.telegram.org` or local mock server URL).
     pub base_url: String,
-    /// When a message that never reached Telegram is sent again (Node `TelegramService.ts`).
-    pub never_reached_retry: NeverReachedRetry,
+    /// When a message that Telegram did not take is sent again.
+    pub tries: Tries,
     client: Client,
 }
 
@@ -296,7 +260,7 @@ impl TelegramClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),
-            never_reached_retry: NeverReachedRetry::default(),
+            tries: Tries::OF_A_MESSAGE,
             client: non_redirecting_client(Duration::from_secs(20)),
         }
     }
@@ -346,27 +310,33 @@ impl TelegramClient {
             payload.insert("disable_web_page_preview".to_owned(), Value::from(disable));
         }
 
-        let resp = self
-            .never_reached_retry
-            .send(&|| self.client.post(&url).json(&payload))
+        let request = || self.client.post(&url).json(&payload);
+        let answer = self
+            .tries
+            .answer(request, WEBHOOK_MAX_RESPONSE_BYTES, false)
             .await
-            .map_err(|e| unanswered(&e, scrub_telegram_bot_token(&e.to_string(), bot_token)))?;
-        let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
+            .map_err(|unanswered| {
+                let words = scrub_telegram_bot_token(&unanswered.error.to_string(), bot_token);
+                told_as(&unanswered, &words)
+            })?;
+        let body_text = String::from_utf8_lossy(&answer.body);
         let parsed: Value = serde_json::from_str(&scrub_telegram_bot_token(&body_text, bot_token))
             .unwrap_or(Value::Null);
-        let description = parsed.get("description").and_then(Value::as_str);
-        if !status.is_success() {
-            return Err(telegram_error(
-                status,
-                description.unwrap_or("Failed to send Telegram message."),
-            ));
+        let refused = |unsaid: &str| MessagingError::Provider {
+            provider: "Telegram".to_owned(),
+            status_code: answer.status.as_u16(),
+            tries: answer.tries,
+            message: parsed
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or(unsaid)
+                .to_owned(),
+        };
+        if !answer.status.is_success() {
+            return Err(refused("Failed to send Telegram message."));
         }
         if parsed.get("ok") == Some(&Value::Bool(false)) {
-            return Err(telegram_error(
-                status,
-                description.unwrap_or("Telegram API Error."),
-            ));
+            return Err(refused("Telegram API Error."));
         }
         Ok(parsed
             .pointer("/result/message_id")
@@ -443,11 +413,7 @@ impl TelegramClient {
             .trim()
             .to_owned();
         if username.is_empty() {
-            return Err(MessagingError::Provider {
-                provider: "Telegram".to_owned(),
-                status_code: status.as_u16(),
-                message: "Telegram bot has no username.".to_owned(),
-            });
+            return Err(telegram_error(status, "Telegram bot has no username."));
         }
         let first_name = parsed
             .pointer("/result/first_name")
@@ -616,6 +582,7 @@ fn telegram_error(status: StatusCode, description: &str) -> MessagingError {
     MessagingError::Provider {
         provider: "Telegram".to_owned(),
         status_code: status.as_u16(),
+        tries: 1,
         message: description.to_owned(),
     }
 }
@@ -863,8 +830,8 @@ pub const WHATSAPP_AUTHENTICATION_TEMPLATES: [&str; 1] = ["oneuptime_verificatio
 pub struct WhatsAppClient {
     /// Graph API base URL (`https://graph.facebook.com` or mock server URL).
     pub base_url: String,
-    /// When a message that never reached Meta is sent again (Node `WhatsAppService.ts`).
-    pub never_reached_retry: NeverReachedRetry,
+    /// When a message that Meta did not take is sent again.
+    pub tries: Tries,
     pub(crate) client: Client,
 }
 
@@ -879,7 +846,7 @@ impl WhatsAppClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),
-            never_reached_retry: NeverReachedRetry::default(),
+            tries: Tries::OF_A_MESSAGE,
             client: non_redirecting_client(Duration::from_secs(20)),
         }
     }
@@ -958,26 +925,31 @@ impl WhatsAppClient {
             "template": template,
         });
 
-        let resp = self
-            .never_reached_retry
-            .send(&|| {
-                self.client
-                    .post(&url)
-                    .bearer_auth(access_token)
-                    .json(&payload)
-            })
+        let request = || {
+            self.client
+                .post(&url)
+                .bearer_auth(access_token)
+                .json(&payload)
+        };
+        let answer = self
+            .tries
+            .answer_unless_busy(
+                is_whatsapp_not_now,
+                request,
+                WEBHOOK_MAX_RESPONSE_BYTES,
+                false,
+            )
             .await
             .map_err(transport_error)?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if !status.is_success() {
+        if !answer.status.is_success() {
             return Err(MessagingError::Provider {
                 provider: "WhatsApp".to_owned(),
-                status_code: status.as_u16(),
-                message: text,
+                status_code: answer.status.as_u16(),
+                tries: answer.tries,
+                message: String::from_utf8_lossy(&answer.body).into_owned(),
             });
         }
+        let parsed: Value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
         Ok(parsed
             .pointer("/messages/0/id")
             .and_then(Value::as_str)

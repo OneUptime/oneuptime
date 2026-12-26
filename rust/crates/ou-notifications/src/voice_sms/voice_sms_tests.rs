@@ -7,7 +7,6 @@ use super::twilio_client::twilio_http_client;
 ))]
 use super::twilio_client::NODE_ERRNO_WORDS;
 use super::*;
-use crate::messaging_push::NeverReachedRetry;
 use ou_http_kit::testing::{run_again, TestCa, TestError};
 use parking_lot::Mutex;
 #[cfg(unix)]
@@ -137,10 +136,7 @@ fn twilio_at(base_url: String) -> TwilioClient {
         "+15550000000",
         Some(base_url),
     );
-    twilio.retry.never_reached = NeverReachedRetry {
-        delays: [Duration::ZERO; 2],
-        budget: Duration::ZERO,
-    };
+    twilio.retry.tries = Tries::ONE;
     twilio
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::voice_sms::provider_tries::ProviderAnswer;
 use ou_runtime::job_places::WaitsOutside;
 
 // ============================================================================
@@ -57,6 +58,7 @@ pub async fn send_discord_webhook(
         return Err(MessagingError::Provider {
             provider: "Discord".to_owned(),
             status_code: code,
+            tries: 1,
             message: body,
         });
     }
@@ -392,12 +394,13 @@ pub fn build_expo_message_json(target: &ExpoPushTarget) -> Value {
 }
 
 /// What the push relay answered when it is no answer for the push or its receipts.
-fn relay_error(status_code: u16, text: &str) -> MessagingError {
-    let said = scrub_expo_push_tokens(text);
+fn relay_error(answer: &ProviderAnswer) -> MessagingError {
+    let said = scrub_expo_push_tokens(&String::from_utf8_lossy(&answer.body));
     MessagingError::Provider {
         provider: "The push relay".to_owned(),
-        status_code,
-        message: if (200..300).contains(&status_code) {
+        status_code: answer.status.as_u16(),
+        tries: answer.tries,
+        message: if answer.status.is_success() {
             format!(
                 "This is not the answer of a push relay. Check PUSH_NOTIFICATION_RELAY_URL. {said}"
             )
@@ -408,13 +411,18 @@ fn relay_error(status_code: u16, text: &str) -> MessagingError {
 }
 
 /// A transport failure talking to Expo, with every push token in it scrubbed.
-pub(super) fn expo_transport_error(error: reqwest::Error) -> MessagingError {
-    unanswered(&error, scrub_expo_push_tokens(&error.to_string()))
+fn expo_transport_error(unanswered: impl Into<NoAnswer>) -> MessagingError {
+    let unanswered = unanswered.into();
+    let words = scrub_expo_push_tokens(&unanswered.error.to_string());
+    told_as(&unanswered, &words)
 }
 
 /// How long the push relay may take to answer (Node `PUSH_RELAY_SEND_TIMEOUT_MS`): longer
 /// than its own wait for Expo, so that a relay which gave up on Expo is heard saying so.
 const PUSH_RELAY_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// How long Expo may take over a push, asked again or not (Node `EXPO_PUSH_SEND_TIMEOUT_MS`).
+const EXPO_PUSH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Sends pushes to phones: to Expo with this server's access token, or through OneUptime's
 /// push relay. The two are different APIs: Expo takes a list of pushes and answers tickets,
@@ -428,7 +436,8 @@ pub struct ExpoPushClient {
     /// Optional Expo access token.
     pub access_token: Option<String>,
     is_relay: bool,
-    pub(super) client: Client,
+    tries: Tries,
+    client: Client,
 }
 
 impl ExpoPushClient {
@@ -443,6 +452,7 @@ impl ExpoPushClient {
             receipts_url: receipts_url.into(),
             access_token,
             is_relay: false,
+            tries: Tries::OF_A_PUSH,
             client: non_redirecting_client(Duration::from_secs(20)),
         }
     }
@@ -455,8 +465,16 @@ impl ExpoPushClient {
             receipts_url: receipts_url.into(),
             access_token: None,
             is_relay: true,
+            tries: Tries::OF_A_PUSH,
             client: non_redirecting_client(PUSH_RELAY_TIMEOUT),
         }
+    }
+
+    /// Sends a push again sooner, for tests that do not wait.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_first_wait(mut self, first_wait: Duration) -> Self {
+        self.tries.first_wait = first_wait;
+        self
     }
 
     /// Whether this client sends through the push relay.
@@ -478,25 +496,17 @@ impl ExpoPushClient {
             return Ok(tickets);
         }
         for chunk in targets.chunks(EXPO_PUSH_CHUNK_SIZE) {
-            let payload: Vec<Value> = chunk.iter().map(build_expo_message_json).collect();
-            let mut req = self.client.post(&self.send_url).json(&payload);
-            if let Some(tok) = &self.access_token {
-                req = req.bearer_auth(tok);
-            }
-            let resp = req.send().outside().await.map_err(expo_transport_error)?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                return Err(MessagingError::Provider {
-                    provider: "ExpoPush".to_owned(),
-                    status_code: status.as_u16(),
-                    message: scrub_expo_push_tokens(&text),
-                });
-            }
-            let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            if let Some(answered) = answer.get("data").and_then(Value::as_array) {
-                tickets.extend(answered.iter().map(ExpoPushTicket::read));
-            }
+            let messages = chunk.iter().map(build_expo_message_json).collect();
+            let answered = tokio::time::timeout(EXPO_PUSH_TIMEOUT, self.send_to_expo(messages))
+                .outside()
+                .await
+                .map_err(|_| {
+                    let seconds = EXPO_PUSH_TIMEOUT.as_secs();
+                    MessagingError::Transport(format!(
+                        "Expo did not answer the push within {seconds} seconds."
+                    ))
+                })??;
+            tickets.extend(answered.iter().map(ExpoPushTicket::read));
         }
         Ok(tickets)
     }
@@ -508,11 +518,11 @@ impl ExpoPushClient {
         &self,
         target: &ExpoPushTarget,
     ) -> Result<ExpoPushTicket, MessagingError> {
-        let (status, text) = self
-            .ask_relay(&self.send_url, &build_expo_message_json(target))
-            .await?;
-        let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if (200..300).contains(&status) && answer.is_object() {
+        let message = build_expo_message_json(target);
+        let answered = self.ask(&self.send_url, &message, self.tries).await?;
+        let status = answered.status.as_u16();
+        let answer: Value = serde_json::from_slice(&answered.body).unwrap_or(Value::Null);
+        if answered.status.is_success() && answer.is_object() {
             return Ok(ExpoPushTicket {
                 status: "ok".to_owned(),
                 id: answer
@@ -529,22 +539,38 @@ impl ExpoPushClient {
         {
             return Ok(ExpoPushTicket::read(&answer));
         }
-        Err(relay_error(status, &text))
+        Err(relay_error(&answered))
     }
 
-    /// Posts `body` to the relay and answers its status and its text.
-    async fn ask_relay(&self, url: &str, body: &Value) -> Result<(u16, String), MessagingError> {
-        let response = self
-            .client
-            .post(url)
-            .json(body)
-            .send()
-            .outside()
+    /// The whole answer of Expo, or of the relay, to `body`: again and again, as `tries` has it.
+    async fn ask(
+        &self,
+        url: &str,
+        body: &Value,
+        tries: Tries,
+    ) -> Result<ProviderAnswer, MessagingError> {
+        let request = || {
+            let request = self
+                .client
+                .post(url)
+                .header(http::header::ACCEPT, "application/json")
+                .json(body);
+            match &self.access_token {
+                Some(token) => request.bearer_auth(token),
+                None => request,
+            }
+        };
+        let answer = tries
+            .answer(request, WEBHOOK_MAX_RESPONSE_BYTES, true)
             .await
             .map_err(expo_transport_error)?;
-        let status = response.status().as_u16();
-        let text = response.text().await.map_err(expo_transport_error)?;
-        Ok((status, text))
+        match answer.broken_off {
+            Some(error) => Err(expo_transport_error(NoAnswer {
+                error,
+                tries: answer.tries,
+            })),
+            None => Ok(answer),
+        }
     }
 
     /// The receipts of `ticket_ids`, 300 in a request. One that is not ready yet is left out.
@@ -577,11 +603,11 @@ impl ExpoPushClient {
         &self,
         ids: &Value,
     ) -> Result<Map<String, Value>, MessagingError> {
-        let (status, text) = self.ask_relay(&self.receipts_url, ids).await?;
-        let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let answered = self.ask(&self.receipts_url, ids, Tries::ONE).await?;
+        let answer: Value = serde_json::from_slice(&answered.body).unwrap_or(Value::Null);
         match answer.get("receipts") {
-            Some(Value::Object(receipts)) if (200..300).contains(&status) => Ok(receipts.clone()),
-            _ => Err(relay_error(status, &text)),
+            Some(Value::Object(receipts)) if answered.status.is_success() => Ok(receipts.clone()),
+            _ => Err(relay_error(&answered)),
         }
     }
 
@@ -601,6 +627,7 @@ impl ExpoPushClient {
             return Err(MessagingError::Provider {
                 provider: "ExpoReceipts".to_owned(),
                 status_code: status.as_u16(),
+                tries: 1,
                 message: scrub_expo_push_tokens(&text),
             });
         }
@@ -619,80 +646,60 @@ impl ExpoPushClient {
             .is_some_and(|token| !token.is_empty())
     }
 
-    /// A request to Expo as `expo-server-sdk`'s `requestAsync` makes it: the access
-    /// token as bearer, and Expo's `data` answered when Expo answers `200` with JSON
-    /// naming no `errors`. Any other answer fails, with every push token in it scrubbed.
-    pub(super) async fn expo_api_request(
+    /// Expo's `data` to `body`, as `expo-server-sdk`'s `requestAsync` reads it: when Expo answers
+    /// `200` with JSON naming no `errors`. Any other answer fails, with every push token in it
+    /// scrubbed.
+    async fn expo_data(
         &self,
         url: &str,
         provider: &str,
         body: &Value,
+        tries: Tries,
     ) -> Result<Value, MessagingError> {
-        // The relay sends only with a token (`has_access_token`).
-        let token = self.access_token.as_deref().unwrap_or_default();
-        let response = self
-            .client
-            .post(url)
-            .header(http::header::ACCEPT, "application/json")
-            .bearer_auth(token)
-            .json(body)
-            .send()
-            .outside()
-            .await
-            .map_err(expo_transport_error)?;
-        let status = response.status().as_u16();
-        let text = response.text().await.map_err(expo_transport_error)?;
-        let refused = |message: String| MessagingError::Provider {
+        let answered = self.ask(url, body, tries).await?;
+        let text = String::from_utf8_lossy(&answered.body);
+        let refused = |message: &str| MessagingError::Provider {
             provider: provider.to_owned(),
-            status_code: status,
-            message: scrub_expo_push_tokens(&message),
+            status_code: answered.status.as_u16(),
+            tries: answered.tries,
+            message: scrub_expo_push_tokens(message),
         };
-        if status != 200 {
-            return Err(refused(text));
+        if answered.status != StatusCode::OK {
+            return Err(refused(&text));
         }
-        let answer: Value = serde_json::from_str(&text).map_err(|_| refused(text.clone()))?;
+        let answer: Value = serde_json::from_str(&text).map_err(|_| refused(&text))?;
         if answer.get("errors").is_some_and(is_js_truthy) {
-            return Err(refused(answer["errors"].to_string()));
+            return Err(refused(&answer["errors"].to_string()));
         }
         Ok(answer.get("data").cloned().unwrap_or(Value::Null))
     }
 
-    /// Sends one push, as Node's push relay hands it to Expo
-    /// (`PushNotificationService.sendRelayPushNotification`, `expo-server-sdk`'s
-    /// `sendPushNotificationsAsync`), and answers Expo's ticket for it. Expo's `429` is
-    /// asked again after each of `rate_limit_waits` in turn, as the SDK's
-    /// `promise-retry` does (a second, then two); any answer but one ticket fails.
-    pub async fn send_relay_push(
-        &self,
-        message: &Value,
-        rate_limit_waits: &[Duration],
-    ) -> Result<Value, MessagingError> {
-        let payload = Value::Array(vec![message.clone()]);
-        let mut retries = 0;
-        let data = loop {
-            let answer = self
-                .expo_api_request(&self.send_url, "ExpoPush", &payload)
-                .await;
-            let wait = match &answer {
-                Err(MessagingError::Provider {
-                    status_code: 429, ..
-                }) => rate_limit_waits.get(retries),
-                _ => None,
-            };
-            let Some(wait) = wait else {
-                break answer?;
-            };
-            retries += 1;
-            tokio::time::sleep(*wait).await;
-        };
-        match data {
-            Value::Array(mut tickets) if tickets.len() == 1 => Ok(tickets.remove(0)),
+    /// Hands `messages` to Expo and answers its tickets, one for each.
+    async fn send_to_expo(&self, messages: Vec<Value>) -> Result<Vec<Value>, MessagingError> {
+        let count = messages.len();
+        let payload = Value::Array(messages);
+        match self
+            .expo_data(&self.send_url, "ExpoPush", &payload, self.tries)
+            .await?
+        {
+            Value::Array(tickets) if tickets.len() == count => Ok(tickets),
             other => Err(MessagingError::Provider {
                 provider: "ExpoPush".to_owned(),
                 status_code: 200,
-                message: format!("Expected Expo to respond with 1 ticket but got {other}"),
+                tries: 1,
+                message: scrub_expo_push_tokens(&format!(
+                    "Expected Expo to respond with {count} {} but got {other}",
+                    if count == 1 { "ticket" } else { "tickets" }
+                )),
             }),
         }
+    }
+
+    /// Sends one push, as Node's push relay hands it to Expo
+    /// (`PushNotificationService.sendRelayPushNotification`), and answers Expo's ticket for it.
+    pub async fn send_relay_push(&self, message: &Value) -> Result<Value, MessagingError> {
+        let tickets = self.send_to_expo(vec![message.clone()]).await?;
+        Ok(tickets.into_iter().next().unwrap_or_default())
     }
 
     /// The receipts Expo holds for `receipt_ids`, by id, as `expo-server-sdk`'s
@@ -703,10 +710,11 @@ impl ExpoPushClient {
         receipt_ids: &[String],
     ) -> Result<Map<String, Value>, MessagingError> {
         match self
-            .expo_api_request(
+            .expo_data(
                 &self.receipts_url,
                 "ExpoReceipts",
                 &json!({ "ids": receipt_ids }),
+                Tries::ONE,
             )
             .await?
         {
@@ -714,6 +722,7 @@ impl ExpoPushClient {
             other => Err(MessagingError::Provider {
                 provider: "ExpoReceipts".to_owned(),
                 status_code: 200,
+                tries: 1,
                 message: format!("Expected Expo to respond with a map from receipt IDs to receipts but received {other}"),
             }),
         }
@@ -819,29 +828,39 @@ pub async fn send_web_push(
         chrono::Utc::now().timestamp(),
     )?;
 
-    let resp = non_redirecting_client(Duration::from_secs(15))
-        .post(endpoint)
-        .header(http::header::AUTHORIZATION, auth_header)
-        .header(http::header::CONTENT_ENCODING, "aes128gcm")
-        .header(http::header::CONTENT_TYPE, "application/octet-stream")
-        .header("ttl", "86400")
-        .body(encrypted)
-        .send()
-        .outside()
+    let client = non_redirecting_client(Duration::from_secs(15));
+    let request = || {
+        client
+            .post(endpoint)
+            .header(http::header::AUTHORIZATION, &auth_header)
+            .header(http::header::CONTENT_ENCODING, "aes128gcm")
+            .header(http::header::CONTENT_TYPE, "application/octet-stream")
+            .header("ttl", "86400")
+            .body(encrypted.clone())
+    };
+    push_to_endpoint("WebPush", request).await
+}
+
+/// What came of the push that `request` hands to a subscription's endpoint.
+pub(super) async fn push_to_endpoint(
+    provider: &str,
+    request: impl Fn() -> RequestBuilder,
+) -> Result<PushEndpointOutcome, MessagingError> {
+    let answer = Tries::OF_A_PUSH
+        .answer(request, WEBHOOK_MAX_RESPONSE_BYTES, false)
         .await
         .map_err(transport_error)?;
-
-    let code = resp.status().as_u16();
-    if (200..300).contains(&code) {
+    let code = answer.status.as_u16();
+    if answer.status.is_success() {
         Ok(PushEndpointOutcome::Delivered)
     } else if code == 404 || code == 410 {
         Ok(PushEndpointOutcome::UnverifySubscription(code))
     } else {
-        let body = resp.text().await.unwrap_or_default();
         Err(MessagingError::Provider {
-            provider: "WebPush".to_owned(),
+            provider: provider.to_owned(),
             status_code: code,
-            message: body,
+            tries: answer.tries,
+            message: String::from_utf8_lossy(&answer.body).into_owned(),
         })
     }
 }
