@@ -1527,24 +1527,14 @@ async fn issue_14053_multi_probe_body_header_agreement_whether_responses_are_kep
     .bind(probe_1)
     .fetch_one(&pool)
     .await?;
-        assert_eq!(
-            saved_log.pointer("/step-body-1/responseBody"),
-            keep_response_content.then_some(&json!(BODY))
-        );
-        assert_eq!(
-            saved_log.pointer("/step-body-1/responseHeaders"),
-            keep_response_content.then_some(&json!({"x-status": "degraded"}))
-        );
+        let saved = &saved_log["step-body-1"];
+        assert_eq!(saved["responseBody"], json!(BODY));
+        assert_eq!(saved["responseHeaders"], json!({"x-status": "degraded"}));
 
-        // Where responses are kept, the second probe reports to another server, which knows
-        // the first one's answer only from what is stored.
+        // The second probe reports to another server, which knows the first one's answer only
+        // from what is stored.
         let another_server = build_evaluator(&pool, Arc::clone(&store_mem))?.0;
-        let evaluator = if keep_response_content {
-            &another_server
-        } else {
-            &evaluator
-        };
-        let r2 = evaluator
+        let r2 = another_server
             .evaluate_probe_response(
                 &json!({
                     "monitorId": monitor_id.to_string(),

@@ -175,11 +175,8 @@ pub trait ProbeVerdictStore: Send + Sync + fmt::Debug {
     async fn set_verdicts(&self, verdicts: &[CompactProbeVerdict]);
 }
 
-/// In-process bounded TTL [`ProbeVerdictStore`] for single-node / zero-Valkey mode.
-///
-/// Ensures multi-probe agreement over `responseBody` / `responseHeaders` filters works
-/// even when `Monitor.keepResponseContent = false` strips those fields from PostgreSQL
-/// `MonitorProbe.lastMonitoringLog` and no external Valkey instance is configured.
+/// In-process bounded TTL [`ProbeVerdictStore`] for single-node / zero-Valkey mode: the other
+/// probes' last checks need not be judged again for every result.
 #[derive(Clone)]
 pub struct InMemoryProbeVerdictStore {
     entries: Arc<Mutex<HashMap<String, (Instant, CompactProbeVerdict)>>>,
