@@ -13,7 +13,10 @@ use crate::props::{DbError, InteractionProps};
 use crate::rows_kept::RowsKept;
 use crate::typed_columns::compared_as_stored;
 use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
-use ou_wire::ObjectType;
+use ou_wire::{
+    read_filter_groups, LinkedToFilter, ListMatch, ObjectType, OwnedByFilter, OwnersMatch,
+    FILTER_GROUPS_QUERY_KEY, LINKED_TO_QUERY_KEY, OWNED_BY_QUERY_KEY,
+};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -734,11 +737,6 @@ fn compile_field_predicate(
     compile_scalar_column_filter(table.table_name, alias, col, val, binder)
 }
 
-/// The key a filter of owners, of linked records or of several groups goes under.
-const OWNED_BY_QUERY_KEY: &str = "owners";
-const LINKED_TO_QUERY_KEY: &str = "linkedTo";
-const FILTER_GROUPS_QUERY_KEY: &str = "filterGroups";
-
 /// A composite filter under a key other than its own is refused, as Node refuses it
 /// (QueryUtil, QueryPermission).
 fn composite_key(key: &str, own_key: &str, filter: &str) -> Result<(), DbError> {
@@ -1097,66 +1095,30 @@ pub(super) fn compile_owned_by(
             table.table_name
         ))
     })?;
-    let match_mode = map.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
-    let me = map.get("me").and_then(Value::as_bool).unwrap_or(false);
-    let my_teams = map.get("myTeams").and_then(Value::as_bool).unwrap_or(false);
-
-    let mut user_ids = match map.get("userIds") {
-        Some(Value::Array(arr)) => parse_uuid_list(&format!("{OWNED_BY_QUERY_KEY}.userIds"), arr)?,
-        Some(_) => {
-            return Err(DbError::BadData(
-                "OwnedBy.userIds must be an array of UUIDs.".to_string(),
-            ))
-        }
-        None => Vec::new(),
-    };
-    let mut team_ids = match map.get("teamIds") {
-        Some(Value::Array(arr)) => parse_uuid_list(&format!("{OWNED_BY_QUERY_KEY}.teamIds"), arr)?,
-        Some(_) => {
-            return Err(DbError::BadData(
-                "OwnedBy.teamIds must be an array of UUIDs.".to_string(),
-            ))
-        }
-        None => Vec::new(),
-    };
-
-    if me {
-        if let Some(uid_str) = &props.user_id {
-            let uid = validate_uuid(uid_str)?;
-            if !user_ids.contains(&uid) {
-                user_ids.push(uid);
-            }
-        }
-    }
-    if my_teams {
-        for tid_str in &props.user_team_ids {
-            let tid = validate_uuid(tid_str)?;
-            if !team_ids.contains(&tid) {
-                team_ids.push(tid);
-            }
-        }
-    }
+    let asked = OwnedByFilter::read(map).map_err(DbError::BadData)?;
+    let (user_ids, team_ids) = owners_asked_for(&asked, props)?;
 
     let q_ut = quote_ident(entry.owner_user_table)?;
     let q_tt = quote_ident(entry.owner_team_table)?;
     let q_fk = quote_ident(entry.fk_column)?;
 
-    match match_mode {
-        "AnyOwner" => {
+    match asked.matches {
+        OwnersMatch::AnyOwner => {
             let su = binder.next_alias("ou");
             let st = binder.next_alias("ot");
             Ok(format!(
                 "(EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {su}.\"deletedAt\" IS NULL) OR EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {st}.\"deletedAt\" IS NULL))"
             ))
         }
-        "NoOwner" => {
+        OwnersMatch::NoOwner => {
             let su = binder.next_alias("ou");
             let st = binder.next_alias("ot");
             Ok(format!(
                 "(NOT EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {su}.\"deletedAt\" IS NULL) AND NOT EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {st}.\"deletedAt\" IS NULL))"
             ))
         }
-        "AnyOf" | "NoneOf" => {
+        OwnersMatch::AnyOf | OwnersMatch::NoneOf => {
+            let is_none_of = asked.matches == OwnersMatch::NoneOf;
             let mut branches = Vec::new();
             if !user_ids.is_empty() {
                 let su = binder.next_alias("ou");
@@ -1172,24 +1134,55 @@ pub(super) fn compile_owned_by(
                     "EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {st}.\"deletedAt\" IS NULL AND {st}.\"teamId\" = ANY({p}::uuid[]))"
                 ));
             }
+            // The teams of somebody who is in none own nothing.
             if branches.is_empty() {
-                return Ok(if match_mode == "NoneOf" {
-                    "TRUE".to_string()
-                } else {
-                    "FALSE".to_string()
-                });
+                return Ok(if is_none_of { "TRUE" } else { "FALSE" }.to_string());
             }
             let inner = format!("({})", branches.join(" OR "));
-            if match_mode == "NoneOf" {
+            if is_none_of {
                 Ok(format!("NOT {inner}"))
             } else {
                 Ok(inner)
             }
         }
-        other => Err(DbError::BadData(format!(
-            "Unsupported OwnedBy match mode '{other}'. Expected AnyOf, NoneOf, AnyOwner, or NoOwner."
-        ))),
     }
+}
+
+/// The people and the teams `asked` names: by their IDs, and the person who asks (`me`) and the
+/// teams they are in (`myTeams`), as this request knows them (Node's `OwnedBy.withReader`). A
+/// request that no signed-in person makes knows neither and is refused: with nobody in their
+/// place, the filter would find no record or, as "none of these", every one.
+fn owners_asked_for(
+    asked: &OwnedByFilter,
+    props: &InteractionProps,
+) -> Result<(Vec<Uuid>, Vec<Uuid>), DbError> {
+    let mut user_ids = parse_uuid_list(&format!("{OWNED_BY_QUERY_KEY}.userIds"), &asked.user_ids)?;
+    let mut team_ids = parse_uuid_list(&format!("{OWNED_BY_QUERY_KEY}.teamIds"), &asked.team_ids)?;
+    if asked.me {
+        let person = props.signed_in_person().ok_or_else(|| {
+            DbError::BadData(format!(
+                "\"{OWNED_BY_QUERY_KEY}\" with me names the person asking, and this request is not made by a signed-in person (an API key is none). Name the people by their IDs, in userIds."
+            ))
+        })?;
+        let person = validate_uuid(person)?;
+        if !user_ids.contains(&person) {
+            user_ids.push(person);
+        }
+    }
+    if asked.my_teams {
+        let teams = props.teams_of_person().ok_or_else(|| {
+            DbError::BadData(format!(
+                "\"{OWNED_BY_QUERY_KEY}\" with myTeams names the teams the person asking is a member of in the project, and this request has none to read: it is not made by a signed-in person in one project. Name the teams by their IDs, in teamIds."
+            ))
+        })?;
+        for team in teams {
+            let team = validate_uuid(team)?;
+            if !team_ids.contains(&team) {
+                team_ids.push(team);
+            }
+        }
+    }
+    Ok((user_ids, team_ids))
 }
 
 /// The records linked to some records through the relations a `LinkedTo` filter names (Node's
@@ -1203,28 +1196,10 @@ fn compile_linked_to(
     map: &Map<String, Value>,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
-    let match_mode = map.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
-    if !matches!(match_mode, "AnyOf" | "NoneOf") {
-        return Err(DbError::BadData(format!(
-            "Unsupported LinkedTo match mode '{match_mode}'. Expected AnyOf or NoneOf."
-        )));
-    }
-    let relations = map
-        .get("relations")
-        .and_then(Value::as_object)
-        .ok_or_else(|| DbError::BadData("LinkedTo requires a 'relations' object.".to_string()))?;
-
-    let mut branches = Vec::new();
-    for (rel_name, ids_val) in relations {
-        let arr = ids_val.as_array().ok_or_else(|| {
-            DbError::BadData(format!(
-                "LinkedTo.relations.{rel_name} must be an array of UUIDs."
-            ))
-        })?;
-        let ids = parse_uuid_list(&format!("{LINKED_TO_QUERY_KEY}.{rel_name}"), arr)?;
-        if ids.is_empty() {
-            continue;
-        }
+    let asked = LinkedToFilter::read(map).map_err(DbError::BadData)?;
+    let mut branches = Vec::with_capacity(asked.relations.len());
+    for (rel_name, records) in &asked.relations {
+        let ids = parse_uuid_list(&format!("{LINKED_TO_QUERY_KEY}.{rel_name}"), records)?;
         if let Some(link) = find_link_table_relation(table.table_name, rel_name) {
             let q_lt = quote_ident(link.link_table)?;
             let q_rec = quote_ident(link.record_column)?;
@@ -1261,22 +1236,18 @@ fn compile_linked_to(
         }
     }
 
-    Ok(any_or_none_of(match_mode, &branches))
+    Ok(any_or_none_of(asked.matches, &branches))
 }
 
-/// The records any of `conditions` is true of or, for `NoneOf`, none is. Of an empty column a
-/// comparison is neither true nor false: such a record is among the second, as a list's "is not"
-/// keeps it (Node's `QueryHelper.isNotTrue`).
-fn any_or_none_of(match_mode: &str, conditions: &[String]) -> String {
-    let is_none_of = match_mode == "NoneOf";
-    if conditions.is_empty() {
-        return if is_none_of { "TRUE" } else { "FALSE" }.to_string();
-    }
+/// The records any of `conditions` is true of or, for `NoneOf`, none is: there is at least one, as
+/// a filter that names nothing is refused. Of an empty column a comparison is neither true nor
+/// false: such a record is among the second, as a list's "is not" keeps it (Node's
+/// `QueryHelper.isNotTrue`).
+fn any_or_none_of(matches: ListMatch, conditions: &[String]) -> String {
     let any = format!("({})", conditions.join(" OR "));
-    if is_none_of {
-        format!("({any} IS NOT TRUE)")
-    } else {
-        any
+    match matches {
+        ListMatch::AnyOf => any,
+        ListMatch::NoneOf => format!("({any} IS NOT TRUE)"),
     }
 }
 
@@ -1287,16 +1258,7 @@ fn compile_filter_groups(
     props: &InteractionProps,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
-    let match_mode = map.get("match").and_then(Value::as_str).unwrap_or("AnyOf");
-    if !matches!(match_mode, "AnyOf" | "NoneOf") {
-        return Err(DbError::BadData(format!(
-            "Unsupported FilterGroups match mode '{match_mode}'. Expected AnyOf or NoneOf."
-        )));
-    }
-    let groups = map
-        .get("groups")
-        .and_then(Value::as_array)
-        .ok_or_else(|| DbError::BadData("FilterGroups requires a 'groups' array.".to_string()))?;
+    let (matches, groups) = read_filter_groups(map).map_err(DbError::BadData)?;
     let scalar_opts = WhereOptions {
         include_deleted: true,
         scalar_only: true,
@@ -1304,18 +1266,15 @@ fn compile_filter_groups(
     };
 
     let mut group_frags = Vec::with_capacity(groups.len());
-    for g in groups {
-        let g_obj = g.as_object().ok_or_else(|| {
-            DbError::BadData("Each group in FilterGroups must be an object.".to_string())
-        })?;
+    for group in groups.iter().filter_map(Value::as_object) {
         let branch = ScopedQueryBranch {
-            query: g_obj.clone(),
+            query: group.clone(),
             scope_predicates: Vec::new(),
         };
         let frag = compile_single_branch_where(table, alias, &branch, props, scalar_opts, binder)?;
         group_frags.push(format!("({frag})"));
     }
-    Ok(any_or_none_of(match_mode, &group_frags))
+    Ok(any_or_none_of(matches, &group_frags))
 }
 
 fn compile_scalar_column_filter(

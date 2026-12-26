@@ -8,6 +8,8 @@
 //! - The bytes of a file, held as text and sent as numbers ([`held_bytes`])
 //! - The kinds of file a record takes, and whether a file holds what its type says
 //!   ([`file_content`])
+//! - What a filter by a record's owners, by what it is linked to, or of several groups says
+//!   ([`record_filters`])
 //! - Stored JSON: made so that PostgreSQL takes it, and read back however deep it nests
 //!   ([`stored_json`])
 
@@ -18,14 +20,15 @@ pub mod held_bytes;
 pub mod numbers;
 pub mod object_type;
 pub mod pagination;
+pub mod record_filters;
 pub mod restriction_type;
 pub mod sanitize;
 pub mod stored_json;
 
 pub use codec::{deserialize_value, parse_wire_json, serialize_value, WireError, WireValue};
 pub use error::{
-    build_error_response, is_empty_error_phrase, is_valid_http_status, to_error_reference,
-    with_server_error_reference, ErrorField, ExceptionCode, WireErrorResponse,
+    build_error_response, is_empty_error_phrase, is_valid_http_status, refused_value,
+    to_error_reference, with_server_error_reference, ErrorField, ExceptionCode, WireErrorResponse,
     UNEXPLAINED_SERVER_ERROR,
 };
 pub use held_bytes::{
@@ -38,6 +41,11 @@ pub use pagination::{
     ListData, PaginationError, PaginationQuery, DEFAULT_LIMIT, HEADER_API_KEY,
     HEADER_FIELDS_LEFT_OUT, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
     HEADER_WRITE_WARNING, LIMIT_INFINITY, LIMIT_MAX, LIMIT_PER_PROJECT,
+};
+pub use record_filters::{
+    read_filter_groups, LinkedToFilter, ListMatch, OwnedByFilter, OwnersMatch,
+    FILTER_GROUPS_QUERY_KEY, LINKED_TO_QUERY_KEY, MAX_LINKED_TO_IDS, MAX_LINKED_TO_RELATIONS,
+    MAX_OWNED_BY_IDS, OWNED_BY_QUERY_KEY,
 };
 pub use restriction_type::{
     restriction_type_in_answer, LEGACY_RESTRICTION_TYPE_KEY, RESTRICTION_TYPE_KEY,

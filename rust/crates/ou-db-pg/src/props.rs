@@ -590,6 +590,28 @@ impl InteractionProps {
             && self.mcp_oauth_grant_id.is_none()
     }
 
+    /// The person who makes the request: signed in, or at an MCP client they connected. Nobody for
+    /// a visitor, a step of a workflow, a run of OneUptime's own, and an API key: the master key
+    /// acts as the server's admin, and is no person either.
+    pub(crate) fn signed_in_person(&self) -> Option<&str> {
+        let is_a_key = self.user_type == UserType::Api
+            || self.api_key_id.is_some()
+            || self.api_key_name.is_some();
+        let is_a_workflow = self.user_type == UserType::Workflow || self.workflow_id.is_some();
+        self.user_id
+            .as_deref()
+            .filter(|id| !is_a_key && !is_a_workflow && !id.trim().is_empty())
+    }
+
+    /// The teams that person is in, in the request's project: an empty list for somebody in no
+    /// team, and `None` where there is no such person, or no one project to be in a team of.
+    pub(crate) fn teams_of_person(&self) -> Option<&[String]> {
+        let in_one_project = self.tenant_id.is_some() && !self.is_multi_tenant_request;
+        self.signed_in_person()
+            .filter(|_| in_one_project || !self.user_team_ids.is_empty())
+            .map(|_| self.user_team_ids.as_slice())
+    }
+
     /// Returns the normalized (lowercase) tenant ID if present.
     pub fn normalized_tenant_id(&self) -> Option<String> {
         self.tenant_id

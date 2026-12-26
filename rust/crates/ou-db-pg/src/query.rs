@@ -1419,6 +1419,7 @@ pub fn compile_m2m_batch_read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::props::UserType;
     use ou_schema_ir::find_pg_table;
     use serde_json::json;
 
@@ -1712,13 +1713,18 @@ mod tests {
         .is_err());
 
         // 2. OwnedBy (AnyOf with me+myTeams, NoneOf, AnyOwner, NoOwner)
-        for mode in ["AnyOf", "NoneOf", "AnyOwner", "NoOwner"] {
+        for (mode, is_mine) in [
+            ("AnyOf", true),
+            ("NoneOf", true),
+            ("AnyOwner", false),
+            ("NoOwner", false),
+        ] {
             let mut bo = ParamBinder::new();
             let osql = compile_branches_where(
                 incident,
                 "t0",
                 &[branch(json!({
-                    "owners": {"_type": "OwnedBy", "match": mode, "me": true, "myTeams": true, "userIds": [], "teamIds": []}
+                    "owners": {"_type": "OwnedBy", "match": mode, "me": is_mine, "myTeams": is_mine, "userIds": [], "teamIds": []}
                 }))],
                 &props,
                 false,
@@ -2263,32 +2269,22 @@ mod tests {
             &mut bo
         )
         .is_err());
-        assert_eq!(
-            compile_branches_where(
-                incident,
-                "t0",
-                &[branch(
-                    json!({"owners": {"_type": "OwnedBy", "match": "AnyOf"}})
-                )],
-                &props,
-                true,
-                &mut bo
-            )?,
-            "FALSE"
-        );
-        assert_eq!(
-            compile_branches_where(
-                incident,
-                "t0",
-                &[branch(
-                    json!({"owners": {"_type": "OwnedBy", "match": "NoneOf"}})
-                )],
-                &props,
-                true,
-                &mut bo
-            )?,
-            "TRUE"
-        );
+        // A filter that names nothing is refused, and finds neither no record nor every one.
+        for names_nothing in [
+            json!({"owners": {"_type": "OwnedBy", "match": "AnyOf"}}),
+            json!({"owners": {"_type": "OwnedBy", "match": "NoneOf"}}),
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "AnyOf", "relations": {}}}),
+            json!({"linkedTo": {"_type": "LinkedTo", "match": "NoneOf", "relations": {"labels": []}}}),
+            json!({"filterGroups": {"_type": "FilterGroups", "match": "AnyOf", "groups": [{}]}}),
+            json!({"filterGroups": {"_type": "FilterGroups", "match": "NoneOf", "groups": []}}),
+        ] {
+            let sent = [branch(names_nothing.clone())];
+            let compiled = compile_branches_where(incident, "t0", &sent, &props, true, &mut bo);
+            assert!(
+                matches!(compiled, Err(DbError::BadData(_))),
+                "{names_nothing}: {compiled:?}"
+            );
+        }
 
         let mut bl = ParamBinder::new();
         let l_col = compile_branches_where(
@@ -2302,19 +2298,6 @@ mod tests {
             &mut bl,
         )?;
         assert!(l_col.contains("projectId"));
-        assert_eq!(
-            compile_branches_where(
-                incident,
-                "t0",
-                &[branch(
-                    json!({"linkedTo": {"_type": "LinkedTo", "match": "NoneOf", "relations": {"labels": []}}})
-                )],
-                &props,
-                true,
-                &mut bl,
-            )?,
-            "TRUE"
-        );
         assert!(compile_branches_where(
             incident,
             "t0",
@@ -2348,19 +2331,6 @@ mod tests {
             &mut bfg,
         )?;
         assert!(fg_none.ends_with(" IS NOT TRUE)"), "{fg_none}");
-        assert_eq!(
-            compile_branches_where(
-                incident,
-                "t0",
-                &[branch(
-                    json!({"filterGroups": {"_type": "FilterGroups", "match": "AnyOf", "groups": []}})
-                )],
-                &props,
-                true,
-                &mut bfg,
-            )?,
-            "FALSE"
-        );
         for bad_fg in [
             json!({"filterGroups": {"_type": "FilterGroups", "match": "Bad", "groups": []}}),
             json!({"filterGroups": {"_type": "FilterGroups", "match": "AnyOf", "groups": [{"owners": {"_type": "OwnedBy"}}]}}),
@@ -2719,7 +2689,9 @@ mod tests {
         // Each refuses what is not its shape.
         assert_eq!(
             where_sql(incident, linked_to(json!({"match": "AnyOf"})), &props),
-            bad("LinkedTo requires a 'relations' object.")
+            bad(
+                "\"linkedTo\" in the query names its relations, each with the IDs it should reach."
+            )
         );
         assert_eq!(
             where_sql(
@@ -2727,15 +2699,15 @@ mod tests {
                 linked_to(json!({"relations": {"monitors": U1}})),
                 &props
             ),
-            bad("LinkedTo.relations.monitors must be an array of UUIDs.")
+            bad("\"monitors\" of \"linkedTo\" in the query is a list of IDs.")
         );
         assert_eq!(
             where_sql(incident, groups(json!({"match": "AnyOf"})), &props),
-            bad("FilterGroups requires a 'groups' array.")
+            bad("\"filterGroups\" in the query holds at least one group of filters.")
         );
         assert_eq!(
             where_sql(incident, groups(json!({"groups": [5]})), &props),
-            bad("Each group in FilterGroups must be an object.")
+            bad("Group 1 of \"filterGroups\" in the query is a filter: each column with what it must hold.")
         );
         let search = json!({"s": {"_type": "MultiSearch", "value": "x"}});
         assert_eq!(
@@ -2743,18 +2715,6 @@ mod tests {
             bad("MultiSearch requires a 'fields' array.")
         );
 
-        // No groups: none of nothing holds for every row.
-        let none_of = groups(json!({"match": "NoneOf", "groups": []}));
-        assert_eq!(
-            where_sql(incident, none_of, &props)?,
-            "t0.\"deletedAt\" IS NULL AND TRUE"
-        );
-        // Linked to no ids: any of nothing holds for no row.
-        let no_ids = linked_to(json!({"relations": {"monitors": []}}));
-        assert_eq!(
-            where_sql(incident, no_ids, &props)?,
-            "t0.\"deletedAt\" IS NULL AND FALSE"
-        );
         // One record is linked through the column of its id, and is not asked for by the name of
         // its relation, whose read is not the column's.
         let project = linked_to(json!({"relations": {"projectId": [U2]}}));
@@ -2765,7 +2725,7 @@ mod tests {
             assert_eq!(where_sql(incident, named, &props), bad(&refused));
         }
 
-        // Me and my teams, named twice or without a user, are each asked for once.
+        // Me and my teams, named by their IDs too, are each asked for once.
         let mut b = ParamBinder::new();
         let twice = json!({"me": true, "userIds": [U1], "myTeams": true, "teamIds": [U3]});
         let twice = twice.as_object().ok_or("owners")?;
@@ -2774,12 +2734,87 @@ mod tests {
         let params = b.into_params();
         assert_eq!(params[0], SqlParam::UuidArray(vec![validate_uuid(U1)?]));
         assert_eq!(params[1], SqlParam::UuidArray(vec![validate_uuid(U3)?]));
-        let me = owned_by(json!({"me": true}));
-        let anonymous = InteractionProps::root();
-        assert_eq!(
-            where_sql(incident, me, &anonymous)?,
-            "t0.\"deletedAt\" IS NULL AND FALSE"
-        );
+        Ok(())
+    }
+
+    /// Node's `OwnedBy.withReader`: a key, a workflow and OneUptime itself are no person, so "my
+    /// records" and "those of my teams" are nobody's, and are neither no record nor every one.
+    #[test]
+    fn me_and_my_teams_are_read_for_a_signed_in_person_alone(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const NO_PERSON: &str = "\"owners\" with me names the person asking, and this request is not made by a signed-in person (an API key is none). Name the people by their IDs, in userIds.";
+        const NO_TEAMS: &str = "\"owners\" with myTeams names the teams the person asking is a member of in the project, and this request has none to read: it is not made by a signed-in person in one project. Name the teams by their IDs, in teamIds.";
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let person = InteractionProps {
+            user_team_ids: vec![U3.to_string()],
+            ..InteractionProps::for_user(U1, Some(U2))
+        };
+        let across_projects = InteractionProps {
+            is_multi_tenant_request: true,
+            ..InteractionProps::for_user(U1, None::<String>)
+        };
+        let admin = InteractionProps {
+            tenant_id: Some(U2.to_string()),
+            ..InteractionProps::master_admin(Some(U1))
+        };
+        let workflow = InteractionProps {
+            user_type: UserType::Workflow,
+            workflow_id: Some(U3.to_string()),
+            tenant_id: Some(U2.to_string()),
+            ..InteractionProps::public()
+        };
+        let key = InteractionProps::for_api_key(U2, U3, Some("CI"));
+        let master_key = InteractionProps {
+            api_key_name: Some("Master API Key".to_string()),
+            ..admin.clone()
+        };
+        let own_run = InteractionProps::root();
+        let (everybody, nobody) = ([true, true], [false, false]);
+        for (who, props, [reads_me, reads_teams]) in [
+            ("a person", &person, everybody),
+            ("a server admin", &admin, everybody),
+            (
+                "somebody the server writes for",
+                &person.on_behalf_of(),
+                [true, false],
+            ),
+            ("a person across projects", &across_projects, [true, false]),
+            ("a key", &key, nobody),
+            ("a write for a key", &key.on_behalf_of(), nobody),
+            ("the master key", &master_key, nobody),
+            ("a workflow", &workflow, nobody),
+            ("OneUptime", &own_run, nobody),
+            ("a visitor", &InteractionProps::public(), nobody),
+        ] {
+            for matches in ["AnyOf", "NoneOf"] {
+                for (switch, is_read, refusal) in [
+                    ("me", reads_me, NO_PERSON),
+                    ("myTeams", reads_teams, NO_TEAMS),
+                ] {
+                    // Also beside somebody named by an ID.
+                    for beside in [json!([]), json!([U2])] {
+                        let filter = json!({"match": matches, switch: true, "userIds": beside});
+                        let filter = json!({"owners": typed("OwnedBy", filter)});
+                        let compiled = where_sql(incident, filter.clone(), props);
+                        if is_read {
+                            assert!(compiled.is_ok(), "{who}: {filter}: {compiled:?}");
+                        } else {
+                            assert_eq!(compiled, bad(refusal), "{who}: {filter}");
+                        }
+                    }
+                }
+            }
+        }
+
+        // The teams of somebody in no team own nothing: any of them no record, none every one.
+        let in_no_team = InteractionProps::for_user(U1, Some(U2));
+        for (matches, holds) in [("AnyOf", "FALSE"), ("NoneOf", "TRUE")] {
+            let filter = typed("OwnedBy", json!({"match": matches, "myTeams": true}));
+            assert_eq!(
+                where_sql(incident, json!({"owners": filter}), &in_no_team)?,
+                format!("t0.\"deletedAt\" IS NULL AND {holds}")
+            );
+        }
         Ok(())
     }
 
