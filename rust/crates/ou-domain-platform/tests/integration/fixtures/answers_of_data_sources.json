@@ -1,0 +1,843 @@
+{
+  "window": { "startDate": "2026-12-25T08:00:00.000Z", "endDate": "2026-12-25T09:00:00.000Z", "stepInSeconds": 1200 },
+  "sources": [
+    {
+      "type": "Prometheus",
+      "timeSeries": {
+        "query": "sum by (job, env) (rate(http_requests_total[$__rate_interval]))",
+        "asked": {
+          "method": "GET",
+          "path": "/api/v1/query_range",
+          "fields": {
+            "query": "sum by (job, env) (rate(http_requests_total[1215s]))",
+            "start": "1798185600",
+            "end": "1798189200",
+            "step": "1200"
+          }
+        },
+        "given": {
+          "status": "success",
+          "data": {
+            "resultType": "matrix",
+            "result": [
+              {
+                "metric": { "job": "api", "env": "prod" },
+                "values": [[1798185600,"1.5"],[1798186800,"NaN"],[1798188000,"2"],[1798189200,"2.25"]]
+              },
+              { "metric": { "job": "web", "env": "prod" }, "values": [[1798186800,"0.5"],[1798189200,"1e3"]] }
+            ]
+          }
+        },
+        "answer": {
+          "data": [
+            { "timestamp": "2026-12-25T08:00:00.000Z", "value": 1.5, "attributes": { "job": "api", "env": "prod" } },
+            { "timestamp": "2026-12-25T08:40:00.000Z", "value": 2, "attributes": { "job": "api", "env": "prod" } },
+            { "timestamp": "2026-12-25T09:00:00.000Z", "value": 2.25, "attributes": { "job": "api", "env": "prod" } },
+            { "timestamp": "2026-12-25T08:20:00.000Z", "value": 0.5, "attributes": { "job": "web", "env": "prod" } },
+            { "timestamp": "2026-12-25T09:00:00.000Z", "value": 1000, "attributes": { "job": "web", "env": "prod" } }
+          ],
+          "truncated": false
+        }
+      },
+      "table": {
+        "query": "topk(3, up)",
+        "asked": { "method": "GET", "path": "/api/v1/query", "fields": { "query": "topk(3, up)", "time": "1798189200" } },
+        "given": {
+          "status": "success",
+          "data": {
+            "resultType": "vector",
+            "result": [
+              { "metric": { "__name__": "up", "job": "api", "instance": "web-01" }, "value": [1798189200,"1"] },
+              { "metric": { "__name__": "up", "job": "db", "shard": "1" }, "value": [1798189200,"NaN"] },
+              { "metric": { "__name__": "up", "job": "cron" }, "value": [1798189200.25,"0.25"] }
+            ]
+          }
+        },
+        "answer": {
+          "columns": [
+            { "key": "__name__", "title": "__name__", "type": "Text" },
+            { "key": "job", "title": "job", "type": "Text" },
+            { "key": "instance", "title": "instance", "type": "Text" },
+            { "key": "shard", "title": "shard", "type": "Text" },
+            { "key": "value", "title": "value", "type": "Number" },
+            { "key": "timestamp", "title": "timestamp", "type": "Date" }
+          ],
+          "rows": [
+            {
+              "__name__": "up",
+              "job": "api",
+              "instance": "web-01",
+              "shard": null,
+              "value": 1,
+              "timestamp": "2026-12-25T09:00:00.000Z"
+            },
+            {
+              "__name__": "up",
+              "job": "db",
+              "instance": null,
+              "shard": "1",
+              "value": null,
+              "timestamp": "2026-12-25T09:00:00.000Z"
+            },
+            {
+              "__name__": "up",
+              "job": "cron",
+              "instance": null,
+              "shard": null,
+              "value": 0.25,
+              "timestamp": "2026-12-25T09:00:00.250Z"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "type": "Loki",
+      "timeSeries": {
+        "query": "sum by (app) (count_over_time({env=\"prod\"} |= \"error\" [5m]))",
+        "asked": {
+          "method": "GET",
+          "path": "/loki/api/v1/query_range",
+          "fields": {
+            "query": "sum by (app) (count_over_time({env=\"prod\"} |= \"error\" [5m]))",
+            "start": "1798185600000000000",
+            "end": "1798189200000000000",
+            "step": "1200s",
+            "limit": "11001"
+          }
+        },
+        "given": {
+          "status": "success",
+          "data": {
+            "resultType": "matrix",
+            "result": [
+              { "metric": { "app": "api" }, "values": [[1798185600,"3"],[1798186800,"4"]] },
+              { "metric": { "app": "web" }, "values": [[1798188000,"1"]] }
+            ],
+            "stats": {}
+          }
+        },
+        "answer": {
+          "data": [
+            { "timestamp": "2026-12-25T08:00:00.000Z", "value": 3, "attributes": { "app": "api" } },
+            { "timestamp": "2026-12-25T08:20:00.000Z", "value": 4, "attributes": { "app": "api" } },
+            { "timestamp": "2026-12-25T08:40:00.000Z", "value": 1, "attributes": { "app": "web" } }
+          ],
+          "truncated": false
+        }
+      },
+      "table": {
+        "query": "{env=\"prod\"} |= \"error\"",
+        "asked": {
+          "method": "GET",
+          "path": "/loki/api/v1/query_range",
+          "fields": {
+            "query": "{env=\"prod\"} |= \"error\"",
+            "start": "1798185600000000000",
+            "end": "1798189200000000000",
+            "step": "1200s",
+            "limit": "1001"
+          }
+        },
+        "given": {
+          "status": "success",
+          "data": {
+            "resultType": "streams",
+            "result": [
+              {
+                "stream": { "app": "api", "pod": "api-1" },
+                "values": [["1798187400000000002","error: no answer"],["1798186200250000000","error: too late"]]
+              },
+              { "stream": { "app": "web", "level": "error" }, "values": [["1798187400000000001","error 500"]] }
+            ]
+          }
+        },
+        "answer": {
+          "columns": [
+            { "key": "timestamp", "title": "timestamp", "type": "Date" },
+            { "key": "line", "title": "line", "type": "Text" },
+            { "key": "app", "title": "app", "type": "Text" },
+            { "key": "pod", "title": "pod", "type": "Text" },
+            { "key": "level", "title": "level", "type": "Text" }
+          ],
+          "rows": [
+            { "timestamp": "2026-12-25T08:30:00.000Z", "line": "error: no answer", "app": "api", "pod": "api-1", "level": null },
+            { "timestamp": "2026-12-25T08:30:00.000Z", "line": "error 500", "app": "web", "pod": null, "level": "error" },
+            { "timestamp": "2026-12-25T08:10:00.250Z", "line": "error: too late", "app": "api", "pod": "api-1", "level": null }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "type": "Elasticsearch",
+      "additionalOptions": { "elasticsearchIndex": "logs-*" },
+      "timeSeries": {
+        "query": "{\"query\":{\"range\":{\"@timestamp\":{\"gte\":\"$__startTime\",\"lte\":\"$__endTime\"}}},\"aggs\":{\"by_service\":{\"terms\":{\"field\":\"service\"},\"aggs\":{\"over_time\":{\"date_histogram\":{\"field\":\"@timestamp\",\"fixed_interval\":\"20m\"},\"aggs\":{\"average\":{\"avg\":{\"field\":\"took\"}}}}}}}}",
+        "asked": {
+          "method": "POST",
+          "path": "/logs-*/_search",
+          "fields": {},
+          "body": {
+            "query": { "range": { "@timestamp": { "gte": "2026-12-25T08:00:00.000Z", "lte": "2026-12-25T09:00:00.000Z" } } },
+            "aggs": {
+              "by_service": {
+                "terms": { "field": "service" },
+                "aggs": {
+                  "over_time": {
+                    "date_histogram": { "field": "@timestamp", "fixed_interval": "20m" },
+                    "aggs": { "average": { "avg": { "field": "took" } } }
+                  }
+                }
+              }
+            },
+            "size": 0
+          }
+        },
+        "given": {
+          "took": 4,
+          "hits": { "total": { "value": 9, "relation": "eq" }, "hits": [] },
+          "aggregations": {
+            "by_service": {
+              "doc_count_error_upper_bound": 0,
+              "buckets": [
+                {
+                  "key": "api",
+                  "doc_count": 6,
+                  "over_time": {
+                    "buckets": [
+                      {
+                        "key": 1798185600000,
+                        "key_as_string": "2026-12-25T08:00:00.000Z",
+                        "doc_count": 4,
+                        "average": { "value": 12.5 }
+                      },
+                      {
+                        "key": 1798186800000,
+                        "key_as_string": "2026-12-25T08:20:00.000Z",
+                        "doc_count": 2,
+                        "average": { "value": null }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "key": "web",
+                  "doc_count": 3,
+                  "over_time": { "buckets": [{"key":1798188000000,"doc_count":3,"average":{"value":7}}] }
+                }
+              ]
+            }
+          }
+        },
+        "answer": {
+          "data": [
+            { "timestamp": "2026-12-25T08:00:00.000Z", "value": 12.5, "attributes": { "by_service": "api" } },
+            { "timestamp": "2026-12-25T08:20:00.000Z", "value": 2, "attributes": { "by_service": "api" } },
+            { "timestamp": "2026-12-25T08:40:00.000Z", "value": 7, "attributes": { "by_service": "web" } }
+          ],
+          "truncated": false
+        }
+      },
+      "table": {
+        "query": "{\"size\":2,\"sort\":[{\"@timestamp\":\"desc\"}],\"query\":{\"term\":{\"level\":\"error\"}}}",
+        "asked": {
+          "method": "POST",
+          "path": "/logs-*/_search",
+          "fields": {},
+          "body": { "size": 2, "sort": [{"@timestamp":"desc"}], "query": { "term": { "level": "error" } } }
+        },
+        "given": {
+          "took": 2,
+          "hits": {
+            "total": { "value": 57, "relation": "eq" },
+            "hits": [
+              {
+                "_index": "logs-1",
+                "_id": "a1",
+                "_score": null,
+                "_source": {
+                  "@timestamp": "2026-12-25T08:59:01.000Z",
+                  "message": "no answer",
+                  "took": 30,
+                  "http": { "status": 502 },
+                  "retried": true
+                }
+              },
+              {
+                "_index": "logs-1",
+                "_id": "a2",
+                "_score": null,
+                "_source": { "@timestamp": "2026-12-25T08:58:01.000Z", "message": "too late", "took": 12.5, "tags": ["slow"] }
+              }
+            ]
+          }
+        },
+        "answer": {
+          "columns": [
+            { "key": "_id", "title": "_id", "type": "Text" },
+            { "key": "_index", "title": "_index", "type": "Text" },
+            { "key": "@timestamp", "title": "@timestamp", "type": "Text" },
+            { "key": "message", "title": "message", "type": "Text" },
+            { "key": "took", "title": "took", "type": "Number" },
+            { "key": "http", "title": "http", "type": "Json" },
+            { "key": "retried", "title": "retried", "type": "Boolean" },
+            { "key": "tags", "title": "tags", "type": "Json" }
+          ],
+          "rows": [
+            {
+              "_id": "a1",
+              "_index": "logs-1",
+              "@timestamp": "2026-12-25T08:59:01.000Z",
+              "message": "no answer",
+              "took": 30,
+              "http": "{\"status\":502}",
+              "retried": true,
+              "tags": null
+            },
+            {
+              "_id": "a2",
+              "_index": "logs-1",
+              "@timestamp": "2026-12-25T08:58:01.000Z",
+              "message": "too late",
+              "took": 12.5,
+              "http": null,
+              "retried": null,
+              "tags": "[\"slow\"]"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "type": "REST API",
+      "timeSeries": {
+        "query": "{\"path\":\"/orders/hourly?from=$__startTimeMs&to=$__endTimeMs\",\"rowsPath\":\"data.hours\",\"timestampField\":\"hour\",\"valueField\":\"count\",\"seriesField\":\"region\",\"labelFields\":[\"currency\"]}",
+        "asked": { "method": "GET", "path": "/orders/hourly", "fields": { "from": "1798185600000", "to": "1798189200000" } },
+        "given": {
+          "data": {
+            "hours": [
+              { "hour": "2026-12-25T08:00:00Z", "region": "eu", "currency": "EUR", "count": "12" },
+              { "hour": 1798186800, "region": "us", "currency": "USD", "count": 7.5 },
+              { "hour": "2026-12-25T09:40:00+01:00", "region": "eu", "currency": null, "count": 9 },
+              { "hour": "later", "region": "eu", "count": 1 }
+            ]
+          }
+        },
+        "answer": {
+          "data": [
+            { "timestamp": "2026-12-25T08:00:00.000Z", "value": 12, "attributes": { "series": "eu", "currency": "EUR" } },
+            { "timestamp": "2026-12-25T08:20:00.000Z", "value": 7.5, "attributes": { "series": "us", "currency": "USD" } },
+            { "timestamp": "2026-12-25T08:40:00.000Z", "value": 9, "attributes": { "series": "eu", "currency": "(unset)" } }
+          ],
+          "truncated": false
+        }
+      },
+      "table": {
+        "query": "{\"path\":\"/orders\",\"method\":\"POST\",\"body\":{\"since\":\"$__startTime\",\"open\":true},\"rowsPath\":\"data.orders\"}",
+        "asked": { "method": "POST", "path": "/orders", "fields": {}, "body": { "since": "2026-12-25T08:00:00.000Z", "open": true } },
+        "given": {
+          "data": {
+            "orders": [
+              {
+                "number": "A-1001",
+                "total": 129.9,
+                "items": 3,
+                "paid": true,
+                "placed_at": "2026-12-25T08:12:00Z",
+                "customer": { "name": "Ada" },
+                "note": null
+              },
+              {
+                "number": "A-1002",
+                "total": 10,
+                "items": 1,
+                "paid": false,
+                "placed_at": "2026-12-25T08:14:00Z",
+                "customer": { "name": "Bob" },
+                "tags": ["gift"]
+              }
+            ]
+          }
+        },
+        "answer": {
+          "columns": [
+            { "key": "number", "title": "number", "type": "Text" },
+            { "key": "total", "title": "total", "type": "Number" },
+            { "key": "items", "title": "items", "type": "Number" },
+            { "key": "paid", "title": "paid", "type": "Boolean" },
+            { "key": "placed_at", "title": "placed_at", "type": "Text" },
+            { "key": "customer", "title": "customer", "type": "Json" },
+            { "key": "note", "title": "note", "type": "Text" },
+            { "key": "tags", "title": "tags", "type": "Json" }
+          ],
+          "rows": [
+            {
+              "number": "A-1001",
+              "total": 129.9,
+              "items": 3,
+              "paid": true,
+              "placed_at": "2026-12-25T08:12:00Z",
+              "customer": "{\"name\":\"Ada\"}",
+              "note": null,
+              "tags": null
+            },
+            {
+              "number": "A-1002",
+              "total": 10,
+              "items": 1,
+              "paid": false,
+              "placed_at": "2026-12-25T08:14:00Z",
+              "customer": "{\"name\":\"Bob\"}",
+              "note": null,
+              "tags": "[\"gift\"]"
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "type": "PostgreSQL",
+      "timeSeries": {
+        "query": "SELECT region, time, orders, late FROM (VALUES ('eu', '2026-12-25 08:00:00'::timestamp, 7.50::numeric, 1), ('us', '2026-12-25 08:20:00', 3, 0), ('eu', '2026-12-25 08:40:00.5', 12.25, 2)) AS orders (region, time, orders, late) WHERE time BETWEEN $__startTime AND $__endTime ORDER BY time -- of the last hour",
+        "answer": {
+          "data": [
+            { "timestamp": "2026-12-25T08:00:00.000Z", "value": 7.5, "attributes": { "region": "eu", "late": "1" } },
+            { "timestamp": "2026-12-25T08:20:00.000Z", "value": 3, "attributes": { "region": "us", "late": "0" } },
+            { "timestamp": "2026-12-25T08:40:00.500Z", "value": 12.25, "attributes": { "region": "eu", "late": "2" } }
+          ],
+          "truncated": false
+        }
+      },
+      "table": {
+        "query": "SELECT host, requests, total, price, healthy, seen_at, day, more, exit_code FROM (VALUES ('web-01', 12, 56::int8, 7.50::numeric, true, '2026-12-25 09:12:30.25+01'::timestamptz, '2026-12-24'::date, '{\"ports\": [80, 443]}'::jsonb, NULL::int4), ('web-02', 3, 9, 0.5, false, '2026-12-25 08:13:00+00', '2026-12-25', NULL, 1)) AS hosts (host, requests, total, price, healthy, seen_at, day, more, exit_code) ORDER BY host",
+        "answer": {
+          "columns": [
+            { "key": "host", "title": "host", "type": "Text" },
+            { "key": "requests", "title": "requests", "type": "Number" },
+            { "key": "total", "title": "total", "type": "Text" },
+            { "key": "price", "title": "price", "type": "Text" },
+            { "key": "healthy", "title": "healthy", "type": "Boolean" },
+            { "key": "seen_at", "title": "seen_at", "type": "Date" },
+            { "key": "day", "title": "day", "type": "Date" },
+            { "key": "more", "title": "more", "type": "Json" },
+            { "key": "exit_code", "title": "exit_code", "type": "Number" }
+          ],
+          "rows": [
+            {
+              "host": "web-01",
+              "requests": 12,
+              "total": "56",
+              "price": "7.50",
+              "healthy": true,
+              "seen_at": "2026-12-25T08:12:30.250Z",
+              "day": "2026-12-24T00:00:00.000Z",
+              "more": "{\"ports\":[80,443]}",
+              "exit_code": null
+            },
+            {
+              "host": "web-02",
+              "requests": 3,
+              "total": "9",
+              "price": "0.5",
+              "healthy": false,
+              "seen_at": "2026-12-25T08:13:00.000Z",
+              "day": "2026-12-25T00:00:00.000Z",
+              "more": null,
+              "exit_code": 1
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "type": "ClickHouse",
+      "timeSeries": {
+        "query": "SELECT if(number % 2 = 0, 'eu', 'us') AS region, toDateTime('2026-12-25 08:00:00', 'UTC') + number * 1200 AS time, number * 1.5 AS orders, toInt32(number) AS late FROM numbers(4) ORDER BY time",
+        "answer": {
+          "data": [
+            { "timestamp": "2026-12-25T08:00:00.000Z", "value": 0, "attributes": { "region": "eu", "late": "0" } },
+            { "timestamp": "2026-12-25T08:20:00.000Z", "value": 1.5, "attributes": { "region": "us", "late": "1" } },
+            { "timestamp": "2026-12-25T08:40:00.000Z", "value": 3, "attributes": { "region": "eu", "late": "2" } },
+            { "timestamp": "2026-12-25T09:00:00.000Z", "value": 4.5, "attributes": { "region": "us", "late": "3" } }
+          ],
+          "truncated": false
+        }
+      },
+      "table": {
+        "query": "SELECT concat('web-0', toString(number + 1)) AS host, toUInt32(number * 1200 + 12) AS requests, 7.25 AS price, toDateTime64('2026-12-25 08:12:30.250', 3, 'UTC') AS seen_at, number = 0 AS healthy, [80, 443] AS ports, if(number = 0, NULL, 1) AS exit_code FROM numbers(2) ORDER BY host",
+        "answer": {
+          "columns": [
+            { "key": "host", "title": "host", "type": "Text" },
+            { "key": "requests", "title": "requests", "type": "Number" },
+            { "key": "price", "title": "price", "type": "Number" },
+            { "key": "seen_at", "title": "seen_at", "type": "Text" },
+            { "key": "healthy", "title": "healthy", "type": "Number" },
+            { "key": "ports", "title": "ports", "type": "Json" },
+            { "key": "exit_code", "title": "exit_code", "type": "Number" }
+          ],
+          "rows": [
+            {
+              "host": "web-01",
+              "requests": 12,
+              "price": 7.25,
+              "seen_at": "2026-12-25 08:12:30.250",
+              "healthy": 1,
+              "ports": "[80,443]",
+              "exit_code": null
+            },
+            {
+              "host": "web-02",
+              "requests": 1212,
+              "price": 7.25,
+              "seen_at": "2026-12-25 08:12:30.250",
+              "healthy": 0,
+              "ports": "[80,443]",
+              "exit_code": 1
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "type": "MySQL",
+      "timeSeries": {
+        "query": "SELECT region, made_at AS time, SUM(price) AS orders FROM orders WHERE made_at BETWEEN $__startTime AND $__endTime GROUP BY 1, 2",
+        "given": {
+          "columns": [{"name":"region","type":"varchar"},{"name":"time","type":"datetime"},{"name":"orders","type":"decimal"}],
+          "rows": [
+            ["eu","2026-12-25 08:00:00","7.50"],
+            ["us","2026-12-25 08:20:00","3.00"],
+            ["eu","2026-12-25 08:40:00.500000","12.25"]
+          ]
+        },
+        "answer": {
+          "data": [
+            { "timestamp": "2026-12-25T08:00:00.000Z", "value": 7.5, "attributes": { "region": "eu" } },
+            { "timestamp": "2026-12-25T08:20:00.000Z", "value": 3, "attributes": { "region": "us" } },
+            { "timestamp": "2026-12-25T08:40:00.500Z", "value": 12.25, "attributes": { "region": "eu" } }
+          ],
+          "truncated": false
+        }
+      },
+      "table": {
+        "query": "SELECT * FROM hosts",
+        "given": {
+          "columns": [
+            { "name": "host", "type": "varchar" },
+            { "name": "requests", "type": "int" },
+            { "name": "total", "type": "bigint" },
+            { "name": "price", "type": "decimal" },
+            { "name": "load", "type": "double" },
+            { "name": "seen_at", "type": "datetime" },
+            { "name": "day", "type": "date" },
+            { "name": "more", "type": "json" },
+            { "name": "exit_code", "type": "int" }
+          ],
+          "rows": [
+            ["web-01","12","56","7.50","0.25","2026-12-25 08:12:30","2026-12-24","{\"ports\": [80, 443]}",null],
+            ["web-02","1203","9","0.50","1.5","2026-12-25 08:13:00","2026-12-25",null,"1"]
+          ]
+        },
+        "answer": {
+          "columns": [
+            { "key": "host", "title": "host", "type": "Text" },
+            { "key": "requests", "title": "requests", "type": "Number" },
+            { "key": "total", "title": "total", "type": "Number" },
+            { "key": "price", "title": "price", "type": "Text" },
+            { "key": "load", "title": "load", "type": "Number" },
+            { "key": "seen_at", "title": "seen_at", "type": "Date" },
+            { "key": "day", "title": "day", "type": "Date" },
+            { "key": "more", "title": "more", "type": "Json" },
+            { "key": "exit_code", "title": "exit_code", "type": "Number" }
+          ],
+          "rows": [
+            {
+              "host": "web-01",
+              "requests": 12,
+              "total": 56,
+              "price": "7.50",
+              "load": 0.25,
+              "seen_at": "2026-12-25T08:12:30.000Z",
+              "day": "2026-12-24T00:00:00.000Z",
+              "more": "{\"ports\":[80,443]}",
+              "exit_code": null
+            },
+            {
+              "host": "web-02",
+              "requests": 1203,
+              "total": 9,
+              "price": "0.50",
+              "load": 1.5,
+              "seen_at": "2026-12-25T08:13:00.000Z",
+              "day": "2026-12-25T00:00:00.000Z",
+              "more": null,
+              "exit_code": 1
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "type": "Microsoft SQL Server",
+      "timeSeries": {
+        "query": "SELECT region, made_at AS time, COUNT(*) AS orders FROM orders WHERE made_at BETWEEN $__startTime AND $__endTime GROUP BY region, made_at",
+        "given": {
+          "columns": [
+            { "name": "region", "type": "nvarchar(100)" },
+            { "name": "time", "type": "datetime2(0)" },
+            { "name": "orders", "type": "int" }
+          ],
+          "rows": [["eu","2026-12-25 08:00:00","7"],["us","2026-12-25 08:20:00","3"],["eu","2026-12-25 08:40:00","12"]]
+        },
+        "answer": {
+          "data": [
+            { "timestamp": "2026-12-25T08:00:00.000Z", "value": 7, "attributes": { "region": "eu" } },
+            { "timestamp": "2026-12-25T08:20:00.000Z", "value": 3, "attributes": { "region": "us" } },
+            { "timestamp": "2026-12-25T08:40:00.000Z", "value": 12, "attributes": { "region": "eu" } }
+          ],
+          "truncated": false
+        }
+      },
+      "table": {
+        "query": "SELECT * FROM hosts",
+        "given": {
+          "columns": [
+            { "name": "host", "type": "nvarchar(100)" },
+            { "name": "requests", "type": "int" },
+            { "name": "total", "type": "bigint" },
+            { "name": "load", "type": "float" },
+            { "name": "seen_at", "type": "datetime2(0)" },
+            { "name": "day", "type": "date" },
+            { "name": "healthy", "type": "bit" },
+            { "name": "id", "type": "uniqueidentifier" },
+            { "name": "exit_code", "type": "int" }
+          ],
+          "rows": [
+            [
+              "web-01",
+              "12",
+              "56",
+              "0.25",
+              "2026-12-25 08:12:30",
+              "2026-12-24",
+              "1",
+              "6f9619ff-8b86-d011-b42d-00cf4fc964ff",
+              null
+            ],
+            ["web-02","1203","9","1.5","2026-12-25 08:13:00","2026-12-25","0",null,"1"]
+          ]
+        },
+        "answer": {
+          "columns": [
+            { "key": "host", "title": "host", "type": "Text" },
+            { "key": "requests", "title": "requests", "type": "Number" },
+            { "key": "total", "title": "total", "type": "Text" },
+            { "key": "load", "title": "load", "type": "Number" },
+            { "key": "seen_at", "title": "seen_at", "type": "Date" },
+            { "key": "day", "title": "day", "type": "Date" },
+            { "key": "healthy", "title": "healthy", "type": "Boolean" },
+            { "key": "id", "title": "id", "type": "Text" },
+            { "key": "exit_code", "title": "exit_code", "type": "Number" }
+          ],
+          "rows": [
+            {
+              "host": "web-01",
+              "requests": 12,
+              "total": "56",
+              "load": 0.25,
+              "seen_at": "2026-12-25T08:12:30.000Z",
+              "day": "2026-12-24T00:00:00.000Z",
+              "healthy": true,
+              "id": "6F9619FF-8B86-D011-B42D-00CF4FC964FF",
+              "exit_code": null
+            },
+            {
+              "host": "web-02",
+              "requests": 1203,
+              "total": "9",
+              "load": 1.5,
+              "seen_at": "2026-12-25T08:13:00.000Z",
+              "day": "2026-12-25T00:00:00.000Z",
+              "healthy": false,
+              "id": null,
+              "exit_code": 1
+            }
+          ],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "type": "oneuptime-metrics",
+      "timeSeries": {
+        "query": "sum by (env, service) (orders_open)",
+        "given": [
+          { "at": "2026-12-25T08:00:00.000Z", "labels": { "service": "checkout", "env": "prod" }, "value": 10 },
+          { "at": "2026-12-25T08:00:00.000Z", "labels": { "service": "basket", "env": "prod" }, "value": 2.5 },
+          { "at": "2026-12-25T08:59:45.000Z", "labels": { "service": "checkout", "env": "prod" }, "value": 11 },
+          { "at": "2026-12-25T08:59:45.000Z", "labels": { "service": "basket", "env": "prod" }, "value": 2.5 },
+          { "at": "2026-12-25T09:00:00.000Z", "labels": { "service": "checkout", "env": "prod" }, "value": 12 },
+          { "at": "2026-12-25T09:00:00.000Z", "labels": { "service": "basket", "env": "prod" }, "value": 2.5 }
+        ],
+        "answer": {
+          "data": [
+            { "timestamp": "2026-12-25T08:00:00.000Z", "value": 2.5, "attributes": { "env": "prod", "service": "basket" } },
+            { "timestamp": "2026-12-25T09:00:00.000Z", "value": 2.5, "attributes": { "env": "prod", "service": "basket" } },
+            { "timestamp": "2026-12-25T08:00:00.000Z", "value": 10, "attributes": { "env": "prod", "service": "checkout" } },
+            { "timestamp": "2026-12-25T09:00:00.000Z", "value": 12, "attributes": { "env": "prod", "service": "checkout" } }
+          ],
+          "truncated": false
+        }
+      },
+      "table": {
+        "query": "sum by (env, service) (orders_open)",
+        "answer": {
+          "columns": [
+            { "key": "env", "title": "env", "type": "Text" },
+            { "key": "service", "title": "service", "type": "Text" },
+            { "key": "value", "title": "value", "type": "Number" },
+            { "key": "timestamp", "title": "timestamp", "type": "Date" }
+          ],
+          "rows": [
+            { "env": "prod", "service": "basket", "value": 2.5, "timestamp": "2026-12-25T09:00:00.000Z" },
+            { "env": "prod", "service": "checkout", "value": 12, "timestamp": "2026-12-25T09:00:00.000Z" }
+          ],
+          "truncated": false
+        }
+      },
+      "oneSeries": {
+        "query": "sum by (env, service) (orders_open)",
+        "seriesLabels": { "service": "checkout", "env": "prod" },
+        "answer": {
+          "data": [
+            { "timestamp": "2026-12-25T08:00:00.000Z", "value": 10, "attributes": { "env": "prod", "service": "checkout" } },
+            { "timestamp": "2026-12-25T09:00:00.000Z", "value": 12, "attributes": { "env": "prod", "service": "checkout" } }
+          ],
+          "truncated": false
+        }
+      },
+      "publicWindow": { "startDate": "2026-12-25T08:59:50.000Z", "endDate": "2026-12-25T09:00:00.000Z" },
+      "publicTiles": [
+        {
+          "componentType": "DataSourceChart",
+          "answer": {
+            "data": [
+              { "timestamp": "2026-12-25T08:59:50.000Z", "value": 2.5, "attributes": { "env": "prod", "service": "basket" } },
+              { "timestamp": "2026-12-25T09:00:00.000Z", "value": 2.5, "attributes": { "env": "prod", "service": "basket" } },
+              { "timestamp": "2026-12-25T08:59:50.000Z", "value": 11, "attributes": { "env": "prod", "service": "checkout" } },
+              { "timestamp": "2026-12-25T09:00:00.000Z", "value": 12, "attributes": { "env": "prod", "service": "checkout" } }
+            ],
+            "truncated": false
+          }
+        },
+        {
+          "componentType": "DataSourceChart",
+          "legend": "{{service}} in {{env}}",
+          "answer": {
+            "data": [
+              { "timestamp": "2026-12-25T08:59:50.000Z", "value": 2.5, "attributes": { "service": "basket", "env": "prod" } },
+              { "timestamp": "2026-12-25T09:00:00.000Z", "value": 2.5, "attributes": { "service": "basket", "env": "prod" } },
+              { "timestamp": "2026-12-25T08:59:50.000Z", "value": 11, "attributes": { "service": "checkout", "env": "prod" } },
+              { "timestamp": "2026-12-25T09:00:00.000Z", "value": 12, "attributes": { "service": "checkout", "env": "prod" } }
+            ],
+            "truncated": false
+          }
+        },
+        {
+          "componentType": "DataSourceChart",
+          "legend": "{{service}}",
+          "answer": {
+            "data": [
+              { "timestamp": "2026-12-25T08:59:50.000Z", "value": 2.5, "attributes": { "service": "basket" } },
+              { "timestamp": "2026-12-25T09:00:00.000Z", "value": 2.5, "attributes": { "service": "basket" } },
+              { "timestamp": "2026-12-25T08:59:50.000Z", "value": 11, "attributes": { "service": "checkout" } },
+              { "timestamp": "2026-12-25T09:00:00.000Z", "value": 12, "attributes": { "service": "checkout" } }
+            ],
+            "truncated": false
+          }
+        },
+        {
+          "componentType": "DataSourceValue",
+          "answer": {
+            "data": [
+              { "timestamp": "2026-12-25T08:59:50.000Z", "value": 2.5 },
+              { "timestamp": "2026-12-25T09:00:00.000Z", "value": 2.5 },
+              { "timestamp": "2026-12-25T08:59:50.000Z", "value": 11 },
+              { "timestamp": "2026-12-25T09:00:00.000Z", "value": 12 }
+            ],
+            "truncated": false
+          }
+        },
+        {
+          "componentType": "DataSourceGauge",
+          "legend": "{{service}}",
+          "answer": {
+            "data": [
+              { "timestamp": "2026-12-25T08:59:50.000Z", "value": 2.5 },
+              { "timestamp": "2026-12-25T09:00:00.000Z", "value": 2.5 },
+              { "timestamp": "2026-12-25T08:59:50.000Z", "value": 11 },
+              { "timestamp": "2026-12-25T09:00:00.000Z", "value": 12 }
+            ],
+            "truncated": false
+          }
+        },
+        {
+          "componentType": "DataSourceTable",
+          "answer": {
+            "columns": [
+              { "key": "env", "title": "env", "type": "Text" },
+              { "key": "service", "title": "service", "type": "Text" },
+              { "key": "value", "title": "value", "type": "Number" },
+              { "key": "timestamp", "title": "timestamp", "type": "Date" }
+            ],
+            "rows": [
+              { "env": "prod", "service": "basket", "value": 2.5, "timestamp": "2026-12-25T09:00:00.000Z" },
+              { "env": "prod", "service": "checkout", "value": 12, "timestamp": "2026-12-25T09:00:00.000Z" }
+            ],
+            "truncated": false
+          }
+        },
+        {
+          "componentType": "DataSourceTable",
+          "sort": "value:desc",
+          "maxRows": 1,
+          "answer": {
+            "columns": [
+              { "key": "env", "title": "env", "type": "Text" },
+              { "key": "service", "title": "service", "type": "Text" },
+              { "key": "value", "title": "value", "type": "Number" },
+              { "key": "timestamp", "title": "timestamp", "type": "Date" }
+            ],
+            "rows": [{"env":"prod","service":"checkout","value":12,"timestamp":"2026-12-25T09:00:00.000Z"}],
+            "truncated": false
+          }
+        },
+        {
+          "componentType": "DataSourceTable",
+          "sort": "value:desc",
+          "requestedSort": "service:asc",
+          "answer": {
+            "columns": [
+              { "key": "env", "title": "env", "type": "Text" },
+              { "key": "service", "title": "service", "type": "Text" },
+              { "key": "value", "title": "value", "type": "Number" },
+              { "key": "timestamp", "title": "timestamp", "type": "Date" }
+            ],
+            "rows": [
+              { "env": "prod", "service": "basket", "value": 2.5, "timestamp": "2026-12-25T09:00:00.000Z" },
+              { "env": "prod", "service": "checkout", "value": 12, "timestamp": "2026-12-25T09:00:00.000Z" }
+            ],
+            "truncated": false
+          }
+        }
+      ]
+    }
+  ]
+}
