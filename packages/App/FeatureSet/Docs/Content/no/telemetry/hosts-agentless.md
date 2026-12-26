@@ -55,15 +55,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 Sonden kjører utelukkende skrivebeskyttede kommandoer som leser `/proc`, `df`, `systemctl` og `ps` over TCP-port `22`.
 
 @tab Windows (WinRM)
-Aktiver WinRM over HTTPS på TCP-port `5986`, og opprett en dedikert lokal konto eller Active Directory-konto med skrivebeskyttede rettigheter til WMI og ytelsestellere (lokalt Administrator-medlemskap er ikke nødvendig):
+Aktiver WinRM over HTTPS på TCP-port `5986`, og opprett en dedikert lokal konto eller Active Directory-konto. For CPU, minne, disker, nettverk og prosesser trenger den ingen administratorrettigheter:
 
 ```powershell
 winrm quickconfig -transport:https
-Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"
+Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"
 Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"
 ```
 
-Gi kontoen tillatelsene **Execute Methods**, **Enable Account** og **Remote Enable** på WMI-navneområdet `root\cimv2` via `wmimgmt.msc` (eller via gruppepolicy i et domene). Foretrekk **WinRM NTLM** (NTLMv2 over HTTPS `5986`) fremfor **WinRM Basic**.
+Gi kontoen tillatelsene **Enable Account** og **Remote Enable** på WMI-navneområdet `root\cimv2` via `wmimgmt.msc` (eller via gruppepolicy i et domene). På en domenekontroller er de to gruppene domenets grupper: Legg til kontoen med `Add-ADGroupMember`. Foretrekk **WinRM NTLM** (NTLMv2 over HTTPS `5986`) fremfor **WinRM Basic**.
+
+Windows-tjenester krever mer. Over nettverket viser Windows dem bare til en administrator på serveren, eller til en konto som har fått [rett til å liste og spørre dem](https://learn.microsoft.com/windows/win32/services/service-security-and-access-rights). Bruk helst en domenekonto: Over nettverket holder Windows rettighetene til en lokal administrator tilbake så lenge `LocalAccountTokenFilterPolicy` ikke er satt. Vil du klare deg uten tjenester, slår du av **Samle inn tjenestetilstander** under **Flere felt**, eller senere på vertens side **Innstillinger**.
 
 @tab SNMP
 Konfigurer `snmpd` på UDP-port `161` med en skrivebeskyttet SNMPv3 `authPriv`-bruker (SHA-256- eller SHA-512-autentisering og AES-128- eller AES-256-kryptering). Bruk SNMPv2c-fellesskapsstrenger bare på isolerte eldre nettverk:
@@ -93,11 +95,11 @@ Sonden kaller bare HTTP `GET`-endepunkter under `/redfish/v1/` og sender ut mål
 
 ### Velg protokoll, sonde og profil
 
-Velg **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-metal BMC (Redfish)**. Skriv inn vertens IP-adresse eller vertsnavn, velg din egendefinerte sonde og velg legitimasjonsprofilen. Åpne **Avansert** for å endre port, TLS-innstilling, innsamlingsintervall (1 til 60 minutter) eller alternativer for prosesser og tjenester.
+Velg **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-metal BMC (Redfish)**. Skriv inn vertens IP-adresse eller vertsnavn, velg din egendefinerte sonde og velg legitimasjonsprofilen. Åpne **Flere felt** for å endre port, TLS-innstilling, innsamlingsintervall (1 til 60 minutter) eller alternativer for prosesser og tjenester.
 
 ### Test tilkoblingen og godkjenn fingeravtrykket
 
-Klikk på **Test tilkobling**. Sonden kobler til verten, verifiserer autentiseringen og rapporterer oppdaget operativsystem, CPU-kjerner, minne og filsystemer.
+Klikk på **Test tilkobling**. Sonden kobler til verten, verifiserer autentiseringen og rapporterer oppdaget operativsystem, CPU-kjerner, minne og filsystemer. På Windows sier den også fra når kontoen ikke får lese tjenester eller ytelsestellere.
 
 For SSH-verter og selvsignerte WinRM HTTPS- eller Redfish-sertifikater stopper den første testen før legitimasjon sendes (eller feiler på sertifikatvalidering) og viser vertens SHA-256-fingeravtrykk. Bekreft fingeravtrykket mot verten og klikk på **Stol på dette fingeravtrykket og test på nytt**.
 
@@ -180,7 +182,7 @@ OneUptime setter spørringen automatisk på pause ved `AuthenticationFailed` for
 :::
 
 :::details Tilgang nektet ved lesing av målinger eller tjenester
-Kontroller at Linux-brukeren kan lese `/proc` og kjøre `systemctl list-units`, at Windows-kontoen tilhører `WinRMRemoteWMIUsers__` og `Performance Monitor Users` med skrivebeskyttet tilgang til `root\cimv2`, eller at Redfish-brukeren har rollen **ReadOnly**.
+Kontroller at Linux-brukeren kan lese `/proc` og kjøre `systemctl list-units`, at Windows-kontoen tilhører `Remote Management Users` og `Performance Monitor Users` med skrivebeskyttet tilgang til `root\cimv2`, eller at Redfish-brukeren har rollen **ReadOnly**. Når bare en del avvises, for eksempel Windows-tjenester, samles resten inn, og vertens side **Innstillinger** viser hva som mangler, og hvorfor.
 :::
 
 :::details Verten kan ikke nås eller tilkoblingen fikk tidsavbrudd

@@ -1,5 +1,9 @@
 import AppLink from "../AppLink/AppLink";
 import CopyableCommand from "../SetupGuide/CopyableCommand";
+import HostCollectionOptionSwitches, {
+  hasHostCollectionOptionSwitches,
+} from "./HostCollectionOptionSwitches";
+import HostCollectionWarningsList from "./HostCollectionWarningsList";
 import { formatCompactDuration } from "../../Utils/Milliseconds";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -18,6 +22,7 @@ import HostCollectionProtocol, {
 } from "Common/Types/HostCollection/HostCollectionProtocol";
 import HostConnectionTestStatus from "Common/Types/HostCollection/HostConnectionTestStatus";
 import {
+  HostCollectionOptions,
   HostCollectionSummary,
   HostPresentedIdentity,
 } from "Common/Types/HostCollection/HostProbeCollection";
@@ -100,9 +105,9 @@ const PROTOCOL_CARDS: Array<ProtocolCardInfo> = [
       "Enable WinRM HTTPS and grant read-only WMI access (PowerShell)",
     ),
     setupCommand:
-      'winrm quickconfig -transport:https -quiet; Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"; Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"',
+      'winrm quickconfig -transport:https -quiet; Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"; Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"',
     setupNote: translationKey(
-      "Uses read-only WS-Man WQL queries (never runs PowerShell or cmd.exe). Grant Read + Remote Enable on WMI root\\cimv2.",
+      "Reads WMI only and never runs PowerShell or cmd.exe. Allow the account Enable Account and Remote Enable on the WMI namespace root\\cimv2. Windows services take an account that is an administrator of the server.",
     ),
   },
   {
@@ -178,8 +183,11 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
   const [probeId, setProbeId] = useState<string>("");
   const [credentialProfileId, setCredentialProfileId] = useState<string>("");
   const [intervalMinutes, setIntervalMinutes] = useState<number>(1);
-  const [collectProcesses, setCollectProcesses] = useState<boolean>(false);
-  const [collectServices, setCollectServices] = useState<boolean>(true);
+  const [collectionOptions, setCollectionOptions] =
+    useState<HostCollectionOptions>({
+      collectProcesses: false,
+      collectServices: true,
+    });
   const [trustedFingerprint, setTrustedFingerprint] = useState<string>("");
 
   const [probes, setProbes] = useState<Array<Probe>>([]);
@@ -519,10 +527,7 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
       host.collectionProbeId = new ObjectID(probeId);
       host.hostCredentialProfileId = new ObjectID(credentialProfileId);
       host.collectionIntervalInMinutes = intervalMinutes;
-      host.collectionOptions = {
-        collectProcesses,
-        collectServices,
-      };
+      host.collectionOptions = collectionOptions;
 
       if (trustedFingerprint.trim()) {
         host.trustedIdentityFingerprint = trustedFingerprint.trim();
@@ -861,24 +866,12 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
             </div>
           )}
 
-          {(protocol === HostCollectionProtocol.SSH ||
-            protocol === HostCollectionProtocol.WinRM) && (
-            <div className="space-y-3 sm:col-span-2">
-              <Toggle
-                title="Collect service states"
-                description={
-                  protocol === HostCollectionProtocol.SSH
-                    ? "Read systemd service unit states (active, failed, inactive)."
-                    : "Read Windows service states and startup modes."
-                }
-                value={collectServices}
-                onChange={setCollectServices}
-              />
-              <Toggle
-                title="Collect top processes"
-                description="Read top CPU/memory processes on each poll."
-                value={collectProcesses}
-                onChange={setCollectProcesses}
+          {hasHostCollectionOptionSwitches(protocol) && (
+            <div className="sm:col-span-2">
+              <HostCollectionOptionSwitches
+                protocol={protocol}
+                options={collectionOptions}
+                onChange={setCollectionOptions}
               />
             </div>
           )}
@@ -1043,6 +1036,15 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
             )}
           </div>
         )}
+
+      {testResult?.status === HostConnectionTestStatus.Succeeded && (
+        <HostCollectionWarningsList
+          title="Not everything could be read:"
+          summary={summary}
+          options={collectionOptions}
+          className="rounded-lg border border-amber-200 bg-amber-50 p-4"
+        />
+      )}
 
       {namesake?.host.id && (
         <div

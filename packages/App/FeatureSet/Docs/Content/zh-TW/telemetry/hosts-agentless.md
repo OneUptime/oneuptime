@@ -55,15 +55,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 探測器只會透過 TCP 連接埠 `22` 執行嚴格的唯讀命令，讀取 `/proc`、`df`、`systemctl` 與 `ps`。
 
 @tab Windows (WinRM)
-在 TCP 連接埠 `5986` 上啟用透過 HTTPS 的 WinRM，並建立具備唯讀 WMI 與效能計數器權限的專用本機帳戶或 Active Directory 帳戶（不需要本機系統管理員群組成員身分）：
+在 TCP 連接埠 `5986` 上啟用透過 HTTPS 的 WinRM，並建立專用的本機帳戶或 Active Directory 帳戶。讀取 CPU、記憶體、磁碟、網路和處理程序不需要系統管理員權限：
 
 ```powershell
 winrm quickconfig -transport:https
-Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"
+Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"
 Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"
 ```
 
-透過 `wmimgmt.msc`（或在整個網域透過群組原則）為該帳戶授予 `root\cimv2` WMI 命名空間的 **Execute Methods**、**Enable Account** 和 **Remote Enable** 權限。建議優先使用 **WinRM NTLM**（透過 HTTPS `5986` 的 NTLMv2），而非 **WinRM Basic**。
+透過 `wmimgmt.msc`（或在整個網域透過群組原則）為該帳戶授予 `root\cimv2` WMI 命名空間的 **Enable Account** 和 **Remote Enable** 權限。在網域控制站上，這兩個群組是網域的群組：請用 `Add-ADGroupMember` 新增該帳戶。建議優先使用 **WinRM NTLM**（透過 HTTPS `5986` 的 NTLMv2），而非 **WinRM Basic**。
+
+Windows 服務需要更多權限。透過網路存取時，Windows 只向伺服器的管理員，或已取得[列出和查詢服務的權限](https://learn.microsoft.com/windows/win32/services/service-security-and-access-rights)的帳戶列出服務。最好使用網域帳戶：除非設定了 `LocalAccountTokenFilterPolicy`，Windows 會限制本機管理員透過網路存取時的權限。如果不需要服務，請關閉 **更多欄位** 下的 **收集服務狀態**，或之後在主機的 **設定** 頁面上關閉。
 
 @tab SNMP
 在 UDP 連接埠 `161` 上設定 `snmpd`，並配置唯讀的 SNMPv3 `authPriv` 使用者（SHA-256 或 SHA-512 驗證，搭配 AES-128 或 AES-256 隱私加密）。僅在隔離的舊型網路中使用 SNMPv2c 社群字串：
@@ -93,11 +95,11 @@ rouser oneuptime priv
 
 ### 選擇通訊協定、探測器與設定檔
 
-選擇 **Linux / BSD (SSH)**、**Windows (WinRM / WMI)**、**SNMP** 或 **裸機 BMC (Redfish)**。輸入主機的 IP 位址或主機名稱，選擇你的自訂探測器和認證設定檔。開啟 **進階** 可變更連接埠、TLS 設定、收集間隔（1 到 60 分鐘）或處理程序與服務選項。
+選擇 **Linux / BSD (SSH)**、**Windows (WinRM / WMI)**、**SNMP** 或 **裸機 BMC (Redfish)**。輸入主機的 IP 位址或主機名稱，選擇你的自訂探測器和認證設定檔。開啟 **更多欄位** 可變更連接埠、TLS 設定、收集間隔（1 到 60 分鐘）或處理程序與服務選項。
 
 ### 測試連線並信任指紋
 
-按一下 **測試連線**。探測器會連線到主機、驗證身分，並回報偵測到的作業系統、CPU 核心數、記憶體和檔案系統。
+按一下 **測試連線**。探測器會連線到主機、驗證身分，並回報偵測到的作業系統、CPU 核心數、記憶體和檔案系統。在 Windows 上，它還會指出該帳戶無法讀取服務或效能計數器的情況。
 
 對於 SSH 主機以及使用自我簽署憑證的 WinRM HTTPS 或 Redfish，首次測試會在傳送認證前停止（或憑證驗證失敗），並顯示主機的 SHA-256 指紋。在目標主機上核對該指紋後，按一下 **信任此指紋並重新測試**。
 
@@ -180,7 +182,7 @@ OneUptime 在遇到 `AuthenticationFailed` 時會自動暫停輪詢，以防觸�
 :::
 
 :::details 讀取指標或服務時權限遭拒
-請確認 Linux 使用者可以讀取 `/proc` 並執行 `systemctl list-units`，Windows 帳戶屬於 `WinRMRemoteWMIUsers__` 和 `Performance Monitor Users` 且擁有 `root\cimv2` 的唯讀存取權限，或 Redfish 使用者具備 **ReadOnly** 角色。
+請確認 Linux 使用者可以讀取 `/proc` 並執行 `systemctl list-units`，Windows 帳戶屬於 `Remote Management Users` 和 `Performance Monitor Users` 且擁有 `root\cimv2` 的唯讀存取權限，或 Redfish 使用者具備 **ReadOnly** 角色。如果只有一部分被拒絕，例如 Windows 服務，其餘部分仍會收集，主機的 **設定** 頁面會列出缺少的內容及原因。
 :::
 
 :::details 無法連線至主機或連線逾時

@@ -11,6 +11,8 @@
 //!    with zero retries so Active Directory accounts are never locked out.
 //! 4. Emits standard OpenTelemetry host metrics (`system.*`, `process.*`,
 //!    `windows.service.status`) identical to `otelcol-contrib` on Windows.
+//! 5. Each part of a server is read by itself. What Windows does not give an account is left out
+//!    and said in the summary's `warnings`; the rest is collected.
 
 use crate::host::ntlm::{
     create_ntlm_type1_header, create_ntlm_type3_header, parse_ntlm_type2_headers, NtlmType3Params,
@@ -28,6 +30,7 @@ use crate::host::types::{
     HostCollectionProtocol, HostCollectionReport, HostCollectionSummary, HostConnectionTestJob,
     HostConnectionTestReport, HostCredentialAuthMethod, HostPresentedIdentity,
 };
+use crate::host::unread::{self, Part};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
@@ -41,6 +44,39 @@ const WSMAN_CONTENT_TYPE: &str = "application/soap+xml;charset=UTF-8";
 const DEFAULT_MAX_PROCESSES: usize = 25;
 const HARD_MAX_PROCESSES: usize = 100;
 const MAX_PULL_PAGES: usize = 8;
+/// The rows asked for in one page.
+const PAGE_SIZE: usize = 512;
+
+const CPU_WQL: &str = "SELECT Name, PercentProcessorTime, PercentUserTime, PercentPrivilegedTime, PercentIdleTime, PercentInterruptTime FROM Win32_PerfFormattedData_PerfOS_Processor WHERE Name='_Total'";
+const SERVICES_WQL: &str = "SELECT Name, State, StartMode FROM Win32_Service";
+
+/// What an account needs to read anything of a server.
+const WMI_REFUSED: &str = r"Windows does not let this account read WMI. Add it to the group Remote Management Users, and allow it Enable Account and Remote Enable on the WMI namespace root\cimv2.";
+
+/// How Windows says that an account may not have what it asks for: the name of the fault, its
+/// words, and the numbers of Windows, of WMI and of WS-Management. The words are those of the
+/// server's language, the name and the numbers are the same in each.
+const REFUSALS: [&str; 19] = [
+    "accessdenied",
+    "access denied",
+    "access is denied",
+    r#"code="5""#,
+    "0x80070005",
+    "2147942405",
+    "-2147024891",
+    "0x80041003",
+    "2147749891",
+    "-2147217405",
+    "0x80338104",
+    "2150859012",
+    "-2144108284",
+    "0x80338105",
+    "2150859013",
+    "-2144108283",
+    "0x80338106",
+    "2150859014",
+    "-2144108282",
+];
 
 /// One WMI object row mapped from property local-name to decoded string value.
 pub type WmiRow = BTreeMap<String, String>;
@@ -59,6 +95,16 @@ impl WinRmFailure {
             message: message.into(),
             presented_identity: None,
         }
+    }
+
+    /// What Windows answered in place of rows.
+    fn from_windows(is_refused: bool, reason: String) -> Self {
+        let error_code = if is_refused {
+            HostCollectionErrorCode::PermissionDenied
+        } else {
+            HostCollectionErrorCode::ProtocolError
+        };
+        Self::new(error_code, reason)
     }
 
     fn from_transport(err: HostTransportError) -> Self {
@@ -265,6 +311,14 @@ pub struct ParsedWsManPage {
     pub end_of_sequence: bool,
     /// Optional SOAP `<Fault>` text.
     pub fault_reason: Option<String>,
+    /// Whether the fault says that this account may not have what it asked for.
+    pub is_refused: bool,
+}
+
+/// Whether Windows says in this fault that an account may not have what it asked for.
+fn is_refusal(fault: &str) -> bool {
+    let fault = fault.to_ascii_lowercase();
+    REFUSALS.iter().any(|refusal| fault.contains(refusal))
 }
 
 /// Parses a WS-Man XML response using a linear scanner (`parseWsManXmlResponse`).
@@ -282,6 +336,7 @@ pub fn parse_wsman_xml_response(xml: &str) -> ParsedWsManPage {
             enumeration_context: None,
             end_of_sequence: true,
             fault_reason: Some(reason),
+            is_refused: is_refusal(fault_xml),
         };
     }
 
@@ -346,6 +401,7 @@ pub fn parse_wsman_xml_response(xml: &str) -> ParsedWsManPage {
         enumeration_context,
         end_of_sequence,
         fault_reason: None,
+        is_refused: false,
     }
 }
 
@@ -797,12 +853,40 @@ fn extract_winrm_services_and_processes(
     (windows_services, processes)
 }
 
+/// What is said of a part that Windows gives only to some of the accounts it lets in.
+fn windows_refusal(part: Part) -> Option<&'static str> {
+    match part {
+        Part::Services => Some(unread::WINDOWS_SERVICES),
+        Part::CpuUsage | Part::NetworkTraffic | Part::DiskActivity | Part::Processes => {
+            Some(unread::WINDOWS_COUNTERS)
+        }
+        Part::Computer | Part::Disks => None,
+    }
+}
+
+/// What an answer without a fault still lacks. Windows leaves out of its lists what an account may
+/// not see, and no server is without counters or services: the one that answered the probe is
+/// among them.
+fn missing_in(part: Part, rows: &[WmiRow]) -> Option<&'static str> {
+    if rows.is_empty() {
+        return windows_refusal(part);
+    }
+    let answers_the_probe = |row: &WmiRow| {
+        row.get("Name")
+            .is_some_and(|name| name.eq_ignore_ascii_case("WinRM"))
+    };
+    (part == Part::Services && !rows.iter().any(answers_the_probe))
+        .then_some(unread::SOME_WINDOWS_SERVICES)
+}
+
 struct WinRmSession<'a> {
     client: &'a dyn HostHttpClient,
     endpoint_url: String,
     credentials: &'a HostCollectionCredentials,
     now: &'a (dyn Fn() -> DateTime<Utc> + Send + Sync),
     ntlm_authenticated: bool,
+    /// What could not be read, and why.
+    left_out: Vec<String>,
 }
 
 impl<'a> WinRmSession<'a> {
@@ -821,6 +905,7 @@ impl<'a> WinRmSession<'a> {
             credentials,
             now,
             ntlm_authenticated: false,
+            left_out: Vec::new(),
         }
     }
 
@@ -939,9 +1024,9 @@ impl<'a> WinRmSession<'a> {
             .await
             .map_err(WinRmFailure::from_transport)?;
 
-        let validated = self.validate_soap_http_response(&type3_res)?;
-        self.ntlm_authenticated = true;
-        Ok(validated)
+        // An account that is refused what it asked for was let in all the same.
+        self.ntlm_authenticated = type3_res.status_code != 401;
+        self.validate_soap_http_response(&type3_res)
     }
 
     fn validate_soap_http_response(&self, res: &HostHttpResponse) -> Result<String, WinRmFailure> {
@@ -951,83 +1036,80 @@ impl<'a> WinRmSession<'a> {
                 "WinRM authentication was rejected by the Windows host (HTTP 401). Polling has been paused to prevent Active Directory account lockout. Check the username, domain, or password and click Try again.",
             ));
         }
-        if res.status_code == 403 {
-            return Err(WinRmFailure::new(
-                HostCollectionErrorCode::PermissionDenied,
-                r"WinRM denied access (HTTP 403). Add the account to WinRMRemoteWMIUsers__ and Performance Monitor Users and grant Read access on WMI root\cimv2.",
-            ));
-        }
         if (400..600).contains(&res.status_code) {
-            let parsed = parse_wsman_xml_response(&res.body);
-            let reason = parsed
+            let is_refused = res.status_code == 403 || is_refusal(&res.body);
+            let reason = parse_wsman_xml_response(&res.body)
                 .fault_reason
                 .unwrap_or_else(|| format!("WinRM returned HTTP {}.", res.status_code));
-            let lower = reason.to_ascii_lowercase();
-            if lower.contains("access is denied")
-                || lower.contains("accessdenied")
-                || lower.contains("0x80070005")
-            {
-                return Err(WinRmFailure::new(
-                    HostCollectionErrorCode::PermissionDenied,
-                    format!("WinRM WMI access denied: {reason}"),
-                ));
-            }
-            return Err(WinRmFailure::new(
-                HostCollectionErrorCode::ProtocolError,
-                reason,
-            ));
+            return Err(WinRmFailure::from_windows(is_refused, reason));
         }
         Ok(res.body.clone())
     }
 
-    async fn query_wql(&mut self, wql: &str) -> Result<Vec<WmiRow>, WinRmFailure> {
-        let mut all_rows = Vec::new();
-        let env = build_wsman_enumerate_envelope(&self.endpoint_url, wql, 512);
-        let first_xml = self.post_soap(&env).await?;
-        let mut page = parse_wsman_xml_response(&first_xml);
-
-        if let Some(reason) = page.fault_reason {
-            let lower = reason.to_ascii_lowercase();
-            let code = if lower.contains("access is denied") || lower.contains("0x80070005") {
-                HostCollectionErrorCode::PermissionDenied
-            } else {
-                HostCollectionErrorCode::ProtocolError
+    /// The rows Windows gives, and what ended them early, if anything did.
+    async fn query_wql(&mut self, wql: &str) -> (Vec<WmiRow>, Option<WinRmFailure>) {
+        let mut rows = Vec::new();
+        let mut envelope = build_wsman_enumerate_envelope(&self.endpoint_url, wql, PAGE_SIZE);
+        for _ in 0..MAX_PULL_PAGES {
+            let page = match self.post_soap(&envelope).await {
+                Ok(xml) => parse_wsman_xml_response(&xml),
+                Err(failure) => return (rows, Some(failure)),
             };
-            return Err(WinRmFailure::new(code, reason));
-        }
-
-        all_rows.extend(page.rows);
-        let mut page_count = 1usize;
-        while !page.end_of_sequence && page_count < MAX_PULL_PAGES {
-            let Some(ctx) = page.enumeration_context else {
-                break;
-            };
-            let pull_env = build_wsman_pull_envelope(&self.endpoint_url, &ctx, 512);
-            let pull_xml = self.post_soap(&pull_env).await?;
-            page = parse_wsman_xml_response(&pull_xml);
-            if page.fault_reason.is_some() {
-                break;
+            if let Some(reason) = page.fault_reason {
+                let failure = WinRmFailure::from_windows(page.is_refused, reason);
+                return (rows, Some(failure));
             }
-            all_rows.extend(page.rows);
-            page_count += 1;
+            rows.extend(page.rows);
+            let Some(context) = page.enumeration_context else {
+                break;
+            };
+            envelope = build_wsman_pull_envelope(&self.endpoint_url, &context, PAGE_SIZE);
         }
-        Ok(all_rows)
+        (rows, None)
     }
 
-    async fn query_optional_wql(&mut self, wql: &str) -> Result<Vec<WmiRow>, WinRmFailure> {
-        match self.query_wql(wql).await {
-            Ok(rows) => Ok(rows),
-            Err(err)
-                if matches!(
-                    err.error_code,
-                    HostCollectionErrorCode::AuthenticationFailed
-                        | HostCollectionErrorCode::PermissionDenied
-                ) =>
-            {
-                Err(err)
-            }
-            Err(_) => Ok(Vec::new()),
+    /// Reads what a collection and a test begin with. An account that is refused this may read
+    /// nothing of the server.
+    async fn read_system(&mut self, wql: &str) -> Result<Vec<WmiRow>, WinRmFailure> {
+        let (rows, failure) = self.query_wql(wql).await;
+        let Some(mut failure) = failure else {
+            return Ok(rows);
+        };
+        if failure.error_code == HostCollectionErrorCode::PermissionDenied {
+            failure.message = format!("{WMI_REFUSED} Windows said: {}", failure.message);
         }
+        Err(failure)
+    }
+
+    /// Reads one part of the server. What is not given is left out and said; only a password that
+    /// is no longer taken ends the rest, as more tries would lock the account.
+    async fn read_part(&mut self, part: Part, wql: &str) -> Result<Vec<WmiRow>, WinRmFailure> {
+        let (rows, failure) = self.query_wql(wql).await;
+        let missing = match (failure, windows_refusal(part)) {
+            (None, _) => missing_in(part, &rows).map(str::to_string),
+            (Some(failure), _)
+                if failure.error_code == HostCollectionErrorCode::AuthenticationFailed =>
+            {
+                return Err(failure);
+            }
+            (Some(failure), Some(refusal))
+                if failure.error_code == HostCollectionErrorCode::PermissionDenied =>
+            {
+                Some(refusal.to_string())
+            }
+            (Some(failure), _) => Some(part.missing_because(&failure.message)),
+        };
+        if let Some(missing) = missing {
+            if !self.left_out.contains(&missing) {
+                self.left_out.push(missing);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// What could not be read, for the summary.
+    fn warnings(self) -> Option<Vec<String>> {
+        (!self.left_out.is_empty()).then_some(self.left_out)
     }
 }
 
@@ -1120,33 +1202,29 @@ where
     );
 
     let os_rows = session
-        .query_wql("SELECT Caption, Version, TotalVisibleMemorySize, FreePhysicalMemory, TotalVirtualMemorySize, FreeVirtualMemory, LastBootUpTime, LocalDateTime, NumberOfProcesses, OSArchitecture, CSName FROM Win32_OperatingSystem")
+        .read_system("SELECT Caption, Version, TotalVisibleMemorySize, FreePhysicalMemory, TotalVirtualMemorySize, FreeVirtualMemory, LastBootUpTime, LocalDateTime, NumberOfProcesses, OSArchitecture, CSName FROM Win32_OperatingSystem")
         .await?;
     let computer_rows = session
-        .query_optional_wql("SELECT Name, DNSHostName, Domain, NumberOfLogicalProcessors, TotalPhysicalMemory FROM Win32_ComputerSystem")
+        .read_part(Part::Computer, "SELECT Name, DNSHostName, Domain, NumberOfLogicalProcessors, TotalPhysicalMemory FROM Win32_ComputerSystem")
         .await?;
-    let cpu_rows = session
-        .query_optional_wql("SELECT Name, PercentProcessorTime, PercentUserTime, PercentPrivilegedTime, PercentIdleTime, PercentInterruptTime FROM Win32_PerfFormattedData_PerfOS_Processor WHERE Name='_Total'")
-        .await?;
+    let cpu_rows = session.read_part(Part::CpuUsage, CPU_WQL).await?;
     let logical_disk_rows = session
-        .query_optional_wql("SELECT DeviceID, VolumeName, FileSystem, Size, FreeSpace, DriveType FROM Win32_LogicalDisk WHERE DriveType=3")
+        .read_part(Part::Disks, "SELECT DeviceID, VolumeName, FileSystem, Size, FreeSpace, DriveType FROM Win32_LogicalDisk WHERE DriveType=3")
         .await?;
     let network_rows = session
-        .query_optional_wql("SELECT Name, BytesReceivedPersec, BytesSentPersec FROM Win32_PerfRawData_Tcpip_NetworkInterface")
+        .read_part(Part::NetworkTraffic, "SELECT Name, BytesReceivedPersec, BytesSentPersec FROM Win32_PerfRawData_Tcpip_NetworkInterface")
         .await?;
     let disk_io_rows = session
-        .query_optional_wql("SELECT Name, DiskReadBytesPersec, DiskWriteBytesPersec FROM Win32_PerfRawData_PerfDisk_LogicalDisk")
+        .read_part(Part::DiskActivity, "SELECT Name, DiskReadBytesPersec, DiskWriteBytesPersec FROM Win32_PerfRawData_PerfDisk_LogicalDisk")
         .await?;
     let service_rows = if job.options.collect_services != Some(false) {
-        session
-            .query_optional_wql("SELECT Name, State, StartMode FROM Win32_Service")
-            .await?
+        session.read_part(Part::Services, SERVICES_WQL).await?
     } else {
         Vec::new()
     };
     let process_rows = if job.options.collect_processes == Some(true) {
         session
-            .query_optional_wql("SELECT IDProcess, Name, PercentProcessorTime, WorkingSetPrivate FROM Win32_PerfFormattedData_PerfProc_Process")
+            .read_part(Part::Processes, "SELECT IDProcess, Name, PercentProcessorTime, WorkingSetPrivate FROM Win32_PerfFormattedData_PerfProc_Process")
             .await?
     } else {
         Vec::new()
@@ -1172,6 +1250,7 @@ where
     let built = build_host_otlp_metrics(&snapshot);
     summary.resource_count = Some(built.resource_count);
     summary.datapoint_count = Some(built.datapoint_count);
+    summary.warnings = session.warnings();
     Ok((built.resource_metrics, summary))
 }
 
@@ -1258,30 +1337,39 @@ where
     );
 
     let os_rows = session
-        .query_wql("SELECT Caption, Version, TotalVisibleMemorySize, FreePhysicalMemory, OSArchitecture, CSName FROM Win32_OperatingSystem")
+        .read_system("SELECT Caption, Version, TotalVisibleMemorySize, FreePhysicalMemory, OSArchitecture, CSName FROM Win32_OperatingSystem")
         .await?;
     let computer_rows = session
-        .query_optional_wql(
+        .read_part(
+            Part::Computer,
             "SELECT Name, DNSHostName, NumberOfLogicalProcessors FROM Win32_ComputerSystem",
         )
         .await?;
     let logical_disk_rows = session
-        .query_optional_wql(
+        .read_part(
+            Part::Disks,
             "SELECT DeviceID, FileSystem, Size, FreeSpace FROM Win32_LogicalDisk WHERE DriveType=3",
         )
         .await?;
+    // Windows gives these to some of the accounts it lets in. One that lacks them is told here, and
+    // not by a host without them.
+    let cpu_rows = session.read_part(Part::CpuUsage, CPU_WQL).await?;
+    let service_rows = session.read_part(Part::Services, SERVICES_WQL).await?;
 
-    let (_, summary) = build_winrm_host_snapshot(
+    let (_, mut summary) = build_winrm_host_snapshot(
         &WinRmCollectedWmiData {
             os_rows,
             computer_rows,
+            cpu_rows,
             logical_disk_rows,
+            service_rows,
             ..WinRmCollectedWmiData::default()
         },
         &job.address,
         now().timestamp_millis(),
         &HostCollectionOptions::default(),
     );
+    summary.warnings = session.warnings();
     Ok(summary)
 }
 
