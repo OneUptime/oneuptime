@@ -10,8 +10,8 @@
 //! with slots and a queue of its own, and the rest wait in their lane without one:
 //!
 //! - A released slot goes to the waiting probe that holds the fewest slots of the lane now,
-//!   the first to arrive of those: probes that compete end up with equal shares, however
-//!   many replicas and workers each runs, and a probe alone may use every slot.
+//!   the first to arrive of those ([`KeyedLimiter`]): probes that compete end up with equal
+//!   shares, however many replicas and workers each runs, and a probe alone may use every slot.
 //! - The queue is bounded, per process and per probe. A request that finds it full is
 //!   answered busy at once (`queue-full`), and so is one that waited longer than
 //!   [`PROBE_SCHEDULING_MAX_WAIT`] (`waited-too-long`): what it would have been handed stays
@@ -30,11 +30,12 @@
 //! sign-in needs (#7920, #14723).
 
 use ou_config::ConnectionShares;
+pub use ou_runtime::keyed_limiter::KeyedLimits;
+use ou_runtime::keyed_limiter::{KeyedLimiter, KeyedRefusal, KeyedSlot};
 use parking_lot::Mutex;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::oneshot;
 
 /// The longest a scheduling request waits for a slot before it is answered busy
 /// (`PROBE_SCHEDULING_MAX_WAIT_MS`).
@@ -123,345 +124,45 @@ impl ProbeSchedulingLane {
     }
 }
 
-/// How much of a lane runs at once, and how much waits (`KeyedConcurrencyLimits`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeyedLimits {
-    /// Requests holding a slot at once in this process.
-    pub max_running: usize,
-    /// Of those, at most this many for one probe.
-    pub max_running_per_key: usize,
-    /// Requests waiting for a slot in this process; one more is refused.
-    pub max_waiting: usize,
-    /// Of those, at most this many for one probe, so it cannot fill the queue.
-    pub max_waiting_per_key: usize,
-    /// The longest a request waits for a slot before it is refused.
-    pub max_wait: Duration,
-}
-
-impl KeyedLimits {
-    /// A work lane that runs `max_concurrent` requests at once: any one probe may hold every
-    /// slot, and the queue holds ten times the slots, five times for one probe
-    /// (`probeSchedulingLimits`).
-    pub fn probe_scheduling(max_concurrent: usize) -> Self {
-        let max_running = max_concurrent.max(1);
-        Self {
-            max_running,
-            max_running_per_key: max_running,
-            max_waiting: max_running.saturating_mul(10),
-            max_waiting_per_key: max_running.saturating_mul(5),
-            max_wait: PROBE_SCHEDULING_MAX_WAIT,
-        }
-    }
-
-    /// The Test Monitor lane, running `max_concurrent` at once: every probe replica has at
-    /// most one in flight, so the queue holds a large fleet's (`monitorTestLaneLimits`).
-    pub fn monitor_tests(max_concurrent: usize) -> Self {
-        let max_running = max_concurrent.max(1);
-        let max_waiting = max_running.saturating_mul(50).max(200);
-        Self {
-            max_running,
-            max_running_per_key: max_running,
-            max_waiting,
-            max_waiting_per_key: max_waiting,
-            max_wait: PROBE_SCHEDULING_MAX_WAIT,
-        }
+/// The limits of a work lane that runs `max_concurrent` requests at once: any one probe may hold
+/// every slot, and the queue holds ten times the slots, five times for one probe
+/// (`probeSchedulingLimits`).
+pub fn probe_scheduling_limits(max_concurrent: usize) -> KeyedLimits {
+    let max_running = max_concurrent.max(1);
+    KeyedLimits {
+        max_running,
+        max_running_per_key: max_running,
+        max_waiting: max_running.saturating_mul(10),
+        max_waiting_per_key: max_running.saturating_mul(5),
+        max_wait: PROBE_SCHEDULING_MAX_WAIT,
     }
 }
 
-/// Why a request was answered busy (`KeyedConcurrencyRefusal`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchedulingRefusal {
-    /// The queue - the process's, or its probe's - was full when it arrived.
-    QueueFull,
-    /// It waited its whole wait limit for a slot.
-    WaitedTooLong,
-}
-
-impl SchedulingRefusal {
-    /// The `reason` it is counted with.
-    pub const fn reason(self) -> &'static str {
-        match self {
-            Self::QueueFull => "queue-full",
-            Self::WaitedTooLong => "waited-too-long",
-        }
-    }
-
-    /// Whether the queue was full.
-    pub const fn is_queue_full(self) -> bool {
-        matches!(self, Self::QueueFull)
-    }
-}
-
-impl std::fmt::Display for SchedulingRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(PROBE_SCHEDULING_BUSY_MESSAGE)?;
-        write!(f, " ({})", self.reason())
-    }
-}
-
-impl std::error::Error for SchedulingRefusal {}
-
-#[derive(Debug)]
-struct Waiter {
-    id: u64,
-    key: Arc<str>,
-    sender: oneshot::Sender<SchedulingSlot>,
-}
-
-/// One lane's slots and queue. Between calls no waiter could start: the lane is full, or
-/// its probe is.
-#[derive(Debug, Default)]
-struct LaneState {
-    running: usize,
-    running_by_key: HashMap<Arc<str>, usize>,
-    /// Arrival order.
-    waiting: VecDeque<Waiter>,
-    waiting_by_key: HashMap<Arc<str>, usize>,
-    next_id: u64,
-}
-
-impl LaneState {
-    fn running_of(&self, key: &str) -> usize {
-        self.running_by_key.get(key).copied().unwrap_or(0)
-    }
-
-    fn waiting_of(&self, key: &str) -> usize {
-        self.waiting_by_key.get(key).copied().unwrap_or(0)
-    }
-
-    fn take(&mut self, key: &Arc<str>) {
-        self.running += 1;
-        *self.running_by_key.entry(Arc::clone(key)).or_insert(0) += 1;
-    }
-
-    fn give_back(&mut self, key: &str) {
-        self.running = self.running.saturating_sub(1);
-        if let Some(count) = self.running_by_key.get_mut(key) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                self.running_by_key.remove(key);
-            }
-        }
-    }
-
-    fn stop_waiting(&mut self, key: &str) {
-        if let Some(count) = self.waiting_by_key.get_mut(key) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                self.waiting_by_key.remove(key);
-            }
-        }
-    }
-}
-
-/// A lane's slots, shared fairly among the probes asking (`KeyedConcurrencyLimiter`, in
-/// its fewest-running order).
-#[derive(Debug)]
-struct KeyedLane {
-    lane: ProbeSchedulingLane,
-    limits: KeyedLimits,
-    state: Mutex<LaneState>,
-}
-
-impl KeyedLane {
-    fn new(lane: ProbeSchedulingLane, limits: KeyedLimits) -> Arc<Self> {
-        Arc::new(Self {
-            lane,
-            limits,
-            state: Mutex::new(LaneState::default()),
-        })
-    }
-
-    fn can_start(&self, state: &LaneState, key: &str) -> bool {
-        state.running < self.limits.max_running
-            && state.running_of(key) < self.limits.max_running_per_key
-    }
-
-    fn slot(self: &Arc<Self>, key: Arc<str>) -> SchedulingSlot {
-        SchedulingSlot {
-            lane: Some(Arc::clone(self)),
-            key,
-        }
-    }
-
-    /// A slot for `key` if one may start now, without waiting.
-    fn try_start(self: &Arc<Self>, key: &str) -> Option<SchedulingSlot> {
-        let key: Arc<str> = Arc::from(key);
-        let mut state = self.state.lock();
-        if !self.can_start(&state, &key) {
-            return None;
-        }
-        state.take(&key);
-        Some(self.slot(key))
-    }
-
-    /// A slot for `key`: at once when one may start, else once one comes free, within the
-    /// lane's wait limit. Refused when the queue is full or the wait too long; dropped while
-    /// it waits, the request leaves the queue.
-    async fn acquire(self: &Arc<Self>, key: &str) -> Result<SchedulingSlot, SchedulingRefusal> {
-        let key: Arc<str> = Arc::from(key);
-        let (id, receiver) = {
-            let mut state = self.state.lock();
-            if self.can_start(&state, &key) {
-                state.take(&key);
-                return Ok(self.slot(key));
-            }
-            if state.waiting.len() >= self.limits.max_waiting
-                || state.waiting_of(&key) >= self.limits.max_waiting_per_key
-            {
-                return Err(SchedulingRefusal::QueueFull);
-            }
-            let (sender, receiver) = oneshot::channel();
-            let id = state.next_id;
-            state.next_id = state.next_id.wrapping_add(1);
-            *state.waiting_by_key.entry(Arc::clone(&key)).or_insert(0) += 1;
-            state.waiting.push_back(Waiter {
-                id,
-                key: Arc::clone(&key),
-                sender,
-            });
-            (id, receiver)
-        };
-        let mut waiting = WaitingRequest {
-            lane: Arc::clone(self),
-            id,
-            receiver: Some(receiver),
-        };
-        waiting.wait(self.limits.max_wait).await
-    }
-
-    /// Takes the waiter `id` out of the queue, if it is still in it.
-    fn leave(&self, id: u64) -> bool {
-        let mut state = self.state.lock();
-        let Some(at) = state.waiting.iter().position(|waiter| waiter.id == id) else {
-            return false;
-        };
-        if let Some(waiter) = state.waiting.remove(at) {
-            state.stop_waiting(&waiter.key);
-        }
-        true
-    }
-
-    /// Gives `key`'s slot back, and hands free slots to the waiters.
-    fn release(self: &Arc<Self>, key: &str) {
-        let started = {
-            let mut state = self.state.lock();
-            state.give_back(key);
-            self.pick_waiters(&mut state)
-        };
-        self.hand_over(started);
-    }
-
-    /// One slot at a time, to the waiter whose probe holds the fewest now - the first to
-    /// arrive of those - while a waiter may start (`startWaitersOfFewestRunningKeys`). The
-    /// queue is bounded, so this stays a short walk.
-    fn pick_waiters(&self, state: &mut LaneState) -> Vec<Waiter> {
-        let mut started = Vec::new();
-        loop {
-            let mut chosen: Option<(usize, usize)> = None;
-            for (at, waiter) in state.waiting.iter().enumerate() {
-                let running = state.running_of(&waiter.key);
-                if self.can_start(state, &waiter.key)
-                    && chosen.is_none_or(|(_, fewest)| running < fewest)
-                {
-                    chosen = Some((at, running));
-                }
-            }
-            let Some(waiter) = chosen.and_then(|(at, _)| state.waiting.remove(at)) else {
-                return started;
-            };
-            state.stop_waiting(&waiter.key);
-            state.take(&waiter.key);
-            started.push(waiter);
-        }
-    }
-
-    fn hand_over(self: &Arc<Self>, started: Vec<Waiter>) {
-        for waiter in started {
-            if let Err(mut unclaimed) = waiter.sender.send(self.slot(Arc::clone(&waiter.key))) {
-                // It gave up just as its turn came: the slot goes to the next one.
-                unclaimed.lane = None;
-                self.release(&waiter.key);
-            }
-        }
-    }
-
-    fn running(&self) -> usize {
-        self.state.lock().running
-    }
-
-    fn waiting(&self) -> usize {
-        self.state.lock().waiting.len()
-    }
-}
-
-/// A request waiting in a lane's queue. Dropped - its probe hung up - it leaves the queue,
-/// and a slot handed to it meanwhile goes back.
-struct WaitingRequest {
-    lane: Arc<KeyedLane>,
-    id: u64,
-    receiver: Option<oneshot::Receiver<SchedulingSlot>>,
-}
-
-impl WaitingRequest {
-    async fn wait(&mut self, max_wait: Duration) -> Result<SchedulingSlot, SchedulingRefusal> {
-        let Some(receiver) = self.receiver.as_mut() else {
-            return Err(SchedulingRefusal::WaitedTooLong);
-        };
-        let waited = tokio::time::timeout(max_wait, receiver).await;
-        match waited {
-            Ok(Ok(slot)) => {
-                self.receiver = None;
-                Ok(slot)
-            }
-            Ok(Err(_)) => {
-                self.receiver = None;
-                Err(SchedulingRefusal::WaitedTooLong)
-            }
-            Err(_) => {
-                if self.lane.leave(self.id) {
-                    self.receiver = None;
-                    return Err(SchedulingRefusal::WaitedTooLong);
-                }
-                // Handed a slot as its wait ran out: it takes it.
-                match self.receiver.take().map(|mut receiver| receiver.try_recv()) {
-                    Some(Ok(slot)) => Ok(slot),
-                    _ => Err(SchedulingRefusal::WaitedTooLong),
-                }
-            }
-        }
-    }
-}
-
-impl Drop for WaitingRequest {
-    fn drop(&mut self) {
-        if let Some(receiver) = self.receiver.take() {
-            self.lane.leave(self.id);
-            // Outside the lane's lock: a slot handed over meanwhile goes back as it drops.
-            drop(receiver);
-        }
+/// The limits of the Test Monitor lane, running `max_concurrent` at once: every probe replica has
+/// at most one in flight, so the queue holds a large fleet's (`monitorTestLaneLimits`).
+pub fn monitor_test_lane_limits(max_concurrent: usize) -> KeyedLimits {
+    let max_running = max_concurrent.max(1);
+    let max_waiting = max_running.saturating_mul(50).max(200);
+    KeyedLimits {
+        max_running,
+        max_running_per_key: max_running,
+        max_waiting,
+        max_waiting_per_key: max_waiting,
+        max_wait: PROBE_SCHEDULING_MAX_WAIT,
     }
 }
 
 /// A slot of a lane, given back when it is dropped.
 #[derive(Debug)]
 pub struct SchedulingSlot {
-    lane: Option<Arc<KeyedLane>>,
-    key: Arc<str>,
+    lane: ProbeSchedulingLane,
+    _slot: KeyedSlot,
 }
 
 impl SchedulingSlot {
     /// The lane it is a slot of.
-    pub fn lane(&self) -> Option<ProbeSchedulingLane> {
-        self.lane.as_ref().map(|lane| lane.lane)
-    }
-}
-
-impl Drop for SchedulingSlot {
-    fn drop(&mut self) {
-        if let Some(lane) = self.lane.take() {
-            lane.release(&self.key);
-        }
+    pub fn lane(&self) -> ProbeSchedulingLane {
+        self.lane
     }
 }
 
@@ -474,7 +175,7 @@ struct BusyWarning {
 /// The process's probe scheduling limit: its lanes (`ProbeSchedulingLimiter`).
 #[derive(Debug)]
 pub struct ProbeSchedulingLimiter {
-    lanes: [Arc<KeyedLane>; 4],
+    lanes: [Arc<KeyedLimiter>; 4],
     busy_warnings: Mutex<[BusyWarning; 4]>,
 }
 
@@ -500,10 +201,10 @@ impl ProbeSchedulingLimiter {
     /// lane runs as many as the work lane, as Node's did.
     pub fn new(work_cap: usize, monitor_list_cap: usize, monitor_test_cap: usize) -> Self {
         Self::with_limits(
-            KeyedLimits::probe_scheduling(work_cap),
-            KeyedLimits::probe_scheduling(monitor_list_cap),
-            KeyedLimits::probe_scheduling(work_cap),
-            KeyedLimits::monitor_tests(monitor_test_cap),
+            probe_scheduling_limits(work_cap),
+            probe_scheduling_limits(monitor_list_cap),
+            probe_scheduling_limits(work_cap),
+            monitor_test_lane_limits(monitor_test_cap),
         )
     }
 
@@ -515,28 +216,25 @@ impl ProbeSchedulingLimiter {
         monitor_tests: KeyedLimits,
     ) -> Self {
         Self {
-            lanes: [
-                KeyedLane::new(ProbeSchedulingLane::Work, work),
-                KeyedLane::new(ProbeSchedulingLane::MonitorList, monitor_list),
-                KeyedLane::new(ProbeSchedulingLane::NetworkDevices, network_devices),
-                KeyedLane::new(ProbeSchedulingLane::MonitorTest, monitor_tests),
-            ],
+            // As `ProbeSchedulingLane::index` counts them.
+            lanes: [work, monitor_list, network_devices, monitor_tests].map(KeyedLimiter::new),
             busy_warnings: Mutex::new([BusyWarning::default(); 4]),
         }
     }
 
-    fn lane(&self, lane: ProbeSchedulingLane) -> &Arc<KeyedLane> {
+    fn lane(&self, lane: ProbeSchedulingLane) -> &Arc<KeyedLimiter> {
         &self.lanes[lane.index()]
     }
 
     /// The limits of `lane`.
     pub fn limits(&self, lane: ProbeSchedulingLane) -> KeyedLimits {
-        self.lane(lane).limits
+        self.lane(lane).limits()
     }
 
     /// A slot of `lane` if one is free now, without waiting: what a test holds to fill a lane.
     pub fn try_acquire(&self, lane: ProbeSchedulingLane) -> Option<SchedulingSlot> {
-        self.lane(lane).try_start("")
+        let slot = self.lane(lane).try_acquire("")?;
+        Some(SchedulingSlot { lane, _slot: slot })
     }
 
     /// A slot of `lane` for the probe `probe_key`, once one is free: answered at once when
@@ -545,8 +243,9 @@ impl ProbeSchedulingLimiter {
         &self,
         lane: ProbeSchedulingLane,
         probe_key: &str,
-    ) -> Result<SchedulingSlot, SchedulingRefusal> {
-        self.lane(lane).acquire(probe_key).await
+    ) -> Result<SchedulingSlot, KeyedRefusal> {
+        let slot = self.lane(lane).acquire(probe_key).await?;
+        Ok(SchedulingSlot { lane, _slot: slot })
     }
 
     /// The requests of `lane` running now.
@@ -705,7 +404,7 @@ mod tests {
             ["work", "monitor-list", "network-devices", "monitor-tests"]
         );
         assert_eq!(
-            KeyedLimits::probe_scheduling(10),
+            probe_scheduling_limits(10),
             KeyedLimits {
                 max_running: 10,
                 max_running_per_key: 10,
@@ -714,7 +413,7 @@ mod tests {
                 max_wait: Duration::from_millis(5000),
             }
         );
-        let tests = KeyedLimits::monitor_tests(2);
+        let tests = monitor_test_lane_limits(2);
         assert_eq!(
             (
                 tests.max_running,
@@ -723,8 +422,8 @@ mod tests {
             ),
             (2, 200, 200)
         );
-        assert_eq!(KeyedLimits::monitor_tests(8).max_waiting, 400);
-        assert_eq!(KeyedLimits::probe_scheduling(0).max_running, 1);
+        assert_eq!(monitor_test_lane_limits(8).max_waiting, 400);
+        assert_eq!(probe_scheduling_limits(0).max_running, 1);
         // The network device lane runs as many as the work lane.
         let default = ProbeSchedulingLimiter::default();
         assert_eq!(
@@ -753,7 +452,7 @@ mod tests {
         assert!(limits.try_acquire(ProbeSchedulingLane::Work).is_some());
         drop(first);
         let second = waiting.await??;
-        assert_eq!(second.lane(), Some(ProbeSchedulingLane::MonitorList));
+        assert_eq!(second.lane(), ProbeSchedulingLane::MonitorList);
         assert_eq!(
             (
                 limits.active_count(ProbeSchedulingLane::MonitorList),
@@ -780,9 +479,9 @@ mod tests {
                 .acquire(ProbeSchedulingLane::Work, "probe-c")
                 .await
                 .err(),
-            Some(SchedulingRefusal::QueueFull)
+            Some(KeyedRefusal::QueueFull)
         );
-        assert_eq!(waiting.await?.err(), Some(SchedulingRefusal::WaitedTooLong));
+        assert_eq!(waiting.await?.err(), Some(KeyedRefusal::WaitedTooLong));
         assert_eq!(limits.waiting_count(ProbeSchedulingLane::Work), 0);
         drop(running);
         Ok(())
@@ -809,7 +508,7 @@ mod tests {
                 .acquire(ProbeSchedulingLane::Work, "probe-a")
                 .await
                 .err(),
-            Some(SchedulingRefusal::QueueFull)
+            Some(KeyedRefusal::QueueFull)
         );
         drop(running);
         drop(waiting.await??);

@@ -8,6 +8,8 @@
 //! - What the process does when its own code panics ([`faults`])
 //! - How many files and connections it may have open at once ([`open_files`])
 //! - Opening the port a program answers on, over IPv4 and IPv6 ([`listen`])
+//! - How much of one kind of work it does at a time, shared fairly among probes or projects
+//!   ([`keyed_limiter`])
 //! - The first line of every program's `main` ([`start_program`])
 
 pub mod app_metrics;
@@ -16,6 +18,7 @@ pub mod fleet_logs;
 pub mod hidden_values;
 pub mod ingest_metrics;
 pub mod job_places;
+pub mod keyed_limiter;
 pub mod listen;
 pub mod log_level;
 mod log_lines;
