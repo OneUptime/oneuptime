@@ -493,3 +493,39 @@ async fn rules_about_the_labels_of_an_event() -> TestResult {
     }
     Ok(())
 }
+
+/// The owner rules run before the label rules, as the guides say: a label that a rule adds makes no
+/// owner rule match, and one the record was created with does.
+#[test]
+fn a_label_that_a_rule_adds_makes_nobody_an_owner_pg() -> TestResult {
+    on_a_deep_stack(owner_rules_before_label_rules)
+}
+
+async fn owner_rules_before_label_rules() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let service = service(&pool, &Arc::default(), &Arc::default())?;
+    let project = a_project(&pool).await?;
+    let label = json!([project["Label"]]);
+    for (kind, field) in [
+        ("Incident", "incidentLabels"),
+        ("Alert", "alertLabels"),
+        ("IncidentEpisode", "episodeLabels"),
+        ("AlertEpisode", "episodeLabels"),
+        ("ScheduledMaintenance", "scheduledMaintenanceLabels"),
+    ] {
+        add_rule(&service, &project, (kind, "Label"), json!({}), "").await?;
+        let asks = all_of(&[(field, "HasAnyOf", label.clone())]);
+        add_rule(&service, &project, (kind, "Owner"), asks, "").await?;
+        for (labels, expected) in [
+            (json!([]), ["Label"].as_slice()),
+            (label.clone(), &["Label", "Owner"]),
+        ] {
+            let more = json!({ "labels": labels });
+            let record = add_record(&service, &project, kind, ("Down", "Down"), more).await?;
+            let did = did(&pool, (kind, &["Label", "Owner"]), &record).await?;
+            assert_eq!(did, expected, "{kind}");
+        }
+    }
+    Ok(())
+}

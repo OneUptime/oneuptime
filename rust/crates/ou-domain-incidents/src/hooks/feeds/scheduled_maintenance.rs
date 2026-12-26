@@ -144,17 +144,6 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 Uuid::parse_str(&project_id),
                 Uuid::parse_str(&event_id),
             ) {
-                if let Err(err) = apply_label_rules(
-                    pool,
-                    ctx.service,
-                    RuleRecordKind::ScheduledMaintenance,
-                    proj_uuid,
-                    ev_uuid,
-                )
-                .await
-                {
-                    error!(event_id, project_id, error = %err, "Label rules failed on ScheduledMaintenance create");
-                }
                 if let Err(err) = apply_owner_rules(
                     pool,
                     ctx.service,
@@ -165,6 +154,17 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 .await
                 {
                     error!(event_id, project_id, error = %err, "Owner rules failed on ScheduledMaintenance create");
+                }
+                if let Err(err) = apply_label_rules(
+                    pool,
+                    ctx.service,
+                    RuleRecordKind::ScheduledMaintenance,
+                    proj_uuid,
+                    ev_uuid,
+                )
+                .await
+                {
+                    error!(event_id, project_id, error = %err, "Label rules failed on ScheduledMaintenance create");
                 }
                 if let Err(err) = apply_runbook_rules(
                     pool,
