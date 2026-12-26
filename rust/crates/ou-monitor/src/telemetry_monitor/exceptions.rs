@@ -13,7 +13,7 @@ use super::{
 use crate::anomaly::exception_reads::CountedExceptions;
 use crate::anomaly::payload::{add_baselines, EXCEPTION_BASELINES};
 use crate::criteria_types::extra_check_on as on;
-use crate::evaluator::EvaluationError;
+use crate::evaluator::{EvaluationError, HashedAddresses, LookedFor, PgMonitorEvaluator};
 use crate::infra_scoping::{
     ch_in_list, ch_quote, ch_ts, extract_lookback_seconds_with_default, string_list,
     DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS,
@@ -21,6 +21,7 @@ use crate::infra_scoping::{
 use crate::json::{items, truthy};
 use crate::retry_hints::judged_conditions;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_analytics_api::hashed_address::HashedAddressSignal;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -69,7 +70,9 @@ const OF_THE_MONITOR: &str = r#"
       AND ("exceptionType" IS NULL OR NOT "exceptionType" = ANY($8::text[]))
       AND (cardinality($9::text[]) = 0 OR "environment" = ANY($9))
       AND (NOT $10 OR "unhandled")
-      AND ($11::text IS NULL OR strpos(lower("message"), lower($11)) > 0)
+      AND ($11::text[] IS NULL OR EXISTS (
+          SELECT 1 FROM unnest($11::text[]) AS part
+          WHERE strpos(lower("message"), lower(part)) > 0))
       AND ($12::text[] IS NULL OR "fingerprint" = ANY($12) OR "_id" IN (
           SELECT merged."mergedIntoTelemetryExceptionId" FROM "TelemetryException" merged
           WHERE merged."projectId" = $1 AND merged."fingerprint" = ANY($12)
@@ -142,13 +145,13 @@ struct Filters {
     kept_types: Option<Vec<String>>,
     left_out_types: Vec<String>,
     is_unhandled_only: bool,
-    message: Option<String>,
+    message: Option<LookedFor>,
     counts_resolved: bool,
     counts_archived: bool,
 }
 
 impl Filters {
-    fn of(config: Option<&Map<String, Value>>) -> Self {
+    fn of(config: Option<&Map<String, Value>>, hashed: &HashedAddresses) -> Self {
         let option = |name: &str| config.and_then(|config| config.get(name));
         let left_out_types = texts(option("excludedExceptionTypes"));
         let mut kept_types = texts(option("exceptionTypes"));
@@ -164,7 +167,8 @@ impl Filters {
                 Some(Value::String(written)) => written.trim().eq_ignore_ascii_case("true"),
                 only => only == Some(&Value::Bool(true)),
             },
-            message: typed_text(option("message")).map(str::to_string),
+            message: typed_text(option("message"))
+                .map(|message| hashed.among(vec![message.to_string()])),
             counts_resolved: truthy(option("includeResolved")),
             counts_archived: truthy(option("includeArchived")),
         }
@@ -213,19 +217,15 @@ impl Filters {
             asked.push("escaped = true".to_string());
         }
         if let Some(message) = &self.message {
-            asked.push(format!(
-                "positionCaseInsensitiveUTF8(ifNull(message, ''), {}) > 0",
-                ch_quote(message)
-            ));
+            asked.push(message.held_in("message"));
         }
         asked.join(" AND ")
     }
 }
 
-/// A list of texts, or the one text that was written in its place.
 /// The kinds of exceptions a step asks for, written as the query of a page.
 pub(super) fn exceptions_asked_for(settings: Option<&Map<String, Value>>) -> Map<String, Value> {
-    let filters = Filters::of(settings);
+    let filters = Filters::of(settings, &HashedAddresses::default());
     let mut query = Map::new();
     let mut ask = |column: &str, operator: &str, values: &[String]| {
         let filter = json!({ "_type": operator, "value": values });
@@ -245,6 +245,7 @@ pub(super) fn exceptions_asked_for(settings: Option<&Map<String, Value>>) -> Map
     query
 }
 
+/// A list of texts, or the one text that was written in its place.
 fn texts(value: Option<&Value>) -> Vec<String> {
     let listed = items(value).iter().filter_map(Value::as_str);
     let mut texts: Vec<String> = Vec::new();
@@ -315,21 +316,31 @@ pub(crate) struct ExceptionWindow {
 
 impl ExceptionWindow {
     /// The window of a step's check that ends at a time.
-    pub(crate) fn of_step(project_id: Uuid, step: &Map<String, Value>, end: DateTime<Utc>) -> Self {
-        let config = step.get("exceptionMonitor").and_then(Value::as_object);
+    pub(crate) async fn of_step(
+        evaluator: &PgMonitorEvaluator,
+        project_id: Uuid,
+        step: &Map<String, Value>,
+        end: DateTime<Utc>,
+    ) -> Result<Self, sqlx::Error> {
+        let saved = step.get("exceptionMonitor");
+        let signal = HashedAddressSignal::Exceptions;
+        let hashed = evaluator
+            .hashed_addresses(project_id, signal, saved)
+            .await?;
+        let config = saved.and_then(Value::as_object);
         let seconds = extract_lookback_seconds_with_default(
             config,
             "lastXSecondsOfExceptions",
             None,
             DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS,
         );
-        Self {
+        Ok(Self {
             project_id,
-            filters: Filters::of(config),
+            filters: Filters::of(config, &hashed),
             seconds,
             start: end - ChronoDuration::seconds(seconds),
             end,
-        }
+        })
     }
 
     /// What ClickHouse asks of each time a counted exception happened in the window.
@@ -382,7 +393,7 @@ impl ExceptionWindow {
             .bind(&filters.left_out_types)
             .bind(&filters.environments)
             .bind(filters.is_unhandled_only)
-            .bind(&filters.message)
+            .bind(filters.message.as_ref().map(|message| &message.texts))
             .bind(of_resources)
             .fetch_all(pool)
             .await
@@ -399,7 +410,7 @@ impl TelemetryMonitorEvaluator {
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
         let asked = Asked::by(step);
-        let window = ExceptionWindow::of_step(project_id, step, now);
+        let window = ExceptionWindow::of_step(&self.evaluator, project_id, step, now).await?;
         let left_out = window.left_out(&self.pool).await?;
         let (filters, seconds, start) = (&window.filters, window.seconds, window.start);
         let occurrences = filters.of_occurrences(project_id);
@@ -556,7 +567,7 @@ mod tests {
 
     #[test]
     fn a_filter_is_read_as_it_was_written() {
-        let of = |config: Value| Filters::of(config.as_object());
+        let of = |config: Value| Filters::of(config.as_object(), &HashedAddresses::default());
         let project = Uuid::nil();
         let all = of(json!({}));
         assert_eq!(all.services(), None);

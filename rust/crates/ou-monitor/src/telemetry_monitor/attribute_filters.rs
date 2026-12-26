@@ -9,6 +9,8 @@
 //!
 //! A filter with an operator that does not exist, which only a request to the API can hold, takes
 //! no row there. A monitor that never sees anything looks well, so it says that it is not checked.
+//!
+//! A filter on an address finds it where a scrub rule of the project hashed it, as those pages do.
 
 use ou_config::js;
 use ou_db_ch::{escape_ilike_pattern, glob_to_like_pattern};
@@ -16,7 +18,8 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::criteria::NotJudged;
-use crate::infra_scoping::{ch_in_list, ch_quote};
+use crate::evaluator::{HashedAddresses, LookedFor};
+use crate::infra_scoping::ch_quote;
 
 /// The filters on attributes that a step, or one query of it, is saved with.
 pub(super) fn attributes_of(saved: &Map<String, Value>) -> Option<&Map<String, Value>> {
@@ -41,6 +44,14 @@ pub(super) fn resolved_by(saved: &Map<String, Value>) -> Map<String, Value> {
 pub(super) fn attribute_clauses(
     filters: Option<&Map<String, Value>>,
 ) -> Result<Vec<String>, NotJudged> {
+    attribute_clauses_with(filters, &HashedAddresses::default())
+}
+
+/// The same for logs, spans and exceptions, in which a scrub rule may have hashed addresses.
+pub(super) fn attribute_clauses_with(
+    filters: Option<&Map<String, Value>>,
+    hashed: &HashedAddresses,
+) -> Result<Vec<String>, NotJudged> {
     let mut clauses = Vec::new();
     for (attribute, filter) in filters.into_iter().flatten() {
         if attribute.trim().is_empty() {
@@ -49,21 +60,31 @@ pub(super) fn attribute_clauses(
         match filter.as_array() {
             Some(several) if several.iter().any(Value::is_object) => {
                 for one in several {
-                    clauses.extend(clause_of(attribute, one)?);
+                    clauses.extend(clause_of(attribute, one, hashed)?);
                 }
             }
-            _ => clauses.extend(clause_of(attribute, filter)?),
+            _ => clauses.extend(clause_of(attribute, filter, hashed)?),
         }
     }
     Ok(clauses)
 }
 
 /// The condition of one filter; none for a filter that takes every row.
-fn clause_of(attribute: &str, filter: &Value) -> Result<Option<String>, NotJudged> {
+fn clause_of(
+    attribute: &str,
+    filter: &Value,
+    hashed: &HashedAddresses,
+) -> Result<Option<String>, NotJudged> {
     let held = format!("attributes[{}]", ch_quote(attribute));
+    // What compares with one text compares with a list of them when a token stands for it too.
+    let compared_with =
+        |looked_for: &LookedFor, [one, several]: [&str; 2]| match &looked_for.texts[..] {
+            [text] => format!("{held} {one} {}", looked_for.quoted(text)),
+            _ => format!("{held} {several} {}", looked_for.listed()),
+        };
     let Some(saved) = filter.as_object() else {
-        let wanted = js::value_to_string(filter);
-        return Ok((!filter.is_null()).then(|| format!("{held} = {}", ch_quote(&wanted))));
+        let wanted = hashed.among(vec![js::value_to_string(filter)]);
+        return Ok((!filter.is_null()).then(|| compared_with(&wanted, ["=", "IN"])));
     };
     let name = saved.get("_type").cloned().unwrap_or_default();
     let Ok(operator) = Operator::deserialize(&name) else {
@@ -73,10 +94,11 @@ fn clause_of(attribute: &str, filter: &Value) -> Result<Option<String>, NotJudge
     };
     let value = saved.get("value");
     // A text is looked for under every spelling of the attribute's name: a person typed both.
-    let matches_any = |patterns: &[String]| {
-        let any: Vec<String> = patterns
+    let matches_any = |looked_for: &LookedFor, pattern_of: fn(&str) -> String| {
+        let any: Vec<String> = looked_for
+            .texts
             .iter()
-            .map(|pattern| format!("v ILIKE {}", ch_quote(pattern)))
+            .map(|text| format!("v ILIKE {}", looked_for.quoted(&pattern_of(text))))
             .collect();
         format!(
             "arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8({}) AND ({}), \
@@ -85,13 +107,14 @@ fn clause_of(attribute: &str, filter: &Value) -> Result<Option<String>, NotJudge
             any.join(" OR ")
         )
     };
-    let literal = || escape_ilike_pattern(&text(value));
+    let held_within = |text: &str| format!("%{}%", escape_ilike_pattern(text));
     // What is no number is neither above nor below one.
     let compared = |sign: &str| format!("toFloat64OrNull({held}) {sign} {:?}", number(value));
-    let texts = texts(value);
+    let one = hashed.among(vec![text(value)]);
+    let several = hashed.among(texts(value));
     Ok(Some(match operator {
-        Operator::EqualTo => format!("{held} = {}", ch_quote(&text(value))),
-        Operator::NotEqual => format!("{held} != {}", ch_quote(&text(value))),
+        Operator::EqualTo => compared_with(&one, ["=", "IN"]),
+        Operator::NotEqual => compared_with(&one, ["!=", "NOT IN"]),
         Operator::IsNull => format!("{held} = ''"),
         Operator::NotNull => format!("{held} != ''"),
         // Nothing chosen is no filter.
@@ -99,18 +122,20 @@ fn clause_of(attribute: &str, filter: &Value) -> Result<Option<String>, NotJudge
         | Operator::IncludesNone
         | Operator::Wildcard
         | Operator::NotWildcard
-            if texts.is_empty() =>
+            if several.texts.is_empty() =>
         {
             return Ok(None);
         }
-        Operator::Includes => format!("{held} IN ({})", ch_in_list(&texts)),
-        Operator::IncludesNone => format!("{held} NOT IN ({})", ch_in_list(&texts)),
-        Operator::Search => matches_any(&[format!("%{}%", literal())]),
-        Operator::NotContains => format!("NOT {}", matches_any(&[format!("%{}%", literal())])),
-        Operator::StartsWith => matches_any(&[format!("{}%", literal())]),
-        Operator::EndsWith => matches_any(&[format!("%{}", literal())]),
-        Operator::Wildcard => matches_any(&patterns(&texts)),
-        Operator::NotWildcard => format!("NOT {}", matches_any(&patterns(&texts))),
+        Operator::Includes => format!("{held} IN {}", several.listed()),
+        Operator::IncludesNone => format!("{held} NOT IN {}", several.listed()),
+        Operator::Search => matches_any(&one, held_within),
+        Operator::NotContains => format!("NOT {}", matches_any(&one, held_within)),
+        Operator::StartsWith => {
+            matches_any(&one, |text| format!("{}%", escape_ilike_pattern(text)))
+        }
+        Operator::EndsWith => matches_any(&one, |text| format!("%{}", escape_ilike_pattern(text))),
+        Operator::Wildcard => matches_any(&several, glob_to_like_pattern),
+        Operator::NotWildcard => format!("NOT {}", matches_any(&several, glob_to_like_pattern)),
         Operator::GreaterThan => compared(">"),
         Operator::GreaterThanOrEqual => compared(">="),
         Operator::LessThan => compared("<"),
@@ -155,13 +180,6 @@ fn texts(value: Option<&Value>) -> Vec<String> {
         Some(Value::Array(several)) => several.iter().map(|one| text(Some(one))).collect(),
         one => vec![text(one)],
     }
-}
-
-fn patterns(globs: &[String]) -> Vec<String> {
-    globs
-        .iter()
-        .map(|glob| glob_to_like_pattern(glob))
-        .collect()
 }
 
 /// The number a filter compares with: a blank is 0, as it is where the filter is written.

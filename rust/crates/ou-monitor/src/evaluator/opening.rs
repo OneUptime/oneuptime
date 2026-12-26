@@ -207,8 +207,7 @@ impl PgMonitorEvaluator {
 
         let monitor = judged.monitor;
         let monitor = (monitor.project_id, monitor.identity.monitor_type.as_str());
-        let mut exceptions =
-            NamedExceptions::of_check(&self.records, monitor, judged.step, judged.now);
+        let mut exceptions = NamedExceptions::of_check(self, monitor, judged.step, judged.now);
         let mut evidence = build_record_evidence(judged, summary);
         for (one, records) in &planned {
             evidence.evaluation_details = build_evaluation_details(judged, one.criteria, summary);

@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::criteria_types::extra_check_on as on;
+use crate::evaluator::PgMonitorEvaluator;
 use crate::telemetry_monitor::exceptions::{ExceptionWindow, IS_BACK, IS_NEW};
 use crate::telemetry_monitor::json_u64;
 use ou_config::js;
@@ -245,9 +246,10 @@ fn utf16_suffix(text: &str, max: usize) -> &str {
 
 /// What the records of one check can say of the exceptions they are about.
 pub(crate) struct NamedExceptions<'a> {
-    records: &'a MonitorRecords,
-    /// None for a check of any other monitor: it has no exceptions to name.
-    window: Option<ExceptionWindow>,
+    evaluator: &'a PgMonitorEvaluator,
+    /// The step, and when its window ends. None for a check of any other monitor: it has no
+    /// exceptions to name.
+    checked: Option<(&'a Map<String, Value>, DateTime<Utc>)>,
     project_id: Uuid,
     /// Each list that was read. None is one that could not be.
     lists: Vec<(Judges, Option<Vec<Json>>)>,
@@ -256,15 +258,15 @@ pub(crate) struct NamedExceptions<'a> {
 impl<'a> NamedExceptions<'a> {
     /// Of the check of a step whose window ends at a time. Nothing is read yet.
     pub(crate) fn of_check(
-        records: &'a MonitorRecords,
+        evaluator: &'a PgMonitorEvaluator,
         (project_id, checked_type): (Uuid, &str),
-        step: &Map<String, Value>,
+        step: &'a Map<String, Value>,
         until: DateTime<Utc>,
     ) -> Self {
         let counts_exceptions = checked_type == monitor_type::EXCEPTIONS;
         Self {
-            records,
-            window: counts_exceptions.then(|| ExceptionWindow::of_step(project_id, step, until)),
+            evaluator,
+            checked: counts_exceptions.then_some((step, until)),
             project_id,
             lists: Vec::new(),
         }
@@ -276,7 +278,7 @@ impl<'a> NamedExceptions<'a> {
         criteria: &Map<String, Value>,
         records: &[RecordToOpen<'_>],
     ) -> Vec<Json> {
-        if self.window.is_none() || !records.iter().any(RecordToOpen::names_exceptions) {
+        if self.checked.is_none() || !records.iter().any(RecordToOpen::names_exceptions) {
             return Vec::new();
         }
         let judges = Judges::by(criteria);
@@ -309,12 +311,15 @@ impl<'a> NamedExceptions<'a> {
 
     /// The exceptions, the most frequent of the window first.
     async fn read(&self, judges: Judges) -> Result<Vec<Json>, NamingError> {
-        let (Some(window), Some(clickhouse)) = (&self.window, &self.records.clickhouse) else {
+        let MonitorRecords {
+            clickhouse, pool, ..
+        } = self.evaluator.records();
+        let (Some((step, until)), Some(clickhouse)) = (self.checked, clickhouse) else {
             return Ok(Vec::new());
         };
-        let pool = &self.records.pool;
+        let window = ExceptionWindow::of_step(self.evaluator, self.project_id, step, until).await?;
         let left_out = window.left_out(pool).await?;
-        let mut happened = read_happened(clickhouse, window).await?;
+        let mut happened = read_happened(clickhouse, &window).await?;
         happened.retain(|fingerprint, _| !left_out.contains(fingerprint));
 
         let mut candidates: Vec<Candidate> = Vec::new();
@@ -358,6 +363,7 @@ impl<'a> NamedExceptions<'a> {
         if listed.is_empty() {
             return Ok(Vec::new());
         }
+        let records = self.evaluator.records();
         let ids: Vec<Uuid> = listed.iter().map(|one| one.id).collect();
         let rows = sqlx::query(
             r#"SELECT "_id", "exceptionType", "message", "stackTrace", "environment",
@@ -367,7 +373,7 @@ impl<'a> NamedExceptions<'a> {
         )
         .bind(self.project_id)
         .bind(&ids)
-        .fetch_all(&self.records.pool)
+        .fetch_all(&records.pool)
         .await?;
         let mut told: HashMap<Uuid, &PgRow> = HashMap::new();
         let mut services: Vec<(&str, Option<&str>)> = Vec::new();
@@ -376,8 +382,8 @@ impl<'a> NamedExceptions<'a> {
             services.push((row.try_get("service")?, row.try_get("primaryEntityType")?));
         }
         let names = resource_names(
-            &self.records.service,
-            &self.records.pool,
+            &records.service,
+            &records.pool,
             self.project_id,
             &services,
             &InteractionProps::root(),
@@ -412,7 +418,7 @@ impl<'a> NamedExceptions<'a> {
                 .map(|(name, text)| (name.to_string(), Json::String(text)))
                 .into();
             let times = Json::Number(one.times as f64);
-            let page = Json::String(self.records.dashboard.add_route(&page));
+            let page = Json::String(records.dashboard.add_route(&page));
             fields.push(("occurrenceCount".to_string(), times));
             fields.push(("url".to_string(), page));
             described.push(Json::Object(fields));
