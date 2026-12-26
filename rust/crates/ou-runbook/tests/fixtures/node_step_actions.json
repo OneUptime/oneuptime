@@ -1,0 +1,790 @@
+{
+ "before": [
+  {
+   "step": {
+    "id": "look",
+    "order": 0,
+    "type": "Bash",
+    "title": "Look at the replica",
+    "config": {}
+   },
+   "status": "Completed"
+  },
+  {
+   "step": {
+    "id": "confirm",
+    "order": 0,
+    "type": "Manual",
+    "title": "Confirm the impact",
+    "config": {}
+   },
+   "status": "WaitingForUser"
+  }
+ ],
+ "steps": {
+  "manual": {
+   "id": "target",
+   "order": 0,
+   "type": "Manual",
+   "title": "Fail over",
+   "config": {}
+  },
+  "approved before it runs": {
+   "id": "target",
+   "order": 0,
+   "type": "Bash",
+   "title": "Fail over",
+   "config": {},
+   "requireApprovalBeforeRunning": true
+  },
+  "approved after it ran": {
+   "id": "target",
+   "order": 0,
+   "type": "Bash",
+   "title": "Fail over",
+   "config": {},
+   "requireApproval": true
+  },
+  "automated": {
+   "id": "target",
+   "order": 0,
+   "type": "Bash",
+   "title": "Fail over",
+   "config": {}
+  }
+ },
+ "answers": {
+  "Scheduled": {
+   "manual": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Step \"Fail over\" is a manual step, so it can only be completed or skipped once the execution reaches it. This execution is not waiting on a step right now."
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   },
+   "approved before it runs": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Step \"Fail over\" needs approval before it runs, so it can only be approved or skipped once the execution reaches it. This execution is not waiting on a step right now."
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   },
+   "approved after it ran": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Step \"Fail over\" requires approval, so it can only be approved or skipped once it has run and the execution is waiting on it. This execution is not waiting on a step right now."
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   },
+   "automated": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Step \"Fail over\" can only be skipped ahead of time while the execution is paused on a step that is waiting for you. This execution is not waiting on a step right now."
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   }
+  },
+  "Running": {
+   "manual": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Step \"Fail over\" is a manual step, so it can only be completed or skipped once the execution reaches it. This execution is not waiting on a step right now."
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   },
+   "approved before it runs": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Step \"Fail over\" needs approval before it runs, so it can only be approved or skipped once the execution reaches it. This execution is not waiting on a step right now."
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   },
+   "approved after it ran": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Step \"Fail over\" requires approval, so it can only be approved or skipped once it has run and the execution is waiting on it. This execution is not waiting on a step right now."
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   },
+   "automated": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Step \"Fail over\" can only be skipped ahead of time while the execution is paused on a step that is waiting for you. This execution is not waiting on a step right now."
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is not waiting on a step right now.",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is not waiting on a step right now."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   }
+  },
+  "WaitingForManualStep": {
+   "manual": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": "Step \"Fail over\" is a manual step, so it can only be completed or skipped once the execution reaches it. This execution is waiting on \"Confirm the impact\"."
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is waiting on \"Confirm the impact\"."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is waiting on \"Confirm the impact\"."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   },
+   "approved before it runs": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": "Step \"Fail over\" needs approval before it runs, so it can only be approved or skipped once the execution reaches it. This execution is waiting on \"Confirm the impact\"."
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is waiting on \"Confirm the impact\"."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is waiting on \"Confirm the impact\"."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   },
+   "approved after it ran": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": "Step \"Fail over\" requires approval, so it can only be approved or skipped once it has run and the execution is waiting on it. This execution is waiting on \"Confirm the impact\"."
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is waiting on \"Confirm the impact\"."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is waiting on \"Confirm the impact\"."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   },
+   "automated": {
+    "Pending": {
+     "complete": "Step \"Fail over\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": false
+    },
+    "Running": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is waiting on \"Confirm the impact\"."
+    },
+    "WaitingForUser": {
+     "complete": "Only the step the execution is waiting on can be completed. This execution is waiting on \"Confirm the impact\".",
+     "skip": "Only the step the execution is waiting on, or a later automated step that does not require approval, can be skipped. This execution is waiting on \"Confirm the impact\"."
+    },
+    "Completed": {
+     "complete": "Step \"Fail over\" is already Completed.",
+     "skip": "Step \"Fail over\" is already Completed."
+    },
+    "Skipped": {
+     "complete": "Step \"Fail over\" is already Skipped.",
+     "skip": "Step \"Fail over\" is already Skipped."
+    },
+    "Failed": {
+     "complete": "Step \"Fail over\" is already Failed.",
+     "skip": "Step \"Fail over\" is already Failed."
+    },
+    "Cancelled": {
+     "complete": "Step \"Fail over\" is already Cancelled.",
+     "skip": "Step \"Fail over\" is already Cancelled."
+    }
+   }
+  },
+  "Completed": {
+   "manual": {
+    "Pending": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    }
+   },
+   "approved before it runs": {
+    "Pending": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    }
+   },
+   "approved after it ran": {
+    "Pending": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    }
+   },
+   "automated": {
+    "Pending": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Completed execution",
+     "skip": "Cannot update step on a Completed execution"
+    }
+   }
+  },
+  "Failed": {
+   "manual": {
+    "Pending": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    }
+   },
+   "approved before it runs": {
+    "Pending": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    }
+   },
+   "approved after it ran": {
+    "Pending": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    }
+   },
+   "automated": {
+    "Pending": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Failed execution",
+     "skip": "Cannot update step on a Failed execution"
+    }
+   }
+  },
+  "Cancelled": {
+   "manual": {
+    "Pending": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    }
+   },
+   "approved before it runs": {
+    "Pending": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    }
+   },
+   "approved after it ran": {
+    "Pending": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    }
+   },
+   "automated": {
+    "Pending": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Running": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "WaitingForUser": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Completed": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Skipped": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Failed": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    },
+    "Cancelled": {
+     "complete": "Cannot update step on a Cancelled execution",
+     "skip": "Cannot update step on a Cancelled execution"
+    }
+   }
+  }
+ }
+}

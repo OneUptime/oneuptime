@@ -283,13 +283,15 @@ impl RunbookExecutionEngine {
         }
 
         // Verify linked incident / alert / scheduled maintenance belongs to the same project.
-        for linked_id in [req.incident_id, req.alert_id, req.scheduled_maintenance_id]
-            .into_iter()
-            .flatten()
-        {
+        for (kind, linked_id) in [
+            ("Incident", req.incident_id),
+            ("Alert", req.alert_id),
+            ("Scheduled Maintenance", req.scheduled_maintenance_id),
+        ] {
+            let Some(linked_id) = linked_id else { continue };
             let owner = self.linked_record_projects.read().get(&linked_id).copied();
             if owner != Some(req.project_id) {
-                return Err(EngineError::ProjectMismatch);
+                return Err(EngineError::LinkedRecordOfAnotherProject(kind));
             }
         }
 
@@ -445,13 +447,18 @@ impl RunbookExecutionEngine {
         step: &RunbookStep,
         step_type: RunbookStepType,
     ) -> Result<Option<Uuid>, String> {
-        let picked_global_choice = step.runner_id.is_none()
-            && step
-                .payload
-                .get("agentId")
-                .or_else(|| step.payload.get("runnerId"))
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.trim().eq_ignore_ascii_case("global"));
+        let choice = ["agentId", "runnerId"]
+            .iter()
+            .find_map(|field| step.payload.get(field));
+        let named = choice.and_then(Value::as_str).unwrap_or_default().trim();
+        let picked_global_choice = step.runner_id.is_none() && named.eq_ignore_ascii_case("global");
+        let is_unreadable = step.runner_id.is_none()
+            && !named.is_empty()
+            && !picked_global_choice
+            && Uuid::parse_str(named).is_err();
+        if is_unreadable {
+            return Err(RunnerChoiceRefusal::InvalidRunnerId(named).describe(step_type));
+        }
         if let Some(store) = self.attached_pg_store() {
             match store
                 .resolve_step_runner_choice(
@@ -475,10 +482,7 @@ impl RunbookExecutionEngine {
                 }
             }
         } else if picked_global_choice && !step_type.is_global_runner_allowed() {
-            Err(
-                "This step picked a global Runner, but global Runners run JavaScript steps only. Open the step and pick one of your Runners."
-                    .to_owned(),
-            )
+            Err(RunnerChoiceRefusal::NeedsOwnRunner { picks_global: true }.describe(step_type))
         } else {
             Ok(step.runner_id)
         }
@@ -503,12 +507,6 @@ impl RunbookExecutionEngine {
         if before.project_id != project_id {
             return Err(EngineError::ProjectMismatch);
         }
-        if before.status != RunbookExecutionStatus::WaitingForManualStep {
-            return Err(EngineError::Conflict(format!(
-                "execution is {:?}, expected WaitingForManualStep",
-                before.status
-            )));
-        }
         if expected_version.is_some_and(|version| version != before.version) {
             return Err(EngineError::Conflict(RUN_CHANGED_MESSAGE.to_string()));
         }
@@ -517,21 +515,9 @@ impl RunbookExecutionEngine {
             .iter()
             .position(|state| state.step.id == step_id)
             .ok_or(EngineError::StepNotFound)?;
-        let awaited_idx = before
-            .step_executions
-            .iter()
-            .position(|state| state.status == RunbookStepExecutionStatus::WaitingForManualStep);
-        let has_run_go_on = awaited_idx == Some(step_idx);
-        let is_skipped_ahead = action == ManualStepAction::Skip
-            && awaited_idx.is_some_and(|awaited| step_idx > awaited)
-            && before.step_executions[step_idx].status == RunbookStepExecutionStatus::Pending
-            && !is_step_a_stop_for_a_person(&before.step_executions[step_idx].step);
-        if !has_run_go_on && !is_skipped_ahead {
-            return Err(EngineError::Conflict(format!(
-                "step `{step_id}` is {:?}, not WaitingForManualStep",
-                before.step_executions[step_idx].status
-            )));
-        }
+        let has_run_go_on =
+            decide_step_action(action, before.status, &before.step_executions, step_idx)
+                .map_err(EngineError::Conflict)?;
 
         let mut after = before.clone();
         let state = &mut after.step_executions[step_idx];
@@ -549,7 +535,9 @@ impl RunbookExecutionEngine {
             state.completed_at = Some(now);
             state.completed_by_user_id = actor_user_id;
         }
-        state.note = note.clone();
+        if let Some(note) = note.as_ref().filter(|note| !note.is_empty()) {
+            state.note = Some(note.clone());
+        }
         if has_run_go_on {
             // Scheduled until a worker takes it up, so that a run whose job is lost is queued again.
             after.status = RunbookExecutionStatus::Scheduled;

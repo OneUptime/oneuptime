@@ -5,6 +5,8 @@ use chrono::SecondsFormat;
 use ou_db_pg::{find_table, InteractionProps, RecordChange};
 use ou_jobs::{runbook_execution_job, RUNBOOK_QUEUE_NAME};
 use ou_model_hooks::runbook::FiveFieldCron;
+use ou_model_hooks::runner_job_timeout::{RunnerJobTimeoutKind, TimedOutRunnerJob};
+use sqlx::{postgres::PgRow, PgPool};
 use std::time::Duration;
 
 pub(super) const RUNBOOK_SCHEDULER_BATCH_SIZE: i64 = 200;
@@ -814,37 +816,84 @@ pub(super) async fn timeout_stuck_runbook_executions(
         }
     }
 
-    let claimed_unleased_cutoff =
-        now - ChronoDuration::minutes(RUNNER_JOB_CLAIMED_UNLEASED_GRACE_MINUTES);
-    let jobs = sqlx::query(
-        r#"UPDATE "RunnerJob"
-           SET "status" = 'TimedOut',
-               "errorMessage" = CASE
-                   WHEN "status" = 'Pending' THEN 'Runner job was not claimed before its deadline.'
-                   ELSE 'Runner job lease expired.'
-               END,
-               "completedAt" = $1,
-               "updatedAt" = $1,
-               "version" = "version" + 1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "RunnerJob"
-               WHERE "deletedAt" IS NULL
-                 AND (
-                     ("status" = 'Pending' AND "claimDeadlineAt" IS NOT NULL AND "claimDeadlineAt" < $1)
-                     OR ("status" IN ('Claimed', 'Running') AND "leaseExpiresAt" IS NOT NULL AND "leaseExpiresAt" < $1)
-                     OR ("status" IN ('Claimed', 'Running') AND "leaseExpiresAt" IS NULL AND COALESCE("startedAt", "claimedAt", "createdAt") < $2)
-                 )
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
+    let timed_out_jobs = time_out_overdue_runner_jobs(&deps.pool, now).await?;
+    Ok(failed_execs.saturating_add(timed_out_jobs))
+}
+
+/// Ends the jobs nobody took in time and the ones whose Runner or AI agent went quiet, each with
+/// the reason its kind of job is given. Whoever waits for a job gives it the same reason when it
+/// finds the job overdue first.
+async fn time_out_overdue_runner_jobs(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    let mut transaction = pool.begin().await.map_err(failed)?;
+    let overdue = sqlx::query(
+        r#"SELECT "_id", "status", "origin", "stepType", "timeoutInMs", "createdAt",
+                  "claimDeadlineAt", "runsOnGlobalRunner", "resourceType",
+                  "targetKubernetesAiAgentId" IS NOT NULL AS "isForKubernetesAiAgent"
+           FROM "RunnerJob"
+           WHERE "deletedAt" IS NULL
+             AND (
+                 ("status" = 'Pending' AND "claimDeadlineAt" < $1)
+                 OR ("status" IN ('Claimed', 'Running') AND "leaseExpiresAt" < $1)
+                 OR ("status" IN ('Claimed', 'Running') AND "leaseExpiresAt" IS NULL AND COALESCE("startedAt", "claimedAt", "createdAt") < $2)
+             )
+           ORDER BY "_id" ASC
+           LIMIT $3
+           FOR UPDATE SKIP LOCKED"#,
     )
     .bind(now)
-    .bind(claimed_unleased_cutoff)
+    .bind(now - ChronoDuration::minutes(RUNNER_JOB_CLAIMED_UNLEASED_GRACE_MINUTES))
     .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
+    .fetch_all(&mut *transaction)
     .await
     .map_err(failed)?;
 
-    Ok(failed_execs.saturating_add(jobs.rows_affected()))
+    let mut ids: Vec<Uuid> = Vec::with_capacity(overdue.len());
+    let mut reasons: Vec<String> = Vec::with_capacity(overdue.len());
+    for job in &overdue {
+        ids.push(job.try_get("_id").map_err(failed)?);
+        reasons.push(overdue_job_reason(job).map_err(failed)?);
+    }
+    let timed_out = sqlx::query(
+        r#"UPDATE "RunnerJob" AS job
+           SET "status" = 'TimedOut',
+               "errorMessage" = overdue."reason",
+               "completedAt" = $1,
+               "updatedAt" = $1,
+               "version" = job."version" + 1
+           FROM UNNEST($2::uuid[], $3::text[]) AS overdue("id", "reason")
+           WHERE job."_id" = overdue."id""#,
+    )
+    .bind(now)
+    .bind(&ids)
+    .bind(&reasons)
+    .execute(&mut *transaction)
+    .await
+    .map_err(failed)?;
+    transaction.commit().await.map_err(failed)?;
+    Ok(timed_out.rows_affected())
+}
+
+/// Why an overdue job is ended, by what it was and by who did not answer.
+fn overdue_job_reason(job: &PgRow) -> Result<String, sqlx::Error> {
+    let kind = match job.try_get("status")? {
+        "Pending" => RunnerJobTimeoutKind::Unclaimed,
+        _ => RunnerJobTimeoutKind::LeaseExpired,
+    };
+    let created_at: DateTime<Utc> = job.try_get("createdAt")?;
+    let claim_deadline: DateTime<Utc> = job.try_get("claimDeadlineAt")?;
+    let claim_timeout = (claim_deadline - created_at).num_milliseconds();
+    let execution_timeout: i32 = job.try_get("timeoutInMs")?;
+    let overdue = TimedOutRunnerJob {
+        origin: job.try_get("origin")?,
+        step_type: job.try_get("stepType")?,
+        runs_on_global_runner: job.try_get("runsOnGlobalRunner")?,
+        is_for_kubernetes_ai_agent: job.try_get("isForKubernetesAiAgent")?,
+        resource_type: job.try_get("resourceType")?,
+        claim_timeout_ms: u64::try_from(claim_timeout).unwrap_or_default(),
+        execution_timeout_ms: u64::try_from(execution_timeout).unwrap_or_default(),
+    };
+    Ok(overdue.describe(kind))
 }

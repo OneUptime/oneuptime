@@ -183,7 +183,7 @@ async fn workflow_backends_surface_errors_on_dead_pool() -> TestResult {
         .execute(&live_pool)
         .await?;
         let live_rb = PgWorkflowRunbookBackend::new(live_pool.clone(), Arc::clone(&live_svc));
-        let q_err = live_rb
+        let not_queued = live_rb
             .start_runbook(RunbookStartRequest {
                 project_id: live_proj.to_string(),
                 runbook_id: rb_id.to_string(),
@@ -192,15 +192,27 @@ async fn workflow_backends_surface_errors_on_dead_pool() -> TestResult {
                 incident_id: Some(live_inc.to_string()),
                 alert_id: None,
             })
-            .await;
-        assert!(matches!(q_err, Err(WorkflowError::ServiceUnavailable(_))));
-        let failed_status: String = sqlx::query_scalar(
-            r#"SELECT "status" FROM "RunbookExecution" WHERE "runbookId" = $1 LIMIT 1"#,
+            .await?;
+        let why =
+            "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
+        assert!(!not_queued.started);
+        assert_eq!(not_queued.status, "Failed");
+        assert_eq!(not_queued.error.as_deref(), Some(why));
+        let ended: (String, String, Option<String>) = sqlx::query_as(
+            r#"SELECT "_id"::text, "status", "failureReason"
+               FROM "RunbookExecution" WHERE "runbookId" = $1"#,
         )
         .bind(rb_id)
         .fetch_one(&live_pool)
         .await?;
-        assert_eq!(failed_status, "Failed");
+        assert_eq!(
+            ended,
+            (
+                not_queued.execution_id,
+                "Failed".to_string(),
+                Some(why.to_string())
+            )
+        );
 
         // Refusing RunbookExecution insert exercises create error mapping!
         sqlx::query(r#"ALTER TABLE "RunbookExecution" RENAME TO "RunbookExecution_tmp_wf""#)
