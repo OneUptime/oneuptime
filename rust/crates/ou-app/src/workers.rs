@@ -126,7 +126,7 @@ pub use monitor_and_video::requeue_waiting_workflows_on_boot;
 use monitor_and_video::{
     recover_waiting_workflows, register_monitor_raw_ingest_consumers, register_wave4_executors,
     snmp_trap_history, MonitorRawIngestConsumers, NetworkDeviceStalePollsExecutor,
-    LOOKED_AGAIN_AFTER,
+    LEFT_TO_NODE_AT_MOST, LOOKED_AGAIN_AFTER,
 };
 
 /// Lease key for `ServerAlerts:Standby` (`InstanceHealthLock`).
@@ -946,6 +946,7 @@ fn start_recovery_of_waiting_workflows(
         pool.clone(),
         Arc::clone(queue),
         LOOKED_AGAIN_AFTER,
+        LEFT_TO_NODE_AT_MOST,
         node_has_stopped,
         shutting_down(composition.gate.clone()),
     ));
