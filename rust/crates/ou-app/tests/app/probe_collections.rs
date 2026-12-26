@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
@@ -14,6 +16,7 @@ use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{InteractionProps, UpdateBy};
+use ou_domain_core::infra_jobs::openstack_usage::read_usage_projects;
 use ou_probe::agentless::AgentlessCoordinator;
 use ou_probe::client::ProbeApiClient;
 use ou_probe::config::ProbeConfig;
@@ -23,19 +26,25 @@ use ou_probe::openstack::inventory::{
     build_openstack_instance_action_logs, to_instance_action_notification, to_nova_instance_action,
     to_nova_server, OpenStackComputeInventory,
 };
+use ou_probe::openstack::keystone::OpenStackCollectorMemory;
 use ou_probe::openstack::otlp::{
     build_openstack_otlp_metrics, OpenStackServiceInventory, OpenStackServiceReading,
 };
+use ou_probe::openstack::transport::{
+    OpenStackHttpRequest, OpenStackHttpResponse, OpenStackTransport, OpenStackTransportError,
+};
 use ou_probe::openstack::types::{
     OpenStackApiCheckResult, OpenStackApiServiceResult, OpenStackApiTokenResult,
-    OpenStackCheckFault, OpenStackCheckReport, OpenStackCollectionReport,
-    OpenStackConnectionTestReport, OpenStackConnectionTestSummary, OpenStackLifecycleRun,
-    OpenStackLifecycleStepResult, OpenStackServiceType,
+    OpenStackCheckFault, OpenStackCheckReport, OpenStackCollectionJob, OpenStackCollectionOptions,
+    OpenStackCollectionReport, OpenStackConnectionTestReport, OpenStackConnectionTestSummary,
+    OpenStackCredential, OpenStackLifecycleRun, OpenStackLifecycleStepResult, OpenStackServiceType,
 };
+use ou_probe::openstack::{collect_openstack, OpenStackCollectorDeps};
 use ou_probe::pending_work::ProbePendingWorkGate;
 use ou_probe::server_busy::ServerBusyTracker;
 use ou_probe::storage_array::otlp::StorageArrayOtlpResource;
 use ou_probe::storage_array::types::StorageArrayCollectionReport;
+use ou_probe::trusted_ca::TrustedCas;
 use ou_probe::vmware::inventory::{
     VMwareDatacenter, VMwareDatastore, VMwareInventorySnapshot, VMwareVsanResults,
 };
@@ -742,6 +751,127 @@ async fn a_clouds_readings_and_events(site: Site) -> TestResult {
     assert_eq!(site.alerts_of(failed).await?, ["Instance failed"]);
     assert_eq!(site.alerts_of(no_room).await?, ["No room"]);
     Ok(())
+}
+
+/// A cloud's regions as its catalog lists them, each with the address of its CloudKitty and what
+/// that rated the project "Shop" in every month.
+#[derive(Debug, Clone)]
+struct RatedCloud(Vec<(&'static str, &'static str, f64)>);
+
+#[async_trait::async_trait]
+impl OpenStackTransport for RatedCloud {
+    async fn send(
+        &self,
+        request: OpenStackHttpRequest,
+    ) -> Result<OpenStackHttpResponse, OpenStackTransportError> {
+        let Self(regions) = self;
+        let asked = |(_, address, _): &&(&str, &str, f64)| request.url.starts_with(address);
+        let body = if request.url.ends_with("/auth/tokens") {
+            let endpoints = regions.iter().map(|(region, address, _)| {
+                json!({ "interface": "public", "region_id": region, "url": address })
+            });
+            let endpoints: Vec<Value> = endpoints.collect();
+            json!({ "token": {
+                "expires_at": "2099-01-01T00:00:00.000000Z",
+                "catalog": [{ "type": "rating", "name": "cloudkitty", "endpoints": endpoints }],
+            } })
+        } else if let Some((_, _, rate)) = regions.iter().find(asked) {
+            json!({ "total": 1, "columns": ["project_id", "rate"], "results": [["shop", rate]] })
+        } else {
+            json!({ "projects": [{ "id": "shop", "name": "Shop", "enabled": true }] })
+        };
+        let header = |name: &str, value: &str| (name.to_string(), vec![value.to_string()]);
+        Ok(OpenStackHttpResponse {
+            status: 200,
+            headers: BTreeMap::from([
+                header("content-type", "application/json"),
+                header("x-subject-token", "a-token"),
+            ]),
+            body: body.to_string(),
+        })
+    }
+}
+
+/// What a probe that was just started reports of `cloud`, whose regions it reads in the order the
+/// catalog lists them.
+async fn collected_of(cloud: Uuid, rated: &RatedCloud) -> OpenStackCollectionReport {
+    let transport = Arc::new(rated.clone());
+    let memory = Arc::new(OpenStackCollectorMemory::new());
+    let deps = OpenStackCollectorDeps {
+        resolve: Arc::new(|_| Box::pin(async { Ok(vec![IpAddr::from([10, 0, 0, 1])]) })),
+        create_transport: Arc::new(move |_, _| transport.clone()),
+        ..OpenStackCollectorDeps::live(memory, TrustedCas::default(), "18.8.0".to_string())
+    };
+    let RatedCloud(regions) = rated;
+    let job = OpenStackCollectionJob {
+        open_stack_cloud_id: cloud.to_string(),
+        cloud_name: "Berlin".to_string(),
+        auth_url: "https://keystone.cloud.test:5000/v3".to_string(),
+        credential: OpenStackCredential::ApplicationCredential {
+            id: "probe".to_string(),
+            secret: "a-secret".to_string(),
+        },
+        regions: regions
+            .iter()
+            .map(|(name, _, _)| (*name).to_string())
+            .collect(),
+        endpoint_interface: "public".to_string(),
+        trusted_certificate_fingerprints: Vec::new(),
+        collection_interval_in_minutes: 1,
+        settings_version: SETTINGS,
+        options: OpenStackCollectionOptions::default(),
+    };
+    collect_openstack(&job, &deps).await
+}
+
+/// A project is counted what its cloud's CloudKittys rated it. One that the catalog lists for
+/// several regions counts once, whichever region answers first and whatever an earlier probe
+/// reported it for; those of two regions add up (#18757).
+#[test]
+fn a_cloudkitty_of_several_regions_counts_once_for_a_project() -> TestResult {
+    with_servers(&["all"], |site| async move {
+        let cloud = json!({ "name": "Berlin", "slug": "berlin", "collectionMethod": "Probe" });
+        let cloud = site.collected("OpenStackCloud", cloud).await?;
+        let (shared, own) = (
+            "https://rating.cloud.test:8889",
+            "https://rating-two.cloud.test:8889",
+        );
+        for (regions, expected) in [
+            // What an earlier probe reported said nothing of the other region: it was kept for
+            // each of the two that ever answered first.
+            (vec![("RegionOne", shared, 100.0)], 100.0),
+            (vec![("RegionTwo", shared, 100.0)], 200.0),
+            (
+                vec![("RegionOne", shared, 110.0), ("RegionTwo", shared, 110.0)],
+                110.0,
+            ),
+            (
+                vec![("RegionTwo", shared, 120.0), ("RegionOne", shared, 120.0)],
+                120.0,
+            ),
+            (
+                vec![("RegionOne", shared, 130.0), ("RegionTwo", own, 40.0)],
+                170.0,
+            ),
+        ] {
+            let rated = RatedCloud(regions);
+            let report = collected_of(cloud, &rated).await;
+            site.probe.ingest_openstack_collection(report).await?;
+            let started = Instant::now();
+            loop {
+                let (projects, _) = read_usage_projects(&site.pool, site.project, cloud).await?;
+                let months = projects.iter().flat_map(|project| project.rated.entries());
+                let totals: Vec<f64> = months.map(|(_, month)| month.total).collect();
+                // This month and last.
+                if totals == [expected; 2] || started.elapsed() > LIMIT {
+                    assert_eq!(totals, [expected; 2], "{rated:?}");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// What a probe's checks of an OpenStack cloud find is on the cloud's Checks page, in its charts

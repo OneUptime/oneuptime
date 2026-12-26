@@ -1356,8 +1356,11 @@ pub(super) async fn read_cloudkitty_v1(
     Some(read_cloudkitty_report(&ans.body).rows)
 }
 
+/// Whether CloudKitty answers, and what it rated the projects of `rated_for`: the regions it is
+/// for. None where the collection asks it that for another region.
 pub async fn collect_rating(
     ctx: &OpenStackCollectorContext,
+    rated_for: Option<Vec<String>>,
     inventory: &mut OpenStackRatingInventory,
 ) {
     let run = &ctx.run;
@@ -1373,9 +1376,9 @@ pub async fn collect_rating(
             })
         })
         .await;
-    if version.is_none() {
+    let (Some(_), Some(rated_for)) = (version, rated_for) else {
         return;
-    }
+    };
 
     let now = client.now();
     let read_key = format!("{}/{}/rating-read", ctx.memory_key, client.base_url);
@@ -1403,4 +1406,5 @@ pub async fn collect_rating(
         }
     }
     inventory.rated = Some(rated);
+    inventory.regions = rated_for;
 }
