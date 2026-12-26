@@ -3751,7 +3751,6 @@
   "Add to Team": "افزودن به تیم",
   "Invited At": "زمان دعوت",
   "Accepted Invitation At": "زمان پذیرش دعوت",
-  "test@example.com": "test@example.com",
   "SMS and Call Provider": "ارائه‌دهنده پیامک و تماس",
   "What OneUptime sends SMS and calls through: the Twilio account below, or your own gateway. Projects with a Twilio config of their own still send through it.": "مسیری که OneUptime پیامک‌ها و تماس‌ها را از آن ارسال می‌کند: حساب Twilio زیر، یا گیت‌وی خودتان. پروژه‌هایی که پیکربندی Twilio خودشان را دارند همچنان از آن ارسال می‌کنند.",
   "Send Test": "ارسال آزمایشی",
