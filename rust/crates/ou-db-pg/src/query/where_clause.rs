@@ -10,6 +10,7 @@ use crate::metadata::{
 };
 use crate::props::{DbError, InteractionProps};
 use crate::rows_kept::RowsKept;
+use crate::typed_columns::compared_as_stored;
 use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use ou_wire::ObjectType;
 use serde_json::{Map, Value};
@@ -701,6 +702,7 @@ fn compile_field_predicate(
     // 3. Scalar / JSONB column filters
     let col = find_column(table, key)
         .ok_or_else(|| filter_refusal(table, key, opts.in_nested_relation))?;
+    let val = &*compared_as_stored(table.table_name, col, val);
 
     if col.sql_type == "jsonb" {
         if let Some(keys) = keys_asked(val) {
@@ -846,9 +848,11 @@ fn compile_held_relation_filter(
                 table.table_name
             ))
         })?;
-        // Rewrite bare UUID, ObjectID, null, IsNull, NotNull, or scalar operator on FK directly!
+        // Rewrite a bare UUID or a list of them, ObjectID, null, IsNull, NotNull, or scalar
+        // operator on FK directly!
         if val.is_null()
             || val.is_string()
+            || val.is_array()
             || val
                 .as_object()
                 .is_some_and(|m| m.get("_type").and_then(Value::as_str).is_some())
@@ -1544,6 +1548,15 @@ fn compile_scalar_expr_filter(
                 }
             }
         }
+    }
+
+    // A list is any of its values (Node's `QueryHelper.any`), where the column holds no list.
+    if let Some(values) = val.as_array().filter(|_| col.sql_type != "jsonb") {
+        if values.is_empty() {
+            return Ok("FALSE".to_string());
+        }
+        let values = bind_column_array(col, values, binder)?;
+        return Ok(format!("{col_ref} = ANY({values})"));
     }
 
     let p = bind_column_value(col, val, binder)?;

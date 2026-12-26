@@ -23,6 +23,7 @@ mod feed;
 mod form_records;
 mod incident_episode_feed;
 mod incident_feed;
+mod label_order;
 mod monitor_owner_feeds;
 mod monitor_probes;
 mod monitor_statuses;

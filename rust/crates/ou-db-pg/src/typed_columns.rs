@@ -4,7 +4,8 @@
 //! A write sends such a value as text or as `{"_type": "Email", "value": "..."}`. The typed form is
 //! read before anything looks at the write ([`read_typed_values`]), as the request that holds it
 //! is; the text once the hooks have run ([`store_typed_values`]), for some of them have their own
-//! words for a value they cannot use.
+//! words for a value they cannot use. A filter is compared with what a write of the same text
+//! stores ([`compared_as_stored`]).
 
 use crate::metadata::{find_column, keeps_its_value_when_sent_empty};
 use crate::props::DbError;
@@ -13,7 +14,9 @@ use crate::typed_values::{domain, email, phone, refused_value, url_from_string, 
 use ou_config::js;
 use ou_crypto::ENCRYPTED_VALUE_PREFIX;
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
+use ou_wire::ObjectType;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 
 /// How a column reads its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +53,8 @@ const STORED_AS_TYPED: [(&str, &str); 17] = [
     ("WorkflowVariable", "oauthTokenUrl"),
 ];
 
-fn kind_of(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> Option<Kind> {
-    let named = (table.table_name, column.name);
+fn kind_of(table_name: &str, column: &PgColumnDescriptor) -> Option<Kind> {
+    let named = (table_name, column.name);
     if STORED_AS_TYPED.contains(&named) {
         return None;
     }
@@ -81,6 +84,66 @@ impl Kind {
             Kind::Version => version(text),
             Kind::Text => Ok(text.to_string()),
         }
+    }
+
+    /// `text` as the column stores it. A text the column would refuse is in none of its rows, but
+    /// an address may have been stored before it was refused, in small letters as every other.
+    fn compared(self, text: &str) -> String {
+        self.read(text).unwrap_or_else(|_| match self {
+            Kind::Email => js::trim(text).to_lowercase(),
+            _ => text.to_string(),
+        })
+    }
+}
+
+/// The filters that hold a column's whole value, or a list of such values. Every other one looks
+/// for a part of it, or for more or less than it.
+const HOLD_WHOLE_VALUES: [ObjectType; 13] = [
+    ObjectType::Domain,
+    ObjectType::Email,
+    ObjectType::EqualTo,
+    ObjectType::EqualToOrNull,
+    ObjectType::Includes,
+    ObjectType::IncludesAll,
+    ObjectType::IncludesNone,
+    ObjectType::IncludesNoneOrNull,
+    ObjectType::NotEqual,
+    ObjectType::NotEqualOrNull,
+    ObjectType::Phone,
+    ObjectType::URL,
+    ObjectType::Version,
+];
+
+/// A filter on `column` with each value it is compared with as a write of the same text stores it,
+/// so that somebody is found by the address they were added with, whatever its case.
+pub(crate) fn compared_as_stored<'a>(
+    table_name: &str,
+    column: &PgColumnDescriptor,
+    filter: &'a Value,
+) -> Cow<'a, Value> {
+    fn compared(kind: Kind, filter: &Value) -> Value {
+        match filter {
+            Value::String(text) => Value::String(kind.compared(text)),
+            Value::Array(values) => values.iter().map(|value| compared(kind, value)).collect(),
+            Value::Object(operator) => {
+                let mut operator = operator.clone();
+                let tag = operator.get("_type").and_then(Value::as_str);
+                if tag
+                    .and_then(ObjectType::parse)
+                    .is_some_and(|tag| HOLD_WHOLE_VALUES.contains(&tag))
+                {
+                    if let Some(value) = operator.get_mut("value") {
+                        *value = compared(kind, value);
+                    }
+                }
+                Value::Object(operator)
+            }
+            _ => filter.clone(),
+        }
+    }
+    match kind_of(table_name, column) {
+        None | Some(Kind::Text) => Cow::Borrowed(filter),
+        Some(kind) => Cow::Owned(compared(kind, filter)),
     }
 }
 
@@ -113,7 +176,9 @@ pub(crate) fn read_typed_values(
     data: &mut Map<String, Value>,
 ) -> Result<(), DbError> {
     for (name, value) in data.iter_mut() {
-        let Some(kind) = find_column(table, name).and_then(|column| kind_of(table, column)) else {
+        let Some(kind) =
+            find_column(table, name).and_then(|column| kind_of(table.table_name, column))
+        else {
             continue;
         };
         if kind == Kind::Text {
@@ -147,7 +212,7 @@ pub(crate) fn store_typed_values(
         let Some(column) = find_column(table, name) else {
             continue;
         };
-        let Some(kind) = kind_of(table, column) else {
+        let Some(kind) = kind_of(table.table_name, column) else {
             continue;
         };
         let nothing = if is_update && keeps_its_value_when_sent_empty(column) {
@@ -332,7 +397,7 @@ mod tests {
         let mut links = 0;
         for table in ou_schema_ir::pg_tables() {
             for column in table.columns() {
-                if kind_of(table, column) != Some(Kind::Url) {
+                if kind_of(table.table_name, column) != Some(Kind::Url) {
                     continue;
                 }
                 links += 1;
