@@ -44,6 +44,7 @@ mod readable_columns_live;
 mod record_memory;
 mod record_privacy;
 mod rehash_on_use_live;
+mod related_files;
 mod relation_join_columns;
 mod relation_sorts_live;
 mod rows_kept;

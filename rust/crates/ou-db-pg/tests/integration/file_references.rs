@@ -101,7 +101,7 @@ async fn a_projects_record_points_only_at_the_projects_own_files() -> TestResult
     // Held for everyone who writes, OneUptime's own work included.
     let root = InteractionProps::root();
 
-    for file in [THEIRS, ADAS, NO_FILE, "not-an-id"] {
+    for file in [THEIRS, ADAS, NO_FILE] {
         for logo in [
             json!({ "logoFileId": file }),
             json!({ "logoFile": { "_id": file } }),
@@ -115,6 +115,11 @@ async fn a_projects_record_points_only_at_the_projects_own_files() -> TestResult
         let refusal = "The favicon's file could not be found. Upload the favicon again.";
         assert_refused(created, refusal)?;
     }
+    // No file is looked for under a text that is no ID.
+    let no_id = row(json!({ "logoFileId": "not-an-id" }));
+    let update = service.update_one_by_id(pages, page, no_id, None, &root);
+    let refusal = "Invalid ID for \"logoFileId\" in the data: \"not-an-id\". An ID is a UUID, such as \"550e8400-e29b-41d4-a716-446655440000\".";
+    assert_refused(update.await, refusal)?;
     assert_eq!(held(&pool, "StatusPage", "logoFileId", PAGE).await?, None);
 
     let logo = row(json!({ "logoFileId": OURS.to_uppercase() }));
