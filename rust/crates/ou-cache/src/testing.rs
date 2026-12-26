@@ -6,13 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use fred::types::Value;
 use ou_testkit::{service_url, TestkitError, VALKEY_URL_VAR};
 use tokio::sync::mpsc::Receiver;
 
 use crate::{
-    AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, DistributedLock, FailedSignInBound,
-    FailedSignInCount, LocalCacheBackend, LockLease, PacedAttempt, PubSubBackend, ServerCache,
-    ValkeyCacheBackend,
+    AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, CacheScript, DistributedLock,
+    FailedSignInBound, FailedSignInCount, LocalCacheBackend, LockLease, PacedAttempt,
+    PubSubBackend, ServerCache, ValkeyCacheBackend,
 };
 
 /// Why a cache could not be set up.
@@ -58,6 +59,15 @@ impl CacheBackend for ValkeyAway {
     }
 
     async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        away()
+    }
+
+    async fn run_script(
+        &self,
+        _script: &CacheScript,
+        _keys: Vec<String>,
+        _args: Vec<String>,
+    ) -> Result<Value, CacheError> {
         away()
     }
 }

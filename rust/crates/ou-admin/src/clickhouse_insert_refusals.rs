@@ -4,9 +4,9 @@
 //!
 //! The ClickHouse client tells each insert ClickHouse refuses for a reason
 //! no retry gets past (`ou_db_ch::insert_refusals`). Each process keeps the
-//! last refusal of each table in one Valkey hash ([`INSERT_REFUSALS_KEY`],
-//! Node's), for every process's OneUptime Health to read: the table, its
-//! code and when. OneUptime Health says the refusals of the last
+//! last refusal of each table in one hash of the server's cache
+//! ([`INSERT_REFUSALS_KEY`], Node's), for every process's OneUptime Health to
+//! read: the table, its code and when. OneUptime Health says the refusals of the last
 //! [`INSERT_REFUSAL_WINDOW`], one finding a reason, to fix: a full disk
 //! first, as it turns tables read-only, and a Keeper out of reach does too.
 //! A process whose insert into a table it marked goes through again clears
@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheBackend, CacheStructures};
 use ou_config::setup::InstallKind;
 use ou_db_ch::insert_refusals::{InsertRefusalSink, INSERT_REFUSAL_CODES};
 use serde::{Deserialize, Serialize};
@@ -39,7 +39,7 @@ pub const INSERT_REFUSALS_KEY: &str = "oneuptime:telemetry:clickhouse-insert-ref
 /// How long a refusal is said after the last one (`INSERT_REFUSAL_WINDOW_MS`).
 pub const INSERT_REFUSAL_WINDOW: Duration = Duration::from_secs(10 * 60);
 
-/// A read waits this long for Valkey at most (`READ_TIMEOUT_MS`).
+/// A read waits this long for the cache at most (`READ_TIMEOUT_MS`).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// What the field of a table's kept rows ends with, after the table's name.
@@ -84,32 +84,32 @@ struct Stored {
     since: Option<String>,
 }
 
-/// Each process's refusals, kept in Valkey (`TelemetryInsertRefusals.record`
+/// Each process's refusals, kept in the server's cache (`TelemetryInsertRefusals.record`
 /// and `.clear`): fire and forget, never making an insert wait.
-pub struct ValkeyInsertRefusals {
-    valkey: Arc<ValkeyCacheBackend>,
+pub struct KeptInsertRefusals {
+    cache: Arc<dyn CacheBackend>,
     key: String,
 }
 
-impl std::fmt::Debug for ValkeyInsertRefusals {
+impl std::fmt::Debug for KeptInsertRefusals {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ValkeyInsertRefusals")
+        f.debug_struct("KeptInsertRefusals")
             .field("key", &self.key)
             .finish_non_exhaustive()
     }
 }
 
-impl ValkeyInsertRefusals {
-    /// The refusals kept in `valkey` under `key`.
-    pub fn new(valkey: Arc<ValkeyCacheBackend>, key: &str) -> Self {
+impl KeptInsertRefusals {
+    /// The refusals kept in `cache` under `key`.
+    pub fn new(cache: impl CacheBackend + 'static, key: &str) -> Self {
         Self {
-            valkey,
+            cache: Arc::new(cache),
             key: key.to_string(),
         }
     }
 }
 
-impl InsertRefusalSink for ValkeyInsertRefusals {
+impl InsertRefusalSink for KeptInsertRefusals {
     fn refused(
         &self,
         table: &str,
@@ -134,9 +134,9 @@ impl InsertRefusalSink for ValkeyInsertRefusals {
             ""
         };
         let field = format!("{table}{of_kept_rows}");
-        let (valkey, key) = (Arc::clone(&self.valkey), self.key.clone());
+        let (cache, key) = (Arc::clone(&self.cache), self.key.clone());
         runtime.spawn(async move {
-            if let Err(err) = valkey
+            if let Err(err) = cache
                 .hash_set_with_expiry(&key, &field, &value, INSERT_REFUSAL_WINDOW)
                 .await
             {
@@ -149,24 +149,24 @@ impl InsertRefusalSink for ValkeyInsertRefusals {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let (valkey, key) = (Arc::clone(&self.valkey), self.key.clone());
+        let (cache, key) = (Arc::clone(&self.cache), self.key.clone());
         let fields = [table.to_string(), format!("{table}{OF_KEPT_ROWS}")];
         runtime.spawn(async move {
-            if let Err(err) = valkey.hash_delete(&key, &fields).await {
+            if let Err(err) = cache.hash_delete(&key, &fields).await {
                 tracing::debug!(error = %err, ?fields, "Could not clear ClickHouse's refusals of inserts into a table.");
             }
         });
     }
 }
 
-/// Tells this process's refused inserts to `valkey`, under Node's key.
-pub fn install(valkey: Arc<ValkeyCacheBackend>) {
-    install_with_key(valkey, INSERT_REFUSALS_KEY);
+/// Tells this process's refused inserts to `cache`, under Node's key.
+pub fn install(cache: impl CacheBackend + 'static) {
+    install_with_key(cache, INSERT_REFUSALS_KEY);
 }
 
 /// [`install`], under `key`: a test's own.
-pub fn install_with_key(valkey: Arc<ValkeyCacheBackend>, key: &str) {
-    ou_db_ch::insert_refusals::install(Arc::new(ValkeyInsertRefusals::new(valkey, key)));
+pub fn install_with_key(cache: impl CacheBackend + 'static, key: &str) {
+    ou_db_ch::insert_refusals::install(Arc::new(KeptInsertRefusals::new(cache, key)));
 }
 
 /// One stored refusal, or `None` when it is not one: a known code, a table's
@@ -207,11 +207,11 @@ fn parse(field: &str, raw: &str) -> Option<InsertRefusal> {
 /// within [`READ_TIMEOUT`] (`TelemetryInsertRefusals.read`). An entry that is
 /// not one is left out.
 pub async fn read_insert_refusals(
-    valkey: &ValkeyCacheBackend,
+    cache: &dyn CacheBackend,
     key: &str,
     now: DateTime<Utc>,
 ) -> Result<Vec<InsertRefusal>, String> {
-    let entries = tokio::time::timeout(READ_TIMEOUT, valkey.hash_entries(key))
+    let entries = tokio::time::timeout(READ_TIMEOUT, cache.hash_entries(key))
         .await
         .map_err(|_| "Valkey did not answer in time".to_string())?
         .map_err(|err| {

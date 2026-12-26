@@ -927,18 +927,10 @@ pub(super) async fn read_valkey_pressure(
 
 /// Whether ClickHouse pushes back on the telemetry's inserts
 /// (`readClickhouseBackpressure`): the marker the telemetry writer keeps in
-/// Valkey while it does. None when Valkey did not answer, where Node said
-/// it does not.
-pub(super) async fn read_clickhouse_backpressure(
-    valkey: Option<&ValkeyCacheBackend>,
-) -> Option<bool> {
-    let valkey = valkey?;
-    match tokio::time::timeout(
-        READ_TIMEOUT,
-        CacheBackend::get(valkey, INSERT_BACKPRESSURE_KEY),
-    )
-    .await
-    {
+/// the server's cache while it does. None when the cache did not answer, where
+/// Node said it does not.
+pub(super) async fn read_clickhouse_backpressure(cache: &dyn CacheBackend) -> Option<bool> {
+    match tokio::time::timeout(READ_TIMEOUT, cache.get(INSERT_BACKPRESSURE_KEY)).await {
         Ok(Ok(marker)) => Some(marker.is_some()),
         Ok(Err(err)) => {
             tracing::warn!(error = %err, "Could not read ClickHouse insert backpressure; master admins are told nothing of it this time.");
@@ -952,13 +944,17 @@ pub(super) async fn read_clickhouse_backpressure(
 }
 
 /// Where the subjects told here stand now; a reader that fails says
-/// nothing of its subject this time, and changes nothing. `env` is the
-/// server's environment, for `SERVER_PRODUCTS` and the line from which
-/// ingest refuses telemetry; `features` says whether custom channels are
-/// active, and nothing is said of them while they are not.
+/// nothing of its subject this time, and changes nothing. `cache` is where
+/// the server's processes write what they see, `valkey` the same where that is
+/// a Valkey, for its own pressure. `env` is the server's environment, for
+/// `SERVER_PRODUCTS` and the line from which ingest refuses telemetry;
+/// `features` says whether custom channels are active, and nothing is said of
+/// them while they are not.
+#[allow(clippy::too_many_arguments)]
 pub async fn read_subject_signals(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
+    cache: &dyn CacheBackend,
     valkey: Option<&ValkeyCacheBackend>,
     env: &EnvSource,
     features: &dyn EnterpriseFeatures,
@@ -1030,11 +1026,8 @@ pub async fn read_subject_signals(
         }
     };
     // Each App replica's episode of refusing the probes their work, from the
-    // views they write to Valkey (`ProbeSchedulingFleetMetrics.readWorkRefusals`).
-    let probe_work_refusals = match valkey {
-        Some(valkey) => read_work_refusals(valkey, PROBE_SCHEDULING_METRICS_KEY, now).await,
-        None => None,
-    };
+    // views they write (`ProbeSchedulingFleetMetrics.readWorkRefusals`).
+    let probe_work_refusals = read_work_refusals(cache, PROBE_SCHEDULING_METRICS_KEY, now).await;
     // Where the server's backups stand, as the setup checklist's Backups step
     // reads them (`BackupsAlertReader.read`).
     let backups = match read_backups(pool, features, now).await {
@@ -1056,7 +1049,7 @@ pub async fn read_subject_signals(
         microsoft_teams_app,
         background_work: read_background_work(pool, now).await,
         valkey_pressure: read_valkey_pressure(valkey, env).await,
-        clickhouse_backpressure: read_clickhouse_backpressure(valkey).await,
+        clickhouse_backpressure: read_clickhouse_backpressure(cache).await,
         postgres_connections: read_postgres_connections(pool).await,
         clickhouse_disk: read_clickhouse_disk(pool, clickhouse).await,
         extended_channels,

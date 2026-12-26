@@ -20,10 +20,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{
-    AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, CacheMode, DistributedLock,
-    FailedSignInBound, FailedSignInCount, LocalCacheBackend, LockLease, LockWhileAwayToo,
-    PacedAttempt, PubSubBackend, PubSubEvent, ServerCache, ValkeyCacheBackend, ValkeyTimeouts,
-    ValkeyTls,
+    AtomicCacheBackend, AttemptPace, CacheBackend, CacheError, CacheMode, CacheScript,
+    DistributedLock, FailedSignInBound, FailedSignInCount, LocalCacheBackend, LockLease,
+    LockWhileAwayToo, PacedAttempt, PubSubBackend, PubSubEvent, ScriptAnswer, ServerCache,
+    ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
 };
 use ou_config::{
     ClickHouseSettings, ConnectionShares, DatastoreConfig, EnvSource, PostgresSessionSettings,
@@ -46,6 +46,7 @@ use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::cache_copy::{copied_keys_start, CacheCopy};
 use crate::AppError;
 
 /// How many connections the app's PostgreSQL pool opens at most when
@@ -120,6 +121,25 @@ impl CacheBackend for AppCache {
         match self {
             Self::Valkey(v) => v.keys_starting_with(prefix).await,
             Self::Local(l) => l.keys_starting_with(prefix).await,
+        }
+    }
+
+    async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>, CacheError> {
+        match self {
+            Self::Local(l) => l.get_many(keys).await,
+            Self::Valkey(v) => v.get_many(keys).await,
+        }
+    }
+
+    async fn run_script(
+        &self,
+        script: &CacheScript,
+        keys: Vec<String>,
+        args: Vec<String>,
+    ) -> Result<ScriptAnswer, CacheError> {
+        match self {
+            Self::Local(l) => l.run_script(script, keys, args).await,
+            Self::Valkey(v) => v.run_script(script, keys, args).await,
         }
     }
 
@@ -454,7 +474,8 @@ impl Datastores {
                     None,
                     Arc::new(
                         LocalCacheBackend::in_place_of_valkey(max_capacity)
-                            .keeping_in(kept, KEPT_IN_POSTGRES),
+                            .keeping_in(kept, KEPT_IN_POSTGRES)
+                            .with_a_copy_of(copied_keys_start()),
                     ),
                 )
             }
@@ -496,6 +517,12 @@ impl Datastores {
                 "Could not hand over to Valkey what this server kept in PostgreSQL while it had none, so a page that was cut short may not be finished"
             ),
         }
+    }
+
+    /// The copy in PostgreSQL of what a server without Valkey counts; none beside a Valkey.
+    pub fn cache_copy(&self) -> Option<CacheCopy> {
+        let is_own = self.cache.is_none();
+        is_own.then(|| CacheCopy::new(Arc::clone(&self.local_cache), self.postgres.clone()))
     }
 
     /// How this process shares its PostgreSQL pool between its queue jobs, the

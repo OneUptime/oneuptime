@@ -1,20 +1,24 @@
 //! In-process Moka cache, local lease lock, and broadcast pub/sub backend.
+//!
+//! Beside texts it holds the structures of [`own_keys`](crate::own_keys), which scripts change.
 
 use super::*;
 use async_trait::async_trait;
+use copies::Copied;
 use failed_sign_ins::FailedSignInsCounted;
 use fred::prelude::*;
-use moka::future::Cache;
 use moka::notification::RemovalCause;
 use moka::ops::compute::{CompResult, Op};
 use moka::policy::EvictionPolicy;
+use moka::sync::Cache;
 use moka::{Entry, Expiry};
 use ou_runtime::app_metrics::cache::{
     count_cache_eviction, count_cache_lookups, CacheOutcome, CacheTier, EvictionReason,
 };
 use ou_runtime::app_metrics::database::{self as db_metrics, DbPoolRole, DbSystem};
+use own_keys::{not_an_integer, Held, OwnKeys};
 use paced_attempts::AttemptsInARow;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -33,21 +37,27 @@ const TOLD_EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone)]
 pub(crate) struct TimedEntry {
-    pub(crate) value: String,
+    pub(crate) value: Held,
     pub(crate) expires_at: Instant,
 }
 
 impl TimedEntry {
     fn kept_for(ttl: Duration, value: String) -> Self {
         Self {
-            value,
+            value: Held::Text(value),
             expires_at: Instant::now() + ttl,
         }
     }
 
+    /// Whether it is this text.
+    fn holds(&self, text: &str) -> bool {
+        self.value.text().is_ok_and(|held| held == text)
+    }
+
     /// The whole number it counts.
     fn count(&self) -> Result<i64, CacheError> {
-        self.value.trim().parse().map_err(|_| not_an_integer())
+        let text = self.value.text()?;
+        text.trim().parse().map_err(|_| not_an_integer())
     }
 }
 
@@ -74,11 +84,6 @@ impl Expiry<String, TimedEntry> for ByItsOwnTime {
     ) -> Option<Duration> {
         Some(entry.expires_at.saturating_duration_since(now))
     }
-}
-
-/// What Valkey answers to counting on in a value that is no whole number, or too large a one.
-fn not_an_integer() -> CacheError {
-    CacheError::Backend("ERR value is not an integer or out of range".to_string())
 }
 
 const LOCK_PRUNE_MIN_THRESHOLD: usize = 64;
@@ -150,7 +155,10 @@ struct KeptOutside {
 #[derive(Clone)]
 pub struct LocalCacheBackend {
     kept_outside: Option<KeptOutside>,
+    pub(crate) copied: Option<Arc<Copied>>,
     pub(crate) cache: Cache<String, TimedEntry>,
+    /// Held by a script alone, and by all else that reads or changes the cache together.
+    pub(crate) scripts: Arc<RwLock<()>>,
     pub(crate) locks: Arc<Mutex<LocalLockTable>>,
     pub(crate) channels: Arc<Mutex<HashMap<String, broadcast::Sender<String>>>>,
 }
@@ -245,12 +253,13 @@ impl LocalCacheBackend {
         // itself. A single one always has room.
         let bytes_of_one = (max_bytes / max_entries.max(1)).max(1);
         let weight = move |key: &String, entry: &TimedEntry| -> u32 {
-            let bytes = u64::try_from(key.len() + entry.value.len()).unwrap_or(u64::MAX);
+            let bytes = u64::try_from(key.len() + entry.value.bytes()).unwrap_or(u64::MAX);
             let entries = bytes.div_ceil(bytes_of_one).min(max_entries).max(1);
             u32::try_from(entries).unwrap_or(u32::MAX)
         };
         Self {
             kept_outside: None,
+            copied: None,
             cache: Cache::builder()
                 .max_capacity(max_entries)
                 .weigher(weight)
@@ -258,6 +267,7 @@ impl LocalCacheBackend {
                 .expire_after(ByItsOwnTime)
                 .eviction_listener(move |_key, _value, cause| on_removal(cause))
                 .build(),
+            scripts: Arc::new(RwLock::new(())),
             locks: Arc::new(Mutex::new(LocalLockTable::new())),
             channels: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -289,7 +299,7 @@ impl LocalCacheBackend {
 
     /// Runs pending `moka` maintenance tasks (such as capacity eviction callbacks) immediately.
     pub async fn run_pending_tasks(&self) {
-        self.cache.run_pending_tasks().await;
+        self.cache.run_pending_tasks();
     }
 
     /// Whether the lock `key` is held here now.
@@ -317,23 +327,29 @@ impl CacheBackend for LocalCacheBackend {
         if let Some(kept) = self.kept_outside(key) {
             return kept.get(key).await;
         }
-        let found = self.cache.get(key).await.map(|entry| entry.value);
+        let found = {
+            let _no_script = self.scripts.read();
+            self.cache.get(key)
+        };
         let outcome = if found.is_some() {
             CacheOutcome::Hit
         } else {
             CacheOutcome::Miss
         };
         count_cache_lookups(CacheTier::MemoryTtl, outcome, 1);
-        Ok(found)
+        found
+            .map(|entry| entry.value.text().map(str::to_string))
+            .transpose()
     }
 
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
         if let Some(kept) = self.kept_outside(key) {
             return kept.set(key, value, ttl).await;
         }
+        let _no_script = self.scripts.read();
         self.cache
-            .insert(key.to_string(), TimedEntry::kept_for(ttl, value))
-            .await;
+            .insert(key.to_string(), TimedEntry::kept_for(ttl, value));
+        self.note_change(key);
         Ok(())
     }
 
@@ -341,7 +357,9 @@ impl CacheBackend for LocalCacheBackend {
         if let Some(kept) = self.kept_outside(key) {
             return kept.delete(key).await;
         }
-        self.cache.invalidate(key).await;
+        let _no_script = self.scripts.read();
+        self.cache.invalidate(key);
+        self.note_change(key);
         Ok(())
     }
 
@@ -349,9 +367,28 @@ impl CacheBackend for LocalCacheBackend {
         if let Some(kept) = self.kept_outside(prefix) {
             return kept.keys_starting_with(prefix).await;
         }
+        let _no_script = self.scripts.read();
         let keys = self.cache.iter().map(|(key, _)| key);
         let found = keys.filter(|key| key.starts_with(prefix));
         Ok(found.map(Arc::unwrap_or_clone).collect())
+    }
+
+    /// Runs one at a time, and nothing else on the cache meanwhile.
+    async fn run_script(
+        &self,
+        script: &CacheScript,
+        keys: Vec<String>,
+        args: Vec<String>,
+    ) -> Result<Value, CacheError> {
+        if let Some(key) = keys.iter().find(|key| self.kept_outside(key).is_some()) {
+            let problem = format!("{key} is kept outside the process, where no script runs");
+            return Err(CacheError::Backend(problem));
+        }
+        let _alone = self.scripts.write();
+        let mut own = OwnKeys::new(&self.cache);
+        let answer = script.run_in_rust(&mut own, &keys, &args);
+        own.keep(|key| self.note_change(key));
+        answer
     }
 }
 
@@ -379,16 +416,15 @@ impl AtomicCacheBackend for LocalCacheBackend {
         if let Some(kept) = self.kept_outside(key) {
             return kept.set_if_absent(key, value, ttl).await;
         }
+        let _no_script = self.scripts.read();
         let stored = self
             .cache
             .entry_by_ref(key)
-            .and_compute_with(|held| {
-                std::future::ready(match held {
-                    Some(_) => Op::Nop,
-                    None => Op::Put(TimedEntry::kept_for(ttl, value)),
-                })
-            })
-            .await;
+            .and_compute_with(|held| match held {
+                Some(_) => Op::Nop,
+                None => Op::Put(TimedEntry::kept_for(ttl, value)),
+            });
+        self.note_change(key);
         Ok(matches!(stored, CompResult::Inserted(_)))
     }
 
@@ -396,32 +432,36 @@ impl AtomicCacheBackend for LocalCacheBackend {
         if let Some(kept) = self.kept_outside(key) {
             return kept.take(key).await;
         }
-        let taken = self
-            .cache
-            .entry_by_ref(key)
-            .and_compute_with(|held| {
-                // One that has expired may not be cleared away yet: it is not handed over.
-                std::future::ready(if held.is_some() { Op::Remove } else { Op::Nop })
-            })
-            .await;
-        Ok(match taken {
-            CompResult::Removed(taken) => Some(taken.into_value().value),
-            _ => None,
-        })
+        let _no_script = self.scripts.read();
+        let take = |held: Option<Entry<String, TimedEntry>>| {
+            // One that has expired may not be cleared away yet: it is not handed over.
+            let Some(held) = held else {
+                return Ok(Op::Nop);
+            };
+            held.value().value.text()?;
+            Ok::<_, CacheError>(Op::Remove)
+        };
+        let taken = self.cache.entry_by_ref(key).and_try_compute_with(take)?;
+        self.note_change(key);
+        match taken {
+            CompResult::Removed(taken) => Ok(Some(taken.value().value.text()?.to_string())),
+            _ => Ok(None),
+        }
     }
 
     async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError> {
         if let Some(kept) = self.kept_outside(key) {
             return kept.delete_if_value(key, expected).await;
         }
-        let deleted = self
-            .cache
-            .entry_by_ref(key)
-            .and_compute_with(|held| {
-                let is_held = held.is_some_and(|held| held.value().value == expected);
-                std::future::ready(if is_held { Op::Remove } else { Op::Nop })
-            })
-            .await;
+        let _no_script = self.scripts.read();
+        let deleted = self.cache.entry_by_ref(key).and_compute_with(|held| {
+            if held.is_some_and(|held| held.value().holds(expected)) {
+                Op::Remove
+            } else {
+                Op::Nop
+            }
+        });
+        self.note_change(key);
         Ok(matches!(deleted, CompResult::Removed(_)))
     }
 
@@ -442,15 +482,16 @@ impl AtomicCacheBackend for LocalCacheBackend {
                 .unwrap_or_else(|| TimedEntry::kept_for(ttl, "0".to_string()));
             let count = held.count()?.checked_add(delta);
             Ok::<_, CacheError>(Op::Put(TimedEntry {
-                value: count.ok_or_else(not_an_integer)?.to_string(),
+                value: Held::Text(count.ok_or_else(not_an_integer)?.to_string()),
                 expires_at: held.expires_at,
             }))
         };
+        let _no_script = self.scripts.read();
         let updated = self
             .cache
             .entry_by_ref(key)
-            .and_try_compute_with(|held| std::future::ready(count_on(held)))
-            .await?;
+            .and_try_compute_with(count_on)?;
+        self.note_change(key);
         count_after(updated)?
             .ok_or_else(|| CacheError::Backend("counter entry was not updated".to_string()))
     }
@@ -479,11 +520,12 @@ impl AtomicCacheBackend for LocalCacheBackend {
             }
             Ok(Op::Put(counted))
         };
+        let _no_script = self.scripts.read();
         let updated = self
             .cache
             .entry_by_ref(key)
-            .and_try_compute_with(|held| std::future::ready(count_on(held)))
-            .await?;
+            .and_try_compute_with(count_on)?;
+        self.note_change(key);
         count_after(updated)
     }
 
@@ -497,15 +539,16 @@ impl AtomicCacheBackend for LocalCacheBackend {
             };
             let count = held.count()?.checked_add(1).ok_or_else(not_an_integer)?;
             Ok(Op::Put(TimedEntry {
-                value: count.to_string(),
+                value: Held::Text(count.to_string()),
                 expires_at: held.expires_at,
             }))
         };
+        let _no_script = self.scripts.read();
         let updated = self
             .cache
             .entry_by_ref(key)
-            .and_try_compute_with(|held| std::future::ready(count_on(held)))
-            .await?;
+            .and_try_compute_with(count_on)?;
+        self.note_change(key);
         count_after(updated)
     }
 
@@ -518,18 +561,15 @@ impl AtomicCacheBackend for LocalCacheBackend {
         if let Some(kept) = self.kept_outside(key) {
             return kept.set_if_changed(key, value, ttl).await;
         }
-        let updated = self
-            .cache
-            .entry_by_ref(key)
-            .and_compute_with(|held| {
-                let is_held = held.is_some_and(|held| held.value().value == value);
-                std::future::ready(if is_held {
-                    Op::Nop
-                } else {
-                    Op::Put(TimedEntry::kept_for(ttl, value))
-                })
-            })
-            .await;
+        let _no_script = self.scripts.read();
+        let updated = self.cache.entry_by_ref(key).and_compute_with(|held| {
+            if held.is_some_and(|held| held.value().holds(&value)) {
+                Op::Nop
+            } else {
+                Op::Put(TimedEntry::kept_for(ttl, value))
+            }
+        });
+        self.note_change(key);
         Ok(matches!(
             updated,
             CompResult::Inserted(_) | CompResult::ReplacedWith(_)
@@ -546,12 +586,14 @@ impl AtomicCacheBackend for LocalCacheBackend {
             return kept.start_paced_attempt(key, now_ms, pace).await;
         }
         let mut decided = None;
-        let mut decide = |held: Option<Entry<String, TimedEntry>>| {
+        let decide = |held: Option<Entry<String, TimedEntry>>| {
             let counted = match &held {
                 None => AttemptsInARow::default(),
-                Some(held) => AttemptsInARow::from_value(&held.value().value).ok_or_else(|| {
-                    CacheError::Backend("the attempts in a row cannot be read".to_string())
-                })?,
+                Some(held) => {
+                    AttemptsInARow::from_value(held.value().value.text()?).ok_or_else(|| {
+                        CacheError::Backend("the attempts in a row cannot be read".to_string())
+                    })?
+                }
             };
             let (after, attempt) = counted.attempt(now_ms, pace);
             decided = Some(attempt);
@@ -562,10 +604,9 @@ impl AtomicCacheBackend for LocalCacheBackend {
                 }
             })
         };
-        self.cache
-            .entry_by_ref(key)
-            .and_try_compute_with(|held| std::future::ready(decide(held)))
-            .await?;
+        let _no_script = self.scripts.read();
+        self.cache.entry_by_ref(key).and_try_compute_with(decide)?;
+        self.note_change(key);
         decided.ok_or_else(|| CacheError::Backend("the attempt was not counted".to_string()))
     }
 
@@ -579,14 +620,13 @@ impl AtomicCacheBackend for LocalCacheBackend {
             return kept.count_failed_sign_in(key, now_ms, bound).await;
         }
         let mut decided = None;
-        let mut decide = |held: Option<Entry<String, TimedEntry>>| {
+        let decide = |held: Option<Entry<String, TimedEntry>>| {
             let counted = match &held {
                 None => FailedSignInsCounted::default(),
-                Some(held) => {
-                    FailedSignInsCounted::from_value(&held.value().value).ok_or_else(|| {
+                Some(held) => FailedSignInsCounted::from_value(held.value().value.text()?)
+                    .ok_or_else(|| {
                         CacheError::Backend("the failed sign-ins cannot be read".to_string())
-                    })?
-                }
+                    })?,
             };
             let (after, count) = counted.attempt(now_ms, bound);
             decided = Some(count);
@@ -595,10 +635,9 @@ impl AtomicCacheBackend for LocalCacheBackend {
                 after.to_value(),
             )))
         };
-        self.cache
-            .entry_by_ref(key)
-            .and_try_compute_with(|held| std::future::ready(decide(held)))
-            .await?;
+        let _no_script = self.scripts.read();
+        self.cache.entry_by_ref(key).and_try_compute_with(decide)?;
+        self.note_change(key);
         decided.ok_or_else(|| CacheError::Backend("the failed sign-in was not counted".to_string()))
     }
 }
