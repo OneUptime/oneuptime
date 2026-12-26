@@ -1,6 +1,7 @@
 //! Refuse-while-in-use delete guards, MonitorGroupDeleteHooks, and PublicIconHooks.
 
 use super::*;
+use crate::network_parity::SiteTreeTurn;
 use ou_cache::generations::{dispatch_bump_message, CACHE_GENERATIONS_CHANNEL};
 use ou_cache::PubSubBackend;
 use ou_model_hooks::wave4_defaults_and_checks::incoming_request_secret_policy_cache_key;
@@ -730,7 +731,7 @@ impl ModelHooks for IncomingRequestSecretGuardHooks {
 /// Validates `NetworkSiteType` hierarchy on create/update (parent existence, self-parent,
 /// unit-level parent, cycles, retroactive site inversion, `isUnitLevel`, and sibling `order`)
 /// and refuses deleting a type while child types or network sites use it
-/// (`NetworkSiteTypeService`, `#16558`).
+/// (`NetworkSiteTypeService`, `#16558`). One change of the tree at a time ([`SiteTreeTurn`]).
 #[derive(Debug, Default)]
 pub(super) struct NetworkSiteTypeDeleteHooks;
 
@@ -744,12 +745,32 @@ impl ModelHooks for NetworkSiteTypeDeleteHooks {
         site_type_hierarchy::on_before_create(ctx, create_by).await
     }
 
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        SiteTreeTurn::end_carried(&mut on_create.carry_forward).await;
+        Ok(created)
+    }
+
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
         update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         site_type_hierarchy::on_before_update(ctx, update_by).await
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        SiteTreeTurn::end_carried(&mut on_update.carry_forward).await;
+        Ok(())
     }
 
     async fn on_before_delete(
@@ -777,6 +798,7 @@ impl ModelHooks for NetworkSiteTypeDeleteHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnDelete::new(delete_by));
         };
+        let turn = SiteTreeTurn::of_rows(ctx, &types).await?;
         let deleting_uuids: Vec<Uuid> = deleting_ids
             .iter()
             .filter_map(|s| Uuid::parse_str(s).ok())
@@ -812,12 +834,35 @@ impl ModelHooks for NetworkSiteTypeDeleteHooks {
             ));
         }
 
-        Ok(OnDelete::new(delete_by))
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(turn),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        SiteTreeTurn::end_carried(&mut on_delete.carry_forward).await;
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        SiteTreeTurn::end_carried(&mut on_delete.carry_forward).await;
+        Ok(())
     }
 }
 
 /// Refuses deleting a `NetworkSite` that still has surviving child sites
-/// (`NetworkSiteService.onBeforeDelete`).
+/// (`NetworkSiteService.onBeforeDelete`). One change of the tree at a time ([`SiteTreeTurn`]).
 #[derive(Debug, Default)]
 pub(super) struct NetworkSiteDeleteHooks;
 
@@ -847,6 +892,7 @@ impl ModelHooks for NetworkSiteDeleteHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(OnDelete::new(delete_by));
         };
+        let turn = SiteTreeTurn::of_rows(ctx, &sites).await?;
         let surviving_children: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*)::bigint FROM "NetworkSite"
                WHERE "parentSiteId" = ANY($1::uuid[])
@@ -862,7 +908,30 @@ impl ModelHooks for NetworkSiteDeleteHooks {
                     .to_string(),
             ));
         }
-        Ok(OnDelete::new(delete_by))
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(turn),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        SiteTreeTurn::end_carried(&mut on_delete.carry_forward).await;
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        SiteTreeTurn::end_carried(&mut on_delete.carry_forward).await;
+        Ok(())
     }
 }
 
