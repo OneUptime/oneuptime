@@ -532,23 +532,23 @@ fn working_hours_in_british_columbia_keep_utc_minus_7_in_winter() -> TestResult 
     Ok(())
 }
 
-/// Every zone of the server's tz database is one here, as the host has it or not, and a name
-/// is read as written ("Z" for UTC aside).
+/// Every zone of the server's tz database is one here, as the host has it or not, whatever the
+/// case of its name.
 #[test]
 fn every_zone_of_the_servers_tz_database_is_known_whatever_the_host_has() {
     for zone in ou_tz::TZ_VARIANTS.iter() {
         assert!(is_known_iana_timezone(zone.name()), "{zone}");
     }
-    for known in ["Z", " UTC ", "America/Coyhaique", "Canada/Pacific"] {
+    for known in [
+        "Z",
+        " UTC ",
+        "America/Coyhaique",
+        "Canada/Pacific",
+        "america/new_york",
+    ] {
         assert!(is_known_iana_timezone(known), "{known:?}");
     }
-    for unknown in [
-        "Factory",
-        "america/new_york",
-        "posix/UTC",
-        "right/UTC",
-        "localtime",
-    ] {
+    for unknown in ["Factory", "posix/UTC", "right/UTC", "localtime"] {
         assert!(!is_known_iana_timezone(unknown), "{unknown:?}");
     }
 }

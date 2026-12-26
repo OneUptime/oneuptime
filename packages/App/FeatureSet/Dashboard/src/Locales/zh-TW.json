@@ -34299,6 +34299,7 @@
   "OneUptime does not connect to this address": "OneUptime 不會連線到此位址",
   "OneUptime does not know the time zone {{timezone}}, so the schedule uses UTC.": "OneUptime 不認識時區 {{timezone}}，因此該排程使用 UTC。",
   "OneUptime does not know this status.": "OneUptime 不認得此狀態。",
+  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.": "OneUptime 不認識此時區，因此下方的所有時間都以 UTC 讀取。請選擇其他時區。",
   "OneUptime does not manage this host's collector. It was installed by hand, and its config.yaml is kept on the host.": "OneUptime 並未管理此主機的收集器。它是手動安裝的，其 config.yaml 保存在主機上。",
   "OneUptime does not measure this SLI type. Choose what this SLO measures in Settings: monitor uptime, request success, request latency or a metric.": "OneUptime 不衡量此 SLI 類型。請在設定中選擇此 SLO 衡量的對象：監測器可用率、請求成功率、請求延遲或指標。",
   "OneUptime does not measure this SLO's SLI type, so there is nothing to report. Choose what it measures in Settings.": "OneUptime 不衡量此 SLO 的 SLI 類型，因此沒有可報告的內容。請在設定中選擇它衡量的對象。",
