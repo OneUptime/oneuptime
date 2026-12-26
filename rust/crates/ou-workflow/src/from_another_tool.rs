@@ -6,14 +6,14 @@
 //! run's [`crate::principal::RunPrincipal`] so every RBAC rule, private-record check,
 //! feed entry, on-call policy trigger, and webhook runs identically to a user action.
 
-use ou_config::js_json::JsValue;
+use ou_config::each_once;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::base_model::{link_affected_resources_setting, model_of, why_it_failed};
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
+use crate::js::{js_trim, utf16_len, utf16_prefix, value_to_string};
 use crate::json_tolerant::parse_tolerant_json;
-use crate::principal::RunPrincipal;
 use crate::step_log::StepLog;
 use crate::types::WorkflowError;
 
@@ -23,6 +23,16 @@ pub(crate) const DEFAULT_OUTSIDE_ID_FIELD: &str = "externalId";
 pub(crate) const MAX_OUTSIDE_ID_LENGTH: usize = 500;
 /// Maximum `what-happened` length inspected.
 pub(crate) const MAX_WHAT_HAPPENED_LENGTH: usize = 200;
+/// How many states, or severities, of a project are read.
+const MAX_ROWS: usize = 1_000;
+/// What is read of a state: its name, its place and what it stands for.
+const STATE_FIELDS: [&str; 5] = [
+    "_id",
+    "name",
+    "order",
+    "isAcknowledgedState",
+    "isResolvedState",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FromAnotherToolKind {
@@ -59,6 +69,13 @@ impl FromAnotherToolKind {
         }
     }
 
+    const fn opened(self) -> &'static str {
+        match self {
+            Self::Incident => "opened",
+            Self::Alert => "created",
+        }
+    }
+
     const fn severity_table(self) -> &'static str {
         match self {
             Self::Incident => "IncidentSeverity",
@@ -73,6 +90,13 @@ impl FromAnotherToolKind {
         }
     }
 
+    const fn severity_relation(self) -> &'static str {
+        match self {
+            Self::Incident => "incidentSeverity",
+            Self::Alert => "alertSeverity",
+        }
+    }
+
     const fn state_table(self) -> &'static str {
         match self {
             Self::Incident => "IncidentState",
@@ -80,10 +104,10 @@ impl FromAnotherToolKind {
         }
     }
 
-    const fn current_state_id_column(self) -> &'static str {
+    const fn state_relation(self) -> &'static str {
         match self {
-            Self::Incident => "currentIncidentStateId",
-            Self::Alert => "currentAlertStateId",
+            Self::Incident => "currentIncidentState",
+            Self::Alert => "currentAlertState",
         }
     }
 
@@ -115,6 +139,13 @@ impl FromAnotherToolKind {
         }
     }
 
+    const fn number_column(self) -> &'static str {
+        match self {
+            Self::Incident => "incidentNumber",
+            Self::Alert => "alertNumber",
+        }
+    }
+
     const fn number_with_prefix_column(self) -> &'static str {
         match self {
             Self::Incident => "incidentNumberWithPrefix",
@@ -123,38 +154,79 @@ impl FromAnotherToolKind {
     }
 }
 
+/// What an event asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Action {
     Open,
-    Acknowledge,
-    Resolve,
     Note,
-    MoveToState(String),
+    Move(Goal),
+    /// Nothing: What Happened is empty.
     None,
+}
+
+/// Where an event moves its record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Goal {
+    Acknowledged,
+    Resolved,
+    /// The project's state of this name.
+    Named(String),
+}
+
+/// What the step did: the output it takes, the sentence that says it, and the record as it is now.
+struct Done {
+    port: &'static str,
+    summary: String,
+    record: Option<Value>,
+}
+
+impl Done {
+    fn unchanged(summary: String, record: Option<Value>) -> Self {
+        Self {
+            port: "unchanged",
+            summary,
+            record,
+        }
+    }
+
+    fn updated(summary: String, record: Option<Value>) -> Self {
+        Self {
+            port: "updated",
+            summary,
+            record,
+        }
+    }
+}
+
+/// Why the step takes its Error output.
+fn refused(reason: String) -> WorkflowError {
+    WorkflowError::BadData(reason)
 }
 
 fn read_text(val: Option<&Value>) -> String {
     match val {
-        Some(Value::String(s)) => s.trim().to_string(),
-        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(text)) => js_trim(text).to_string(),
+        Some(number @ Value::Number(_)) => value_to_string(number),
         _ => String::new(),
     }
 }
 
+/// Whether a checkbox is on, as it is stored: `true`, or the text of it.
 fn is_on(val: Option<&Value>) -> bool {
-    matches!(val, Some(Value::Bool(true)))
-        || matches!(val, Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("true"))
+    match val {
+        Some(Value::Bool(on)) => *on,
+        Some(Value::String(text)) => text == "true",
+        _ => false,
+    }
 }
 
+/// An outside ID or a name as a sentence quotes it: on one line, and short.
 fn quoted(value: &str) -> String {
-    let single_line: String = value
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .collect();
-    if single_line.chars().count() > 100 {
-        format!("{}…", single_line.chars().take(99).collect::<String>())
+    let line = value.replace(['\n', '\r'], " ");
+    if utf16_len(&line) > 100 {
+        format!("{}…", utf16_prefix(&line, 99))
     } else {
-        single_line
+        line
     }
 }
 
@@ -177,146 +249,130 @@ fn normalize_phrase(input: &str) -> String {
 
 fn read_what_happened(val: Option<&Value>) -> Action {
     let given = read_text(val);
-    if given.is_empty() {
-        return Action::None;
-    }
-    let clipped: String = given.chars().take(MAX_WHAT_HAPPENED_LENGTH).collect();
-    if let Some(rest) = clipped
+    let clipped = utf16_prefix(&given, MAX_WHAT_HAPPENED_LENGTH);
+    let is_state = clipped
         .get(..6)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("state:"))
-        .map(|_| clipped[6..].trim())
-    {
-        return if rest.is_empty() {
-            Action::None
-        } else {
-            Action::MoveToState(rest.to_string())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("state:"));
+    if is_state {
+        return match js_trim(&clipped[6..]) {
+            "" => Action::None,
+            name => Action::Move(Goal::Named(name.to_string())),
         };
     }
-    let word = normalize_phrase(&clipped);
-    if matches!(
-        word.as_str(),
-        "open"
-            | "opened"
-            | "create"
-            | "created"
-            | "declare"
-            | "declared"
-            | "new"
-            | "problem"
-            | "trigger"
-            | "triggered"
-            | "firing"
-            | "alerting"
-            | "alert"
-            | "down"
-    ) {
-        return Action::Open;
+    match normalize_phrase(clipped).as_str() {
+        _ if clipped.is_empty() => Action::None,
+        "open" | "opened" | "create" | "created" | "declare" | "declared" | "new" | "problem"
+        | "trigger" | "triggered" | "firing" | "alerting" | "alert" | "down" => Action::Open,
+        "acknowledge" | "acknowledged" | "ack" | "acked" => Action::Move(Goal::Acknowledged),
+        "resolve" | "resolved" | "recovery" | "recovered" | "ok" | "close" | "closed" | "clear"
+        | "cleared" | "up" => Action::Move(Goal::Resolved),
+        "note" | "update" | "updated" | "comment" | "commented" | "comment added" => Action::Note,
+        _ => Action::Move(Goal::Named(clipped.to_string())),
     }
-    if matches!(
-        word.as_str(),
-        "acknowledge" | "acknowledged" | "ack" | "acked"
-    ) {
-        return Action::Acknowledge;
-    }
-    if matches!(
-        word.as_str(),
-        "resolve"
-            | "resolved"
-            | "recovery"
-            | "recovered"
-            | "ok"
-            | "close"
-            | "closed"
-            | "clear"
-            | "cleared"
-            | "up"
-    ) {
-        return Action::Resolve;
-    }
-    if matches!(
-        word.as_str(),
-        "note" | "update" | "updated" | "comment" | "commented" | "comment added"
-    ) {
-        return Action::Note;
-    }
-    Action::MoveToState(clipped)
 }
 
 fn read_outside_id_field(val: Option<&Value>) -> Option<String> {
-    let given = read_text(val);
+    let given = val.and_then(Value::as_str).map(js_trim).unwrap_or_default();
     if given.is_empty() {
         return Some(DEFAULT_OUTSIDE_ID_FIELD.to_string());
     }
-    let bytes = given.as_bytes();
-    let valid = !bytes.is_empty()
-        && bytes.len() <= 100
-        && bytes[0].is_ascii_alphabetic()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
-    valid.then_some(given)
+    let is_key = given.len() <= 100
+        && given.starts_with(|first: char| first.is_ascii_alphabetic())
+        && given
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    is_key.then(|| given.to_string())
 }
 
-fn read_custom_fields_arg(val: Option<&Value>) -> Result<Map<String, Value>, String> {
+/// The Custom Fields setting: a JSON object, or the text of one; none when it is empty.
+fn read_custom_fields(val: Option<&Value>) -> Option<Map<String, Value>> {
     match val {
-        None | Some(Value::Null) => Ok(Map::new()),
-        Some(Value::Object(obj)) => Ok(obj.clone()),
-        Some(Value::String(s)) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Ok(Map::new());
-            }
-            match parse_tolerant_json(trimmed)? {
-                Value::Object(obj) => Ok(obj),
-                _ => Err("Custom Fields must be a JSON object.".to_string()),
-            }
-        }
-        _ => Err("Custom Fields must be a JSON object.".to_string()),
+        None | Some(Value::Null) => Some(Map::new()),
+        Some(Value::Object(fields)) => Some(fields.clone()),
+        Some(Value::String(text)) if js_trim(text).is_empty() => Some(Map::new()),
+        Some(Value::String(text)) => match parse_tolerant_json(text) {
+            Ok(Value::Object(fields)) => Some(fields),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
-fn pick_severity_index(given: &str, severities: &[(String, String)]) -> (usize, bool) {
-    if severities.is_empty() {
-        return (0, false);
+/// The labels the setting names by ID, each once: a list, or text separated by commas or lines.
+/// The run's log says how many entries are no ID.
+fn read_labels(val: Option<&Value>, logs: &mut StepLog) -> Vec<Value> {
+    let entries: Vec<String> = match val {
+        Some(Value::Array(entries)) => entries
+            .iter()
+            .map(|entry| match entry {
+                Value::Object(label) => read_text(label.get("_id")),
+                Value::String(id) => js_trim(id).to_string(),
+                _ => String::new(),
+            })
+            .collect(),
+        Some(Value::String(text)) => text
+            .split([',', '\n'])
+            .map(|entry| js_trim(entry).to_string())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let given = entries.into_iter().filter(|entry| !entry.is_empty());
+    let (ids, others): (Vec<String>, Vec<String>) =
+        given.partition(|entry| Uuid::parse_str(entry).is_ok());
+    match others.len() {
+        0 => {}
+        1 => logs.push("Labels: 1 entry is not a label's ID and was left out.".to_string()),
+        count => logs.push(format!(
+            "Labels: {count} entries are not a label's ID and were left out."
+        )),
     }
-    let trimmed = given.trim();
-    if trimmed.is_empty() {
-        return (0, false);
+    let ids = each_once(ids).into_iter();
+    ids.map(|id| json!({ "_id": id })).collect()
+}
+
+/// Which of `severities`, most severe first, a setting names: by ID or by name, in any case, or
+/// by its place among them. None when it names none of them.
+fn pick_severity(given: &str, severities: &[Value]) -> Option<usize> {
+    if given.is_empty() {
+        return None;
     }
-    // 1. Exact ID match
-    if let Some(idx) = severities
-        .iter()
-        .position(|(id, _)| id.eq_ignore_ascii_case(trimmed))
-    {
-        return (idx, true);
-    }
-    // 2. Case-insensitive name match
-    if let Some(idx) = severities
-        .iter()
-        .position(|(_, name)| name.trim().eq_ignore_ascii_case(trimmed))
-    {
-        return (idx, true);
-    }
-    // 3. Relative position phrase ("most severe", "middle", "least severe")
-    let phrase = normalize_phrase(trimmed);
-    match phrase.as_str() {
-        "most severe" | "highest" | "critical" | "sev1" | "p1" => return (0, true),
-        "middle" | "medium" | "moderate" => return (severities.len() / 2, true),
-        "least severe" | "lowest" | "low" | "info" | "informational" => {
-            return (severities.len().saturating_sub(1), true);
+    let wanted = given.to_lowercase();
+    let called = |field: &str| {
+        severities
+            .iter()
+            .position(|severity| js_trim(text_of(severity, field)).to_lowercase() == wanted)
+    };
+    called("_id").or_else(|| called("name")).or_else(|| {
+        let least_severe = severities.len().checked_sub(1)?;
+        match normalize_phrase(given).as_str() {
+            "most severe" => Some(0),
+            "middle" => Some(least_severe.div_ceil(2)),
+            "least severe" => Some(least_severe),
+            _ => None,
         }
-        _ => {}
-    }
-    (0, false)
+    })
+}
+
+/// The text in a row's column, empty when there is none.
+fn text_of<'a>(row: &'a Value, column: &str) -> &'a str {
+    row.get(column).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn id_of(row: &Value) -> Value {
+    row.get("_id").cloned().unwrap_or_default()
+}
+
+/// A state's or a severity's place in the project's list.
+fn order_of(row: &Value) -> f64 {
+    let order = row.get("order").and_then(Value::as_f64);
+    order.unwrap_or(f64::INFINITY)
 }
 
 fn number_of(record: &Value, kind: FromAnotherToolKind) -> String {
-    record
-        .get(kind.number_with_prefix_column())
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("the {}", kind.noun()))
+    match text_of(record, kind.number_with_prefix_column()) {
+        "" => format!("the {}", kind.noun()),
+        number => number.to_string(),
+    }
 }
 
 fn capitalize_first(s: &str) -> String {
@@ -327,37 +383,82 @@ fn capitalize_first(s: &str) -> String {
     }
 }
 
-fn finish(
-    port: &str,
-    summary: String,
-    record: Option<Value>,
-    logs: &mut StepLog,
-) -> ComponentRunOutcome {
-    logs.push(summary.clone());
-    let returned = json!({
-        "record": record.unwrap_or(Value::Null),
-        "summary": summary,
-    });
-    ComponentRunOutcome {
-        execute_port_reason: Some(summary),
-        ..ComponentRunOutcome::ok(port, returned)
+fn select_of(columns: &[&str]) -> Map<String, Value> {
+    let columns = columns.iter();
+    columns
+        .map(|column| (column.to_string(), Value::Bool(true)))
+        .collect()
+}
+
+/// What the step hands on of its record, for the next steps to read: its ID, number and title,
+/// and the state and severity it has.
+fn record_select(kind: FromAnotherToolKind) -> Map<String, Value> {
+    let mut select = select_of(&[
+        "_id",
+        "title",
+        kind.number_column(),
+        kind.number_with_prefix_column(),
+    ]);
+    select.insert(
+        kind.severity_relation().to_string(),
+        select_of(&["_id", "name"]).into(),
+    );
+    select.insert(
+        kind.state_relation().to_string(),
+        select_of(&STATE_FIELDS).into(),
+    );
+    select
+}
+
+/// The newest of the project's records that match `query`, with what the step hands on.
+async fn find_record(
+    kind: FromAnotherToolKind,
+    mut query: Map<String, Value>,
+    ctx: &ComponentRunContext<'_>,
+) -> Result<Option<Value>, WorkflowError> {
+    query.insert("projectId".to_string(), ctx.project_id.into());
+    let select = record_select(kind);
+    let found = ctx
+        .model_store
+        .find_many(kind.table_name(), ctx.principal, &query, Some(&select), 1)
+        .await?;
+    Ok(found.into_iter().next())
+}
+
+/// `record` as it is after the step opened or moved it. When it cannot be read, the run goes on
+/// with what is known of it: what the step did is done.
+async fn read_again(
+    kind: FromAnotherToolKind,
+    record: Value,
+    ctx: &mut ComponentRunContext<'_>,
+) -> Value {
+    let query = Map::from_iter([("_id".to_string(), id_of(&record))]);
+    match find_record(kind, query, ctx).await {
+        Ok(found) => found.unwrap_or(record),
+        Err(error) => {
+            let number = number_of(&record, kind);
+            ctx.logs.push(format!(
+                "Could not read {number} again, so the next steps get what was known of it before: {error}"
+            ));
+            record
+        }
     }
 }
 
-fn fail(reason: String, logs: &mut StepLog) -> ComponentRunOutcome {
-    finish("error", reason, None, logs)
-}
-
-/// The step's Error output for what the store refused or failed at, told as any database step
-/// tells it.
-fn store_failed(
-    kind: FromAnotherToolKind,
-    error: &WorkflowError,
-    principal: &RunPrincipal,
-    logs: &mut StepLog,
-) -> ComponentRunOutcome {
-    let title = format!("{} From Another Tool", kind.noun_cap());
-    fail(why_it_failed(&title, principal, error), logs)
+/// The project's rows of `table`, its states or severities, top to bottom.
+async fn rows_in_order(
+    table: &str,
+    columns: &[&str],
+    ctx: &ComponentRunContext<'_>,
+) -> Result<Vec<Value>, WorkflowError> {
+    let query = Map::from_iter([("projectId".to_string(), ctx.project_id.into())]);
+    let select = select_of(columns);
+    let mut rows = ctx
+        .model_store
+        .find_many(table, ctx.principal, &query, Some(&select), MAX_ROWS)
+        .await?;
+    rows.sort_by(|a, b| order_of(a).total_cmp(&order_of(b)));
+    Ok(rows)
 }
 
 /// Executes `incident-from-another-tool` or `alert-from-another-tool`: its record is handed on
@@ -367,385 +468,219 @@ pub(crate) async fn run_from_another_tool(
     args: &Map<String, Value>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
-    let mut outcome = act(kind, args, ctx).await?;
-    if let JsValue::Object(values) = &mut outcome.return_values {
-        if let Some(found) = values.take("record").filter(|found| !found.is_null()) {
-            let record = model_of(kind.table_name(), found.into());
-            values.insert("record".to_string(), record.into());
+    let done = act(kind, args, ctx).await.unwrap_or_else(|error| {
+        let title = format!("{} From Another Tool", kind.noun_cap());
+        Done {
+            port: "error",
+            summary: why_it_failed(&title, ctx.principal, &error),
+            record: None,
         }
-    }
-    Ok(outcome)
+    });
+    ctx.logs.push(done.summary.clone());
+    let select = record_select(kind);
+    let record = done
+        .record
+        .map(|record| model_of(kind.table_name(), record, &select));
+    let returned = json!({ "record": record, "summary": done.summary });
+    Ok(ComponentRunOutcome {
+        execute_port_reason: Some(done.summary),
+        ..ComponentRunOutcome::ok(done.port, returned)
+    })
 }
 
 async fn act(
     kind: FromAnotherToolKind,
     args: &Map<String, Value>,
     ctx: &mut ComponentRunContext<'_>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
+) -> Result<Done, WorkflowError> {
+    let noun = kind.noun();
     let action = read_what_happened(args.get("what-happened"));
     if action == Action::None {
-        return Ok(finish(
-            "unchanged",
-            "What Happened is empty, so nothing changed.".to_string(),
-            None,
-            ctx.logs,
-        ));
+        let summary = "What Happened is empty, so nothing changed.".to_string();
+        return Ok(Done::unchanged(summary, None));
     }
-
-    let Some(field) = read_outside_id_field(args.get("outside-id-field")) else {
-        return Ok(fail(
+    let field = read_outside_id_field(args.get("outside-id-field")).ok_or_else(|| {
+        refused(
             "Outside ID Field must be a custom field's key: letters, digits and underscores, starting with a letter."
                 .to_string(),
-            ctx.logs,
-        ));
-    };
-
+        )
+    })?;
     let record_id = read_text(args.get("record-id"));
     let outside_id = read_text(args.get("outside-id"));
-
     if !record_id.is_empty() && Uuid::parse_str(&record_id).is_err() {
-        return Ok(fail(
-            format!(
-                "{} ID must be the ID of an {}, and \"{}\" is not one.",
-                kind.noun_cap(),
-                kind.noun(),
-                quoted(&record_id)
-            ),
-            ctx.logs,
-        ));
+        return Err(refused(format!(
+            "{} ID must be the ID of an {noun}, and \"{}\" is not one.",
+            kind.noun_cap(),
+            quoted(&record_id)
+        )));
     }
     if record_id.is_empty() && outside_id.is_empty() {
-        return Ok(fail(
-            format!(
-                "Outside ID is empty, so the step cannot tell which {} the event is about.",
-                kind.noun()
-            ),
-            ctx.logs,
-        ));
+        return Err(refused(format!(
+            "Outside ID is empty, so the step cannot tell which {noun} the event is about."
+        )));
     }
-    if outside_id.chars().count() > MAX_OUTSIDE_ID_LENGTH {
-        return Ok(fail(
-            format!(
-                "Outside ID is longer than {MAX_OUTSIDE_ID_LENGTH} characters, so it is not an ID."
-            ),
-            ctx.logs,
-        ));
+    if utf16_len(&outside_id) > MAX_OUTSIDE_ID_LENGTH {
+        return Err(refused(format!(
+            "Outside ID is longer than {MAX_OUTSIDE_ID_LENGTH} characters, so it is not an ID."
+        )));
     }
 
-    let named = if !record_id.is_empty() {
-        format!("ID {record_id}")
+    // The record is known by its own ID, or by the outside ID in its custom field.
+    let (named, column, value) = if record_id.is_empty() {
+        let held = Map::from_iter([(field.clone(), outside_id.as_str().into())]);
+        let named = format!("{field} {}", quoted(&outside_id));
+        (named, "customFields", held.into())
     } else {
-        format!("{field} {}", quoted(&outside_id))
+        (format!("ID {record_id}"), "_id", record_id.as_str().into())
     };
-
-    // Look up existing record by record-id or customFields[field] == outsideId
-    let lookup_query = if !record_id.is_empty() {
-        Map::from_iter([
-            ("_id".to_string(), Value::String(record_id.clone())),
-            (
-                "projectId".to_string(),
-                Value::String(ctx.project_id.to_string()),
-            ),
-        ])
-    } else {
-        let mut cf = Map::new();
-        cf.insert(field.clone(), Value::String(outside_id.clone()));
-        Map::from_iter([
-            ("customFields".to_string(), Value::Object(cf)),
-            (
-                "projectId".to_string(),
-                Value::String(ctx.project_id.to_string()),
-            ),
-        ])
-    };
-
-    let existing = match ctx
-        .model_store
-        .find_many(kind.table_name(), ctx.principal, &lookup_query, None, 1)
-        .await
-    {
-        Ok(rows) => rows.into_iter().next(),
-        Err(err) => {
-            if action != Action::Open || !record_id.is_empty() {
-                return Ok(store_failed(kind, &err, ctx.principal, ctx.logs));
-            }
+    let query = Map::from_iter([(column.to_string(), value)]);
+    let found = match find_record(kind, query, ctx).await {
+        // A problem that pages nobody is worse than a problem with two records.
+        Err(error) if action == Action::Open && record_id.is_empty() => {
             ctx.logs.push(format!(
-                "Could not check whether an {} has {named} already, so a new one is {}: {err}",
-                kind.noun(),
-                kind.opened_verb().to_lowercase()
+                "Could not check whether an {noun} has {named} already, so a new one is {}: {error}",
+                kind.opened()
             ));
             None
         }
+        found => found?,
+    };
+    let Some(record) = found else {
+        let doing = match action {
+            Action::Open => {
+                let held = (field.as_str(), outside_id.as_str());
+                return open_record(kind, args, held, &named, ctx).await;
+            }
+            Action::Move(Goal::Acknowledged) => "there was nothing to acknowledge",
+            Action::Move(Goal::Resolved) => "there was nothing to resolve",
+            Action::Move(Goal::Named(_)) => "there was nothing to move",
+            Action::Note | Action::None => "the note was not added",
+        };
+        let summary = format!("No {noun} has {named}, so {doing}.");
+        return Ok(Done::unchanged(summary, None));
     };
 
+    let number = number_of(&record, kind);
+    let note = read_text(args.get("note"));
+    let is_left_open =
+        action == Action::Move(Goal::Resolved) && is_on(args.get("note-instead-of-resolving"));
     match action {
         Action::Open => {
-            if let Some(rec) = existing {
-                let num = capitalize_first(&number_of(&rec, kind));
-                return Ok(finish(
-                    "unchanged",
-                    format!(
-                        "{num} already has {named}, so no other {} was {}.",
-                        kind.noun(),
-                        kind.opened_verb().to_lowercase()
-                    ),
-                    Some(rec),
-                    ctx.logs,
-                ));
-            }
-            open_record(kind, args, &field, &outside_id, &named, ctx).await
+            let summary = format!(
+                "{} already has {named}, so no other {noun} was {}.",
+                capitalize_first(&number),
+                kind.opened()
+            );
+            Ok(Done::unchanged(summary, Some(record)))
         }
-        Action::Note => {
-            let Some(rec) = existing else {
-                return Ok(finish(
-                    "unchanged",
-                    format!("No {} has {named}, so the note was not added.", kind.noun()),
-                    None,
-                    ctx.logs,
-                ));
-            };
-            let note = read_text(args.get("note"));
-            if note.is_empty() {
-                return Ok(finish(
-                    "unchanged",
-                    format!(
-                        "Note is empty, so nothing was added to {}.",
-                        number_of(&rec, kind)
-                    ),
-                    Some(rec),
-                    ctx.logs,
-                ));
-            }
-            if let Err(err) = add_internal_note(kind, &rec, &note, ctx).await {
-                return Ok(store_failed(kind, &err, ctx.principal, ctx.logs));
-            }
-            Ok(finish(
-                "updated",
-                format!("Added the note to {}.", number_of(&rec, kind)),
-                Some(rec),
-                ctx.logs,
-            ))
-        }
-        Action::Acknowledge | Action::Resolve | Action::MoveToState(_) => {
-            let Some(rec) = existing else {
-                let doing = match action {
-                    Action::Acknowledge => "there was nothing to acknowledge",
-                    Action::Resolve => "there was nothing to resolve",
-                    _ => "there was nothing to move",
-                };
-                return Ok(finish(
-                    "unchanged",
-                    format!("No {} has {named}, so {doing}.", kind.noun()),
-                    None,
-                    ctx.logs,
-                ));
-            };
-
-            let note = read_text(args.get("note"));
-            let resolves_by_note =
-                action == Action::Resolve && is_on(args.get("note-instead-of-resolving"));
-            if resolves_by_note {
-                if note.is_empty() {
-                    let num = capitalize_first(&number_of(&rec, kind));
-                    return Ok(finish(
-                        "unchanged",
-                        format!("{num} was left for people to resolve, and Note is empty, so nothing was added."),
-                        Some(rec),
-                        ctx.logs,
-                    ));
-                }
-                if let Err(err) = add_internal_note(kind, &rec, &note, ctx).await {
-                    return Ok(store_failed(kind, &err, ctx.principal, ctx.logs));
-                }
-                return Ok(finish(
-                    "updated",
-                    format!(
-                        "Added the note to {}, and left it for people to resolve.",
-                        number_of(&rec, kind)
-                    ),
-                    Some(rec),
-                    ctx.logs,
-                ));
-            }
-
+        Action::Move(goal) if !is_left_open => {
             let reason = read_text(args.get("reason"));
-            let adds_note = !reason.is_empty() && !note.is_empty();
-            if adds_note {
-                if let Err(err) = add_internal_note(kind, &rec, &note, ctx).await {
-                    return Ok(store_failed(kind, &err, ctx.principal, ctx.logs));
-                }
+            if reason.is_empty() || note.is_empty() {
+                let why = if reason.is_empty() { note } else { reason };
+                return move_record(kind, record, &goal, &why, ctx).await;
             }
-            let effective_reason = if reason.is_empty() { note } else { reason };
-            let moved = move_record_state(kind, &rec, &action, &effective_reason, ctx).await;
-            match moved {
-                Ok((port, summary, updated_rec)) => {
-                    if adds_note {
-                        Ok(finish(
-                            "updated",
-                            format!("Added the note to {}. {summary}", number_of(&rec, kind)),
-                            Some(updated_rec),
-                            ctx.logs,
-                        ))
-                    } else {
-                        Ok(finish(port, summary, Some(updated_rec), ctx.logs))
-                    }
-                }
-                Err(err) => Ok(store_failed(kind, &err, ctx.principal, ctx.logs)),
-            }
+            // Worth keeping whether the record then moves or not.
+            add_internal_note(kind, &record, &note, ctx).await?;
+            let moved = move_record(kind, record, &goal, &reason, ctx).await?;
+            let summary = format!("Added the note to {number}. {}", moved.summary);
+            Ok(Done::updated(summary, moved.record))
         }
-        Action::None => Ok(finish(
-            "unchanged",
-            "What Happened is empty, so nothing changed.".to_string(),
-            None,
-            ctx.logs,
-        )),
+        _ if note.is_empty() => {
+            let summary = if is_left_open {
+                let number = capitalize_first(&number);
+                format!("{number} was left for people to resolve, and Note is empty, so nothing was added.")
+            } else {
+                format!("Note is empty, so nothing was added to {number}.")
+            };
+            Ok(Done::unchanged(summary, Some(record)))
+        }
+        _ => {
+            add_internal_note(kind, &record, &note, ctx).await?;
+            let left = if is_left_open {
+                ", and left it for people to resolve"
+            } else {
+                ""
+            };
+            let summary = format!("Added the note to {number}{left}.");
+            Ok(Done::updated(summary, Some(record)))
+        }
     }
 }
 
+/// Opens a record that keeps the outside ID in the custom field `held` names.
 async fn open_record(
     kind: FromAnotherToolKind,
     args: &Map<String, Value>,
-    field: &str,
-    outside_id: &str,
+    held: (&str, &str),
     named: &str,
     ctx: &mut ComponentRunContext<'_>,
-) -> Result<ComponentRunOutcome, WorkflowError> {
+) -> Result<Done, WorkflowError> {
+    let noun = kind.noun();
     let title = read_text(args.get("title"));
     if title.is_empty() {
-        return Ok(fail(
+        return Err(refused(format!(
+            "Title is empty, so no {noun} was {}.",
+            kind.opened()
+        )));
+    }
+
+    let severities = rows_in_order(kind.severity_table(), &["_id", "name", "order"], ctx).await?;
+    let given = read_text(args.get("severity"));
+    let picked = pick_severity(&given, &severities);
+    let Some(severity) = severities.get(picked.unwrap_or_default()) else {
+        return Err(refused(format!(
+            "This project has no {noun} severities to put the {noun} at."
+        )));
+    };
+    let severity_name = text_of(severity, "name");
+    if picked.is_none() {
+        ctx.logs.push(if given.is_empty() {
+            format!("Severity is empty, so it is {severity_name}, the most severe.")
+        } else {
             format!(
-                "Title is empty, so no {} was {}.",
-                kind.noun(),
-                kind.opened_verb().to_lowercase()
-            ),
-            ctx.logs,
-        ));
+                "Severity \"{}\" names none of this project's {noun} severities, so it is {severity_name}, the most severe.",
+                quoted(&given)
+            )
+        });
     }
 
-    let proj_query = Map::from_iter([(
-        "projectId".to_string(),
-        Value::String(ctx.project_id.to_string()),
-    )]);
-    let mut severity_rows = ctx
-        .model_store
-        .find_many(kind.severity_table(), ctx.principal, &proj_query, None, 100)
-        .await
-        .unwrap_or_default();
-    severity_rows.sort_by_key(|row| {
-        row.get("order")
-            .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|n| n as i64)))
-            .unwrap_or(i64::MAX)
-    });
-    let severities: Vec<(String, String)> = severity_rows
-        .iter()
-        .filter_map(|row| {
-            let id = row.get("_id").and_then(Value::as_str)?.to_string();
-            let name = row
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            Some((id, name))
-        })
-        .collect();
-
-    let severity_arg = read_text(args.get("severity"));
-    let (picked_severity_id, picked_severity_name) = if !severities.is_empty() {
-        let (idx, matched) = pick_severity_index(&severity_arg, &severities);
-        let (id, name) = &severities[idx];
-        if !matched {
-            if severity_arg.is_empty() {
-                ctx.logs.push(format!(
-                    "Severity is empty, so it is {name}, the most severe."
-                ));
-            } else {
-                ctx.logs.push(format!(
-                    "Severity \"{}\" names none of this project's {} severities, so it is {name}, the most severe.",
-                    quoted(&severity_arg),
-                    kind.noun()
-                ));
-            }
-        }
-        (Some(id.clone()), name.clone())
-    } else if Uuid::parse_str(&severity_arg).is_ok() {
-        (Some(severity_arg.clone()), "its severity".to_string())
-    } else {
-        (None, "its severity".to_string())
-    };
-
-    let mut custom_fields = match read_custom_fields_arg(args.get("custom-fields")) {
-        Ok(cf) => cf,
-        Err(msg) => return Ok(fail(msg, ctx.logs)),
-    };
+    let mut custom_fields = read_custom_fields(args.get("custom-fields")).ok_or_else(|| {
+        refused(format!(
+            "Custom Fields must be a JSON object, such as {{\"caseNumber\": \"CAS-1\"}}. No {noun} was {}.",
+            kind.opened()
+        ))
+    })?;
+    // The outside ID last, so that no other field takes its place.
+    let (field, outside_id) = held;
     if !outside_id.is_empty() {
-        custom_fields.insert(field.to_string(), Value::String(outside_id.to_string()));
+        custom_fields.insert(field.to_string(), outside_id.into());
     }
 
-    let mut data = Map::new();
-    data.insert(
-        "projectId".to_string(),
-        Value::String(ctx.project_id.to_string()),
-    );
-    data.insert("title".to_string(), Value::String(title));
+    let mut data = Map::from_iter([
+        ("projectId".to_string(), ctx.project_id.into()),
+        ("title".to_string(), title.into()),
+        (kind.severity_id_column().to_string(), id_of(severity)),
+    ]);
     let description = read_text(args.get("description"));
     if !description.is_empty() {
-        data.insert("description".to_string(), Value::String(description));
-    }
-    if let Some(sev_id) = picked_severity_id {
-        data.insert(kind.severity_id_column().to_string(), Value::String(sev_id));
+        data.insert("description".to_string(), description.into());
     }
     if !custom_fields.is_empty() {
-        data.insert("customFields".to_string(), Value::Object(custom_fields));
+        data.insert("customFields".to_string(), custom_fields.into());
     }
-
-    // Labels: accept UUIDs or label names (resolving/creating names in the project).
-    if let Some(labels_val) = args.get("labels") {
-        let label_entries: Vec<String> = match labels_val {
-            Value::Array(arr) => arr
-                .iter()
-                .filter_map(|v| {
-                    v.as_str()
-                        .or_else(|| v.get("_id").and_then(Value::as_str))
-                        .map(|s| s.trim().to_string())
-                })
-                .filter(|s| !s.is_empty())
-                .collect(),
-            Value::String(s) => s
-                .split([',', '\n'])
-                .map(|part| part.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
-            _ => Vec::new(),
-        };
-        let mut label_ids: Vec<Value> = Vec::new();
-        for entry in label_entries {
-            if Uuid::parse_str(&entry).is_ok() {
-                label_ids.push(json!({ "_id": entry }));
-            } else if let Ok(Some(created_id)) = ctx
-                .model_store
-                .find_or_create_project_label(ctx.project_id, &entry)
-                .await
-            {
-                label_ids.push(json!({ "_id": created_id }));
-            }
-        }
-        if !label_ids.is_empty() {
-            data.insert("labels".to_string(), Value::Array(label_ids));
-        }
+    let labels = read_labels(args.get("labels"), ctx.logs);
+    if !labels.is_empty() {
+        data.insert("labels".to_string(), labels.into());
     }
-
     if kind == FromAnotherToolKind::Incident {
-        let show_on_status_pages = is_on(args.get("show-on-status-pages"));
-        data.insert(
-            "isVisibleOnStatusPage".to_string(),
-            Value::Bool(show_on_status_pages),
-        );
-        data.insert(
-            "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated".to_string(),
-            Value::Bool(show_on_status_pages),
-        );
+        let is_shown = is_on(args.get("show-on-status-pages"));
+        for column in [
+            "isVisibleOnStatusPage",
+            "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
+        ] {
+            data.insert(column.to_string(), is_shown.into());
+        }
     }
-
     link_affected_resources_setting(
         kind.table_name(),
         &mut data,
@@ -756,27 +691,29 @@ async fn open_record(
     )
     .await;
 
-    let created = match ctx
+    let created = ctx
         .model_store
         .create_one(kind.table_name(), ctx.principal, data)
-        .await
-    {
-        Ok(rec) => rec,
-        Err(err) => return Ok(store_failed(kind, &err, ctx.principal, ctx.logs)),
-    };
-
+        .await?;
+    let record = read_again(kind, created, ctx).await;
     let summary = format!(
-        "{} {} at \"{}\"{}.",
+        "{} {} at {}{}.",
         kind.opened_verb(),
-        number_of(&created, kind),
-        quoted(&picked_severity_name),
-        if outside_id.is_empty() {
-            String::new()
-        } else {
-            format!(" for {named}")
+        number_of(&record, kind),
+        match severity_name {
+            "" => "its severity".to_string(),
+            name => quoted(name),
+        },
+        match outside_id {
+            "" => String::new(),
+            _ => format!(" for {named}"),
         }
     );
-    Ok(finish("opened", summary, Some(created), ctx.logs))
+    Ok(Done {
+        port: "opened",
+        summary,
+        record: Some(record),
+    })
 }
 
 async fn add_internal_note(
@@ -785,316 +722,95 @@ async fn add_internal_note(
     note: &str,
     ctx: &ComponentRunContext<'_>,
 ) -> Result<(), WorkflowError> {
-    let record_id = record
-        .get("_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| WorkflowError::BadData("Record is missing _id.".to_string()))?;
-    let mut note_row = Map::new();
-    note_row.insert(
-        "projectId".to_string(),
-        Value::String(ctx.project_id.to_string()),
-    );
-    note_row.insert(
-        kind.record_id_column().to_string(),
-        Value::String(record_id.to_string()),
-    );
-    note_row.insert("note".to_string(), Value::String(note.to_string()));
+    let row = Map::from_iter([
+        ("projectId".to_string(), ctx.project_id.into()),
+        (kind.record_id_column().to_string(), id_of(record)),
+        ("note".to_string(), note.into()),
+    ]);
     ctx.model_store
-        .create_one(kind.note_table(), ctx.principal, note_row)
+        .create_one(kind.note_table(), ctx.principal, row)
         .await?;
     Ok(())
 }
 
-async fn move_record_state(
+/// Moves `record` forward to the state the event asks for, with `why` on its timeline. One at
+/// that state or past it, or resolved, stays as it is: a state the project placed after its
+/// resolved one is resolved too.
+async fn move_record(
     kind: FromAnotherToolKind,
-    record: &Value,
-    action: &Action,
-    reason: &str,
-    ctx: &ComponentRunContext<'_>,
-) -> Result<(&'static str, String, Value), WorkflowError> {
-    let record_id = record
-        .get("_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| WorkflowError::BadData("Record is missing _id.".to_string()))?;
-    let proj_query = Map::from_iter([(
-        "projectId".to_string(),
-        Value::String(ctx.project_id.to_string()),
-    )]);
-    let mut states = ctx
-        .model_store
-        .find_many(kind.state_table(), ctx.principal, &proj_query, None, 100)
-        .await?;
-    states.sort_by_key(|s| {
-        s.get("order")
-            .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|n| n as i64)))
-            .unwrap_or(i64::MAX)
-    });
-
-    let target = match action {
-        Action::Acknowledge => states
-            .iter()
-            .find(|s| s.get("isAcknowledgedState") == Some(&Value::Bool(true))),
-        Action::Resolve => states
-            .iter()
-            .find(|s| s.get("isResolvedState") == Some(&Value::Bool(true))),
-        Action::MoveToState(name) => states.iter().find(|s| {
-            s.get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case(name))
-        }),
-        _ => None,
-    };
-
-    let Some(target_state) = target else {
-        let wanted_label = match action {
-            Action::Acknowledge => "acknowledged".to_string(),
-            Action::Resolve => "resolved".to_string(),
-            Action::MoveToState(name) => format!("\"{}\"", quoted(name)),
-            _ => "target".to_string(),
-        };
-        return Ok((
-            "unchanged",
-            format!(
-                "This project has no {} state matching {wanted_label}, so {} was left as it is.",
-                kind.noun(),
-                number_of(record, kind)
-            ),
-            record.clone(),
-        ));
-    };
-
-    let target_id = target_state
-        .get("_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let target_name = target_state
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("the target state");
-    let target_order = target_state
-        .get("order")
-        .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|n| n as i64)))
-        .unwrap_or(0);
-
-    // Determine current state order and whether record is already resolved (never move backward).
-    let current_state_id = record
-        .get(kind.current_state_id_column())
-        .and_then(Value::as_str);
-    let resolved_order = states
-        .iter()
-        .find(|s| s.get("isResolvedState") == Some(&Value::Bool(true)))
-        .and_then(|s| s.get("order"))
-        .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|n| n as i64)));
-
-    if let Some(curr_id) = current_state_id {
-        if let Some(curr) = states
-            .iter()
-            .find(|s| s.get("_id").and_then(Value::as_str) == Some(curr_id))
-        {
-            let curr_order = curr
-                .get("order")
-                .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|n| n as i64)))
-                .unwrap_or(0);
-            let curr_name = curr
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("its current state");
-            let already_resolved = resolved_order.is_some_and(|ro| curr_order >= ro);
-            if curr_id.eq_ignore_ascii_case(target_id)
-                || curr_order >= target_order
-                || already_resolved
-            {
-                let num = capitalize_first(&number_of(record, kind));
-                return Ok((
-                    "unchanged",
-                    format!("{num} is already {curr_name}, so it was left as it is."),
-                    record.clone(),
-                ));
-            }
+    record: Value,
+    goal: &Goal,
+    why: &str,
+    ctx: &mut ComponentRunContext<'_>,
+) -> Result<Done, WorkflowError> {
+    let noun = kind.noun();
+    let states = rows_in_order(kind.state_table(), &STATE_FIELDS, ctx).await?;
+    let is = |state: &Value, flag: &str| state.get(flag) == Some(&Value::Bool(true));
+    let resolved = states.iter().find(|state| is(state, "isResolvedState"));
+    let (target, wanted) = match goal {
+        Goal::Acknowledged => {
+            let acknowledged = states.iter().find(|state| is(state, "isAcknowledgedState"));
+            (acknowledged, "acknowledged")
         }
+        Goal::Resolved => (resolved, "resolved"),
+        Goal::Named(name) => {
+            let wanted = name.to_lowercase();
+            let named = states
+                .iter()
+                .find(|state| js_trim(text_of(state, "name")).to_lowercase() == wanted);
+            if named.is_none() {
+                let summary = format!(
+                    "\"{}\" is not open, acknowledge, resolve or note, nor one of this project's {noun} states, so its state did not change.",
+                    quoted(name)
+                );
+                return Ok(Done::unchanged(summary, Some(record)));
+            }
+            (named, "")
+        }
+    };
+    let Some(target) = target else {
+        return Err(refused(format!(
+            "This project has no {wanted} {noun} state."
+        )));
+    };
+
+    let number = number_of(&record, kind);
+    let current = record
+        .get(kind.state_relation())
+        .filter(|state| state.is_object());
+    let is_past = |other: &Value| current.is_some_and(|state| order_of(state) >= order_of(other));
+    let is_over = current.is_some_and(|state| is(state, "isResolvedState"));
+    if is_over || resolved.is_some_and(is_past) || is_past(target) {
+        let current = match current
+            .map(|state| text_of(state, "name"))
+            .unwrap_or_default()
+        {
+            "" => format!("past {}", text_of(target, "name")),
+            name => name.to_string(),
+        };
+        let summary = format!(
+            "{} is already {}, so it was left as it is.",
+            capitalize_first(&number),
+            quoted(&current)
+        );
+        return Ok(Done::unchanged(summary, Some(record)));
     }
 
-    let mut tl = Map::new();
-    tl.insert(
-        "projectId".to_string(),
-        Value::String(ctx.project_id.to_string()),
-    );
-    tl.insert(
-        kind.record_id_column().to_string(),
-        Value::String(record_id.to_string()),
-    );
-    tl.insert(
-        kind.timeline_state_column().to_string(),
-        Value::String(target_id.to_string()),
-    );
-    if !reason.is_empty() {
-        tl.insert("rootCause".to_string(), Value::String(reason.to_string()));
+    let mut row = Map::from_iter([
+        ("projectId".to_string(), ctx.project_id.into()),
+        (kind.record_id_column().to_string(), id_of(&record)),
+        (kind.timeline_state_column().to_string(), id_of(target)),
+    ]);
+    if !why.is_empty() {
+        row.insert("rootCause".to_string(), why.into());
     }
     ctx.model_store
-        .create_one(kind.timeline_table(), ctx.principal, tl)
+        .create_one(kind.timeline_table(), ctx.principal, row)
         .await?;
-
-    // Keep current state column aligned for in-memory stores without timeline hooks.
-    let mut updated_rec = record.clone();
-    if let Some(obj) = updated_rec.as_object_mut() {
-        obj.insert(
-            kind.current_state_id_column().to_string(),
-            Value::String(target_id.to_string()),
-        );
-    }
-
-    let _ = ctx
-        .model_store
-        .update_many(
-            kind.table_name(),
-            ctx.principal,
-            &Map::from_iter([("_id".to_string(), Value::String(record_id.to_string()))]),
-            &Map::from_iter([(
-                kind.current_state_id_column().to_string(),
-                Value::String(target_id.to_string()),
-            )]),
-            0,
-            1,
-        )
-        .await;
-
-    Ok((
-        "updated",
-        format!("Moved {} to {target_name}.", number_of(record, kind)),
-        updated_rec,
-    ))
+    let summary = format!("Moved {number} to {}.", quoted(text_of(target, "name")));
+    let record = read_again(kind, record, ctx).await;
+    Ok(Done::updated(summary, Some(record)))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_step_context::StepHarness;
-
-    #[tokio::test]
-    async fn opens_deduplicates_notes_and_resolves_incident_from_another_tool(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut harness = StepHarness::new();
-        harness.models.seed_record(
-            "IncidentSeverity",
-            "proj-1",
-            "sev-1",
-            json!({ "name": "Critical", "order": 1 })
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
-            false,
-        );
-        harness.models.seed_record(
-            "IncidentState",
-            "proj-1",
-            "st-created",
-            json!({ "name": "Created", "order": 1, "isCreatedState": true })
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
-            false,
-        );
-        harness.models.seed_record(
-            "IncidentState",
-            "proj-1",
-            "st-resolved",
-            json!({ "name": "Resolved", "order": 3, "isResolvedState": true })
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
-            false,
-        );
-
-        // 1. Open creates a new incident with customFields.huntressReportId = "1234"
-        let open_args = json!({
-            "what-happened": "created",
-            "outside-id": "1234",
-            "outside-id-field": "huntressReportId",
-            "title": "CRITICAL - Malware on LAPTOP",
-            "description": "See Huntress report",
-            "severity": "most severe",
-            "show-on-status-pages": false
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        let opened = run_from_another_tool(
-            FromAnotherToolKind::Incident,
-            &open_args,
-            &mut harness.context(),
-        )
-        .await?;
-        assert_eq!(opened.execute_port, "opened");
-        assert_eq!(
-            opened.return_values["record"]["customFields"]["huntressReportId"],
-            "1234"
-        );
-        assert_eq!(
-            opened.return_values["record"]["incidentSeverityId"],
-            json!({ "_type": "ObjectID", "value": "sev-1" })
-        );
-        assert_eq!(
-            opened.return_values["record"]["isVisibleOnStatusPage"],
-            json!(false)
-        );
-
-        // 2. Same outside-id opened again -> unchanged, no duplicate incident
-        let dup = run_from_another_tool(
-            FromAnotherToolKind::Incident,
-            &open_args,
-            &mut harness.context(),
-        )
-        .await?;
-        assert_eq!(dup.execute_port, "unchanged");
-
-        // 3. comment-added -> adds IncidentInternalNote and takes updated port
-        let note_args = json!({
-            "what-happened": "comment-added",
-            "outside-id": "1234",
-            "outside-id-field": "huntressReportId",
-            "note": "Host isolated by SOC"
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        let noted = run_from_another_tool(
-            FromAnotherToolKind::Incident,
-            &note_args,
-            &mut harness.context(),
-        )
-        .await?;
-        assert_eq!(noted.execute_port, "updated");
-
-        // 4. closed -> resolves incident via IncidentStateTimeline
-        let close_args = json!({
-            "what-happened": "closed",
-            "outside-id": "1234",
-            "outside-id-field": "huntressReportId",
-            "reason": "Closed in Huntress"
-        })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-        let closed = run_from_another_tool(
-            FromAnotherToolKind::Incident,
-            &close_args,
-            &mut harness.context(),
-        )
-        .await?;
-        assert_eq!(closed.execute_port, "updated");
-        assert_eq!(
-            closed.return_values["record"]["currentIncidentStateId"],
-            json!({ "_type": "ObjectID", "value": "st-resolved" })
-        );
-
-        // 5. Closing again -> unchanged (already resolved)
-        let closed_again = run_from_another_tool(
-            FromAnotherToolKind::Incident,
-            &close_args,
-            &mut harness.context(),
-        )
-        .await?;
-        assert_eq!(closed_again.execute_port, "unchanged");
-        Ok(())
-    }
-}
+mod tests;
