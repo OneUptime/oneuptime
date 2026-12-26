@@ -5,12 +5,18 @@
 //! `write<Resource>CreatedFeed` and `write<Resource>UpdatedFeed` wrote, in their words, colours
 //! and event types, crediting whoever made the write.
 
+use chrono::{DateTime, Utc};
+use ou_db_pg::testing::{owed_notices, Outage};
+use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
 };
+use ou_jobs::PgJobQueue;
+use ou_model_hooks::owed_lines::RECORD_LINE_OWED_JOB;
+use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::resource_feeds::RESOURCE_FEEDS;
-use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -678,5 +684,76 @@ async fn a_database_nobody_adds_says_what_found_it() -> TestResult {
             user_id: None,
         }]
     );
+    Ok(())
+}
+
+/// #19147: what an edit changed of a resource is told once in its feed and dated at the edit, also
+/// where the feed could not be written right after it. The line of a resource that is gone is not.
+#[tokio::test]
+async fn an_edit_whose_lines_could_not_be_written_is_told_later() -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let service = service(&pool)?;
+    let host = resource_data("Host", "web-1", &row(json!({"hostIdentifier": "web-1"})))?;
+    let host = add(&service, "Host", host, &bo()).await?;
+    let told = lines(&pool, "Host", &host).await?.len();
+
+    let outage = Outage::of_writes(&pool, &["HostFeed"]).await?;
+    let saved = json!({"name": "web-2", "isArchived": true});
+    change(&service, "Host", &host, saved, &bo()).await?;
+    let changed_by = Utc::now();
+    outage.end(&pool).await?;
+    assert_eq!(lines(&pool, "Host", &host).await?.len(), told);
+    let owed = owed_notices(&pool, RECORD_LINE_OWED_JOB).await?;
+    assert_eq!(owed.len(), 2, "{owed:?}");
+
+    // A server that stopped before it was done with a job leaves it to another.
+    let feeds = RecordFeeds::new(
+        DashboardUrl::default(),
+        Arc::new(NotPortedWorkspaceMessaging),
+    );
+    for told in owed.iter().chain(&owed) {
+        feeds.write_owed_line(&service, told).await?;
+    }
+    let found = lines(&pool, "Host", &host).await?;
+    let link = format!("[Host web-2]({DASHBOARD}/{PROJECT}/host/{host})");
+    let by_bo = |event_type: &str, markdown: String, more: Option<&str>, color: &str| Line {
+        event_type: event_type.to_string(),
+        markdown,
+        more: more.map(str::to_string),
+        color: color.to_string(),
+        user_id: Some(BO.to_string()),
+    };
+    let archived = format!("🗄️ {link} was archived.");
+    let updated = format!("📝 {link} was updated.");
+    let fields = Some("**Updated fields**: `name`");
+    assert_eq!(
+        found[told..],
+        [
+            by_bo("HostArchived", archived, None, YELLOW),
+            by_bo("HostUpdated", updated, fields, GRAY),
+        ]
+    );
+    let last: DateTime<Utc> = sqlx::query_scalar(r#"SELECT MAX("postedAt") FROM "HostFeed""#)
+        .fetch_one(&pool)
+        .await?;
+    assert!(last < changed_by, "{last}, before {changed_by}");
+
+    // Nothing is owed of an edit that was told of at once.
+    let saved = json!({"description": "The web tier"});
+    change(&service, "Host", &host, saved, &bo()).await?;
+    assert_eq!(lines(&pool, "Host", &host).await?.len(), found.len() + 1);
+    let still_owed = owed_notices(&pool, RECORD_LINE_OWED_JOB).await?;
+    assert_eq!(still_owed, owed);
+
+    execute(
+        &pool,
+        &format!(r#"DELETE FROM "Host" WHERE "_id" = '{host}'"#),
+    )
+    .await?;
+    feeds.write_owed_line(&service, &owed[0]).await?;
+    assert_eq!(lines(&pool, "Host", &host).await?, Vec::new());
     Ok(())
 }

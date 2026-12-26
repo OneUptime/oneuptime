@@ -9,6 +9,10 @@ use ou_model_hooks::runbook_run_steps::new_step_executions;
 // 2. Owner Rule Engine
 // ============================================================================
 
+/// Under what the follow-up job of a new record keeps, in the `miscDataProps` of its create, whom
+/// the owner rules add to it: a create that goes on after a stop tells the record's feed of them.
+const OWNERS_OF_RULES: &str = "ownersOfRules";
+
 pub(crate) struct OwnerRuleTableSpec {
     pub(crate) rule_table: &'static str,
     pub(crate) rule_fk: &'static str,
@@ -371,6 +375,24 @@ pub struct OwnerRulePlan {
 }
 
 impl OwnerRulePlan {
+    /// The teams that its rules name, or the people, each once.
+    fn named(&self, of_teams: bool) -> Vec<Uuid> {
+        let named = self.entries.iter().flat_map(|rule| {
+            if of_teams {
+                &rule.team_ids
+            } else {
+                &rule.user_ids
+            }
+        });
+        let mut each_once: Vec<Uuid> = Vec::new();
+        for &owner in named {
+            if !each_once.contains(&owner) {
+                each_once.push(owner);
+            }
+        }
+        each_once
+    }
+
     /// Where owners of the plan come from beside the rules' own lists, as the record's feed says
     /// it: only what brought one of the owners `added`.
     fn sources_of(&self, added: &OwnersAdded) -> OwnerSources {
@@ -595,7 +617,9 @@ pub async fn plan_owner_rules_for_subject(
 
 /// Evaluates all enabled `*OwnerRule` rules for `record_id` and adds matching owner users
 /// and teams through `service` (honoring `notifyOwners` and resource owner inheritance). The
-/// record's feed says which rules did, and whom they could not add.
+/// record's feed says which rules did, and whom they could not add. `misc` is what the create of
+/// the record carries beside it: where that goes on after a stop, the feed also names those whom
+/// the rules had added by then, unless it does already.
 ///
 /// # Errors
 ///
@@ -606,11 +630,30 @@ pub async fn apply_owner_rules(
     kind: RuleRecordKind,
     project_id: Uuid,
     record_id: Uuid,
+    misc: Option<&Map<String, Value>>,
 ) -> Result<usize, DomainError> {
-    let rules = RuleApplication::on_create();
     let record = (project_id, record_id);
+    let rules = RuleApplication {
+        create: misc.and_then(|misc| applying_create(kind, record, misc)),
+        ..RuleApplication::on_create()
+    };
     let outcome = apply_chosen_owner_rules(pool, service, kind, record, &rules).await?;
     owners_gained(&outcome)
+}
+
+/// The create, which carries `misc`, of the new record `record_id` of `project_id`.
+fn applying_create(
+    kind: RuleRecordKind,
+    (project_id, record_id): (Uuid, Uuid),
+    misc: &Map<String, Value>,
+) -> Option<ApplyingCreate> {
+    let event_type = WorkspaceEventType::from_table(kind.record_table())?;
+    let begun = misc.get(OWNERS_OF_RULES);
+    let begun = begun.and_then(|ids| serde_json::from_value(ids.clone()).ok());
+    Some(ApplyingCreate {
+        record: WorkspaceRecord::new(project_id.to_string(), event_type, record_id.to_string()),
+        owners_begun: begun.unwrap_or_default(),
+    })
 }
 
 /// How many owners the record gained, or the error that says that another try may add more.
@@ -702,10 +745,56 @@ pub(crate) async fn apply_chosen_owner_rules(
             skipped.join(", ")
         );
     }
+    if let Some(create) = &chosen.create {
+        let begun = create.owners_begun.as_slice();
+        add_those_not_told_of(pool, kind, (record_id, begun), &plan, &mut owners).await?;
+    }
     let names = plan.entries.iter().map(|rule| rule.rule_name.clone());
     let ran = RulesThatRan::new(kind, record, chosen.occasion, names.collect());
     tell_owners_added(service, &ran, &owners, &plan.sources_of(&owners)).await;
     Ok(outcome)
+}
+
+/// Puts down in `owners`, beside those whom this run of the rules added, whom an earlier one had
+/// `begun` to add: those who own the record by now, and of whom its feed does not tell yet.
+async fn add_those_not_told_of(
+    pool: &PgPool,
+    kind: RuleRecordKind,
+    (record_id, begun): (Uuid, &[Uuid]),
+    plan: &OwnerRulePlan,
+    owners: &mut OwnersAdded,
+) -> Result<(), DomainError> {
+    if begun.is_empty() {
+        return Ok(());
+    }
+    let spec = OwnerRuleTableSpec::for_kind(kind);
+    let record_fk = spec.record_fk;
+    let feed = feed_of(kind).feed();
+    let (feed_table, event_type) = (feed.table, feed.event_type_column);
+    let feed_record = feed.record_column;
+    let people = ("userId", spec.record_owner_user_table, &mut owners.user_ids);
+    let teams = ("teamId", spec.record_owner_team_table, &mut owners.team_ids);
+    for (column, owner_table, added) in [people, teams] {
+        let not_told_of: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT owner."{column}" FROM "{owner_table}" owner
+               WHERE owner."{record_fk}" = $1 AND owner."{column}" = ANY($2)
+                 AND owner."deletedAt" IS NULL AND owner."createdByUserId" IS NULL
+                 AND NOT EXISTS (
+                     SELECT 1 FROM "{feed_table}" line
+                     WHERE line."{feed_record}" = $1 AND line."{event_type}" = $3
+                       AND line."createdAt" > owner."createdAt")"#
+        )))
+        .bind(record_id)
+        .bind(begun)
+        .bind(OWNER_RULE_EXECUTED)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| pg_failed(owner_table, error))?;
+        let mut named = plan.named(column == "teamId");
+        named.retain(|owner| not_told_of.contains(owner) || added.contains(&owner.to_string()));
+        *added = named.iter().map(ToString::to_string).collect();
+    }
+    Ok(())
 }
 
 /// Adds the teams of `plan`, or its people, that the record has not yet, and puts down in
@@ -739,19 +828,7 @@ async fn add_owners_of_plan(
         )
     };
     let record_fk = spec.record_fk;
-    let named = plan.entries.iter().flat_map(|rule| {
-        if of_teams {
-            &rule.team_ids
-        } else {
-            &rule.user_ids
-        }
-    });
-    let mut left: Vec<Uuid> = Vec::new();
-    for &owner in named {
-        if !left.contains(&owner) {
-            left.push(owner);
-        }
-    }
+    let mut left = plan.named(of_teams);
     if left.is_empty() {
         return Ok(Vec::new());
     }
@@ -773,6 +850,13 @@ async fn add_owners_of_plan(
         .await
         .map_err(|e| pg_failed(owner_table, e))?;
 
+    if let Some(create) = &chosen.create {
+        let is_added = |owner: &&Uuid| of_project.contains(owner);
+        let added: Vec<Uuid> = left.iter().filter(is_added).copied().collect();
+        if !added.is_empty() {
+            keep_ids(pool, &create.record, OWNERS_OF_RULES, &added).await;
+        }
+    }
     let written_as = chosen
         .written_as
         .clone()

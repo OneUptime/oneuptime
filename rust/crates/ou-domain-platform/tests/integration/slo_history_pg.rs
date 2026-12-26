@@ -3,6 +3,7 @@
 //! nobody for an API key. And what no update takes from an SLO (#19596).
 
 use crate::common::TestResult;
+use chrono::{DateTime, Utc};
 use ou_db_pg::{
     DbError, InteractionProps, ListChange, ListChanges, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
@@ -16,6 +17,7 @@ use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 const SLO: &str = "ServiceLevelObjective";
@@ -453,16 +455,38 @@ async fn only_what_a_write_changed_is_told() -> TestResult {
     team.change((SLO, shop), measured, &root).await?;
     team.nothing_new(shop, of_shop).await?;
 
-    // A feed that cannot be written fails no write.
+    // A feed that cannot be written fails no write, and has its line once it can be (#19147).
     sqlx::query(r#"ALTER TABLE "ServiceLevelObjectiveFeed" RENAME TO "FeedThatIsAway""#)
         .execute(&team.pool)
         .await?;
     team.change((SLO, shop), json!({ "isEnabled": false }), &ada)
         .await?;
+    let written_by = Utc::now();
     sqlx::query(r#"ALTER TABLE "FeedThatIsAway" RENAME TO "ServiceLevelObjectiveFeed""#)
         .execute(&team.pool)
         .await?;
-    team.nothing_new(shop, of_shop).await?;
+    let mut news = Vec::new();
+    for _ in 0..200 {
+        news = team.news(shop, &mut of_shop).await?;
+        if !news.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let told: Vec<(&str, &str)> = (news.iter())
+        .map(|(event, said, ..)| (event.as_str(), said.as_str()))
+        .collect();
+    let said = format!("⏸️ {named} was disabled.");
+    assert_eq!(told, [("ServiceLevelObjectiveDisabled", said.as_str())]);
+    let posted_at: DateTime<Utc> = sqlx::query_scalar(
+        r#"SELECT "postedAt" FROM "ServiceLevelObjectiveFeed"
+           WHERE "serviceLevelObjectiveId" = $1 AND "feedInfoInMarkdown" = $2"#,
+    )
+    .bind(shop)
+    .bind(&said)
+    .fetch_one(&team.pool)
+    .await?;
+    assert!(posted_at < written_by, "{posted_at}, before {written_by}");
     Ok(())
 }
 

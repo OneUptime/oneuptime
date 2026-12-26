@@ -982,6 +982,7 @@ async fn wave12_reject_write_hook_jobs_reminders_monitor_pause_and_feeds_pg() ->
         RuleRecordKind::Incident,
         s.project_id,
         inc_ids[1],
+        None,
     )
     .await;
 

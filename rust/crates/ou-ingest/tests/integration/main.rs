@@ -1,5 +1,9 @@
 //! Consolidated integration tests for `ou-ingest` (#15509).
 
+// The future of a delivery holds everything that follows a new resource, deeper than rustc looks
+// unasked.
+#![recursion_limit = "256"]
+
 #[allow(dead_code)]
 #[path = "../logged/mod.rs"]
 mod logged;

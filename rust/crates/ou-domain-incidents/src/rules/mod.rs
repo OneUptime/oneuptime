@@ -36,7 +36,8 @@ use crate::grouping::EpisodeGroupingKey;
 pub(super) use crate::pg::pg_failed;
 use crate::record_locks::{LockName, LockTimes, RecordLock};
 use crate::rule_entries::{
-    tell_labels_added, tell_owners_added, OwnerSources, RuleOccasion, RulesThatRan,
+    feed_of, tell_labels_added, tell_owners_added, OwnerSources, RuleOccasion, RulesThatRan,
+    OWNER_RULE_EXECUTED,
 };
 use crate::sla::{
     IncidentSlaEngine, IncidentSlaRecord, IncidentSlaRuleRecord, IncidentSlaStart,
@@ -47,7 +48,9 @@ use crate::state::{
     StateTimelineRecordKind, StateTimelineRow,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgService, RecordChange};
+use ou_model_hooks::record_follow_up::keep_ids;
 use ou_model_hooks::resource_rules::{OwnerNotAdded, OwnersAdded};
 use ou_model_hooks::rule_evaluation::RuleEvaluation;
 use ou_wire::LIMIT_MAX;
@@ -96,6 +99,18 @@ pub struct RuleApplication {
     pub written_as: Option<InteractionProps>,
     /// What has the rules run.
     pub(crate) occasion: RuleOccasion,
+    /// The create that applies them to its new record; none for a record that is there already.
+    pub(crate) create: Option<ApplyingCreate>,
+}
+
+/// The create of a new record that applies its project's rules.
+#[derive(Debug, Clone)]
+pub(crate) struct ApplyingCreate {
+    /// The record. Its follow-up job goes on with the create should the server stop.
+    pub(crate) record: WorkspaceRecord,
+    /// Whom the owner rules were adding when the create was stopped, or a step of it failed. The
+    /// record's feed may not tell of them yet.
+    pub(crate) owners_begun: Vec<Uuid>,
 }
 
 impl RuleApplication {

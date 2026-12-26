@@ -81,6 +81,7 @@ pub mod openstack_notice_deliveries;
 pub mod openstack_scoped_rules;
 pub mod owed_lines;
 pub mod owner_feeds;
+pub mod owner_lines;
 pub mod owner_picks;
 pub mod packet_capture;
 pub mod private_user_invitations;
@@ -432,14 +433,8 @@ fn telemetry_and_resource_default_hooks(
         (
             "Monitor",
             Arc::new(
-                resource_defaults::MonitorHooks::new(
-                    deps.postgres.clone(),
-                    record_entries::RecordFeeds::new(
-                        deps.dashboard_url.clone(),
-                        Arc::new(deps.workspace_messaging.clone()),
-                    ),
-                )
-                .with_cache(deps.cache.clone()),
+                resource_defaults::MonitorHooks::new(deps.postgres.clone(), deps.record_feeds())
+                    .with_cache(deps.cache.clone()),
             ),
         ),
         (

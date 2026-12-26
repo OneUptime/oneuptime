@@ -11,7 +11,7 @@ use ou_model_hooks::resource_rules::{executed_line, label_names, owner_outcome, 
 use sqlx::PgPool;
 use uuid::Uuid;
 
-const OWNER_RULE_EXECUTED: &str = "OwnerRuleExecuted";
+pub(crate) const OWNER_RULE_EXECUTED: &str = "OwnerRuleExecuted";
 
 /// Where a kind's feed is.
 pub(crate) const fn feed_of(kind: RuleRecordKind) -> FeedRecordKind {

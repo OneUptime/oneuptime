@@ -26,6 +26,7 @@ use sqlx::PgPool;
 use std::borrow::Cow;
 use std::time::Duration;
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 
 /// The job's name.
 pub const RECORD_CREATED_FOLLOW_UP_JOB: &str = "RecordCreatedFollowUp";
@@ -240,6 +241,42 @@ pub async fn keep_misc_data(pool: &PgPool, record: &WorkspaceRecord, misc: &Map<
             record_id = %record.id,
             %error,
             "what is known of a new record by now could not be kept in its follow-up job"
+        );
+    }
+}
+
+/// Adds `ids` to the list `name` in the `miscDataProps` that a new record's job keeps for its
+/// create, so that the job goes on from there. One that has let go of the create stays as it is.
+pub async fn keep_ids(pool: &PgPool, record: &WorkspaceRecord, name: &str, ids: &[Uuid]) {
+    let Some(key) = record_created_follow_up_key(record) else {
+        return;
+    };
+    let kept = sqlx::query(
+        r#"UPDATE "ou_jobs"
+           SET "payload" = jsonb_set(
+                   "payload",
+                   ARRAY['data', 'create', 'miscDataProps', $3::text],
+                   COALESCE(
+                       "payload" #> ARRAY['data', 'create', 'miscDataProps', $3::text],
+                       '[]'::jsonb
+                   ) || $4::jsonb
+               ),
+               "updated_at" = NOW()
+           WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" IN ('queued', 'running')
+             AND "payload" #> '{data,create}' IS NOT NULL"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(&key)
+    .bind(name)
+    .bind(json!(ids))
+    .execute(pool)
+    .await;
+    if let Err(error) = kept {
+        tracing::warn!(
+            record_id = %record.id,
+            name,
+            %error,
+            "what a new record's create is about to do could not be kept in its follow-up job"
         );
     }
 }
