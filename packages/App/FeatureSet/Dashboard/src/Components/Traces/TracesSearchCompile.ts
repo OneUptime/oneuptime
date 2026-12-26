@@ -294,6 +294,11 @@ export interface TraceAttributeSources {
   legacyContainsChips: Record<string, string>;
   /** The host page's read-only resource scope. Plain literals. */
   scope: Record<string, string>;
+  /**
+   * What else the page is scoped by, in a form that only the span list reads
+   * (SpanQueryScope's `attributesPassthrough`).
+   */
+  listOnlyScope?: JSONObject | undefined;
 }
 
 export interface TraceAttributeFilters {
@@ -331,10 +336,10 @@ type CompileTraceAttributeFiltersFunction = (
  *
  * One function, two renderings of the same conditions: the chart and the
  * list cannot disagree about a filter the user can see applied.
- * Every filter on an attribute applies: the chips, the values left out, what
- * is typed and the legacy contains chips are joined, so a range is a range
- * also when one half of it is a chip. Only the host page's read-only scope
- * owns its keys outright.
+ * Every filter on an attribute applies: the host page's read-only scope, the
+ * chips, the values left out, what is typed and the legacy contains chips are
+ * joined, so a range is a range also when one half of it is a chip, and a
+ * filter on the page's own attribute narrows the page and never leaves it.
  */
 export const compileTraceAttributeFilters: CompileTraceAttributeFiltersFunction =
   (sources: TraceAttributeSources): TraceAttributeFilters => {
@@ -355,6 +360,10 @@ export const compileTraceAttributeFilters: CompileTraceAttributeFiltersFunction 
         conditions.set(key, joined);
       }
     };
+
+    for (const [key, value] of Object.entries(sources.scope)) {
+      add(key, value);
+    }
 
     for (const [key, values] of Object.entries(sources.chipValues)) {
       add(key, compileAttributeChipValues(values));
@@ -380,12 +389,7 @@ export const compileTraceAttributeFilters: CompileTraceAttributeFiltersFunction 
     }
 
     for (const [key, value] of Object.entries(sources.legacyContainsChips)) {
-      /*
-       * The read-only scope owns its keys outright: ANDing a user's contains
-       * filter onto a pinned resource scope would narrow the page below what
-       * the page is for.
-       */
-      if (value.length === 0 || sources.scope[key] !== undefined) {
+      if (value.length === 0) {
         continue;
       }
 
@@ -397,13 +401,44 @@ export const compileTraceAttributeFilters: CompileTraceAttributeFiltersFunction 
       payloadAttributeSearches[key] = value;
     }
 
-    for (const [key, value] of Object.entries(sources.scope)) {
-      queryAttributes[key] = value;
-      payloadAttributes[key] = value;
+    for (const [key, value] of Object.entries(sources.listOnlyScope || {})) {
+      queryAttributes[key] =
+        queryAttributes[key] === undefined
+          ? value
+          : joinAttributeConditions(
+              asOneCondition(value),
+              queryAttributes[key] as
+                | SearchQueryValue
+                | Array<SearchQueryValue>,
+            );
     }
 
     return { queryAttributes, payloadAttributes, payloadAttributeSearches };
   };
+
+/*
+ * A stored scope's value as a condition that others can be joined with: a
+ * list that holds a plain value is "any of these" and not one condition each.
+ */
+const asOneCondition: (
+  value: unknown,
+) => SearchQueryValue | Array<SearchQueryValue> | undefined = (
+  value: unknown,
+): SearchQueryValue | Array<SearchQueryValue> | undefined => {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+
+  const isAnyOf: boolean =
+    Array.isArray(value) &&
+    value.some((entry: unknown): boolean => {
+      return typeof entry !== "object";
+    });
+
+  return isAnyOf
+    ? new Includes(value as Array<string>)
+    : (value as SearchQueryValue | Array<SearchQueryValue>);
+};
 
 /*
  * An attribute chip's values left out, read as the grammar reads them: the

@@ -10,7 +10,12 @@ import Log from "Common/Models/AnalyticsModels/Log";
 import RangeStartAndEndDateTime, {
   RangeStartAndEndDateTimeUtil,
 } from "Common/Types/Time/RangeStartAndEndDateTime";
-import { compileAttributeChipValues } from "Common/Types/Telemetry/TelemetrySearchQuery";
+import { readOwnValue } from "Common/Utils/LookupTable";
+import {
+  SearchQueryValue,
+  compileAttributeChipValues,
+  joinAttributeConditions,
+} from "Common/Types/Telemetry/TelemetrySearchQuery";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import NotContains from "Common/Types/BaseDatabase/NotContains";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
@@ -220,7 +225,8 @@ export function buildLogsAggregateScope(
    * filter the user could see applied.
    *
    * Chip values are compiled with the shared search grammar, exactly as the
-   * list query compiles them, so `a*` is a prefix match in both.
+   * list query compiles them, so `a*` is a prefix match in both. A chip on an
+   * attribute the page is scoped by applies beside the page's value.
    */
   const attributeFilters: JSONObject = {
     ...((params.attributes || {}) as unknown as JSONObject),
@@ -231,14 +237,21 @@ export function buildLogsAggregateScope(
       continue;
     }
 
-    const compiled: unknown = compileAttributeChipValues(Array.from(values));
+    const attributeKey: string = facetKey.substring(
+      ATTRIBUTE_FACET_PREFIX.length,
+    );
+    const joined: unknown = joinAttributeConditions(
+      readOwnValue(params.attributes, attributeKey) as
+        | SearchQueryValue
+        | undefined,
+      compileAttributeChipValues(Array.from(values)),
+    );
 
-    if (compiled === undefined) {
+    if (joined === undefined) {
       continue;
     }
 
-    attributeFilters[facetKey.substring(ATTRIBUTE_FACET_PREFIX.length)] =
-      compiled as unknown as JSONObject;
+    attributeFilters[attributeKey] = joined as unknown as JSONObject;
   }
 
   if (Object.keys(attributeFilters).length > 0) {
@@ -383,8 +396,9 @@ type ApplyTypedLogFilterToRequestFunction = (
  * while the chart kept counting every row the page pinned. The list query is
  * the one statement of what the user is looking at, so the fields it carries
  * REPLACE the request's (a typed `service:` is a drill-down, exactly as it
- * is for the list) and its attributes merge over the base + chip map, typed
- * keys winning. Operator objects pass through untouched: they serialize to
+ * is for the list). So do its attributes, which hold the conditions of the
+ * page and of the chips already (preserveBaseAttributesInTypedFilter).
+ * Operator objects pass through untouched: they serialize to
  * the same `{_type, value}` wire shape the base attributes already use, and
  * several conditions on one attribute (`@k:>=500 @k:<=599`) to a list of
  * them, which the endpoints AND as the list does. A filter of a column that
@@ -571,15 +585,15 @@ type PreserveBaseAttributesInTypedFilterFunction = (
 ) => Query<Log>;
 
 /**
- * Keep the page's pinned attributes under whatever the search bar typed.
+ * Keep the page's pinned attributes beside whatever the search bar typed.
  *
  * The bar's submit spreads its parsed filter over the current query, and a
  * parsed `@attr:value` arrives as a fresh `attributes` object — so on a page
  * scoped by attribute alone (a Docker host, a pod, a serverless function)
  * one typed attribute search silently replaced the page's scope in the list
- * while the locked chip above it still claimed it. Typed keys still win over
- * a pinned key of the same name: that is the drill-down precedence chips
- * have always had.
+ * while the locked chip above it still claimed it. A filter typed on the
+ * page's own attribute applies beside the page's value, as two filters on
+ * one attribute do everywhere: it narrows the page and never leaves it.
  */
 export const preserveBaseAttributesInTypedFilter: PreserveBaseAttributesInTypedFilterFunction =
   (
@@ -590,15 +604,25 @@ export const preserveBaseAttributesInTypedFilter: PreserveBaseAttributesInTypedF
       return filter;
     }
 
-    const typedAttributes: Record<string, unknown> =
-      ((filter as unknown as Record<string, unknown>)["attributes"] as
+    const attributes: Record<string, unknown> = {
+      ...((filter as unknown as Record<string, unknown>)["attributes"] as
         | Record<string, unknown>
-        | undefined) || {};
+        | undefined),
+    };
 
-    return {
-      ...filter,
-      attributes: { ...baseAttributes, ...typedAttributes },
-    } as unknown as Query<Log>;
+    for (const [key, pinned] of Object.entries(baseAttributes)) {
+      const typed: unknown = attributes[key];
+
+      attributes[key] =
+        typed === undefined
+          ? pinned
+          : joinAttributeConditions(
+              pinned as SearchQueryValue,
+              typed as SearchQueryValue | Array<SearchQueryValue>,
+            );
+    }
+
+    return { ...filter, attributes } as unknown as Query<Log>;
   };
 
 /*

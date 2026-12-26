@@ -6,6 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import EqualTo from "Common/Types/BaseDatabase/EqualTo";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import NotContains from "Common/Types/BaseDatabase/NotContains";
 import Search from "Common/Types/BaseDatabase/Search";
@@ -545,6 +546,22 @@ describe("buildLogsHistogramRequest - attribute chips reach the chart", () => {
     expect(attributes["typed"]).toBeInstanceOf(Wildcard);
   });
 
+  test("a chip on the page's own attribute applies beside the page's value", () => {
+    const request: JSONObject = build({
+      attributes: { "resource.host.name": "web-01" },
+      appliedFacetFilters: facets({
+        "attributes.resource.host.name": ["web-02"],
+      }),
+    });
+
+    expect(JSON.parse(JSON.stringify(request))["attributes"]).toEqual({
+      "resource.host.name": [
+        { _type: "EqualTo", value: "web-01" },
+        { _type: "EqualTo", value: "web-02" },
+      ],
+    });
+  });
+
   test("no attribute filters at all sends no attributes field", () => {
     expect(build()["attributes"]).toBeUndefined();
   });
@@ -741,7 +758,7 @@ describe("applyTypedLogFilterToRequest", () => {
  * it still claimed it.
  */
 describe("preserveBaseAttributesInTypedFilter", () => {
-  test("the page's pinned attributes are kept under the typed ones", () => {
+  test("the page's pinned attributes are kept beside the typed ones", () => {
     const typed: Query<Log> = {
       attributes: { "http.status_code": "500" },
       severityText: "Error",
@@ -765,7 +782,11 @@ describe("preserveBaseAttributesInTypedFilter", () => {
     });
   });
 
-  test("a typed key with the same name as a pinned one wins — the drill-down precedence chips have", () => {
+  test("a filter typed on the page's own attribute applies beside the page's value", () => {
+    /*
+     * It took the page's place: the Logs of web-01 listed those of web-02
+     * under the locked chip of web-01.
+     */
     const merged: Query<Log> = preserveBaseAttributesInTypedFilter(
       {
         attributes: { "resource.host.name": "web-02" },
@@ -773,8 +794,21 @@ describe("preserveBaseAttributesInTypedFilter", () => {
       { "resource.host.name": "web-01" },
     );
 
-    expect((merged as Record<string, unknown>)["attributes"]).toEqual({
-      "resource.host.name": "web-02",
+    expect((merged as Record<string, unknown>)["attributes"]).toStrictEqual({
+      "resource.host.name": [new EqualTo("web-01"), new EqualTo("web-02")],
+    });
+  });
+
+  test("the page's own value typed again is one condition", () => {
+    const merged: Query<Log> = preserveBaseAttributesInTypedFilter(
+      {
+        attributes: { "resource.host.name": "web-01" },
+      } as unknown as Query<Log>,
+      { "resource.host.name": "web-01" },
+    );
+
+    expect((merged as Record<string, unknown>)["attributes"]).toStrictEqual({
+      "resource.host.name": "web-01",
     });
   });
 
