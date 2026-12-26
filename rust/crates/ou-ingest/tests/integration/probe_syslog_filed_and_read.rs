@@ -471,6 +471,33 @@ async fn a_batch_whose_projects_scrub_rules_cannot_be_read_is_refused_for_the_pr
     Ok(())
 }
 
+/// Its filters, its pipelines and how long it keeps its logs are read before them too (#18869).
+#[tokio::test]
+async fn a_batch_whose_projects_settings_cannot_be_read_is_refused_for_the_probe_to_send_again(
+) -> TestResult {
+    let Some(site) = site().await? else {
+        return Ok(());
+    };
+    let project = site.project_id.to_string();
+    let line = heard(
+        SWITCH_ADDRESS,
+        "<38>Dec 19 08:00:00 core-sw-1 sshd: login ok",
+        "login ok",
+    );
+    site.pipelines.set_unreadable(&project, true);
+    let (status, answer) = site.forward(vec![line.clone()]).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answer["message"], PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE);
+    assert_eq!(answer["retryAfter"], "5");
+    assert!(site.buffer.rows_for_table("LogItemV3").is_empty());
+
+    site.pipelines.set_unreadable(&project, false);
+    let (status, _) = site.forward(vec![line]).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(site.buffer.rows_for_table("LogItemV3").len(), 1);
+    Ok(())
+}
+
 /// Issue #17828: a look-up that failed counted as an address that is no device, so what came in
 /// meanwhile was filed under none for good, and the probe was told that it had arrived.
 #[tokio::test]

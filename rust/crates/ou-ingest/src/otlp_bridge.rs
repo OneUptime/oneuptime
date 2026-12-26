@@ -36,6 +36,7 @@ use ou_telemetry::otlp_codec::{
 };
 use ou_telemetry::otlp_http::{
     IngestProcessError, OtlpIngestService, SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
+    SERVICE_UNRESOLVED_MESSAGE,
 };
 use ou_telemetry::pipelines::is_reserved_metric_name;
 use ou_telemetry::resource_entities::{attribute_texts, extract_resource_entity_keys};
@@ -295,11 +296,14 @@ fn map_ingest_process_error(err: IngestProcessError) -> Response {
             crate::wire::json_refusal(StatusCode::BAD_REQUEST, e.to_string())
         }
         IngestProcessError::TooLarge(e) => crate::wire::map_wire_codec_error(e.into()),
-        IngestProcessError::ScrubUnavailable(e) => json_error_with_retry_after(
-            StatusCode::SERVICE_UNAVAILABLE,
-            e.to_string(),
-            SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
-        ),
+        // Why is in the server's log.
+        IngestProcessError::ScrubUnavailable(_) | IngestProcessError::SettingsUnavailable(_) => {
+            json_error_with_retry_after(
+                StatusCode::SERVICE_UNAVAILABLE,
+                SERVICE_UNRESOLVED_MESSAGE,
+                SERVICE_UNAVAILABLE_RETRY_AFTER_SECS,
+            )
+        }
         IngestProcessError::Wal(e) => json_error_with_retry_after(
             StatusCode::SERVICE_UNAVAILABLE,
             e.to_string(),

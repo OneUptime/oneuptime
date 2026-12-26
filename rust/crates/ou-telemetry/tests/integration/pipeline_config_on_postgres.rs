@@ -1,8 +1,8 @@
 //! The projects' pipelines, drop filters, metric pipeline rules and LLM model
 //! prices on PostgreSQL, read as Node's services read them for a batch: rows
 //! as Node's schema holds them, the configuration ingest runs of them, what
-//! is kept and until when, a batch that goes without what cannot be read,
-//! and the OTLP routes running them.
+//! is kept and until when, a batch that waits for what cannot be read, and
+//! the OTLP routes running them.
 use crate::key_resources::requests;
 use crate::logged::Logged;
 use axum::body::Body;
@@ -10,7 +10,7 @@ use chrono::{NaiveDateTime, Utc};
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_ch::{IngestBuffer, WalConfig};
+use ou_db_ch::{IngestBuffer, WalConfig, WalRecord};
 use ou_telemetry::auth::{
     BudgetSignal, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
     TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
@@ -423,7 +423,7 @@ async fn log_pipelines_are_read_with_their_processors_as_node_saved_them() -> Te
     let (provider, _) = provider_on(&db.pool, &ManualClock::new());
     let config = provider
         .get_project_config(project, BudgetSignal::Logs)
-        .await;
+        .await?;
     let read: Vec<(&str, &str)> = config
         .log_pipelines
         .iter()
@@ -629,7 +629,7 @@ async fn traces_get_their_pipelines_drop_filters_and_model_prices() -> TestResul
     assert!(format!("{provider:?}").starts_with("PgPipelineConfigProvider"));
     let config = provider
         .get_project_config(project, BudgetSignal::Traces)
-        .await;
+        .await?;
     assert_eq!(config.trace_pipelines.len(), 1);
     assert_eq!(
         config.trace_pipelines[0].processors,
@@ -733,7 +733,7 @@ async fn traces_get_their_pipelines_drop_filters_and_model_prices() -> TestResul
 
     // The rest of the signals carry none of it.
     for signal in [BudgetSignal::Profiles, BudgetSignal::SecurityEvents] {
-        let none = provider.get_project_config(project, signal).await;
+        let none = provider.get_project_config(project, signal).await?;
         assert!(none.trace_pipelines.is_empty() && none.llm_price_overrides.is_empty());
     }
     Ok(())
@@ -771,13 +771,13 @@ async fn openstacks_own_drop_filters_keep_the_lines_security_events_reads() -> T
     let (provider, versions) = provider_on(&db.pool, &clock);
     let config = provider
         .get_project_config(project, BudgetSignal::Logs)
-        .await;
+        .await?;
     assert_eq!(config.log_drop_filters.len(), 1);
     assert!(!config.security_events_reads_logs);
     assert!(
         provider
             .get_project_config(&other, BudgetSignal::Logs)
-            .await
+            .await?
             .security_events_reads_logs
     );
 
@@ -787,22 +787,23 @@ async fn openstacks_own_drop_filters_keep_the_lines_security_events_reads() -> T
     security_log_source(&db.pool, project, true, false).await?;
     let kept = provider
         .get_project_config(project, BudgetSignal::Logs)
-        .await;
+        .await?;
     assert!(!kept.security_events_reads_logs);
     versions
         .changed(TelemetryConfigKind::LogDropFilters, &[project.to_string()])
         .await;
     let kept = provider
         .get_project_config(project, BudgetSignal::Logs)
-        .await;
+        .await?;
     assert!(!kept.security_events_reads_logs);
     clock.advance(Duration::from_secs(61));
     let read = provider
         .get_project_config(project, BudgetSignal::Logs)
-        .await;
+        .await?;
     assert!(read.security_events_reads_logs);
 
-    // A source that cannot be read is taken as none, ten seconds long.
+    // While its sources cannot be read, nothing goes by filters that may drop what Security
+    // Events reads.
     let third = add_project(&db.pool).await?;
     drop_filter(
         &db.pool,
@@ -829,16 +830,28 @@ async fn openstacks_own_drop_filters_keep_the_lines_security_events_reads() -> T
         .execute(&db.pool)
         .await?;
     let (logged, _guard) = Logged::start();
-    let config = provider
+    let held_back = provider
         .get_project_config(&third, BudgetSignal::Logs)
         .await;
-    assert_eq!(config.log_drop_filters.len(), 1);
-    assert!(!config.security_events_reads_logs);
-    let said = logged.with("SecurityEventsReadTelemetry");
+    assert_eq!(
+        held_back.err().map(|unreadable| unreadable.what),
+        Some("log drop filters")
+    );
+    let said = logged.with("this batch is not stored without them");
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].trim_start().starts_with(&format!(
-        "WARN ou_telemetry::pipeline_config: SecurityEventsReadTelemetry: could not read whether Security Events reads the logs of project {third}; its hashed addresses are not kept for Security Events for now. error="
-    )), "{}", said[0]);
+    assert!(
+        said[0].contains("error=whether Security Events reads them: "),
+        "{}",
+        said[0]
+    );
+    sqlx::query(r#"ALTER TABLE "SecurityLogSourceGone" RENAME TO "SecurityLogSource""#)
+        .execute(&db.pool)
+        .await?;
+    let read = provider
+        .get_project_config(&third, BudgetSignal::Logs)
+        .await?;
+    assert_eq!(read.log_drop_filters.len(), 1);
+    assert!(read.security_events_reads_logs);
     Ok(())
 }
 
@@ -998,7 +1011,7 @@ async fn metric_rules_are_read_as_node_saved_them() -> TestResult {
     let (provider, _) = provider_on(&db.pool, &ManualClock::new());
     let rules = provider
         .get_project_config(project, BudgetSignal::Metrics)
-        .await
+        .await?
         .metric_rules;
     let ids: Vec<&str> = rules.iter().take(3).map(|rule| rule.id.as_str()).collect();
     assert_eq!(ids, [filtered.as_str(), renamed.as_str(), sampled.as_str()]);
@@ -1112,7 +1125,7 @@ async fn configuration_is_kept_until_a_write_says_it_changed() -> TestResult {
         names(
             &provider
                 .get_project_config(project, BudgetSignal::Logs)
-                .await
+                .await?
         ),
         ["first"]
     );
@@ -1130,7 +1143,7 @@ async fn configuration_is_kept_until_a_write_says_it_changed() -> TestResult {
     clock.advance(Duration::from_secs(5 * 60));
     let kept = provider
         .get_project_config(project, BudgetSignal::Logs)
-        .await;
+        .await?;
     assert!(kept.log_pipelines[0].processors.is_empty());
 
     versions
@@ -1138,14 +1151,14 @@ async fn configuration_is_kept_until_a_write_says_it_changed() -> TestResult {
         .await;
     let read = provider
         .get_project_config(project, BudgetSignal::Logs)
-        .await;
+        .await?;
     assert_eq!(read.log_pipelines[0].processors, vec![remapper("a", "b")]);
 
     // A project with none is not read at all, until it has some.
     let other = add_project(&db.pool).await?;
     assert!(provider
         .get_project_config(&other, BudgetSignal::Logs)
-        .await
+        .await?
         .log_pipelines
         .is_empty());
     pipeline(
@@ -1165,7 +1178,7 @@ async fn configuration_is_kept_until_a_write_says_it_changed() -> TestResult {
         names(
             &provider
                 .get_project_config(&other, BudgetSignal::Logs)
-                .await
+                .await?
         ),
         ["theirs"]
     );
@@ -1173,63 +1186,118 @@ async fn configuration_is_kept_until_a_write_says_it_changed() -> TestResult {
     // No row's project is anything but an id.
     let none = provider
         .get_project_config("not-an-id", BudgetSignal::Logs)
-        .await;
+        .await?;
     assert!(none.log_pipelines.is_empty());
     Ok(())
 }
 
+/// PostgreSQL as a server meets it that waits only a moment for the tables that others hold.
+fn hurried(pool: &PgPool) -> PgPool {
+    let options = (*pool.connect_options()).clone();
+    PgPool::connect_lazy_with(options.options([("lock_timeout", "50ms")]))
+}
+
+/// What cannot be read is not an answer (#18869): nothing is stored without a project's filters,
+/// rules, pipelines and prices, or without the days it keeps its telemetry, before they were read.
 #[tokio::test]
-async fn a_batch_goes_without_what_cannot_be_read_and_says_so_once_a_minute() -> TestResult {
+async fn a_batch_is_held_back_for_what_cannot_be_read_and_never_was() -> TestResult {
     let Some(db) = db().await? else {
         return Ok(());
     };
     let project = db.project_id.clone();
     let clock = ManualClock::new();
-    let (provider, _) = provider_on(&db.pool, &clock);
-    db.pool.close().await;
-    let (logged, _guard) = Logged::start();
-
-    for signal in [
-        BudgetSignal::Logs,
-        BudgetSignal::Traces,
-        BudgetSignal::Metrics,
-        BudgetSignal::Logs,
-    ] {
-        let config = provider.get_project_config(&project, signal).await;
-        assert!(config.log_pipelines.is_empty() && config.trace_drop_filters.is_empty());
-    }
-    let mut said: Vec<String> = logged
-        .with("this batch is ingested without them")
-        .iter()
-        .map(|line| line.trim_start().to_string())
-        .collect();
-    said.sort();
-    let mut expected: Vec<String> = [
+    let (provider, _) = provider_on(&hurried(&db.pool), &clock);
+    let signals = [
+        (BudgetSignal::Logs, "OTLP logs"),
+        (BudgetSignal::Traces, "OTLP traces"),
+        (BudgetSignal::Metrics, "OTLP metrics"),
+        (BudgetSignal::Profiles, "OTLP profiles"),
+        (BudgetSignal::SecurityEvents, "Security events"),
+    ];
+    let of_kinds = [
         ("OTLP logs", "log drop filters"),
         ("OTLP logs", "log pipelines"),
         ("OTLP metrics", "metric pipeline rules"),
         ("OTLP traces", "LLM model prices"),
         ("OTLP traces", "trace drop filters"),
         ("OTLP traces", "trace pipelines"),
-    ]
-    .iter()
-    .map(|(surface, what)| format!("ERROR ou_telemetry::telemetry_config: {surface}: could not load the {what} of project {project}; this batch is ingested without them error="))
-    .collect();
-    expected.sort();
-    assert_eq!(said.len(), expected.len(), "{said:?}");
-    for (line, expected) in said.iter().zip(&expected) {
-        assert!(line.starts_with(expected.as_str()), "{line}");
+    ];
+    let of_projects = signals.map(|(_, surface)| (surface, "retention settings"));
+    for (tables, missing) in [
+        (r#""Project""#, &of_projects[..]),
+        (
+            r#""LogPipeline", "LogDropFilter", "TracePipeline", "TraceDropFilter", "MetricPipelineRule", "LlmModelPrice""#,
+            &of_kinds[..],
+        ),
+    ] {
+        let mut busy = db.pool.begin().await?;
+        let lock = format!("LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE");
+        sqlx::query(sqlx::AssertSqlSafe(lock))
+            .execute(&mut *busy)
+            .await?;
+        let (logged, _guard) = Logged::start();
+        for (signal, surface) in signals.iter().chain(&signals) {
+            let config = provider.get_project_config(&project, *signal).await;
+            let is_missing = missing.iter().any(|(of, _)| of == surface);
+            assert_eq!(config.is_err(), is_missing, "{surface}: {tables}");
+        }
+        // Said once a minute for each.
+        let mut said: Vec<String> = logged
+            .with("this batch is not stored without them")
+            .iter()
+            .map(|line| line.trim_start().to_string())
+            .collect();
+        said.sort();
+        let mut expected: Vec<String> = missing
+            .iter()
+            .map(|(surface, what)| format!("WARN ou_telemetry::telemetry_config: {surface}: the {what} of project {project} are not available; this batch is not stored without them, and is tried again error="))
+            .collect();
+        expected.sort();
+        assert_eq!(said.len(), expected.len(), "{said:?}");
+        for (line, expected) in said.iter().zip(&expected) {
+            assert!(line.starts_with(expected.as_str()), "{line}");
+        }
+        busy.rollback().await?;
+        // Which projects have some is asked again after ten seconds.
+        clock.advance(Duration::from_secs(11));
     }
+    for (signal, _) in signals {
+        provider.get_project_config(&project, signal).await?;
+    }
+    Ok(())
+}
 
-    clock.advance(Duration::from_secs(61));
-    provider
-        .get_project_config(&project, BudgetSignal::Logs)
-        .await;
-    let since = logged.with("since the last report");
-    assert_eq!(since.len(), 2, "{since:?}");
-    assert!(since.iter().any(|line| line.contains(
-        "this batch is ingested without them (1 more batches went without their log pipelines since the last report)"
-    )));
+/// The senders of all signals send again what came while their project's settings could not be
+/// read, and it is stored as the project says.
+#[tokio::test]
+async fn what_is_sent_waits_until_its_projects_settings_can_be_read() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    sqlx::query(r#"UPDATE "Project" SET "defaultTelemetryRetentionInDays" = 90"#)
+        .execute(&db.pool)
+        .await?;
+    let dir = tempfile::tempdir()?;
+    let (provider, _) = provider_on(&hurried(&db.pool), &ManualClock::new());
+    let (app, wal) = routes(&db, provider, dir.path())?;
+    let api = json!([{ "key": "service.name", "value": string("api") }]);
+
+    let mut busy = db.pool.begin().await?;
+    sqlx::query(r#"LOCK TABLE "Project" IN ACCESS EXCLUSIVE MODE"#)
+        .execute(&mut *busy)
+        .await?;
+    for (path, _, body) in requests(Some(&api)) {
+        let status = post(&app, path, body).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+    }
+    assert!(wal.wal().read_pending().await?.is_empty());
+
+    busy.rollback().await?;
+    for (path, _, body) in requests(Some(&api)) {
+        assert_eq!(post(&app, path, body).await?, StatusCode::OK, "{path}");
+    }
+    let written = wal.wal().read_pending().await?;
+    assert_eq!(days_kept(&written)?, of_all_signals(90));
     Ok(())
 }
 
@@ -1251,7 +1319,7 @@ async fn a_projects_rules_are_read_up_to_a_size() -> TestResult {
     let (provider, _) = provider_on(&db.pool, &ManualClock::new());
     let config = provider
         .get_project_config(project, BudgetSignal::Logs)
-        .await;
+        .await?;
     assert!(config.log_pipelines.is_empty());
     let said = logged.with("could not load the log pipelines");
     assert_eq!(said.len(), 1, "{said:?}");
@@ -1261,7 +1329,7 @@ async fn a_projects_rules_are_read_up_to_a_size() -> TestResult {
     );
     let config = provider
         .get_project_config(project, BudgetSignal::Traces)
-        .await;
+        .await?;
     assert_eq!(config.trace_pipelines[0].processors.len(), 1);
     Ok(())
 }
@@ -1303,7 +1371,7 @@ async fn a_project_with_as_many_processors_as_one_read_returns_is_read_pipeline_
     let (provider, _) = provider_on(&db.pool, &ManualClock::new());
     let config = provider
         .get_project_config(project, BudgetSignal::Logs)
-        .await;
+        .await?;
     let counts: Vec<usize> = config
         .log_pipelines
         .iter()
@@ -1383,6 +1451,31 @@ fn routes(
     Ok((build_otlp_http_router(service), wal))
 }
 
+/// For how many days from now the rows of `records` are kept, by their tables.
+fn days_kept(records: &[WalRecord]) -> Result<BTreeMap<&str, i64>, Box<dyn std::error::Error>> {
+    let mut kept = BTreeMap::new();
+    for record in records {
+        let row: Value = serde_json::from_slice(&record.payload)?;
+        let until = row["retentionDate"].as_str().unwrap_or_default();
+        let until = NaiveDateTime::parse_from_str(until, "%Y-%m-%d %H:%M:%S")?.and_utc();
+        let hours = (until - Utc::now()).num_hours() as f64;
+        kept.insert(record.table.as_str(), (hours / 24.0).round() as i64);
+    }
+    Ok(kept)
+}
+
+/// The tables that what [`requests`] send is stored in, each with `days`.
+fn of_all_signals(days: i64) -> BTreeMap<&'static str, i64> {
+    let tables = [
+        "ExceptionItemV3",
+        "LogItemV3",
+        "MetricItemV3",
+        "ProfileItemV3",
+        "SpanItemV3",
+    ];
+    tables.map(|table| (table, days)).into()
+}
+
 /// Every signal is kept for at most the days the installation allows, unless its project has an
 /// exception of its own, where 0 is no limit. A change holds five minutes later, on a server that
 /// goes on running, and while PostgreSQL does not answer (#17590).
@@ -1426,23 +1519,12 @@ async fn telemetry_is_kept_no_longer_than_the_installation_allows() -> TestResul
         for (path, _, body) in requests(Some(&api)) {
             assert_eq!(post(&app, path, body).await?, StatusCode::OK, "{path}");
         }
-        let mut kept = BTreeMap::new();
         let written = wal.wal().read_pending().await?;
-        for record in &written[seen..] {
-            let row: Value = serde_json::from_slice(&record.payload)?;
-            let until = row["retentionDate"].as_str().unwrap_or_default();
-            let until = NaiveDateTime::parse_from_str(until, "%Y-%m-%d %H:%M:%S")?.and_utc();
-            let hours = (until - Utc::now()).num_hours() as f64;
-            kept.insert(record.table.as_str(), (hours / 24.0).round() as i64);
-        }
-        let tables = [
-            "ExceptionItemV3",
-            "LogItemV3",
-            "MetricItemV3",
-            "ProfileItemV3",
-            "SpanItemV3",
-        ];
-        assert_eq!(kept, tables.map(|table| (table, days)).into(), "{setting}");
+        assert_eq!(
+            days_kept(&written[seen..])?,
+            of_all_signals(days),
+            "{setting}"
+        );
         seen = written.len();
     }
 
@@ -1450,7 +1532,7 @@ async fn telemetry_is_kept_no_longer_than_the_installation_allows() -> TestResul
     clock.advance(Duration::from_secs(5 * 60));
     let project = provider
         .get_project_config(&db.project_id, BudgetSignal::Logs)
-        .await;
+        .await?;
     assert_eq!(
         (project.retention_days, project.max_retention_days),
         (90, Some(30))
@@ -1626,7 +1708,7 @@ async fn a_grok_pattern_that_cannot_run_is_said_once_for_each_processor() -> Tes
     for _ in 0..3 {
         let config = provider
             .get_project_config(project, BudgetSignal::Logs)
-            .await;
+            .await?;
         let patterns: Vec<&str> = config.log_pipelines[0]
             .processors
             .iter()
@@ -1679,7 +1761,7 @@ async fn delimiters_that_do_not_validate_are_said_once_each_until_a_thousand_wer
     let (provider, _) = provider_on(&db.pool, &ManualClock::new());
     let config = provider
         .get_project_config(project, BudgetSignal::Logs)
-        .await;
+        .await?;
     assert!(config.log_pipelines[0].processors.is_empty());
     let said = logged.with("has delimiters that do not validate");
     // The first is said again once a thousand others were: all are forgotten.

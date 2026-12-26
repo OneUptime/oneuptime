@@ -172,7 +172,7 @@ impl PgScrubRuleStore {
                 Err(ScrubRulesUnreadableError {
                     project_id: project_id.to_string(),
                     signal: signal.name().to_string(),
-                    reason: err.0,
+                    reason: err.to_string(),
                 })
             }
         }

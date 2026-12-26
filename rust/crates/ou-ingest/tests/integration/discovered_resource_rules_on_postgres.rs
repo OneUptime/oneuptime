@@ -184,11 +184,11 @@ async fn a_clusters_costs_are_kept_as_long_as_the_cluster_keeps_telemetry() -> T
         metrics_days,
     };
     assert_eq!(
-        kubernetes_cost_retention(Some(&pool), PROJECT, &own, &project_config).await,
+        kubernetes_cost_retention(Some(&pool), PROJECT, &own, &project_config).await?,
         kept(9, 4)
     );
     assert_eq!(
-        kubernetes_cost_retention(Some(&pool), PROJECT, &plain, &project_config).await,
+        kubernetes_cost_retention(Some(&pool), PROJECT, &plain, &project_config).await?,
         kept(20, 30)
     );
     // Held to the project's maximum.
@@ -197,7 +197,7 @@ async fn a_clusters_costs_are_kept_as_long_as_the_cluster_keeps_telemetry() -> T
         ..project_config.clone()
     };
     assert_eq!(
-        kubernetes_cost_retention(Some(&pool), PROJECT, &plain, &capped).await,
+        kubernetes_cost_retention(Some(&pool), PROJECT, &plain, &capped).await?,
         kept(6, 6)
     );
     // A cluster of another project, or no database: the project's.
@@ -208,17 +208,17 @@ async fn a_clusters_costs_are_kept_as_long_as_the_cluster_keeps_telemetry() -> T
             &own,
             &project_config
         )
-        .await,
+        .await?,
         kept(20, 30)
     );
     assert_eq!(
-        kubernetes_cost_retention(None, PROJECT, &own, &project_config).await,
+        kubernetes_cost_retention(None, PROJECT, &own, &project_config).await?,
         kept(20, 30)
     );
     // Without the feature, the project's default alone.
     ou_telemetry::retention_edition::install(Some(std::sync::Arc::new(Lapsed)));
     assert_eq!(
-        kubernetes_cost_retention(Some(&pool), PROJECT, &own, &project_config).await,
+        kubernetes_cost_retention(Some(&pool), PROJECT, &own, &project_config).await?,
         kept(20, 20)
     );
     Ok(())
