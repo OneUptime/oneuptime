@@ -732,6 +732,63 @@ async fn the_form_names_whom_a_page_to_a_schedule_goes_to() -> TestResult {
     Ok(())
 }
 
+/// People outside the project may read a channel, so what it is told of a page gives nobody's
+/// address, and calls somebody who has not joined yet what their invitation does. So do the
+/// alert and its feed.
+#[tokio::test]
+async fn a_page_tells_a_channel_nobodys_address() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    // Neither Ada nor Bob has given a name, and Eve was invited as Evelyn.
+    for (sql, person) in [
+        (r#"UPDATE "User" SET "name" = '' WHERE "_id" = $1"#, ADA),
+        (r#"UPDATE "User" SET "name" = '' WHERE "_id" = $1"#, BOB),
+        (
+            r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "inviteeName")
+               SELECT 1, "projectId", "_id", $1, FALSE, 'Evelyn' FROM "Team" LIMIT 1"#,
+            EVE,
+        ),
+    ] {
+        sqlx::query(sql).bind(person).execute(&w.pool).await?;
+    }
+    let policy = w.policy("Primary", &[(&[BOB, EVE], 5)]).await?;
+
+    // Ada pages Bob, and then a policy that would page him too.
+    chat.command("U0ADA", OPS, "page <@U0BOB|bob> Checkout is slow")
+        .await?;
+    let alert = w.alert_called("Checkout is slow").await?;
+    w.wait_for_people(Kind::Alert, alert, 1).await?;
+    w.start_policy(Kind::Alert, alert, policy, &InteractionProps::root())
+        .await?;
+    w.settle().await;
+
+    let root_cause: String =
+        sqlx::query_scalar(r#"SELECT "rootCause" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(alert)
+            .fetch_one(&w.pool)
+            .await?;
+    assert_eq!(root_cause, "Created by **ada** from Slack to page people.");
+    let shown = until("what became of the policy", || async {
+        let shown = chat.slack.shown_in(OPS).join("\n\n");
+        Ok(shown.contains("Evelyn").then_some(shown))
+    })
+    .await?;
+    for line in [
+        "📟 ada is paging for Alert #1",
+        "bob: paged once · by email",
+        "bob: already paged by ada",
+        "Evelyn: not paged",
+    ] {
+        assert!(shown.contains(line), "{line}\nis not in\n{shown}");
+    }
+    let feed = w.feed(Kind::Alert, alert).await?.join("\n\n");
+    assert!(feed.contains("**ada**"), "{feed}");
+    for told in [shown, feed] {
+        assert!(!told.contains('@') && !told.contains("Eve Curie"), "{told}");
+    }
+    Ok(())
+}
+
 /// With somebody mentioned and a message the page goes out at once.
 #[tokio::test]
 async fn a_command_that_says_it_all_pages_at_once() -> TestResult {

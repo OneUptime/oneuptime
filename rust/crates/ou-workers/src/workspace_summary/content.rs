@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::feed::{names_in_lines, FEED_NOBODY_NAMED};
 use ou_model_hooks::told_to_others::ToldRecord;
 use ou_notifications::rules::{Condition, ConditionValue};
 use ou_notifications::workspace_bot_posts::PostBlock;
@@ -641,36 +642,32 @@ async fn timelines(
     let ids: Vec<Uuid> = records.iter().map(|r| r.id).collect();
     let sql = format!(
         r#"SELECT t."{record}" AS record_id, t."{state_column}" AS state_id,
-                  COALESCE(t."startsAt", t."createdAt") AS started_at,
-                  u."name" AS user_name, u."email" AS user_email
+                  COALESCE(t."startsAt", t."createdAt") AS started_at, t."createdByUserId"
            FROM "{timeline_table}" t
-           LEFT JOIN "User" u ON u."_id" = t."createdByUserId"
            WHERE t."projectId" = $1 AND t."{record}" = ANY($2) AND t."deletedAt" IS NULL
            ORDER BY started_at ASC, t."_id" ASC"#,
         record = tables.record_column
     );
-    for row in sqlx::query(sqlx::AssertSqlSafe(sql))
+    type StateEntryRow = (Uuid, Option<Uuid>, DateTime<Utc>, Option<Uuid>);
+    let entered: Vec<StateEntryRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
         .bind(&ids)
         .fetch_all(pool)
-        .await?
-    {
-        let record: Uuid = row.try_get("record_id")?;
-        let state_id: Option<Uuid> = row.try_get("state_id")?;
-        let at: DateTime<Utc> = row.try_get("started_at")?;
-        let name: Option<String> = row.try_get("user_name")?;
-        let email: Option<String> = row.try_get("user_email")?;
-        let who = name
-            .filter(|n| !n.is_empty())
-            .or(email.filter(|e| !e.is_empty()))
-            .unwrap_or_else(|| "System".to_string());
+        .await?;
+    let people: HashSet<Uuid> = entered.iter().filter_map(|(.., person)| *person).collect();
+    let people: Vec<Uuid> = people.into_iter().collect();
+    let names = names_in_lines(pool, project_id, &people).await?;
+    for (record, state_id, at, person) in entered {
+        let who = person.map_or("System", |person| {
+            names.get(&person).map_or(FEED_NOBODY_NAMED, String::as_str)
+        });
         let timeline = by_record.entry(record).or_default();
         if rules.is_acknowledged(state_id) && timeline.ack_at.is_none() {
-            timeline.ack_by = Some(who.clone());
+            timeline.ack_by = Some(who.to_string());
             timeline.ack_at = Some(at);
         }
         if rules.is_resolved(state_id) && timeline.resolved_at.is_none() {
-            timeline.resolved_by = Some(who);
+            timeline.resolved_by = Some(who.to_string());
             timeline.resolved_at = Some(at);
         }
     }

@@ -108,9 +108,14 @@ impl<'a> Request<'a> {
 
     /// Adds somebody from the incident's page, as the team does.
     pub(crate) async fn added_by_team(&self, body: &Value) -> TestResult<HttpResponse> {
+        self.team("people", body).await
+    }
+
+    /// What Dana, of the team, does with the request on the incident's page.
+    async fn team(&self, action: &str, body: &Value) -> TestResult<HttpResponse> {
         let project = self.server.project.id.to_string();
         let headers = user_headers(&self.server.user, &project);
-        let path = format!("/api/form-follow-up/Incident/{}/people", self.incident);
+        let path = format!("/api/form-follow-up/Incident/{}/{action}", self.incident);
         send_json(&self.server.router, Method::POST, &path, &headers, body).await
     }
 
@@ -279,5 +284,47 @@ async fn a_person_who_cannot_be_added_is_refused_in_the_words_the_page_knows() -
     refused(json!({ "email": "mia@acme.test" }), full).await?;
     assert_eq!(request.stored_people().await?.len(), 20);
     assert!(server.mailbox.take().is_empty());
+    Ok(())
+}
+
+/// Anybody may follow a request: they read a teammate's name, or that it was the team where the
+/// teammate gave none, on the request's page and in their emails, and never an address.
+#[tokio::test]
+async fn whoever_follows_a_request_reads_no_teammates_address() -> TestResult {
+    let server = ou_testkit::or_skip!(Server::start().await?);
+    let request = Request::send(&server, WayIn::Link).await?;
+    for (turn, (name, said)) in [("Dana", "Dana"), (" ", "The team")]
+        .into_iter()
+        .enumerate()
+    {
+        sqlx::query(r#"UPDATE "User" SET "name" = $1 WHERE "email" = 'dana@acme.test'"#)
+            .bind(name)
+            .execute(&server.project.pool)
+            .await?;
+        server.mailbox.take();
+
+        let reply = json!({ "message": "We are on it" });
+        let replied = request.team("reply", &reply).await?;
+        assert_eq!(replied.status, StatusCode::OK, "{}", replied.text()?);
+        let added = json!({ "email": format!("lou{turn}@acme.test"), "name": "Lou" });
+        let added = request.added_by_team(&added).await?;
+        assert_eq!(added.status, StatusCode::OK, "{}", added.text()?);
+
+        let thread = request.does(&request.ann, "follow-up", json!({})).await?;
+        assert_eq!(thread["messages"][turn]["authorName"], said, "{thread}");
+        assert!(!thread.to_string().contains("dana@acme.test"), "{thread}");
+
+        let emails = server.mailbox.take();
+        let of = |to: &str| emails.iter().find(|email| email.to == to);
+        let reply = of(ANN).ok_or("Ann got no email of the reply")?;
+        let wrote = format!("{said} wrote on a request you follow");
+        assert!(reply.html.contains(&wrote), "{}", reply.html);
+        let added = of(&format!("lou{turn}@acme.test")).ok_or("Lou got no email")?;
+        let welcome = format!("{said} added you to the people following a request");
+        assert!(added.html.contains(&welcome), "{}", added.html);
+        for email in &emails {
+            assert!(!email.html.contains("dana@acme.test"), "{}", email.html);
+        }
+    }
     Ok(())
 }

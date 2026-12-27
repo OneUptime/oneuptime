@@ -23,7 +23,6 @@ use axum::Json;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{find_table, DatabaseRequestType};
 use serde_json::{json, Map, Value};
-use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -186,34 +185,23 @@ fn no_cache_json_response(value: Value) -> Response {
     response
 }
 
+/// Who of the team it was, as the people who follow the request read it: by name alone. They may
+/// be anybody, and a teammate's address is not theirs to know.
 async fn lookup_staff_user_name(
     state: &PlatformDomainState,
     user_id: Option<&str>,
     fallback_name: Option<&str>,
 ) -> String {
     if let (Some(pool), Some(uid)) = (state.store.pg_pool(), user_id.and_then(id_of)) {
-        if let Ok(Some(row)) = sqlx::query(
-            r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        let name: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
+            r#"SELECT "name"::text FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(uid)
         .fetch_optional(pool)
-        .await
-        {
-            let name = row
-                .try_get::<Option<String>, _>("name")
-                .ok()
-                .flatten()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let email = row
-                .try_get::<Option<String>, _>("email")
-                .ok()
-                .flatten()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            if let Some(found) = name.or(email) {
-                return found;
-            }
+        .await;
+        let name = name.ok().flatten().flatten().unwrap_or_default();
+        if !name.trim().is_empty() {
+            return name.trim().to_string();
         }
     }
     fallback_name

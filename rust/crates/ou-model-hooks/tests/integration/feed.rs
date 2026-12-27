@@ -7,9 +7,9 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::testing::Outage;
 use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::feed::{
-    create_feed_item, create_feed_item_once, team_name, try_create_feed_item, user_markdown,
-    user_text, FeedItem, FeedTable, RecordLink, RecordPage, BLUE_500, FEED_INVITEE_UNNAMED,
-    FEED_NOBODY_NAMED, NO_PROJECT_TO_LINK, RED_500,
+    create_feed_item, create_feed_item_once, names_in_lines, team_name, try_create_feed_item,
+    user_markdown, user_text, FeedItem, FeedTable, RecordLink, RecordPage, BLUE_500,
+    FEED_INVITEE_UNNAMED, FEED_NOBODY_NAMED, NO_PROJECT_TO_LINK, RED_500,
 };
 use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
@@ -17,6 +17,7 @@ use serde_json::{json, Map};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -432,6 +433,33 @@ async fn a_person_is_named_in_text_as_node_s_feed_names_them() -> TestResult {
     assert_eq!(text(&service, NOBODY).await?, "");
     assert_eq!(text(&service, "").await?, "");
     assert_eq!(user_text(&service, DEE, None).await?, "dee");
+    Ok(())
+}
+
+/// Several people read at once are named as each of them is alone.
+#[tokio::test]
+async fn people_read_together_are_named_as_each_of_them_is() -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    let service = service(&pool)?;
+    let people = [ADA, BO, CY, DEE, EVE, FAY, NOBODY];
+    let ids = people
+        .iter()
+        .map(|id| id.parse())
+        .collect::<Result<Vec<Uuid>, _>>()?;
+    for project in [PROJECT, HOST] {
+        let names = names_in_lines(&pool, project.parse()?, &ids).await?;
+        for (person, id) in people.into_iter().zip(&ids) {
+            let alone = user_text(&service, person, Some(project)).await?;
+            let named = names.get(id).map(String::as_str);
+            assert_eq!(named.unwrap_or_default(), alone, "{person} in {project}");
+        }
+        assert_eq!(names.len(), 6, "{names:?}");
+    }
+    assert!(names_in_lines(&pool, PROJECT.parse()?, &[])
+        .await?
+        .is_empty());
     Ok(())
 }
 

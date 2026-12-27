@@ -3,6 +3,7 @@
 use futures::future::join_all;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_markdown::{cut_to_length, FeedMarkdown, MarkdownArg};
+use ou_model_hooks::feed::names_in_lines;
 use serde_json::json;
 
 use super::about::{unreadable, PageSubject};
@@ -110,22 +111,15 @@ impl ChatPages<'_> {
     /// its description when the title is not all of it, and who paged from where as its root
     /// cause.
     async fn new_alert(&self, title: &str, message: &str) -> Result<PageAbout, ChatRefusal> {
-        let name: Option<(Option<String>, Option<String>)> =
-            sqlx::query_as(r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1"#)
-                .bind(self.reader.member.user_id)
-                .fetch_optional(self.reader.pool)
-                .await
-                .map_err(|error| unreadable(&error))?;
-        let name = name
-            .into_iter()
-            .flat_map(|(name, email)| [name, email])
-            .flatten()
-            .find(|text| !text.trim().is_empty());
+        let member = &self.reader.member;
+        let names = names_in_lines(self.reader.pool, member.project_id, &[member.user_id])
+            .await
+            .map_err(|error| unreadable(&error))?;
         let chat = workspace_display_name(self.workspace);
-        let root_cause = match &name {
+        let root_cause = match names.get(&member.user_id) {
             Some(name) => FeedMarkdown::template(
                 &["Created by **", &format!("** from {chat} to page people.")],
-                &[MarkdownArg::Text(name.trim())],
+                &[MarkdownArg::Text(name)],
             )
             .into_string(),
             None => format!("Created from {chat} to page people."),

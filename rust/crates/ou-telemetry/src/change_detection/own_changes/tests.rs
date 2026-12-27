@@ -409,14 +409,27 @@ async fn a_fix_on_an_openstack_cloud_is_a_change_of_its_part_and_a_line_on_its_f
     assert_eq!(feed[0].1, "AiFix");
     assert!(feed[0].2.starts_with("2026-11-05 10:00:00"), "{feed:?}");
 
+    // Somebody without a name is not told by their address.
+    sqlx::query(r#"UPDATE "User" SET "name" = NULL WHERE "_id" = $1"#)
+        .bind(person)
+        .execute(&setup.pool)
+        .await?;
     let undo = setup
         .job(&command, "Succeeded", fix("ai-rollback-1"))
         .await?;
     setup.servers[0].record_ai_command(undo).await?;
     let changes = setup.changes().await?;
     assert_eq!(changes.len(), 2);
-    assert!(titles(&changes)
-        .iter()
-        .any(|title| title.starts_with("OneUptime AI rolled back with server evacuate on web-1")));
+    let undone =
+        "OneUptime AI rolled back with server evacuate on web-1, approved by jane from Slack";
+    assert!(titles(&changes).contains(&undone), "{changes:?}");
+    let feed: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "OpenStackCloudFeed"
+           WHERE "openStackCloudId" = $1 AND "feedInfoInMarkdown" LIKE '%approved by jane from Slack.%'"#,
+    )
+    .bind(cloud)
+    .fetch_all(&setup.pool)
+    .await?;
+    assert_eq!(feed.len(), 1, "{feed:?}");
     Ok(())
 }
