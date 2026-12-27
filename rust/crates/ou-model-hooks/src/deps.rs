@@ -227,6 +227,8 @@ pub struct ModelHookDeps {
     /// The release this server runs (`APP_VERSION`, else the build's), for
     /// what a hook writes to the change log; the build's when unset.
     pub app_version: Option<String>,
+    /// The domain that the addresses of Incoming Email monitors are on (`INBOUND_EMAIL_DOMAIN`).
+    pub inbound_email_domain: Option<String>,
     /// What a hook posts to Slack, Microsoft Teams and the other workspaces through, and
     /// invites people to a record's channels with (Node's `WorkspaceNotificationRuleService`):
     /// the app fills it with the workspace engine once it has built the service the engine
@@ -343,6 +345,12 @@ impl ModelHookDeps {
     /// The same, running `app_version`.
     pub fn with_app_version(mut self, app_version: impl Into<String>) -> Self {
         self.app_version = Some(app_version.into());
+        self
+    }
+
+    /// The same, of a server whose incoming emails are sent to `domain`.
+    pub fn with_inbound_email_domain(mut self, domain: Option<String>) -> Self {
+        self.inbound_email_domain = domain;
         self
     }
 

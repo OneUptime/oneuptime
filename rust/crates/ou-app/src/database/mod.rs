@@ -901,6 +901,7 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_source_map_limits(source_map_limits)
         .with_free_plan_limits(free_plan)
         .with_app_version(env.app_version())
+        .with_inbound_email_domain(env.get_non_empty("INBOUND_EMAIL_DOMAIN"))
         .with_webhook_addresses(webhook_addresses)
         .with_domain_txt_records(Arc::new(LiveDomainVerifier::new()))
         .with_server_products(server_products)

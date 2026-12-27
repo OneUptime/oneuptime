@@ -439,7 +439,8 @@ fn telemetry_and_resource_default_hooks(
             "Monitor",
             Arc::new(
                 resource_defaults::MonitorHooks::new(deps.postgres.clone(), deps.record_feeds())
-                    .with_cache(deps.cache.clone()),
+                    .with_cache(deps.cache.clone())
+                    .with_inbound_email_domain(deps.inbound_email_domain.clone()),
             ),
         ),
         (
