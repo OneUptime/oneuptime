@@ -9,8 +9,6 @@
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
 
 /// Maximum UTF-16 code-unit length of any stored attribution value
 /// (`MaxAttributionValueLength = 500`).
@@ -283,25 +281,6 @@ impl SignUpAttribution {
     }
 }
 
-/// Normalizes an email address for ad-platform conversion matching:
-/// trim + lowercase only (deliberately no Gmail dot/plus folding, matching
-/// `Attribution.normalizeEmail`).
-pub fn normalize_email(email: &str) -> Option<String> {
-    let normalized = email.trim().to_ascii_lowercase();
-    (!normalized.is_empty()).then_some(normalized)
-}
-
-/// SHA-256 hex digest of [`normalize_email`] (`Attribution.hashEmail`).
-pub fn hash_email(email: &str) -> Option<String> {
-    let normalized = normalize_email(email)?;
-    let digest = Sha256::digest(normalized.as_bytes());
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    Some(hex)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,18 +383,5 @@ mod tests {
         assert!(SignUpAttribution::from_sign_in_cookie(Some("{not-json")).is_none());
         assert!(SignUpAttribution::from_sign_in_cookie(Some("[]")).is_none());
         assert!(SignUpAttribution::from_sign_in_cookie(Some(r#"{"unknown":"x"}"#)).is_none());
-    }
-
-    #[test]
-    fn normalize_and_hash_email_matches_sha256_without_gmail_folding() {
-        assert_eq!(
-            normalize_email("  Ada.Lovelace+tag@Example.COM "),
-            Some("ada.lovelace+tag@example.com".to_string())
-        );
-        assert_eq!(normalize_email("   "), None);
-        assert_eq!(
-            hash_email("User@Example.com").as_deref(),
-            Some("b4c9a289323b21a01c3e940f150eb9b8c542587f1abfd8f0e1cc1ffc5e475514")
-        );
     }
 }

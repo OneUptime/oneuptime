@@ -18,9 +18,7 @@ use ou_auth::account_mail::{
     BackupCodeUse, ExtendedAccountMail, InMemoryAccountMailer, UndeliveredAccountMailer,
 };
 use ou_auth::authenticator_codes::{use_authenticator_code, EnteredCode, USED_CODE_MESSAGE};
-use ou_auth::crypto_tokens::{
-    generate_backup_codes, generate_totp_code, generate_totp_secret, PASSWORD_HASH_CURRENT_PREFIX,
-};
+use ou_auth::crypto_tokens::{generate_backup_codes, generate_totp_code, generate_totp_secret};
 use ou_auth::passkeys::FailingChallengeStore;
 use ou_auth::reauthentication::{
     KIND_REQUIRED_MESSAGE, NO_PASSKEY_MESSAGE, NO_SECURITY_KEY_MESSAGE,
@@ -956,7 +954,7 @@ fn owner_hashed(fx: &Fixture, hash: &str, salt: Option<&str>) -> Res<()> {
 fn hashed_again(user: &UserRecord, secret: &str, salt: Option<&str>) -> Res<bool> {
     let hash = user.password_hash.as_deref().unwrap_or_default();
     let new_salt = user.password_salt.as_deref();
-    Ok(hash.starts_with(PASSWORD_HASH_CURRENT_PREFIX)
+    Ok(hash.starts_with("scrypt$N=16384,r=8,p=1$")
         && new_salt.is_some()
         && new_salt != salt
         && verify_password(PASSWORD, hash, new_salt, secret)?

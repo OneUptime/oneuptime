@@ -25,6 +25,7 @@
 //! device, a packet capture's file) keeps that name here too, as no row
 //! holds what it names.
 
+use chrono::{DateTime, Utc};
 use ou_db_pg::product_usage::ProductUsage;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
@@ -403,6 +404,29 @@ impl TwinStore {
             .and_then(|pg| ou_domain_core::NetworkInventoryStore::pg_pool(pg).cloned()))
     }
 
+    /// Whose sign-up the registration token `token` is good for: the account's ID, its address,
+    /// and until when (epoch ms).
+    pub async fn registration_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<(String, String, i64)>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return Ok(self.memory.registration_token(token));
+        };
+        let kept: Option<(Uuid, String, DateTime<Utc>)> = sqlx::query_as(
+            r#"SELECT "userId", "email", "expires" FROM "EmailVerificationToken"
+               WHERE "token" = $1::uuid"#,
+        )
+        .bind(token)
+        .fetch_optional(pg.pool())
+        .await
+        .map_err(|error| DomainError::BadData(error.to_string()))?;
+        Ok(
+            kept.map(|(user, email, expires)| {
+                (user.to_string(), email, expires.timestamp_millis())
+            }),
+        )
+    }
     /// Sets what the project `project_id`'s plan holds it to, in Node's
     /// columns on PostgreSQL.
     pub async fn set_project_plan_limits(

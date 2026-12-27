@@ -4413,46 +4413,6 @@ async fn used_by_routes_and_core_team_scim_project_hooks_work_end_to_end_on_pg()
         )
         .await
         .is_err());
-    let owner_props = InteractionProps {
-        user_id: Some(user_id.to_string()),
-        tenant_id: Some(pid_str.clone()),
-        user_tenant_access_permission: HashMap::from([(
-            pid_str.clone(),
-            UserTenantAccessPermission {
-                permissions: vec![UserPermission::allow("ProjectOwner")],
-                is_sso_sign_in_awaited: false,
-            },
-        )]),
-        ..InteractionProps::default()
-    };
-    assert!(hook_svc
-        .update_by(
-            proj_tbl,
-            UpdateBy::new(
-                Map::from_iter([("_id".into(), json!(pid_str))]),
-                Map::from_iter([("requireSsoForLogin".into(), json!(true))]),
-                owner_props.clone(),
-            ),
-        )
-        .await
-        .is_err());
-    assert!(hook_svc
-        .update_by(
-            proj_tbl,
-            UpdateBy::new(
-                Map::from_iter([("_id".into(), json!(pid_str))]),
-                Map::from_iter([
-                    ("requireSsoForLogin".into(), json!(true)),
-                    (
-                        "requireSsoWithSsoProviderId".into(),
-                        json!(Uuid::new_v4().to_string()),
-                    ),
-                ]),
-                owner_props,
-            ),
-        )
-        .await
-        .is_err());
 
     Ok(())
 }

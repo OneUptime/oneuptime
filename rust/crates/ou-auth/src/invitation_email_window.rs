@@ -112,21 +112,6 @@ impl InvitationEmailWindow {
         Self::renew_key(store, &Self::key(project_id, user_id), window_seconds).await;
     }
 
-    /// Restarts a status page invitation window from now.
-    pub async fn renew_for_status_page(
-        store: &dyn ChallengeStore,
-        status_page_id: &str,
-        email: &str,
-        window_seconds: u64,
-    ) {
-        Self::renew_key(
-            store,
-            &Self::status_page_key(status_page_id, email),
-            window_seconds,
-        )
-        .await;
-    }
-
     /// Ends project invitation windows early (e.g. when the person accepts or
     /// declines an invitation).
     pub async fn end(store: &dyn ChallengeStore, project_id: &str, user_ids: &[&str]) {
@@ -275,18 +260,12 @@ mod tests {
         .await;
         assert!(after.is_claimed);
 
-        // Renew extends/sets both project and status-page windows cleanly.
+        // A renewed window holds back the next email.
         let proj = "11111111-1111-4111-8111-111111111111";
         let user = "22222222-2222-4222-8222-222222222222";
         InvitationEmailWindow::renew(&store, proj, user, 3600).await;
         assert!(
             !InvitationEmailWindow::claim(&store, proj, user, 3600)
-                .await
-                .is_claimed
-        );
-        InvitationEmailWindow::renew_for_status_page(&store, sp, "bob@example.com", 3600).await;
-        assert!(
-            !InvitationEmailWindow::claim_for_status_page(&store, sp, "bob@example.com", 3600)
                 .await
                 .is_claimed
         );

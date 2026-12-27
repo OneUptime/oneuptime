@@ -5,12 +5,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ou_app::identity::{
     auth_config, first_account_setup_token, setup_token, setup_token_from_env,
-    LicensingRelaySeatLimitChecker, SETUP_TOKEN_LABEL,
+    LicensingRelaySeatLimitChecker,
 };
 use ou_app::licensing::{
     EnterpriseLicenseSnapshot, EnterpriseLicensing, LicensingRelay, SeatUsage,
 };
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::first_admin;
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_auth::{AuthError, HttpProtocol};
 use ou_config::EnvSource;
@@ -71,12 +72,7 @@ fn sign_in_is_configured_from_node_s_environment() -> TestResult {
 #[test]
 fn the_first_account_s_setup_token_is_node_s() -> TestResult {
     let key = operator_key();
-    let derived: String = key
-        .derive_key(SETUP_TOKEN_LABEL)
-        .iter()
-        .take(16)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let derived = first_admin::setup_token(None, &key);
     let token = |pairs: &[(&str, &str)]| -> TestResult<Option<String>> {
         let env = EnvSource::from_pairs(pairs.iter().copied());
         Ok(first_account_setup_token(

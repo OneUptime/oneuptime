@@ -146,9 +146,6 @@ impl TokenSigningKey {
 // 2. PasswordHash (scrypt + HMAC-SHA256 pepper + rotation + anti-enumeration)
 // ============================================================================
 
-/// Current scrypt prefix written for new password hashes.
-pub const PASSWORD_HASH_CURRENT_PREFIX: &str = "scrypt$N=16384,r=8,p=1$";
-
 /// Outcome of verifying a password with rotation support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasswordVerifyOutcome {
@@ -347,9 +344,6 @@ pub enum JsonWebTokenPurpose {
     /// Reseller partner authentication token (`"reseller"`).
     #[serde(rename = "reseller")]
     Reseller,
-    /// Project SSO new-account confirmation token (`"project-sso-confirmation"`).
-    #[serde(rename = "project-sso-confirmation")]
-    ProjectSsoConfirmation,
 }
 
 impl JsonWebTokenPurpose {
@@ -366,7 +360,6 @@ impl JsonWebTokenPurpose {
             Self::FormPrivateUserSession => "form-private-user-session",
             Self::FormPrivateUserSessionSignOut => "form-private-user-session-sign-out",
             Self::Reseller => "reseller",
-            Self::ProjectSsoConfirmation => "project-sso-confirmation",
         }
     }
 }
@@ -498,23 +491,6 @@ pub struct FormPrivateUserSessionClaims {
 pub struct ResellerClaims {
     /// Reseller UUID.
     pub reseller_id: String,
-}
-
-/// Claims for a hosted project-SSO new-account confirmation token (`JsonWebTokenPurpose::ProjectSsoConfirmation`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectSsoConfirmationClaims {
-    /// Email address asserted by the project IdP.
-    pub email: String,
-    /// Optional display name.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// `"saml"` or `"oidc"`.
-    pub kind: String,
-    /// Project UUID.
-    pub project_id: String,
-    /// Provider UUID.
-    pub provider_id: String,
 }
 
 /// Decoded HS256 JWT payload plus timestamps.
@@ -738,23 +714,6 @@ impl JsonWebToken {
         )
     }
 
-    /// Signs a project SSO new-account confirmation token (`project-sso-confirmation`, 24h default).
-    pub fn sign_project_sso_confirmation_token(
-        key: &TokenSigningKey,
-        claims: &ProjectSsoConfirmationClaims,
-        expires_in_seconds: i64,
-        now: Option<DateTime<Utc>>,
-    ) -> Result<String, AuthError> {
-        let obj = to_claim_map(claims)?;
-        Self::sign_with_purpose(
-            key,
-            obj,
-            JsonWebTokenPurpose::ProjectSsoConfirmation,
-            expires_in_seconds.max(60),
-            now,
-        )
-    }
-
     /// Verifies HS256 signature, expiration, and strict `purpose` enforcement (with narrow
     /// rolling-upgrade legacy tolerance for `UserSession <= 15m`, `SsoSignIn`, `StatusPageSession`).
     pub fn verify_for_purpose(
@@ -870,14 +829,6 @@ impl JsonWebToken {
                     && !names_session
                     && !names_sso_provider
                     && is_truthy(claims.get("resellerId"))
-            }
-            JsonWebTokenPurpose::ProjectSsoConfirmation => {
-                claimed_purpose == Some(JsonWebTokenPurpose::ProjectSsoConfirmation.as_str())
-                    && !names_status_page
-                    && !names_session
-                    && is_truthy(claims.get("email"))
-                    && is_uuid_claim(claims.get("projectId"))
-                    && is_uuid_claim(claims.get("providerId"))
             }
         }
     }

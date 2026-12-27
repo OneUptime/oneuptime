@@ -146,16 +146,6 @@ pub const SCIM_PUSH_GROUPS_INVITE_MESSAGE: &str =
 pub const SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE: &str =
     "Cannot delete team members while SCIM Push Groups is enabled for this project. Disable Push Groups to manage members from OneUptime.";
 
-/// Refusal when turning on `Project.requireSsoForLogin` while no enabled SSO
-/// provider can sign people in to the project (`SsoRequirementChanges.ts`).
-pub const NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE: &str =
-    "No SSO provider can sign people in to this project yet, so requiring SSO would lock everyone out of it, you included. Turn on an SSO provider for it and test it first.";
-
-/// Refusal when pinning `Project.requireSsoWithSsoProviderId` to a provider
-/// that is disabled, deleted, or does not reach the project (`SsoRequirementChanges.ts`).
-pub const REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE: &str =
-    "The SSO provider this project would require cannot sign people in to it: it is off, it was deleted, or it does not sign people in to this project. Turn it on first, or require another provider.";
-
 /// Registers the hooks of `File`, `Project`, `TableView`, `MonitorStatusTimeline`,
 /// `TeamMember`, and `TeamPermission` into `registry`.
 #[cfg(any(test, feature = "testkit"))]

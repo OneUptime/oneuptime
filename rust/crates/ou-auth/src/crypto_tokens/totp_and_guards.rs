@@ -19,17 +19,6 @@ impl CredentialGuard {
         }
     }
 
-    /// Returns `true` if a JSON value is safe to use as an authentication predicate.
-    pub fn is_present_value(value: Option<&Value>) -> bool {
-        match value {
-            None | Some(Value::Null) => false,
-            Some(Value::String(s)) => Self::is_present_str(Some(s)),
-            Some(Value::Array(arr)) => !arr.is_empty(),
-            Some(Value::Object(obj)) => !obj.is_empty(),
-            Some(Value::Bool(_) | Value::Number(_)) => true,
-        }
-    }
-
     /// Returns the trimmed string if present, or `AuthError::BadData` (`"<field_label> is required."`
     /// or `custom_message`).
     pub fn assert_present<'a>(
@@ -45,16 +34,6 @@ impl CredentialGuard {
                     .unwrap_or_else(|| format!("{field_label} is required.")),
             )),
         }
-    }
-
-    /// Asserts every `(value, field_label, custom_message)` entry is present, reporting the first failure.
-    pub fn assert_all_present<'a>(
-        fields: &[(&'a Option<String>, &'a str, Option<&'a str>)],
-    ) -> Result<(), AuthError> {
-        for (value, label, msg) in fields {
-            let _ = Self::assert_present(value.as_deref(), label, *msg)?;
-        }
-        Ok(())
     }
 }
 
