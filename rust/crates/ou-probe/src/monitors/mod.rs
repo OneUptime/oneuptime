@@ -2181,14 +2181,17 @@ mod tests {
     }
 
     /// People paste a piece of the answer they know into "Contains": an API's JSON is reported
-    /// with its fields in the order of the answer, and a website's page as it came (#17101).
+    /// with its fields in the order of the answer (#17101) and with its numbers, however long
+    /// (#20705), and a website's page as it came.
     #[tokio::test]
     async fn an_answer_is_reported_in_its_own_order() -> TestResult {
         let health = r#"{"status":"ok","version":"2.1","checks":{"redis":{"up":true,"ms":3},"db":{"up":false,"ms":900}}}"#;
         let spaced = r#"{ "b" : 1.0, "a" : [ "\ud83d" ] }"#;
+        let long = r#"{ "id": 12345678901234567890, "of": [ 3.141592653589793238, 7 ] }"#;
         let app = Router::new()
             .route("/health", get(move || async move { health }))
             .route("/spaced", get(move || async move { spaced }))
+            .route("/long", get(move || async move { long }))
             .route("/text", get(|| async { "\u{feff}one \"line\"\nand two" }))
             .route("/empty", get(|| async { "" }));
         let base = format!("http://{}", serve(app).await?);
@@ -2196,6 +2199,11 @@ mod tests {
         for (kind, path, reported) in [
             ("API", "/health", Some(health)),
             ("API", "/spaced", Some("{\"b\":1,\"a\":[\"\u{fffd}\"]}")),
+            (
+                "API",
+                "/long",
+                Some(r#"{"id":12345678901234567890,"of":[3.141592653589793238,7]}"#),
+            ),
             ("API", "/text", Some("one \"line\"\nand two")),
             ("API", "/empty", Some(r#"{"data":""}"#)),
             ("Website", "/spaced", Some(spaced)),

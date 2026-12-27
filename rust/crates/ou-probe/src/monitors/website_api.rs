@@ -24,7 +24,7 @@ use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use indexmap::IndexMap;
 use ou_config::js_json;
 use ou_http_kit::{
-    causes, classify_ip, given_up_after, header_texts, most_telling, multipart_form,
+    causes, classify_ip, given_up_after, header_texts, most_telling, multipart_form_of_text,
     pinned_client_direct, trusting_process_roots, unanswered_reason, AddressTier, NotConnected,
     SsrfError, SsrfPolicy,
 };
@@ -1010,10 +1010,9 @@ async fn prepare_http_attempt_request(
                         Bytes::from(form.unwrap_or(strict_json_text))
                     }
                     Some("multipart/form-data") if parsed_val.is_object() => {
-                        // Read anew, for its fields in the order they are written in.
-                        let object = js_json::parse(&strict_json_text);
-                        let form = object.and_then(|object| multipart_form(&object).ok());
-                        let form = form.ok_or_else(|| {
+                        // Made of the text, which has the fields in their order and each number
+                        // as it is written.
+                        let form = multipart_form_of_text(&strict_json_text).ok_or_else(|| {
                             body_not_sent("REQUEST_FORM_TOO_LARGE", REQUEST_FORM_TOO_LARGE_CAUSE)
                         })?;
                         // In place of the one that the monitor has: it names the boundary.
@@ -1444,12 +1443,13 @@ async fn run_single_http_attempt(
 }
 
 /// An answer's body as the check reports it: its text, and an API's JSON as `JSON.stringify`
-/// writes it, the fields in the order of the answer (`WebsiteMonitor.ts`, `ApiMonitor.ts`).
+/// writes it, the fields in the order of the answer (`WebsiteMonitor.ts`, `ApiMonitor.ts`) and
+/// each number the one that the API wrote.
 fn reported_body(raw: &[u8], is_api: bool) -> String {
     let text = String::from_utf8_lossy(raw);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let json = is_api.then(|| js_json::parse(text)).flatten();
-    json.map_or_else(|| text.to_string(), |json| js_json::stringify(&json))
+    let json = is_api.then(|| js_json::compact(text)).flatten();
+    json.unwrap_or_else(|| text.to_string())
 }
 
 /// Canonical RequestFailureDescriptions.ts explanations written by probes so the
