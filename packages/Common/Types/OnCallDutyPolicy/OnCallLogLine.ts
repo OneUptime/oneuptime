@@ -25,6 +25,7 @@ import {
   ON_CALL_PAGE_OVER_PAGE_ACKNOWLEDGED_REASON,
   ON_CALL_PAGE_OVER_PAGE_AGAIN_ACKNOWLEDGED_REASON,
   readOnCallPageAcknowledgedByMessage,
+  readOnCallPageAnsweredByMessage,
 } from "./OnCallPageEnding";
 import { NO_LONGER_A_PROJECT_MEMBER_STATUS_MESSAGE } from "./OnCallPageLine";
 import {
@@ -172,6 +173,8 @@ export enum OnCallLogLineCode {
   // Acknowledged by its person, or seen by an observer: who, and the record.
   PageAcknowledgedBy = "PageAcknowledgedBy",
   PageSeenByObserver = "PageSeenByObserver",
+  // Answered by its person, once its record was somebody else's: who.
+  PageAnsweredBy = "PageAnsweredBy",
   // A notification an observer marked as seen.
   NotificationSeenAsObserver = "NotificationSeenAsObserver",
   // A notification the stuck check settled: it may not have gone out.
@@ -782,6 +785,12 @@ export function readOnCallLogLine(
       recordKind: acknowledgedKind,
       name: acknowledgedBy.who,
     };
+  }
+
+  const answeredBy: string | null = readOnCallPageAnsweredByMessage(message);
+
+  if (answeredBy) {
+    return { code: OnCallLogLineCode.PageAnsweredBy, name: answeredBy };
   }
 
   const seenByObserver: OnCallLogLine | null = readSeenByObserver(message);

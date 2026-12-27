@@ -32,6 +32,7 @@ pub(super) use crate::escalation::{
 use crate::hooks::PagedByPolicy;
 use crate::on_their_way;
 pub(super) use crate::paging_feed::{PagingFeed, RunFeedNews};
+use crate::policy_runs::execute_pending::RecordLifecycleState;
 pub(super) use crate::readiness::{
     refused_by_recipient, ReadinessFacts, SentPage, Standing, JUDGED_CHANNELS, PAGES_JUDGED,
 };
@@ -993,6 +994,14 @@ impl OnCallStore for PgOnCallStore {
         self.write_run_progress_impl(log, from).await
     }
 
+    async fn correct_answered_run(
+        &self,
+        log: &ExecutionLogRecord,
+        user_id: &str,
+    ) -> Result<(), DomainError> {
+        self.correct_answered_run_impl(log, user_id).await
+    }
+
     async fn add_execution_log_timeline(
         &self,
         row: ExecutionLogTimelineRecord,
@@ -1198,20 +1207,14 @@ impl OnCallStore for PgOnCallStore {
             .await
     }
 
-    async fn is_triggered_record_taken(
+    async fn read_triggered_record_state(
         &self,
         project_id: &str,
         record_kind: TriggeredRecordKind,
         record_id: &str,
-        goes_on_until_answered: bool,
-    ) -> Result<bool, DomainError> {
-        self.is_triggered_record_taken_impl(
-            project_id,
-            record_kind,
-            record_id,
-            goes_on_until_answered,
-        )
-        .await
+    ) -> Result<RecordLifecycleState, DomainError> {
+        self.read_triggered_record_state_impl(project_id, record_kind, record_id)
+            .await
     }
 
     async fn was_triggered_record_taken_since(

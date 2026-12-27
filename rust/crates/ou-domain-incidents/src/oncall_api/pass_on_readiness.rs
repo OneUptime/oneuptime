@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::call_keypad::is_half_acknowledged;
+use crate::policy_runs::execute_pending::RecordLifecycleState;
 use std::iter::once;
 
 // ============================================================================
@@ -105,7 +106,7 @@ pub(super) async fn page_write_caller(
 
 /// `GET /on-call-page/pass-on/:recordType/:recordId`: the caller's own pages about the
 /// record that they can pass on, each with what passing it on would do (`OnCallOpenPagesAnswer`,
-/// including `sentence`, `isObserverPage`, `isPageAgain`, `isAskedFor`, `#14416`).
+/// including `sentence`, `isPageAgain`, `isAskedFor`, `#14416`).
 pub(super) async fn get_pass_on_options(
     State(state): State<Arc<IncidentsDomainState>>,
     Path((record_type, record_id)): Path<(String, String)>,
@@ -126,19 +127,17 @@ pub(super) async fn get_pass_on_options(
         page.insert("executionLogId".to_string(), json!(run.id));
         page.insert("preview".to_string(), json!(preview));
         page.insert("sentence".to_string(), json!(words.sentence(&preview)));
-        if run.is_observer_page {
-            page.insert("isObserverPage".to_string(), json!(true));
-        }
         // A page again, whose record was acknowledged all along, and what a person started, once
         // its record is acknowledged: "Acknowledge again" answers it, as the record's own
         // Acknowledge is gone. A page of a resolved record is over, and is not here.
         let is_page_again = run.page_again_number > 0;
         let is_answered_as_a_page = is_page_again
-            || (run.is_answered_as_a_page()
+            || (run.ends_only_by_answer()
                 && state
                     .oncall_store
-                    .is_triggered_record_taken(&project_id, kind, &rid, false)
-                    .await?);
+                    .read_triggered_record_state(&project_id, kind, &rid)
+                    .await?
+                    != RecordLifecycleState::Open);
         if is_answered_as_a_page {
             page.insert("isPageAgain".to_string(), json!(true));
         }
@@ -198,7 +197,8 @@ pub(super) async fn post_pass_on(
         }
     }
     // A level picked that was not there is told beside what was passed on; with nothing
-    // passed on, the most telling reason is told once.
+    // passed on, the most telling reason is told once: that they only observe is the last.
+    refusals.sort_by_key(|answer| answer.refusal == Some(PassOnRefusal::ObserverPage));
     let (not_available, others): (Vec<_>, Vec<_>) = refusals
         .into_iter()
         .partition(|answer| answer.refusal == Some(PassOnRefusal::LevelNotAvailable));
@@ -240,9 +240,12 @@ pub(super) async fn post_acknowledge_page(
     let mut acknowledged = 0_usize;
     let mut answered_runs: HashSet<String> = HashSet::new();
     let is_over = pages.is_empty()
-        || store
-            .is_triggered_record_taken(&project_id, kind, &rid, true)
-            .await?;
+        || matches!(
+            store
+                .read_triggered_record_state(&project_id, kind, &rid)
+                .await?,
+            RecordLifecycleState::Resolved | RecordLifecycleState::Deleted
+        );
     for page in pages.iter().filter(|_| !is_over) {
         // One answer ends every page of theirs in the run.
         if !answered_runs.contains(&page.execution_log_id) {

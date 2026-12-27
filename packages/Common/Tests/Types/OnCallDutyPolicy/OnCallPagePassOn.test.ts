@@ -911,7 +911,7 @@ describe("why it could not be escalated", () => {
     ).toBe("It is already acknowledged, so there is nothing to escalate.");
   });
 
-  test("escalated already, over, not paged, a link that cannot", () => {
+  test("escalated already, over, not paged, an observer's, a link that cannot", () => {
     expect(
       getOnCallPassOnRefusalSentence({
         passedOn: false,
@@ -930,6 +930,12 @@ describe("why it could not be escalated", () => {
         refusal: OnCallPassOnRefusal.NotPaged,
       }),
     ).toBe("You are not being paged about this right now.");
+    expect(
+      getOnCallPassOnRefusalSentence({
+        passedOn: false,
+        refusal: OnCallPassOnRefusal.ObserverPage,
+      }),
+    ).toBe("You're paged as an observer, so there is nothing to escalate.");
     expect(
       getOnCallPassOnRefusalSentence({
         passedOn: false,

@@ -105,6 +105,16 @@ pub(crate) fn acknowledged_by_message(kind: TriggeredRecordKind, who: &str) -> S
     format!("{} acknowledged by {who}", kind.label())
 }
 
+/// How [`page_answered_message`] starts. No other line does.
+pub(crate) const PAGE_ANSWERED_MESSAGE_START: &str = "Page answered by ";
+
+/// "Page answered by Ben Kahn (ben@example.com).": what a page says that its person answered once
+/// somebody else had acknowledged its record, or it was resolved, with the run's line that paged
+/// them. Only the page of whoever acknowledged the record says so of them.
+pub(crate) fn page_answered_message(who: &str) -> String {
+    format!("{PAGE_ANSWERED_MESSAGE_START}{who}.")
+}
+
 /// "Seen by Ana Lopez (ana@example.com), paged as an observer. The alert is not acknowledged by
 /// this.": what an observer's page says once they marked it as seen, with its run and the run's
 /// line that paged them (`getOnCallObserverPageSeenMessage`).
@@ -199,6 +209,10 @@ mod tests {
         assert_eq!(
             acknowledged_by_message(TriggeredRecordKind::AlertEpisode, ana),
             "Alert Episode acknowledged by Ana Lopez (ana@example.com)"
+        );
+        assert_eq!(
+            page_answered_message(ana),
+            "Page answered by Ana Lopez (ana@example.com)."
         );
         let tested = |from| test_page_acknowledged_message(ana, from);
         let start = "Test page acknowledged by Ana Lopez (ana@example.com)";

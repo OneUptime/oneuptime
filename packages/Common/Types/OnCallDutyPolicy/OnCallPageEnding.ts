@@ -96,3 +96,17 @@ export function readOnCallPageAcknowledgedByMessage(
 
   return null;
 }
+
+/*
+ * The page of somebody who answered it once a colleague had acknowledged its
+ * record, or it was resolved: "Page answered by Ben Kahn (ben@acme.example)."
+ * Nothing says that they acknowledged the record.
+ */
+const ANSWERED_BY: RegExp = /^Page answered by (.+)\.$/;
+
+// Who ("Ben Kahn (ben@acme.example)") such a line names; null for any other line.
+export function readOnCallPageAnsweredByMessage(
+  statusMessage: string | null | undefined,
+): string | null {
+  return (statusMessage || "").trim().match(ANSWERED_BY)?.[1] || null;
+}

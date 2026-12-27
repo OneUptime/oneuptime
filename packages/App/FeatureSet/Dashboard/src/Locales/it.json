@@ -57696,6 +57696,8 @@
   "VMware vCenter Created": "VMware vCenter creato",
   "VMware vCenter Restored": "VMware vCenter ripristinato",
   "VMware vCenter Updated": "VMware vCenter aggiornato",
+  "You're paged as an observer, so there is nothing to escalate.": "Sei stato chiamato come osservatore, quindi non c'è nulla da escalare.",
+  "{{name}} answered the page.": "{{name}} ha risposto all'avviso.",
   "Webhook subscribers always get the standard JSON payload, so Webhook templates are not used.": "Gli iscritti webhook ricevono sempre il payload JSON standard, quindi i modelli Webhook non vengono usati.",
   "{{name}} is not finished: its {{parts}} could not be added. Delete it, or add what is missing. {{error}}": "{{name}} non è completo, perché non è stato possibile aggiungere: {{parts}}. Elimina la copia o aggiungi ciò che manca. {{error}}",
   "What went wrong in its last send:": "Che cosa non ha funzionato nel suo ultimo invio:",

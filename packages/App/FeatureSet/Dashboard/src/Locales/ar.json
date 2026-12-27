@@ -57696,6 +57696,8 @@
   "VMware vCenter Created": "أُنشئ VMware vCenter",
   "VMware vCenter Restored": "استُعيد VMware vCenter",
   "VMware vCenter Updated": "حُدّث VMware vCenter",
+  "You're paged as an observer, so there is nothing to escalate.": "استُدعيت بصفة مراقِب، لذا لا يوجد ما يُصعَّد.",
+  "{{name}} answered the page.": "أجاب {{name}} على الاستدعاء.",
   "Webhook subscribers always get the standard JSON payload, so Webhook templates are not used.": "يحصل مشتركو خطاف الويب دائمًا على حمولة JSON القياسية، لذلك لا تُستخدم قوالب خطاف الويب.",
   "{{name}} is not finished: its {{parts}} could not be added. Delete it, or add what is missing. {{error}}": "{{name}} غير مكتملة، إذ تعذّرت إضافة ما يلي: {{parts}}. احذف النسخة أو أضف ما ينقصها. {{error}}",
   "What went wrong in its last send:": "ما الخطأ الذي حدث في آخر إرسال:",

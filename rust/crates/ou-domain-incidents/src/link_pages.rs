@@ -36,7 +36,7 @@ use crate::state::{
     is_acknowledged_among, is_resolved_among, DomainError, EpisodeKind, IncidentsDomainState,
     PersonInWords, StateTimelineRecordKind,
 };
-use answer::{read_ending, Ended, RecordLabels, Standing};
+use answer::{read_ending, read_taken_before, Ended, RecordLabels, Standing};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
@@ -748,9 +748,8 @@ fn refusal_heading(refusal: Option<PassOnRefusal>) -> &'static str {
         Some(PassOnRefusal::RecordAcknowledged) => "Already acknowledged",
         Some(PassOnRefusal::AlreadyPassedOn) => "Already escalated",
         Some(PassOnRefusal::LevelNotAvailable) => "Not escalated",
-        Some(PassOnRefusal::PageOver) | Some(PassOnRefusal::NotPaged) | None => {
-            "Nothing to escalate"
-        }
+        Some(PassOnRefusal::PageOver | PassOnRefusal::NotPaged | PassOnRefusal::ObserverPage)
+        | None => "Nothing to escalate",
     }
 }
 
@@ -1107,6 +1106,7 @@ pub async fn handle_acknowledge_post(
         ));
     }
 
+    let mut taken_before = None;
     let run_now = match record_acknowledgement(state, &item).await? {
         Some(answered) if answered.is_record_left_open => {
             return Ok(record_left_open(&ctx, &item, token, wants_json));
@@ -1120,6 +1120,7 @@ pub async fn handle_acknowledge_post(
                     &item.channel,
                 );
             }
+            taken_before = answered.taken_before;
             Some(answered.run)
         }
         None if ctx.is_test_page => run,
@@ -1176,10 +1177,22 @@ pub async fn handle_acknowledge_post(
     }
 
     let ctx = context_after(state, &item, ctx).await;
-    let message = format!("You acknowledged {}.", ctx.label_in_sentence());
+    let (heading, message) = match run_now.as_ref().zip(taken_before.as_ref()) {
+        Some((run, taken)) => {
+            let ended = read_taken_before(state, &item.user_id, run, taken).await;
+            let told = ended.map(|ended| ctx.told(&ended, state.clock.now()));
+            let was_taken = told.unwrap_or_else(|| format!("{} was deleted", ctx.label()));
+            let message = format!("Your page is answered. {was_taken}.");
+            ("Page answered", message)
+        }
+        None => {
+            let message = format!("You acknowledged {}.", ctx.label_in_sentence());
+            ("Acknowledged", message)
+        }
+    };
     Ok(render_view_message(
         StatusCode::OK,
-        &ctx.titled("Acknowledged"),
+        &ctx.titled(heading),
         &message,
         true,
         None,
@@ -1208,22 +1221,15 @@ pub async fn render_pass_on_page(
         .await?;
     let ctx = read_record_context(state, &item, run.as_ref()).await?;
 
-    if ctx.is_observer {
-        return Ok(render_view_message(
-            StatusCode::OK,
-            "Nothing to escalate",
-            "You're paged as an observer, so there is nothing to escalate.",
-            false,
-            None,
-            Some(&ctx),
-            None,
-        ));
-    }
-
-    let preview = state
-        .escalation_engine
-        .pass_on_preview_outcome(&item.execution_log_id, &item.user_id)
-        .await?;
+    let run_id = &item.execution_log_id;
+    let preview = if ctx.is_observer {
+        PassOnOutcome::refused(Some(run_id), PassOnRefusal::ObserverPage)
+    } else {
+        let engine = &state.escalation_engine;
+        engine
+            .pass_on_preview_outcome(run_id, &item.user_id)
+            .await?
+    };
 
     Ok(render_pass_on_question(
         &item,
@@ -1356,25 +1362,6 @@ pub async fn handle_pass_on_post(
     let ctx = read_record_context(state, &item, run.as_ref()).await?;
     let wants_json = is_json_request(headers);
 
-    if ctx.is_observer {
-        let refused = PassOnOutcome::refused(Some(&item.execution_log_id), PassOnRefusal::PageOver);
-        if wants_json {
-            return Ok(json_link_response(
-                &serde_json::to_value(&refused)
-                    .map_err(|e| DomainError::Internal(e.to_string()))?,
-            ));
-        }
-        return Ok(render_view_message(
-            StatusCode::OK,
-            "Nothing to escalate",
-            "You're paged as an observer, so there is nothing to escalate.",
-            false,
-            None,
-            Some(&ctx),
-            None,
-        ));
-    }
-
     let picked = fields
         .get(PASS_ON_LEVEL_FIELD)
         .or_else(|| fields.get(EARLIER_PASS_ON_LEVEL_FIELD))
@@ -1383,9 +1370,13 @@ pub async fn handle_pass_on_post(
 
     let engine = &state.escalation_engine;
     let (run_id, user_id) = (&item.execution_log_id, &item.user_id);
-    let mut outcome = engine
-        .pass_on_page(run_id, user_id, picked, Some(&item.id))
-        .await?;
+    let mut outcome = if ctx.is_observer {
+        PassOnOutcome::refused(Some(run_id), PassOnRefusal::ObserverPage)
+    } else {
+        engine
+            .pass_on_page(run_id, user_id, picked, Some(&item.id))
+            .await?
+    };
     let now = state.clock.now();
 
     if wants_json {

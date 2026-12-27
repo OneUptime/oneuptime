@@ -531,9 +531,10 @@ impl OnCallRun {
                 };
                 Headline::same("📟", line)
             }
-            RunOutcome::Acknowledged => {
+            RunOutcome::Acknowledged | RunOutcome::PageAnswered => {
                 // Who answers a person's page answers the page: the record may be somebody else's.
-                let sentence = if self.is_of_person() {
+                let is_page_only = self.outcome == RunOutcome::PageAnswered;
+                let sentence = if is_page_only || self.is_of_person() {
                     "{} acknowledged the page for {}"
                 } else {
                     "{} acknowledged {}"
@@ -816,6 +817,7 @@ impl OnCallRun {
         if matches!(
             self.outcome,
             RunOutcome::Acknowledged
+                | RunOutcome::PageAnswered
                 | RunOutcome::RecordHandled
                 | RunOutcome::HandledWhileWaiting
                 | RunOutcome::RecordDeleted

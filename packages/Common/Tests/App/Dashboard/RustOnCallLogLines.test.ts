@@ -139,6 +139,27 @@ describe("a run whose record needed nobody before it paged anybody", () => {
   });
 });
 
+describe("a page answered once its record was somebody else's", () => {
+  const line: string = "Page answered by Ada Lovelace (ada@example.com).";
+
+  test("names who answered, on the run and on the person's line", () => {
+    expect(readOnCallLogLine(line)).toEqual({
+      code: OnCallLogLineCode.PageAnsweredBy,
+      name: "Ada Lovelace (ada@example.com)",
+    });
+
+    for (const words of [runWords, stepWords]) {
+      expect(words(line, REAL_PAGE)).toBe(
+        "Ada Lovelace (ada@example.com) hat die Alarmierung beantwortet.",
+      );
+    }
+  });
+
+  test("a line that names nobody is drawn as written", () => {
+    expect(readOnCallLogLine("Page answered by .")).toBeNull();
+  });
+});
+
 describe("a test page somebody acknowledged", () => {
   test.each([
     [

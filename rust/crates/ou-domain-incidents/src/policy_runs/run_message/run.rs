@@ -11,6 +11,8 @@ pub(super) enum RunOutcome {
     Paging,
     /// Somebody it paged acknowledged.
     Acknowledged,
+    /// Somebody it paged answered, about a record that was somebody else's already.
+    PageAnswered,
     /// Its record was acknowledged or resolved another way.
     RecordHandled,
     /// The same, before it had paged anybody.
@@ -28,9 +30,10 @@ pub(super) enum RunOutcome {
     Failed,
 }
 
-/// The endings, each with its name in the kept message, as Node writes it.
-const ENDINGS: [(RunOutcome, &str); 10] = [
+/// The endings, each with its name in the kept message.
+const ENDINGS: [(RunOutcome, &str); 11] = [
     (RunOutcome::Acknowledged, "Acknowledged"),
+    (RunOutcome::PageAnswered, "PageAnswered"),
     (RunOutcome::RecordHandled, "RecordHandled"),
     (RunOutcome::HandledWhileWaiting, "HandledWhileWaiting"),
     (RunOutcome::RecordDeleted, "RecordDeleted"),

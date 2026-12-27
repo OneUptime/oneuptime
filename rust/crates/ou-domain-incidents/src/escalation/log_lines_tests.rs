@@ -23,8 +23,9 @@ use crate::policy_runs::execute_pending::{
     POLICY_DELETED_STOPPED_MESSAGE,
 };
 use crate::policy_runs::page_endings::{
-    acknowledged_by_message, answered_reason, page_ended_message, record_deleted_message,
-    seen_by_observer_message, test_page_acknowledged_message, PAGE_POLICY_DELETED_MESSAGE,
+    acknowledged_by_message, answered_reason, page_answered_message, page_ended_message,
+    record_deleted_message, seen_by_observer_message, test_page_acknowledged_message,
+    PAGE_POLICY_DELETED_MESSAGE,
 };
 use crate::policy_runs::retries::FailedTries;
 use crate::policy_runs::stuck::{
@@ -89,6 +90,7 @@ fn of_runs(failed: &FailedTries) -> Vec<String> {
     ]
     .map(str::to_string)
     .into();
+    lines.push(page_answered_message(WHO));
     lines.extend([1, 3].map(direct_page_paging_message));
     lines.extend([(1, 30), (2, 60), (5, 90)].map(|(n, after)| page_again_status_message(n, after)));
     for (kind, triggered_by) in KINDS {
@@ -165,6 +167,7 @@ fn of_steps(failed: &FailedTries) -> Vec<String> {
     let (opted_out, without_rule) = lines_without_rule();
     lines.push(opted_out);
     lines.extend(without_rule);
+    lines.push(page_answered_message(WHO));
     lines.extend([0, 1].map(|page_again| page_ended_message(answered_reason(page_again))));
     for (kind, triggered_by) in KINDS {
         let noun = kind.noun();

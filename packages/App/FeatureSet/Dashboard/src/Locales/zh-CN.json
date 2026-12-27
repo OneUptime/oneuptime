@@ -57696,6 +57696,8 @@
   "VMware vCenter Created": "VMware vCenter 已创建",
   "VMware vCenter Restored": "VMware vCenter 已恢复",
   "VMware vCenter Updated": "VMware vCenter 已更新",
+  "You're paged as an observer, so there is nothing to escalate.": "您是以观察者身份收到通知的，因此无需升级。",
+  "{{name}} answered the page.": "{{name}} 已响应此通知。",
   "Webhook subscribers always get the standard JSON payload, so Webhook templates are not used.": "Webhook 订阅者总是收到标准的 JSON 负载，因此不会使用 Webhook 模板。",
   "{{name}} is not finished: its {{parts}} could not be added. Delete it, or add what is missing. {{error}}": "{{name}} 尚未完成：无法添加{{parts}}。请删除副本，或补上缺少的内容。{{error}}",
   "What went wrong in its last send:": "上次发送出现的问题：",

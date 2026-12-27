@@ -38,7 +38,15 @@ async fn keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_heal
 
     // 2. Press of `1` on a notification that cannot move on (e.g. "Skipped") fails the CAS
     // and speaks `ON_CALL_CALL_NOT_ACKNOWLEDGED_SAY_MESSAGE` without acknowledging the run.
-    let run2 = w.start(Uuid::new_v4().to_string().as_str()).await?;
+    let inc2 = Uuid::new_v4().to_string();
+    open_incident(
+        w.state.incidents_store.as_ref(),
+        (PROJ, &inc2),
+        "Checkout is down",
+        t0(),
+    )
+    .await?;
+    let run2 = w.start(&inc2).await?;
     let mut msg2 = first_message(&w, &run2.id, MEMBER).await?;
     msg2.status = "Skipped".to_string();
     w.store
@@ -57,7 +65,15 @@ async fn keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_heal
 
     // 3. Press of `1` and `2` racing concurrently: once `1` wins the CAS, `2` refuses cleanly
     // with "already acknowledged" and never overwrites the `"Acknowledged"` status with `"Passed On"`.
-    let run3 = w.start(Uuid::new_v4().to_string().as_str()).await?;
+    let inc3 = Uuid::new_v4().to_string();
+    open_incident(
+        w.state.incidents_store.as_ref(),
+        (PROJ, &inc3),
+        "Checkout is down",
+        t0(),
+    )
+    .await?;
+    let run3 = w.start(&inc3).await?;
     let msg3 = first_message(&w, &run3.id, MEMBER).await?;
     let query3 = format!("token={}", w.call_token(&msg3.id, true, None)?);
     let (ans1, ans2) = tokio::join!(

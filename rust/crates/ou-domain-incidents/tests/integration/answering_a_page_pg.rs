@@ -10,7 +10,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use chrono::Utc;
 use ou_domain_incidents::build_router;
-use ou_domain_incidents::call_keypad::{sign_keypad_token, KEYPAD_TOKEN_PARAM};
+use ou_domain_incidents::call_keypad::{sign_keypad_token, CallKeypadPrompt, KEYPAD_TOKEN_PARAM};
 use ou_domain_incidents::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use ou_domain_incidents::twilio::{
     expected_twilio_signature, InMemoryTwilioAccounts, TwilioAccount, TWILIO_SIGNATURE_HEADER,
@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 /// Where a page is answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way {
+pub(crate) enum Way {
     /// The button on the page that the link of an email or a text opens.
     Link,
     /// The button of a push.
@@ -55,17 +55,19 @@ const WAYS: [(Way, Kind); 4] = [
 
 const TWILIO_ACCOUNT: &str = "AC-acme";
 const TWILIO_TOKEN: &str = "twilio-auth-token";
-const THANKS: &str = "Thank you for acknowledging. Good bye.";
+pub(crate) const THANKS: &str = "Thank you for acknowledging. Good bye.";
+/// What a call asks again after a key that does nothing.
+pub(crate) const ASKED: &str = "Press a key.";
 
 /// Opens a critical record that names `policies`, and waits until everybody it pages is told.
-async fn open(w: &OnCallWorld, kind: Kind, policies: &[Uuid]) -> TestResult<Uuid> {
+pub(crate) async fn open(w: &OnCallWorld, kind: Kind, policies: &[Uuid]) -> TestResult<Uuid> {
     let record = w.open(kind, Severity::Critical, policies).await?;
     w.settle().await;
     Ok(record)
 }
 
 /// What `person` is answered, who acknowledges their page about the record.
-async fn acknowledge(
+pub(crate) async fn acknowledge(
     w: &OnCallWorld,
     way: Way,
     kind: Kind,
@@ -97,41 +99,65 @@ async fn acknowledge(
                 .header("content-type", content_type)
                 .body(Body::from(body))?
         }
-        Way::Call => {
-            let accounts = InMemoryTwilioAccounts::new();
-            accounts.add_project_account(
-                &PROJECT.to_string(),
-                TwilioAccount {
-                    account_sid: TWILIO_ACCOUNT.to_string(),
-                    auth_token: TWILIO_TOKEN.to_string(),
-                },
-            );
-            state.set_twilio_accounts(Arc::new(accounts));
-            let answers = json!({
-                "1": { "sayMessage": THANKS },
-                "default": { "sayMessage": "Invalid input. Good bye." },
-            });
-            let answers = answers.as_object().ok_or("no answers")?;
-            let token = sign_keypad_token(SECRET, Some(&page), answers, None, None, Utc::now())
-                .ok_or("no token")?;
-            let path = format!(
-                "/user-notification-log-timeline/call/gather-input/{page}?{KEYPAD_TOKEN_PARAM}={token}"
-            );
-            let pressed = [("AccountSid", TWILIO_ACCOUNT), ("Digits", "1")]
-                .map(|(name, value)| (name.to_string(), value.to_string()));
-            let url = format!("https://oneuptime.example.com{path}");
-            request
-                .uri(path)
-                .header("host", "oneuptime.example.com")
-                .header("x-forwarded-proto", "https")
-                .header("content-type", "application/x-www-form-urlencoded")
-                .header(
-                    TWILIO_SIGNATURE_HEADER,
-                    expected_twilio_signature(TWILIO_TOKEN, &url, &pressed),
-                )
-                .body(Body::from(form(&pressed)))?
-        }
+        Way::Call => return press_on_call(w, kind, record, person, "1", None).await,
     };
+    let answer = build_router(state).oneshot(request).await?;
+    let status = answer.status();
+    let said = to_bytes(answer.into_body(), usize::MAX).await?;
+    Ok((status, String::from_utf8(said.to_vec())?))
+}
+
+/// What `person` hears who presses `key` on the call of their page about the record, which speaks
+/// with `voice`.
+pub(crate) async fn press_on_call(
+    w: &OnCallWorld,
+    kind: Kind,
+    record: Uuid,
+    person: Uuid,
+    key: &str,
+    voice: Option<&str>,
+) -> TestResult<(StatusCode, String)> {
+    let page = w.notification_of(kind, record, person).await?.to_string();
+    let accounts = InMemoryTwilioAccounts::new();
+    accounts.add_project_account(
+        &PROJECT.to_string(),
+        TwilioAccount {
+            account_sid: TWILIO_ACCOUNT.to_string(),
+            auth_token: TWILIO_TOKEN.to_string(),
+        },
+    );
+    let state = w.state();
+    state.set_twilio_accounts(Arc::new(accounts));
+    let answers = json!({
+        "1": { "sayMessage": THANKS },
+        "default": { "sayMessage": "Invalid input. Good bye." },
+    });
+    let answers = answers.as_object().ok_or("no answers")?;
+    let asked = CallKeypadPrompt {
+        say_message: ASKED.to_string(),
+        no_input_message: String::new(),
+        timeout_in_seconds: 5,
+    };
+    let now = Utc::now();
+    let token = sign_keypad_token(SECRET, Some(&page), answers, Some(&asked), voice, now)
+        .ok_or("no token")?;
+    let path = format!(
+        "/user-notification-log-timeline/call/gather-input/{page}?{KEYPAD_TOKEN_PARAM}={token}"
+    );
+    let pressed = [("AccountSid", TWILIO_ACCOUNT), ("Digits", key)]
+        .map(|(name, value)| (name.to_string(), value.to_string()));
+    let url = format!("https://oneuptime.example.com{path}");
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header("host", "oneuptime.example.com")
+        .header("x-forwarded-proto", "https")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header(
+            TWILIO_SIGNATURE_HEADER,
+            expected_twilio_signature(TWILIO_TOKEN, &url, &pressed),
+        )
+        .body(Body::from(form(&pressed)))?;
     let answer = build_router(state).oneshot(request).await?;
     let status = answer.status();
     let said = to_bytes(answer.into_body(), usize::MAX).await?;
@@ -168,7 +194,7 @@ fn form(fields: &[(String, String)]) -> String {
 }
 
 /// The page that the link of `person`'s email about the record opens.
-async fn linked_page(
+pub(crate) async fn linked_page(
     w: &OnCallWorld,
     kind: Kind,
     record: Uuid,
@@ -492,7 +518,7 @@ async fn an_answer_reads_nothing_about_other_records() -> TestResult {
 }
 
 /// How the lines and pages about a kind of record name it.
-const fn label(kind: Kind) -> &'static str {
+pub(crate) const fn label(kind: Kind) -> &'static str {
     match kind {
         Kind::Incident => "Incident",
         Kind::Alert => "Alert",

@@ -697,15 +697,19 @@ async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
         )
     );
 
-    // A test page is acknowledged, never escalated.
+    // A test page is acknowledged, never escalated: its call does not offer 2, and asks again.
     let (_, message) = w.test_page_to(MEMBER).await?;
     let query = format!("token={}", w.call_token(&message, true, None)?);
+    let asked = call_says(&w, &message, &query, &["2"]).await?;
+    assert!(
+        asked.contains("<Say>That key does nothing.</Say>"),
+        "{asked}"
+    );
+    assert!(asked.contains("wrongKeys=1"), "{asked}");
+    let spent = format!("{query}&wrongKeys=3");
     assert_eq!(
-        call_says(&w, &message, &query, &["2"]).await?,
-        said(
-            "This page is over: the on-call policy has stopped paging. Good bye.",
-            None
-        )
+        call_says(&w, &message, &spent, &["2"]).await?,
+        said("Invalid input. Good bye.", None)
     );
 
     // A notification whose run is gone: nobody is paged about it.

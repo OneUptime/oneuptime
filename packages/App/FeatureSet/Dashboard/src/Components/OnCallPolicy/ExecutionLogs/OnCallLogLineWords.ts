@@ -753,6 +753,14 @@ function getPageLineSentence(
             { setsValuesApart: true },
           )
         : null;
+    case OnCallLogLineCode.PageAnsweredBy:
+      return line.name
+        ? translator.translateTemplate(
+            "{{name}} answered the page.",
+            { name: line.name },
+            { setsValuesApart: true },
+          )
+        : null;
     case OnCallLogLineCode.PageSeenByObserver:
       return line.recordKind && line.name
         ? translator.translateTemplate(

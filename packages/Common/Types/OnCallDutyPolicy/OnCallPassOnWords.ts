@@ -284,6 +284,10 @@ export function describeOnCallPassOnRefusalInLanguage(
       return translator.translateTemplate(
         "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level.",
       );
+    case OnCallPassOnRefusal.ObserverPage:
+      return translator.translateTemplate(
+        "You're paged as an observer, so there is nothing to escalate.",
+      );
     case OnCallPassOnRefusal.NotPaged:
     case OnCallPassOnRefusal.InvalidLink:
     default:

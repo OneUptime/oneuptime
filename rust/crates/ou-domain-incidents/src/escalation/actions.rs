@@ -1,9 +1,11 @@
 use super::*;
+use crate::paging_feed::run_text::{run_record_handled_message, run_record_resolved_message};
 use crate::policy_runs::page_endings::{
-    acknowledged_by_message, answered_reason, page_ended_message, seen_by_observer_message,
-    test_page_acknowledged_message,
+    acknowledged_by_message, answered_reason, page_answered_message, page_ended_message,
+    record_deleted_message, seen_by_observer_message, test_page_acknowledged_message,
 };
 use ou_cache::CacheBackend;
+use ou_i18n::ServerTranslator;
 
 /// What somebody is told whose page is over, while its record could not be acknowledged.
 pub(crate) const RECORD_LEFT_OPEN_MESSAGE: &str = "Your page has ended, but what it is about could not be acknowledged and is still open. Please acknowledge it again.";
@@ -15,6 +17,8 @@ pub(crate) struct AnsweredPage {
     pub run: ExecutionLogRecord,
     /// The page is over, but its record could not be acknowledged: it is still open.
     pub is_record_left_open: bool,
+    /// What the record was before. None, when the answer acknowledged it.
+    pub taken_before: Option<TakenBefore>,
 }
 
 impl AnsweredPage {
@@ -22,7 +26,56 @@ impl AnsweredPage {
         Self {
             run,
             is_record_left_open: false,
+            taken_before: None,
         }
+    }
+}
+
+/// What had become of the record a page is about before the page was answered: the answer ends the
+/// page, and is no acknowledgement of the record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TakenBefore {
+    /// Somebody else acknowledged it: who, where that is known.
+    Acknowledged {
+        by: Option<String>,
+    },
+    Resolved,
+    Deleted,
+}
+
+impl TakenBefore {
+    /// Whether `run` is over with it, answered or not.
+    fn ends(&self, run: &ExecutionLogRecord) -> bool {
+        !matches!(self, Self::Acknowledged { .. }) || !run.ends_only_by_answer()
+    }
+
+    /// What `run`, which is over with it, says.
+    fn ending_of(&self, run: &ExecutionLogRecord) -> String {
+        let noun = run.record_kind.noun();
+        match self {
+            Self::Deleted => record_deleted_message(noun),
+            Self::Resolved if run.ends_only_by_answer() => run_record_resolved_message(noun),
+            Self::Acknowledged { .. } | Self::Resolved => run_record_handled_message(noun),
+        }
+    }
+
+    /// What whoever answered their page about a record of `kind` is told, in the language of
+    /// `words`: "Your page is answered. Ana Lopez acknowledged this incident already."
+    pub(crate) fn told(&self, words: &ServerTranslator, kind: TriggeredRecordKind) -> String {
+        let noun = kind.noun();
+        let taken = match self {
+            Self::Acknowledged { by: Some(name) } => words.translate_template(
+                &format!("{{{{name}}}} acknowledged this {noun} already."),
+                &[("name", name)],
+            ),
+            Self::Acknowledged { by: None } => {
+                words.translate_text("Somebody acknowledged it already.")
+            }
+            Self::Resolved => words.translate_text(&format!("This {noun} is resolved already.")),
+            Self::Deleted => words.translate_text("What you were paged about was deleted."),
+        };
+        let answered = words.translate_text("Your page is answered.");
+        format!("{answered} {taken}")
     }
 }
 
@@ -34,6 +87,8 @@ struct Answer<'a> {
     at: DateTime<Utc>,
     /// The message they answered it from; none, when they did so in the Dashboard or a chat.
     from: Option<&'a UserOnCallLogTimelineRecord>,
+    /// What the page's record was before it.
+    taken_before: Option<TakenBefore>,
 }
 
 impl Answer<'_> {
@@ -55,10 +110,20 @@ impl Answer<'_> {
             let from = self
                 .from
                 .map(|message| (message.channel.as_str(), self.at - message.created_at));
-            test_page_acknowledged_message(&self.who, from)
+            return test_page_acknowledged_message(&self.who, from);
+        }
+        if self.taken_before.is_some() {
+            page_answered_message(&self.who)
         } else {
             acknowledged_by_message(run.record_kind, &self.who)
         }
+    }
+
+    /// Whether `run` is over with its record, and not with this.
+    fn comes_after_end_of(&self, run: &ExecutionLogRecord) -> bool {
+        self.taken_before
+            .as_ref()
+            .is_some_and(|taken| taken.ends(run))
     }
 }
 
@@ -106,9 +171,10 @@ impl EscalationEngine {
     /// link, a call's key, a push or a custom channel, or else in a chat or the Dashboard, which
     /// answers each page of theirs in the run (`acknowledgePage`). Their pages about the
     /// record that were merged into this one are answered with it, so each of those runs says who
-    /// acknowledged it too. Then the record is acknowledged, credited to them, unless somebody was
-    /// quicker. An observer's answer only says that they have seen it, and nothing else moves.
-    /// Answered again after a failure, it does what is left.
+    /// acknowledged it too. Then the record is acknowledged, credited to them. Where somebody was
+    /// quicker, or the record is resolved, their page is answered, and nothing says that they
+    /// acknowledged the record. An observer's answer only says that they have seen it, and nothing
+    /// else moves. Answered again after a failure, it does what is left.
     pub(crate) async fn answer_page(
         &self,
         execution_log_id: &str,
@@ -138,16 +204,17 @@ impl EscalationEngine {
             .list_pages_of_person(&run, &user_id)
             .await?;
         let merged = self.runs_answered_with(&run, &pages).await?;
-        let answer = Answer {
+        let mut answer = Answer {
             user_id: &user_id,
             who: self.name_with_email(&user_id).await?,
             at: now,
             from: message,
+            taken_before: self.taken_before(&run, &user_id).await?,
         };
         let run = self.answer_run(run, &pages, &answer).await?;
-        let mut answered = vec![run.id.clone()];
+        let mut answered = vec![run.clone()];
         for other in merged {
-            answered.push(self.answer_run(other, &pages, &answer).await?.id);
+            answered.push(self.answer_run(other, &pages, &answer).await?);
         }
         if run.is_test_page {
             return Ok(AnsweredPage::over(run));
@@ -155,19 +222,31 @@ impl EscalationEngine {
         // The runs above are over, and say who acknowledged them, before the record is: what
         // follows its acknowledgement ends every other run about it.
         let store = &self.oncall_store;
-        let acknowledged = try_again(|| {
-            store.acknowledge_triggered_record(
-                &run.project_id,
-                run.record_kind,
-                &run.record_id,
-                &user_id,
-            )
-        })
-        .await;
-        if let Err(error) = &acknowledged {
-            tracing::error!(run_id = %run.id, record_id = %run.record_id, %error, "A page was answered, but its record could not be acknowledged and is still open");
+        let is_acknowledged_by_them = if answer.taken_before.is_some() {
+            Ok(false)
+        } else {
+            try_again(|| {
+                store.acknowledge_triggered_record(
+                    &run.project_id,
+                    run.record_kind,
+                    &run.record_id,
+                    &user_id,
+                )
+            })
+            .await
+        };
+        match &is_acknowledged_by_them {
+            Err(error) => {
+                tracing::error!(run_id = %run.id, record_id = %run.record_id, %error, "A page was answered, but its record could not be acknowledged and is still open");
+            }
+            // Somebody was quicker while it was written.
+            Ok(false) if answer.taken_before.is_none() => {
+                answer.taken_before = self.taken_before(&run, &user_id).await?;
+                self.correct_answer(&answered, &pages, &answer).await?;
+            }
+            Ok(_) => {}
         }
-        for run_id in &answered {
+        for run_id in answered.iter().map(|run| &run.id) {
             let started =
                 try_again(|| store.start_ack_timeout_on_page_acknowledged(run_id, now)).await;
             if let Err(error) = started {
@@ -175,9 +254,78 @@ impl EscalationEngine {
             }
         }
         Ok(AnsweredPage {
-            is_record_left_open: acknowledged.is_err(),
+            is_record_left_open: is_acknowledged_by_them.is_err(),
+            taken_before: answer.taken_before,
             run,
         })
+    }
+
+    /// What somebody else had made of the record of `run` by now, of whose pages `user_id` answers
+    /// theirs. None while it is open, and once they acknowledged it themselves. An observer's
+    /// answer and that of a test page take nothing.
+    pub(crate) async fn taken_before(
+        &self,
+        run: &ExecutionLogRecord,
+        user_id: &str,
+    ) -> Result<Option<TakenBefore>, DomainError> {
+        if run.is_test_page || run.is_observer_page {
+            return Ok(None);
+        }
+        Ok(match self.record_state_of(run).await? {
+            RecordLifecycleState::Open => None,
+            RecordLifecycleState::Resolved => Some(TakenBefore::Resolved),
+            RecordLifecycleState::Deleted => Some(TakenBefore::Deleted),
+            RecordLifecycleState::Acknowledged => {
+                let who = self
+                    .oncall_store
+                    .read_acknowledger(&run.project_id, run.record_kind, &run.record_id)
+                    .await?;
+                match who {
+                    Some(who) if who.eq_ignore_ascii_case(user_id) => None,
+                    Some(who) => Some(TakenBefore::Acknowledged {
+                        by: self.name_of(&who).await?,
+                    }),
+                    None => Some(TakenBefore::Acknowledged { by: None }),
+                }
+            }
+        })
+    }
+
+    /// What has become of the record of `run`.
+    async fn record_state_of(
+        &self,
+        run: &ExecutionLogRecord,
+    ) -> Result<RecordLifecycleState, DomainError> {
+        self.oncall_store
+            .read_triggered_record_state(&run.project_id, run.record_kind, &run.record_id)
+            .await
+    }
+
+    /// Writes `answer` once more on the pages, the lines and the runs it was written on before
+    /// it was known that a colleague had taken the record.
+    async fn correct_answer(
+        &self,
+        runs: &[ExecutionLogRecord],
+        pages: &[UserOnCallLogRecord],
+        answer: &Answer<'_>,
+    ) -> Result<(), DomainError> {
+        let Some(taken) = &answer.taken_before else {
+            return Ok(());
+        };
+        for run in runs {
+            let mut run = self.answer_run(run.clone(), pages, answer).await?;
+            if taken.ends(&run) {
+                run.acknowledged_by_user_id = None;
+                run.acknowledged_at = None;
+                run.status_message = taken.ending_of(&run);
+            } else {
+                run.status_message = answer.message(&run);
+            }
+            self.oncall_store
+                .correct_answered_run(&run, answer.user_id)
+                .await?;
+        }
+        Ok(())
     }
 
     /// The other runs about `run`'s record that an answer to it answers too: those whose page of
@@ -208,6 +356,14 @@ impl EscalationEngine {
         Ok(runs)
     }
 
+    /// A person by name.
+    async fn name_of(&self, user_id: &str) -> Result<Option<String>, DomainError> {
+        let user_id = user_id.to_lowercase();
+        let people = std::slice::from_ref(&user_id);
+        let mut people = self.oncall_store.read_people(people).await?;
+        Ok(people.remove(&user_id).and_then(|person| person.name))
+    }
+
     /// A person by name and email address, as others read of them.
     async fn name_with_email(&self, user_id: &str) -> Result<String, DomainError> {
         let user_id = user_id.to_lowercase();
@@ -223,7 +379,8 @@ impl EscalationEngine {
 
     /// Writes an answer to a page of the run on the run's line that paged the person, at the level
     /// that did, and on the page. Their other pages in the run are over with it, and so is the run,
-    /// unless a colleague answered it before.
+    /// unless a colleague answered it before, or it is over with its record: what ends that ends the
+    /// run, and says why.
     async fn answer_run(
         &self,
         mut log: ExecutionLogRecord,
@@ -267,7 +424,7 @@ impl EscalationEngine {
         let is_unanswered = !log.status.is_terminal()
             || (log.status == OnCallDutyPolicyStatus::ExecutionCompleted
                 && log.acknowledged_at.is_none());
-        if is_unanswered {
+        if is_unanswered && !answer.comes_after_end_of(&log) {
             log.status = OnCallDutyPolicyStatus::ExecutionCompleted;
             log.acknowledged_by_user_id = Some(answer.user_id.to_string());
             log.acknowledged_at = Some(answer.at);
@@ -505,10 +662,7 @@ impl EscalationEngine {
             }
         };
         if let Some(who) = who {
-            let mut people = store.read_people(std::slice::from_ref(&who)).await?;
-            outcome.acknowledged_by_name = people
-                .remove(&who.to_lowercase())
-                .and_then(|person| person.name);
+            outcome.acknowledged_by_name = self.name_of(&who).await?;
         }
         Ok(outcome)
     }
@@ -573,20 +727,14 @@ impl EscalationEngine {
         if logs.is_empty() {
             return Ok(Err(PassOnRefusal::NotPaged));
         }
-        // Somebody took it: answered the page, or took its record. Observers are told, not
-        // asked to take it, so a record somebody acknowledged leaves them nothing to escalate.
+        // Observers are told, not asked to take it.
+        if log.is_observer_page {
+            return Ok(Err(PassOnRefusal::ObserverPage));
+        }
+        // Somebody took it: answered the page, or took its record.
         let is_answered =
             log.acknowledged_at.is_some() || logs.iter().any(|ul| ul.acknowledged_at.is_some());
-        let is_taken = is_answered
-            || self
-                .oncall_store
-                .is_triggered_record_taken(
-                    &log.project_id,
-                    log.record_kind,
-                    &log.record_id,
-                    log.is_answered_as_a_page(),
-                )
-                .await?;
+        let is_taken = is_answered || log.is_over_with(self.record_state_of(&log).await?);
         if is_taken {
             return Ok(Err(PassOnRefusal::RecordAcknowledged));
         }
