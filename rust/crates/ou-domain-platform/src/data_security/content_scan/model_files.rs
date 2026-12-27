@@ -348,6 +348,7 @@ mod tests {
 
         async fn list_objects(
             &self,
+            _folder: Option<&str>,
             next_token: Option<&str>,
             _max_keys: usize,
         ) -> Result<ObjectStoreListPage, String> {
@@ -356,8 +357,7 @@ mod tests {
             }
             Ok(ObjectStoreListPage {
                 objects: self.objects.iter().map(|(o, _)| o.clone()).collect(),
-                next_token: None,
-                archived: Vec::new(),
+                ..ObjectStoreListPage::default()
             })
         }
 

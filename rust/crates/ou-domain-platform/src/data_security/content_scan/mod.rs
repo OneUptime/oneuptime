@@ -15,6 +15,7 @@ pub mod bigquery;
 pub mod claim;
 pub mod findings;
 pub mod model_files;
+mod object_names;
 pub mod object_store;
 pub mod probe_scan;
 mod records;
