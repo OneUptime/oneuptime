@@ -1,0 +1,45 @@
+name: Lane test
+on:
+  push:
+    branches: ["lane-test/w2-windows-default"]
+permissions:
+  contents: read
+concurrency:
+  group: lane-test-w2-windows-default
+  cancel-in-progress: true
+jobs:
+  default:
+    name: default ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            Tests/Ops
+            packages/Common/Types/HostCollector
+            rust/crates/ou-ingest/src/host_collector
+            rust/crates/ou-security/tests/fixtures/log_parsers
+      - name: The default config
+        shell: pwsh
+        run: .\Tests\Ops\host-collector-windows-default.ps1
+      - name: A real event is dropped once the filter names it
+        shell: pwsh
+        run: |
+          foreach ($log in 'Directory Service', 'DFS Replication', 'DNS Server') { [Diagnostics.EventLog]::Delete($log) }
+          net.exe user oneuptime-test /delete
+          $file = 'rust\crates\ou-ingest\src\host_collector\defaults\windows.yaml'
+          $text = Get-Content -Raw $file
+          $other = $text.Replace('body.event_id.id == 4662', 'body.event_id.id == 4720')
+          if ($other -eq $text) { throw 'nothing replaced' }
+          Set-Content -NoNewline $file $other
+          $out = pwsh -NoProfile -File .\Tests\Ops\host-collector-windows-default.ps1 | Out-String
+          $out
+          $failed = [regex]::Matches($out, 'FAILED  (.*)') | ForEach-Object { $_.Groups[1].Value.Trim() }
+          "failed: $($failed -join ' | ')"
+          if (($failed -join ' | ') -ne 'of the Security log the new account arrives | and none of the others') { exit 1 }
+          exit 0
