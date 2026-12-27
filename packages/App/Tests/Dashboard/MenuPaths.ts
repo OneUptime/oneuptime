@@ -289,10 +289,6 @@ const DOCS_EN_DIR: string = path.join(
 );
 const RUST_CRATES_DIR: string = path.join(REPO_ROOT, "rust/crates");
 const EE_RUST_DIR: string = path.join(REPO_ROOT, "ee/Rust");
-const EE_ADMIN_DASHBOARD_DIR: string = path.join(
-  REPO_ROOT,
-  "ee/AdminDashboard",
-);
 
 const CONNECT_ENTRY_TITLE: RegExp =
   /\[WorkspaceMenuEntry\.Connect\]:\s*"([^"]+)"/;
@@ -519,40 +515,42 @@ function readAdminSettingsMenu(): ProductMenu {
     }
   }
 
-  // Enterprise plugins mounted into Admin Dashboard Settings when ee/ is checked out.
-  if (fs.existsSync(EE_ADMIN_DASHBOARD_DIR)) {
-    const basic: MenuSection | undefined = sections.find(
-      (section: MenuSection): boolean => {
-        return section.title === "Basic";
-      },
-    );
-    const notifications: MenuSection | undefined = sections.find(
-      (section: MenuSection): boolean => {
-        return section.title === "Notifications";
-      },
-    );
-    const server: MenuSection | undefined = sections.find(
-      (section: MenuSection): boolean => {
-        return section.title === "Server";
-      },
-    );
+  /*
+   * Enterprise plugins mounted into Admin Dashboard Settings. Always included
+   * so public-repo CI (where ee/ is not checked out) still recognises shipped
+   * Admin Dashboard > Settings paths referenced from public Rust and Common copy.
+   */
+  const basic: MenuSection | undefined = sections.find(
+    (section: MenuSection): boolean => {
+      return section.title === "Basic";
+    },
+  );
+  const notifications: MenuSection | undefined = sections.find(
+    (section: MenuSection): boolean => {
+      return section.title === "Notifications";
+    },
+  );
+  const server: MenuSection | undefined = sections.find(
+    (section: MenuSection): boolean => {
+      return section.title === "Server";
+    },
+  );
 
-    if (basic) {
-      basic.items.push(
-        "Session Length",
-        "License",
-        "White Label",
-        "Help and Support",
-      );
-    }
+  if (basic) {
+    basic.items.push(
+      "Session Length",
+      "License",
+      "White Label",
+      "Help and Support",
+    );
+  }
 
-    if (notifications) {
-      notifications.items.push("Custom Channels");
-    }
+  if (notifications) {
+    notifications.items.push("Custom Channels");
+  }
 
-    if (server) {
-      server.items.push("Backups", "Audit Log Export");
-    }
+  if (server) {
+    server.items.push("Backups", "Audit Log Export");
   }
 
   return {

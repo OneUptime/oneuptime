@@ -252,7 +252,7 @@ Hvad der stopper, når en licens udløber:
 Hvad der **ikke** stopper:
 
 - **Single sign-on.** Login med SAML og OIDC til projekter, private statussider, hele instansen (globalt SSO) og mobilapps samt "Require SSO to sign in" er en del af alle udgaver. En udløbet licens ændrer intet af det, og konfigurationen af single sign-on kan stadig redigeres.
-- **Den grundlæggende overvågning påvirkes aldrig**: monitorer, advarsler, hændelser, vagtordning, statussider og telemetri virker alle fortsat. Alarmer sendes stadig via e-mail, sms, opkald, pushnotifikation og chat.
+- **Den grundlæggende overvågning påvirkes aldrig**: monitorer, advarsler, hændelser, vagtordning, statussider og telemetri virker alle fortsat. Personer bliver stadig alarmeret via e-mail, sms, opkald, pushnotifikation og chat.
 - **Masteradministratorer kan altid logge ind med deres adgangskode.**
 - **Brugerdefinerede roller, IP-tilladelseslister og adgangskontrol for statussider gælder fortsat.** Du kan fjerne dem, men ikke oprette eller ændre dem.
 - **Sessionslængder gælder fortsat.** Du kan fjerne dem, men ikke angive eller ændre dem.

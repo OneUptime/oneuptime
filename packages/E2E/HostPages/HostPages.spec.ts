@@ -80,6 +80,7 @@ const HOST_ALERT_IDS: Array<string> = [
   "Host:host-high-load-average",
   "Host:host-high-processes",
   "Host:host-systemd-unit-failed",
+  "Host:host-windows-service-stopped",
 ];
 
 const SCREENSHOTS: string = path.resolve(
@@ -908,7 +909,7 @@ test.describe("a host's Overview", () => {
     });
     const alerts: Locator = page.getByTestId("host-alerts");
     const details: Locator = page.getByText("Host Details", { exact: true });
-    await expect(alerts.getByTestId("host-alerts-item")).toHaveCount(10);
+    await expect(alerts.getByTestId("host-alerts-item")).toHaveCount(11);
     expect(await isBelow(filesystems, alerts)).toBe(true);
     expect(await isBelow(alerts, details)).toBe(true);
 
@@ -947,9 +948,9 @@ test.describe("a host's Overview", () => {
     await openHost(page, HOST_IDS["db01"]!);
 
     const alerts: Locator = page.getByTestId("host-alerts");
-    await expect(alerts.getByTestId("host-alerts-item")).toHaveCount(10);
+    await expect(alerts.getByTestId("host-alerts-item")).toHaveCount(11);
     await expect(page.getByTestId("host-alerts-turn-on")).toHaveText(
-      "Turn on 10 alerts",
+      "Turn on 11 alerts",
     );
 
     await page.getByTestId("host-alerts-turn-on").click();
@@ -957,7 +958,7 @@ test.describe("a host's Overview", () => {
       [...HOST_ALERT_IDS].sort(),
     );
     await expect(
-      page.getByText("10 monitors selected", { exact: false }),
+      page.getByText("11 monitors selected", { exact: false }),
     ).toBeVisible();
     await screenshot(page, "host-recommendations");
   });
@@ -970,12 +971,12 @@ test.describe("a host's Overview", () => {
     await openHost(page, HOST_IDS["web01"]!, "alerts=some");
 
     const items: Locator = page.getByTestId("host-alerts-item");
-    await expect(items).toHaveCount(10);
+    await expect(items).toHaveCount(11);
     await expect(
       page.locator('[data-testid="host-alerts-item"][data-status="Created"]'),
     ).toHaveCount(2);
     await expect(page.getByTestId("host-alerts-turn-on")).toHaveText(
-      "Turn on 8 alerts",
+      "Turn on 9 alerts",
     );
   });
 

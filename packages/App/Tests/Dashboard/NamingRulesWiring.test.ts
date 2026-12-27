@@ -96,10 +96,21 @@ describe("the Dashboard's calls reach the server's routes", () => {
     );
 
     expect(pgMetadata).toContain('table_name: "NetworkDeviceNamingRule"');
+    const pgPermsFull: string = fs.readFileSync(
+      path.join(
+        REPOSITORY_ROOT,
+        "rust/crates/ou-db-pg/src/table_permission.rs",
+      ),
+      "utf8",
+    );
+
+    expect(pgPerms).toContain(
+      "pub const NETWORK_DEVICE_NAMING_RULE: ModelPermissions",
+    );
     expect(pgPerms).toContain(
       "ir_table_permissions::NETWORK_DEVICE_NAMING_RULE",
     );
-    expect(pgPerms).toContain("NETWORK_DEVICE_NAMING_RULE,");
+    expect(pgPermsFull).toContain("NETWORK_DEVICE_NAMING_RULE,");
   });
 });
 

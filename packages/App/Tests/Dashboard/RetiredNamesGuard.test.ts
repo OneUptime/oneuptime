@@ -233,7 +233,7 @@ function keptApiNamesOfModels(): Set<string> {
  * shown through a label of its own instead.
  */
 const STORED_VALUES: Record<string, string> = {
-  "Common/Types/Workspace/NotificationRules/NotificationRuleCondition.ts":
+  "Common/Types/Workspace/NotificationRules/NotificationRuleConditionCheckOn.ts":
     "a condition a rule checks, shown by CHECK_ON_LABELS",
   "Common/Types/Workspace/NotificationRules/EventType.ts":
     "the event a rule is for, shown by NotificationRuleCopy",
@@ -590,9 +590,9 @@ describe("what the server sends never uses a retired name", () => {
 
     expect(
       isStoredValue({
-        file: "Common/Types/Workspace/NotificationRules/NotificationRuleCondition.ts",
+        file: "Common/Types/Workspace/NotificationRules/NotificationRuleConditionCheckOn.ts",
         line: sourceLineOf(
-          "Common/Types/Workspace/NotificationRules/NotificationRuleCondition.ts",
+          "Common/Types/Workspace/NotificationRules/NotificationRuleConditionCheckOn.ts",
           '"On Call Duty Policy Name"',
         ),
         text: "On Call Duty Policy Name",
