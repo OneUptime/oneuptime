@@ -233,6 +233,8 @@ pub struct DeleteExecRequest {
 pub struct DeleteExecResult {
     /// How many rows it deleted.
     pub deleted: u64,
+    /// The primary-key IDs of the rows the `DELETE` actually removed.
+    pub deleted_ids: Vec<Uuid>,
     /// How many rows each of the updates that went with it wrote, in their order: nothing where no
     /// row was deleted.
     pub updated: Vec<u64>,
@@ -1029,23 +1031,26 @@ async fn delete_in(
     let (sql, params) = (req.compiled.sql.clone(), req.compiled.params.clone());
     let refused =
         move |e: sqlx::Error| PostgresErrorTranslator::translate_sqlx(&e, Some(table.table_name));
-    let deleted = tx.run(move |conn| {
+    let deleted_ids = tx.run(move |conn| {
         Box::pin(async move {
-            let deleted: Result<u64, DbError> = async {
+            let deleted_ids: Result<Vec<Uuid>, DbError> = async {
                 for read in &reads {
                     read.before(conn).await?;
                 }
-                let deleted = bind_sqlx_params(sqlx::query(compiled_sql(&sql)), &params)
-                    .execute(&mut *conn)
+                let rows = bind_sqlx_params(sqlx::query(compiled_sql(&sql)), &params)
+                    .fetch_all(&mut *conn)
                     .await
                     .map_err(refused)?;
-                Ok(deleted.rows_affected())
+                rows.iter()
+                    .map(|row| row.try_get::<Uuid, _>("_id").map_err(database_error))
+                    .collect()
             }
             .await;
-            Ok(deleted)
+            Ok(deleted_ids)
         })
     });
-    let deleted = deleted.await.map_err(database_error)??;
+    let deleted_ids = deleted_ids.await.map_err(database_error)??;
+    let deleted = deleted_ids.len() as u64;
     let mut updated = Vec::new();
     if deleted > 0 {
         for update in &req.updates {
@@ -1071,7 +1076,11 @@ async fn delete_in(
         })
     });
     followed.await.map_err(database_error)??;
-    Ok(DeleteExecResult { deleted, updated })
+    Ok(DeleteExecResult {
+        deleted,
+        deleted_ids,
+        updated,
+    })
 }
 
 /// Queues the entries of the audit log that tell of a change, in the transaction that writes it.
@@ -1466,15 +1475,21 @@ impl PgExecutor for SqlxPgExecutor {
         if goes_alone {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
-            let deleted = self.primary.execute_with(move |conn| {
+            let rows = self.primary.execute_with(move |conn| {
                 Box::pin(async move {
                     bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                        .execute(conn)
+                        .fetch_all(conn)
                         .await
                 })
             });
+            let rows = rows.await.map_err(refused)?;
+            let deleted_ids: Vec<Uuid> = rows
+                .iter()
+                .map(|row| row.try_get::<Uuid, _>("_id").map_err(database_error))
+                .collect::<Result<_, _>>()?;
             return Ok(DeleteExecResult {
-                deleted: deleted.await.map_err(refused)?.rows_affected(),
+                deleted: deleted_ids.len() as u64,
+                deleted_ids,
                 updated: Vec::new(),
             });
         }

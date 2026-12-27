@@ -1132,7 +1132,7 @@ impl PgService {
 
     /// Deletes the rows `branches` reach, with the `updates` that go with that, and, unless the
     /// delete is hard, tells the audit log, workflows and open pages of each. Returns how many it
-    /// deleted, the rows found to delete, and how many rows each of the updates wrote.
+    /// deleted, the rows it actually deleted, and how many rows each of the updates wrote.
     async fn write_delete(
         &self,
         table: &'static PgTableDescriptor,
@@ -1237,8 +1237,8 @@ impl PgService {
                 entries: told.iter().filter_map(|(_, owed)| owed.clone()).collect(),
             })
             .await;
-        let (affected, updated) = match deleted {
-            Ok(written) => (written.deleted, written.updated),
+        let (affected, deleted_ids, updated) = match deleted {
+            Ok(written) => (written.deleted, written.deleted_ids, written.updated),
             Err(error) => {
                 if let Some(pool) = self.primary_pool() {
                     rule_emptied_limits::after_delete_failed(pool, emptied.as_ref()).await;
@@ -1265,9 +1265,23 @@ impl PgService {
         }
         self.tell_of_deleted_rows(table, &record_tenants).await;
 
+        let deleted_set: HashSet<Uuid> = deleted_ids.iter().copied().collect();
+
         // In the audit log at once, so that nothing that comes after can leave rows gone that it
-        // never saw go (Node's `recordDeleteInAuditLog`).
-        boxed(|| self.record_each_delete(table, told)).await;
+        // never saw go (Node's `recordDeleteInAuditLog`). Rows already deleted by another
+        // transaction are skipped and their owed audit entries withdrawn.
+        let mut kept_told = Vec::with_capacity(told.len());
+        for (change, owed) in told {
+            let is_deleted = Uuid::parse_str(&change.event().record_id)
+                .ok()
+                .is_some_and(|id| deleted_set.contains(&id));
+            if is_deleted {
+                kept_told.push((change, owed));
+            } else {
+                self.forget_entry(owed.as_ref()).await;
+            }
+        }
+        boxed(|| self.record_each_delete(table, kept_told)).await;
 
         // Clean up unheld attached / custom-field files and unpublish images no
         // longer shown by any published surface (both best-effort).
@@ -1278,7 +1292,7 @@ impl PgService {
         }
 
         if !hard_delete {
-            for id in &ids {
+            for id in &deleted_ids {
                 if let Some(change) = awaited.get(id) {
                     boxed(|| self.start_awaited_workflows(change)).await;
                 }
@@ -1288,8 +1302,15 @@ impl PgService {
                 self.emit_realtime_with(table, delete, &id.to_string(), tenant_id)
                     .await;
             }
+            if let Some(pool) = self.primary_pool() {
+                for (id, change) in &awaited {
+                    if !deleted_set.contains(id) {
+                        let _ = change.job().take_back(pool).await;
+                    }
+                }
+            }
         }
-        Ok((affected, ids, updated))
+        Ok((affected, deleted_ids, updated))
     }
 
     /// The rows `ids` that `delete_by` is about to delete, by id: whole, where an audit log is

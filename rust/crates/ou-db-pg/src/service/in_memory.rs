@@ -1614,9 +1614,20 @@ impl PgExecutor for InMemoryPgExecutor {
             .unwrap_or_default();
 
         let deleted = matching_indices.len() as u64;
+        let mut deleted_ids = Vec::with_capacity(matching_indices.len());
         let is_alone = req.updates.is_empty() || deleted == 0;
         let before = (!is_alone).then(|| (state.tables.clone(), state.m2m.clone()));
         if let Some(rows) = state.tables.get_mut(req.table.table_name) {
+            for &idx in &matching_indices {
+                if let Some(id) = rows
+                    .get(idx)
+                    .and_then(|row| row.get("_id"))
+                    .and_then(Value::as_str)
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                {
+                    deleted_ids.push(id);
+                }
+            }
             let to_remove: HashSet<usize> = matching_indices.into_iter().collect();
             let mut idx = 0usize;
             rows.retain(|_| {
@@ -1634,6 +1645,7 @@ impl PgExecutor for InMemoryPgExecutor {
         }
         Ok(DeleteExecResult {
             deleted,
+            deleted_ids,
             updated: updated?,
         })
     }

@@ -48,7 +48,11 @@ pub(crate) fn noting(
     delete: CompiledSql,
 ) -> Result<CompiledSql, DbError> {
     let (true, Some(project)) = (has_telemetry(table.table_name), table.tenant_column) else {
-        return Ok(delete);
+        let CompiledSql { sql, params } = delete;
+        return Ok(CompiledSql {
+            sql: format!(r#"{sql} RETURNING t0."_id""#),
+            params,
+        });
     };
     let carried = match LabelJoin::of(table) {
         Some(labels) => format!(
@@ -92,7 +96,7 @@ pub(crate) fn noting(
              SELECT "id", "label" FROM carried
              ON CONFLICT DO NOTHING
            )
-           SELECT 1 FROM gone"#,
+           SELECT gone."id" AS "_id" FROM gone"#,
         project = quote_ident(project)?,
         kind = params.len(),
     );
