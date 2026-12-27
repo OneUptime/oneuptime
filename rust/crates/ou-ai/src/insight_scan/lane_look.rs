@@ -159,7 +159,6 @@ mod tests {
             cache: None,
             kept: None,
             sensitivity_multiplier: 1.0,
-            suppressed_fingerprints: &[],
             set_apart: &SetApart::default(),
         };
         let looks = Arc::new(AtomicUsize::new(0));

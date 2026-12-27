@@ -309,27 +309,24 @@ async fn a_new_exception_is_filed_routed_refreshed_and_quiet_after_a_dismissal()
     assert_eq!(kept["exception"]["totalOccurrenceCount"], 8);
     assert_eq!(kept["codeOwners"], owners);
 
-    // Dismissed: quiet for a week, then filed again.
+    // Dismissed: quiet for 30 days, then filed again.
     let insight_id: Uuid = rows[0].try_get("_id")?;
-    sqlx::query(
-        r#"UPDATE "AIInsight" SET "status" = 'Dismissed', "humanVerdict" = 'Dismissed',
-               "humanVerdictAt" = NOW() WHERE "_id" = $1"#,
-    )
-    .bind(insight_id)
-    .execute(&pool)
-    .await?;
-    let summary = scanner.scan_all_projects(&never_out_of_time).await;
-    assert_eq!((summary.created, summary.suppressed), (0, 1));
-    assert_eq!(insights(&pool, project_id).await?.len(), 1);
-
-    sqlx::query(
-        r#"UPDATE "AIInsight" SET "humanVerdictAt" = NOW() - INTERVAL '8 days' WHERE "_id" = $1"#,
-    )
-    .bind(insight_id)
-    .execute(&pool)
-    .await?;
-    let summary = scanner.scan_all_projects(&never_out_of_time).await;
-    assert_eq!(summary.created, 1);
+    for (days_ago, filed) in [(0, 0), (29, 0), (31, 1)] {
+        sqlx::query(
+            r#"UPDATE "AIInsight" SET "status" = 'Dismissed', "humanVerdict" = 'Dismissed',
+                   "humanVerdictAt" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(insight_id)
+        .bind(Utc::now() - Duration::days(days_ago))
+        .execute(&pool)
+        .await?;
+        let summary = scanner.scan_all_projects(&never_out_of_time).await;
+        assert_eq!(
+            (summary.created, summary.suppressed),
+            (filed, 1 - filed),
+            "{days_ago} days"
+        );
+    }
     let rows = insights(&pool, project_id).await?;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].try_get::<String, _>("status")?, "Dismissed");
@@ -4442,8 +4439,8 @@ async fn ai_insights_files_the_feature_flag_variant_that_regressed_a_service() -
 }
 
 /// People's verdicts on what a detector filed tune it (`AI:EvaluateAdaptiveAutonomy` keeps each
-/// detector's tuning in the shared cache): the scan runs no detector they silenced and files no
-/// finding they silenced, as Node's scan read `getAllDetectorTunings` (#14466 finding 6).
+/// detector's tuning in the shared cache): the scan runs no detector they silenced, as Node's scan
+/// read `getAllDetectorTunings` (#14466 finding 6).
 #[tokio::test]
 async fn the_scan_runs_each_detector_as_peoples_verdicts_tuned_it() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -4466,20 +4463,6 @@ async fn the_scan_runs_each_detector_as_peoples_verdicts_tuned_it() -> TestResul
     .await?;
     let cache = Arc::new(LocalCacheBackend::new(1_000));
     let kept = Kept(cache.as_ref());
-    let tuned = |is_silenced: bool, silenced_findings: Vec<String>| Tuned {
-        tuning: DetectorTuning {
-            bar: 1.5,
-            is_silenced,
-            silenced_findings,
-            dismissed_share: Some(0.9),
-            verdicts: 30,
-            evaluated_at: Some(now),
-            last_verdict_at: Some(now),
-            raised_at: Some(now),
-        },
-        action: TuningAction::Silenced,
-        has_changed: true,
-    };
     let scanner = InsightScanner::new(
         pool.clone(),
         None,
@@ -4488,8 +4471,24 @@ async fn the_scan_runs_each_detector_as_peoples_verdicts_tuned_it() -> TestResul
     );
 
     // People dismissed nearly all it filed: the detector does not run.
-    kept.keep_detector_tuning(project_id, "NewException", &tuned(true, Vec::new()))
-        .await;
+    kept.keep_detector_tuning(
+        project_id,
+        "NewException",
+        &Tuned {
+            tuning: DetectorTuning {
+                bar: 1.5,
+                is_silenced: true,
+                dismissed_share: Some(0.9),
+                verdicts: 30,
+                evaluated_at: Some(now),
+                last_verdict_at: Some(now),
+                raised_at: Some(now),
+            },
+            action: TuningAction::Silenced,
+            has_changed: true,
+        },
+    )
+    .await;
     let silenced = scanner.scan_all_projects(&never_out_of_time).await;
     assert_eq!(silenced.created, 0, "{silenced:?}");
     assert!(insights(&pool, project_id).await?.is_empty());
@@ -4510,27 +4509,7 @@ async fn the_scan_runs_each_detector_as_peoples_verdicts_tuned_it() -> TestResul
     .await;
     let filed = scanner.scan_all_projects(&never_out_of_time).await;
     assert_eq!(filed.created, 1, "{filed:?}");
-    let rows = insights(&pool, project_id).await?;
-    let fingerprint: String = rows
-        .first()
-        .ok_or("nothing filed")?
-        .try_get("fingerprint")?;
-
-    // People dismissed that finding again and again: it is not filed again, though the
-    // detector runs.
-    sqlx::query(r#"DELETE FROM "AIInsight" WHERE "projectId" = $1"#)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-    kept.keep_detector_tuning(
-        project_id,
-        "NewException",
-        &tuned(false, vec![fingerprint.clone()]),
-    )
-    .await;
-    let quiet = scanner.scan_all_projects(&never_out_of_time).await;
-    assert_eq!(quiet.created, 0, "{quiet:?}");
-    assert!(insights(&pool, project_id).await?.is_empty());
+    assert_eq!(insights(&pool, project_id).await?.len(), 1);
     Ok(())
 }
 

@@ -726,7 +726,6 @@ pub(super) fn build_scenario_3_cpu_profile(
         .map(|index| Verdict {
             is_dismissed: index >= 20,
             at: now_utc - Duration::hours(((index + 1) * 12) as i64),
-            fingerprint: Some(format!("fp-{index}")),
         })
         .collect();
 
