@@ -19,6 +19,9 @@
 //! 6. The review kept on the task - its page in Code - and the task done, or queued again when
 //!    the pull request was asked about while it ran.
 //!
+//! Several are at work at once, each behind the job that began it: a slow model has the time its
+//! provider gives it, and the review that waits for it holds up no other.
+//!
 //! No review is lost with its server: one that shuts down hands back what it still reads for, and
 //! the next tick queues again what a server left behind that went away without a word.
 
@@ -35,15 +38,15 @@ use ou_code_host::hosts::types::{
 };
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
-use ou_runtime::StartupGate;
+use ou_runtime::{job_time, StartupGate};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tokio::sync::OnceCell;
-use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::ai::{self, ProductionReviewDiffInput};
 use super::ask::{pull_request_closed_message, repository_not_connected_message};
+use super::at_work::{ClaimedReview, ReviewsAtWork};
 use super::composer::{
     check_titles, compose, compose_check_run, compose_suggestion, compose_suggestions_body,
     suggested_points, summarize, CommentInput,
@@ -55,10 +58,7 @@ use super::host::{
     ReviewHostError, ReviewedRepository,
 };
 use super::limits::PRODUCTION_REVIEW_LIMITS;
-use super::queue::{
-    ProductionReviewQueue, ReviewRun, PRODUCTION_REVIEW_CLAIMS_PER_TICK,
-    PRODUCTION_REVIEW_RETRY_SECONDS,
-};
+use super::queue::{ProductionReviewQueue, ReviewRun, PRODUCTION_REVIEW_RETRY_SECONDS};
 use super::report::{
     has_production_signal, has_signal, posting as posting_of, sensitive_data_posting,
     ProductionReviewAiNote, ProductionReviewAiNoteCode, ProductionReviewDataImpactJson,
@@ -89,13 +89,8 @@ const MAX_FILES_READ: usize = PRODUCTION_REVIEW_LIMITS.max_files_read;
 /// A repository's AI reads of the day are counted under this cache name (`AI_READS_NAMESPACE`).
 const AI_READS_NAMESPACE: &str = "production-review-ai-reads";
 
-/// How far into a tick a review still begins, and when the last one has to be through: before the
-/// ten minutes the tick's job has are up, which would cut it off.
-const REVIEWS_BEGIN_WITHIN: Duration = Duration::from_secs(4 * 60);
-pub const REVIEW_TICK_BUDGET: Duration = Duration::from_secs(9 * 60);
-
-/// How often a review says that it is worked on.
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
+/// The longest one review takes, but for what it waits for the answers of a model.
+const REVIEW_TIME_LIMIT: Duration = Duration::from_secs(9 * 60);
 
 /// Why a review did not post: kept on the task as its error message.
 pub const PRODUCTION_REVIEW_OFF_MESSAGE: &str =
@@ -313,6 +308,7 @@ pub struct ProductionReviewRunner {
     counters: Option<Arc<dyn AtomicCacheBackend>>,
     products: Option<ServerProducts>,
     gate: Option<StartupGate>,
+    at_work: Arc<ReviewsAtWork>,
     dashboard_url: String,
     product_name: String,
 }
@@ -476,6 +472,7 @@ impl ProductionReviewRunner {
             counters: None,
             products: None,
             gate: None,
+            at_work: Arc::new(ReviewsAtWork::new()),
             dashboard_url: dashboard_url.into(),
             product_name: product_name.into(),
         }
@@ -502,41 +499,62 @@ impl ProductionReviewRunner {
         self
     }
 
-    /// Begins no review, and hands back the one it reads for, once `gate` shuts the server down.
+    /// Begins no review, and hands back those it reads for, once `gate` shuts the server down.
     #[must_use]
     pub fn with_gate(mut self, gate: StartupGate) -> Self {
         self.gate = Some(gate);
         self
     }
 
-    /// `runDueReviews`: every review that is due, one after another, those among them that a
-    /// server left behind. How many.
-    pub async fn run_due_reviews(&self) -> Result<usize, sqlx::Error> {
-        let began = Instant::now();
+    /// Begins every review that is due and has room here, those among them that a server left
+    /// behind: each goes on behind this. How many.
+    pub async fn begin_due_reviews(&self) -> Result<usize, sqlx::Error> {
         self.queue_silent_again().await?;
-        // OneUptime AI reviews nothing while the server has Code switched off: a review that
-        // is due waits, and runs once Code is on again.
+        let mut begun = 0;
+        while let Some(claimed) = self.claim_next().await? {
+            let runner = self.clone();
+            self.at_work
+                .begin(async move { runner.work_on(claimed).await });
+            begun += 1;
+        }
+        Ok(begun)
+    }
+
+    /// Waits until each review it began is done, or handed back as the server shuts down.
+    pub async fn finish(&self) {
+        self.at_work.finish().await;
+    }
+
+    /// The next review that is due and has room here, claimed. None once the server shuts down, nor
+    /// while it has Code switched off: a review that is due waits then, and runs once Code is on
+    /// again.
+    async fn claim_next(&self) -> Result<Option<ClaimedReview>, sqlx::Error> {
+        if self
+            .gate
+            .as_ref()
+            .is_some_and(StartupGate::is_shutting_down)
+        {
+            return Ok(None);
+        }
         if let Some(products) = &self.products {
             if products.off_reason(ProductKey::Code).await.is_some() {
-                return Ok(0);
+                return Ok(None);
             }
         }
-        let mut done = 0;
-        while done < PRODUCTION_REVIEW_CLAIMS_PER_TICK
-            && began.elapsed() < REVIEWS_BEGIN_WITHIN
-            && !self
-                .gate
-                .as_ref()
-                .is_some_and(StartupGate::is_shutting_down)
-        {
-            let Some(run) = self.queue.claim_due(Utc::now()).await? else {
-                break;
-            };
-            self.run_claimed(&run, REVIEW_TICK_BUDGET.saturating_sub(began.elapsed()))
-                .await;
-            done += 1;
+        self.at_work.claim(&self.queue).await
+    }
+
+    /// Does the review `claimed`, and then, in its place, the next that is due by then.
+    async fn work_on(&self, claimed: ClaimedReview) {
+        let mut next = Some(claimed);
+        while let Some(claimed) = next {
+            self.run_claimed(&claimed.run, REVIEW_TIME_LIMIT).await;
+            drop(claimed);
+            next = self.claim_next().await.unwrap_or_else(|error| {
+                tracing::error!("The next production review that is due could not be read, so the next minute begins it: {error}");
+                None
+            });
         }
-        Ok(done)
     }
 
     /// Queues the reviews again whose server went away in the middle: it crashed, or was stopped
@@ -552,26 +570,24 @@ impl ProductionReviewRunner {
     }
 
     /// `runClaimed`: one claimed review, to its end. One that fails, or is not through in
-    /// `time_left`, is tried a little later; one that failed again is kept, with what starts a new
+    /// `time_limit`, is tried a little later; one that failed again is kept, with what starts a new
     /// one. A server that shuts down hands it back, for the next one to do it at once.
-    async fn run_claimed(&self, run: &ReviewRun, time_left: Duration) {
-        let _heartbeat = self.queue.keep_alive(run, HEARTBEAT_INTERVAL);
+    async fn run_claimed(&self, run: &ReviewRun, time_limit: Duration) {
         let posts = AtomicBool::new(false);
         let reviewed = tokio::select! {
             biased;
-            () = self.shuts_down_while_it_reads(&posts) => None,
-            reviewed = tokio::time::timeout(time_left, self.review(run, &posts)) => Some(reviewed),
-        };
-        let why = match reviewed {
-            Some(Ok(Ok(_))) => return,
-            Some(Ok(Err(error))) => error.to_string(),
-            Some(Err(_)) => format!("not through after {} seconds", time_left.as_secs()),
-            None => {
+            () = self.shuts_down_while_it_reads(&posts) => {
                 if let Err(error) = self.queue.hand_back(run).await {
                     tracing::error!(run_id = %run.id, "Could not hand a production review back as the server shuts down: {error}");
                 }
                 return;
             }
+            reviewed = job_time::within(time_limit, self.review(run, &posts)) => reviewed,
+        };
+        let why = match reviewed {
+            Some(Ok(_)) => return,
+            Some(Err(error)) => error.to_string(),
+            None => format!("not through after {} seconds", time_limit.as_secs()),
         };
         tracing::error!(run_id = %run.id, "Production review failed: {why}");
         self.came_to_nothing(
@@ -897,6 +913,15 @@ impl ProductionReviewRunner {
                 &section.points,
                 now,
             ));
+        }
+        // The model may have taken long. Where the task is gone by now, or another server's, as this
+        // one was not heard of, nothing is posted.
+        if self.queue.at_work(run).await?.is_none() {
+            return Ok(ProductionReviewRunResult {
+                report: None,
+                posted: ProductionReviewPosting::None,
+                skipped_because: None,
+            });
         }
         posts.store(true, Ordering::SeqCst);
         self.post(

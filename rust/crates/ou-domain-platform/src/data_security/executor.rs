@@ -87,7 +87,8 @@ pub const JOBS: [&str; 14] = [
     SCAN_TELEMETRY_JOB,
 ];
 
-const fn one_off(name: &'static str) -> JobSpec {
+/// A job of Data Security that is queued for one project.
+pub(super) const fn one_off(name: &'static str) -> JobSpec {
     JobSpec {
         name,
         domain: JobDomain::DataSecurity,

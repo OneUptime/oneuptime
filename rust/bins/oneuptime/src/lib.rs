@@ -239,6 +239,7 @@ async fn build_stateless_docs_server(
         database: &database,
         edition: &edition,
         auth: &auth,
+        gate: state.gate(),
         workers: None,
         realtime: None,
         otlp: None,

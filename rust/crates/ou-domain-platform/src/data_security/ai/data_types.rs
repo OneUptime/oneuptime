@@ -56,8 +56,9 @@ pub const MIN_DESCRIBE_SENTENCE_LENGTH: usize = 3;
 const MAX_PREVIOUS_PATTERN_LENGTH: usize = 500;
 /// Completion token limit (`DESCRIBE_DATA_TYPE_MAX_COMPLETION_TOKENS` / `DATA_TYPE_DRAFT_MAX_COMPLETION_TOKENS`).
 pub const DATA_TYPE_DRAFT_MAX_COMPLETION_TOKENS: u32 = 1_500;
-/// Timeout for autonomous discovery (`DATA_TYPE_DRAFT_TIMEOUT_IN_MS`).
-pub const DATA_TYPE_DRAFT_TIMEOUT_IN_MS: u64 = 90_000;
+/// Timeout for autonomous discovery (`DATA_TYPE_DRAFT_TIMEOUT_IN_MS`), on a provider without a
+/// Response Timeout.
+const DATA_TYPE_DRAFT_TIMEOUT_IN_MS: u64 = 90_000;
 /// Max attempts per draft (`DATA_TYPE_DRAFT_ATTEMPTS` / `DESCRIBE_DATA_TYPE_ATTEMPTS`).
 pub const DATA_TYPE_DRAFT_ATTEMPTS: usize = 2;
 /// Most groups drafted in one discovery run (`MAX_DRAFTS_PER_RUN`).
@@ -557,10 +558,9 @@ pub async fn draft_data_type_from_sentence(
                 for_rules: None,
             },
             RunBounds {
-                ai_run_id: None,
-                llm_provider_id: None,
                 request_timeout_in_ms: Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS),
                 request_retries: Some(0),
+                ..RunBounds::default()
             },
         )
         .await?;
@@ -911,10 +911,9 @@ async fn draft_candidate(
                 for_rules: None,
             },
             RunBounds {
-                ai_run_id: None,
-                llm_provider_id: None,
-                request_timeout_in_ms: Some(DATA_TYPE_DRAFT_TIMEOUT_IN_MS),
+                default_timeout_in_ms: Some(DATA_TYPE_DRAFT_TIMEOUT_IN_MS),
                 request_retries: Some(0),
+                ..RunBounds::default()
             },
         )
         .await

@@ -138,6 +138,16 @@ impl KeyedLimiter {
         self.state.lock().running
     }
 
+    /// The keys that hold as many slots as they may: none of them starts anything more for now.
+    pub fn full_keys(&self) -> Vec<String> {
+        let state = self.state.lock();
+        let of_keys = state.running_by_key.iter();
+        of_keys
+            .filter(|(_, running)| **running >= self.limits.max_running_per_key)
+            .map(|(key, _)| key.to_string())
+            .collect()
+    }
+
     /// How many wait for a slot now.
     pub fn waiting(&self) -> usize {
         self.state.lock().waiting.len()
@@ -375,6 +385,17 @@ mod tests {
         drop(second.await??);
         assert_eq!((limiter.running(), limiter.waiting()), (0, 0));
         Ok(())
+    }
+
+    #[test]
+    fn a_key_is_full_while_it_holds_all_it_may() {
+        let limiter = limiter(5, 2, 0);
+        let first = limiter.try_acquire("project-a");
+        let _second = limiter.try_acquire("project-a");
+        let _other = limiter.try_acquire("project-b");
+        assert_eq!(limiter.full_keys(), ["project-a"]);
+        drop(first);
+        assert_eq!(limiter.full_keys(), Vec::<String>::new());
     }
 
     #[tokio::test]

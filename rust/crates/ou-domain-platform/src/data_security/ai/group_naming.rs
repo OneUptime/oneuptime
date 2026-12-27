@@ -4,8 +4,8 @@
 //!
 //! The facts decide a group ([`crate::data_security::grouper`]); this only names it, in a phrase
 //! that completes "40 issues, one cause: ..." - "the static-site module turns off access logs".
-//! After each grouping, for each open group whose facts changed since it was named, or in a new
-//! language:
+//! After each grouping, in a job of its own, for each open group whose facts changed since it was
+//! named, or in a new language:
 //!
 //! - only while Enable AI and "Work on new Data Security issues" are on: OneUptime AI's own work on
 //!   Data Security issues, as the analysis of a new issue is;
@@ -35,6 +35,7 @@ use crate::data_security::checks::check_of;
 use crate::data_security::grouping::GroupFacts;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_ai::ProjectLlm;
+use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -133,112 +134,112 @@ pub fn read_name_answer(content: &str) -> Option<NameAnswer> {
     })
 }
 
-/// A group's row as the naming reads it: its id, facts, counts and what its name was written from.
-type GroupRow = (Uuid, Option<Value>, i32, i32, Option<String>);
-
-/// A group as the naming reads it.
-#[derive(Debug, Clone)]
-struct NamedGroup {
+/// A group whose name is not of its facts as they are now.
+#[derive(Debug)]
+struct UnnamedGroup {
     id: Uuid,
-    facts: Option<Value>,
     issue_count: i32,
-    open_issue_count: i32,
-    name_facts_hash: Option<String>,
+    facts: GroupFacts,
+    /// Of its facts and the project's language.
+    hash: String,
 }
 
-/// `nameGroups`: names the open groups among `group_ids` whose name is not of their facts as they
-/// are now. How many were asked about. Never fails: what went wrong is logged.
-pub async fn name_groups(
-    deps: &ExecutorDeps,
-    llm: &dyn ProjectLlm,
-    project_id: Uuid,
-    group_ids: &[Uuid],
-    now: DateTime<Utc>,
-) -> usize {
-    if group_ids.is_empty() {
-        return 0;
-    }
-    match Box::pin(name_open_groups(deps, llm, project_id, group_ids, now)).await {
-        Ok(asked) => asked,
-        Err(error) => {
-            tracing::error!(
-                "DataSecurity AI: could not name the issue groups of project {project_id}: {error}"
-            );
-            0
-        }
-    }
+/// The groups that OneUptime AI has to name.
+#[derive(Debug, Default)]
+pub struct UnnamedGroups {
+    /// The language of the project, which it names them in.
+    language: String,
+    /// The newest first.
+    groups: Vec<UnnamedGroup>,
 }
 
-async fn name_open_groups(
-    deps: &ExecutorDeps,
-    llm: &dyn ProjectLlm,
-    project_id: Uuid,
-    group_ids: &[Uuid],
-    now: DateTime<Utc>,
-) -> Result<usize, sqlx::Error> {
-    let pool = &deps.pool;
-    // Off, nothing is asked: every group goes by its cause's own words.
-    if !read_switches(pool, project_id)
-        .await?
-        .is_some_and(|switches| switches.are_on())
-    {
-        return Ok(0);
+impl UnnamedGroups {
+    /// Those of a project: its open groups whose name is not of their facts as they are now. None
+    /// while OneUptime AI does no work on its issues by itself: every group goes by its cause's own
+    /// words then. Never fails: what went wrong is logged.
+    pub async fn read(pool: &PgPool, project_id: Uuid) -> Self {
+        Self::read_open(pool, project_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(
+                    "DataSecurity AI: could not read the issue groups of project {project_id} that have no name: {error}"
+                );
+                Self::default()
+            })
     }
-    let language = project_language(pool, project_id).await;
-    let groups: Vec<GroupRow> = sqlx::query_as(
-        r#"SELECT "_id", "facts", "issueCount", "openIssueCount", "nameFactsHash"
-           FROM "DataSecurityIssueGroup"
-           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC
-           LIMIT $3"#,
-    )
-    .bind(project_id)
-    .bind(group_ids)
-    .bind(i64::try_from(group_ids.len()).unwrap_or(i64::MAX))
-    .fetch_all(pool)
-    .await?;
-    let mut asked = 0;
-    for (id, facts, issue_count, open_issue_count, name_facts_hash) in groups {
-        if asked >= MAX_GROUP_NAMES_PER_RUN {
-            break;
+
+    async fn read_open(pool: &PgPool, project_id: Uuid) -> Result<Self, sqlx::Error> {
+        if !read_switches(pool, project_id)
+            .await?
+            .is_some_and(|switches| switches.are_on())
+        {
+            return Ok(Self::default());
         }
-        let group = NamedGroup {
-            id,
-            facts,
-            issue_count,
-            open_issue_count,
-            name_facts_hash,
-        };
-        let Some(facts) = GroupFacts::read(group.facts.as_ref()) else {
-            continue;
-        };
-        if group.open_issue_count == 0 {
-            continue;
-        }
-        let hash = issue_group_name_facts_hash(&facts, &language);
-        if group.name_facts_hash.as_deref() == Some(hash.as_str()) {
-            continue;
-        }
-        asked += 1;
-        name_group(deps, llm, project_id, &group, &facts, &language, &hash, now).await;
+        let language = project_language(pool, project_id).await;
+        let open: Vec<(Uuid, i32, Option<Value>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "_id", "issueCount", "facts", "nameFactsHash"
+               FROM "DataSecurityIssueGroup"
+               WHERE "projectId" = $1 AND "openIssueCount" > 0 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC"#,
+        )
+        .bind(project_id)
+        .fetch_all(pool)
+        .await?;
+        let groups = open
+            .into_iter()
+            .filter_map(|(id, issue_count, facts, named_from)| {
+                let facts = GroupFacts::read(facts.as_ref())?;
+                let hash = issue_group_name_facts_hash(&facts, &language);
+                (named_from.as_ref() != Some(&hash)).then_some(UnnamedGroup {
+                    id,
+                    issue_count,
+                    facts,
+                    hash,
+                })
+            })
+            .collect();
+        Ok(Self { language, groups })
     }
-    Ok(asked)
+
+    /// How many there are.
+    pub fn count(&self) -> usize {
+        self.groups.len()
+    }
+
+    /// `nameGroups`: has them named, as many as one run asks about; none past `deadline`. How many
+    /// were asked about: the next run asks about the others, and about each that got no answer.
+    pub async fn name(
+        &self,
+        deps: &ExecutorDeps,
+        llm: &dyn ProjectLlm,
+        project_id: Uuid,
+        now: DateTime<Utc>,
+        deadline: &JobDeadline,
+    ) -> usize {
+        let mut asked = 0;
+        for group in self.groups.iter().take(MAX_GROUP_NAMES_PER_RUN) {
+            if deadline.has_passed() {
+                break;
+            }
+            asked += 1;
+            name_group(deps, llm, project_id, group, &self.language, now).await;
+        }
+        asked
+    }
 }
 
 /// `nameGroup`: one group's name - asked, held to its facts, and kept with what it was written
 /// from; none, where the answer said what the facts do not hold. A call that fails keeps nothing,
 /// and is asked again the next run.
-#[allow(clippy::too_many_arguments)]
 async fn name_group(
     deps: &ExecutorDeps,
     llm: &dyn ProjectLlm,
     project_id: Uuid,
-    group: &NamedGroup,
-    facts: &GroupFacts,
+    group: &UnnamedGroup,
     language: &str,
-    hash: &str,
     now: DateTime<Utc>,
 ) {
+    let facts = &group.facts;
     let check = check_of(&facts.check_id);
     let name_facts = issue_group_name_facts(
         facts,
@@ -296,7 +297,7 @@ async fn name_group(
     .bind(group.id)
     .bind(project_id)
     .bind(name)
-    .bind(hash)
+    .bind(&group.hash)
     .bind(language)
     .bind(now)
     .execute(&deps.pool)

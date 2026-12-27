@@ -11,13 +11,12 @@
 //! comment as text. The model sees only what the review would show anyway: aggregate facts,
 //! the names of code, and the diff of the files of code.
 //!
-//! Bounded: one call, no retries, a deadline, a cap on what it answers, and the diff held to
+//! Bounded: one call, no retries, a cap on what it answers, and the diff held to
 //! [`MAX_DIFF_CHARACTERS`]. The project's AI switch, credits and daily limits apply as to every
 //! AI call; the caller holds it to a number of reads per pull request and per repository a day,
 //! and skips it when the facts and the diff are what the last read answered ([`input_hash`]).
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 use chrono::DateTime;
 use serde_json::{json, Map, Value};
@@ -37,10 +36,9 @@ use crate::service::{AiLogRequest, ProjectLlm};
 /// What every production review read is logged as (`AI_PRODUCTION_REVIEW_FEATURE`).
 pub const AI_PRODUCTION_REVIEW_FEATURE: &str = "AI Production Review";
 
-/// How long the model may take, and the whole read (`PRODUCTION_REVIEW_AI_TIMEOUT_MS`,
-/// `PRODUCTION_REVIEW_AI_DEADLINE_MS`).
-pub const PRODUCTION_REVIEW_AI_TIMEOUT_MS: u64 = 90 * 1000;
-pub const PRODUCTION_REVIEW_AI_DEADLINE: Duration = Duration::from_secs(2 * 60);
+/// How long a model may take whose provider has no Response Timeout
+/// (`PRODUCTION_REVIEW_AI_TIMEOUT_MS`).
+const PRODUCTION_REVIEW_AI_TIMEOUT_MS: u64 = 90 * 1000;
 /// The most the model may answer (`MAX_COMPLETION_TOKENS`).
 pub const MAX_COMPLETION_TOKENS: u32 = 900;
 
@@ -604,14 +602,9 @@ pub async fn read(
     request.store_error_details = false;
     request.temperature = Some(0.0);
     request.max_tokens = Some(MAX_COMPLETION_TOKENS);
-    request.request_timeout_in_ms = Some(PRODUCTION_REVIEW_AI_TIMEOUT_MS);
+    request.default_timeout_in_ms = Some(PRODUCTION_REVIEW_AI_TIMEOUT_MS);
     request.request_retries = Some(0);
     request.protect_request_parameters = true;
-    let answered = tokio::time::timeout(
-        PRODUCTION_REVIEW_AI_DEADLINE,
-        llm.execute_with_logging(request),
-    )
-    .await;
     let failed = |message: String| ProductionReviewAiResult {
         points: Vec::new(),
         note: Some(ProductionReviewAiNote {
@@ -619,12 +612,8 @@ pub async fn read(
             message: Some(message),
         }),
     };
-    match answered {
-        Err(_) => failed(format!(
-            "The answer took longer than {} seconds.",
-            PRODUCTION_REVIEW_AI_DEADLINE.as_secs()
-        )),
-        Ok(Err(error)) => {
+    match llm.execute_with_logging(request).await {
+        Err(error) => {
             tracing::warn!(ai_run_id = %ai_run_id, error = %error, "Production review: OneUptime AI's read failed");
             let message = error.to_string();
             failed(if message.is_empty() {
@@ -633,7 +622,7 @@ pub async fn read(
                 js_prefix(&message, 300).to_string()
             })
         }
-        Ok(Ok(response)) => match parse_answer(
+        Ok(response) => match parse_answer(
             &response.content,
             &facts.ids,
             &facts.incident_ids_by_fact_id,

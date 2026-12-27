@@ -1046,10 +1046,9 @@ pub async fn execute_draft_rule(
                 for_rules: None,
             },
             RunBounds {
-                ai_run_id: None,
-                llm_provider_id: None,
                 request_timeout_in_ms: Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS),
                 request_retries: Some(0),
+                ..RunBounds::default()
             },
         )
         .await?;
