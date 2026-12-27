@@ -17,7 +17,7 @@ use ou_db_pg::relation_id;
 use ou_db_pg::unused_code_connections::delete_unused_code_connections;
 use ou_db_pg::{
     CarryForward, CreateBy, DatabaseRequestType, DbError, DeleteBy, HookContext, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy, UserType,
+    ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -25,11 +25,10 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 /// The columns whose value a Runner of the project's own runs (`CODE_REPOSITORY_COMMAND_COLUMNS`).
-pub const CODE_REPOSITORY_COMMAND_COLUMNS: &[&str] =
-    &["setupCommand", "buildCommand", "testCommand"];
+const CODE_REPOSITORY_COMMAND_COLUMNS: &[&str] = &["setupCommand", "buildCommand", "testCommand"];
 
 /// The columns that pick the Runner AI works in a repository on (`CODE_REPOSITORY_RUNNER_COLUMNS`).
-pub const CODE_REPOSITORY_RUNNER_COLUMNS: &[&str] = &["runnerId", "runner", "isGlobalRunnerPicked"];
+const CODE_REPOSITORY_RUNNER_COLUMNS: &[&str] = &["runnerId", "runner", "isGlobalRunnerPicked"];
 
 /// Refusal when a repository picks an in-cluster Kubernetes agent Runner
 /// (`KUBERNETES_AGENT_RUNNER_FOR_CODE_MESSAGE`).
@@ -122,15 +121,6 @@ pub fn writes_runner_work(data: &PgRow) -> bool {
         .any(|column| data.contains_key(*column))
 }
 
-/// Refusal for a default-permissions workflow attempting to write runner work columns
-/// (`getDefaultWorkflowRunnerWorkRefusal`).
-pub fn default_workflow_runner_work_refusal(is_create: bool) -> String {
-    let verb = if is_create { "create" } else { "change" };
-    format!(
-        "Workflows that run with the default permissions don't change what the project's Runners run, so this step can't {verb} a code repository's setup, build or test commands or its Runner. To let this workflow do it, choose what it runs as in its Settings: Project Owner, or a custom role that has Edit Runbook or Runbook Admin as well as the repository's own permissions."
-    )
-}
-
 /// What a refused create says (`getRunnerWorkRefusal`).
 pub fn runner_work_refusal(
     sets_command: bool,
@@ -151,85 +141,6 @@ pub fn runner_work_refusal(
     format!(
         "You may not pick the Runner AI works in this repository on: it decides which of the project's Runners runs the repository's commands and OneUptime AI's, so picking it takes what writing a runbook step that runs takes. {who} Create the repository without a Runner of its own - it then works on the project's default Runner - or ask someone who holds one of these permissions to pick one."
     )
-}
-
-async fn is_workflow_raised(
-    ctx: HookContext<'_>,
-    props: &InteractionProps,
-    project_id: Option<&str>,
-) -> Result<bool, DbError> {
-    if let (Some(wf_id), Some(wf_table)) = (props.workflow_id.as_deref(), find_table("Workflow")) {
-        if Uuid::try_parse(wf_id).is_ok() {
-            let mut query = Map::new();
-            query.insert("_id".to_string(), Value::String(wf_id.to_string()));
-            let mut select = Map::new();
-            select.insert("runAs".to_string(), Value::Bool(true));
-            let found = ctx
-                .service
-                .find_by(
-                    wf_table,
-                    query,
-                    Some(&select),
-                    None,
-                    0,
-                    1,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?;
-            if let Some(row) = found.rows.first() {
-                let run_as = row.get("runAs").and_then(Value::as_str).unwrap_or("");
-                return Ok(matches!(run_as, "ProjectOwner" | "CustomRole"));
-            }
-        }
-    }
-
-    // Fallback when workflow_id is absent or no Workflow row exists (synthetic test props):
-    // default workflows hold ProjectAdmin without ProjectOwner/RunbookAdmin/EditRunbook.
-    let pid = project_id
-        .map(str::to_ascii_lowercase)
-        .or_else(|| props.normalized_tenant_id());
-    if let Some(pid) = pid {
-        if let Some(tenant) = props.user_tenant_access_permission.get(&pid) {
-            let has_raised_perm = tenant.permissions.iter().any(|p| {
-                !p.is_block_permission
-                    && matches!(
-                        p.permission.as_str(),
-                        "ProjectOwner" | "RunbookAdmin" | "EditRunbook"
-                    )
-            });
-            return Ok(has_raised_perm);
-        }
-    }
-    Ok(false)
-}
-
-/// Refuses default-permissions workflows writing command or runner columns on create or update
-/// (`CodeRepositoryService.assertWorkflowDoesNotWriteWhatRunnersRun`).
-async fn assert_workflow_does_not_write_what_runners_run(
-    ctx: HookContext<'_>,
-    data: &PgRow,
-    props: &InteractionProps,
-    project_id: Option<&str>,
-    is_create: bool,
-) -> Result<(), DbError> {
-    if props.is_root || props.is_master_admin || props.user_type != UserType::Workflow {
-        return Ok(());
-    }
-    let writes = if is_create {
-        sets_command(data) || picks_runner(data)
-    } else {
-        writes_runner_work(data)
-    };
-    if !writes {
-        return Ok(());
-    }
-    if is_workflow_raised(ctx, props, project_id).await? {
-        return Ok(());
-    }
-    Err(DbError::NotAuthorized(
-        default_workflow_runner_work_refusal(is_create),
-    ))
 }
 
 /// A create that sets a command or picks a Runner, by somebody who may not write those columns on
@@ -401,14 +312,6 @@ impl ModelHooks for CodeRepositoryHooks {
             .get("projectId")
             .and_then(relation_id::read)
             .or_else(|| create_by.props.normalized_tenant_id());
-        assert_workflow_does_not_write_what_runners_run(
-            ctx,
-            &create_by.data,
-            &create_by.props,
-            project_id.as_deref(),
-            true,
-        )
-        .await?;
         assert_may_write_what_runners_run(
             &create_by.data,
             &create_by.props,
@@ -434,15 +337,6 @@ impl ModelHooks for CodeRepositoryHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let project_id = update_by.props.normalized_tenant_id();
-        assert_workflow_does_not_write_what_runners_run(
-            ctx,
-            &update_by.data,
-            &update_by.props,
-            project_id.as_deref(),
-            false,
-        )
-        .await?;
         assert_runner_can_work_in_repositories(ctx, &update_by.data).await?;
 
         if let Some(installation_id) = non_empty_installation_id(&update_by.data) {

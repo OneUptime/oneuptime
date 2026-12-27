@@ -24,8 +24,8 @@ use ou_workflow::types::{
 };
 use ou_workflow::StepLog;
 use ou_workflow::{
-    InMemoryWorkflowQueue, PgBaseModelStore, PgWorkflowStore, WorkflowEngine, WorkflowQueue,
-    WorkflowStore,
+    InMemoryWorkflowQueue, PgBaseModelStore, PgWorkflowStore, WorkflowEngine, WorkflowError,
+    WorkflowQueue, WorkflowStore,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -634,59 +634,87 @@ fn a_runs_caller_is_nodes_workflow_principal() {
     assert!(role.is_raised() && !default.is_raised());
 }
 
-/// A run with the default permissions writes nothing a code repository's Runner runs: no
-/// command, no Runner, not even a clear of one. A workflow given more goes on to a person's
-/// checks.
-#[test]
-fn a_default_run_writes_nothing_a_repositorys_runner_runs() {
-    let default = RunAsGrant::default();
+/// A run with the default permissions writes nothing a code repository's Runner runs: no command,
+/// no Runner, not even a clear of one. A workflow given more goes on to a person's checks.
+#[tokio::test]
+async fn only_a_run_given_more_writes_what_a_repositorys_runner_runs() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let refusal = |verb: &str| {
+        WorkflowError::StepRefused(format!("Workflows that run with the default permissions don't change what the project's Runners run, so this step can't {verb} a code repository's setup, build or test commands or its Runner. To let this workflow do it, choose what it runs as in its Settings: Project Owner, or a custom role that has Edit Runbook or Runbook Admin as well as the repository's own permissions."))
+    };
+    let (default, runner) = (&store.run, Uuid::new_v4().to_string());
+    let create = async |more: Value| {
+        let mut repository = query(json!({
+            "name": "api", "repositoryHostedAt": "GitHub", "organizationName": "acme",
+            "repositoryName": "api", "projectId": store.project,
+        }));
+        repository.extend(query(more));
+        let created = store
+            .store
+            .create_one("CodeRepository", default, repository);
+        created.await.map(|repository| repository["name"].clone())
+    };
+    for sets in [
+        json!({ "setupCommand": "./install.sh" }),
+        json!({ "buildCommand": "make", "testCommand": "" }),
+        json!({ "runnerId": runner }),
+        json!({ "runner": { "_id": runner } }),
+    ] {
+        assert_eq!(create(sets.clone()).await, Err(refusal("create")), "{sets}");
+    }
+    let none = json!({ "buildCommand": "  ", "testCommand": null, "runnerId": null });
+    assert_eq!(create(none).await, Ok(json!("api")));
+
+    let api = query(json!({ "name": "api" }));
+    let change = async |run: &RunPrincipal, data: Value| {
+        let data = query(data);
+        let changed = store
+            .store
+            .update_many("CodeRepository", run, &api, &data, 0, 1);
+        changed.await
+    };
+    for writes in [
+        json!({ "testCommand": "make test" }),
+        json!({ "setupCommand": null }),
+        json!({ "runner": null }),
+        json!({ "runnerId": "" }),
+        json!({ "isGlobalRunnerPicked": true }),
+    ] {
+        let changed = change(default, writes.clone()).await;
+        assert_eq!(changed, Err(refusal("change")), "{writes}");
+    }
+    let description = json!({ "description": "The public API" });
+    assert_eq!(change(default, description).await, Ok(1));
+
     let owner = RunAsGrant {
         run_as: RunAsKind::ProjectOwner,
+        given_by_user_id: Some(Uuid::new_v4().to_string()),
         ..RunAsGrant::default()
     };
-    let data = |value: Value| value.as_object().cloned().unwrap_or_default();
-    let refusal = |write: StepWrite, grant: &RunAsGrant, written: &Map<String, Value>| {
-        ou_workflow::principal::runner_work_refusal("CodeRepository", write, grant, written)
-    };
-    assert_eq!(
-        refusal(StepWrite::Create, &default, &data(json!({ "setupCommand": "./install.sh" }))),
-        Some("Workflows that run with the default permissions don't change what the project's Runners run, so this step can't create a code repository's setup, build or test commands or its Runner. To let this workflow do it, choose what it runs as in its Settings: Project Owner, or a custom role that has Edit Runbook or Runbook Admin as well as the repository's own permissions.".to_string())
+    let owner = raised(default, owner);
+    let build = json!({ "buildCommand": "make" });
+    assert_eq!(change(&owner, build).await, Ok(1));
+    let test = json!({ "testCommand": "make test" });
+    let editor = ["ReadCodeRepository", "EditCodeRepository"].map(UserPermission::allow);
+    let editor = custom_role(default, editor);
+    let refused = change(&editor, test.clone()).await;
+    assert!(
+        matches!(&refused, Err(WorkflowError::ColumnRefused { column, .. }) if column == "testCommand"),
+        "{refused:?}"
     );
-    assert!(refusal(
-        StepWrite::Update,
-        &default,
-        &data(json!({ "runnerId": null }))
+    let author =
+        ["ReadCodeRepository", "EditCodeRepository", "EditRunbook"].map(UserPermission::allow);
+    assert_eq!(change(&custom_role(default, author), test).await, Ok(1));
+    let commands: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT \"buildCommand\", \"testCommand\" FROM \"CodeRepository\" WHERE name = 'api'",
     )
-    .is_some_and(|refused| refused.contains("this step can't change a code repository's")));
-    assert_eq!(
-        refusal(
-            StepWrite::Create,
-            &default,
-            &data(json!({ "name": "api", "testCommand": "" }))
-        ),
-        None
-    );
-    assert_eq!(
-        refusal(StepWrite::Update, &default, &data(json!({ "name": "api" }))),
-        None
-    );
-    assert_eq!(
-        refusal(
-            StepWrite::Create,
-            &owner,
-            &data(json!({ "buildCommand": "make" }))
-        ),
-        None
-    );
-    assert_eq!(
-        ou_workflow::principal::runner_work_refusal(
-            "Runbook",
-            StepWrite::Create,
-            &default,
-            &data(json!({ "setupCommand": "make" }))
-        ),
-        None
-    );
+    .fetch_one(&store.pool)
+    .await?;
+    let [make, make_test] = ["make", "make test"].map(|command| Some(command.to_string()));
+    assert_eq!(commands, (make, make_test));
+    Ok(())
 }
 
 /// Which writes a run's steps may not make, in Node's words.
@@ -1314,7 +1342,7 @@ impl BaseModelStore for CapturingModelStore {
         _table_name: &str,
         principal: &RunPrincipal,
         data: Map<String, Value>,
-    ) -> Result<Value, ou_workflow::WorkflowError> {
+    ) -> Result<Value, WorkflowError> {
         *self.0.lock() = Some(principal.clone());
         let mut created = data;
         created.insert("_id".to_string(), json!(Uuid::new_v4().to_string()));
@@ -1329,7 +1357,7 @@ impl BaseModelStore for CapturingModelStore {
         _data: &Map<String, Value>,
         _skip: usize,
         _limit: usize,
-    ) -> Result<usize, ou_workflow::WorkflowError> {
+    ) -> Result<usize, WorkflowError> {
         Ok(0)
     }
 
@@ -1340,7 +1368,7 @@ impl BaseModelStore for CapturingModelStore {
         _query: &Map<String, Value>,
         _skip: usize,
         _limit: usize,
-    ) -> Result<usize, ou_workflow::WorkflowError> {
+    ) -> Result<usize, WorkflowError> {
         Ok(0)
     }
 
@@ -1351,7 +1379,7 @@ impl BaseModelStore for CapturingModelStore {
         _query: &Map<String, Value>,
         _select: Option<&Map<String, Value>>,
         _limit: usize,
-    ) -> Result<Vec<Value>, ou_workflow::WorkflowError> {
+    ) -> Result<Vec<Value>, WorkflowError> {
         Ok(Vec::new())
     }
 }
@@ -1851,7 +1879,7 @@ async fn merge_custom_fields(
     run: &RunPrincipal,
     matching: Value,
     data: Value,
-) -> Result<(usize, Vec<String>), ou_workflow::WorkflowError> {
+) -> Result<(usize, Vec<String>), WorkflowError> {
     let (matching, data) = (query(matching), query(data));
     let written = query(data["customFields"].clone());
     let mut logs = StepLog::default();
