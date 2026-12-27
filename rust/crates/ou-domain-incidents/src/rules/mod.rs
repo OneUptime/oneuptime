@@ -26,7 +26,8 @@ mod patterns;
 mod sla_reminders;
 
 pub use alert_incident::*;
-pub(crate) use conditions::{conditions_hold, AskedRecord, OWNERS_FIELD};
+use conditions::conditions_hold;
+pub(crate) use conditions::{AskedRecord, OWNERS_FIELD};
 pub use label_privacy::*;
 pub use owner_runbook::*;
 pub(crate) use patterns::{all, any, columns_match, set_pattern, texts_meet};
@@ -264,86 +265,55 @@ impl RuleLocks {
 /// Whether a rule matches the record: by its conditions when it has any, else by its columns. One
 /// that may match, as one of its patterns gave no answer, does not ([`ask_rule`]).
 pub fn matches_rule(filter: &LegacyRuleFilter, subject: &RuleSubject) -> bool {
-    ask_rule(filter, subject) == Some(true)
+    ask_rule(filter, &AskedRecord::from(subject)) == Some(true)
 }
 
 /// [`matches_rule`], `None` for a rule that may match: one of its patterns gave no answer
 /// ([`patterns`]).
-fn ask_rule(filter: &LegacyRuleFilter, subject: &RuleSubject) -> Option<bool> {
-    if let Some(criteria) = filter.criteria.as_ref().filter(|v| !v.is_null()) {
-        return conditions_hold(criteria, &AskedRecord::from(subject));
+pub(crate) fn ask_rule(filter: &LegacyRuleFilter, record: &AskedRecord<'_>) -> Option<bool> {
+    let criteria = filter
+        .criteria
+        .as_ref()
+        .filter(|criteria| !criteria.is_null());
+    match criteria {
+        Some(criteria) => conditions_hold(criteria, record),
+        None => columns_hold(filter, record),
     }
-    matches_legacy_filter(filter, subject)
 }
 
-fn matches_legacy_filter(filter: &LegacyRuleFilter, subject: &RuleSubject) -> Option<bool> {
-    if !filter.severity_ids.is_empty() {
-        let Some(sev) = subject.severity_id else {
-            return Some(false);
-        };
-        if !filter.severity_ids.contains(&sev) {
-            return Some(false);
-        }
-    }
-
-    if !filter.label_ids.is_empty()
-        && !subject
-            .label_ids
-            .iter()
-            .any(|l| filter.label_ids.contains(l))
-    {
-        return Some(false);
-    }
-
-    if !filter.creator_team_ids.is_empty()
-        && !subject
-            .creator_team_ids
-            .iter()
-            .any(|t| filter.creator_team_ids.contains(t))
-    {
-        return Some(false);
-    }
-
-    if !filter.owning_team_ids.is_empty()
-        && !subject
-            .owning_team_ids
-            .iter()
-            .any(|t| filter.owning_team_ids.contains(t))
-    {
-        return Some(false);
-    }
-
-    if !filter.monitor_ids.is_empty()
-        && !subject
-            .monitors
-            .iter()
-            .any(|m| filter.monitor_ids.contains(&m.id))
-    {
+/// Whether a record has what the columns of a rule name. What they ask of a monitor is asked of one
+/// monitor at a time, as of conditions.
+fn columns_hold(filter: &LegacyRuleFilter, record: &AskedRecord<'_>) -> Option<bool> {
+    let shares = |named: &HashSet<Uuid>, has: &HashSet<Uuid>| {
+        named.is_empty() || named.iter().any(|id| has.contains(id))
+    };
+    let severity: HashSet<Uuid> = record.severity_id.into_iter().collect();
+    let none = HashSet::new();
+    let has_what_is_named = shares(&filter.severity_ids, &severity)
+        && shares(&filter.label_ids, record.label_ids)
+        && shares(
+            &filter.creator_team_ids,
+            record.creator_team_ids.unwrap_or(&none),
+        )
+        && shares(
+            &filter.owning_team_ids,
+            record.owning_team_ids.unwrap_or(&none),
+        );
+    if !has_what_is_named {
         return Some(false);
     }
 
     let wanted_monitor_type = wanted_monitor_type(filter.monitor_type.as_deref());
-
-    let has_monitor_criteria = !filter.monitor_label_ids.is_empty()
+    let asks_of_a_monitor = !filter.monitor_ids.is_empty()
+        || !filter.monitor_label_ids.is_empty()
         || set_pattern(filter.monitor_name_pattern.as_deref()).is_some()
         || set_pattern(filter.monitor_description_pattern.as_deref()).is_some()
         || wanted_monitor_type.is_some();
-
     let monitor_meets = |monitor: &MonitorRuleInfo| {
-        if !filter.monitor_ids.is_empty() && !filter.monitor_ids.contains(&monitor.id) {
-            return Some(false);
-        }
-        if let Some(mtype) = wanted_monitor_type {
-            if !is_of_monitor_type(&monitor.monitor_type, mtype) {
-                return Some(false);
-            }
-        }
-        if !filter.monitor_label_ids.is_empty()
-            && !monitor
-                .label_ids
-                .iter()
-                .any(|l| filter.monitor_label_ids.contains(l))
-        {
+        let is_named = filter.monitor_ids.is_empty() || filter.monitor_ids.contains(&monitor.id);
+        let is_of_type = wanted_monitor_type
+            .is_none_or(|wanted| is_of_monitor_type(&monitor.monitor_type, wanted));
+        if !is_named || !is_of_type || !shares(&filter.monitor_label_ids, &monitor.label_ids) {
             return Some(false);
         }
         columns_match([
@@ -354,14 +324,14 @@ fn matches_legacy_filter(filter: &LegacyRuleFilter, subject: &RuleSubject) -> Op
             ),
         ])
     };
-    let a_monitor_meets = if has_monitor_criteria {
-        any(subject.monitors.iter().map(monitor_meets))
+    let a_monitor_meets = if asks_of_a_monitor {
+        any(record.monitors.iter().map(monitor_meets))
     } else {
         Some(true)
     };
     let its_texts_match = columns_match([
-        (&subject.title, filter.title_pattern.as_deref()),
-        (&subject.description, filter.description_pattern.as_deref()),
+        (record.title, filter.title_pattern.as_deref()),
+        (record.description, filter.description_pattern.as_deref()),
     ]);
     all([a_monitor_meets, its_texts_match])
 }
