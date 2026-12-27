@@ -60,7 +60,7 @@ use crate::email_address::{
 };
 use crate::email_log::{
     failure_status_message, is_kept_in_server_email_log, sent_status_message, server_email_log_row,
-    EmailAbout, EmailLogRow, MailStatus, ServerEmailLogFacts,
+    without_recipient, EmailAbout, EmailLogRow, MailStatus, ServerEmailLogFacts,
 };
 use crate::email_logos::{EmailLogos, Logo};
 use crate::email_providers::{
@@ -1525,10 +1525,14 @@ impl MailService {
             facts.project_id.is_some(),
             facts.is_sent,
         ) {
-            self.store
+            if let Err(error) = self
+                .store
                 .create_server_email_log(server_email_log_row(&facts))
                 .await
-                .ok();
+            {
+                let reason = without_recipient(&error.to_string(), facts.to_email.trim());
+                tracing::error!("The server's email log could not keep an email's row: {reason}");
+            }
         }
     }
 }
