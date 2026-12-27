@@ -329,11 +329,13 @@ impl ProcessJsStepEvaluator {
     }
 
     /// The same, its steps' HTTPS requests trusting what this process trusts.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn trusting_this_process(command: StepProcessCommand) -> Self {
         Self::new(command, TrustRoots::of_process())
     }
 
     /// The same, a step's process living `grace` past its time limit.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_deadline_grace(mut self, grace: Duration) -> Self {
         self.deadline_grace = grace;
         self
@@ -723,6 +725,7 @@ impl crate::runner_runtime::JsStepEvaluator for ProcessJsStepEvaluator {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl ProcessJsStepEvaluator {
     /// Runs a global Runner's step in its own process, as [`Self::evaluate`] does, the process's
     /// environment made from `base_environment` rather than this process's.

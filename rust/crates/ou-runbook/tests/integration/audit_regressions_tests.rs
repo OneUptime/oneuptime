@@ -4,8 +4,7 @@
 //!   Runner concurrency slot claiming & poll backoff, optional OTLP self-telemetry, and
 //!   deprecated kubernetes-agent chart (14.0.2–14.0.8) registration.
 //! - `#14407`: `RunnerJobStatus::Completed` serialized as `"Succeeded"` (decoding both
-//!   `"Succeeded"` and `"Completed"`), `CLAIM_NEXT_RUNNER_JOB_SQL` schema columns, and
-//!   persisting rotated webhook secrets & agent keys with 500 on DB error.
+//!   `"Succeeded"` and `"Completed"`), and persisting rotated webhook secrets & agent keys with 500 on DB error.
 //! - `#14412`: Bounded `Content-Encoding: gzip` JSON body inflation on Runner & AI-agent
 //!   ingest routes (including `data-observability/result` without `Content-Type`).
 
@@ -30,8 +29,8 @@ use ou_runbook::{
     RunbookStepExecutionStatus, RunbookStepType, RunbookTriggerType, RunnerCapabilitySet,
     RunnerConfig, RunnerConnectionStatus, RunnerIngestClient, RunnerJobStatus, RunnerMetricsState,
     RunnerOtlpExporter, RunnerRegistrationMode, RunnerRuntime, StartRunbookRequest,
-    WorkerStepExecutor, CLAIM_NEXT_RUNNER_JOB_SQL, MAX_IDLE_POLL_INTERVAL_MS,
-    MAX_INGEST_DECOMPRESSED_BODY_BYTES, MAX_POLL_BACKOFF_MS, MAX_RETRY_AFTER_MS,
+    WorkerStepExecutor, MAX_IDLE_POLL_INTERVAL_MS, MAX_INGEST_DECOMPRESSED_BODY_BYTES,
+    MAX_POLL_BACKOFF_MS, MAX_RETRY_AFTER_MS,
 };
 use ou_runtime::app_metrics::process;
 use ou_runtime::own_telemetry::{
@@ -320,12 +319,6 @@ fn node_format_step_execution_state_and_status_wire_parity() -> TestResult {
         serde_json::from_value::<RunnerJobStatus>(json!("Completed"))?,
         RunnerJobStatus::Completed
     );
-
-    // governance.rs CLAIM_NEXT_RUNNER_JOB_SQL uses real schema columns, not non-existent "runnerId".
-    assert!(!CLAIM_NEXT_RUNNER_JOB_SQL.contains("\"runnerId\""));
-    assert!(CLAIM_NEXT_RUNNER_JOB_SQL.contains("\"targetAgentId\""));
-    assert!(CLAIM_NEXT_RUNNER_JOB_SQL.contains("\"assignedAgentId\""));
-    assert!(CLAIM_NEXT_RUNNER_JOB_SQL.contains("\"deletedAt\" IS NULL"));
 
     // RunbookStepExecutionState in Node/Dashboard format.
     let node_step_exec: RunbookStepExecutionState = serde_json::from_value(json!({
@@ -1187,27 +1180,14 @@ async fn pg_dashboard_format_steps_and_step_executions_never_wiped_on_cancel() -
 }
 
 #[tokio::test]
-async fn pg_cross_replica_cancel_cas_write_before_enqueue_and_claim_sql() -> TestResult {
+async fn pg_cross_replica_cancel_cas_and_write_before_enqueue() -> TestResult {
     let Some((_db, pool)) = try_fresh_pg().await? else {
         return Ok(());
     };
     let project_id = seed_pg_project(&pool).await?;
     let store = Arc::new(PgRunbookStore::new(pool.clone()));
 
-    // 1. Verify CLAIM_NEXT_RUNNER_JOB_SQL executes cleanly against real migrated RunnerJob table.
-    let target_agent = Uuid::new_v4();
-    let origins: &[&str] = &["Runbook"];
-    let step_types: &[&str] = &["Bash"];
-    let no_job = sqlx::query(CLAIM_NEXT_RUNNER_JOB_SQL)
-        .bind(target_agent)
-        .bind(origins)
-        .bind(step_types)
-        .bind(30.0_f64)
-        .fetch_optional(&pool)
-        .await?;
-    assert!(no_job.is_none());
-
-    // 2. Write-before-enqueue: when queue.enqueue fails, the execution row ALREADY existed in PG
+    // 1. Write-before-enqueue: when queue.enqueue fails, the execution row ALREADY existed in PG
     //    and is marked Failed instead of disappearing or stranding Scheduled!
     let runbook_id = Uuid::new_v4();
     let rb = Runbook {

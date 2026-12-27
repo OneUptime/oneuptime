@@ -57,6 +57,7 @@ impl WorkspaceToolRuntime {
     /// The longest a command the model runs may take: the project's Time Limit per
     /// Command, 10 minutes unless set here. A command gets 120 seconds of it, or less,
     /// unless it asks for longer (`timeout_seconds`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_command_timeout(mut self, timeout: Duration) -> Self {
         self.command_max_seconds = timeout.as_secs().max(1);
         self
@@ -70,6 +71,7 @@ impl WorkspaceToolRuntime {
     }
 
     /// Returns any question posed via `ask_question`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn asked_question(&self) -> Option<&str> {
         self.asked_question.as_deref()
     }

@@ -50,26 +50,28 @@ pub use ou_kubectl_policy::{kubectl_policy, kubectl_write_scope};
 
 pub use ou_jobs::{RUNBOOK_EXECUTION_JOB_NAME, RUNBOOK_QUEUE_NAME};
 
+#[cfg(any(test, feature = "testkit"))]
+pub use code_agent::run_build_verification;
 pub use code_agent::{
     agent_loop_result_key, build_repair_prompt, code_fix_command_environment, fingerprint_text,
-    is_runner_own_env_name, is_same_server_redirect, memory_brief_section, run_build_verification,
-    task_id_prefix, verification_commands, without_runner_own_environment, AgentLoopDetector,
-    AgentLoopToolCall, AgentLoopVerdict, BuildVerificationReport, CodeAgentError,
-    CodeAgentRunOutcome, CodeAgentServer, CodeAgentWorkspaceGuard, CodeFixBackendClient,
-    CodeFixTaskContext, CodeFixTaskType, CommandRun, FixVerificationStatus, InHouseCodeAgent,
-    LlmCallOptions, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
-    ModelCallFailure, OpenPullRequestRequest, ProductionQuestion, ProductionTelemetry,
-    PullRequestMetadata, RecordPullRequestRequest, Reproduction, ReproductionPhaseState,
-    ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult,
-    SandboxNetworkPolicy, SandboxRuntimeMode, SandboxVerification, TaskHandlerRegistry,
-    TaskHandlerSpec, TelemetryService, TelemetryToolAnswer, TelemetryToolsOffer,
-    VerificationFailure, VerificationOutcome, WorkspaceTarget, WorkspaceToolRuntime,
-    ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS, KEEP_RUN_ALIVE_INTERVAL,
-    MAX_SANDBOX_COMMAND_OUTPUT_BYTES, MAX_SANDBOX_CPUS, MAX_SANDBOX_MEMORY_MB,
-    MAX_SANDBOX_PIDS_LIMIT, MAX_SANDBOX_TMPFS_SIZE_MB, MAX_VERIFICATION_REPAIR_ATTEMPTS,
-    MIN_SANDBOX_CPUS, MIN_SANDBOX_MEMORY_MB, MIN_SANDBOX_PIDS_LIMIT, MIN_SANDBOX_TMPFS_SIZE_MB,
-    NO_COMMANDS_RUNNER_VERIFICATION_SUMMARY, NO_COMMANDS_VERIFICATION_SUMMARY,
-    RUNNER_CODE_FIX_CAPABILITIES, RUNNER_CODE_FIX_CAPABILITIES_FIELD, RUNNER_SANDBOX_HOST_INFO_KEY,
+    is_runner_own_env_name, is_same_server_redirect, memory_brief_section, task_id_prefix,
+    verification_commands, without_runner_own_environment, AgentLoopDetector, AgentLoopToolCall,
+    AgentLoopVerdict, BuildVerificationReport, CodeAgentError, CodeAgentRunOutcome,
+    CodeAgentServer, CodeAgentWorkspaceGuard, CodeFixBackendClient, CodeFixTaskContext,
+    CodeFixTaskType, CommandRun, FixVerificationStatus, InHouseCodeAgent, LlmCallOptions,
+    LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition, ModelCallFailure,
+    OpenPullRequestRequest, ProductionQuestion, ProductionTelemetry, PullRequestMetadata,
+    RecordPullRequestRequest, Reproduction, ReproductionPhaseState, ReproductionStateMachine,
+    RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult, SandboxNetworkPolicy,
+    SandboxRuntimeMode, SandboxVerification, TaskHandlerRegistry, TaskHandlerSpec,
+    TelemetryService, TelemetryToolAnswer, TelemetryToolsOffer, VerificationFailure,
+    VerificationOutcome, WorkspaceTarget, WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES,
+    KEEP_RUN_ALIVE_INTERVAL, MAX_SANDBOX_COMMAND_OUTPUT_BYTES, MAX_SANDBOX_CPUS,
+    MAX_SANDBOX_MEMORY_MB, MAX_SANDBOX_PIDS_LIMIT, MAX_SANDBOX_TMPFS_SIZE_MB,
+    MAX_VERIFICATION_REPAIR_ATTEMPTS, MIN_SANDBOX_CPUS, MIN_SANDBOX_MEMORY_MB,
+    MIN_SANDBOX_PIDS_LIMIT, MIN_SANDBOX_TMPFS_SIZE_MB, NO_COMMANDS_RUNNER_VERIFICATION_SUMMARY,
+    NO_COMMANDS_VERIFICATION_SUMMARY, RUNNER_CODE_FIX_CAPABILITIES,
+    RUNNER_CODE_FIX_CAPABILITIES_FIELD, RUNNER_SANDBOX_HOST_INFO_KEY,
     UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, VERIFICATION_COMMAND_TIMEOUT, WORKSPACE_TOOL_NAMES,
 };
 pub use code_agent_tools::{
@@ -95,26 +97,27 @@ pub use code_task_outcome::{
     last_commit_changes, CodeTaskChanges, CodeTaskFileChange, CodeTaskFileDiff, CodeTaskFileStatus,
     CodeTaskOutcomeReport,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use engine::InMemoryRunbookQueue;
 pub use engine::{
     can_step_type_require_approval, clamp_claim_timeout_ms, get_runbook_step_wait,
     has_approval_after_step, is_approval_needed_before_running, read_runbook_steps,
     step_requires_approval_before_running, truncate_step_output, AiStepExecutionContext,
     AuthoredStepType, DefaultWorkerStepExecutor, EngineError, HttpStepExecutionContext,
-    InMemoryRunbookQueue, ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob, Runbook,
-    RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus, RunbookQueueDispatcher,
-    RunbookStep, RunbookStepExecutionState, RunbookStepExecutionStatus, RunbookStepWait,
-    RunbookTriggerType, RunnerConnectionStatus, StartRunbookRequest, SweeperSummary,
-    WorkerStepExecutor, DEFAULT_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS,
-    RUNNER_ALIVE_WINDOW_MS,
+    ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob, Runbook, RunbookExecution,
+    RunbookExecutionEngine, RunbookExecutionStatus, RunbookQueueDispatcher, RunbookStep,
+    RunbookStepExecutionState, RunbookStepExecutionStatus, RunbookStepWait, RunbookTriggerType,
+    RunnerConnectionStatus, StartRunbookRequest, WorkerStepExecutor, DEFAULT_CLAIM_TIMEOUT_MS,
+    MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS,
 };
 pub use governance::{
-    build_runbook_input_env, evaluate_kubectl_argv, generate_webhook_secret_key, glob_match,
+    build_runbook_input_env, evaluate_kubectl_argv, generate_webhook_secret_key,
     is_webhook_secret_key_shape, redact_runner_own_credentials, redact_secret_values,
     redact_secrets, redact_secrets_with_env, runbook_input_variable_name, validate_runbook_inputs,
     AiCommandKillSwitch, AiCommandQuotaKind, GovernanceError, HourlyAiQuotaTracker,
     KubectlArgvGuard, KubectlPosture, RunbookInputsRefusal, RunbookStepType, RunnerJob,
-    RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, SecretRedactor, CLAIM_NEXT_RUNNER_JOB_SQL,
-    JOB_LEASE_MS, KUBECTL_DENIED_LONG_FLAGS, MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR,
+    RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, SecretRedactor, JOB_LEASE_MS,
+    KUBECTL_DENIED_LONG_FLAGS, MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR,
     MAX_AI_INVESTIGATION_KUBECTL_PER_HOUR, MAX_AI_INVESTIGATION_RESOURCE_COMMAND_PER_HOUR,
     MAX_AI_REMEDIATION_PER_HOUR, MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR,
     REDACTED_SECRET_TEXT, RUNBOOK_INPUTS_MAX_BYTES, RUNBOOK_INPUTS_MAX_DEPTH,
@@ -129,21 +132,21 @@ pub use pg_store::{
     StepRunnerResolution,
 };
 pub use runner_git::WorkingCopy;
+#[cfg(any(test, feature = "testkit"))]
+pub use runner_runtime::run_claimed_job_lifecycle;
 pub use runner_runtime::{
     build_metrics_router, compute_next_poll_delay_ms, is_retryable_ingest_status,
-    poll_code_fix_work_once, resolve_effective_capabilities, result_submit_backoff,
-    run_claimed_job_lifecycle, truncate_bytes, ClaimedRunnerJob, CodeFixPollOutcome,
-    DefaultJsStepEvaluator, JobHeartbeatOutcome, JsStepEvaluator, KubernetesAgentRegistrationError,
-    RegisteredKubernetesAgentIdentity, RunnerConfig, RunnerHeartbeatReply, RunnerIngestClient,
-    RunnerLocalCapabilityOverrides, RunnerMetricsState, RunnerOtlpExporter, RunnerRegistrationMode,
-    RunnerRuntime, RunnerRuntimeError, RunnerStanding, RunnerStepExecutor,
-    DEFAULT_CODE_FIX_POLL_INTERVAL_MS, DEFAULT_SHUTDOWN_OVERALL_TIMEOUT_MS,
-    KUBERNETES_AGENT_REGISTRATION_DEPRECATED_WARNING,
-    KUBERNETES_AGENT_REGISTRATION_NOT_RUN_MESSAGE, MAX_BASH_OUTPUT_BYTES,
-    MAX_CONSECUTIVE_HEARTBEAT_FAILURES, MAX_IDLE_POLL_INTERVAL_MS, MAX_KUBECTL_OUTPUT_BYTES,
-    MAX_POLL_BACKOFF_MS, MAX_RETRY_AFTER_MS, PRE_SPAWN_HEARTBEAT_TIMEOUT_MS,
-    RESULT_SUBMIT_MAX_ATTEMPTS, RUNNER_ID_NOT_SET_MESSAGE, RUNNER_KEY_NOT_SET_MESSAGE,
-    SHARED_RUNNER_REMOVED_MESSAGE,
+    poll_code_fix_work_once, resolve_effective_capabilities, result_submit_backoff, truncate_bytes,
+    ClaimedRunnerJob, CodeFixPollOutcome, DefaultJsStepEvaluator, JobHeartbeatOutcome,
+    JsStepEvaluator, KubernetesAgentRegistrationError, RegisteredKubernetesAgentIdentity,
+    RunnerConfig, RunnerHeartbeatReply, RunnerIngestClient, RunnerLocalCapabilityOverrides,
+    RunnerMetricsState, RunnerOtlpExporter, RunnerRegistrationMode, RunnerRuntime,
+    RunnerRuntimeError, RunnerStanding, RunnerStepExecutor, DEFAULT_CODE_FIX_POLL_INTERVAL_MS,
+    DEFAULT_SHUTDOWN_OVERALL_TIMEOUT_MS, KUBERNETES_AGENT_REGISTRATION_DEPRECATED_WARNING,
+    MAX_BASH_OUTPUT_BYTES, MAX_CONSECUTIVE_HEARTBEAT_FAILURES, MAX_IDLE_POLL_INTERVAL_MS,
+    MAX_KUBECTL_OUTPUT_BYTES, MAX_POLL_BACKOFF_MS, MAX_RETRY_AFTER_MS,
+    PRE_SPAWN_HEARTBEAT_TIMEOUT_MS, RESULT_SUBMIT_MAX_ATTEMPTS, RUNNER_ID_NOT_SET_MESSAGE,
+    RUNNER_KEY_NOT_SET_MESSAGE, SHARED_RUNNER_REMOVED_MESSAGE,
 };
 pub use server_api::{
     build_router, inflate_ingest_json_body, DatabaseAgentDataObservability,

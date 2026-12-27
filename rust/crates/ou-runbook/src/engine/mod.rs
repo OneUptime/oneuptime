@@ -1,11 +1,13 @@
 //! Non-blocking `RunbookExecutionEngine` (#12161), worker-side step executors,
-//! ephemeral claim-time secret resolution, optimistic CAS manual step control,
-//! and recovery sweepers (`ou-runbook::engine`).
+//! ephemeral claim-time secret resolution, and optimistic CAS manual step control
+//! (`ou-runbook::engine`).
 
+#[cfg(any(test, feature = "testkit"))]
+use crate::governance::AiCommandQuotaKind;
 use crate::governance::{
-    redact_secret_values, validate_runbook_inputs, AiCommandKillSwitch, AiCommandQuotaKind,
-    GovernanceError, HourlyAiQuotaTracker, RunbookInputsRefusal, RunbookStepType, RunnerJob,
-    RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
+    redact_secret_values, validate_runbook_inputs, AiCommandKillSwitch, GovernanceError,
+    HourlyAiQuotaTracker, RunbookInputsRefusal, RunbookStepType, RunnerJob, RunnerJobOrigin,
+    RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
 };
 use crate::js_json::js_truthy;
 use crate::pg_store::{PgRunbookStore, PgRunbookStoreError, StepRunnerResolution};
@@ -19,7 +21,7 @@ use crate::variables::{
     HTTP_STEP_VARIABLES_UNREAD_MESSAGE,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_db_pg::{InteractionProps, PgService};
@@ -63,10 +65,6 @@ pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 30_000;
 pub const MIN_STEP_TIMEOUT_MS: u64 = 1_000;
 /// Longest step execution timeout (1 hour).
 pub const MAX_STEP_TIMEOUT_MS: u64 = 3_600_000;
-/// Default Runner alive window before `Runner:UpdateLiveStatus` marks it disconnected (5 minutes).
-pub const RUNNER_ALIVE_WINDOW_MS: i64 = 300_000;
-/// Grace window before `Runbook:RequeueLostScheduledRuns` requeues an unstarted `Scheduled` run.
-pub const SCHEDULED_LOST_WINDOW_MS: i64 = 300_000;
 
 /// Why an AI command is failed at claim: OneUptime AI was turned off for
 /// its project after it was queued (Node's `AI_COMMANDS_OFF_CLAIM_MESSAGE`,
@@ -862,16 +860,6 @@ pub struct StartRunbookRequest {
     pub triggered_by_user_id: Option<Uuid>,
 }
 
-/// Summary returned by each recovery sweeper cron.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SweeperSummary {
-    /// Number of records acted on.
-    pub affected_count: usize,
-    /// Affected resource IDs.
-    pub affected_ids: Vec<Uuid>,
-}
-
 /// Runner connection status tracked by `Runner:UpdateLiveStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunnerConnectionStatus {
@@ -932,7 +920,7 @@ impl From<PgRunbookStoreError> for EngineError {
 mod audit;
 mod backends;
 mod executor;
-mod jobs_and_sweeps;
+mod jobs;
 mod pass;
 mod records;
 mod step_action;
@@ -944,7 +932,7 @@ pub(crate) use audit::person_of;
 use backends::failed_step_result;
 pub use backends::*;
 use executor::RUN_CHANGED_MESSAGE;
-use jobs_and_sweeps::*;
+use jobs::*;
 use step_action::decide_step_action;
 use step_checks::refusal_of_step;
 pub use step_type::AuthoredStepType;
@@ -966,8 +954,6 @@ pub struct RunbookExecutionEngine {
     /// Tells the audit log who starts a run, moves one along or cancels one. None where nobody set
     /// it: the engine a worker runs steps with, which acts for no one.
     records: RwLock<Option<Arc<PgService>>>,
-    /// Runner liveness tracking for `Runner:UpdateLiveStatus`.
-    runner_heartbeats: RwLock<HashMap<Uuid, (DateTime<Utc>, RunnerConnectionStatus)>>,
     /// The agent that claimed each job (Node's `RunnerJob.assignedAgentId`):
     /// the only one whose heartbeats and result the job takes.
     job_claimers: RwLock<HashMap<Uuid, Uuid>>,
@@ -993,10 +979,6 @@ impl std::fmt::Debug for RunbookExecutionEngine {
             .field(
                 "runbook_variable_count",
                 &self.runbook_variables.read().len(),
-            )
-            .field(
-                "runner_heartbeat_count",
-                &self.runner_heartbeats.read().len(),
             )
             .finish_non_exhaustive()
     }

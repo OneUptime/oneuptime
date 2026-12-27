@@ -488,16 +488,10 @@ fn variables_cover_all_problem_reasons_debug_redaction_resolution_ssh_and_kubeco
     assert!(!is_valid_runbook_variable_name(""));
     assert!(!is_valid_runbook_variable_name("bad name"));
 
-    let g_ref = RunbookVariableReference {
-        scope: RunbookVariableScope::Global,
-        name: "G1".to_string(),
-    };
     let l_ref = RunbookVariableReference {
         scope: RunbookVariableScope::Local,
         name: "L1".to_string(),
     };
-    assert_eq!(g_ref.format_placeholder(), "{{global.variables.G1}}");
-    assert_eq!(l_ref.format_placeholder(), "{{local.variables.L1}}");
 
     // Singular + plural + >5 overflow + >80-char name truncation across ALL 6 reasons
     let long_name_ref = RunbookVariableReference {

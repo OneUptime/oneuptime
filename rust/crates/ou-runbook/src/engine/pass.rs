@@ -29,6 +29,7 @@ enum PassClock {
     /// The machine's.
     Machine,
     /// One moment, at which the whole pass takes place.
+    #[cfg(any(test, feature = "testkit"))]
     StandsAt(DateTime<Utc>),
 }
 
@@ -36,6 +37,7 @@ impl PassClock {
     fn now(self) -> DateTime<Utc> {
         match self {
             Self::Machine => Utc::now(),
+            #[cfg(any(test, feature = "testkit"))]
             Self::StandsAt(moment) => moment,
         }
     }
@@ -75,6 +77,7 @@ enum JobLook {
 
 impl RunbookExecutionEngine {
     /// Takes a run as far as it goes at `now`, and answers how it stands then.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn run_execution(
         &self,
         execution_id: Uuid,

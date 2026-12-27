@@ -42,11 +42,12 @@ use ou_runtime::requests::spawn;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use uuid::Uuid;
 
 use crate::components::pascal_case_to_dashes;
 use crate::private_records::{is_about_private_record, private_record_columns};
 use crate::run_queue::{run_id_of, PgRunQueue, QueuedRun, RunQueueError, RunRequest};
+#[cfg(any(test, feature = "testkit"))]
+use uuid::Uuid;
 
 /// The runs of on-call policies, a test page's among them.
 const ON_CALL_RUNS: &str = "OnCallDutyPolicyExecutionLog";
@@ -143,6 +144,7 @@ impl PgWorkflowTriggerEmitter {
 
     /// Starts the workflows `event` reaches, as those of a write of its own, and says what became
     /// of each run: a run that is not queued is logged, and the rest are queued all the same.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn start_runs(
         &self,
         event: &WorkflowTriggerEvent,

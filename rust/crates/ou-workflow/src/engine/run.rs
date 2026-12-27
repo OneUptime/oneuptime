@@ -663,7 +663,6 @@ impl<'a> WorkflowRunState<'a> {
             workflow_name: Some(self.workflow.name.clone()),
             run_as: self.workflow.run_as.clone(),
             grant: Some(resolved_grant),
-            run_as_audit: Some(run_as_audit),
             plan,
             is_subscription_unpaid,
         })

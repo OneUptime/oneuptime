@@ -626,6 +626,7 @@ impl std::fmt::Debug for RunbookServerState {
 
 impl RunbookServerState {
     /// Builds server state with default security thresholds.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(engine: Arc<RunbookExecutionEngine>) -> Self {
         Self::with_security(engine, ServerSecurityConfig::default())
     }
@@ -784,6 +785,7 @@ impl RunbookServerState {
 
     /// Attaches a shared [`ou_security::RateLimitStore`] (such as Valkey `CacheRateLimitStore`)
     /// for distributed webhook rate limits and wrong-key lockouts.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_rate_limit_store(mut self, store: Arc<dyn RateLimitStore>) -> Self {
         self.rate_limit_store = Some(store);
         self
@@ -798,11 +800,6 @@ impl RunbookServerState {
         self.rate_limit_store = Some(store);
         self.rate_limit_prefix = prefix.into();
         self
-    }
-
-    /// Returns the attached [`PgRunbookStore`], if any.
-    pub fn pg_store(&self) -> Option<&Arc<PgRunbookStore>> {
-        self.pg_store.as_ref()
     }
 
     /// Registers or updates a Runner record.
@@ -836,6 +833,7 @@ impl RunbookServerState {
     }
 
     /// Registers an `ExternalMcpServer` configuration for `McpProxy` jobs.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn upsert_external_mcp_server(&self, cfg: ExternalMcpServerConfig) {
         self.external_mcp_servers.write().insert(cfg.id, cfg);
     }
@@ -902,6 +900,7 @@ impl RunbookServerState {
     }
 
     /// Registers a telemetry ingestion key for agent registration routes.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn add_telemetry_ingest_key(&self, key: impl Into<String>, project_id: Uuid) {
         self.telemetry_ingest_keys
             .write()
@@ -912,6 +911,7 @@ impl RunbookServerState {
     }
 
     /// Registers an in-memory `ouca_` Cloud AI Agent key for unit tests without PostgreSQL.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn add_cloud_ai_agent_key(
         &self,
         key: impl Into<String>,
@@ -992,6 +992,7 @@ impl RunbookServerState {
     }
 
     /// Returns agents observed calling the legacy `/runbook-agent-ingest` alias.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn legacy_agents_seen(&self) -> HashSet<String> {
         self.legacy_agents_seen.read().clone()
     }

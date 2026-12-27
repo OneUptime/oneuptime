@@ -537,6 +537,7 @@ impl LiveIntegrationBackend {
     }
 
     /// The Microsoft Teams app whose bot posts.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_teams_app(mut self, app: TeamsAppCredentials) -> Self {
         self.teams_app = app;
@@ -625,18 +626,21 @@ impl LiveIntegrationBackend {
     }
 
     /// Configures a default mail transport for `send-email` steps that do not provide custom SMTP.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_mail_transport(mut self, transport: Arc<dyn MailTransport>) -> Self {
         self.mail_transport = Some(transport);
         self
     }
 
     /// Configures a Twilio client for `send-sms` and `make-call` steps.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_twilio_client(mut self, client: Arc<TwilioClient>) -> Self {
         self.twilio_client = Some(client);
         self
     }
 
     /// Configures a Call & SMS Gateway client for `send-sms` and `make-call` steps.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_gateway_client(mut self, client: Arc<CallAndSmsGatewayClient>) -> Self {
         self.gateway_client = Some(client);
         self
@@ -650,12 +654,14 @@ impl LiveIntegrationBackend {
 
     /// Configures a server-side [`WorkspaceAuthLoader`] for loading saved Slack/Teams
     /// `WorkspaceProjectAuthToken` credentials (`#13926`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_workspace_auth_loader(mut self, loader: Arc<dyn WorkspaceAuthLoader>) -> Self {
         self.workspace_auth = Some(loader);
         self
     }
 
     /// Convenience helper wiring [`PgWorkspaceAuthLoader`] from a PostgreSQL pool.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_pg_workspace_auth(mut self, pool: PgPool) -> Self {
         self.pg_pool = Some(pool.clone());
         self.workspace_auth = Some(Arc::new(PgWorkspaceAuthLoader::new(pool)));
@@ -682,6 +688,7 @@ impl LiveIntegrationBackend {
     }
 
     /// Overrides the DNS lookup implementation (useful in tests with local HTTP servers).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_dns_lookup(mut self, dns_lookup: Arc<dyn DnsLookup>) -> Self {
         self.dns_lookup = dns_lookup;
         self
@@ -689,18 +696,21 @@ impl LiveIntegrationBackend {
 
     /// Enables or disables strict provider hostname prefix validation for Slack/Teams/Discord
     /// webhooks (defaults to `true`; disable only in local integration tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_enforce_provider_hosts(mut self, enforce: bool) -> Self {
         self.enforce_provider_hosts = enforce;
         self
     }
 
     /// Overrides retry delays for signed outgoing webhooks.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_webhook_retry_delays(mut self, delays: [Duration; 2]) -> Self {
         self.webhook_retry_delays = delays;
         self
     }
 
     /// Overrides the least that is waited before a chat is asked a second time.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_chat_first_wait(mut self, wait: Duration) -> Self {
         self.chat_first_wait = Some(wait);
         self

@@ -180,6 +180,7 @@ async fn run_step(
 /// while the lease is renewed beside it (`renew_lease_in_background`), and
 /// delivers its double-redacted result while the lease holds
 /// (`deliver_job_result`). `Ok(false)`: the server did not take the result.
+#[cfg(any(test, feature = "testkit"))]
 pub fn run_claimed_job_lifecycle<'a>(
     client: &'a RunnerIngestClient,
     executor: &'a RunnerStepExecutor,
@@ -194,6 +195,7 @@ pub fn run_claimed_job_lifecycle<'a>(
     ))
 }
 
+#[cfg(any(test, feature = "testkit"))]
 async fn run_claimed_job(
     client: &RunnerIngestClient,
     executor: &RunnerStepExecutor,

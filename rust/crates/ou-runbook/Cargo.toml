@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -63,6 +67,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 # What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-cache = { workspace = true, features = ["testing"] }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 futures.workspace = true
 ou-code-host = { workspace = true, features = ["testing"] }
@@ -74,6 +79,10 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 # A mail server that keeps what it is handed, and what runs the jobs that tell people.
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+ou-runbook = { path = ".", features = ["testkit"] }
+ou-runtime = { workspace = true, features = ["testing"] }
+ou-security = { workspace = true, features = ["testkit"] }
+ou-telemetry = { workspace = true, features = ["testkit"] }
 ou-testkit.workspace = true
 ou-tls = { workspace = true, features = ["testing"] }
 # Certificates for the TLS test are made when it runs: no key is committed.

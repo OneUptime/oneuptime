@@ -10,10 +10,14 @@ pub mod js;
 mod script;
 mod shared_memory;
 
+#[cfg(any(test, feature = "testkit"))]
+pub use crypto_host::generate_totp_code;
+#[cfg(any(test, feature = "testkit"))]
+pub use crypto_host::DefaultTotpProvider;
 pub use crypto_host::{
-    compute_hash_bytes, compute_hmac_bytes, generate_totp_code, random_bytes,
-    random_bytes_size_error, random_int, random_uuid, DefaultTotpProvider, HashAlgorithm, Hasher,
-    TotpProvider, MAX_CRYPTO_INPUT_CHARS, MAX_RANDOM_BYTES, MAX_RANDOM_INT_RANGE,
+    compute_hash_bytes, compute_hmac_bytes, random_bytes, random_bytes_size_error, random_int,
+    random_uuid, HashAlgorithm, Hasher, TotpProvider, MAX_CRYPTO_INPUT_CHARS, MAX_RANDOM_BYTES,
+    MAX_RANDOM_INT_RANGE,
 };
 pub use error::{sanitize_error_message, SandboxError, MAX_SCRIPT_ERROR_MESSAGE_LEN};
 pub use host::{
@@ -21,12 +25,13 @@ pub use host::{
     DEADLINE_GRACE_MS, MAX_CAPTURED_METRICS, MAX_CONCURRENT_TIMERS, MAX_LOG_BYTES,
     MAX_LOG_CHARACTERS, MAX_LOG_MESSAGES, MAX_LOG_MESSAGE_CHARACTERS, MAX_METRIC_NAME_LEN,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use http_bridge::resolve_effective_request_url;
 pub use http_bridge::{
-    resolve_effective_request_url, validate_and_strip_config, AgentTlsOptions, BodyFailure,
-    DisabledHttpBridge, DnsLookup, HttpBridge, HttpBridgeAnswer, HttpBridgeRequest,
-    HttpBridgeResponse, HttpBudgetTracker, HttpCallSize, PinnedHttpBridge, SanitizedAxiosConfig,
-    TokioDnsLookup, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES,
-    MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
+    validate_and_strip_config, AgentTlsOptions, BodyFailure, DisabledHttpBridge, DnsLookup,
+    HttpBridge, HttpBridgeAnswer, HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker,
+    HttpCallSize, PinnedHttpBridge, SanitizedAxiosConfig, TokioDnsLookup, MAX_HTTP_CONFIG_BYTES,
+    MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
 };
 
 use async_trait::async_trait;
@@ -41,6 +46,7 @@ use std::time::Duration;
 /// Default script wall-clock timeout (`5,000 ms`).
 pub const DEFAULT_SCRIPT_TIMEOUT_MS: u64 = 5_000;
 /// The least memory a script can be given (`32 MiB`, ADR-004).
+#[cfg(any(test, feature = "testkit"))]
 pub const MIN_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 /// The most memory a script can be given (`128 MiB`, ADR-004): what Node's isolate had
 /// (`VMRunner.ts`), and what the guides to monitors and runbooks say.
@@ -115,6 +121,7 @@ impl SandboxOptions {
     }
 
     /// Validates and sets a production ADR-004 memory budget within `32 MiB..=128 MiB`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_adr004_memory_limit(mut self, bytes: usize) -> Result<Self, SandboxError> {
         if !(MIN_MEMORY_LIMIT_BYTES..=MAX_MEMORY_LIMIT_BYTES).contains(&bytes) {
             return Err(SandboxError::InvalidConfiguration(format!(
@@ -293,11 +300,13 @@ impl SandboxRunner {
     }
 
     /// Creates a runner backed by a custom [`ScriptEngineDriver`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_driver(driver: Arc<dyn ScriptEngineDriver>) -> Self {
         Self { driver }
     }
 
     /// Returns the active driver name.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn engine_name(&self) -> &'static str {
         self.driver.engine_name()
     }

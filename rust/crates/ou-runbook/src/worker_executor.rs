@@ -83,6 +83,7 @@ impl RunbookJobExecutor {
     }
 
     /// Takes the run `execution_id` as far as it goes, and answers how many steps it has.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn execute_by_id(&self, execution_id: Uuid) -> Result<usize, HandlerError> {
         self.engine
             .work_on_run(execution_id)

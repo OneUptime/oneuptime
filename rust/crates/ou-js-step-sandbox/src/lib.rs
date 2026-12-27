@@ -1,5 +1,5 @@
 //! What keeps a global Runner's JavaScript step from the Runner and from every other step: the
-//! three programs the Runner's image installs in [`SANDBOX_DIRECTORY`] (Node's
+//! three programs the Runner's image installs in `/usr/lib/oneuptime-runner` (Node's
 //! `packages/Runner/Utils/JavaScriptSandbox/Native`), and what the Runner reads of them.
 //!
 //! A global Runner runs every project's JavaScript steps beside the AI code fixes it takes, with
@@ -27,9 +27,6 @@ pub mod identity;
 pub mod launcher;
 pub mod no_network;
 pub mod step;
-
-/// Where the Runner's image installs the three programs (`rust/Dockerfile.runner`).
-pub const SANDBOX_DIRECTORY: &str = "/usr/lib/oneuptime-runner";
 
 /// The launcher, as the image installs it (`SANDBOX_LAUNCHER_PATH`).
 pub const LAUNCHER_PATH: &str = "/usr/lib/oneuptime-runner/javascript-sandbox";

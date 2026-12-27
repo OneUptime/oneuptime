@@ -813,6 +813,7 @@ impl PgRunbookStore {
     /// Inserts or updates a `"RunbookVariable"` row and replaces its `"RunbookVariableRunner"`
     /// assignments inside a single transaction. Encrypts `"secretValue"` when `encryption_secret`
     /// is configured.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn upsert_runbook_variable(
         &self,
         var: &RunbookVariableRecord,

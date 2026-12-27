@@ -21,7 +21,6 @@ impl RunbookExecutionEngine {
             linked_record_projects: RwLock::new(HashMap::new()),
             runbook_variables: RwLock::new(HashMap::new()),
             records: RwLock::new(None),
-            runner_heartbeats: RwLock::new(HashMap::new()),
             job_claimers: RwLock::new(HashMap::new()),
             pg_store: RwLock::new(None),
             kill_switch: Arc::new(AiCommandKillSwitch::new()),
@@ -32,6 +31,7 @@ impl RunbookExecutionEngine {
     }
 
     /// Creates a new engine backed by `InMemoryRunbookQueue` and `DefaultWorkerStepExecutor`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory() -> (Self, Arc<InMemoryRunbookQueue>) {
         let queue = Arc::new(InMemoryRunbookQueue::new());
         let engine = Self::new(
@@ -119,6 +119,7 @@ impl RunbookExecutionEngine {
 
     /// Registers or updates a `RunbookVariable` record (global or runbook-scoped, plain or secret,
     /// with per-Runner ACLs) in the in-memory store.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn upsert_runbook_variable(&self, variable: RunbookVariableRecord) {
         self.runbook_variables.write().insert(variable.id, variable);
     }
@@ -151,26 +152,6 @@ impl RunbookExecutionEngine {
         if let Some(job) = self.jobs.write().get_mut(&job_id) {
             job.resolved_secret_values = secret_values;
         }
-    }
-
-    /// Records a runner heartbeat timestamp for `Runner:UpdateLiveStatus`.
-    pub fn record_runner_heartbeat(
-        &self,
-        runner_id: Uuid,
-        now: DateTime<Utc>,
-        status: RunnerConnectionStatus,
-    ) {
-        self.runner_heartbeats
-            .write()
-            .insert(runner_id, (now, status));
-    }
-
-    /// Reads a runner's live connection status.
-    pub fn get_runner_status(&self, runner_id: Uuid) -> Option<RunnerConnectionStatus> {
-        self.runner_heartbeats
-            .read()
-            .get(&runner_id)
-            .map(|(_, s)| *s)
     }
 
     /// Reads an execution by ID.
@@ -348,6 +329,7 @@ impl RunbookExecutionEngine {
 
     /// Enqueues a standalone AI-origin `RunnerJob` (remediation, investigation, or dry-run)
     /// enforcing `AiCommandKillSwitch` and per-project hourly AI command ceilings.
+    #[cfg(any(test, feature = "testkit"))]
     #[allow(clippy::too_many_arguments)]
     pub fn enqueue_ai_job(
         &self,

@@ -38,8 +38,6 @@ mod engine_run_tests;
 mod engine_step_checks_tests;
 mod engine_step_timeout_tests;
 mod engine_step_type_tests;
-mod engine_sweeper_tests;
-mod glob_match_tests;
 mod governance_tests;
 mod http_step_failures_tests;
 mod in_cluster_runner_registration_pg_tests;

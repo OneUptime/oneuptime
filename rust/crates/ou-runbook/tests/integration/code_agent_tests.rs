@@ -25,8 +25,8 @@ use ou_runbook::{
     RecordPullRequestRequest, ReproductionStateMachine, RunnerSandboxConfig, RunnerSandboxDriver,
     SandboxNetworkPolicy, SandboxRuntimeMode, SecretRedactor, TaskHandlerRegistry,
     TelemetryService, TelemetryToolAnswer, TelemetryToolsOffer, WorkingCopy, WorkspaceToolRuntime,
-    ALL_CODE_FIX_TASK_TYPES, BACKEND_AI_AGENT_ENDPOINTS, RUNNER_CODE_FIX_CAPABILITIES,
-    UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, WORKSPACE_TOOL_NAMES,
+    ALL_CODE_FIX_TASK_TYPES, RUNNER_CODE_FIX_CAPABILITIES, UNSANDBOXED_GLOBAL_RUNNER_REFUSAL,
+    WORKSPACE_TOOL_NAMES,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -40,6 +40,23 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use url::Url;
 
+/// What a Runner asks the server while it works on a code fix.
+const BACKEND_AI_AGENT_ENDPOINTS: &[&str] = &[
+    "/api/ai-agent/alive",
+    "/api/ai-agent-task/get-pending-task",
+    "/api/ai-agent-task/update-task-status",
+    "/api/ai-agent-data/get-exception-details",
+    "/api/ai-agent-data/get-code-repositories",
+    "/api/ai-agent-data/get-instrumentation-task-details",
+    "/api/ai-agent-data/get-github-task-details",
+    "/api/ai-agent-data/get-code-task-details",
+    "/api/ai-agent-data/get-repository-token",
+    "/api/ai-agent-data/open-pull-request",
+    "/api/ai-agent-data/record-pull-request",
+    "/api/ai-agent-data/post-github-review",
+    "/api/ai-agent-data/llm-completion",
+];
+
 #[test]
 fn all_seventeen_task_handlers_and_private_subject_scrubbing(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -48,7 +65,6 @@ fn all_seventeen_task_handlers_and_private_subject_scrubbing(
     assert!(!reg.is_empty());
     assert_eq!(ALL_CODE_FIX_TASK_TYPES.len(), 17);
     assert_eq!(WORKSPACE_TOOL_NAMES.len(), 13);
-    assert_eq!(BACKEND_AI_AGENT_ENDPOINTS.len(), 13);
 
     for task_type in ALL_CODE_FIX_TASK_TYPES {
         let spec = reg.get(task_type).ok_or("missing handler")?;
@@ -292,7 +308,7 @@ async fn backend_api_all_thirteen_endpoints_and_same_server_redirect_guard(
             ..RecordPullRequestRequest::default()
         })
         .await?;
-    client.post_github_review("t1", "LGTM", "APPROVE").await?;
+    client.post_review("t1", "LGTM", &[]).await?;
     let comp = CodeAgentServer::llm_completion(&client, "t1", &[], &[]).await?;
     assert_eq!(comp.content, "done");
     let offered = CodeAgentServer::telemetry_tools(&client, "t1").await?;

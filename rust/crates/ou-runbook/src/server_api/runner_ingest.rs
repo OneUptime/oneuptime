@@ -550,10 +550,6 @@ pub(super) async fn handle_runner_heartbeat(
         }
     }
 
-    state
-        .engine
-        .record_runner_heartbeat(runner.id, now, RunnerConnectionStatus::Connected);
-
     // What a project's own Runner logs is its project's, and is not kept, whatever it sends.
     if runner.is_global_runner {
         state.keep_lines_of_global_runner(&body, now);
@@ -1258,7 +1254,6 @@ pub(super) async fn handle_runner_disconnect(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let now = Utc::now();
     state.runners.write().entry(runner.id).and_modify(|rec| {
         rec.connection_status = RunnerConnectionStatus::Disconnected;
     });
@@ -1267,8 +1262,5 @@ pub(super) async fn handle_runner_disconnect(
             return storage_failed(&error, "Failed to sign the Runner off.");
         }
     }
-    state
-        .engine
-        .record_runner_heartbeat(runner.id, now, RunnerConnectionStatus::Disconnected);
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }

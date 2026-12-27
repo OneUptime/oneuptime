@@ -64,13 +64,17 @@ testing = ["testkit"]
 hmac.workspace = true
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
+ou-cache = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
 ou-workflow = { path = ".", features = ["testing"] }
 rcgen.workspace = true
 rustls.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 tower.workspace = true

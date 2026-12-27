@@ -241,9 +241,6 @@ pub struct RunPrincipal {
     pub run_as: WorkflowRunAs,
     /// What the run was resolved to act with when it started.
     pub grant: Option<RunAsGrant>,
-    /// Audit metadata capturing what the run acted as and who granted raised permissions
-    /// (Node's `WorkflowPrincipal.getRunAsAudit`, #9766).
-    pub run_as_audit: Option<RunAsAudit>,
     /// The project's plan, when billing is on.
     pub plan: Option<PlanType>,
     /// Whether the project's subscription is unpaid.
@@ -251,20 +248,6 @@ pub struct RunPrincipal {
 }
 
 impl RunPrincipal {
-    /// What this run acted as, and with whose permissions, for audit attribution
-    /// (Node's `WorkflowPrincipal.getRunAsAudit`).
-    pub fn run_as_audit(&self) -> RunAsAudit {
-        if let Some(audit) = &self.run_as_audit {
-            return audit.clone();
-        }
-        self.grant
-            .as_ref()
-            .map(RunAsGrant::audit)
-            .unwrap_or_else(|| RunAsAudit {
-                run_as: "Default".to_string(),
-                ..RunAsAudit::default()
-            })
-    }
     /// What the run acts with: the grant resolved when it started, or the default for a
     /// workflow that runs with it. A workflow given more whose run's grant was not resolved
     /// acts with nothing: it is refused why.

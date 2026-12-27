@@ -1044,7 +1044,7 @@ async fn global_runner_uuid_is_refused_for_bash_ssh_k8s_and_clamped_for_js() -> 
         RunbookStepType::Kubernetes,
     ] {
         let res = store
-            .resolve_step_runner(project_id, disallowed, Some(global_runner_id))
+            .resolve_step_runner_choice(project_id, disallowed, Some(global_runner_id), false)
             .await?;
         let name = disallowed.name();
         assert_eq!(
@@ -1055,10 +1055,11 @@ async fn global_runner_uuid_is_refused_for_bash_ssh_k8s_and_clamped_for_js() -> 
 
     // 2. JavaScript picking the Global Runner UUID MUST resolve to Global (NOT Custom(global_id))!
     let js_res = store
-        .resolve_step_runner(
+        .resolve_step_runner_choice(
             project_id,
             RunbookStepType::JavaScript,
             Some(global_runner_id),
+            false,
         )
         .await?;
     assert_eq!(js_res, StepRunnerResolution::Global);
@@ -1134,10 +1135,11 @@ async fn global_runner_uuid_is_refused_for_bash_ssh_k8s_and_clamped_for_js() -> 
         .execute(&pool)
         .await?;
     let refused_off = store
-        .resolve_step_runner(
+        .resolve_step_runner_choice(
             project_id,
             RunbookStepType::JavaScript,
             Some(global_runner_id),
+            false,
         )
         .await?;
     assert_eq!(

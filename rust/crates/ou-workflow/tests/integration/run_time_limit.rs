@@ -8,7 +8,6 @@ use chrono::{TimeDelta, Utc};
 use ou_config::EnvSource;
 use ou_jobs::EnqueueJob;
 use ou_runtime::shared_memory::SharedMemory;
-use ou_workers::execution::NoopBootMigrationHooks;
 use ou_workers::queues::QueueName;
 use ou_workers::{JobProcessOutcome, WorkerConfig, WorkerRuntime};
 use ou_workflow::{
@@ -57,9 +56,7 @@ fn told(
 async fn work(engine: WorkflowEngine, job: &EnqueueJob) -> TestResult {
     let runtime = WorkerRuntime::in_memory(WorkerConfig::from_env(&EnvSource::new()));
     Arc::new(WorkflowJobExecutor::new(Arc::new(engine))).register_on(&runtime);
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate(true, true)?;
     runtime.queue_backend().enqueue(job).await?;
     let ended = runtime.process_next_job(QueueName::Workflow).await?;
     let is_done = matches!(

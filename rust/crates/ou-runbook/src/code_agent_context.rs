@@ -32,9 +32,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
+#[cfg(any(test, feature = "testkit"))]
+use crate::code_agent::agent_loop_result_key;
 use crate::code_agent::{
-    agent_loop_result_key, canonical_arguments, fingerprint_text, with_thousands, LlmMessage,
-    LlmToolCall, DEFAULT_MAX_CONTEXT_CHARS, MIN_CONTEXT_CHARS,
+    canonical_arguments, fingerprint_text, with_thousands, LlmMessage, LlmToolCall,
+    DEFAULT_MAX_CONTEXT_CHARS, MIN_CONTEXT_CHARS,
 };
 
 /// The rounds whose results and arguments stay whole, newest first (`KEEP_RECENT_ROUNDS`).
@@ -865,6 +867,7 @@ fn cut_result(content: &str, max_chars: usize) -> String {
 }
 
 /// What the loop detector knows a call's result by (`getToolResultLoopKey`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn tool_result_loop_key(call: &LlmToolCall, content: &str) -> String {
     agent_loop_result_key(&call.name, &call.arguments, content)
 }

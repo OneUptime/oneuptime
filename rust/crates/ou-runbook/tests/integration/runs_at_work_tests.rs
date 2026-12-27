@@ -22,9 +22,7 @@ use ou_runbook::{
     RunbookJobExecutor, RunbookStep, RunbookTriggerType, RunnerCapabilitySet,
     RunnerConnectionStatus, RunnerJobResult, ServerSecurityConfig, StartRunbookRequest,
 };
-use ou_workers::execution::{
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
-};
+use ou_workers::execution::{InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
 use ou_workers::{
@@ -161,9 +159,7 @@ async fn worker(
         ))),
     ));
     Arc::new(runs).register_on(&runtime);
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate(true, true)?;
     Ok(runtime)
 }
 

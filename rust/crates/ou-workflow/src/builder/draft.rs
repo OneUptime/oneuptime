@@ -17,7 +17,6 @@ use serde_json::{json, Map, Value};
 
 use super::catalog::{catalog, Component, ComponentType, Port};
 use super::out_ports::component_out_ports;
-use super::rules::is_json_document_input_type;
 
 /// One step of a draft (`WorkflowDraftStep`).
 #[derive(Debug, Clone, PartialEq)]
@@ -716,13 +715,6 @@ pub fn build_graph_over(
         }));
     }
     json!({ "nodes": nodes, "edges": edges })
-}
-
-/// Whether a setting of a component is stored as a JSON document's text.
-pub fn is_json_text_setting(component: &Component, argument_id: &str) -> bool {
-    component
-        .argument(argument_id)
-        .is_some_and(|argument| is_json_document_input_type(&argument.input_type))
 }
 
 #[cfg(test)]

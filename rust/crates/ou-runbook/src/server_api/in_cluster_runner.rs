@@ -72,11 +72,6 @@ pub(super) async fn handle_register_kubernetes_agent(
         Ok(registered) => registered,
         Err(refusal) => return refused(project_id, cluster, refusal),
     };
-    state.engine.record_runner_heartbeat(
-        registered.runner_id,
-        asked.now,
-        RunnerConnectionStatus::Connected,
-    );
     Json(json!({
         "runnerId": registered.runner_id,
         "runnerKey": registered.runner_key,

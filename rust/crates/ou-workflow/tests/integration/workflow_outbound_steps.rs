@@ -14,6 +14,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_markdown::{utf16_len, TRUNCATED_TEXT_NOTE};
 use ou_notifications::slack::SlackClient;
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workflow::{
@@ -661,6 +662,26 @@ async fn a_message_to_discord_or_teams_waits_when_it_is_asked_to() -> TestResult
         let tool = tool.lock();
         assert_eq!((tool.asked_at.len(), tool.taken.len()), (1, 0), "{step}");
     }
+    Ok(())
+}
+
+// Discord takes at most 2,000 characters in a message.
+#[tokio::test]
+async fn a_long_message_to_discord_is_cut_to_what_discord_takes() -> TestResult {
+    let (url, discord) = Webhook::answering(&[]).await?;
+    let args = json!({ "webhook-url": url, "text": "word ".repeat(1_000) });
+    let step = "discord-send-message-to-channel";
+    let run = run_step_on(on_this_machine(), None, step, args).await?;
+    let port = chat_step_of(&run).map(|(port, _)| port);
+    assert_eq!(port.as_deref(), Some("success"), "{}", run.logs);
+    let discord = discord.lock();
+    let [message] = &discord.taken[..] else {
+        return Err(format!("{} messages", discord.taken.len()).into());
+    };
+    let content = message["content"].as_str().unwrap_or_default();
+    assert!(content.starts_with("word word "), "{content}");
+    assert!(content.ends_with(TRUNCATED_TEXT_NOTE), "{content}");
+    assert!((1_900..=2_000).contains(&utf16_len(content)), "{content}");
     Ok(())
 }
 

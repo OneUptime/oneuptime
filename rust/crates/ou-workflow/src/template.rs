@@ -254,6 +254,7 @@ impl TemplateEngine {
     /// a single placeholder naming a number or null is that number's text or
     /// `null`. A template that comes to more than a step takes stays as it is
     /// written.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn render_string(
         storage: &JsObject,
         template: &str,
@@ -374,23 +375,6 @@ impl TemplateEngine {
             }
             _ => value.into_owned(),
         })
-    }
-
-    /// What `path` reads inside `obj` (`VMUtil.deepFind`): dot paths,
-    /// `[0]`/`[last]` indexing and the dotted-key fallback (e.g.
-    /// `customFields.Release 1.2`), each segment read as the value's own key
-    /// as JavaScript reads it. A list's items and `length` and a text's
-    /// characters and `length` are read too. `[0]` and `[last]` do not find
-    /// an item that is null; Node found none that is 0, "" or false either.
-    pub fn deep_find(obj: &JsObject, path: &str) -> Option<JsValue> {
-        let room = TextRoom::of_megabytes(MAX_SETTINGS_MB);
-        deep_find_in(Record::Map(obj), path, &room).map(Found::into_owned)
-    }
-
-    /// Returns `true` when `path` ran into a `null` value or an out-of-bounds array index
-    /// along its traversal (`VMUtil.runsIntoNothing`).
-    pub fn runs_into_nothing(obj: &JsObject, path: &str) -> bool {
-        runs_into_nothing_in(Record::Map(obj), path)
     }
 }
 
@@ -1768,6 +1752,27 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::cell::RefCell;
+
+    impl TemplateEngine {
+        /// Returns `true` when `path` ran into a `null` value or an out-of-bounds array index
+        /// along its traversal (`VMUtil.runsIntoNothing`).
+        fn runs_into_nothing(obj: &JsObject, path: &str) -> bool {
+            runs_into_nothing_in(Record::Map(obj), path)
+        }
+    }
+
+    impl TemplateEngine {
+        /// What `path` reads inside `obj` (`VMUtil.deepFind`): dot paths,
+        /// `[0]`/`[last]` indexing and the dotted-key fallback (e.g.
+        /// `customFields.Release 1.2`), each segment read as the value's own key
+        /// as JavaScript reads it. A list's items and `length` and a text's
+        /// characters and `length` are read too. `[0]` and `[last]` do not find
+        /// an item that is null; Node found none that is 0, "" or false either.
+        fn deep_find(obj: &JsObject, path: &str) -> Option<JsValue> {
+            let room = TextRoom::of_megabytes(MAX_SETTINGS_MB);
+            deep_find_in(Record::Map(obj), path, &room).map(Found::into_owned)
+        }
+    }
 
     /// Room for what a test makes.
     fn room() -> TextRoom {

@@ -124,6 +124,7 @@ impl WorkflowQuotaCache {
     }
 
     /// Configured cache TTL (`Duration::ZERO` means caching is disabled).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn ttl(&self) -> Duration {
         self.ttl
     }

@@ -4,10 +4,12 @@
 //! `"KubernetesCluster"`, `"KubernetesAiAgent"`, `"ResourceAiAgent"`,
 //! `"ExternalMcpServer"`, `"TelemetryIngestionKey"`, and `"RunbookVariable"`.
 
+#[cfg(any(test, feature = "testkit"))]
+use crate::engine::DefaultWorkerStepExecutor;
 use crate::engine::{
-    read_runbook_steps, DefaultWorkerStepExecutor, PgRunbookQueueDispatcher, Runbook,
-    RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus, RunbookStepExecutionState,
-    RunbookTriggerType, RunnerConnectionStatus, WorkerStepExecutor, DEFAULT_CLAIM_TIMEOUT_MS,
+    read_runbook_steps, PgRunbookQueueDispatcher, Runbook, RunbookExecution,
+    RunbookExecutionEngine, RunbookExecutionStatus, RunbookStepExecutionState, RunbookTriggerType,
+    RunnerConnectionStatus, WorkerStepExecutor, DEFAULT_CLAIM_TIMEOUT_MS,
 };
 use crate::governance::{
     RunbookStepType, RunnerJob, RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
@@ -933,6 +935,7 @@ pub struct PgRunbookServerState {
 impl PgRunbookServerState {
     /// Constructs a production [`PgRunbookServerState`] backed by `pool`, using
     /// [`PgRunbookQueueDispatcher`] over `ou_jobs::PgJobQueue` and [`DefaultWorkerStepExecutor`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(
         pool: PgPool,
         auth_resolver: Option<Arc<dyn AuthResolver>>,
@@ -952,6 +955,7 @@ impl PgRunbookServerState {
 
     /// Constructs a [`PgRunbookServerState`] with custom worker step executor, security limits,
     /// and rate-limit key prefix.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_options(
         pool: PgPool,
         worker_executor: Arc<dyn WorkerStepExecutor>,

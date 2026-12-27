@@ -395,16 +395,19 @@ impl RunnerOtlpExporter {
     }
 
     /// Whether `/v1/traces` export is enabled.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn exports_traces(&self) -> bool {
         self.export_traces
     }
 
     /// Whether `/v1/metrics` export is enabled.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn exports_metrics(&self) -> bool {
         self.export_metrics
     }
 
     /// Whether `/v1/logs` export is enabled.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn exports_logs(&self) -> bool {
         self.export_logs
     }
@@ -856,6 +859,7 @@ impl RunnerIngestClient {
     /// The address must be http or https. Node's axios takes any address
     /// and fails each request; refusing it here says so once, at start-up,
     /// and leaves every endpoint built from it well-formed (`endpoint`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(
         oneuptime_url: &str,
         runner_id: Uuid,
@@ -1044,6 +1048,7 @@ impl RunnerIngestClient {
     }
 
     /// Overrides result submission backoff delays (useful in fast tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_result_backoff_ms(mut self, base_ms: u64, max_ms: u64) -> Self {
         self.result_base_delay_ms = base_ms;
         self.result_max_delay_ms = max_ms;
@@ -1133,6 +1138,7 @@ impl RunnerIngestClient {
     }
 
     /// `POST /runner-ingest/claim-next-job`
+    #[cfg(any(test, feature = "testkit"))]
     pub fn claim_next_job<'a>(
         &'a self,
         allowed_origins: &'a [RunnerJobOrigin],
@@ -1141,6 +1147,7 @@ impl RunnerIngestClient {
         Box::pin(self.send_claim(allowed_origins, step_types))
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     async fn send_claim(
         &self,
         allowed_origins: &[RunnerJobOrigin],
@@ -1276,6 +1283,7 @@ impl RunnerIngestClient {
     /// `RESULT_SUBMIT_MAX_ATTEMPTS` times as Node's `deliverResult` tries it
     /// (`deliver_job_result`), giving up once the next attempt would fall
     /// after `lease_expires_at`. `Ok(false)`: the server will not take it.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn submit_job_result<'a>(
         &'a self,
         job_id: Uuid,

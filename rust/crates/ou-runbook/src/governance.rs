@@ -62,32 +62,6 @@ pub const RUNBOOK_WEBHOOK_SECRET_KEY_BYTES: usize = 32;
 /// Expected base64url character length of a runbook webhook secret key.
 pub const RUNBOOK_WEBHOOK_SECRET_KEY_LENGTH: usize = 43;
 
-/// PostgreSQL atomic `FOR UPDATE SKIP LOCKED` claim query for `RunnerJob`.
-pub const CLAIM_NEXT_RUNNER_JOB_SQL: &str = r#"
-WITH next_job AS (
-    SELECT "_id"
-    FROM "RunnerJob"
-    WHERE "status" = 'Pending'
-      AND "deletedAt" IS NULL
-      AND "targetAgentId" = $1
-      AND "origin" = ANY($2)
-      AND "stepType" = ANY($3)
-    ORDER BY "createdAt" ASC
-    FOR UPDATE SKIP LOCKED
-    LIMIT 1
-)
-UPDATE "RunnerJob" j
-SET "status" = 'Claimed',
-    "assignedAgentId" = $1,
-    "claimedAt" = NOW(),
-    "leaseExpiresAt" = NOW() + make_interval(secs => $4),
-    "updatedAt" = NOW()
-FROM next_job
-WHERE j."_id" = next_job."_id"
-RETURNING j."_id", j."projectId", j."runbookExecutionId", j."origin", j."stepId",
-          j."stepType", j."script", j."payload", j."timeoutInMs", j."leaseExpiresAt"
-"#;
-
 /// Canonical message when AI commands are disabled via kill switch.
 pub const AI_COMMANDS_DISABLED_MESSAGE: &str =
     "OneUptime AI commands are disabled for this project or installation, so this command was not run.";
@@ -150,23 +124,6 @@ impl RunnerJobStatus {
         matches!(
             self,
             Self::Completed | Self::Failed | Self::Cancelled | Self::TimedOut
-        )
-    }
-
-    /// Validates whether transitioning from `self` to `next` is legal.
-    pub fn can_transition_to(self, next: Self) -> bool {
-        matches!(
-            (self, next),
-            (
-                Self::Pending,
-                Self::Claimed | Self::Cancelled | Self::TimedOut | Self::Failed
-            ) | (
-                Self::Claimed,
-                Self::Running | Self::Completed | Self::Failed | Self::Cancelled | Self::TimedOut
-            ) | (
-                Self::Running,
-                Self::Completed | Self::Failed | Self::Cancelled | Self::TimedOut
-            )
         )
     }
 }
@@ -248,11 +205,6 @@ impl RunbookStepType {
         }
     }
 
-    /// Returns `true` when executed inside the server-side `ou-runbook` worker.
-    pub fn is_worker_side(self) -> bool {
-        matches!(self, Self::Manual | Self::HttpRequest | Self::Ai)
-    }
-
     /// Returns `true` when executed by a Runner via `RunnerJob`.
     pub fn is_runner_side(self) -> bool {
         matches!(
@@ -264,11 +216,6 @@ impl RunbookStepType {
                 | Self::Kubectl
                 | Self::McpProxy
         )
-    }
-
-    /// Returns `true` when executed by a Resource AI Agent.
-    pub fn is_resource_agent_side(self) -> bool {
-        matches!(self, Self::ResourceCommand)
     }
 
     /// Returns `true` when a shared Global Runner is permitted to execute this step type.
@@ -421,11 +368,13 @@ impl AiCommandKillSwitch {
     }
 
     /// Sets the installation-wide emergency kill switch.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_global_disabled(&self, disabled: bool) {
         *self.global_disabled.write() = disabled;
     }
 
     /// Sets `Project.enableAi` for a specific project.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_project_ai_enabled(&self, project_id: Uuid, enabled: bool) {
         self.project_ai_enabled.write().insert(project_id, enabled);
     }
@@ -521,51 +470,6 @@ impl HourlyAiQuotaTracker {
         queue.push_back(now);
         Ok(limit - queue.len())
     }
-
-    /// Returns the number of events recorded in the last hour for `(project_id, kind)`.
-    pub fn current_count(
-        &self,
-        project_id: Uuid,
-        kind: AiCommandQuotaKind,
-        now: DateTime<Utc>,
-    ) -> usize {
-        let cutoff = now - ChronoDuration::hours(1);
-        let guard = self.windows.read();
-        guard
-            .get(&(project_id, kind))
-            .map(|q| q.iter().filter(|ts| **ts > cutoff).count())
-            .unwrap_or(0)
-    }
-}
-
-/// Simple iterative glob matching (`*` matches 0+ chars, `?` matches 1 char).
-pub fn glob_match(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star_pi: Option<usize> = None;
-    let mut star_ti: usize = 0;
-
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_pi = Some(pi);
-            pi += 1;
-            star_ti = ti;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
 }
 
 // ============================================================================
@@ -934,6 +838,7 @@ impl SecretRedactor {
     }
 
     /// Clears all run-scoped registered secrets.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn clear_registered(&self) {
         self.registered.write().clear();
     }

@@ -40,5 +40,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+ou-runbook = { workspace = true, features = ["testkit"] }
 ou-runtime = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
