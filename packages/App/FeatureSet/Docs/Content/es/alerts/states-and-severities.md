@@ -48,7 +48,7 @@ Todo proyecto nuevo empieza con tres estados de alerta, en este orden:
 | **Reconocido**   | `2`     | `isAcknowledgedState` | `#ffbf53` | Alguien se está ocupando y los avisos se detienen. |
 | **Resuelto**     | `3`     | `isResolvedState`     | `#2ab57d` | La alerta ha terminado y ya no cuenta como activa. |
 
-Los tres estados con indicador llevan la etiqueta **Predefinido** en la página de ajustes. Puedes renombrarlos, cambiarles el color y arrastrarlos, pero conservan su orden, creación antes que reconocimiento antes que resolución, y no se pueden eliminar: su **Eliminar** queda bloqueado y explica por qué.
+Los tres estados con indicador llevan la etiqueta **Predefinido** en la página de ajustes. Puedes renombrarlos, cambiarles el color y arrastrarlos, pero conservan su orden, creación antes que reconocimiento antes que resolución, y no se pueden eliminar: su **Eliminar** queda bloqueado y explica por qué. También conservan sus indicadores: un cambio enviado por la API, Terraform o un flujo de trabajo que quitaría un indicador, o se lo daría a un segundo estado, se rechaza, explicando por qué.
 
 ## Qué hace cada indicador
 

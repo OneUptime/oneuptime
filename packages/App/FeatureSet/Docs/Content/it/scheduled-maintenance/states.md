@@ -50,7 +50,7 @@ Ogni nuovo progetto parte con quattro stati di manutenzione, in quest'ordine:
 | **Terminato** | `3`     | `isEndedState`     | `#4a4a4a` | La finestra è finita, e i controlli riprendono.                |
 | **Completato** | `4`    | `isResolvedState`  | `#2ab57d` | Qualcuno ha approvato il lavoro, e i promemoria ai proprietari si fermano. |
 
-I quattro stati contrassegnati portano l'etichetta **Integrato** nella pagina delle impostazioni. Potete rinominarli, ricolorarli e trascinarli, ma mantengono il loro ordine e non si possono eliminare: il loro **Elimina** resta bloccato, e dice perché.
+I quattro stati contrassegnati portano l'etichetta **Integrato** nella pagina delle impostazioni. Potete rinominarli, ricolorarli e trascinarli, ma mantengono il loro ordine e non si possono eliminare: il loro **Elimina** resta bloccato, e dice perché. Mantengono anche i loro flag: una modifica inviata tramite l'API, Terraform o un flusso di lavoro che toglierebbe un flag, o lo darebbe a un secondo stato, viene rifiutata, spiegando il perché.
 
 **Terminato** e **Completato** sono entrambi conclusi. La differenza è chi sposta l'evento: OneUptime lo porta a **Terminato** al suo **Termina il**, e una persona, un pulsante della chat o l'API lo porta a **Completato** una volta verificato il lavoro.
 

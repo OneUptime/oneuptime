@@ -9,7 +9,9 @@
 //! - a signed-in create, update or move that would put the built-in states of a path out of
 //!   order is refused, with why;
 //! - a signed-in delete that would take away the last row of a built-in kind is refused, with
-//!   why.
+//!   why, and so is an update that would take its mark off;
+//! - a signed-in create or update that would mark a second row of a built-in kind of a path is
+//!   refused, with the one that has the mark.
 //!
 //! OneUptime's own writes (root) are trusted, and only get the placement. Each table's hooks
 //! call these with their list's definition (`state_order::STATE_LISTS`).
@@ -100,23 +102,32 @@ pub async fn load_rows(
         .collect())
 }
 
-fn refuse_order(
+/// Refuses the save or the move that makes `before` into `after` when it takes the mark off the
+/// last row of a built-in kind, marks a second one of a path, or puts the built-in rows of a path
+/// out of order.
+fn refuse_change(
     definition: &StateListDefinition,
     before: &[StateListRow],
     after: &[StateListRow],
 ) -> Result<(), DbError> {
-    match state_order::order_violation_introduced(definition, before, after) {
-        Some(violation) => Err(DbError::BadData(state_order::order_violation_message(
-            definition, &violation,
-        ))),
-        None => Ok(()),
-    }
+    let refusal = if let Some(last) = state_order::last_of_a_kind(definition, before, after) {
+        state_order::unmark_refusal_message(definition, &last)
+    } else if let Some(marked) = state_order::second_of_a_kind(definition, before, after) {
+        state_order::second_refusal_message(&marked)
+    } else if let Some(violation) =
+        state_order::order_violation_introduced(definition, before, after)
+    {
+        state_order::order_violation_message(definition, &violation)
+    } else {
+        return Ok(());
+    };
+    Err(DbError::BadData(refusal))
 }
 
 /// Node's `StateOrderGuard.beforeCreate`: a row with no place is given the place its list
-/// wants for a new one, and a signed-in create of a built-in row that would put the path out
-/// of order is refused. The placement, when the server picked the row's place, is for
-/// `make_room` once the row is saved.
+/// wants for a new one, and a signed-in create of a built-in row that would be the second of its
+/// kind, or put the path out of order, is refused. The placement, when the server picked the
+/// row's place, is for `make_room` once the row is saved.
 pub async fn before_create(
     ctx: HookContext<'_>,
     definition: &StateListDefinition,
@@ -131,9 +142,9 @@ pub async fn before_create(
     };
     let mut new_row = state_order::to_state_list_row(definition, &create_by.data);
     let needs_place = new_row.order.is_none() && definition.insert_above_flag.is_some();
-    let needs_order_check =
+    let changes_the_path =
         definition.keeps_built_in_order && !create_by.props.is_root && !new_row.flags.is_empty();
-    if !needs_place && !needs_order_check {
+    if !needs_place && !changes_the_path {
         return Ok(None);
     }
     let rows = load_rows(ctx, definition, &project_id).await?;
@@ -161,12 +172,12 @@ pub async fn before_create(
             ),
         });
     }
-    if needs_order_check {
+    if changes_the_path {
         if new_row.id.is_empty() {
             new_row.id = NEW_STATE_ROW_ID.to_string();
         }
         let after = state_order::rows_after_create(&rows, &new_row, placement.is_some());
-        refuse_order(definition, &rows, &after)?;
+        refuse_change(definition, &rows, &after)?;
     }
     Ok(placement)
 }
@@ -239,17 +250,19 @@ fn by_project(rows: &[PgRow]) -> Vec<(String, Vec<String>)> {
 }
 
 /// Node's `StateOrderGuard.beforeUpdate`: a signed-in update that moves a row of a path, or
-/// changes which built-in it is, is refused when it would put the built-in rows out of order.
-/// Every other update costs nothing extra.
+/// changes which built-in it is, is refused when it would put the built-in rows out of order,
+/// leave the list without a row of a built-in kind, or give a path a second one. Every other
+/// update costs nothing extra.
 pub async fn before_update(
     ctx: HookContext<'_>,
     definition: &StateListDefinition,
     update_by: &mut UpdateBy,
 ) -> Result<(), DbError> {
-    if !definition.keeps_built_in_order || update_by.props.is_root {
+    if update_by.props.is_root {
         return Ok(());
     }
-    let moves_row = update_by.data.contains_key(definition.order_column);
+    let moves_row =
+        definition.keeps_built_in_order && update_by.data.contains_key(definition.order_column);
     let changed_flags: Vec<StateListBuiltIn> = definition
         .built_ins
         .iter()
@@ -288,7 +301,7 @@ pub async fn before_update(
                     .collect();
             }
         }
-        refuse_order(definition, &before, &after)?;
+        refuse_change(definition, &before, &after)?;
     }
     Ok(())
 }
@@ -314,7 +327,7 @@ pub async fn before_move(
         .map(|row| (row.id.clone(), row.order as f64))
         .collect();
     let after = state_order::rows_after_renumbering(&before, &changed);
-    refuse_order(definition, &before, &after)
+    refuse_change(definition, &before, &after)
 }
 
 /// Node's `StateOrderGuard.beforeDelete`: a signed-in delete that would take away the last
@@ -333,11 +346,12 @@ pub async fn before_delete(
         .find_rows_and_hold_delete_to_them(ctx.table, delete_by, &columns(["_id", "projectId"]))
         .await?;
     for (project_id, ids) in by_project(&targets) {
-        let rows = load_rows(ctx, definition, &project_id).await?;
-        if let Some(refusal) = state_order::delete_refusal(definition, &rows, &ids) {
-            return Err(DbError::BadData(state_order::delete_refusal_message(
-                definition, &refusal,
-            )));
+        let before = load_rows(ctx, definition, &project_id).await?;
+        let mut after = before.clone();
+        after.retain(|row| !ids.contains(&row.id));
+        if let Some(last) = state_order::last_of_a_kind(definition, &before, &after) {
+            let refusal = state_order::delete_refusal_message(definition, &last);
+            return Err(DbError::BadData(refusal));
         }
     }
     Ok(())

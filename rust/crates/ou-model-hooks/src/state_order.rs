@@ -7,6 +7,8 @@
 //! Every one of these lists is drag-ordered (`ou_db_pg::list_order`): 1 is the top. Incident, alert and
 //! scheduled maintenance states are a path a record only ever walks down, so their built-in
 //! states keep their order, and a new state goes just above the state that closes the list.
+//!
+//! A list never loses its last row of a built-in kind, and a path has one of each.
 
 use ou_db_pg::list_order::{self, ListOrderChange, ListOrderItem, SortOrder};
 use serde_json::{Map, Value};
@@ -33,7 +35,9 @@ pub struct StateListDefinition {
     pub subject_plural: &'static str,
     /// The built-in rows, in the order a list that keeps it has to keep them in.
     pub built_ins: &'static [StateListBuiltIn],
-    /// Whether the built-in rows have to stay in the order `built_ins` lists them in.
+    /// Whether the list is a path that its built-in rows are the points of: they stay in the
+    /// order `built_ins` lists them in, and there is one of each. A monitor status is read by
+    /// its own mark instead, so a project can have several operational and offline ones.
     pub keeps_built_in_order: bool,
     /// Where a row created without a place goes: just above the first row carrying this
     /// flag. Unset, it goes to the end of the list.
@@ -512,38 +516,61 @@ pub fn insert_value(definition: &StateListDefinition, rows: &[StateListRow]) -> 
     built_in_row(rows, definition.insert_above_flag?)?.order
 }
 
-/// The last row of a built-in kind a delete would take away (`StateListDeleteRefusal`).
+/// A row of a list that has the mark of a built-in kind.
 #[derive(Debug, Clone, PartialEq)]
-pub struct StateListDeleteRefusal {
+pub struct StateListBuiltInRow {
     /// The row.
     pub row: StateListRow,
     /// What it is.
     pub built_in: StateListBuiltIn,
 }
 
-/// Node's `getStateListDeleteRefusal`: the first row, from the top, whose delete would leave
-/// the list without a row of a built-in kind, or `None`.
-pub fn delete_refusal(
+/// The first row, from the top, that is the last of a built-in kind: the list has none of the
+/// kind once `before` is `after`, whether the row is deleted or loses its mark.
+pub fn last_of_a_kind(
     definition: &StateListDefinition,
-    rows: &[StateListRow],
-    ids_to_delete: &[String],
-) -> Option<StateListDeleteRefusal> {
-    let deleting = |row: &StateListRow| ids_to_delete.contains(&row.id);
-    sort_rows(rows)
-        .into_iter()
-        .filter(|row| deleting(row))
-        .find_map(|row| {
-            let built_in = definition.built_ins.iter().find(|built_in| {
-                row.has(built_in.flag)
-                    && !rows
-                        .iter()
-                        .any(|candidate| !deleting(candidate) && candidate.has(built_in.flag))
-            })?;
-            Some(StateListDeleteRefusal {
-                built_in: *built_in,
-                row,
-            })
+    before: &[StateListRow],
+    after: &[StateListRow],
+) -> Option<StateListBuiltInRow> {
+    sort_rows(before).into_iter().find_map(|row| {
+        let built_in = definition.built_ins.iter().find(|built_in| {
+            row.has(built_in.flag) && !after.iter().any(|left| left.has(built_in.flag))
+        })?;
+        Some(StateListBuiltInRow {
+            built_in: *built_in,
+            row,
         })
+    })
+}
+
+/// The row that has the mark of a built-in kind, when going from `before` to `after` marks
+/// another row of the path as well. A path that has two of a kind already is refused only that:
+/// marking one more.
+pub fn second_of_a_kind(
+    definition: &StateListDefinition,
+    before: &[StateListRow],
+    after: &[StateListRow],
+) -> Option<StateListBuiltInRow> {
+    if !definition.keeps_built_in_order {
+        return None;
+    }
+    definition.built_ins.iter().find_map(|built_in| {
+        let had_mark = |row: &StateListRow| {
+            before
+                .iter()
+                .any(|was| was.id == row.id && was.has(built_in.flag))
+        };
+        let (marked, newly_marked): (Vec<StateListRow>, Vec<StateListRow>) = sort_rows(after)
+            .into_iter()
+            .filter(|row| row.has(built_in.flag))
+            .partition(had_mark);
+        let is_second = !newly_marked.is_empty() && marked.len() + newly_marked.len() > 1;
+        let first = marked.into_iter().chain(newly_marked).next();
+        first.filter(|_| is_second).map(|row| StateListBuiltInRow {
+            row,
+            built_in: *built_in,
+        })
+    })
 }
 
 fn capitalize(text: &str) -> String {
@@ -586,21 +613,51 @@ pub fn order_violation_message(
     )
 }
 
+impl StateListBuiltInRow {
+    /// What the row is to its project, as the start of a refusal.
+    fn described(&self) -> String {
+        let role = self.built_in.role;
+        let name = if self.row.name.is_empty() {
+            let kind = role.rsplit(' ').next().unwrap_or_default();
+            format!("This {kind}")
+        } else {
+            format!("\"{}\"", self.row.name)
+        };
+        format!("{name} is the {role} of this project")
+    }
+}
+
 /// Node's `getStateListDeleteRefusalMessage`: why deleting the last row of a built-in kind is
 /// refused.
 pub fn delete_refusal_message(
     definition: &StateListDefinition,
-    refusal: &StateListDeleteRefusal,
+    last: &StateListBuiltInRow,
 ) -> String {
-    let name = if refusal.row.name.is_empty() {
-        let kind = refusal.built_in.role.rsplit(' ').next().unwrap_or_default();
-        format!("This {kind}")
-    } else {
-        format!("\"{}\"", refusal.row.name)
-    };
     format!(
-        "{name} is the {} of this project, and {} need one. It can be renamed, but not deleted.",
-        refusal.built_in.role, definition.subject_plural,
+        "{}, and {} need one. It can be renamed, but not deleted.",
+        last.described(),
+        definition.subject_plural,
+    )
+}
+
+/// Why taking the mark off the last row of a built-in kind is refused.
+pub fn unmark_refusal_message(
+    definition: &StateListDefinition,
+    last: &StateListBuiltInRow,
+) -> String {
+    format!(
+        "{}, and {} need one. It can be renamed, but it stays the {}.",
+        last.described(),
+        definition.subject_plural,
+        last.built_in.role,
+    )
+}
+
+/// Why marking a second row of a built-in kind is refused, by the one that has the mark.
+pub fn second_refusal_message(marked: &StateListBuiltInRow) -> String {
+    format!(
+        "{}, and a project has only one. Rename that one instead of adding another.",
+        marked.described(),
     )
 }
 
@@ -839,39 +896,118 @@ mod tests {
         );
     }
 
+    /// `rows` once the row named `name` has the marks `flags` and no others.
+    fn marked(rows: &[StateListRow], name: &str, flags: &[&'static str]) -> Vec<StateListRow> {
+        let mut rows = rows.to_vec();
+        for row in rows.iter_mut().filter(|row| row.name == name) {
+            row.flags = flags.to_vec();
+        }
+        rows
+    }
+
+    fn named(found: Option<StateListBuiltInRow>) -> Option<(String, &'static str)> {
+        found.map(|found| (found.row.name, found.built_in.flag))
+    }
+
     #[test]
-    fn the_last_row_of_a_built_in_kind_is_never_deleted() {
+    fn the_last_row_of_a_built_in_kind_is_neither_deleted_nor_unmarked() {
+        let definition = &SCHEDULED_MAINTENANCE_STATE;
         let mut rows = maintenance_states();
-        rows.push(row("Verifying", Some(3.5), &[]));
-        let refusal = delete_refusal(
-            &SCHEDULED_MAINTENANCE_STATE,
-            &rows,
-            &["verifying".to_string(), "completed".to_string()],
-        );
+        let last = last_of_a_kind(definition, &rows, &rows[..3]);
+        let unmarked = marked(&rows, "Completed", &[]);
+        assert_eq!(last, last_of_a_kind(definition, &rows, &unmarked));
         assert_eq!(
-            refusal
-                .as_ref()
-                .map(|refusal| delete_refusal_message(&SCHEDULED_MAINTENANCE_STATE, refusal)),
-            Some(
-                "\"Completed\" is the completed state of this project, and maintenance events need one. It can be renamed, but not deleted.".to_string()
-            )
+            last.map(|last| [
+                delete_refusal_message(definition, &last),
+                unmark_refusal_message(definition, &last)
+            ]),
+            Some([
+                "\"Completed\" is the completed state of this project, and maintenance events need one. It can be renamed, but not deleted.".to_string(),
+                "\"Completed\" is the completed state of this project, and maintenance events need one. It can be renamed, but it stays the completed state.".to_string(),
+            ])
         );
+        assert_eq!(last_of_a_kind(definition, &rows, &rows), None);
+
+        // One of two can go, and never both.
         rows.push(row("Closed", Some(5.0), &["isResolvedState"]));
+        for name in ["Completed", "Closed"] {
+            let after = marked(&rows, name, &[]);
+            assert_eq!(last_of_a_kind(definition, &rows, &after), None, "{name}");
+        }
+        let neither = marked(&marked(&rows, "Completed", &[]), "Closed", &[]);
         assert_eq!(
-            delete_refusal(
-                &SCHEDULED_MAINTENANCE_STATE,
-                &rows,
-                &["completed".to_string()]
-            ),
-            None
+            named(last_of_a_kind(definition, &rows, &neither)),
+            Some(("Completed".to_string(), "isResolvedState"))
         );
-        let nameless = StateListDeleteRefusal {
+        // A list without the kind has none to lose.
+        assert_eq!(last_of_a_kind(definition, &neither, &neither), None);
+
+        let nameless = StateListBuiltInRow {
             row: row("", Some(3.0), &["isResolvedState"]),
             built_in: INCIDENT_STATE.built_ins[2],
         };
         assert_eq!(
             delete_refusal_message(&INCIDENT_STATE, &nameless),
             "This state is the resolved state of this project, and incidents need one. It can be renamed, but not deleted."
+        );
+    }
+
+    #[test]
+    fn a_path_is_given_no_second_row_of_a_built_in_kind() {
+        let definition = &SCHEDULED_MAINTENANCE_STATE;
+        let completed = || Some(("Completed".to_string(), "isResolvedState"));
+        let mut rows = maintenance_states();
+        rows.push(row("Verifying", Some(3.5), &[]));
+
+        // Neither another row of the list nor a new one, wherever it goes.
+        let second = marked(&rows, "Verifying", &["isResolvedState"]);
+        let refused = second_of_a_kind(definition, &rows, &second);
+        assert_eq!(
+            refused.as_ref().map(second_refusal_message),
+            Some("\"Completed\" is the completed state of this project, and a project has only one. Rename that one instead of adding another.".to_string())
+        );
+        for order in [None, Some(0.5), Some(9.0)] {
+            let new_row = row("Done", order, &["isResolvedState"]);
+            let after = rows_after_create(&rows, &new_row, false);
+            let refused = second_of_a_kind(definition, &rows, &after);
+            assert_eq!(named(refused), completed(), "{order:?}");
+        }
+
+        // The marks a list has are no reason, whether it has one of the kind or two.
+        for list in [&rows, &second] {
+            let moved = rows_after_move(list, "verifying", Some(&json!(6)));
+            assert_eq!(second_of_a_kind(definition, list, &moved), None);
+        }
+        let one_of_two = marked(&second, "Completed", &[]);
+        assert_eq!(second_of_a_kind(definition, &second, &one_of_two), None);
+        let third = marked(&second, "Ended", &["isEndedState", "isResolvedState"]);
+        assert_eq!(
+            named(second_of_a_kind(definition, &second, &third)),
+            Some(("Verifying".to_string(), "isResolvedState"))
+        );
+
+        // A path that has none of the kind takes one, and not two at once.
+        let none = marked(&rows, "Completed", &[]);
+        assert_eq!(second_of_a_kind(definition, &none, &rows), None);
+        assert_eq!(
+            named(second_of_a_kind(definition, &none, &second)),
+            Some(("Verifying".to_string(), "isResolvedState"))
+        );
+    }
+
+    #[test]
+    fn a_project_keeps_an_operational_status_and_can_have_several() {
+        let rows = [
+            row("Operational", Some(1.0), &["isOperationalState"]),
+            row("Reachable", Some(2.0), &[]),
+            row("Offline", Some(3.0), &["isOfflineState"]),
+        ];
+        let several = marked(&rows, "Reachable", &["isOperationalState"]);
+        assert_eq!(second_of_a_kind(&MONITOR_STATUS, &rows, &several), None);
+        let none = marked(&rows, "Operational", &[]);
+        assert_eq!(
+            named(last_of_a_kind(&MONITOR_STATUS, &rows, &none)),
+            Some(("Operational".to_string(), "isOperationalState"))
         );
     }
 

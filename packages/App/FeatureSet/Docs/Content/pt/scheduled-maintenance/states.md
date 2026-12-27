@@ -50,7 +50,7 @@ Todo projeto novo começa com quatro estados de manutenção, nesta ordem:
 | **Encerrado** | `3`     | `isEndedState`     | `#4a4a4a` | A janela acabou, e as verificações voltam.                     |
 | **Concluído** | `4`     | `isResolvedState`  | `#2ab57d` | Alguém aprovou o trabalho, e os lembretes aos proprietários param. |
 
-Os quatro estados marcados levam a etiqueta **Integrado** na página de configurações. Você pode renomeá-los, mudar a cor e arrastá-los, mas eles mantêm sua ordem e não podem ser excluídos: o **Excluir** deles fica bloqueado e diz por quê.
+Os quatro estados marcados levam a etiqueta **Integrado** na página de configurações. Você pode renomeá-los, mudar a cor e arrastá-los, mas eles mantêm sua ordem e não podem ser excluídos: o **Excluir** deles fica bloqueado e diz por quê. Eles também mantêm seus sinalizadores: uma alteração enviada pela API, pelo Terraform ou por um workflow que tiraria um sinalizador, ou o daria a um segundo estado, é recusada, com o motivo.
 
 **Encerrado** e **Concluído** estão ambos encerrados. A diferença é quem move o evento: o OneUptime o leva para **Encerrado** no seu **Termina em**, e uma pessoa, um botão de chat ou a API o leva para **Concluído** quando o trabalho é conferido.
 
