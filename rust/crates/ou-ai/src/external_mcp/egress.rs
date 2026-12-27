@@ -382,6 +382,7 @@ mod tests {
     use async_trait::async_trait;
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
     #[derive(Debug)]
@@ -461,6 +462,64 @@ mod tests {
             0,
             "egress must never dial the target directly when proxy config is invalid"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn send_refuses_empty_invalid_non_http_and_redirect_urls(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let egress = McpEgress::default();
+        for (bad_url, expected) in [
+            ("", "URL is required"),
+            ("not a url", "Invalid"),
+            ("ftp://mcp.example.test/mcp", "must use http or https"),
+        ] {
+            let err = egress
+                .send(reqwest::Method::GET, bad_url, &[], None, 1024)
+                .await
+                .err()
+                .ok_or("expected URL refusal")?;
+            assert_eq!(err.kind, FailureKind::NotAnMcpServer);
+            assert!(
+                err.message.contains(expected),
+                "{}: {}",
+                bad_url,
+                err.message
+            );
+        }
+
+        // Redirects (3xx) must be refused instead of followed.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let redirect_server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+            }
+        });
+        let allow_ip =
+            AllowlistEntry::parse("127.0.0.1").ok_or("failed to parse loopback allowlist")?;
+        let open_egress = McpEgress {
+            block_private: false,
+            allowlist: vec![allow_ip],
+            ..McpEgress::default()
+        };
+        let err = open_egress
+            .send(
+                reqwest::Method::POST,
+                &format!("http://127.0.0.1:{}/mcp", addr.port()),
+                &[("X-Test".to_string(), "1".to_string())],
+                Some("{}".to_string()),
+                1024,
+            )
+            .await
+            .err()
+            .ok_or("expected redirect refusal")?;
+        redirect_server.abort();
+        assert_eq!(err.kind, FailureKind::NotAnMcpServer);
+        assert_eq!(err.status, Some(302));
+        assert!(err.message.contains("redirect"), "{}", err.message);
         Ok(())
     }
 }
