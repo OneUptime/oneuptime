@@ -1,19 +1,27 @@
-//! The capacity plan, as OneUptime Health > Capacity plan reads it (#14868,
-//! Node's `Types/Capacity/{CapacityPlan,CapacityPlanChange,ScaleProfiles}.ts`
-//! and `Server/Utils/InstanceHealth/{CapacityPlanReader,CapacityPlanInstall}.ts`,
-//! #12915).
+//! The capacity plan of OneUptime Health > Capacity (#12915, #14868).
 //!
 //! From what every edition already measures - the telemetry of the last 30
 //! complete UTC days, counted by the daily metering job in
 //! `TelemetryUsageBilling`; the capacity checks, as Capacity reads them
-//! (`instance_capacity_read`); the monitors with active monitoring and the
-//! probes; and how the server was installed - the plan says which scale
-//! profile fits, each resource's fit, ClickHouse's disk and what it settles
-//! at, and the changes to make, ready to copy: a `helm upgrade` or the
-//! `config.env` lines.
+//! (`instance_capacity_read`); the telemetry refused now; the monitors with
+//! active monitoring and the probes; and how the server was installed - the
+//! plan says whether the scale profile that runs still fits, each resource's
+//! fit, ClickHouse's disk and what it settles at, and the changes to make,
+//! ready to copy: a `helm upgrade` or the `config.env` lines.
+//!
+//! A server moves up only when something on it is short (#13095): a capacity
+//! check near its limit, or telemetry refused because ClickHouse stores it
+//! more slowly than it comes in. The telemetry a day each profile is the
+//! starting tier for says where to start, not what the profile takes, so it
+//! picks a profile only where none was chosen, or which one runs is not known.
 //!
 //! Each part is read on its own, so one that cannot be read is Unknown in
 //! the plan and the others still count.
+//!
+//! `tests/fixtures/capacity_plans.json` holds the answers: this module's tests
+//! compare them with the plan, the page's tests word and draw them, and
+//! `Tests/Ops/CapacityPlan.test.js` holds the profiles, the commands and the
+//! lines in them to the chart, both sizing pages and Docker Compose.
 
 use chrono::{DateTime, Duration, SecondsFormat, TimeZone, Utc};
 use ou_config::setup::InstallKind;
@@ -22,14 +30,15 @@ use serde::Serialize;
 use sqlx::PgPool;
 
 use crate::instance_capacity::{
-    is_critical, CapacityCheck, CapacityResult, CapacityState, ClickhouseDiskReading,
+    is_critical, CapacityCheck, CapacityResult, CapacityState, ClickhouseDiskReading, ForecastBasis,
 };
 use crate::instance_capacity_read::{
-    read_capacity_facts, read_near_limit_before, CapacitySources, READ_TIMEOUT,
+    read_capacity_facts, read_near_limit_before, within, CapacitySources,
 };
+use crate::telemetry_refusals::TelemetryIngestRefusalsFleet;
 
 // ============================================================================
-// The scale profiles (`ScaleProfiles.ts`)
+// The scale profiles
 // ============================================================================
 
 /// A scale profile of the Helm chart (`ScaleProfileName`), smallest first.
@@ -43,8 +52,8 @@ pub enum ScaleProfileName {
 }
 
 impl ScaleProfileName {
-    /// Every profile, smallest first (`SCALE_PROFILE_NAMES`).
-    pub const ALL: [Self; 4] = [Self::Small, Self::Medium, Self::Large, Self::Petabyte];
+    /// Every profile, smallest first.
+    const ALL: [Self; 4] = [Self::Small, Self::Medium, Self::Large, Self::Petabyte];
 
     /// Its value, as the chart's `scale` takes it.
     pub const fn as_str(self) -> &'static str {
@@ -56,39 +65,27 @@ impl ScaleProfileName {
         }
     }
 
-    /// The profile a value names (`readScaleProfileName`).
-    pub fn read(value: &str) -> Option<Self> {
+    /// The profile a value names, in any case.
+    fn read(value: &str) -> Option<Self> {
         let value = value.trim().to_lowercase();
         Self::ALL
             .into_iter()
             .find(|profile| profile.as_str() == value)
     }
 
-    /// How far up it is (`getScaleProfileRank`): -1 for none.
-    pub fn rank(profile: Option<Self>) -> i32 {
-        profile.map_or(-1, |profile| match profile {
-            Self::Small => 0,
-            Self::Medium => 1,
-            Self::Large => 2,
-            Self::Petabyte => 3,
-        })
+    /// One up; none past the largest.
+    const fn next(self) -> Option<Self> {
+        match self {
+            Self::Small => Some(Self::Medium),
+            Self::Medium => Some(Self::Large),
+            Self::Large => Some(Self::Petabyte),
+            Self::Petabyte => None,
+        }
     }
 
-    /// The profile of a rank, if any.
-    fn of_rank(rank: i32) -> Option<Self> {
-        usize::try_from(rank)
-            .ok()
-            .and_then(|rank| Self::ALL.get(rank).copied())
-    }
-
-    /// One up (`getNextScaleProfile`): small from none.
-    pub fn next(profile: Option<Self>) -> Option<Self> {
-        Self::of_rank(Self::rank(profile) + 1)
-    }
-
-    /// The telemetry a day it is the starting tier for, in GB
-    /// (`telemetryUpToGbPerDay`).
-    pub const fn telemetry_up_to_gb_per_day(self) -> f64 {
+    /// The telemetry a day it is the starting tier for, in GB: where to
+    /// start, not what it takes.
+    const fn telemetry_up_to_gb_per_day(self) -> f64 {
         match self {
             Self::Small => 7.0,
             Self::Medium => 30.0,
@@ -98,8 +95,8 @@ impl ScaleProfileName {
     }
 
     /// The tiers Docker Compose runs it with, beside the app: none for small,
-    /// none at all - Kubernetes only - past medium (`composeTiers`).
-    pub fn compose_tiers(self) -> Option<&'static [ComposeTier]> {
+    /// none at all - Kubernetes only - past medium.
+    fn compose_tiers(self) -> Option<&'static [ComposeTier]> {
         match self {
             Self::Small => Some(&[]),
             Self::Medium => Some(&MEDIUM_COMPOSE_TIERS),
@@ -107,20 +104,21 @@ impl ScaleProfileName {
         }
     }
 
-    /// The starting tier for the telemetry a day (`getScaleProfileForTelemetry`).
-    pub fn for_telemetry(gb_per_day: f64) -> Option<Self> {
+    /// The starting tier for the telemetry a day; none past the largest.
+    fn for_telemetry(gb_per_day: f64) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|profile| gb_per_day <= profile.telemetry_up_to_gb_per_day())
     }
 }
 
-/// A tier Docker Compose runs a profile with (`ScaleProfileComposeTier`).
+/// A tier Docker Compose runs a profile with: its service, the config.env
+/// setting that sets its replicas, and the replicas the profile gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ComposeTier {
-    pub service: &'static str,
-    pub replicas_setting: Option<&'static str>,
-    pub replicas: Option<u32>,
+struct ComposeTier {
+    service: &'static str,
+    replicas_setting: Option<&'static str>,
+    replicas: Option<u32>,
 }
 
 const MEDIUM_COMPOSE_TIERS: [ComposeTier; 4] = [
@@ -146,15 +144,15 @@ const MEDIUM_COMPOSE_TIERS: [ComposeTier; 4] = [
     },
 ];
 
-/// How telemetry is stored (`TELEMETRY_STORAGE`): compressed three to one,
-/// kept 15 days unless a project says otherwise, on a disk 1.3 times what it
-/// settles at.
-pub const TELEMETRY_COMPRESSION: f64 = 3.0;
-pub const TELEMETRY_RETENTION_DAYS: f64 = 15.0;
-pub const TELEMETRY_HEADROOM: f64 = 1.3;
+/// How telemetry is stored, as the sizing pages work it out: compressed three
+/// to one, kept 15 days unless a project says otherwise, on a disk 1.3 times
+/// what it settles at.
+const TELEMETRY_COMPRESSION: f64 = 3.0;
+const TELEMETRY_RETENTION_DAYS: f64 = 15.0;
+const TELEMETRY_HEADROOM: f64 = 1.3;
 
 // ============================================================================
-// The changes (`CapacityPlanChange.ts`)
+// The changes
 // ============================================================================
 
 const HELM_CHART_REFERENCE: &str = "oneuptime/oneuptime";
@@ -162,10 +160,9 @@ const RELEASE_PLACEHOLDER: &str = "<release>";
 const NAMESPACE_PLACEHOLDER: &str = "<namespace>";
 const CHART_VERSION_PLACEHOLDER: &str = "<chart-version>";
 
-/// The chart's value that sizes ClickHouse's volume (`CLICKHOUSE_VOLUME_SETTING`),
-/// and the Altinity operator's (`ALTINITY_CLICKHOUSE_VOLUME_SETTING`).
-pub const CLICKHOUSE_VOLUME_SETTING: &str = "clickhouse.persistence.size";
-pub const ALTINITY_CLICKHOUSE_VOLUME_SETTING: &str = "clickhouseOperator.altinity.persistence.size";
+/// The chart's value that sizes ClickHouse's volume, and the Altinity operator's.
+const CLICKHOUSE_VOLUME_SETTING: &str = "clickhouse.persistence.size";
+const ALTINITY_CLICKHOUSE_VOLUME_SETTING: &str = "clickhouseOperator.altinity.persistence.size";
 
 const BASE_COMPOSE_FILE: &str = "docker-compose.yml";
 const SCALE_OVERLAY_FILE: &str = "docker-compose.scale.yml";
@@ -177,10 +174,10 @@ const OVERRIDE_FILES: [&str; 4] = [
     "docker-compose.override.yaml",
 ];
 
-/// What starts a Docker Compose server again (`COMPOSE_START_COMMAND`).
-pub const COMPOSE_START_COMMAND: &str = "npm start";
+/// What starts a Docker Compose server again.
+const COMPOSE_START_COMMAND: &str = "npm start";
 
-/// The settings that hand a tier its work (`TIER_SETTINGS`).
+/// The settings that hand a tier its work.
 fn tier_settings(service: &str) -> &'static [&'static str] {
     match service {
         "worker" => &["DISABLE_QUEUE_WORKERS=true"],
@@ -193,6 +190,7 @@ fn tier_settings(service: &str) -> &'static [&'static str] {
 
 /// How `npm start` ran a Docker Compose server (`ComposeInstallFacts`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "camelCase")]
 pub struct ComposeInstallFacts {
     pub compose_file: Option<String>,
@@ -202,14 +200,14 @@ pub struct ComposeInstallFacts {
     pub tiers_handed_work: Vec<String>,
 }
 
-/// A volume's file system takes this share of it (`VOLUME_FILE_SYSTEM_SHARE`).
+/// The share of a volume its file system leaves to data.
 const VOLUME_FILE_SYSTEM_SHARE: f64 = 0.97;
 
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-/// A Kubernetes quantity's bytes (`readQuantityBytes`): `50Gi`, `1Ti`,
-/// `200G`, `1073741824`; none for anything else.
-pub fn read_quantity_bytes(quantity: Option<&str>) -> Option<f64> {
+/// A Kubernetes quantity's bytes: `50Gi`, `1Ti`, `200G`, `1073741824`; none
+/// for anything else.
+fn read_quantity_bytes(quantity: Option<&str>) -> Option<f64> {
     let quantity = quantity?.trim();
     let digits = quantity
         .find(|c: char| !c.is_ascii_digit() && c != '.')
@@ -242,9 +240,9 @@ pub fn read_quantity_bytes(quantity: Option<&str>) -> Option<f64> {
 }
 
 /// The size to set a volume to so its file system holds `bytes`, above
-/// `above_bytes`, in steps of 10 Gi - of 100 Gi from 1000 Gi
-/// (`getVolumeSizeFor`).
-pub fn volume_size_for(bytes: f64, above_bytes: Option<f64>) -> String {
+/// `above_bytes`, the size it has, as a volume cannot shrink: in steps of
+/// 10 Gi, and of 100 Gi from 1000 Gi.
+fn volume_size_for(bytes: f64, above_bytes: Option<f64>) -> String {
     let wanted = (bytes / VOLUME_FILE_SYSTEM_SHARE)
         .max(above_bytes.unwrap_or(0.0) + 1.0)
         .max(1.0);
@@ -253,9 +251,10 @@ pub fn volume_size_for(bytes: f64, above_bytes: Option<f64>) -> String {
     format!("{}Gi", (gib / step).ceil() * step)
 }
 
-/// A `helm upgrade` to a profile and a ClickHouse volume, ready to copy
-/// (`getHelmUpgradeCommand`); none when it changes nothing.
-pub fn helm_upgrade_command(
+/// A `helm upgrade` to a profile and a ClickHouse volume, ready to copy: the
+/// release keeps its values and the chart version it runs, and a placeholder
+/// stands for what the server could not tell. None when it changes nothing.
+fn helm_upgrade_command(
     release: Option<&str>,
     namespace: Option<&str>,
     chart_version: Option<&str>,
@@ -301,12 +300,12 @@ fn list_of(value: Option<&str>, separator: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `config.env` lines that run a Docker Compose server as `profile`
-/// (`getComposeLines`): none - Kubernetes only - past medium.
-pub fn compose_lines(
-    compose: &ComposeInstallFacts,
-    profile: ScaleProfileName,
-) -> Option<Vec<String>> {
+/// The `config.env` lines that run a Docker Compose server as `profile`, only
+/// what changes; none - Kubernetes only - past medium. The low-RAM overlay
+/// goes out, as its limits are for a server of 4 to 8 GB. The files and
+/// profiles config.env names stay, but for an override, which `npm start` adds
+/// by itself. A tier config.env hands work to already keeps its replicas.
+fn compose_lines(compose: &ComposeInstallFacts, profile: ScaleProfileName) -> Option<Vec<String>> {
     let tiers = profile.compose_tiers()?;
     let separator = compose
         .path_separator
@@ -383,18 +382,17 @@ pub fn compose_lines(
 }
 
 // ============================================================================
-// The plan (`CapacityPlan.ts`)
+// The plan
 // ============================================================================
 
-/// The days of telemetry the plan reads: complete UTC days, today left out
-/// (`CAPACITY_PLAN_WINDOW_DAYS`).
-pub const CAPACITY_PLAN_WINDOW_DAYS: i64 = 30;
-/// ClickHouse's volume holds half again what its disk settles at (`CAPACITY_PLAN_DISK_ROOM`).
-pub const CAPACITY_PLAN_DISK_ROOM: f64 = 1.5;
+/// The days of telemetry the plan reads: complete UTC days, today left out.
+const CAPACITY_PLAN_WINDOW_DAYS: i64 = 30;
+/// ClickHouse's volume holds half again what its disk settles at.
+const CAPACITY_PLAN_DISK_ROOM: f64 = 1.5;
 /// Telemetry is tight from four fifths of what the profile is the starting
-/// tier for (`CAPACITY_PLAN_TELEMETRY_TIGHT_SHARE`).
-pub const CAPACITY_PLAN_TELEMETRY_TIGHT_SHARE: f64 = 0.8;
-/// A usage count's GB, in bytes (`USAGE_GB_IN_BYTES`): the metering job counts 1024^3.
+/// tier for.
+const CAPACITY_PLAN_TELEMETRY_TIGHT_SHARE: f64 = 0.8;
+/// A usage count's GB, in bytes: the metering job counts 1024^3.
 const USAGE_GB_IN_BYTES: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// How a resource fits (`CapacityPlanFit`).
@@ -411,7 +409,9 @@ pub enum CapacityPlanFit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SteadyStateBasis {
+    /// What a day takes on the disk and how long it stays, from its partitions.
     Partitions,
+    /// The sizing pages' formula, from the telemetry counted and its retention.
     Formula,
 }
 
@@ -419,11 +419,17 @@ pub enum SteadyStateBasis {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CapacityPlanReason {
-    Telemetry,
+    /// Something on this server is short, and the next profile gives it room.
     Limits,
+    /// Something is short on the largest profile: its own setting gives it room.
+    LargestShort,
+    /// The Helm chart runs no profile: its stock defaults, not sized for production.
     StockDefaults,
+    /// The profile that runs fits: nothing on this server is short.
     Fits,
+    /// Which profile runs could not be told: the telemetry's tier is named.
     CurrentUnknown,
+    /// The telemetry could not be read, so no profile is named.
     Unknown,
 }
 
@@ -463,28 +469,32 @@ pub struct PlanInstall {
     pub compose: Option<ComposeInstallFacts>,
 }
 
-/// The telemetry the server counted (`CapacityPlanTelemetryFacts`).
+/// The telemetry the server counted.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TelemetryFacts {
-    pub start_day: String,
-    pub end_day: String,
-    pub days: i64,
+struct TelemetryFacts {
+    start_day: String,
+    end_day: String,
+    days: i64,
     /// Each day's GB before compression, all projects together.
-    pub daily_gb: Vec<(String, f64)>,
+    daily_gb: Vec<(String, f64)>,
     /// What stays on disk, in GB days.
-    pub gb_days_on_disk: f64,
+    gb_days_on_disk: f64,
 }
 
-/// What the plan is made from (`CapacityPlanFacts`).
+/// What the plan is made from.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PlanFacts {
-    pub now: DateTime<Utc>,
-    pub telemetry: Option<TelemetryFacts>,
-    pub clickhouse_disks: Option<Vec<ClickhouseDiskReading>>,
-    pub limits: Vec<CapacityResult>,
-    pub monitors: Option<i64>,
-    pub probes: Option<ProbeCounts>,
-    pub install: PlanInstall,
+struct PlanFacts {
+    now: DateTime<Utc>,
+    telemetry: Option<TelemetryFacts>,
+    /// Whether a process refuses telemetry now for its buffer on disk, which
+    /// fills while ClickHouse stores less than comes in.
+    is_buffer_refusing: bool,
+    /// Those read, with their forecasts.
+    clickhouse_disks: Vec<ClickhouseDiskReading>,
+    limits: Vec<CapacityResult>,
+    monitors: Option<i64>,
+    probes: Option<ProbeCounts>,
+    install: PlanInstall,
 }
 
 /// The probes, and those connected.
@@ -510,8 +520,12 @@ pub struct PlanTelemetry {
 
 /// What was measured (`CapacityPlanMeasured`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlanMeasured {
     pub telemetry: Option<PlanTelemetry>,
+    /// Whether telemetry is refused now because it comes in faster than
+    /// ClickHouse stores it.
+    pub is_telemetry_refused: bool,
     pub monitors: Option<i64>,
     pub probes: Option<ProbeCounts>,
 }
@@ -589,8 +603,8 @@ pub struct CapacityPlan {
 
 const TELEMETRY: &str = "telemetry";
 
-/// What the telemetry counted comes to (`getTelemetry`).
-pub fn plan_telemetry(facts: &TelemetryFacts) -> PlanTelemetry {
+/// What the telemetry counted comes to.
+fn plan_telemetry(facts: &TelemetryFacts) -> PlanTelemetry {
     let days = facts.days.max(1);
     let mut total_gb = 0.0;
     let mut busiest_day_gb: f64 = 0.0;
@@ -616,8 +630,8 @@ pub fn plan_telemetry(facts: &TelemetryFacts) -> PlanTelemetry {
 }
 
 /// A disk holding half again what it settles at is OK; less is tight; less
-/// than 1.3 times is over (`getDiskFit`).
-pub fn disk_fit(steady_state_bytes: f64, total_bytes: Option<f64>) -> CapacityPlanFit {
+/// than 1.3 times is over: too small.
+fn disk_fit(steady_state_bytes: f64, total_bytes: Option<f64>) -> CapacityPlanFit {
     let Some(total) = total_bytes else {
         return CapacityPlanFit::Unknown;
     };
@@ -630,38 +644,55 @@ pub fn disk_fit(steady_state_bytes: f64, total_bytes: Option<f64>) -> CapacityPl
     }
 }
 
-/// ClickHouse's disk (`getDisk`): what its fullest disk settles at and what
-/// it holds, by the sizing pages' formula from the telemetry counted and its
-/// retention, spread over the shards; none when the telemetry could not be
-/// read. Node read each disk's settling from its partitions first, where
-/// they said; this release forecasts no disk from its partitions.
-pub fn plan_disk(
+/// What a disk settles at, where its partitions say.
+fn settles_at(disk: &ClickhouseDiskReading) -> Option<f64> {
+    disk.forecast
+        .as_ref()
+        .filter(|forecast| forecast.basis == Some(ForecastBasis::Partitions))
+        .and_then(|forecast| forecast.settles_at.flatten())
+        .filter(|settles_at| settles_at.is_finite())
+}
+
+/// ClickHouse's disk: what its fullest disk settles at and what it holds. From
+/// the partitions where they say, of the disk whose settling comes nearest its
+/// size; else by the sizing pages' formula, from the telemetry counted and its
+/// retention, spread over the shards. None when neither can be told.
+fn plan_disk(
     telemetry: Option<&TelemetryFacts>,
-    disks: Option<&[ClickhouseDiskReading]>,
+    disks: &[ClickhouseDiskReading],
     helm: Option<&HelmInstall>,
 ) -> Option<PlanDisk> {
-    let telemetry_facts = telemetry?;
-    let telemetry = plan_telemetry(telemetry_facts);
-    let shards = f64::from(helm.map_or(1, |helm| helm.clickhouse_shards).max(1));
-    let steady_state_bytes = telemetry_facts.gb_days_on_disk.max(0.0) / telemetry.days as f64
-        * USAGE_GB_IN_BYTES
-        / TELEMETRY_COMPRESSION
-        / shards;
-    // The smallest disk read; else the volume the chart sets.
-    let total_bytes = disks
-        .unwrap_or_default()
-        .iter()
-        .map(|disk| disk.total_bytes)
-        .filter(|total| total.is_finite() && *total > 0.0)
-        .reduce(f64::min)
-        .or_else(|| {
-            read_quantity_bytes(helm.and_then(|helm| helm.clickhouse_volume_size.as_deref()))
-        });
+    let sized = || {
+        disks
+            .iter()
+            .filter(|disk| disk.total_bytes.is_finite() && disk.total_bytes > 0.0)
+    };
+    let share = |(settles_at, total): &(f64, f64)| settles_at / total;
+    let by_partitions = sized()
+        .filter_map(|disk| Some((settles_at(disk)?, disk.total_bytes)))
+        .max_by(|one, other| share(one).total_cmp(&share(other)));
+    let (steady_state_bytes, total_bytes, basis) = match by_partitions {
+        Some((settles_at, total)) => (settles_at, Some(total), SteadyStateBasis::Partitions),
+        None => {
+            let telemetry = telemetry?;
+            let shards = f64::from(helm.map_or(1, |helm| helm.clickhouse_shards).max(1));
+            let settles_at = telemetry.gb_days_on_disk.max(0.0) / telemetry.days.max(1) as f64
+                * USAGE_GB_IN_BYTES
+                / TELEMETRY_COMPRESSION
+                / shards;
+            // The smallest disk read; else the volume the chart sets.
+            let total = sized()
+                .map(|disk| disk.total_bytes)
+                .reduce(f64::min)
+                .or_else(|| read_quantity_bytes(helm?.clickhouse_volume_size.as_deref()));
+            (settles_at, total, SteadyStateBasis::Formula)
+        }
+    };
     let needed_bytes = steady_state_bytes * CAPACITY_PLAN_DISK_ROOM;
     let fit = disk_fit(steady_state_bytes, total_bytes);
     Some(PlanDisk {
         steady_state_bytes,
-        basis: SteadyStateBasis::Formula,
+        basis,
         total_bytes,
         needed_bytes,
         set_to: matches!(fit, CapacityPlanFit::Tight | CapacityPlanFit::Over)
@@ -669,24 +700,31 @@ pub fn plan_disk(
     })
 }
 
-/// The telemetry a day against what a profile is the starting tier for
-/// (`getTelemetryFit`).
-pub fn telemetry_fit(telemetry: &PlanTelemetry, profile: ScaleProfileName) -> CapacityPlanFit {
+/// How the telemetry a day fits a profile: over while telemetry is refused;
+/// tight from four fifths of what the profile is the starting tier for, or once
+/// its busiest day was past it. Being past the tier alone is never over.
+fn telemetry_fit(
+    telemetry: Option<&PlanTelemetry>,
+    profile: ScaleProfileName,
+    is_refused: bool,
+) -> CapacityPlanFit {
     let up_to = profile.telemetry_up_to_gb_per_day();
-    if telemetry.per_day_gb > up_to {
-        CapacityPlanFit::Over
-    } else if telemetry.per_day_gb > up_to * CAPACITY_PLAN_TELEMETRY_TIGHT_SHARE
-        || telemetry.busiest_day_gb > up_to
-    {
-        CapacityPlanFit::Tight
-    } else {
-        CapacityPlanFit::Ok
+    match telemetry {
+        _ if is_refused => CapacityPlanFit::Over,
+        None => CapacityPlanFit::Unknown,
+        Some(telemetry)
+            if telemetry.per_day_gb > up_to * CAPACITY_PLAN_TELEMETRY_TIGHT_SHARE
+                || telemetry.busiest_day_gb > up_to =>
+        {
+            CapacityPlanFit::Tight
+        }
+        Some(_) => CapacityPlanFit::Ok,
     }
 }
 
 /// A capacity check's result as a fit: near its limit is tight, at its
-/// critical point over (`getLimitFit`).
-pub fn limit_fit(result: &CapacityResult) -> CapacityPlanFit {
+/// critical point over.
+fn limit_fit(result: &CapacityResult) -> CapacityPlanFit {
     match result.state {
         CapacityState::Healthy => CapacityPlanFit::Ok,
         CapacityState::NearLimit if is_critical(result) => CapacityPlanFit::Over,
@@ -695,20 +733,81 @@ pub fn limit_fit(result: &CapacityResult) -> CapacityPlanFit {
     }
 }
 
-/// Whether a capacity check is tight or over: one more profile gives it
-/// room. Neither disk is among them (`isLimitShort`).
-fn is_limit_short(fits: &[PlanFitRow]) -> bool {
-    fits.iter().any(|row| {
-        row.resource != TELEMETRY
-            && row.resource != CapacityCheck::ClickhouseDisk.as_str()
-            && row.resource != CapacityCheck::PostgresDisk.as_str()
-            && matches!(row.fit, CapacityPlanFit::Tight | CapacityPlanFit::Over)
+/// Whether a capacity check is tight or over that one more profile gives room.
+/// Neither disk is among them: a profile sizes a new volume only, so the volume
+/// grows instead.
+fn is_limit_short(limits: &[CapacityResult]) -> bool {
+    limits.iter().any(|limit| {
+        !matches!(
+            limit.check,
+            CapacityCheck::ClickhouseDisk | CapacityCheck::PostgresDisk
+        ) && matches!(
+            limit_fit(limit),
+            CapacityPlanFit::Tight | CapacityPlanFit::Over
+        )
     })
 }
 
-/// The profile a Docker Compose server runs (`getComposeProfile`): medium
-/// with the scale overlay and the tiers that set it apart handed their work.
-pub fn compose_profile(compose: &ComposeInstallFacts) -> ScaleProfileName {
+/// How each resource fits: the telemetry, ClickHouse's disk, then each
+/// capacity check that applies.
+fn plan_fits(
+    limits: &[CapacityResult],
+    telemetry: CapacityPlanFit,
+    disk: Option<&PlanDisk>,
+) -> Vec<PlanFitRow> {
+    let (disk_checks, others): (Vec<&CapacityResult>, Vec<&CapacityResult>) = limits
+        .iter()
+        .filter(|limit| !limit.is_not_applicable)
+        .partition(|limit| limit.check == CapacityCheck::ClickhouseDisk);
+    // The check says how full the disk is, where what it settles at cannot be told.
+    let disk_check = disk_checks.first().filter(|_| disk.is_none()).copied();
+    let mut fits = vec![
+        PlanFitRow {
+            resource: TELEMETRY,
+            fit: telemetry,
+            limit: None,
+        },
+        PlanFitRow {
+            resource: CapacityCheck::ClickhouseDisk.as_str(),
+            fit: match disk {
+                Some(disk) => disk_fit(disk.steady_state_bytes, disk.total_bytes),
+                None => disk_check.map_or(CapacityPlanFit::Unknown, limit_fit),
+            },
+            limit: disk_check.cloned(),
+        },
+    ];
+    fits.extend(others.into_iter().map(|limit| PlanFitRow {
+        resource: limit.check.as_str(),
+        fit: limit_fit(limit),
+        limit: Some(limit.clone()),
+    }));
+    fits
+}
+
+/// The profile that fits, and why. Where the profile that runs is known, only
+/// what is short on this server asks for the next one. The telemetry's tier
+/// picks where none was chosen, or which one runs is not known.
+fn recommendation(
+    current: Option<ScaleProfileName>,
+    is_current_known: bool,
+    by_telemetry: Option<ScaleProfileName>,
+    is_short: bool,
+) -> (Option<ScaleProfileName>, CapacityPlanReason) {
+    match (current, by_telemetry) {
+        (Some(current), _) if is_short => match current.next() {
+            Some(next) => (Some(next), CapacityPlanReason::Limits),
+            None => (Some(current), CapacityPlanReason::LargestShort),
+        },
+        (Some(current), Some(_)) => (Some(current), CapacityPlanReason::Fits),
+        (None, Some(tier)) if is_current_known => (Some(tier), CapacityPlanReason::StockDefaults),
+        (None, Some(tier)) => (Some(tier), CapacityPlanReason::CurrentUnknown),
+        (_, None) => (None, CapacityPlanReason::Unknown),
+    }
+}
+
+/// The profile a Docker Compose server runs: medium with the scale overlay and
+/// the tiers that set it apart handed their work; small otherwise.
+fn compose_profile(compose: &ComposeInstallFacts) -> ScaleProfileName {
     let is_medium = compose.has_scale_overlay
         && MEDIUM_COMPOSE_TIERS
             .iter()
@@ -726,9 +825,9 @@ pub fn compose_profile(compose: &ComposeInstallFacts) -> ScaleProfileName {
     }
 }
 
-/// The changes, ready to copy (`getChanges`): a profile to move to, and
-/// ClickHouse's volume where it should grow. Empty when nothing changes.
-pub fn plan_changes(
+/// The changes, ready to copy: a profile to move to, and ClickHouse's volume
+/// where it should grow. Empty when nothing changes.
+fn plan_changes(
     install: &PlanInstall,
     profile: Option<ScaleProfileName>,
     disk: Option<&PlanDisk>,
@@ -807,129 +906,75 @@ pub fn plan_changes(
     changes
 }
 
-/// The plan, from what the server read (`CapacityPlanUtil.plan`).
-pub fn plan(facts: &PlanFacts) -> CapacityPlan {
+/// The plan, from what the server read.
+fn plan(facts: &PlanFacts) -> CapacityPlan {
     let install = &facts.install;
-    let helm = install
-        .helm
-        .as_ref()
-        .filter(|_| install.kind == InstallKind::Kubernetes);
+    let helm = install.helm.as_ref();
     let telemetry = facts.telemetry.as_ref().map(plan_telemetry);
 
-    // What runs now: the chart's profile, or the tiers Compose runs. This
-    // release's docker-compose.base.yml hands the app no ONEUPTIME_COMPOSE_*
-    // facts (#15298), so which profile a Docker Compose server runs cannot be
-    // told without them: the plan names the one that fits.
+    // What runs now: the chart's profile, or the tiers Compose runs.
     let (current, is_current_known) = match install.kind {
         InstallKind::Kubernetes => (helm.and_then(|helm| helm.profile), helm.is_some()),
-        InstallKind::DockerCompose => match install.compose.as_ref() {
-            Some(compose) => (Some(compose_profile(compose)), true),
-            None => (None, false),
-        },
+        InstallKind::DockerCompose => {
+            let compose = install.compose.as_ref();
+            let profile = compose.map_or(ScaleProfileName::Small, compose_profile);
+            (Some(profile), true)
+        }
         InstallKind::DockerComposeQuickstart => (Some(ScaleProfileName::Small), true),
         InstallKind::Unknown => (None, false),
     };
-    let disk = plan_disk(
-        facts.telemetry.as_ref(),
-        facts.clickhouse_disks.as_deref(),
-        helm,
-    );
     // The starting tier for the telemetry a day; petabyte past the largest.
     let by_telemetry = telemetry.as_ref().map(|telemetry| {
         ScaleProfileName::for_telemetry(telemetry.per_day_gb).unwrap_or(ScaleProfileName::Petabyte)
     });
-    let telemetry_profile = if is_current_known {
-        current.unwrap_or(ScaleProfileName::Small)
-    } else {
-        by_telemetry.unwrap_or(ScaleProfileName::Small)
-    };
-
-    // The rows: the telemetry, ClickHouse's disk, then each check that applies.
-    let mut fits = vec![PlanFitRow {
-        resource: TELEMETRY,
-        fit: telemetry
-            .as_ref()
-            .map_or(CapacityPlanFit::Unknown, |telemetry| {
-                telemetry_fit(telemetry, telemetry_profile)
-            }),
-        limit: None,
-    }];
-    let disk_check = facts
-        .limits
-        .iter()
-        .find(|result| result.check == CapacityCheck::ClickhouseDisk);
-    fits.push(PlanFitRow {
-        resource: CapacityCheck::ClickhouseDisk.as_str(),
-        fit: match (&disk, disk_check) {
-            (Some(disk), _) => disk_fit(disk.steady_state_bytes, disk.total_bytes),
-            (None, Some(check)) if !check.is_not_applicable => limit_fit(check),
-            _ => CapacityPlanFit::Unknown,
-        },
-        limit: disk_check.filter(|_| disk.is_none()).cloned(),
-    });
-    for result in &facts.limits {
-        if result.check == CapacityCheck::ClickhouseDisk || result.is_not_applicable {
-            continue;
-        }
-        fits.push(PlanFitRow {
-            resource: result.check.as_str(),
-            fit: limit_fit(result),
-            limit: Some(result.clone()),
+    let telemetry_profile = current
+        .or(by_telemetry.filter(|_| !is_current_known))
+        .unwrap_or(ScaleProfileName::Small);
+    // Refused while ClickHouse answers and its disk has room: it stores less
+    // than comes in, which a bigger profile mends. A ClickHouse that is down,
+    // or a disk that fills, is mended itself.
+    let is_telemetry_refused = facts.is_buffer_refusing
+        && facts.limits.iter().any(|limit| {
+            limit.check == CapacityCheck::ClickhouseDisk && limit.state == CapacityState::Healthy
         });
-    }
-
-    // The profile that fits: the telemetry's tier, and one up from what runs while a limit is short.
-    let by_limits = is_limit_short(&fits)
-        .then(|| ScaleProfileName::next(current).unwrap_or(ScaleProfileName::Petabyte));
-    let current_rank = if is_current_known {
-        ScaleProfileName::rank(current)
-    } else {
-        -1
-    };
-    let mut recommended = None;
-    let mut reason = CapacityPlanReason::Unknown;
-    if let Some(by_telemetry) = by_telemetry {
-        let rank = current_rank
-            .max(ScaleProfileName::rank(Some(by_telemetry)))
-            .max(ScaleProfileName::rank(by_limits));
-        recommended = ScaleProfileName::of_rank(rank);
-        reason = if !is_current_known {
-            CapacityPlanReason::CurrentUnknown
-        } else if ScaleProfileName::rank(recommended) <= current_rank {
-            CapacityPlanReason::Fits
-        } else if current.is_none() {
-            CapacityPlanReason::StockDefaults
-        } else if ScaleProfileName::rank(Some(by_telemetry)) > current_rank {
-            CapacityPlanReason::Telemetry
-        } else {
-            CapacityPlanReason::Limits
-        };
-    }
-    let is_profile_change = recommended.is_some()
-        && (!is_current_known || ScaleProfileName::rank(recommended) > current_rank);
+    let (recommended, reason) = recommendation(
+        current,
+        is_current_known,
+        by_telemetry,
+        is_telemetry_refused || is_limit_short(&facts.limits),
+    );
+    let disk = plan_disk(facts.telemetry.as_ref(), &facts.clickhouse_disks, helm);
     CapacityPlan {
         checked_at: facts.now.to_rfc3339_opts(SecondsFormat::Millis, true),
         install: install.clone(),
         current,
         is_current_known,
         telemetry_profile,
-        is_past_largest: telemetry.as_ref().is_some_and(|telemetry| {
-            telemetry.per_day_gb > ScaleProfileName::Petabyte.telemetry_up_to_gb_per_day()
-        }),
+        fits: plan_fits(
+            &facts.limits,
+            telemetry_fit(telemetry.as_ref(), telemetry_profile, is_telemetry_refused),
+            disk.as_ref(),
+        ),
+        recommended,
+        reason,
+        // A server that runs the largest and keeps up needs nothing more.
+        is_past_largest: recommended == Some(ScaleProfileName::Petabyte)
+            && reason != CapacityPlanReason::Fits
+            && telemetry.as_ref().is_some_and(|telemetry| {
+                ScaleProfileName::for_telemetry(telemetry.per_day_gb).is_none()
+            }),
+        changes: plan_changes(
+            install,
+            recommended.filter(|_| recommended != current),
+            disk.as_ref(),
+        ),
         measured: PlanMeasured {
             telemetry,
+            is_telemetry_refused,
             monitors: facts.monitors,
             probes: facts.probes,
         },
-        changes: plan_changes(
-            install,
-            recommended.filter(|_| is_profile_change),
-            disk.as_ref(),
-        ),
         disk,
-        fits,
-        recommended,
-        reason,
     }
 }
 
@@ -937,9 +982,9 @@ pub fn plan(facts: &PlanFacts) -> CapacityPlan {
 // Reading
 // ============================================================================
 
-/// The last 30 complete UTC days before `now` (`getCapacityPlanWindow`):
-/// today is still being sent, so it is never counted yet.
-pub fn plan_window(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
+/// The last 30 complete UTC days before `now`: today is still being sent, so
+/// it is never counted yet.
+fn plan_window(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
     let end = now
         .date_naive()
         .and_hms_opt(0, 0, 0)
@@ -947,19 +992,19 @@ pub fn plan_window(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
     (end - Duration::days(CAPACITY_PLAN_WINDOW_DAYS), end)
 }
 
-/// A UTC day as YYYY-MM-DD (`toCapacityPlanDay`).
+/// A UTC day as YYYY-MM-DD.
 fn plan_day(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d").to_string()
 }
 
-/// The day's usage counts, all projects together (`DAILY_USAGE_SQL`).
+/// The day's usage counts, all projects together.
 const DAILY_USAGE_SQL: &str = r#"SELECT "createdAt" AS "at", SUM("dataIngestedInGB")::float8 AS "gb"
 FROM "TelemetryUsageBilling"
 WHERE "deletedAt" IS NULL AND "createdAt" >= $1 AND "createdAt" < $2
 GROUP BY "createdAt""#;
 
-/// What stays on disk, in GB days (`ON_DISK_SQL`): each resource's GB of
-/// each signal, times the days it is now kept plus the day being written.
+/// What stays on disk, in GB days: each resource's GB of each signal, times
+/// the days it is now kept plus the day being written.
 const ON_DISK_SQL: &str = r#"SELECT COALESCE(SUM("gb" * ("retention" + 1)), 0)::float8 AS "gbDays"
 FROM (
   SELECT SUM("dataIngestedInGB") AS "gb",
@@ -969,7 +1014,7 @@ FROM (
   GROUP BY "projectId", "productType", "primaryEntityId"
 ) AS "resources""#;
 
-/// The probes, and those connected (`PROBE_COUNTS_SQL`).
+/// The probes, and those connected.
 const PROBE_COUNTS_SQL: &str = r#"SELECT
   (SELECT count(*) FROM "Probe" WHERE "deletedAt" IS NULL)::bigint AS "probes",
   (SELECT count(*) FROM "Probe" WHERE "deletedAt" IS NULL AND "connectionStatus" = 'connected')::bigint AS "connectedProbes""#;
@@ -987,10 +1032,10 @@ WHERE m."deletedAt" IS NULL
   AND p."deletedAt" IS NULL
   AND COALESCE(p."isBlocked", FALSE) = FALSE"#;
 
-/// The telemetry facts from the two reads (`toCapacityPlanTelemetryFacts`):
-/// the days are from the first counted to the last, so a server younger
-/// than the window does not count as days of nothing.
-pub fn telemetry_facts(
+/// The telemetry facts from the two reads: the days are from the first counted
+/// to the last, so a server younger than the window does not count as days of
+/// nothing.
+fn telemetry_facts(
     window: (DateTime<Utc>, DateTime<Utc>),
     daily: &[(DateTime<Utc>, Option<f64>)],
     gb_days_on_disk: Option<f64>,
@@ -1034,96 +1079,91 @@ pub fn telemetry_facts(
     }
 }
 
-/// The telemetry counted in `window`; none when the counts could not be read
-/// (`readCapacityPlanTelemetry`).
-pub async fn read_plan_telemetry(
+/// The telemetry counted in `window`; none when the counts could not be read.
+async fn read_plan_telemetry(
     pool: &PgPool,
     window: (DateTime<Utc>, DateTime<Utc>),
 ) -> Option<TelemetryFacts> {
-    let daily = tokio::time::timeout(
-        READ_TIMEOUT,
-        sqlx::query_as::<_, (DateTime<Utc>, Option<f64>)>(DAILY_USAGE_SQL)
-            .bind(window.0)
-            .bind(window.1)
-            .fetch_all(pool),
+    let (daily, on_disk) = tokio::join!(
+        within(
+            "the telemetry counted each day",
+            sqlx::query_as::<_, (DateTime<Utc>, Option<f64>)>(DAILY_USAGE_SQL)
+                .bind(window.0)
+                .bind(window.1)
+                .fetch_all(pool),
+        ),
+        within(
+            "how long the telemetry counted is kept",
+            sqlx::query_scalar::<_, Option<f64>>(ON_DISK_SQL)
+                .bind(window.0)
+                .bind(window.1)
+                .bind(TELEMETRY_RETENTION_DAYS as i32)
+                .fetch_one(pool),
+        ),
     );
-    let on_disk = tokio::time::timeout(
-        READ_TIMEOUT,
-        sqlx::query_scalar::<_, Option<f64>>(ON_DISK_SQL)
-            .bind(window.0)
-            .bind(window.1)
-            .bind(TELEMETRY_RETENTION_DAYS as i32)
-            .fetch_one(pool),
-    );
-    match tokio::join!(daily, on_disk) {
-        (Ok(Ok(daily)), Ok(Ok(on_disk))) => Some(telemetry_facts(window, &daily, on_disk)),
-        (daily, on_disk) => {
-            let why = [
-                daily.err().map(|_| "took too long".to_string()),
-                on_disk.err().map(|_| "took too long".to_string()),
-            ];
-            tracing::warn!(?why, "CapacityPlan: could not read the telemetry usage counts; the plan names no profile.");
-            None
-        }
-    }
+    Some(telemetry_facts(window, &daily?, on_disk?))
 }
 
 /// The monitors with active monitoring, and the probes; none when they could
-/// not be counted (`readCapacityPlanCounts`).
-pub async fn read_plan_counts(pool: &PgPool) -> Option<(i64, ProbeCounts)> {
-    let monitors = tokio::time::timeout(
-        READ_TIMEOUT,
-        sqlx::query_scalar::<_, i64>(ENABLED_MONITORS_SQL).fetch_one(pool),
+/// not be counted.
+async fn read_plan_counts(pool: &PgPool) -> Option<(i64, ProbeCounts)> {
+    let (monitors, probes) = tokio::join!(
+        within(
+            "the monitors",
+            sqlx::query_scalar::<_, i64>(ENABLED_MONITORS_SQL).fetch_one(pool),
+        ),
+        within(
+            "the probes",
+            sqlx::query_as::<_, (i64, i64)>(PROBE_COUNTS_SQL).fetch_one(pool),
+        ),
     );
-    let probes = tokio::time::timeout(
-        READ_TIMEOUT,
-        sqlx::query_as::<_, (i64, i64)>(PROBE_COUNTS_SQL).fetch_one(pool),
-    );
-    match tokio::join!(monitors, probes) {
-        (Ok(Ok(monitors)), Ok(Ok((total, connected)))) => {
-            Some((monitors, ProbeCounts { total, connected }))
-        }
-        _ => {
-            tracing::warn!("CapacityPlan: could not count the monitors and probes.");
-            None
-        }
-    }
+    let (total, connected) = probes?;
+    Some((monitors?, ProbeCounts { total, connected }))
 }
 
-/// The plan, from what this server measures now (`getCapacityPlan`).
+/// Whether a process refuses telemetry now for its buffer on disk. Not when
+/// that cannot be read: only what is known to be short asks for a bigger profile.
+async fn read_is_buffer_refusing(refusals: &TelemetryIngestRefusalsFleet) -> bool {
+    within("the telemetry that is refused", refusals.read_snapshots())
+        .await
+        .is_some_and(|processes| {
+            processes
+                .iter()
+                .any(|process| process.write.is_refusing_for_wal())
+        })
+}
+
+/// The plan, from what this server measures now, and what its processes
+/// refuse of the telemetry sent to it.
 pub async fn read_capacity_plan(
     sources: &CapacitySources<'_>,
+    refusals: Option<&TelemetryIngestRefusalsFleet>,
     install: &PlanInstall,
 ) -> CapacityPlan {
     let now = Utc::now();
     let window = plan_window(now);
     let pool = sources.pool;
-    let (telemetry, counts, facts, before) = tokio::join!(
+    let (telemetry, counts, is_buffer_refusing, facts, before) = tokio::join!(
+        async { read_plan_telemetry(pool?, window).await },
+        async { read_plan_counts(pool?).await },
         async {
-            match pool {
-                Some(pool) => read_plan_telemetry(pool, window).await,
-                None => None,
-            }
-        },
-        async {
-            match pool {
-                Some(pool) => read_plan_counts(pool).await,
-                None => None,
+            match refusals {
+                Some(refusals) => read_is_buffer_refusing(refusals).await,
+                None => false,
             }
         },
         read_capacity_facts(sources, now),
-        async {
-            match pool {
-                Some(pool) => read_near_limit_before(pool).await,
-                None => None,
-            }
-        },
+        async { read_near_limit_before(pool?).await },
     );
     let limits = crate::instance_capacity::evaluate(&facts, &before.unwrap_or_default());
     plan(&PlanFacts {
         now,
         telemetry,
-        clickhouse_disks: facts.clickhouse_disks.map(|disks| disks.readings),
+        is_buffer_refusing,
+        clickhouse_disks: facts
+            .clickhouse_disks
+            .map(|disks| disks.readings)
+            .unwrap_or_default(),
         limits,
         monitors: counts.map(|(monitors, _)| monitors),
         probes: counts.map(|(_, probes)| probes),
@@ -1132,7 +1172,7 @@ pub async fn read_capacity_plan(
 }
 
 // ============================================================================
-// How the server was installed (`CapacityPlanInstall.ts`)
+// How the server was installed
 // ============================================================================
 
 /// The chart's value for no scale profile (`HELM_NO_SCALE_PROFILE`).
@@ -1335,727 +1375,4 @@ impl PlanInstall {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::instance_capacity::{
-        evaluate, CapacityFacts, CapacityValkey, ClickhouseDisks, NearLimitBefore,
-        PostgresDiskReading, PostgresReading, ProbeReading, QueueReading, ValkeyReading,
-        CAPACITY_QUEUES,
-    };
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    const GB: f64 = 1000.0 * 1000.0 * 1000.0;
-
-    fn now() -> Result<DateTime<Utc>, chrono::ParseError> {
-        Ok(DateTime::parse_from_rfc3339("2026-12-06T09:30:00Z")?.with_timezone(&Utc))
-    }
-
-    /// `days` complete days of `per_day` GB, each kept `retention` days.
-    fn telemetry_at(
-        per_day: f64,
-        days: i64,
-        retention: f64,
-        busiest: Option<f64>,
-    ) -> Result<TelemetryFacts, chrono::ParseError> {
-        let end = plan_window(now()?).1;
-        let mut daily: Vec<(String, f64)> = (1..=days)
-            .rev()
-            .map(|index| (plan_day(end - Duration::days(index)), per_day))
-            .collect();
-        if let (Some(busiest), Some(first)) = (busiest, daily.first_mut()) {
-            first.1 = busiest;
-        }
-        let total: f64 = daily.iter().map(|(_, gb)| gb).sum();
-        Ok(TelemetryFacts {
-            start_day: daily
-                .first()
-                .map(|(day, _)| day.clone())
-                .unwrap_or_default(),
-            end_day: daily.last().map(|(day, _)| day.clone()).unwrap_or_default(),
-            days,
-            daily_gb: daily,
-            gb_days_on_disk: total * (retention + 1.0),
-        })
-    }
-
-    /// The capacity checks with every limit far from its own.
-    fn capacity_facts() -> CapacityFacts {
-        CapacityFacts {
-            valkey: vec![ValkeyReading {
-                instance: CapacityValkey::Valkey,
-                used_bytes: Some(GB),
-                max_bytes: Some(4.0 * GB),
-            }],
-            queues: CAPACITY_QUEUES
-                .iter()
-                .map(|queue| QueueReading {
-                    queue: (*queue).to_string(),
-                    oldest_waiting_ms: Some(0.0),
-                })
-                .collect(),
-            postgres: Some(PostgresReading {
-                in_use: 20.0,
-                max: 100.0,
-            }),
-            clickhouse_disks: Some(ClickhouseDisks {
-                readings: vec![ClickhouseDiskReading {
-                    host: "clickhouse-0".to_string(),
-                    disk_name: "default".to_string(),
-                    used_bytes: 20.0 * GB,
-                    total_bytes: 100.0 * GB,
-                    forecast: None,
-                }],
-                is_partial: false,
-            }),
-            probes: Some(vec![ProbeReading {
-                probe_id: "probe-1".to_string(),
-                probe_name: "Probe EU".to_string(),
-                monitors: 100.0,
-                late: 0.0,
-            }]),
-            has_global_probes: Some(true),
-            valkey_refuse_percent: 85.0,
-            ..CapacityFacts::default()
-        }
-    }
-
-    fn helm(
-        scale: &str,
-        profile: Option<ScaleProfileName>,
-        volume: &str,
-        shards: u32,
-    ) -> PlanInstall {
-        PlanInstall {
-            kind: InstallKind::Kubernetes,
-            helm: Some(HelmInstall {
-                scale: scale.to_string(),
-                profile,
-                release: Some("oneuptime".to_string()),
-                namespace: Some("oneuptime".to_string()),
-                chart_version: Some("9.1.0".to_string()),
-                clickhouse_volume_setting: Some(CLICKHOUSE_VOLUME_SETTING.to_string()),
-                clickhouse_volume_size: Some(volume.to_string()),
-                clickhouse_shards: shards,
-            }),
-            compose: None,
-        }
-    }
-
-    fn facts_of(
-        telemetry: TelemetryFacts,
-        limits: Vec<CapacityResult>,
-        install: PlanInstall,
-    ) -> Result<PlanFacts, chrono::ParseError> {
-        Ok(PlanFacts {
-            now: now()?,
-            telemetry: Some(telemetry),
-            clickhouse_disks: None,
-            limits,
-            monitors: Some(120),
-            probes: Some(ProbeCounts {
-                total: 2,
-                connected: 2,
-            }),
-            install,
-        })
-    }
-
-    fn row<'a>(plan: &'a CapacityPlan, resource: &str) -> Option<&'a PlanFitRow> {
-        plan.fits.iter().find(|row| row.resource == resource)
-    }
-
-    fn limits(change: impl FnOnce(&mut CapacityFacts)) -> Vec<CapacityResult> {
-        let mut facts = capacity_facts();
-        change(&mut facts);
-        evaluate(&facts, &NearLimitBefore::new())
-    }
-
-    #[test]
-    fn twenty_gb_a_day_on_a_50gi_volume_moves_to_medium_and_grows_the_disk() -> TestResult {
-        let plan = plan(&facts_of(
-            telemetry_at(20.0, 30, 15.0, None)?,
-            limits(|_| {}),
-            helm("small", Some(ScaleProfileName::Small), "50Gi", 1),
-        )?);
-        let disk = plan.disk.as_ref().ok_or("a disk")?;
-        assert_eq!(disk.basis, SteadyStateBasis::Formula);
-        assert!((disk.steady_state_bytes - 20.0 / 3.0 * 16.0 * GIB).abs() < 1.0);
-        assert_eq!(disk.total_bytes, Some(50.0 * GIB));
-        assert_eq!(
-            row(&plan, "clickhouse-disk").map(|row| row.fit),
-            Some(CapacityPlanFit::Over)
-        );
-        assert_eq!(disk.set_to.as_deref(), Some("170Gi"));
-        assert_eq!(plan.current, Some(ScaleProfileName::Small));
-        assert_eq!(plan.recommended, Some(ScaleProfileName::Medium));
-        assert_eq!(plan.reason, CapacityPlanReason::Telemetry);
-        assert_eq!(
-            row(&plan, "telemetry").map(|row| row.fit),
-            Some(CapacityPlanFit::Over)
-        );
-        assert_eq!(
-            plan.changes,
-            vec![PlanChange::of(
-                CapacityPlanChangeKind::HelmUpgrade,
-                Some(
-                    [
-                        "helm upgrade oneuptime oneuptime/oneuptime --namespace oneuptime --version 9.1.0 \\",
-                        "  --reset-then-reuse-values \\",
-                        "  --set scale=medium \\",
-                        "  --set clickhouse.persistence.size=170Gi",
-                    ]
-                    .join("\n")
-                )
-            )]
-        );
-        let telemetry = plan.measured.telemetry.as_ref().ok_or("telemetry")?;
-        assert_eq!(
-            (telemetry.start_day.as_str(), telemetry.end_day.as_str()),
-            ("2026-11-06", "2026-12-05")
-        );
-        assert_eq!(telemetry.retention_days, Some(15.0));
-        Ok(())
-    }
-
-    #[test]
-    fn the_telemetry_a_day_fits_up_to_four_fifths_of_the_profiles_tier() -> TestResult {
-        let fit =
-            |per_day: f64, busiest: Option<f64>| -> Result<CapacityPlanFit, chrono::ParseError> {
-                Ok(telemetry_fit(
-                    &plan_telemetry(&telemetry_at(per_day, 30, 15.0, busiest)?),
-                    ScaleProfileName::Small,
-                ))
-            };
-        assert_eq!(fit(5.0, None)?, CapacityPlanFit::Ok);
-        assert_eq!(fit(6.0, None)?, CapacityPlanFit::Tight);
-        assert_eq!(fit(5.0, Some(8.0))?, CapacityPlanFit::Tight);
-        assert_eq!(fit(8.0, None)?, CapacityPlanFit::Over);
-        // A day in the middle with nothing counted still counts.
-        let mut ten = telemetry_at(10.0, 10, 15.0, None)?;
-        ten.daily_gb.remove(1);
-        assert_eq!(plan_telemetry(&ten).per_day_gb, 9.0);
-        Ok(())
-    }
-
-    #[test]
-    fn a_limit_near_its_line_asks_for_the_next_profile_but_a_disk_does_not() -> TestResult {
-        let near = plan(&facts_of(
-            telemetry_at(3.0, 30, 15.0, None)?,
-            limits(|facts| {
-                facts.postgres = Some(PostgresReading {
-                    in_use: 85.0,
-                    max: 100.0,
-                })
-            }),
-            helm("small", Some(ScaleProfileName::Small), "50Gi", 1),
-        )?);
-        assert_eq!(
-            row(&near, "postgres-connections").map(|row| row.fit),
-            Some(CapacityPlanFit::Tight)
-        );
-        assert_eq!(near.recommended, Some(ScaleProfileName::Medium));
-        assert_eq!(near.reason, CapacityPlanReason::Limits);
-        // At 90%: over.
-        let over = plan(&facts_of(
-            telemetry_at(3.0, 30, 15.0, None)?,
-            limits(|facts| {
-                facts.postgres = Some(PostgresReading {
-                    in_use: 95.0,
-                    max: 100.0,
-                })
-            }),
-            helm("small", Some(ScaleProfileName::Small), "50Gi", 1),
-        )?);
-        assert_eq!(
-            row(&over, "postgres-connections").map(|row| row.fit),
-            Some(CapacityPlanFit::Over)
-        );
-        // On the largest profile, nothing changes.
-        let largest = plan(&facts_of(
-            telemetry_at(200.0, 30, 15.0, None)?,
-            limits(|facts| {
-                facts.postgres = Some(PostgresReading {
-                    in_use: 85.0,
-                    max: 100.0,
-                })
-            }),
-            helm("petabyte", Some(ScaleProfileName::Petabyte), "4Ti", 4),
-        )?);
-        assert_eq!(largest.recommended, Some(ScaleProfileName::Petabyte));
-        assert_eq!(largest.reason, CapacityPlanReason::Fits);
-        assert_eq!(largest.changes, Vec::new());
-        // Nothing to measure is left out; PostgreSQL's disk asks for no profile.
-        let none = plan(&facts_of(
-            telemetry_at(3.0, 30, 15.0, None)?,
-            limits(|facts| {
-                facts.probes = Some(Vec::new());
-                facts.has_global_probes = Some(false);
-                facts.postgres_disk = Some(PostgresDiskReading {
-                    total_bytes: Some(100.0 * GB),
-                    used_bytes: Some(85.0 * GB),
-                    source: None,
-                });
-            }),
-            helm("small", Some(ScaleProfileName::Small), "50Gi", 1),
-        )?);
-        assert!(row(&none, "probe-backlog").is_none());
-        assert_eq!(
-            row(&none, "postgres-disk").map(|row| row.fit),
-            Some(CapacityPlanFit::Tight)
-        );
-        assert_eq!(none.recommended, Some(ScaleProfileName::Small));
-        assert_eq!(none.reason, CapacityPlanReason::Fits);
-        assert_eq!(none.changes, Vec::new());
-        Ok(())
-    }
-
-    #[test]
-    fn the_charts_stock_defaults_and_a_chart_that_did_not_say() -> TestResult {
-        let stock = plan(&facts_of(
-            telemetry_at(2.0, 30, 15.0, None)?,
-            limits(|_| {}),
-            helm("", None, "25Gi", 1),
-        )?);
-        assert_eq!(stock.current, None);
-        assert!(stock.is_current_known);
-        assert_eq!(stock.recommended, Some(ScaleProfileName::Small));
-        assert_eq!(stock.reason, CapacityPlanReason::StockDefaults);
-        assert_eq!(
-            stock.changes.first().map(|change| change.kind),
-            Some(CapacityPlanChangeKind::HelmUpgrade)
-        );
-        // A chart that told nothing: the profile that fits, with placeholders.
-        let unknown = plan(&facts_of(
-            telemetry_at(20.0, 30, 15.0, None)?,
-            limits(|_| {}),
-            PlanInstall {
-                kind: InstallKind::Kubernetes,
-                helm: None,
-                compose: None,
-            },
-        )?);
-        assert!(!unknown.is_current_known);
-        assert_eq!(unknown.telemetry_profile, ScaleProfileName::Medium);
-        assert_eq!(unknown.reason, CapacityPlanReason::CurrentUnknown);
-        let code = unknown
-            .changes
-            .first()
-            .and_then(|change| change.code.clone())
-            .unwrap_or_default();
-        assert!(code.starts_with("helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --version <chart-version>"), "{code}");
-        // An external ClickHouse: its disk grows where it runs.
-        let mut external = helm("small", Some(ScaleProfileName::Small), "", 1);
-        if let Some(helm) = external.helm.as_mut() {
-            helm.clickhouse_volume_setting = None;
-            helm.clickhouse_volume_size = None;
-        }
-        let mut facts = facts_of(
-            telemetry_at(20.0, 30, 15.0, None)?,
-            limits(|_| {}),
-            external,
-        )?;
-        facts.clickhouse_disks = Some(vec![ClickhouseDiskReading {
-            host: "ch".to_string(),
-            disk_name: "default".to_string(),
-            used_bytes: 10.0 * GIB,
-            total_bytes: 50.0 * GIB,
-            forecast: None,
-        }]);
-        let grows = plan(&facts);
-        assert_eq!(
-            grows
-                .changes
-                .iter()
-                .map(|change| change.kind)
-                .collect::<Vec<_>>(),
-            vec![
-                CapacityPlanChangeKind::HelmUpgrade,
-                CapacityPlanChangeKind::GrowDisk
-            ]
-        );
-        assert!(grows.changes[1].is_external_clickhouse);
-        // Past the largest profile's tier.
-        let past = plan(&facts_of(
-            telemetry_at(500.0, 30, 15.0, None)?,
-            limits(|_| {}),
-            helm("small", Some(ScaleProfileName::Small), "50Gi", 1),
-        )?);
-        assert!(past.is_past_largest);
-        assert_eq!(past.recommended, Some(ScaleProfileName::Petabyte));
-        Ok(())
-    }
-
-    #[test]
-    fn docker_compose_moves_to_medium_with_config_env_lines_and_runs_kubernetes_only_past_it(
-    ) -> TestResult {
-        let compose = |facts: ComposeInstallFacts| PlanInstall {
-            kind: InstallKind::DockerCompose,
-            helm: None,
-            compose: Some(facts),
-        };
-        let small = plan(&facts_of(
-            telemetry_at(20.0, 30, 15.0, None)?,
-            limits(|_| {}),
-            compose(ComposeInstallFacts::default()),
-        )?);
-        assert_eq!(small.current, Some(ScaleProfileName::Small));
-        assert_eq!(small.recommended, Some(ScaleProfileName::Medium));
-        assert_eq!(
-            small.changes,
-            vec![PlanChange {
-                then: Some("npm start".to_string()),
-                ..PlanChange::of(
-                    CapacityPlanChangeKind::ConfigEnv,
-                    Some(
-                        [
-                            "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
-                            "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
-                            "DISABLE_QUEUE_WORKERS=true",
-                            "WORKER_REPLICAS=2",
-                            "WORKER_QUEUES=-critical",
-                            "CRITICAL_WORKER_REPLICAS=2",
-                            "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
-                            "TELEMETRY_WRITER_REPLICAS=2",
-                            "DATABASE_HOST=pgbouncer",
-                            "DATABASE_PORT=6432",
-                        ]
-                        .join("\n")
-                    )
-                )
-            }]
-        );
-        let medium_facts = ComposeInstallFacts {
-            compose_file: Some("docker-compose.yml:docker-compose.scale.yml".to_string()),
-            compose_profiles: Some("worker,critical-worker,telemetry-writer,pgbouncer".to_string()),
-            path_separator: None,
-            has_scale_overlay: true,
-            tiers_handed_work: ["worker", "critical-worker", "telemetry-writer", "pgbouncer"]
-                .iter()
-                .map(|tier| (*tier).to_string())
-                .collect(),
-        };
-        assert_eq!(compose_profile(&medium_facts), ScaleProfileName::Medium);
-        let past = plan(&facts_of(
-            telemetry_at(60.0, 30, 15.0, None)?,
-            limits(|_| {}),
-            compose(medium_facts),
-        )?);
-        assert_eq!(past.recommended, Some(ScaleProfileName::Large));
-        assert_eq!(
-            past.changes.first().map(|change| change.kind),
-            Some(CapacityPlanChangeKind::KubernetesOnly)
-        );
-        // How Docker Compose runs could not be told: the profile that fits,
-        // and the lines of a stock install.
-        let unknown = plan(&facts_of(
-            telemetry_at(20.0, 30, 15.0, None)?,
-            limits(|_| {}),
-            PlanInstall {
-                kind: InstallKind::DockerCompose,
-                helm: None,
-                compose: None,
-            },
-        )?);
-        assert!(!unknown.is_current_known);
-        assert_eq!(unknown.reason, CapacityPlanReason::CurrentUnknown);
-        assert_eq!(unknown.recommended, Some(ScaleProfileName::Medium));
-        assert_eq!(unknown.changes, small.changes);
-        // The quickstart runs one size.
-        let quickstart = plan(&facts_of(
-            telemetry_at(20.0, 30, 15.0, None)?,
-            limits(|_| {}),
-            PlanInstall {
-                kind: InstallKind::DockerComposeQuickstart,
-                helm: None,
-                compose: None,
-            },
-        )?);
-        assert_eq!(
-            quickstart.changes,
-            vec![PlanChange::of(CapacityPlanChangeKind::Quickstart, None)]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_docker_compose_server_says_how_npm_start_ran_it_and_its_plan_knows_its_profile(
-    ) -> TestResult {
-        // What docker-compose.base.yml and the scale overlay hand the app, with
-        // config.env's lines for the overlay's tiers (#15298).
-        let medium_env = EnvSource::from_pairs([
-            ("INSTALLED_WITH", "docker-compose"),
-            (
-                "ONEUPTIME_COMPOSE_FILE",
-                " docker-compose.yml:docker-compose.scale.yml ",
-            ),
-            (
-                "ONEUPTIME_COMPOSE_PROFILES",
-                "worker,critical-worker,telemetry-writer,pgbouncer",
-            ),
-            ("ONEUPTIME_COMPOSE_PATH_SEPARATOR", ""),
-            ("ONEUPTIME_COMPOSE_SCALE_OVERLAY", "true"),
-            ("DISABLE_QUEUE_WORKERS", "TRUE"),
-            ("WORKER_QUEUES", "-critical"),
-            ("TELEMETRY_WRITER_URL", "http://Telemetry-Writer:3002"),
-            ("DATABASE_HOST", " PgBouncer "),
-        ]);
-        let install = PlanInstall::from_env(&medium_env);
-        assert_eq!(install.kind, InstallKind::DockerCompose);
-        assert_eq!(install.helm, None);
-        let facts = install.compose.clone().ok_or("no compose facts")?;
-        assert_eq!(
-            facts,
-            ComposeInstallFacts {
-                compose_file: Some("docker-compose.yml:docker-compose.scale.yml".to_string()),
-                compose_profiles: Some(
-                    "worker,critical-worker,telemetry-writer,pgbouncer".to_string()
-                ),
-                path_separator: None,
-                has_scale_overlay: true,
-                tiers_handed_work: ["worker", "critical-worker", "telemetry-writer", "pgbouncer"]
-                    .iter()
-                    .map(|tier| (*tier).to_string())
-                    .collect(),
-            }
-        );
-        assert_eq!(compose_profile(&facts), ScaleProfileName::Medium);
-        // The telemetry medium holds: medium runs, and nothing is to change.
-        let medium = plan(&facts_of(
-            telemetry_at(20.0, 30, 15.0, None)?,
-            limits(|_| {}),
-            install,
-        )?);
-        assert!(medium.is_current_known);
-        assert_eq!(medium.current, Some(ScaleProfileName::Medium));
-        assert_eq!(medium.recommended, Some(ScaleProfileName::Medium));
-        assert_eq!(medium.changes, Vec::new());
-
-        // The stock install: no overlay, so small, whatever config.env hands work to.
-        let stock = PlanInstall::from_env(&EnvSource::from_pairs([
-            ("INSTALLED_WITH", "docker-compose"),
-            ("ONEUPTIME_COMPOSE_SCALE_OVERLAY", "false"),
-            ("DISABLE_QUEUE_WORKERS", "true"),
-        ]));
-        let stock_facts = stock.compose.ok_or("no compose facts")?;
-        assert_eq!(stock_facts.tiers_handed_work, vec!["worker".to_string()]);
-        assert_eq!(compose_profile(&stock_facts), ScaleProfileName::Small);
-        // The overlay with a tier left to the app: small too.
-        let mut partly = facts.clone();
-        partly
-            .tiers_handed_work
-            .retain(|tier| tier != "telemetry-writer");
-        assert_eq!(compose_profile(&partly), ScaleProfileName::Small);
-        // A telemetry writer elsewhere, or a host named otherwise, is no tier of the overlay's.
-        for url in ["http://writers.internal:3002", "telemetry-writer:3002", ""] {
-            let env = EnvSource::from_pairs([("TELEMETRY_WRITER_URL", url)]);
-            assert_eq!(tiers_handed_work(&env), Vec::<String>::new(), "{url}");
-        }
-        // The quickstart, and Kubernetes, say nothing of Compose's files.
-        for kind in [
-            vec![
-                ("INSTALLED_WITH", "docker-compose-quickstart"),
-                ("ONEUPTIME_COMPOSE_SCALE_OVERLAY", "true"),
-            ],
-            vec![
-                ("KUBERNETES_SERVICE_HOST", "10.0.0.1"),
-                ("ONEUPTIME_COMPOSE_SCALE_OVERLAY", "true"),
-            ],
-        ] {
-            assert_eq!(
-                PlanInstall::from_env(&EnvSource::from_pairs(kind)).compose,
-                None
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn what_could_not_be_read_is_unknown_and_changes_nothing() -> TestResult {
-        let mut facts = facts_of(
-            telemetry_at(3.0, 30, 15.0, None)?,
-            Vec::new(),
-            helm("small", Some(ScaleProfileName::Small), "50Gi", 1),
-        )?;
-        facts.telemetry = None;
-        facts.monitors = None;
-        facts.probes = None;
-        let plan = plan(&facts);
-        assert_eq!(plan.recommended, None);
-        assert_eq!(plan.reason, CapacityPlanReason::Unknown);
-        assert_eq!(plan.disk, None);
-        assert_eq!(plan.changes, Vec::new());
-        assert_eq!(
-            row(&plan, "telemetry").map(|row| row.fit),
-            Some(CapacityPlanFit::Unknown)
-        );
-        assert_eq!(
-            row(&plan, "clickhouse-disk").map(|row| row.fit),
-            Some(CapacityPlanFit::Unknown)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn the_plan_is_in_the_keys_the_page_parses() -> TestResult {
-        let plan = plan(&facts_of(
-            telemetry_at(20.0, 30, 15.0, None)?,
-            limits(|_| {}),
-            helm("small", Some(ScaleProfileName::Small), "50Gi", 1),
-        )?);
-        let json = serde_json::to_value(&plan)?;
-        assert_eq!(json["checkedAt"], "2026-12-06T09:30:00.000Z");
-        assert_eq!(json["install"]["kind"], "kubernetes");
-        assert_eq!(
-            json["install"]["helm"]["clickhouseVolumeSetting"],
-            CLICKHOUSE_VOLUME_SETTING
-        );
-        assert_eq!(json["install"]["compose"], serde_json::Value::Null);
-        assert_eq!(json["current"], "small");
-        assert_eq!(json["isCurrentKnown"], true);
-        assert_eq!(json["telemetryProfile"], "small");
-        assert_eq!(json["measured"]["telemetry"]["startDay"], "2026-11-06");
-        assert_eq!(json["measured"]["monitors"], 120);
-        assert_eq!(
-            json["measured"]["probes"],
-            serde_json::json!({"total": 2, "connected": 2})
-        );
-        assert_eq!(json["disk"]["basis"], "formula");
-        assert_eq!(json["disk"]["setTo"], "170Gi");
-        assert_eq!(
-            json["fits"][0],
-            serde_json::json!({"resource": "telemetry", "fit": "over"})
-        );
-        assert_eq!(json["fits"][1]["resource"], "clickhouse-disk");
-        assert_eq!(json["fits"][2]["limit"]["check"], "valkey-memory");
-        assert_eq!(json["recommended"], "medium");
-        assert_eq!(json["reason"], "telemetry");
-        assert_eq!(json["isPastLargest"], false);
-        assert_eq!(json["changes"][0]["kind"], "helm-upgrade");
-        assert!(json["changes"][0].get("isForEitherInstall").is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn the_days_a_plan_reads_are_the_last_30_complete_utc_days() -> TestResult {
-        let (start, end) = plan_window(now()?);
-        assert_eq!(
-            start.to_rfc3339_opts(SecondsFormat::Secs, true),
-            "2026-11-06T00:00:00Z"
-        );
-        assert_eq!(
-            end.to_rfc3339_opts(SecondsFormat::Secs, true),
-            "2026-12-06T00:00:00Z"
-        );
-        // Counted from the first day counted to the last; a day outside the window is not read.
-        let at = |text: &str| DateTime::parse_from_rfc3339(text).map(|at| at.with_timezone(&Utc));
-        let facts = telemetry_facts(
-            (start, end),
-            &[
-                (at("2026-11-20T00:00:00Z")?, Some(2.0)),
-                (at("2026-11-22T00:00:00Z")?, Some(4.0)),
-                (at("2026-12-06T00:00:00Z")?, Some(100.0)),
-                (at("2026-11-21T00:00:00Z")?, None),
-            ],
-            Some(90.0),
-        );
-        assert_eq!(
-            (facts.start_day.as_str(), facts.end_day.as_str(), facts.days),
-            ("2026-11-20", "2026-11-22", 3)
-        );
-        assert_eq!(
-            facts.daily_gb,
-            vec![
-                ("2026-11-20".to_string(), 2.0),
-                ("2026-11-22".to_string(), 4.0)
-            ]
-        );
-        assert_eq!(facts.gb_days_on_disk, 90.0);
-        // Nothing counted: the whole window.
-        let none = telemetry_facts((start, end), &[], None);
-        assert_eq!(
-            (none.start_day.as_str(), none.end_day.as_str(), none.days),
-            ("2026-11-06", "2026-12-05", 30)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn the_critical_queues_left_to_critical_workers_are_read_from_worker_queues() {
-        let left = |value: &str| {
-            left_to_critical_workers(&EnvSource::from_pairs([("WORKER_QUEUES", value)]))
-        };
-        assert_eq!(left("all,-critical"), CRITICAL_WORKER_QUEUES.to_vec());
-        assert_eq!(
-            left("all, -MonitorIngest, -Telemetry"),
-            vec!["MonitorIngest"]
-        );
-        assert_eq!(left("WorkerCritical"), Vec::<String>::new());
-        assert_eq!(
-            left_to_critical_workers(&EnvSource::new()),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn quantities_volumes_and_the_install_read_as_node_read_them() {
-        assert_eq!(read_quantity_bytes(Some("50Gi")), Some(50.0 * GIB));
-        assert_eq!(read_quantity_bytes(Some("200G")), Some(200.0 * GB));
-        assert_eq!(read_quantity_bytes(Some("1.5Ti")), Some(1.5 * GIB * 1024.0));
-        assert_eq!(read_quantity_bytes(Some("1024")), Some(1024.0));
-        assert_eq!(read_quantity_bytes(Some("lots")), None);
-        assert_eq!(read_quantity_bytes(None), None);
-        assert_eq!(volume_size_for(100.0 * GIB, Some(50.0 * GIB)), "110Gi");
-        assert_eq!(volume_size_for(1000.0 * GIB, None), "1100Gi");
-        let env = EnvSource::from_pairs([
-            ("KUBERNETES_SERVICE_HOST", "10.0.0.1"),
-            ("ONEUPTIME_SCALE_PROFILE", "Medium"),
-            ("ONEUPTIME_SCALE", "auto"),
-            (
-                "ONEUPTIME_CLICKHOUSE_VOLUME_SETTING",
-                CLICKHOUSE_VOLUME_SETTING,
-            ),
-            ("ONEUPTIME_CLICKHOUSE_VOLUME_SIZE", "200Gi"),
-            ("ONEUPTIME_CLICKHOUSE_SHARDS", "2"),
-            ("ONEUPTIME_HELM_CHART_VERSION", "9.1.0"),
-            ("HELM_RELEASE_NAME", "oneuptime"),
-            ("POD_NAMESPACE", "Not A Name"),
-        ]);
-        let install = PlanInstall::from_env(&env);
-        assert_eq!(install.kind, InstallKind::Kubernetes);
-        let helm = install.helm.unwrap_or_else(|| HelmInstall {
-            scale: String::new(),
-            profile: None,
-            release: None,
-            namespace: None,
-            chart_version: None,
-            clickhouse_volume_setting: None,
-            clickhouse_volume_size: None,
-            clickhouse_shards: 0,
-        });
-        assert_eq!(helm.profile, Some(ScaleProfileName::Medium));
-        assert_eq!(helm.scale, "auto");
-        assert_eq!(helm.release.as_deref(), Some("oneuptime"));
-        assert_eq!(helm.namespace, None);
-        assert_eq!(helm.chart_version.as_deref(), Some("9.1.0"));
-        assert_eq!(helm.clickhouse_volume_size.as_deref(), Some("200Gi"));
-        assert_eq!(helm.clickhouse_shards, 2);
-        // The chart told nothing: none.
-        assert_eq!(
-            HelmInstall::from_env(&EnvSource::from_pairs([("KUBERNETES_SERVICE_HOST", "x")])),
-            None
-        );
-        // How Docker Compose runs is read (#15298): told nothing, a stock
-        // install, which runs small.
-        let compose = PlanInstall::from_env(&EnvSource::from_pairs([(
-            "INSTALLED_WITH",
-            "docker-compose",
-        )]));
-        assert_eq!(compose.kind, InstallKind::DockerCompose);
-        assert_eq!(compose.compose, Some(ComposeInstallFacts::default()));
-        assert_eq!(
-            compose.compose.as_ref().map(compose_profile),
-            Some(ScaleProfileName::Small)
-        );
-    }
-}
+mod tests;

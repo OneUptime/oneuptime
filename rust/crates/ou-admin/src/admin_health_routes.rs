@@ -56,6 +56,7 @@ use crate::support_bundle_probes::{
     application_logs_filtered, clickhouse_stats, diagnostic_logs_filtered, FleetLogQuery,
     HttpLogsFilterParams,
 };
+use crate::telemetry_refusals::TelemetryIngestRefusalsFleet;
 use crate::AdminState;
 
 mod actions;
@@ -409,8 +410,12 @@ pub(crate) async fn handle_get_capacity(State(state): State<AdminState>) -> Resp
 /// what this server measures, each resource's fit and the changes to make,
 /// in the keys the Capacity plan page parses.
 pub(crate) async fn handle_get_capacity_plan(State(state): State<AdminState>) -> Response {
+    let refusals = state
+        .cache_backend()
+        .map(|cache| TelemetryIngestRefusalsFleet::new(Arc::clone(cache)));
     let plan = crate::capacity_plan::read_capacity_plan(
         &crate::instance_capacity_read::CapacitySources::of(&state),
+        refusals.as_ref(),
         &state.health_settings().plan_install,
     )
     .await;

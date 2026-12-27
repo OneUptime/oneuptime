@@ -1,18 +1,18 @@
 "use strict";
 
 /**
- * OneUptime Health > Capacity > Plan (#12915) says which scale profile fits
- * what a server measured, and prints the change to it: a helm upgrade, or
- * config.env lines and npm start. It runs in the server and the browser,
- * where neither the chart nor the sizing pages are, so the few figures of the
- * profiles it needs are its own (packages/Common/Types/Capacity/
- * ScaleProfiles.ts). This holds them, and what it prints
- * (CapacityPlanChange.ts), to the chart, to both sizing pages and to Compose:
+ * OneUptime Health > Capacity > Plan (#12915, #13095) says whether the scale
+ * profile a server runs still fits, and prints the change to make: a helm
+ * upgrade, or config.env lines and npm start. The server works it out
+ * (rust/crates/ou-admin/src/capacity_plan.rs), where neither the chart nor the
+ * sizing pages are, so the few figures of the profiles it needs are its own.
+ * Its tests compare them, and what it prints, with tests/fixtures/
+ * capacity_plans.json there, and this holds that file to the chart, to both
+ * sizing pages and to Compose:
  *
- *   - its profiles are the chart's, in the chart's order, each with the
- *     ClickHouse volume and shards it gives a new install
- *     (Scripts/Install/HelmScaleProfiles.js), and so are the figures a day of
- *     telemetry is turned into disk with;
+ *   - its profiles are the chart's, in the chart's order, and so are the
+ *     figures a day of telemetry is turned into disk with
+ *     (Scripts/Install/HelmScaleProfiles.js);
  *   - each profile is the starting tier for the largest "Up to" of its rows
  *     on both sizing pages, and runs on Docker Compose as its rows say;
  *   - the tiers it runs on Docker Compose are the scale overlay's, each with
@@ -30,9 +30,9 @@
 
 const fs = require("fs");
 const path = require("path");
+const util = require("util");
 const { spawnSync } = require("child_process");
 const yaml = require("js-yaml");
-const { loadCommonModule } = require("./Utils/AgentLogSeverityConfigs");
 const {
   REPO_ROOT,
   hasDockerCompose,
@@ -41,15 +41,12 @@ const {
 const {
   PROFILE_NAMES,
   readScaleProfiles,
-  quantityBytes,
 } = require("../../Scripts/Install/HelmScaleProfiles");
 const ScaleTiers = require("../../Scripts/Install/ScaleTiers");
 const { composeFilesOf } = require("../../Scripts/Install/ComposeFiles");
 
-const ScaleProfiles = loadCommonModule("Types/Capacity/ScaleProfiles.ts");
-const CapacityPlanChange = loadCommonModule(
-  "Types/Capacity/CapacityPlanChange.ts",
-);
+// What the server says, as its own tests write it down.
+const SERVER = require("../../rust/crates/ou-admin/tests/fixtures/capacity_plans.json");
 
 const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
 const PAGES = {
@@ -67,8 +64,6 @@ const PAGES = {
   ),
 };
 const TABLE_HEADER = "| Telemetry a day, before compression |";
-const GIB = Math.pow(1024, 3);
-const MEDIUM = "medium";
 
 const HELM_PROBE = spawnSync("helm", ["version", "--short"], {
   encoding: "utf8",
@@ -184,38 +179,41 @@ const toldFactsOf = (environment) => {
   };
 };
 
-const mediumServices = () => {
-  return ScaleProfiles.getScaleProfile(MEDIUM).composeTiers.map((tier) => {
-    return tier.service;
+const MEDIUM_TIERS = SERVER.profiles.find((profile) => {
+  return profile.name === "medium";
+}).composeTiers;
+const MEDIUM_SERVICES = MEDIUM_TIERS.map((tier) => {
+  return tier.service;
+});
+
+// The config.env lines the server prints for a Docker Compose server that says this of itself.
+const linesFor = (compose) => {
+  const found = SERVER.composeLines.find((each) => {
+    return util.isDeepStrictEqual(each.compose, compose);
   });
+
+  if (!found) {
+    throw new Error(
+      `capacity_plans.json has no lines for ${JSON.stringify(compose)}: add them there, and ou-admin's tests write them.`,
+    );
+  }
+
+  return found.lines;
 };
 
 describe("the capacity plan's profiles", () => {
-  const { profiles, telemetryStorage } = readScaleProfiles();
+  const { telemetryStorage } = readScaleProfiles();
 
-  test("are the chart's, in its order, each with the ClickHouse volume and shards it gives a new install", () => {
-    expect(ScaleProfiles.SCALE_PROFILE_NAMES).toEqual(PROFILE_NAMES);
+  test("are the chart's, in its order", () => {
     expect(
-      ScaleProfiles.SCALE_PROFILES.map((profile) => {
-        return {
-          name: profile.name,
-          clickhouseVolume: profile.clickhouseVolume,
-          clickhouseShards: profile.clickhouseShards,
-        };
+      SERVER.profiles.map((profile) => {
+        return profile.name;
       }),
-    ).toEqual(
-      PROFILE_NAMES.map((name) => {
-        return {
-          name: name,
-          clickhouseVolume: profiles[name].persistence.clickhouse,
-          clickhouseShards: Number(profiles[name].operators.altinityShards),
-        };
-      }),
-    );
+    ).toEqual(PROFILE_NAMES);
   });
 
   test("turn a day of telemetry into disk with the chart's figures", () => {
-    expect(Object.assign({}, ScaleProfiles.TELEMETRY_STORAGE)).toEqual({
+    expect(SERVER.storage).toEqual({
       compression: Number(telemetryStorage.compression),
       retentionDays: Number(telemetryStorage.retentionDays),
       headroom: Number(telemetryStorage.headroom),
@@ -233,15 +231,17 @@ describe("the capacity plan's profiles", () => {
         upTo[row.profile] = Math.max(upTo[row.profile] || 0, row.upTo);
         compose[row.profile] = row.compose;
 
-        // The plan reads a row's telemetry as the row does.
+        // The first profile that is the tier for a row's telemetry is the row's.
         expect({
           telemetry: row.upTo,
-          profile: ScaleProfiles.getScaleProfileForTelemetry(row.upTo),
+          profile: SERVER.profiles.find((profile) => {
+            return row.upTo <= profile.telemetryUpToGbPerDay;
+          }).name,
         }).toEqual({ telemetry: row.upTo, profile: row.profile });
       }
 
       expect(
-        ScaleProfiles.SCALE_PROFILES.map((profile) => {
+        SERVER.profiles.map((profile) => {
           const tiers = profile.composeTiers;
 
           return {
@@ -268,13 +268,13 @@ describe("the capacity plan's profiles", () => {
       fs.readFileSync(path.join(REPO_ROOT, "docker-compose.scale.yml"), "utf8"),
     );
 
-    expect(mediumServices()).toEqual(
+    expect(MEDIUM_SERVICES).toEqual(
       ScaleTiers.TIERS.map((tier) => {
         return tier.service;
       }),
     );
 
-    for (const tier of ScaleProfiles.getScaleProfile(MEDIUM).composeTiers) {
+    for (const tier of MEDIUM_TIERS) {
       const service = overlay.services[tier.service];
       const own = ScaleTiers.TIERS.find((each) => {
         return each.service === tier.service;
@@ -308,83 +308,44 @@ describeWithHelm("the helm upgrade the plan prints", () => {
     encoding: "utf8",
   }).stdout;
 
-  // The 20 GB a day kept 15 days of a small install: what its data settles at.
-  const settles = ((20 * GIB) / 3) * (15 + 1);
-  const grown = CapacityPlanChange.getVolumeSizeFor({
-    bytes: 1.5 * settles,
-    aboveBytes: quantityBytes("50Gi"),
+  // Every upgrade the server prints with nothing left to fill in, by the server it is of.
+  const COMMANDS = Object.keys(SERVER.plans).flatMap((server) => {
+    return SERVER.plans[server].changes
+      .filter((change) => {
+        return change.kind === "helm-upgrade" && !change.code.includes("<");
+      })
+      .map((change) => {
+        return [server, change.code, SERVER.plans[server]];
+      });
   });
 
-  const COMMANDS = [
-    [
-      "to medium, with room for half again as much as the data settles at",
-      {
-        release: "oneuptime",
-        namespace: "oneuptime",
-        chartVersion: "9.1.0",
-        scale: MEDIUM,
-        clickhouseVolume: {
-          setting: CapacityPlanChange.CLICKHOUSE_VOLUME_SETTING,
-          size: grown,
-        },
-      },
-    ],
-    [
-      "to small, from the chart's stock defaults",
-      {
-        release: "ou",
-        namespace: "monitoring",
-        chartVersion: "9.1.0",
-        scale: "small",
-        clickhouseVolume: null,
-      },
-    ],
-    [
-      "ClickHouse's volume alone",
-      {
-        release: "oneuptime",
-        namespace: "oneuptime",
-        chartVersion: "9.1.0",
-        scale: null,
-        clickhouseVolume: {
-          setting: CapacityPlanChange.CLICKHOUSE_VOLUME_SETTING,
-          size: "130Gi",
-        },
-      },
-    ],
-    [
-      "to petabyte, on the Altinity operator",
-      {
-        release: "oneuptime",
-        namespace: "oneuptime",
-        chartVersion: "9.1.0",
-        scale: "petabyte",
-        clickhouseVolume: {
-          setting: CapacityPlanChange.ALTINITY_CLICKHOUSE_VOLUME_SETTING,
-          size: "4400Gi",
-        },
-      },
-    ],
-  ];
+  test("are of every size, and of both ways ClickHouse runs", () => {
+    const sizes = COMMANDS.flatMap(([, command]) => {
+      return /--set scale=(\w+)/.exec(command)?.[1] || [];
+    });
 
-  test("gives a volume grown for the data's steady state room for half again as much", () => {
-    expect(grown).toBe("170Gi");
+    expect(sizes).toEqual(
+      expect.arrayContaining(["small", "medium", "petabyte"]),
+    );
     expect(
-      quantityBytes(grown) * CapacityPlanChange.VOLUME_FILE_SYSTEM_SHARE,
-    ).toBeGreaterThanOrEqual(1.5 * settles);
+      COMMANDS.filter(([, command]) => {
+        return command.includes("--set clickhouseOperator.altinity.");
+      }),
+    ).not.toEqual([]);
   });
 
   test.each(COMMANDS)(
     "%s: takes only options helm upgrade has, and renders with helm template",
-    (_name, change) => {
-      const command = CapacityPlanChange.getHelmUpgradeCommand(change);
+    (_server, command, plan) => {
+      const { release, namespace, chartVersion, clickhouseVolumeSetting } =
+        plan.install.helm;
       const words = command.replace(/ \\\n {2}/g, " ").split(" ");
 
       expect(words.slice(0, 4)).toEqual([
         "helm",
         "upgrade",
-        change.release,
-        CapacityPlanChange.HELM_CHART_REFERENCE,
+        release,
+        "oneuptime/oneuptime",
       ]);
 
       const sets = [];
@@ -412,18 +373,24 @@ describeWithHelm("the helm upgrade the plan prints", () => {
       }
 
       expect(options).toEqual({
-        "--namespace": change.namespace,
-        "--version": change.chartVersion,
+        "--namespace": namespace,
+        "--version": chartVersion,
         "--reset-then-reuse-values": true,
       });
 
-      const altinity =
-        change.clickhouseVolume &&
-        change.clickhouseVolume.setting ===
-          CapacityPlanChange.ALTINITY_CLICKHOUSE_VOLUME_SETTING;
-      const args = ["template", change.release, CHART];
+      // The profile it moves to, and the size its volume grows to.
+      const scale = plan.recommended === plan.current ? null : plan.recommended;
+      const size = plan.disk.setTo;
 
-      args.push("--namespace", change.namespace);
+      expect(sets).toEqual([
+        ...(scale ? [`scale=${scale}`] : []),
+        ...(size ? [`${clickhouseVolumeSetting}=${size}`] : []),
+      ]);
+
+      const altinity = clickhouseVolumeSetting.startsWith(
+        "clickhouseOperator.altinity.",
+      );
+      const args = ["template", release, CHART, "--namespace", namespace];
 
       // The release runs on the Altinity operator already: --reset-then-reuse-values keeps it.
       if (altinity) {
@@ -448,7 +415,7 @@ describeWithHelm("the helm upgrade the plan prints", () => {
       const app = objects.find((object) => {
         return (
           object.kind === "Deployment" &&
-          object.metadata.name === `${change.release}-app`
+          object.metadata.name === `${release}-app`
         );
       });
       const env = {};
@@ -458,9 +425,9 @@ describeWithHelm("the helm upgrade the plan prints", () => {
       }
 
       // The profile runs, and the app is told so.
-      expect(env.ONEUPTIME_SCALE_PROFILE).toBe(change.scale || "none");
+      expect(env.ONEUPTIME_SCALE_PROFILE).toBe(scale || "none");
 
-      if (!change.clickhouseVolume) {
+      if (!size) {
         return;
       }
 
@@ -468,7 +435,7 @@ describeWithHelm("the helm upgrade the plan prints", () => {
       expect({
         setting: env.ONEUPTIME_CLICKHOUSE_VOLUME_SETTING,
         size: env.ONEUPTIME_CLICKHOUSE_VOLUME_SIZE,
-      }).toEqual(change.clickhouseVolume);
+      }).toEqual({ setting: clickhouseVolumeSetting, size: size });
 
       const claims = altinity
         ? objects
@@ -482,7 +449,7 @@ describeWithHelm("the helm upgrade the plan prints", () => {
             .filter((object) => {
               return (
                 object.kind === "StatefulSet" &&
-                object.metadata.name.startsWith(`${change.release}-clickhouse`)
+                object.metadata.name.startsWith(`${release}-clickhouse`)
               );
             })
             .map((object) => {
@@ -492,9 +459,7 @@ describeWithHelm("the helm upgrade the plan prints", () => {
       expect(claims.length).toBeGreaterThan(0);
 
       for (const claim of claims) {
-        expect(claim.spec.resources.requests.storage).toBe(
-          change.clickhouseVolume.size,
-        );
+        expect(claim.spec.resources.requests.storage).toBe(size);
       }
     },
   );
@@ -537,10 +502,7 @@ describe("the config.env lines the plan prints", () => {
     "%s: merge COMPOSE_FILE and COMPOSE_PROFILES as npm start's own suggestion does, and hand each of medium's tiers its work",
     (_name, values, present) => {
       const facts = appFactsOf(values, present);
-      const lines = CapacityPlanChange.getComposeLines({
-        compose: facts,
-        profile: MEDIUM,
-      });
+      const lines = linesFor(facts);
       const after = Object.assign({}, values, settingsOf(lines));
 
       expect(
@@ -550,7 +512,7 @@ describe("the config.env lines the plan prints", () => {
       ).toEqual(
         ScaleTiers.composeSettingsFor(
           values,
-          mediumServices().filter((service) => {
+          MEDIUM_SERVICES.filter((service) => {
             return facts.tiersHandedWork.indexOf(service) === -1;
           }),
         ),
@@ -564,17 +526,12 @@ describe("the config.env lines the plan prints", () => {
             return entry.tier.service;
           })
           .sort(),
-      ).toEqual(mediumServices().sort());
+      ).toEqual([...MEDIUM_SERVICES].sort());
     },
   );
 
   test("give each tier the overlay's replicas, and keep a tier's that runs", () => {
-    expect(
-      CapacityPlanChange.getComposeLines({
-        compose: CapacityPlanChange.STOCK_COMPOSE_INSTALL,
-        profile: MEDIUM,
-      }),
-    ).toEqual([
+    expect(linesFor(appFactsOf({}, []))).toEqual([
       "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
       "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
       "DISABLE_QUEUE_WORKERS=true",
@@ -589,14 +546,12 @@ describe("the config.env lines the plan prints", () => {
 
     // Workers config.env hands work to already keep their replicas.
     expect(
-      CapacityPlanChange.getComposeLines({
-        compose: Object.assign({}, CapacityPlanChange.STOCK_COMPOSE_INSTALL, {
-          composeFile: "docker-compose.yml:docker-compose.scale.yml",
-          composeProfiles: "worker",
-          hasScaleOverlay: true,
-          tiersHandedWork: ["worker"],
-        }),
-        profile: MEDIUM,
+      linesFor({
+        composeFile: "docker-compose.yml:docker-compose.scale.yml",
+        composeProfiles: "worker",
+        pathSeparator: null,
+        hasScaleOverlay: true,
+        tiersHandedWork: ["worker"],
       }),
     ).toEqual([
       "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
@@ -633,10 +588,7 @@ describe("the config.env lines the plan prints", () => {
     )(
       "%s: npm start's check finds every tier the lines hand work to in the project Compose renders with them",
       (_name, values) => {
-        const lines = CapacityPlanChange.getComposeLines({
-          compose: appFactsOf(values, []),
-          profile: MEDIUM,
-        });
+        const lines = linesFor(appFactsOf(values, []));
         const after = Object.assign({}, values, settingsOf(lines));
         const files = filesOf(after);
 
@@ -688,22 +640,16 @@ describe("the config.env lines the plan prints", () => {
 
         expect(before).toEqual(appFactsOf(values, []));
 
-        const lines = CapacityPlanChange.getComposeLines({
-          compose: before,
-          profile: MEDIUM,
-        });
+        const lines = linesFor(before);
         const after = Object.assign({}, values, settingsOf(lines));
         const told = toldFactsOf(appEnvironmentOf(after));
 
         expect(told).toEqual(appFactsOf(after, []));
         expect(told.hasScaleOverlay).toBe(true);
-        expect(told.tiersHandedWork.sort()).toEqual(mediumServices().sort());
-        expect(
-          CapacityPlanChange.getComposeLines({
-            compose: told,
-            profile: MEDIUM,
-          }),
-        ).toEqual([]);
+        expect([...told.tiersHandedWork].sort()).toEqual(
+          [...MEDIUM_SERVICES].sort(),
+        );
+        expect(linesFor(told)).toEqual([]);
       },
     );
   });

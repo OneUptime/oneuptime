@@ -1403,7 +1403,7 @@ Med profilen `pgbouncer` ser PostgreSQL kun de forbindelser, PgBouncers pulje å
 
 For at beholde overlayet og dets profiler gennem `npm start` og `npm run update` skal du sætte dem i `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` og `COMPOSE_PROFILES` med de profiler, du kører, f.eks. `worker,pgbouncer`. `config.example.env` viser hver indstilling, overlayet læser.
 
-For at vide, om en server har brug for overlayet, så åbn **Admin Dashboard → OneUptime-tilstand → Kapacitet**. Under **Kapacitetsplan** holder den den telemetri, serveren har taget imod de sidste 30 dage, op mod [startniveauerne](/docs/installation/sizing#startniveauer) og udskriver de `config.env`-linjer, der kører niveauerne i profilen `medium`, flettet med de filer og profiler, `config.env` allerede nævner, og derefter `npm start`.
+For at vide, om en server har brug for overlayet, så åbn **Admin Dashboard → OneUptime-tilstand → Kapacitet**. **Kapacitetsplan** siger, om noget på serveren er knapt: en grænse er næsten nået, eller telemetri bliver afvist. Når noget er det, udskriver den de `config.env`-linjer, der kører niveauerne i profilen `medium`, flettet med de filer og profiler, `config.env` allerede nævner, og derefter `npm start`.
 
 ## Læg OneUptimes data på sin egen disk
 

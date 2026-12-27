@@ -1403,7 +1403,7 @@ Avec le profil `pgbouncer`, PostgreSQL ne voit que les connexions qu'ouvre le po
 
 Pour garder la surcharge et ses profils à travers `npm start` et `npm run update`, définissez-les dans `config.env` : `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, et `COMPOSE_PROFILES` avec les profils que vous faites tourner, comme `worker,pgbouncer`. `config.example.env` liste chaque paramètre que lit la surcharge.
 
-Pour savoir si un serveur a besoin de la surcharge, ouvrez **Admin Dashboard → Santé OneUptime → Capacité**. Sous **Plan de capacité**, la page confronte la télémétrie que le serveur a reçue au cours des 30 derniers jours aux [paliers de départ](/docs/installation/sizing#paliers-de-départ), et affiche les lignes de `config.env` qui font tourner les paliers du profil `medium`, fusionnées avec les fichiers et profils que `config.env` nomme déjà, puis `npm start`.
+Pour savoir si un serveur a besoin de la surcharge, ouvrez **Admin Dashboard → Santé OneUptime → Capacité**. Le **Plan de capacité** dit si quelque chose manque de marge sur le serveur : une limite presque atteinte, ou de la télémétrie refusée. Dès que c'est le cas, il affiche les lignes de `config.env` qui font tourner les paliers du profil `medium`, fusionnées avec les fichiers et profils que `config.env` nomme déjà, puis `npm start`.
 
 ## Mettre les données de OneUptime sur leur propre disque
 

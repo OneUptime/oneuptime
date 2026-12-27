@@ -1403,7 +1403,7 @@ DATABASE_PORT=6432
 
 `npm start` と `npm run update` を通してオーバーレイとそのプロファイルを有効のままにするには、`config.env` でそれらを設定します: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml` と、`worker,pgbouncer` のように実行するプロファイルを並べた `COMPOSE_PROFILES` です。`config.example.env` には、オーバーレイが読み取るすべての設定が並んでいます。
 
-サーバーにオーバーレイが必要かどうかを知るには、 **Admin Dashboard → OneUptime のヘルス → 容量** を開きます。 **容量計画** は、サーバーが直近 30 日間に取り込んだテレメトリを [開始時の段階](/docs/installation/sizing#開始時の段階) と照らし合わせ、`medium` プロファイルの層を動かす `config.env` の行を、`config.env` がすでに指定しているファイルとプロファイルとまとめて出力し、続けて `npm start` を示します。
+サーバーにオーバーレイが必要かどうかを知るには、 **Admin Dashboard → OneUptime のヘルス → 容量** を開きます。 **容量計画** は、サーバーに不足しているものがあるかどうかを示します。上限に近いものがあるか、テレメトリが拒否されている場合です。不足があれば、`medium` プロファイルの層を動かす `config.env` の行を、`config.env` がすでに指定しているファイルとプロファイルとまとめて出力し、続けて `npm start` を示します。
 
 ## OneUptime のデータを専用のディスクに置く
 

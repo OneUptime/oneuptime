@@ -2,12 +2,12 @@
 What OneUptime Health > Capacity > Plan reads of this release (#12915), as
 the app pods' environment (templates/app.yaml).
 
-The plan compares what the server measured - the telemetry a day, what
-ClickHouse's disk settles at, the capacity checks - with the scale profiles'
-starting tiers (docs/sizing.md), and prints the helm upgrade that moves to
-the profile that fits: this release (HELM_RELEASE_NAME), its namespace
-(POD_NAMESPACE) and this chart's version, so the upgrade changes the size
-alone and not OneUptime. For that it is told:
+The plan says from what the server measured - the capacity checks, telemetry
+that is refused, what ClickHouse's disk settles at - whether the scale
+profile that runs still fits, and prints the helm upgrade that moves on:
+this release (HELM_RELEASE_NAME), its namespace (POD_NAMESPACE) and this
+chart's version, so the upgrade changes the size alone and not OneUptime.
+For that it is told:
 
   ONEUPTIME_SCALE                      scale as set: "", auto or a profile
   ONEUPTIME_SCALE_PROFILE              the profile that runs: the one set, or

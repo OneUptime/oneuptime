@@ -1403,7 +1403,7 @@ DATABASE_PORT=6432
 
 `npm start`와 `npm run update`를 거쳐도 오버레이와 그 프로필이 계속 켜져 있게 하려면 `config.env`에 설정하세요. `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`과, 실행하는 프로필을 담은 `COMPOSE_PROFILES`(예: `worker,pgbouncer`)입니다. `config.example.env`에는 오버레이가 읽는 모든 설정이 나와 있습니다.
 
-서버에 이 오버레이가 필요한지 알려면 **Admin Dashboard → OneUptime 상태 → 용량**을 여세요. **용량 계획**에서 서버가 지난 30일 동안 받은 텔레메트리를 [시작 단계](/docs/installation/sizing#시작-단계)와 비교하고, `config.env`가 이미 지정한 파일과 프로필에 합친 `medium` 프로필의 단계를 실행하는 `config.env` 줄과, 그다음 `npm start`를 출력합니다.
+서버에 이 오버레이가 필요한지 알려면 **Admin Dashboard → OneUptime 상태 → 용량**을 여세요. **용량 계획**은 서버에 부족한 것이 있는지 알려 줍니다. 한도에 거의 도달했거나 텔레메트리가 거부되는 경우입니다. 부족한 것이 있으면 `config.env`가 이미 지정한 파일과 프로필에 합친 `medium` 프로필의 단계를 실행하는 `config.env` 줄과, 그다음 `npm start`를 출력합니다.
 
 ## OneUptime의 데이터를 전용 디스크에 두기
 

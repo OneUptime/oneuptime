@@ -1403,7 +1403,7 @@ Met het profiel `pgbouncer` ziet PostgreSQL alleen de verbindingen die de pool v
 
 Om de overlay en zijn profielen aan te houden bij `npm start` en `npm run update`, stelt u ze in `config.env` in: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, en `COMPOSE_PROFILES` met de profielen die u draait, zoals `worker,pgbouncer`. `config.example.env` somt elke instelling op die de overlay leest.
 
-Om te weten of een server de overlay nodig heeft, opent u **Admin Dashboard → OneUptime-gezondheid → Capaciteit**. Onder **Capaciteitsplan** legt het de telemetrie die de server de afgelopen 30 dagen aannam naast de [startniveaus](/docs/installation/sizing#startniveaus), en toont het de `config.env`-regels voor de niveaus van het profiel `medium`, samengevoegd met de bestanden en profielen die `config.env` al noemt, en daarna `npm start`.
+Om te weten of een server de overlay nodig heeft, opent u **Admin Dashboard → OneUptime-gezondheid → Capaciteit**. Het **Capaciteitsplan** zegt of er op de server iets krap is: een limiet is bijna bereikt, of telemetrie wordt geweigerd. Zodra dat zo is, toont het de `config.env`-regels voor de niveaus van het profiel `medium`, samengevoegd met de bestanden en profielen die `config.env` al noemt, en daarna `npm start`.
 
 ## De gegevens van OneUptime op een eigen schijf zetten
 

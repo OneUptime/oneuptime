@@ -256,13 +256,20 @@ side, and OneUptime emails its master admins when one crosses its threshold:
 - **Pods sit at their limits.** A service at its most pods with its CPU near
   its target, or pods restarted for running out of memory.
 
-Health > Capacity also says which profile fits, under Plan. It holds the
-telemetry of the last 30 days and what ClickHouse's disk settles at to the
-[starting tiers](#starting-tiers), with the limits above, and prints the
-`helm upgrade` that moves to that profile: your release, namespace and chart
-version, `--reset-then-reuse-values`, `--set scale=<profile>`, and, when
-ClickHouse's volume has no room for half again as much as its data settles
-at, `--set clickhouse.persistence.size=<size>`
+Health > Capacity also says when to move up, under Plan. It names the next
+profile once a limit above is nearly reached, or telemetry is refused because
+it comes in faster than ClickHouse stores it. The
+[starting tiers](#starting-tiers) are where to start, not the most a profile
+takes: a release that takes more telemetry a day than its tier, with nothing
+short, stays as it is. On 2 CPUs and 4 GiB of memory, with its databases
+elsewhere, OneUptime 18.8 took logs, spans and metrics at 30 GB a day for 15
+minutes with 0.03 CPUs and 520 MiB.
+
+The plan prints the `helm upgrade` that moves to the profile: your release,
+namespace and chart version, `--reset-then-reuse-values`,
+`--set scale=<profile>`, and, when ClickHouse's volume has no room for half
+again as much as its data settles at,
+`--set clickhouse.persistence.size=<size>`
 (`clickhouseOperator.altinity.persistence.size` on the Altinity operator).
 The chart tells the app which profile runs and the size of ClickHouse's
 volume ([_capacity-plan.tpl](../charts/oneuptime-partials/templates/_capacity-plan.tpl)).

@@ -4723,6 +4723,31 @@ async fn the_capacity_plan_reads_the_telemetry_counted_and_names_the_profile_tha
     assert_eq!(plan["current"], "medium", "{plan}");
     assert_eq!(plan["recommended"], "medium", "{plan}");
     assert_eq!(plan["changes"], json!([]), "{plan}");
+
+    // The stock Docker Compose install, which runs small, takes the 20 GB a day
+    // too: past the tier it starts at, with nothing on it short, it stays (#13095).
+    let stock_env = EnvSource::from_pairs([("INSTALLED_WITH", "docker-compose")]);
+    let stock_state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_health_settings(ou_admin::HealthSettings::from_env(&stock_env, false));
+    let (status, text, plan) = send(
+        &build_admin_router(stock_state),
+        Method::GET,
+        "/api/admin/health/capacity/plan",
+        &[("authorization", bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(plan["current"], "small", "{plan}");
+    assert_eq!(plan["recommended"], "small", "{plan}");
+    assert_eq!(plan["reason"], "fits", "{plan}");
+    assert_eq!(
+        plan["fits"][0],
+        json!({"resource": "telemetry", "fit": "tight"})
+    );
+    assert_eq!(plan["measured"]["isTelemetryRefused"], false, "{plan}");
+    assert_eq!(plan["changes"], json!([]), "{plan}");
     Ok(())
 }
 

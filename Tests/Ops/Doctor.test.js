@@ -89,8 +89,9 @@ const {
   installModulesRequiredBy,
   copyInstallModule,
 } = require("./Utils/InstallModules");
-const { loadCommonModule } = require("./Utils/AgentLogSeverityConfigs");
 const { reportProblemsOf } = require("./Utils/DoctorReportSchema");
+// The capacity plans the server answers, as its own tests write them down.
+const CAPACITY_PLANS = require("../../rust/crates/ou-admin/tests/fixtures/capacity_plans.json");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const ROOT_PACKAGE = JSON.parse(
@@ -1434,18 +1435,13 @@ describe("the scale overlay's tiers", () => {
 
   /*
    * The config.env lines OneUptime Health > Capacity > Plan prints to move
-   * a stock install to the medium profile (#12915,
-   * packages/Common/Types/Capacity/CapacityPlanChange.ts): once npm start
-   * runs the tiers they hand work to, the doctor has nothing to say.
+   * a stock install that is short to the medium profile (#12915, as the
+   * server's own tests write them down): once npm start runs the tiers they
+   * hand work to, the doctor has nothing to say.
    */
   test("the lines OneUptime Health > Capacity > Plan prints for medium look right once npm start runs their tiers (#12915)", async () => {
-    const { getComposeLines, STOCK_COMPOSE_INSTALL } = loadCommonModule(
-      "Types/Capacity/CapacityPlanChange.ts",
-    );
-    const lines = getComposeLines({
-      compose: STOCK_COMPOSE_INSTALL,
-      profile: "medium",
-    });
+    const lines =
+      CAPACITY_PLANS.plans["compose-short"].changes[0].code.split("\n");
     const services = SERVICES.concat([
       "worker",
       "critical-worker",

@@ -1,888 +1,693 @@
 import { describe, expect, test } from "@jest/globals";
 import CapacityPlanUtil, {
-  CAPACITY_PLAN_CHANGE_WORDS,
-  CAPACITY_PLAN_NEXT,
   CapacityPlan,
-  CapacityPlanChange,
   CapacityPlanChangeKind,
-  CapacityPlanFacts,
   CapacityPlanFit,
-  CapacityPlanFitRow,
-  CapacityPlanHelmInstall,
-  CapacityPlanInstall,
   CapacityPlanReason,
   CapacityPlanSteadyStateBasis,
-  CapacityPlanTelemetryFacts,
   CapacityPlanWords,
-  getCapacityPlanWindow,
-  toCapacityPlanDay,
+  SCALE_PROFILE_UP_TO_GB_PER_DAY,
+  ScaleProfileName,
 } from "../../../Types/Capacity/CapacityPlan";
-import {
-  ALTINITY_CLICKHOUSE_VOLUME_SETTING,
-  CLICKHOUSE_VOLUME_SETTING,
-  STOCK_COMPOSE_INSTALL,
-  VOLUME_FILE_SYSTEM_SHARE,
-  readQuantityBytes,
-} from "../../../Types/Capacity/CapacityPlanChange";
-import { DAY_IN_MS } from "../../../Types/Capacity/GrowthForecast";
-import { ScaleProfileName } from "../../../Types/Capacity/ScaleProfiles";
-import InstanceCapacityUtil, {
-  INSTANCE_CAPACITY_QUEUES,
-  InstanceCapacityCheck,
-  InstanceCapacityClickhouseDiskReading,
-  InstanceCapacityFacts,
-  InstanceCapacityResult,
-  InstanceCapacityValkey,
-} from "../../../Types/InstanceCapacity/InstanceCapacity";
-import { InstanceCapacityForecastBasis } from "../../../Types/InstanceCapacity/InstanceCapacityForecast";
-import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import { InstanceCapacityCheck } from "../../../Types/InstanceCapacity/InstanceCapacity";
+import { JSONArray, JSONObject } from "../../../Types/JSON";
 import { Translator, createTranslator } from "../../../Types/Translator";
+import {
+  CAPACITY_PLAN_SERVERS,
+  SERVER_SCALE_PROFILES,
+  getCapacityPlanOf,
+} from "../../Helpers/CapacityPlans";
 
 /*
- * ONEUPTIME HEALTH > CAPACITY > PLAN (#12915): which scale profile fits what
- * the server measured - the telemetry a day against the starting tiers,
- * what ClickHouse's disk settles at against its size, and the capacity
- * checks - and the change that gets it there, ready to copy. What could not
- * be read is Unknown, never OK.
+ * WHAT ONEUPTIME HEALTH > CAPACITY > PLAN SAYS (#12915, #13095) of each server
+ * whose plan the server's own tests write down (Helpers/CapacityPlans): the
+ * profile to move to or that none is needed, the change ready to copy, how each
+ * resource fits, and what was measured.
  */
 
-const GB: number = 1000 * 1000 * 1000;
-const GIB: number = 1024 * 1024 * 1024;
-const NOW: Date = new Date(Date.UTC(2026, 11, 6, 9, 30, 0));
 const ENGLISH: Translator = createTranslator(undefined, "en");
-const NBSP: string = " ";
+const NO_BREAK_SPACES: RegExp = /\u00a0/g;
 
-// `days` complete days of `perDay` GB, each kept `retention` days.
-const telemetryAt: (
-  perDay: number,
-  options?: { retention?: number; days?: number; busiest?: number },
-) => CapacityPlanTelemetryFacts = (
-  perDay: number,
-  options: { retention?: number; days?: number; busiest?: number } = {},
-): CapacityPlanTelemetryFacts => {
-  const days: number = options.days ?? 30;
-  const retention: number = options.retention ?? 15;
-  const end: Date = getCapacityPlanWindow(NOW).end;
-  const dailyGb: Array<{ day: string; gb: number }> = [];
+const parse: (answer: JSONObject) => CapacityPlan = (
+  answer: JSONObject,
+): CapacityPlan => {
+  const plan: CapacityPlan | null = CapacityPlanUtil.parse(answer);
 
-  for (let index: number = days; index >= 1; index--) {
-    dailyGb.push({
-      day: toCapacityPlanDay(new Date(end.getTime() - index * DAY_IN_MS)),
-      gb: perDay,
-    });
+  if (!plan) {
+    throw new Error("The answer is no plan.");
   }
 
-  if (options.busiest !== undefined) {
-    dailyGb[0]!.gb = options.busiest;
-  }
-
-  const totalGb: number = dailyGb.reduce(
-    (total: number, day: { gb: number }): number => {
-      return total + day.gb;
-    },
-    0,
-  );
-
-  return {
-    startDay: dailyGb[0]!.day,
-    endDay: dailyGb[dailyGb.length - 1]!.day,
-    days: days,
-    dailyGb: dailyGb,
-    gbDaysOnDisk: totalGb * (retention + 1),
-  };
+  return plan;
 };
 
-// The capacity checks with every limit far from its own.
-const capacityFacts: (
-  overrides?: Partial<InstanceCapacityFacts>,
-) => InstanceCapacityFacts = (
-  overrides: Partial<InstanceCapacityFacts> = {},
-): InstanceCapacityFacts => {
-  return {
-    valkey: [
-      {
-        instance: InstanceCapacityValkey.Valkey,
-        usedBytes: GB,
-        maxBytes: 4 * GB,
-      },
-    ],
-    queues: INSTANCE_CAPACITY_QUEUES.map((queue: string) => {
-      return { queue, oldestWaitingMs: 0 };
-    }),
-    postgres: { inUse: 20, max: 100 },
-    clickhouseDisks: [
-      {
-        host: "clickhouse-0",
-        diskName: "default",
-        usedBytes: 20 * GB,
-        totalBytes: 100 * GB,
-      },
-    ],
-    probes: [
-      { probeId: "probe-1", probeName: "Probe EU", monitors: 100, late: 0 },
-    ],
-    hasGlobalProbes: true,
-    isTelemetryWriterShedding: false,
-    valkeyRefusePercent: 85,
-    ...overrides,
-  };
-};
-
-const limitsOf: (
-  overrides?: Partial<InstanceCapacityFacts>,
-) => Array<InstanceCapacityResult> = (
-  overrides: Partial<InstanceCapacityFacts> = {},
-): Array<InstanceCapacityResult> => {
-  return InstanceCapacityUtil.evaluate({ facts: capacityFacts(overrides) });
-};
-
-const helmInstall: (
-  overrides?: Partial<CapacityPlanHelmInstall>,
-) => CapacityPlanInstall = (
-  overrides: Partial<CapacityPlanHelmInstall> = {},
-): CapacityPlanInstall => {
-  return {
-    kind: ServerInstallKind.Kubernetes,
-    helm: {
-      scale: "small",
-      profile: ScaleProfileName.Small,
-      release: "oneuptime",
-      namespace: "oneuptime",
-      chartVersion: "9.1.0",
-      clickhouseVolumeSetting: CLICKHOUSE_VOLUME_SETTING,
-      clickhouseVolumeSize: "50Gi",
-      clickhouseShards: 1,
-      ...overrides,
-    },
-    compose: null,
-  };
-};
-
-const composeInstall: (
-  overrides?: Partial<typeof STOCK_COMPOSE_INSTALL>,
-) => CapacityPlanInstall = (
-  overrides: Partial<typeof STOCK_COMPOSE_INSTALL> = {},
-): CapacityPlanInstall => {
-  return {
-    kind: ServerInstallKind.DockerCompose,
-    helm: null,
-    compose: { ...STOCK_COMPOSE_INSTALL, ...overrides },
-  };
-};
-
-const MEDIUM_ON_COMPOSE: Partial<typeof STOCK_COMPOSE_INSTALL> = {
-  composeFile: "docker-compose.yml:docker-compose.scale.yml",
-  composeProfiles: "worker,critical-worker,telemetry-writer,pgbouncer",
-  hasScaleOverlay: true,
-  tiersHandedWork: [
-    "worker",
-    "critical-worker",
-    "telemetry-writer",
-    "pgbouncer",
-  ],
-};
-
-const factsOf: (overrides: Partial<CapacityPlanFacts>) => CapacityPlanFacts = (
-  overrides: Partial<CapacityPlanFacts>,
-): CapacityPlanFacts => {
-  return {
-    now: NOW,
-    telemetry: telemetryAt(3),
-    clickhouseDisks: null,
-    limits: limitsOf(),
-    monitors: 120,
-    probes: { total: 2, connected: 2 },
-    install: helmInstall(),
-    ...overrides,
-  };
-};
-
-// A disk of `totalGb` whose partitions say it settles at `settlesGb`.
-const diskSettlingAt: (data: {
-  host: string;
-  totalGb: number;
-  settlesGb: number;
-  basis?: InstanceCapacityForecastBasis;
-}) => InstanceCapacityClickhouseDiskReading = (data: {
-  host: string;
-  totalGb: number;
-  settlesGb: number;
-  basis?: InstanceCapacityForecastBasis;
-}): InstanceCapacityClickhouseDiskReading => {
-  return {
-    host: data.host,
-    diskName: "default",
-    usedBytes: (data.settlesGb / 2) * GB,
-    totalBytes: data.totalGb * GB,
-    forecast: {
-      state: "not-growing",
-      perDay: GB,
-      basis: data.basis ?? InstanceCapacityForecastBasis.Partitions,
-      settlesAt: data.settlesGb * GB,
-    },
-  };
+// The words of a plan, with plain spaces for the no-break ones of "20 GB".
+const wordsOf: (answer: JSONObject) => CapacityPlanWords = (
+  answer: JSONObject,
+): CapacityPlanWords => {
+  return JSON.parse(
+    JSON.stringify(
+      CapacityPlanUtil.getWords({
+        plan: parse(answer),
+        translator: ENGLISH,
+        formatDay: (day: string): string => {
+          return day;
+        },
+      }),
+    ).replace(NO_BREAK_SPACES, " "),
+  ) as CapacityPlanWords;
 };
 
 const rowOf: (
-  plan: CapacityPlan,
+  answer: JSONObject,
   resource: string,
-) => CapacityPlanFitRow | undefined = (
-  plan: CapacityPlan,
+) => { title: string; fitName: string; sentence: string } = (
+  answer: JSONObject,
   resource: string,
-): CapacityPlanFitRow | undefined => {
-  return plan.fits.find((row: CapacityPlanFitRow): boolean => {
-    return row.resource === resource;
+): { title: string; fitName: string; sentence: string } => {
+  const row: CapacityPlanWords["fits"][number] | undefined = wordsOf(
+    answer,
+  ).fits.find((each: CapacityPlanWords["fits"][number]): boolean => {
+    return each.resource === resource;
   });
+
+  if (!row) {
+    throw new Error(`The plan has no row of ${resource}.`);
+  }
+
+  return { title: row.title, fitName: row.fitName, sentence: row.sentence };
 };
 
-const wordsOf: (plan: CapacityPlan) => CapacityPlanWords = (
-  plan: CapacityPlan,
-): CapacityPlanWords => {
-  return CapacityPlanUtil.getWords({
-    plan: plan,
-    translator: ENGLISH,
-    formatDay: (day: string): string => {
-      return day;
-    },
-  });
-};
+// A plan with a part of what was measured in place of the server's.
+const measuring: (server: string, measured: JSONObject) => JSONObject = (
+  server: string,
+  measured: JSONObject,
+): JSONObject => {
+  const answer: JSONObject = getCapacityPlanOf(server);
 
-describe("20 GB of telemetry a day, kept 15 days, on ClickHouse's 50Gi volume", () => {
-  const plan: CapacityPlan = CapacityPlanUtil.plan(
-    factsOf({ telemetry: telemetryAt(20) }),
-  );
-
-  test("the disk is too small: its data settles at 20 GB a day ÷ 3, times 16 days", () => {
-    expect(plan.disk).not.toBeNull();
-    expect(plan.disk!.basis).toBe(CapacityPlanSteadyStateBasis.Formula);
-    expect(plan.disk!.steadyStateBytes).toBeCloseTo((20 / 3) * 16 * GIB, 0);
-    expect(plan.disk!.totalBytes).toBe(50 * GIB);
-    expect(rowOf(plan, InstanceCapacityCheck.ClickhouseDisk)!.fit).toBe(
-      CapacityPlanFit.Over,
-    );
-  });
-
-  test("the size to set holds half again what it settles at", () => {
-    const setTo: number = readQuantityBytes(plan.disk!.setTo)!;
-
-    expect(plan.disk!.setTo).toBe("170Gi");
-    expect(setTo * VOLUME_FILE_SYSTEM_SHARE).toBeGreaterThanOrEqual(
-      1.5 * plan.disk!.steadyStateBytes,
-    );
-    // And no more than a step of 10Gi above it.
-    expect(setTo - 10 * GIB).toBeLessThan(
-      (1.5 * plan.disk!.steadyStateBytes) / VOLUME_FILE_SYSTEM_SHARE,
-    );
-  });
-
-  test("the next profile is medium, the starting tier for up to 30 GB a day", () => {
-    expect(plan.current).toBe(ScaleProfileName.Small);
-    expect(plan.recommended).toBe(ScaleProfileName.Medium);
-    expect(plan.reason).toBe(CapacityPlanReason.Telemetry);
-    expect(rowOf(plan, "telemetry")!.fit).toBe(CapacityPlanFit.Over);
-  });
-
-  test("one helm upgrade sets both, keeping the release's values and chart version", () => {
-    expect(plan.changes).toEqual([
-      {
-        kind: CapacityPlanChangeKind.HelmUpgrade,
-        code: [
-          "helm upgrade oneuptime oneuptime/oneuptime --namespace oneuptime --version 9.1.0 \\",
-          "  --reset-then-reuse-values \\",
-          "  --set scale=medium \\",
-          "  --set clickhouse.persistence.size=170Gi",
-        ].join("\n"),
-      },
-    ]);
-  });
-
-  test("says so, what it measured, and over which days", () => {
-    const words: CapacityPlanWords = wordsOf(plan);
-
-    expect(words.next).toBe(
-      `Move to medium: it is the starting tier for up to 30${NBSP}GB of telemetry a day, and this server took 20${NBSP}GB.`,
-    );
-    expect(words.changes[0]!.lead).toBe(CAPACITY_PLAN_CHANGE_WORDS.helmUpgrade);
-    expect(
-      words.fits.find((row: { resource: string }): boolean => {
-        return row.resource === InstanceCapacityCheck.ClickhouseDisk;
-      })!.sentence,
-    ).toBe(
-      `The disk is too small: it holds 54${NBSP}GB, and its data settles at 115${NBSP}GB. Half again as much is 172${NBSP}GB.`,
-    );
-    expect(words.measured).toEqual([
-      `Telemetry: 20${NBSP}GB a day on average over the 30 days from 2026-11-06 to 2026-12-05, and 20${NBSP}GB on the busiest day.`,
-      "It is kept for 15 days on average, each project's by its own retention.",
-      `ClickHouse's disk settles at about 115${NBSP}GB by the sizing formula: the telemetry a day ÷ 3, times the days it is kept plus one. Its own partitions say once they hold three days.`,
-      "120 monitors with active monitoring, and 2 probes, 2 of them connected.",
-      "Installed with the Helm chart, at scale: small.",
-    ]);
-  });
-});
-
-describe("what ClickHouse's disk settles at", () => {
-  test("is read from its partitions where they say, on the disk that comes nearest its size", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        clickhouseDisks: [
-          diskSettlingAt({ host: "a", totalGb: 100, settlesGb: 50 }),
-          diskSettlingAt({ host: "b", totalGb: 100, settlesGb: 70 }),
-          // Not from its partitions: left out.
-          diskSettlingAt({
-            host: "c",
-            totalGb: 100,
-            settlesGb: 99,
-            basis: InstanceCapacityForecastBasis.Samples,
-          }),
-        ],
-      }),
-    );
-
-    expect(plan.disk).toEqual({
-      steadyStateBytes: 70 * GB,
-      basis: CapacityPlanSteadyStateBasis.Partitions,
-      totalBytes: 100 * GB,
-      neededBytes: 105 * GB,
-      // 105 GB over the file system's share is 100.8 GiB: 110Gi.
-      setTo: "110Gi",
-    });
-    // Holds 1.3 times what it settles at, not 1.5: tight.
-    expect(rowOf(plan, InstanceCapacityCheck.ClickhouseDisk)!.fit).toBe(
-      CapacityPlanFit.Tight,
-    );
-  });
-
-  test("a disk with room for half again as much is OK, and nothing grows", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        clickhouseDisks: [
-          diskSettlingAt({ host: "a", totalGb: 100, settlesGb: 60 }),
-        ],
-      }),
-    );
-
-    expect(rowOf(plan, InstanceCapacityCheck.ClickhouseDisk)!.fit).toBe(
-      CapacityPlanFit.Ok,
-    );
-    expect(plan.disk!.setTo).toBeNull();
-    expect(plan.changes).toEqual([]);
-    expect(wordsOf(plan).next).toBe(
-      "small fits what this server measured: nothing to change.",
-    );
-  });
-
-  test("by the formula, the data spreads over ClickHouse's shards", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        telemetry: telemetryAt(90),
-        install: helmInstall({
-          scale: "large",
-          profile: ScaleProfileName.Large,
-          clickhouseVolumeSetting: ALTINITY_CLICKHOUSE_VOLUME_SETTING,
-          clickhouseVolumeSize: "200Gi",
-          clickhouseShards: 2,
-        }),
-      }),
-    );
-
-    expect(plan.disk!.steadyStateBytes).toBeCloseTo(
-      ((90 / 3) * 16 * GIB) / 2,
-      0,
-    );
-    expect(plan.recommended).toBe(ScaleProfileName.Large);
-    expect(plan.changes[0]!.code).toContain(
-      "--set clickhouseOperator.altinity.persistence.size=",
-    );
-    expect(plan.changes[0]!.code).not.toContain("--set scale=");
-  });
-});
-
-describe("the telemetry a day, against the profile that runs", () => {
-  const fitOf: (perDay: number, busiest?: number) => CapacityPlanFit = (
-    perDay: number,
-    busiest?: number,
-  ): CapacityPlanFit => {
-    return CapacityPlanUtil.getTelemetryFit({
-      telemetry: CapacityPlanUtil.getTelemetry(
-        telemetryAt(perDay, busiest === undefined ? {} : { busiest }),
-      ),
-      profile: ScaleProfileName.Small,
-    });
+  return {
+    ...answer,
+    measured: { ...(answer["measured"] as JSONObject), ...measured },
   };
+};
 
-  test("is OK up to four fifths of what it is the starting tier for", () => {
-    expect(fitOf(5)).toBe(CapacityPlanFit.Ok);
+const FITS_SMALL: string =
+  "small fits what this server measured: nothing to change.";
+const SMALL_DISK_GROWS: string =
+  "small fits what this server measured. ClickHouse's disk needs to grow.";
+const TO_MEDIUM_FOR_LIMITS: string =
+  "Move to medium: the resources below that are tight or over need the room it gives.";
+const MEDIUM_WHERE_UNTOLD: string =
+  "medium fits what this server measured: it is the starting tier for up to 30 GB of telemetry a day, and this server took 20 GB.";
+const UPGRADE: string =
+  "Run this upgrade. It keeps your values, and the chart version you run:";
+const UPGRADE_WITH_NAMES: string =
+  "Run this upgrade, with your release, namespace and chart version in place of the names in angle brackets:";
+const IN_CONFIG_ENV: string = "Set these in config.env:";
+
+const LITTLE_ON_SMALL: string =
+  "3 GB a day on average, 3 GB on the busiest day: small is the starting tier for up to 7 GB.";
+const MUCH_ON_SMALL: string =
+  "20 GB a day on average, 20 GB on the busiest day: small is the starting tier for up to 7 GB.";
+const MUCH_ON_MEDIUM: string =
+  "20 GB a day on average, 20 GB on the busiest day: medium is the starting tier for up to 30 GB.";
+
+const HELM_SMALL: string = "Installed with the Helm chart, at scale: small.";
+const HELM_STOCK: string =
+  "Installed with the Helm chart, with no scale profile: the chart's stock defaults.";
+const COMPOSE_SMALL: string =
+  "Installed with Docker Compose, as the small profile runs it: without the scale overlay's tiers.";
+
+// Of each server: what comes next, its changes, how its telemetry fits, and its install.
+const SAID: Record<
+  string,
+  { next: string; changes: Array<string>; telemetry: string; install: string }
+> = {
+  fits: {
+    next: FITS_SMALL,
+    changes: [],
+    telemetry: LITTLE_ON_SMALL,
+    install: HELM_SMALL,
+  },
+  // More telemetry than the tier it runs, and nothing on it short: it stays (#13095).
+  "past-its-tier": {
+    next: FITS_SMALL,
+    changes: [],
+    telemetry: `${MUCH_ON_SMALL} Nothing measured on this server is short, so it need not move yet.`,
+    install: HELM_SMALL,
+  },
+  "disk-too-small": {
+    next: SMALL_DISK_GROWS,
+    changes: [UPGRADE],
+    telemetry: MUCH_ON_SMALL,
+    install: HELM_SMALL,
+  },
+  "disk-by-its-partitions": {
+    next: SMALL_DISK_GROWS,
+    changes: [UPGRADE],
+    telemetry: LITTLE_ON_SMALL,
+    install: HELM_SMALL,
+  },
+  "short-of-connections": {
+    next: TO_MEDIUM_FOR_LIMITS,
+    changes: [UPGRADE],
+    telemetry: MUCH_ON_SMALL,
+    install: HELM_SMALL,
+  },
+  "telemetry-refused": {
+    next: TO_MEDIUM_FOR_LIMITS,
+    changes: [UPGRADE],
+    telemetry: `${MUCH_ON_SMALL} OneUptime refuses telemetry now: it comes in faster than ClickHouse stores it.`,
+    install: HELM_SMALL,
+  },
+  "large-short-on-altinity": {
+    next: "Move to petabyte: the resources below that are tight or over need the room it gives.",
+    changes: [UPGRADE],
+    telemetry:
+      "200 GB a day on average, 200 GB on the busiest day: large is the starting tier for up to 100 GB.",
+    install: "Installed with the Helm chart, at scale: large.",
+  },
+  "largest-short": {
+    next: "petabyte is the largest profile: the resources below that are tight or over need the setting Limits names for each.",
+    changes: [],
+    telemetry:
+      "200 GB a day on average, 200 GB on the busiest day: petabyte is the starting tier for up to 400 GB.",
+    install: "Installed with the Helm chart, at scale: petabyte.",
+  },
+  auto: {
+    next: "medium fits what this server measured: nothing to change.",
+    changes: [],
+    telemetry: MUCH_ON_MEDIUM,
+    install:
+      "Installed with the Helm chart, at scale: auto, which chose medium.",
+  },
+  "stock-defaults": {
+    next: "Move to small: the chart's stock defaults are not sized for production, and small is the starting tier for up to 7 GB of telemetry a day.",
+    changes: [UPGRADE],
+    telemetry:
+      "1 GB a day on average, 1 GB on the busiest day: small is the starting tier for up to 7 GB.",
+    install: HELM_STOCK,
+  },
+  "stock-defaults-past-every-tier": {
+    next: "Move to petabyte: the chart's stock defaults are not sized for production, and petabyte is the starting tier for up to 400 GB of telemetry a day. This server took 500 GB of telemetry a day, past the 400 GB that petabyte, the largest profile, is the starting tier for: size this server from the sizing guide.",
+    changes: [UPGRADE],
+    telemetry:
+      "500 GB a day on average, 500 GB on the busiest day: small is the starting tier for up to 7 GB.",
+    install: HELM_STOCK,
+  },
+  "chart-untold": {
+    next: MEDIUM_WHERE_UNTOLD,
+    changes: [UPGRADE_WITH_NAMES],
+    telemetry: MUCH_ON_MEDIUM,
+    install:
+      "Installed on Kubernetes, with a Helm chart that did not say which scale profile it runs.",
+  },
+  "clickhouse-of-its-own": {
+    next: SMALL_DISK_GROWS,
+    changes: [
+      "Grow the disk of your ClickHouse, which the chart does not run, to at least 170Gi.",
+    ],
+    telemetry: MUCH_ON_SMALL,
+    install: HELM_SMALL,
+  },
+  "compose-short": {
+    next: TO_MEDIUM_FOR_LIMITS,
+    changes: [IN_CONFIG_ENV],
+    telemetry: LITTLE_ON_SMALL,
+    install: COMPOSE_SMALL,
+  },
+  "compose-medium-short": {
+    next: "Move to large: the resources below that are tight or over need the room it gives. large runs on Kubernetes only: Docker Compose runs everything on one server, and goes up to medium. Install OneUptime with the Helm chart at scale: large.",
+    changes: [""],
+    telemetry: MUCH_ON_MEDIUM,
+    install:
+      "Installed with Docker Compose, as the medium profile runs it: with the scale overlay's tiers.",
+  },
+  "compose-disk-too-small": {
+    next: SMALL_DISK_GROWS,
+    changes: [
+      "Grow the disk of the server Docker Compose runs on, which holds ClickHouse's data, to at least 30Gi.",
+    ],
+    telemetry: LITTLE_ON_SMALL,
+    install: COMPOSE_SMALL,
+  },
+  "quickstart-short": {
+    next: TO_MEDIUM_FOR_LIMITS,
+    changes: [
+      "The quickstart runs one size. For more, install OneUptime with the Docker Compose installer, which runs up to medium, or on Kubernetes, which runs every profile.",
+    ],
+    telemetry: LITTLE_ON_SMALL,
+    install: "Installed with the Docker Compose quickstart.",
+  },
+  "install-unknown": {
+    next: MEDIUM_WHERE_UNTOLD,
+    changes: [
+      `With the Helm chart: ${UPGRADE_WITH_NAMES}`,
+      `With Docker Compose: ${IN_CONFIG_ENV}`,
+    ],
+    telemetry: MUCH_ON_MEDIUM,
+    install: "OneUptime could not tell how this server was installed.",
+  },
+  "nothing-read": {
+    next: "The telemetry this server counted could not be read, so the plan cannot say which profile fits.",
+    changes: [],
+    telemetry: "The daily usage counts could not be read.",
+    install: HELM_SMALL,
+  },
+};
+
+describe("what the plan says of each server", () => {
+  test("every server whose plan is written down is here", () => {
+    expect(Object.keys(SAID).sort()).toEqual([...CAPACITY_PLAN_SERVERS].sort());
   });
 
-  test("is tight past four fifths, or once its busiest day was past it", () => {
-    expect(fitOf(6)).toBe(CapacityPlanFit.Tight);
-    expect(fitOf(5, 8)).toBe(CapacityPlanFit.Tight);
-  });
+  test.each([...CAPACITY_PLAN_SERVERS])("%s", (server: string) => {
+    const answer: JSONObject = getCapacityPlanOf(server);
+    const words: CapacityPlanWords = wordsOf(answer);
 
-  test("is over past it", () => {
-    expect(fitOf(8)).toBe(CapacityPlanFit.Over);
-  });
-
-  test("counts the days the counts span, so a day of nothing still counts", () => {
-    const telemetry: CapacityPlanTelemetryFacts = telemetryAt(10, {
-      days: 10,
-    });
-
-    expect(
-      CapacityPlanUtil.getTelemetry({
-        ...telemetry,
-        // A day in the middle with nothing counted.
-        dailyGb: telemetry.dailyGb.slice(1),
-      }).perDayGb,
-    ).toBe(9);
-  });
-});
-
-describe("the capacity checks", () => {
-  test("one that is near its limit asks for the next profile", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({ limits: limitsOf({ postgres: { inUse: 85, max: 100 } }) }),
-    );
-
-    expect(rowOf(plan, InstanceCapacityCheck.PostgresConnections)!.fit).toBe(
-      CapacityPlanFit.Tight,
-    );
-    expect(plan.recommended).toBe(ScaleProfileName.Medium);
-    expect(plan.reason).toBe(CapacityPlanReason.Limits);
-    expect(wordsOf(plan).next).toBe(
-      "Move to medium: the resources below that are tight or over need the room it gives.",
-    );
-  });
-
-  test("on the largest profile, the plan says which settings give them room instead", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        telemetry: telemetryAt(200),
-        limits: limitsOf({ postgres: { inUse: 85, max: 100 } }),
-        install: helmInstall({
-          scale: "petabyte",
-          profile: ScaleProfileName.Petabyte,
-          clickhouseVolumeSize: "4Ti",
-          clickhouseShards: 4,
-        }),
-      }),
-    );
-
-    expect(plan.recommended).toBe(ScaleProfileName.Petabyte);
-    expect(plan.reason).toBe(CapacityPlanReason.Fits);
-    expect(plan.changes).toEqual([]);
-    expect(wordsOf(plan).next).toBe(
-      "petabyte is the largest profile: the resources below that are tight or over need the setting Limits names for each.",
-    );
-  });
-
-  test("the plan leaves out a check with nothing to measure", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({ limits: limitsOf({ probes: [], hasGlobalProbes: false }) }),
-    );
-
-    expect(rowOf(plan, InstanceCapacityCheck.ProbeBacklog)).toBeUndefined();
-  });
-
-  /*
-   * A profile sizes a new volume only, so PostgreSQL's disk (#12766), like
-   * ClickHouse's, grows where it is: the Limits card names the setting.
-   */
-  test("PostgreSQL's disk near its limit is shown, and asks for no profile", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        limits: limitsOf({
-          postgresDisk: { totalBytes: 100 * GB, usedBytes: 85 * GB },
-        }),
-      }),
-    );
-
-    expect(rowOf(plan, InstanceCapacityCheck.PostgresDisk)!.fit).toBe(
-      CapacityPlanFit.Tight,
-    );
-    expect(plan.recommended).toBe(ScaleProfileName.Small);
-    expect(plan.reason).toBe(CapacityPlanReason.Fits);
-    expect(plan.changes).toEqual([]);
-  });
-});
-
-describe("the Helm chart", () => {
-  test("with no profile, its stock defaults: the plan names the starting tier", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        telemetry: telemetryAt(2),
-        install: helmInstall({
-          scale: "",
-          profile: null,
-          clickhouseVolumeSize: "25Gi",
-        }),
-      }),
-    );
-
-    expect(plan.recommended).toBe(ScaleProfileName.Small);
-    expect(plan.reason).toBe(CapacityPlanReason.StockDefaults);
-    expect(plan.changes[0]!.code).toContain("--set scale=small");
-    expect(wordsOf(plan).next).toBe(
-      `Move to small: the chart's stock defaults are not sized for production, and small is the starting tier for up to 7${NBSP}GB of telemetry a day.`,
-    );
-    expect(wordsOf(plan).measured).toContain(
-      "Installed with the Helm chart, with no scale profile: the chart's stock defaults.",
-    );
-  });
-
-  test("on auto, the plan reads the profile auto chose", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        install: helmInstall({
-          scale: "auto",
-          profile: ScaleProfileName.Small,
-        }),
-      }),
-    );
-
-    expect(plan.current).toBe(ScaleProfileName.Small);
-    expect(wordsOf(plan).measured).toContain(
-      "Installed with the Helm chart, at scale: auto, which chose small.",
-    );
-  });
-
-  test("that did not say which profile runs: the plan names the one that fits, with placeholders for the release", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        telemetry: telemetryAt(12),
-        install: {
-          kind: ServerInstallKind.Kubernetes,
-          helm: null,
-          compose: null,
-        },
-      }),
-    );
-
-    expect(plan.isCurrentKnown).toBe(false);
-    expect(plan.recommended).toBe(ScaleProfileName.Medium);
-    expect(plan.reason).toBe(CapacityPlanReason.CurrentUnknown);
-    // Measured against the tier that fits, not small, which medium is past.
-    expect(plan.telemetryProfile).toBe(ScaleProfileName.Medium);
-    expect(rowOf(plan, "telemetry")!.fit).toBe(CapacityPlanFit.Ok);
-    expect(plan.changes[0]!.code).toBe(
-      [
-        "helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --version <chart-version> \\",
-        "  --reset-then-reuse-values \\",
-        "  --set scale=medium",
-      ].join("\n"),
-    );
-    expect(wordsOf(plan).changes[0]!.lead).toBe(
-      CAPACITY_PLAN_CHANGE_WORDS.helmPlaceholders,
-    );
-  });
-
-  test("with a ClickHouse it does not run, the disk grows where it runs", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        clickhouseDisks: [
-          diskSettlingAt({ host: "a", totalGb: 100, settlesGb: 90 }),
-        ],
-        install: helmInstall({
-          clickhouseVolumeSetting: null,
-          clickhouseVolumeSize: null,
-        }),
-      }),
-    );
-
-    expect(plan.changes).toEqual([
-      {
-        kind: CapacityPlanChangeKind.GrowDisk,
-        code: null,
-        size: "130Gi",
-        isExternalClickhouse: true,
-      },
-    ]);
-    expect(wordsOf(plan).changes[0]!.lead).toBe(
-      "Grow the disk of your ClickHouse, which the chart does not run, to at least 130Gi.",
-    );
-  });
-
-  test("past the largest profile's tier, the plan names petabyte and the sizing guide", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({ telemetry: telemetryAt(500) }),
-    );
-
-    expect(plan.recommended).toBe(ScaleProfileName.Petabyte);
-    expect(plan.isPastLargest).toBe(true);
-    expect(wordsOf(plan).next).toContain(
-      `This server took 500${NBSP}GB of telemetry a day, past the 400${NBSP}GB that petabyte, the largest profile, is the starting tier for: size this server from the sizing guide.`,
-    );
-  });
-});
-
-describe("Docker Compose", () => {
-  test("runs small without the scale overlay's tiers, and moves to medium with config.env lines and npm start", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({ telemetry: telemetryAt(12), install: composeInstall() }),
-    );
-    const words: CapacityPlanWords = wordsOf(plan);
-
-    expect(plan.current).toBe(ScaleProfileName.Small);
-    expect(plan.recommended).toBe(ScaleProfileName.Medium);
-    expect(plan.changes).toHaveLength(1);
-    expect(plan.changes[0]!.kind).toBe(CapacityPlanChangeKind.ConfigEnv);
-    expect(plan.changes[0]!.code).toContain(
-      "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
-    );
-    expect(words.changes[0]).toEqual({
-      lead: "Set these in config.env:",
-      code: plan.changes[0]!.code,
-      then: "Then run, in the oneuptime folder:",
-      thenCode: "npm start",
-    });
-    expect(words.measured).toContain(
-      "Installed with Docker Compose, as the small profile runs it: without the scale overlay's tiers.",
-    );
-  });
-
-  test("runs medium once the overlay's tiers have their work", () => {
-    expect(
-      CapacityPlanUtil.getComposeProfile({
-        ...STOCK_COMPOSE_INSTALL,
-        ...MEDIUM_ON_COMPOSE,
-      }),
-    ).toBe(ScaleProfileName.Medium);
-    // A tier left out is still small.
-    expect(
-      CapacityPlanUtil.getComposeProfile({
-        ...STOCK_COMPOSE_INSTALL,
-        ...MEDIUM_ON_COMPOSE,
-        tiersHandedWork: ["worker", "telemetry-writer"],
-      }),
-    ).toBe(ScaleProfileName.Small);
-  });
-
-  test("past medium, the profile runs on Kubernetes only", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        telemetry: telemetryAt(40),
-        install: composeInstall(MEDIUM_ON_COMPOSE),
-      }),
-    );
-
-    expect(plan.recommended).toBe(ScaleProfileName.Large);
-    expect(plan.changes).toEqual([
-      { kind: CapacityPlanChangeKind.KubernetesOnly, code: null },
-    ]);
-    expect(wordsOf(plan).next).toContain(
-      "large runs on Kubernetes only: Docker Compose runs everything on one server, and goes up to medium.",
-    );
-  });
-
-  test("a disk too small grows on the server Compose runs on", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        clickhouseDisks: [
-          diskSettlingAt({ host: "a", totalGb: 100, settlesGb: 90 }),
-        ],
-        install: composeInstall(),
-      }),
-    );
-
-    expect(plan.changes).toEqual([
-      { kind: CapacityPlanChangeKind.GrowDisk, code: null, size: "130Gi" },
-    ]);
-    expect(wordsOf(plan).next).toBe(
-      "small fits what this server measured. ClickHouse's disk needs to grow.",
-    );
-  });
-
-  test("the quickstart runs one size", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        telemetry: telemetryAt(12),
-        install: {
-          kind: ServerInstallKind.DockerComposeQuickstart,
-          helm: null,
-          compose: null,
-        },
-      }),
-    );
-
-    expect(plan.changes).toEqual([
-      { kind: CapacityPlanChangeKind.Quickstart, code: null },
-    ]);
-  });
-
-  // The standalone quickstart has no config.env, npm script or Helm chart (#13405).
-  test("the quickstart's change names the installs that run more, never config.env, npm or Helm", () => {
-    const words: CapacityPlanWords = wordsOf(
-      CapacityPlanUtil.plan(
-        factsOf({
-          telemetry: telemetryAt(40),
-          install: {
-            kind: ServerInstallKind.DockerComposeQuickstart,
-            helm: null,
-            compose: null,
-          },
-        }),
-      ),
-    );
-
-    expect(words.changes).toEqual([
-      {
-        lead: "The quickstart runs one size. For more, install OneUptime with the Docker Compose installer, which runs up to medium, or on Kubernetes, which runs every profile.",
-        code: null,
-        then: null,
-        thenCode: null,
-      },
-    ]);
-
-    for (const sentence of [
-      words.next,
-      ...words.changes.map(
+    expect({
+      next: words.next,
+      changes: words.changes.map(
         (change: CapacityPlanWords["changes"][number]): string => {
           return change.lead;
         },
       ),
-      ...words.measured,
-    ]) {
-      expect(sentence).not.toMatch(
-        /config\.env|\bnpm\b|\bHelm\b|\bhelm\b|kubectl/,
-      );
+      telemetry: rowOf(answer, "telemetry").sentence,
+      install: words.measured[words.measured.length - 1],
+    }).toEqual(SAID[server]);
+  });
+
+  test("telemetry is refused although its daily counts could not be read: both are said", () => {
+    expect(
+      rowOf(measuring("telemetry-refused", { telemetry: null }), "telemetry")
+        .sentence,
+    ).toBe(
+      "The daily usage counts could not be read. OneUptime refuses telemetry now: it comes in faster than ClickHouse stores it.",
+    );
+  });
+
+  test("a profile named for what is short is named without the daily counts too", () => {
+    expect(
+      wordsOf(measuring("short-of-connections", { telemetry: null })).next,
+    ).toBe(TO_MEDIUM_FOR_LIMITS);
+  });
+
+  test("a disk that is short, PostgreSQL's too, keeps the plan from saying that nothing is", () => {
+    const answer: JSONObject = getCapacityPlanOf("past-its-tier");
+
+    for (const fit of [CapacityPlanFit.Tight, CapacityPlanFit.Over]) {
+      expect(
+        rowOf(
+          {
+            ...answer,
+            fits: [
+              ...(answer["fits"] as JSONArray),
+              { resource: InstanceCapacityCheck.PostgresDisk, fit: fit },
+            ],
+          },
+          "telemetry",
+        ).sentence,
+      ).toBe(MUCH_ON_SMALL);
     }
   });
 });
 
-describe("a server whose install could not be told", () => {
-  test("gets the change for each install, each named", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({
-        telemetry: telemetryAt(12),
-        install: { kind: ServerInstallKind.Unknown, helm: null, compose: null },
-      }),
-    );
-    const words: CapacityPlanWords = wordsOf(plan);
+describe("the changes, ready to copy", () => {
+  test("are the server's own, with npm start after config.env's lines", () => {
+    for (const server of CAPACITY_PLAN_SERVERS) {
+      const answer: JSONObject = getCapacityPlanOf(server);
 
-    expect(
-      plan.changes.map((change: CapacityPlanChange): [string, boolean] => {
-        return [change.kind, Boolean(change.isForEitherInstall)];
-      }),
-    ).toEqual([
-      [CapacityPlanChangeKind.HelmUpgrade, true],
-      [CapacityPlanChangeKind.ConfigEnv, true],
-    ]);
-    expect(words.changes[0]!.lead).toBe(
-      `With the Helm chart: ${CAPACITY_PLAN_CHANGE_WORDS.helmPlaceholders}`,
+      expect(
+        wordsOf(answer).changes.map(
+          (change: CapacityPlanWords["changes"][number]): JSONObject => {
+            return {
+              code: change.code,
+              then: change.then,
+              thenCode: change.thenCode,
+            };
+          },
+        ),
+      ).toEqual(
+        (answer["changes"] as JSONArray).map(
+          (change: JSONObject): JSONObject => {
+            const isLines: boolean =
+              change["kind"] === CapacityPlanChangeKind.ConfigEnv;
+
+            return {
+              code: change["code"] || null,
+              then: isLines ? "Then run, in the oneuptime folder:" : null,
+              thenCode: isLines ? "npm start" : null,
+            };
+          },
+        ),
+      );
+    }
+  });
+
+  // The standalone quickstart has no config.env, npm script or Helm chart (#13405).
+  test("of the quickstart name the installs that run more, never config.env, npm or Helm", () => {
+    const words: CapacityPlanWords = wordsOf(
+      getCapacityPlanOf("quickstart-short"),
     );
-    expect(words.changes[1]!.lead).toBe(
-      "With Docker Compose: Set these in config.env:",
-    );
+
+    for (const sentence of [
+      words.next,
+      words.changes[0]!.lead,
+      ...words.measured,
+    ]) {
+      expect(sentence).not.toMatch(/config\.env|\bnpm\b|\bhelm\b|kubectl/i);
+    }
   });
 });
 
-describe("what could not be read is Unknown, never OK", () => {
-  const plan: CapacityPlan = CapacityPlanUtil.plan(
-    factsOf({
-      telemetry: null,
-      clickhouseDisks: null,
-      limits: InstanceCapacityUtil.evaluate({
-        facts: capacityFacts({
-          valkey: [
-            {
-              instance: InstanceCapacityValkey.Valkey,
-              usedBytes: null,
-              maxBytes: null,
-            },
-          ],
-          queues: [],
-          postgres: null,
-          clickhouseDisks: null,
-          probes: null,
-          hasGlobalProbes: null,
-        }),
-      }),
-      monitors: null,
-      probes: null,
-    }),
+describe("how each resource fits", () => {
+  const DISK: string = InstanceCapacityCheck.ClickhouseDisk;
+
+  test.each([
+    [
+      "fits",
+      "OK",
+      "It settles at 17 GB, and the disk holds 54 GB: room for half again as much, 26 GB.",
+    ],
+    [
+      "disk-by-its-partitions",
+      "Tight",
+      "It settles at 70 GB, and the disk holds 100 GB: less than half again as much, 105 GB.",
+    ],
+    [
+      "disk-too-small",
+      "Over",
+      "The disk is too small: it holds 54 GB, and its data settles at 115 GB. Half again as much is 172 GB.",
+    ],
+    [
+      "chart-untold",
+      "Unknown",
+      "It settles at 115 GB; the disk's size could not be read.",
+    ],
+    ["nothing-read", "Unknown", "What it settles at could not be told."],
+  ])(
+    "ClickHouse's disk on %s is %s",
+    (server: string, fit: string, sentence: string) => {
+      expect(rowOf(getCapacityPlanOf(server), DISK)).toEqual({
+        title: "ClickHouse disk",
+        fitName: fit,
+        sentence: sentence,
+      });
+    },
   );
 
-  test("the plan names no profile, and changes nothing", () => {
-    expect(plan.recommended).toBeNull();
-    expect(plan.reason).toBe(CapacityPlanReason.Unknown);
-    expect(plan.changes).toEqual([]);
+  test("the telemetry's own name and fit", () => {
     expect(
-      plan.fits.map((row: CapacityPlanFitRow): CapacityPlanFit => {
-        return row.fit;
+      CAPACITY_PLAN_SERVERS.map((server: string): string => {
+        const row: { title: string; fitName: string } = rowOf(
+          getCapacityPlanOf(server),
+          "telemetry",
+        );
+
+        return `${row.title} ${row.fitName}`;
+      }).filter((each: string, index: number, all: Array<string>): boolean => {
+        return all.indexOf(each) === index;
       }),
-    ).not.toContain(CapacityPlanFit.Ok);
-    expect(rowOf(plan, "telemetry")!.fit).toBe(CapacityPlanFit.Unknown);
-    expect(rowOf(plan, InstanceCapacityCheck.ClickhouseDisk)!.fit).toBe(
-      CapacityPlanFit.Unknown,
+    ).toEqual(
+      expect.arrayContaining([
+        "Telemetry OK",
+        "Telemetry Tight",
+        "Telemetry Over",
+        "Telemetry Unknown",
+      ]),
     );
   });
 
-  test("and says what it could not read", () => {
-    const words: CapacityPlanWords = wordsOf(plan);
+  test("a capacity check says what it measured, as under Limits", () => {
+    expect(
+      rowOf(
+        getCapacityPlanOf("short-of-connections"),
+        InstanceCapacityCheck.PostgresConnections,
+      ),
+    ).toEqual({
+      title: "PostgreSQL connections",
+      fitName: "Over",
+      sentence: "PostgreSQL has 95% of its connections in use: 95 of 100.",
+    });
+  });
+});
 
-    expect(words.next).toBe(CAPACITY_PLAN_NEXT.unknown);
-    expect(words.measured).toEqual([
+describe("what was measured", () => {
+  const KEPT: string =
+    "It is kept for 15 days on average, each project's by its own retention.";
+  const WATCHED: string =
+    "120 monitors with active monitoring, and 2 probes, 2 of them connected.";
+
+  test("the telemetry and its days, ClickHouse's disk, the monitors and probes, and the install", () => {
+    expect(wordsOf(getCapacityPlanOf("fits")).measured).toEqual([
+      "Telemetry: 3 GB a day on average over the 30 days from 2026-11-06 to 2026-12-05, and 3 GB on the busiest day.",
+      KEPT,
+      "ClickHouse's disk settles at about 17 GB by the sizing formula: the telemetry a day ÷ 3, times the days it is kept plus one. Its own partitions say once they hold three days.",
+      WATCHED,
+      HELM_SMALL,
+    ]);
+  });
+
+  test("ClickHouse's own partitions say what its disk settles at once they can", () => {
+    expect(
+      wordsOf(getCapacityPlanOf("disk-by-its-partitions")).measured[2],
+    ).toBe(
+      "ClickHouse's fullest disk settles at 70 GB, from what a day of telemetry takes on it and how long a day stays.",
+    );
+  });
+
+  test("what could not be read is said, or left out where it is only a count", () => {
+    expect(wordsOf(getCapacityPlanOf("nothing-read")).measured).toEqual([
       "Telemetry: the daily usage counts could not be read.",
       "What ClickHouse's disk settles at could not be told.",
-      "Installed with the Helm chart, at scale: small.",
+      HELM_SMALL,
+    ]);
+    expect(
+      wordsOf(measuring("fits", { monitors: null })).measured,
+    ).not.toContain(WATCHED);
+  });
+
+  test("days with no telemetry at all", () => {
+    const telemetry: JSONObject = (
+      getCapacityPlanOf("fits")["measured"] as JSONObject
+    )["telemetry"] as JSONObject;
+
+    expect(
+      wordsOf(
+        measuring("fits", {
+          telemetry: {
+            ...telemetry,
+            totalGb: 0,
+            perDayGb: 0,
+            busiestDayGb: 0,
+            retentionDays: null,
+          },
+        }),
+      ).measured.slice(0, 2),
+    ).toEqual([
+      "Telemetry: none was counted over the 30 days from 2026-11-06 to 2026-12-05.",
+      "ClickHouse's disk settles at about 17 GB by the sizing formula: the telemetry a day ÷ 3, times the days it is kept plus one. Its own partitions say once they hold three days.",
     ]);
   });
 });
 
-describe("the plan as the API writes it", () => {
-  test("reads back as it was", () => {
-    const plans: Array<CapacityPlan> = [
-      CapacityPlanUtil.plan(factsOf({ telemetry: telemetryAt(20) })),
-      CapacityPlanUtil.plan(
-        factsOf({
-          telemetry: telemetryAt(12),
-          install: {
-            kind: ServerInstallKind.Unknown,
-            helm: null,
-            compose: null,
-          },
-        }),
-      ),
-      CapacityPlanUtil.plan(
-        factsOf({
-          clickhouseDisks: [
-            diskSettlingAt({ host: "a", totalGb: 100, settlesGb: 90 }),
-          ],
-          install: composeInstall(MEDIUM_ON_COMPOSE),
-        }),
-      ),
-    ];
+describe("the plan as the server writes it", () => {
+  test("every name in it is one the page knows, and every one the page knows is in it", () => {
+    const names: Record<string, Set<string>> = {
+      reason: new Set<string>(),
+      fit: new Set<string>(),
+      change: new Set<string>(),
+      basis: new Set<string>(),
+    };
 
-    for (const plan of plans) {
-      expect(CapacityPlanUtil.parse(JSON.parse(JSON.stringify(plan)))).toEqual(
-        plan,
+    for (const server of CAPACITY_PLAN_SERVERS) {
+      const answer: JSONObject = getCapacityPlanOf(server);
+      const disk: JSONObject | null = answer["disk"] as JSONObject | null;
+
+      names["reason"]!.add(answer["reason"] as string);
+
+      for (const row of answer["fits"] as JSONArray) {
+        names["fit"]!.add(row["fit"] as string);
+      }
+
+      for (const change of answer["changes"] as JSONArray) {
+        names["change"]!.add(change["kind"] as string);
+      }
+
+      if (disk) {
+        names["basis"]!.add(disk["basis"] as string);
+      }
+    }
+
+    const sorted: (values: Iterable<string>) => Array<string> = (
+      values: Iterable<string>,
+    ): Array<string> => {
+      return Array.from(values).sort();
+    };
+
+    expect(sorted(names["reason"]!)).toEqual(
+      sorted(Object.values(CapacityPlanReason)),
+    );
+    expect(sorted(names["fit"]!)).toEqual(
+      sorted(Object.values(CapacityPlanFit)),
+    );
+    expect(sorted(names["change"]!)).toEqual(
+      sorted(Object.values(CapacityPlanChangeKind)),
+    );
+    expect(sorted(names["basis"]!)).toEqual(
+      sorted(Object.values(CapacityPlanSteadyStateBasis)),
+    );
+  });
+
+  test("is read as it stands, but for what the page has no use for", () => {
+    for (const server of CAPACITY_PLAN_SERVERS) {
+      const answer: JSONObject = getCapacityPlanOf(server);
+      const plan: CapacityPlan = parse(answer);
+      const install: JSONObject = answer["install"] as JSONObject;
+      const helm: JSONObject | null = install["helm"] as JSONObject | null;
+
+      expect(plan.install).toEqual({
+        kind: install["kind"],
+        helm: helm ? { scale: helm["scale"], profile: helm["profile"] } : null,
+      });
+      expect({
+        current: plan.current,
+        recommended: plan.recommended,
+        telemetryProfile: plan.telemetryProfile,
+        reason: plan.reason,
+        isPastLargest: plan.isPastLargest,
+        checkedAt: plan.checkedAt,
+        measured: plan.measured,
+        disk: plan.disk,
+      }).toEqual({
+        current: answer["current"],
+        recommended: answer["recommended"],
+        telemetryProfile: answer["telemetryProfile"],
+        reason: answer["reason"],
+        isPastLargest: answer["isPastLargest"],
+        checkedAt: answer["checkedAt"],
+        measured: answer["measured"],
+        disk: answer["disk"],
+      });
+      expect(
+        plan.fits.map((row: CapacityPlan["fits"][number]): JSONObject => {
+          return { resource: row.resource, fit: row.fit };
+        }),
+      ).toEqual(
+        (answer["fits"] as JSONArray).map((row: JSONObject): JSONObject => {
+          return { resource: row["resource"], fit: row["fit"] };
+        }),
+      );
+      expect(plan.changes).toHaveLength(
+        (answer["changes"] as JSONArray).length,
       );
     }
   });
 
   test("is null when it is not one, and drops a row or change it does not know", () => {
-    const plan: CapacityPlan = CapacityPlanUtil.plan(
-      factsOf({ telemetry: telemetryAt(20) }),
-    );
-    const written: Record<string, unknown> = JSON.parse(JSON.stringify(plan));
+    const answer: JSONObject = getCapacityPlanOf("fits");
 
-    expect(CapacityPlanUtil.parse(null)).toBeNull();
-    expect(CapacityPlanUtil.parse({})).toBeNull();
+    for (const other of [
+      null,
+      "plan",
+      [],
+      {},
+      { ...answer, measured: null },
+      { ...answer, install: null },
+      { ...answer, fits: null },
+    ]) {
+      expect(CapacityPlanUtil.parse(other)).toBeNull();
+    }
+
     expect(
       CapacityPlanUtil.parse({
-        ...written,
-        fits: [{ resource: "telemetry", fit: "great" }],
+        ...answer,
+        fits: [
+          { resource: "telemetry", fit: "great" },
+          { resource: "disk-of-the-moon", fit: "ok" },
+          "ok",
+        ],
         changes: [{ kind: "reinstall", code: "rm -rf /" }],
       }),
     ).toMatchObject({ fits: [], changes: [] });
   });
+
+  test("a telemetry or a disk that is not whole is not read", () => {
+    const answer: JSONObject = getCapacityPlanOf("fits");
+    const measured: JSONObject = answer["measured"] as JSONObject;
+    const telemetry: JSONObject = measured["telemetry"] as JSONObject;
+
+    for (const broken of [
+      { ...telemetry, startDay: "yesterday" },
+      { ...telemetry, endDay: null },
+      { ...telemetry, perDayGb: -1 },
+      { ...telemetry, busiestDayGb: "3" },
+      "3 GB",
+    ]) {
+      expect(
+        parse(measuring("fits", { telemetry: broken })).measured.telemetry,
+      ).toBeNull();
+    }
+
+    for (const broken of [
+      { ...(answer["disk"] as JSONObject), basis: "guess" },
+      { ...(answer["disk"] as JSONObject), steadyStateBytes: null },
+      "full",
+    ]) {
+      expect(parse({ ...answer, disk: broken }).disk).toBeNull();
+    }
+  });
+
+  // While OneUptime is updated, a server of 18.8 or before may answer the new page.
+  test("of a version before this one is still worded: it moved up for the telemetry alone", () => {
+    const answer: JSONObject = getCapacityPlanOf("past-its-tier");
+    const measured: JSONObject = { ...(answer["measured"] as JSONObject) };
+
+    delete measured["isTelemetryRefused"];
+
+    const older: JSONObject = {
+      ...answer,
+      measured: measured,
+      recommended: "medium",
+      reason: "telemetry",
+      fits: [{ resource: "telemetry", fit: "over" }],
+    };
+
+    expect(wordsOf(older).next).toBe(TO_MEDIUM_FOR_LIMITS);
+    expect(rowOf(older, "telemetry")).toEqual({
+      title: "Telemetry",
+      fitName: "Over",
+      sentence: MUCH_ON_SMALL,
+    });
+  });
 });
 
-describe("the days a plan reads", () => {
-  test("are the last 30 complete UTC days: today is still being sent", () => {
-    const window: { start: Date; end: Date } = getCapacityPlanWindow(NOW);
+describe("the scale profiles", () => {
+  test("are the server's, each with the telemetry a day it is the starting tier for", () => {
+    expect(Object.entries(SCALE_PROFILE_UP_TO_GB_PER_DAY)).toEqual(
+      SERVER_SCALE_PROFILES.map(
+        (profile: {
+          name: string;
+          telemetryUpToGbPerDay: number;
+        }): [string, number] => {
+          return [profile.name, profile.telemetryUpToGbPerDay];
+        },
+      ),
+    );
+  });
 
-    expect(window.end.toISOString()).toBe("2026-12-06T00:00:00.000Z");
-    expect(window.start.toISOString()).toBe("2026-11-06T00:00:00.000Z");
+  test("are read in any case, and nothing else is one", () => {
+    for (const [name, profile] of [
+      ["medium", ScaleProfileName.Medium],
+      [" Medium ", ScaleProfileName.Medium],
+      ["PETABYTE", ScaleProfileName.Petabyte],
+      ["auto", null],
+      ["", null],
+      [3, null],
+      [null, null],
+    ] as Array<[string | number | null, ScaleProfileName | null]>) {
+      expect(
+        parse({ ...getCapacityPlanOf("fits"), current: name }).current,
+      ).toBe(profile);
+    }
   });
 });
