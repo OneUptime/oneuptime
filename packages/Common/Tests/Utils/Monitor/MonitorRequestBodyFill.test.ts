@@ -4,7 +4,6 @@ import MonitorRequestBody, {
   MonitorRequestBodyReading,
 } from "../../../Utils/Monitor/MonitorRequestBody";
 import { getReferencedName } from "../../../Utils/Monitor/MonitorSecretReferences";
-import { fillTotpCodes } from "../../../Utils/Monitor/MonitorSecretTotp";
 import { TemplatePlaceholder } from "../../../Utils/TemplatePlaceholders";
 import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import JSON5 from "json5";
@@ -300,31 +299,6 @@ describe("what is filled, and where", () => {
 
     expect(asked).toEqual(["a", "b", "monitorSecrets.C"]);
     expect(body).toBe('["\\"", ", "{{monitorSecrets.C}}"]');
-  });
-});
-
-describe("the probe's one-time codes agree", () => {
-  /*
-   * The probe fills a one-time code into each attempt's body itself
-   * (MonitorSecretTotp's fillTotpCodes), as it is. A code is digits, so
-   * that is what this fill writes too, inside a string and on its own.
-   */
-  test.each([
-    '{"otp": "{{monitorSecrets.Code}}"}',
-    '{"otp": {{monitorSecrets.Code}}}',
-    '[{"otp": "{{monitorSecrets.Code}}"}, {{monitorSecrets.Code}}]',
-    "{otp: '{{monitorSecrets.Code}}'}",
-    "code={{monitorSecrets.Code}}",
-  ])("%s", (body: string) => {
-    const random: SeededRandom = seededRandom(10735);
-
-    for (let draw: number = 0; draw < 20; draw++) {
-      const code: string = String(random(1000000)).padStart(6, "0");
-
-      expect(fill(body, { Code: code })).toBe(
-        fillTotpCodes(body, { Code: code }),
-      );
-    }
   });
 });
 

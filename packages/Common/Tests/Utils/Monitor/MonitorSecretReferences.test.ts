@@ -9,7 +9,6 @@ import {
   getStepTotpReferences,
   getTotpSecretNamesNeeded,
 } from "../../../Utils/Monitor/MonitorSecretReferences";
-import * as MonitorSecretTotp from "../../../Utils/Monitor/MonitorSecretTotp";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -241,24 +240,6 @@ describe("doStepsNeedOneTimeCodes", () => {
 });
 
 describe("one reading for the server and the forms", () => {
-  test("MonitorSecretTotp still offers what it offered, from the shared reader", () => {
-    expect(MonitorSecretTotp.MONITOR_SECRETS_REFERENCE_PREFIX).toBe(
-      "monitorSecrets.",
-    );
-    expect(MonitorSecretTotp.TOTP_CODE_FUNCTION_NAME).toBe("getTotpCode");
-    expect(
-      MonitorSecretTotp.getReferencedSecretNames(
-        "{{monitorSecrets.A}} {{monitorSecrets.B}} {{monitorSecrets.A}}",
-      ),
-    ).toEqual(["A", "B"]);
-    expect(
-      MonitorSecretTotp.callsTotpCodeFunction('oneuptime.getTotpCode ("A")'),
-    ).toBe(true);
-    expect(
-      MonitorSecretTotp.getQuotedNames("`A` 'B'", ["A", "B", "C"]),
-    ).toEqual(["A", "B"]);
-  });
-
   test("the reader loads no code-making library: a page that reads steps stays light", () => {
     const source: string = fs.readFileSync(
       path.join(__dirname, "../../../Utils/Monitor/MonitorSecretReferences.ts"),

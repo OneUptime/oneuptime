@@ -3,7 +3,7 @@ import SloUtil, {
   MonitorTimelineSet,
   TimeSliResult,
 } from "../../../Utils/Slo/SloUtil";
-import TimeBeforeFirstCheck from "../../../Utils/Uptime/TimeBeforeFirstCheck";
+import TimeBeforeFirstCheck from "../../Helpers/TimeBeforeFirstCheck";
 import { UptimeWindow } from "../../../Utils/Uptime/UptimeUtil";
 import { MeasuredFrom } from "../../../Utils/Monitor/MonitorFirstCheck";
 import { Green, Red } from "../../../Types/BrandColors";

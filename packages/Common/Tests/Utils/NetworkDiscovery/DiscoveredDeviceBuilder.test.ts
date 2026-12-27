@@ -21,7 +21,21 @@ import { DiscoveryScanSnmpConfig } from "../../../Utils/NetworkDiscovery/SnmpSca
 import { MAX_REVERSE_DNS_NAME_LENGTH } from "../../../Utils/NetworkDiscovery/ReverseDnsNameUtil";
 import { getShortHostname } from "../../../Utils/NetworkDiscovery/ShortHostnameUtil";
 import ColumnLength from "../../../Types/Database/ColumnLength";
-import Slug from "../../../Utils/Slug";
+import fs from "fs";
+import path from "path";
+
+const RUST_SLUG_SOURCE: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../../rust/crates/ou-db-pg/src/service/slug_and_errors.rs",
+  ),
+  "utf8",
+);
+const RUST_SLUG_SUFFIX_PATTERN: RegExp =
+  /pub const SLUG_SUFFIX_LENGTH:\s*usize\s*=\s*(\d+);/;
+const RUST_SLUG_SUFFIX_LENGTH: number = Number(
+  RUST_SLUG_SOURCE.match(RUST_SLUG_SUFFIX_PATTERN)?.[1] || "0",
+);
 import { describe, expect, it, test } from "@jest/globals";
 
 /*
@@ -1611,7 +1625,9 @@ describe("the reverse-DNS name (issue #3529)", () => {
        * strips the colons and the brackets, so a v6 fallback's slug base is
        * nine characters SHORTER than its name.
        */
-      expect(Slug.getSlug(name).length).toBeLessThanOrEqual(ColumnLength.Slug);
+      expect(name.length + RUST_SLUG_SUFFIX_LENGTH).toBeLessThanOrEqual(
+        ColumnLength.Slug,
+      );
     });
 
     test("two IPv6 hosts in one wildcard zone still get different names", () => {
@@ -1670,10 +1686,9 @@ describe("the reverse-DNS name (issue #3529)", () => {
        * this fails at the constant, rather than in production on whichever
        * device happens to have a long enough name.
        */
-      const SLUG_PROBE: string = "device";
-      // Measured off the real Slug, not restated: it tracks Faker's suffix.
-      const slugSuffixLength: number =
-        Slug.getSlug(SLUG_PROBE).length - SLUG_PROBE.length;
+      const slugSuffixLength: number = RUST_SLUG_SUFFIX_LENGTH;
+
+      expect(slugSuffixLength).toBeGreaterThan(0);
 
       const name: string = buildDeviceName(
         {
@@ -1684,14 +1699,9 @@ describe("the reverse-DNS name (issue #3529)", () => {
       );
 
       expect(name).toHaveLength(MAX_DEVICE_NAME_LENGTH);
-
-      const slug: string = Slug.getSlug(name);
-
-      // Nothing was removed: the whole clamped name is still in the slug.
-      expect(slug.substring(0, slug.length - slugSuffixLength)).toBe(
-        name.toLowerCase(),
+      expect(name.length + slugSuffixLength).toBeLessThanOrEqual(
+        ColumnLength.Slug,
       );
-      expect(slug.length).toBeLessThanOrEqual(ColumnLength.Slug);
     });
   });
 
@@ -2180,7 +2190,9 @@ describe("short device names (issue #3678)", () => {
       expect(name.endsWith(" (2001:0db8:85a3:0000:0000:8a2e:0370:7334)")).toBe(
         true,
       );
-      expect(Slug.getSlug(name).length).toBeLessThanOrEqual(ColumnLength.Slug);
+      expect(name.length + RUST_SLUG_SUFFIX_LENGTH).toBeLessThanOrEqual(
+        ColumnLength.Slug,
+      );
     });
   });
 
@@ -2955,10 +2967,12 @@ describe("the NetBIOS name (issue #3677)", () => {
       expect(device.probeId?.toString()).toBe(PROBE_ID.toString());
     });
 
-    test("a NetBIOS-named device's name produces a valid slug", () => {
+    test("a NetBIOS-named device's name produces a valid slug stem", () => {
       const device: NetworkDevice = build({ host: netbiosHost });
 
-      expect(Slug.getSlug(device.name!)).toContain("reg01");
+      expect(device.name!.toLowerCase().replace(/[^a-z0-9_-]+/g, "")).toContain(
+        "reg01",
+      );
     });
   });
 

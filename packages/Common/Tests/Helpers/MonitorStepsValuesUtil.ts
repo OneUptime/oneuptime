@@ -7,7 +7,7 @@ import MonitorStep from "../../Types/Monitor/MonitorStep";
 import MonitorStepRollingTime from "../../Types/Monitor/MonitorStepRollingTime";
 import MonitorSteps from "../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../Types/Monitor/MonitorType";
-import MonitorRequestBody from "./MonitorRequestBody";
+import MonitorRequestBody from "../../Utils/Monitor/MonitorRequestBody";
 
 /*
  * A monitor's (or template's) steps written with a value its checks cannot

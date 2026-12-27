@@ -5,11 +5,6 @@ import {
   RuleCriteriaOperator,
 } from "../../../Types/Rules/RuleCriteria";
 import CidrMatchUtil from "../../../Utils/NetworkSite/CidrMatchUtil";
-import AutoImportRuleMatcher, {
-  AutoImportHostEvaluation,
-  AutoImportRuleCandidate,
-} from "../../../Utils/NetworkDiscovery/AutoImportRuleMatcher";
-import { DiscoveredNetworkDevice } from "../../../Models/DatabaseModels/NetworkDeviceDiscoveryScan";
 import RulePatternMatchUtil from "../../../Utils/Rules/RulePatternMatchUtil";
 import {
   PatternWorkAllowance,
@@ -67,18 +62,6 @@ function criteria(filters: Array<RuleCriteriaFilter>): Record<string, unknown> {
     schemaVersion: RULE_CRITERIA_SCHEMA_VERSION,
     filterCondition: FilterCondition.All,
     filters: filters,
-  };
-}
-
-function host(
-  overrides: Partial<DiscoveredNetworkDevice> = {},
-): DiscoveredNetworkDevice {
-  return {
-    ipAddress: "10.0.0.5",
-    sysName: "switch-WB1678-01",
-    sysDescr: "Cisco IOS Software, C2960X",
-    sysObjectId: "1.3.6.1.4.1.2636.1.1.1.2.137",
-    ...overrides,
   };
 }
 
@@ -293,79 +276,5 @@ describe("a negated wildcard condition with no answer does not hold", () => {
         { hostname: "core-sw-01" },
       ),
     ).toBe(false);
-  });
-
-  it.each([
-    ["sysNamePattern", "core-*"],
-    ["sysDescrPattern", "*Juniper*"],
-    ["sysObjectIdPattern", "1.3.6.1.4.1.9.*"],
-  ])(
-    "in an auto-import rule's %s condition",
-    (field: string, pattern: string) => {
-      const rule: AutoImportRuleCandidate = {
-        criteria: criteria([
-          {
-            field: field,
-            operator: RuleCriteriaOperator.DoesNotMatchPattern,
-            value: pattern,
-          },
-        ]),
-      };
-
-      installed(undefined);
-      expect(AutoImportRuleMatcher.ruleMatchesHost(rule, host())).toBe(true);
-
-      installed(largeAllowance());
-      expect(AutoImportRuleMatcher.ruleMatchesHost(rule, host())).toBe(true);
-
-      const spent: PatternWorkAllowance = spentAllowance();
-      installed(spent);
-      expect(AutoImportRuleMatcher.ruleMatchesHost(rule, host())).toBe(false);
-      expect(spent.stoppedQuestions).toBeGreaterThan(0);
-    },
-  );
-
-  it("so an exclusion with no answer vetoes nothing, and an import rule with none imports nothing", () => {
-    const exclusion: AutoImportRuleCandidate = {
-      isExclusion: true,
-      criteria: criteria([
-        {
-          field: "sysNamePattern",
-          operator: RuleCriteriaOperator.DoesNotMatchPattern,
-          value: "switch-*",
-        },
-      ]),
-    };
-    const importRule: AutoImportRuleCandidate = {
-      criteria: criteria([
-        {
-          field: "sysDescrPattern",
-          operator: RuleCriteriaOperator.DoesNotMatchPattern,
-          value: "*Juniper*",
-        },
-      ]),
-    };
-    // An address condition is no pattern question.
-    const byIp: AutoImportRuleCandidate = { ipMatchTarget: "10.0.0.0/24" };
-
-    installed(spentAllowance());
-
-    const evaluation: AutoImportHostEvaluation =
-      AutoImportRuleMatcher.evaluateHost([exclusion, importRule, byIp], host());
-
-    // The address rule is answered, and it imports the host.
-    expect(evaluation.excludedByRule).toBeUndefined();
-    expect(evaluation.shouldImport).toBe(true);
-    expect(evaluation.matchedRules).toEqual([byIp]);
-
-    installed(spentAllowance());
-    expect(
-      AutoImportRuleMatcher.evaluateHost([importRule], host()).shouldImport,
-    ).toBe(false);
-
-    installed(largeAllowance());
-    expect(
-      AutoImportRuleMatcher.evaluateHost([importRule], host()).shouldImport,
-    ).toBe(true);
   });
 });

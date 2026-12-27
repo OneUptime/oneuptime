@@ -7,7 +7,6 @@ import {
   REPORTS_ACTIVITY_WHILE_IN_USE_FIELD,
   SESSION_IDLE_TIMEOUT_CHOICES_IN_MINUTES,
 } from "../../../Types/UserSession/SessionLength";
-import { EVERY_FIVE_MINUTE } from "../../../Utils/CronTime";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -144,8 +143,6 @@ describe("the promise the margin keeps", () => {
   });
 
   test("a browser closed for good is recorded within the margin and one sweep of its timeout, not 30 days later", () => {
-    expect(EVERY_FIVE_MINUTE).toBe("*/5 * * * *");
-
     const lastActiveAt: Date = new Date("2026-11-15T09:07:00.000Z");
     const ranOutAt: Date = new Date(lastActiveAt.getTime() + 30 * MINUTE);
 

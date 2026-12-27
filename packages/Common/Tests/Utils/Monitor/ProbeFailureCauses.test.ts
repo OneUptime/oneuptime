@@ -16,9 +16,6 @@ import {
   writeProbeFailureCause,
   writeProbeSeconds,
 } from "../../../Utils/Monitor/ProbeFailureCauses";
-import ProbeNetworkFailureUtil, {
-  ProbeNetworkFailureKind,
-} from "../../../Utils/ProbeNetworkFailureUtil";
 import NtpMonitorUtil from "../../../Types/Monitor/NtpMonitor/NtpMonitorUtil";
 import {
   DASHBOARD_LANGUAGES,
@@ -145,60 +142,38 @@ const DETAIL: string = "connect EADDRNOTAVAIL 2001:db8::1:443 - Local (:::0)";
 const DESCRIBED_BY_HAND_IPV6: string =
   "This probe cannot send IPv6 traffic (ping6: connect: Network is unreachable), so 2001:db8::1 was never contacted. The probe has no usable IPv6 address or route; this says nothing about whether 2001:db8::1 is up. Monitor IPv6 destinations from a probe that has IPv6 connectivity.";
 
-// Every describe() sentence, as ProbeNetworkFailureUtil writes it.
+// Every probe-side failure sentence, written through the shared table.
 const DESCRIBED: Record<string, string> = {
-  [ProbeFailureCause.ProbeCouldNotOpenIPv6Connection]:
-    ProbeNetworkFailureUtil.describe({
+  [ProbeFailureCause.ProbeCouldNotOpenIPv6Connection]: writeProbeFailureCause(
+    ProbeFailureCause.ProbeCouldNotOpenIPv6Connection,
+    { host: "2001:db8::1", detail: DETAIL },
+  ),
+  [ProbeFailureCause.ProbeCannotSendIPv6]: writeProbeFailureCause(
+    ProbeFailureCause.ProbeCannotSendIPv6,
+    {
       host: "2001:db8::1",
-      failure: {
-        kind: ProbeNetworkFailureKind.NoSourceAddress,
-        isCertain: true,
-        isCauseAmbiguous: true,
-        detail: DETAIL,
-      },
-    }),
-  [ProbeFailureCause.ProbeCannotSendIPv6]: ProbeNetworkFailureUtil.describe({
-    host: "2001:db8::1",
-    failure: {
-      kind: ProbeNetworkFailureKind.AddressFamilyNotSupported,
-      isCertain: true,
       detail: "ping6: socket: Address family not supported by protocol",
     },
-  }),
-  [ProbeFailureCause.ProbeCouldNotReachOverIPv6]:
-    ProbeNetworkFailureUtil.describe({
-      host: "2001:db8::1",
-      failure: {
-        kind: ProbeNetworkFailureKind.NetworkUnreachable,
-        isCertain: false,
-        detail: "connect ENETUNREACH 2001:db8::1:443",
-      },
-    }),
-  [ProbeFailureCause.ProbeMayHaveNoRoute]: ProbeNetworkFailureUtil.describe({
-    host: "192.0.2.10",
-    failure: {
-      kind: ProbeNetworkFailureKind.NoRouteToHost,
-      isCertain: false,
-      detail: "ping: sendmsg: No route to host",
-    },
-  }),
-  [ProbeFailureCause.ProbeHasNoRoute]: ProbeNetworkFailureUtil.describe({
-    host: "192.0.2.10",
-    failure: {
-      kind: ProbeNetworkFailureKind.NetworkUnreachable,
-      isCertain: true,
-      detail: "ping: connect: Network is unreachable",
-    },
-  }),
-  [ProbeFailureCause.ProbeCouldNotSendTraffic]:
-    ProbeNetworkFailureUtil.describe({
+  ),
+  [ProbeFailureCause.ProbeCouldNotReachOverIPv6]: writeProbeFailureCause(
+    ProbeFailureCause.ProbeCouldNotReachOverIPv6,
+    { host: "2001:db8::1", detail: "connect ENETUNREACH 2001:db8::1:443" },
+  ),
+  [ProbeFailureCause.ProbeMayHaveNoRoute]: writeProbeFailureCause(
+    ProbeFailureCause.ProbeMayHaveNoRoute,
+    { host: "192.0.2.10", detail: "ping: sendmsg: No route to host" },
+  ),
+  [ProbeFailureCause.ProbeHasNoRoute]: writeProbeFailureCause(
+    ProbeFailureCause.ProbeHasNoRoute,
+    { host: "192.0.2.10", detail: "ping: connect: Network is unreachable" },
+  ),
+  [ProbeFailureCause.ProbeCouldNotSendTraffic]: writeProbeFailureCause(
+    ProbeFailureCause.ProbeCouldNotSendTraffic,
+    {
       host: "192.0.2.10",
-      failure: {
-        kind: ProbeNetworkFailureKind.NoSourceAddress,
-        isCertain: true,
-        detail: "ping: connect: Cannot assign requested address",
-      },
-    }),
+      detail: "ping: connect: Cannot assign requested address",
+    },
+  ),
 };
 
 // describe()'s sentences, word for word as it wrote them by hand.
@@ -310,13 +285,8 @@ const PING_STORED: ReadonlyArray<{ written: string; english: string }> = [
 const TRACEROUTE_STORED: ReadonlyArray<{ written: string; english: string }> = [
   {
     written: writeProbeFailureCause(ProbeFailureCause.TracerouteCouldNotRun, {
-      clause: ProbeNetworkFailureUtil.describeClause({
-        host: "2001:db8::7",
-        failure: {
-          kind: ProbeNetworkFailureKind.NoSourceAddress,
-          isCertain: true,
-          detail: "connect: Cannot assign requested address",
-        },
+      clause: writeProbeFailureCause(ProbeFailureCause.ClauseCannotSendIPv6, {
+        detail: "connect: Cannot assign requested address",
       }),
     }),
     english:
@@ -324,13 +294,9 @@ const TRACEROUTE_STORED: ReadonlyArray<{ written: string; english: string }> = [
   },
   {
     written: writeProbeFailureCause(ProbeFailureCause.TracerouteCouldNotRun, {
-      clause: ProbeNetworkFailureUtil.describeClause({
+      clause: writeProbeFailureCause(ProbeFailureCause.ClauseMayHaveNoRoute, {
         host: "192.0.2.1",
-        failure: {
-          kind: ProbeNetworkFailureKind.NoRouteToHost,
-          isCertain: false,
-          detail: "connect: No route to host",
-        },
+        detail: "connect: No route to host",
       }),
     }),
     english:
@@ -442,13 +408,9 @@ describe("the probe writes every cause from the table, byte for byte as it did b
   );
 
   test.each(Object.keys(DESCRIBED_BY_HAND))(
-    "ProbeNetworkFailureUtil.describe: %s",
+    "probe-side failure cause: %s",
     (cause: string) => {
       expect(DESCRIBED[cause]).toBe(DESCRIBED_BY_HAND[cause]);
-      // Every describe() sentence still opens as a probe-side cause.
-      expect(ProbeNetworkFailureUtil.isProbeSideCause(DESCRIBED[cause])).toBe(
-        true,
-      );
     },
   );
 
@@ -555,14 +517,13 @@ describe("a stored cause is read back only when it is exactly one of the table's
   test("a value that holds a fixed piece of its sentence is split where the probe put it", () => {
     // The OS's own words hold the "), so " that follows them.
     const detail: string = "odd (a), so (b) text";
-    const stored: string = ProbeNetworkFailureUtil.describe({
-      host: "192.0.2.10",
-      failure: {
-        kind: ProbeNetworkFailureKind.NoSourceAddress,
-        isCertain: true,
+    const stored: string = writeProbeFailureCause(
+      ProbeFailureCause.ProbeCouldNotSendTraffic,
+      {
+        host: "192.0.2.10",
         detail: detail,
       },
-    });
+    );
 
     expect(readProbeFailureCause(stored)?.values).toEqual({
       host: "192.0.2.10",

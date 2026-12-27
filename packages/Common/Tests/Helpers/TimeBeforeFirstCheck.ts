@@ -1,8 +1,10 @@
 import MonitorStatusTimeline from "../../Models/DatabaseModels/MonitorStatusTimeline";
 import OneUptimeDate from "../../Types/Date";
 import ObjectID from "../../Types/ObjectID";
-import MonitorFirstCheck, { MeasuredFrom } from "../Monitor/MonitorFirstCheck";
-import UptimeUtil from "./UptimeUtil";
+import MonitorFirstCheck, {
+  MeasuredFrom,
+} from "../../Utils/Monitor/MonitorFirstCheck";
+import UptimeUtil from "../../Utils/Uptime/UptimeUtil";
 
 /*
  * THE TIME BEFORE A MONITOR'S FIRST CHECK, IN ITS ROWS (issue #9031).

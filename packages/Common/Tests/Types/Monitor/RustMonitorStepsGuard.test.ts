@@ -19,8 +19,8 @@ import Port from "../../../Types/Port";
 import RollingTime from "../../../Types/RollingTime/RollingTime";
 import RollingTimeUtil from "../../../Types/RollingTime/RollingTimeUtil";
 import MetricConditionNames from "../../../Utils/Monitor/MetricConditionNames";
-import MonitorStepsValuesUtil from "../../../Utils/Monitor/MonitorStepsValuesUtil";
-import SyntheticMonitorStepsUtil from "../../../Utils/Monitor/SyntheticMonitorStepsUtil";
+import MonitorStepsValuesUtil from "../../Helpers/MonitorStepsValuesUtil";
+import SyntheticMonitorStepsUtil from "../../Helpers/SyntheticMonitorStepsUtil";
 import {
   JSONArray,
   JSONObject,

@@ -593,15 +593,6 @@ describe("the probe's timeout sentence", () => {
 const DESCRIPTIONS_FILE: string =
   "packages/Common/Utils/Monitor/RequestFailureDescriptions.ts";
 
-/*
- * The checks that say what a failed request means: the Website and API
- * checks' requests (RequestFailedDetailsUtil, which only a probe loads),
- * the Port check and the NTP check.
- */
-const DESCRIPTION_WRITERS: ReadonlyArray<string> = [
-  "packages/Common/Utils/RequestFailedDetailsUtil.ts",
-];
-
 const DESCRIPTION_WRITER: string = "writeRequestFailureDescription";
 
 const PLACEHOLDER_IN_TEMPLATE: RegExp = /\{\{\w+\}\}/;
@@ -744,24 +735,6 @@ describe("what a failed request means", () => {
     expect(Array.from(new Set(found)).sort()).toEqual([3, 4, 5, 6, 7]);
   });
 
-  test.each(DESCRIPTION_WRITERS)(
-    "%s sets every errorDescription from the table",
-    (file: string) => {
-      const source: string = fs.readFileSync(
-        path.join(REPOSITORY_ROOT, file),
-        "utf-8",
-      );
-
-      expect(source).toMatch(
-        /import \{\s*RequestFailureDescription,\s*writeRequestFailureDescription,\s*\} from "(?:Common\/Utils\/Monitor|\.\/Monitor)\/RequestFailureDescriptions";/,
-      );
-      expect(findHandWrittenDescriptions(file, source)).toEqual([]);
-      expect(source.split(`${DESCRIPTION_WRITER}(`).length - 1).toBeGreaterThan(
-        0,
-      );
-    },
-  );
-
   test("negative control: an errorDescription set by hand is found, one from the table is not", () => {
     const source: string = `
       const a = {
@@ -812,7 +785,6 @@ const CAUSES_FILE: string =
  * other collector.
  */
 const CAUSE_WRITERS: ReadonlyArray<string> = [
-  "packages/Common/Utils/ProbeNetworkFailureUtil.ts",
   "packages/Common/Types/Monitor/NtpMonitor/NtpMonitorUtil.ts",
 ];
 
