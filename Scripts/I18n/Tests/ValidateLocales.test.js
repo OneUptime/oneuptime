@@ -345,7 +345,8 @@ describe("validateStringPair mistranslation guards", () => {
         locale: "fa",
         key: "k",
         englishValue: "OneUptime API guide",
-        localeValue: "راهنمای API \u0648\u0627\u0646\u200C\u0622\u067E\u062A\u0627\u06CC\u0645",
+        localeValue:
+          "راهنمای API \u0648\u0627\u0646\u200C\u0622\u067E\u062A\u0627\u06CC\u0645",
       })[0].category,
       "brand-transliterated",
     );
@@ -649,12 +650,70 @@ describe("validateDocsTranslations", () => {
       const joined = res.errors.join("\n");
       assert.ok(joined.includes("Docs fr: missing 1 translated page"));
       assert.ok(joined.includes("Docs es: 1 orphaned page"));
-      assert.ok(joined.includes("invalid/translated callout marker(s): [!HINWEIS]"));
+      assert.ok(
+        joined.includes("invalid/translated callout marker(s): [!HINWEIS]"),
+      );
       assert.ok(joined.includes("code fence languages drifted"));
       assert.ok(joined.includes("{{PLACEHOLDER}} mismatch"));
       assert.ok(joined.includes("internal /docs/... links drifted"));
       assert.ok(joined.includes("unexpected cyrillic script in de prose"));
-      assert.ok(joined.includes("Docs it/monitor/website.md: untranslated English copy"));
+      assert.ok(
+        joined.includes(
+          "Docs it/monitor/website.md: untranslated English copy",
+        ),
+      );
+    });
+  });
+
+  test("catches a line whose translations keep what its English line said before, in every language", () => {
+    withTempDir((tmp) => {
+      const { docsRoot, enMd } = createCleanDocsFixture(tmp);
+      writeText(
+        path.join(docsRoot, "Content/en/monitor/website.md"),
+        enMd.replace("at least two probe regions", "at least 5 probe regions"),
+      );
+      const res = validateDocsTranslations(tmp, {
+        knownUntranslated: new Set(),
+      });
+      assert.deepEqual(
+        res.errors,
+        DOCS_TRANSLATED_LOCALES.map((lang) => {
+          return `Docs ${lang}/monitor/website.md: other facts than the English page (look in the code which is true, then correct the other): line 6 leaves out 5`;
+        }),
+      );
+    });
+  });
+
+  test("names the first eight of a page's lines with other facts, and counts the rest", () => {
+    withTempDir((tmp) => {
+      const { docsRoot, enMd } = createCleanDocsFixture(tmp);
+      const added = (text) => {
+        return `\n${Array.from({ length: 10 }, (_, index) => {
+          return `- ${text} ${index}`;
+        }).join("\n")}`;
+      };
+      writeText(
+        path.join(docsRoot, "Content/en/monitor/website.md"),
+        enMd + added("Port 8080 of server"),
+      );
+      for (const lang of DOCS_TRANSLATED_LOCALES) {
+        const file = path.join(docsRoot, `Content/${lang}/monitor/website.md`);
+        const port = lang === "nl" ? "9090" : "8080";
+        writeText(
+          file,
+          fs.readFileSync(file, "utf8") + added(`${lang} Port ${port} Server`),
+        );
+      }
+      const res = validateDocsTranslations(tmp, {
+        knownUntranslated: new Set(),
+      });
+      assert.equal(res.errors.length, 1);
+      assert.ok(res.errors[0].startsWith("Docs nl/monitor/website.md: "));
+      assert.equal(
+        res.errors[0].match(/leaves out 8080, says 9090/g).length,
+        8,
+      );
+      assert.ok(res.errors[0].endsWith(" ... (+2)"));
     });
   });
 
@@ -667,7 +726,9 @@ describe("validateDocsTranslations", () => {
       });
       assert.ok(
         res.errors.some((e) => {
-          return e.includes("Docs ratchet: 'monitor/website.md' is now translated");
+          return e.includes(
+            "Docs ratchet: 'monitor/website.md' is now translated",
+          );
         }),
       );
     });
@@ -773,10 +834,16 @@ describe("validateDocsTranslations", () => {
         knownUntranslated: new Set(),
       });
       const joined = res.errors.join("\n");
-      assert.ok(joined.includes("Docs Nav.ts titles missing from Docs/Locales/en.json"));
-      assert.ok(joined.includes("Docs Nav.ts lists pages missing from Content/en"));
+      assert.ok(
+        joined.includes("Docs Nav.ts titles missing from Docs/Locales/en.json"),
+      );
+      assert.ok(
+        joined.includes("Docs Nav.ts lists pages missing from Content/en"),
+      );
       assert.ok(joined.includes("Docs Views reference undefined locale keys"));
-      assert.ok(joined.includes("Docs nl/monitor/website.md: partially untranslated"));
+      assert.ok(
+        joined.includes("Docs nl/monitor/website.md: partially untranslated"),
+      );
       assert.ok(joined.includes("unknown container(s): bogus"));
       assert.ok(joined.includes("unclosed ::: container"));
       assert.ok(joined.includes("screen: images drifted"));
@@ -985,7 +1052,7 @@ describe("validateDocsTranslations", () => {
 });
 
 describe("validateApiReferenceTranslations", () => {
-  test("catches undefined keys, HTML tags drawn escaped with <%=, and bare < or & in raw <%-" , () => {
+  test("catches undefined keys, HTML tags drawn escaped with <%=, and bare < or & in raw <%-", () => {
     withTempDir((tmp) => {
       const apiRoot = path.join(tmp, "packages/App/FeatureSet/APIReference");
       const baseLocale = {
@@ -1046,7 +1113,9 @@ describe("validateApiReferenceTranslations", () => {
 
   test("holdsOnlyMarkup and resolveTemplateKeyPatterns work on dynamic concatenation keys", () => {
     assert.equal(
-      holdsOnlyMarkup('Use <code>cmd</code> &amp; <a href="https://x.io">link</a>.'),
+      holdsOnlyMarkup(
+        'Use <code>cmd</code> &amp; <a href="https://x.io">link</a>.',
+      ),
       true,
     );
     assert.equal(holdsOnlyMarkup("Replace <name> here"), false);
@@ -1061,10 +1130,7 @@ describe("validateApiReferenceTranslations", () => {
           "pages.masterAdminApis.title",
         ],
       ),
-      [
-        "pages.masterAdminApis.logsDesc",
-        "pages.masterAdminApis.doctorDesc",
-      ],
+      ["pages.masterAdminApis.logsDesc", "pages.masterAdminApis.doctorDesc"],
     );
   });
 });
