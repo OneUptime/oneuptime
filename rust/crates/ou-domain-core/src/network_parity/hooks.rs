@@ -87,13 +87,11 @@ fn has_monitor_method(row: &PgRow) -> bool {
     is_monitor_backed(row.get("monitoringMethod").and_then(Value::as_str))
 }
 
-/// Whether an update writes one of `columns`, a list that it adds to or takes from included.
+/// Whether an update writes one of `columns`.
 pub(super) fn writes(update_by: &UpdateBy, columns: &[&str]) -> bool {
-    let lists = update_by.list_changes.as_ref();
-    columns.iter().any(|column| {
-        update_by.data.contains_key(*column)
-            || lists.is_some_and(|lists| lists.contains_key(*column))
-    })
+    columns
+        .iter()
+        .any(|column| update_by.data.contains_key(*column))
 }
 
 /// Has the devices of an update polled as soon as it is saved.

@@ -573,12 +573,8 @@ impl ModelHooks for WorkspaceUserGroupHooks {
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         // A group whose schedules changed takes their people: due now.
-        let update_by = &on_update.update_by;
-        let schedules_changed = update_by.data.contains_key("onCallDutyPolicySchedules")
-            || update_by
-                .list_changes
-                .as_ref()
-                .is_some_and(|changes| changes.contains_key("onCallDutyPolicySchedules"));
+        let data = &on_update.update_by.data;
+        let schedules_changed = data.contains_key("onCallDutyPolicySchedules");
         if !schedules_changed || updated_ids.is_empty() {
             return Ok(());
         }

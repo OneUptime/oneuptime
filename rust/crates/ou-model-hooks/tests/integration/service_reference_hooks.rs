@@ -142,12 +142,17 @@ async fn create_check(
 }
 
 /// What the hooks of `table_name` say to `update_by`, before it is written.
+/// Entry-by-entry list changes are expanded by `PgService::update_by` before hooks run, so
+/// those updates go through the service itself.
 async fn update_check(
     service: &PgService,
     table_name: &str,
     update_by: UpdateBy,
 ) -> Result<Result<(), DbError>, HookError> {
     let table = table(table_name)?;
+    if update_by.list_changes.is_some() {
+        return Ok(service.update_by(table, update_by).await.map(|_| ()));
+    }
     let hooks = service.hooks().get(table_name).ok_or(table_name)?.clone();
     let ctx = HookContext { service, table };
     Ok(hooks.on_before_update(ctx, update_by).await.map(|_| ()))

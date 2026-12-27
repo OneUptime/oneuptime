@@ -4,7 +4,7 @@
 //! (`MonitorService.validateDependencyConfiguration`).
 
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const PARENTS: &str = "dependsOnMonitors";
 
@@ -36,8 +36,11 @@ pub fn monitor_depends_on_sql(monitor: &str, on: &str) -> String {
     )
 }
 
-/// The monitors an update writes the parents of, by the parents it leaves them with.
-pub(super) struct NewParents(BTreeMap<BTreeSet<String>, BTreeSet<String>>);
+/// The parents an update writes, and the monitors it gives new ones.
+pub(super) struct NewParents {
+    parents: BTreeSet<String>,
+    monitors: BTreeSet<String>,
+}
 
 impl NewParents {
     /// What `update_by` makes of its monitors' parents; the update is held to them. A monitor
@@ -46,61 +49,52 @@ impl NewParents {
         ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<Self, DbError> {
-        let written = update_by.data.get(PARENTS).map(ids_of);
-        let changes = update_by.list_changes.as_ref();
-        let entries = changes.and_then(|changes| changes.get(PARENTS)).cloned();
-        let mut monitors: BTreeMap<_, BTreeSet<String>> = BTreeMap::new();
-        if written.as_ref().is_none_or(BTreeSet::is_empty) && entries.is_none() {
-            return Ok(Self(monitors));
-        }
-        for row in rows_of_update(ctx, update_by, &[], &[PARENTS]).await? {
-            let held = row.get(PARENTS).map(ids_of).unwrap_or_default();
-            let mut parents = written.clone().unwrap_or_else(|| held.clone());
-            if let Some(entries) = &entries {
-                parents.extend(entries.add.iter().map(ToString::to_string));
-                let removed: Vec<String> = entries.remove.iter().map(ToString::to_string).collect();
-                parents.retain(|parent| !removed.contains(parent));
+        let parents = update_by.data.get(PARENTS).map(ids_of).unwrap_or_default();
+        let mut monitors = BTreeSet::new();
+        if !parents.is_empty() {
+            for row in rows_of_update(ctx, update_by, &[], &[PARENTS]).await? {
+                let held = row.get(PARENTS).map(ids_of).unwrap_or_default();
+                let only_loses = parents.is_subset(&held) && parents.len() < held.len();
+                if !only_loses {
+                    monitors.extend(row_text(&row, "_id").map(normalize));
+                }
             }
-            if parents.is_subset(&held) && parents.len() < held.len() {
-                continue;
-            }
-            let monitor = row_text(&row, "_id").map(normalize);
-            monitors.entry(parents).or_default().extend(monitor);
         }
-        Ok(Self(monitors))
+        Ok(Self { parents, monitors })
     }
 
     /// Refuses a monitor that would be its own parent.
     pub(super) fn check_not_itself(&self) -> Result<(), DbError> {
-        for (parents, monitors) in &self.0 {
-            if !parents.is_disjoint(monitors) {
-                return Err(refusal(ITSELF_MESSAGE));
-            }
+        if self.parents.is_disjoint(&self.monitors) {
+            Ok(())
+        } else {
+            Err(refusal(ITSELF_MESSAGE))
         }
-        Ok(())
     }
 
     /// Refuses a circle: walks up from the parents, one read a level, and may not meet a monitor
     /// of the update. A level that was not read whole is refused, as it could hide one.
     pub(super) async fn check_no_circle(&self, service: &PgService) -> Result<(), DbError> {
-        for (parents, monitors) in &self.0 {
-            let mut seen = parents.clone();
-            let mut level = parents.clone();
-            for _ in 0..MAX_LEVELS {
-                if level.is_empty() {
-                    break;
-                }
-                if !level.is_disjoint(monitors) {
-                    return Err(refusal(CIRCLE_MESSAGE));
-                }
-                level = parents_of(service, &level).await?;
-                level.retain(|parent| seen.insert(parent.clone()));
-            }
-            if !level.is_empty() {
-                return Err(refusal(TOO_DEEP_MESSAGE));
-            }
+        if self.monitors.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let mut seen = self.parents.clone();
+        let mut level = self.parents.clone();
+        for _ in 0..MAX_LEVELS {
+            if level.is_empty() {
+                return Ok(());
+            }
+            if !level.is_disjoint(&self.monitors) {
+                return Err(refusal(CIRCLE_MESSAGE));
+            }
+            level = parents_of(service, &level).await?;
+            level.retain(|parent| seen.insert(parent.clone()));
+        }
+        if level.is_empty() {
+            Ok(())
+        } else {
+            Err(refusal(TOO_DEEP_MESSAGE))
+        }
     }
 }
 

@@ -367,15 +367,13 @@ fn and_more(listed: MarkdownText, others: usize) -> MarkdownText {
 }
 
 impl Column {
-    /// Whether `update` writes the column, entries added to its list and taken out of it included.
+    /// Whether `update` writes the column.
     pub(crate) fn is_written_by(&self, update: &UpdateBy) -> bool {
         let record = match self.kind {
             Kind::Record(record) => record,
             _ => self.name,
         };
-        update.data.contains_key(self.name)
-            || update.data.contains_key(record)
-            || (update.list_changes.as_ref()).is_some_and(|lists| lists.contains_key(self.name))
+        update.data.contains_key(self.name) || update.data.contains_key(record)
     }
 
     /// Adds to `select` what is read of the column.

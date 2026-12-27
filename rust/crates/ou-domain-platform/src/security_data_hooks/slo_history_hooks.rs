@@ -249,17 +249,10 @@ impl SloHistoryHooks {
         update_by: &UpdateBy,
     ) -> [(Vec<(String, String)>, bool); 2] {
         let before = ids(was.get("monitors"));
-        let mut asked = match update_by.data.get("monitors") {
+        let asked = match update_by.data.get("monitors") {
             Some(list) => ids(Some(list)),
             None => before.clone(),
         };
-        let lists = update_by.list_changes.as_ref();
-        if let Some(change) = lists.and_then(|lists| lists.get("monitors")) {
-            asked.extend(change.add.iter().map(Uuid::to_string));
-            for id in &change.remove {
-                asked.remove(&id.to_string());
-            }
-        }
         let names: HashMap<String, &str> = [was, is]
             .into_iter()
             .filter_map(|row| row.get("monitors")?.as_array())

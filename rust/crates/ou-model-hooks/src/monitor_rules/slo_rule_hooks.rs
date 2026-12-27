@@ -419,7 +419,7 @@ impl ModelHooks for SloMonitorRuleHooks {
             .await?;
         if changes_matches {
             for rule in &rules {
-                check(&after(rule, &update_by, MATCHED_BY.labels))?;
+                check(&after(rule, &update_by))?;
             }
         }
         Ok(OnUpdate::with_carry_forward(

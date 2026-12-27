@@ -624,24 +624,11 @@ fn named(
     read_consistent(data, &relation_keys(table, relation), title)
 }
 
-/// The ids an update adds to the list `column` entry by entry.
-fn added_to(update_by: &UpdateBy, column: &str) -> Vec<String> {
-    update_by
-        .list_changes
-        .as_ref()
-        .and_then(|changes| changes.get(column))
-        .map(|change| change.add.iter().map(ToString::to_string).collect())
-        .unwrap_or_default()
-}
-
-/// The ids a list names in `data`, with those `added` to it.
-fn list_ids(data: &PgRow, column: &str, added: &[String]) -> Vec<String> {
-    let mut ids = data
-        .get(column)
+/// The ids a list names in `data`.
+fn list_ids(data: &PgRow, column: &str) -> Vec<String> {
+    data.get(column)
         .map(resolve_reference_ids)
-        .unwrap_or_default();
-    ids.extend(added.iter().cloned());
-    ids
+        .unwrap_or_default()
 }
 
 /// OneUptime's own props for a lookup, with no table's hooks, as Node's plain lookups make it.
@@ -984,14 +971,13 @@ impl Scoped {
         &self,
         table: &PgTableDescriptor,
         data: &PgRow,
-        added: &(dyn Fn(&str) -> Vec<String> + Sync),
         held: &HashMap<&'static str, HashSet<String>>,
     ) -> Result<Vec<ProjectScopedReference>, DbError> {
         let mut references = Vec::new();
         for (column, model) in self.all_lists(table) {
             let target = target_of(table, column)?;
             let held = held.get(column);
-            let ids = list_ids(data, column, &added(column));
+            let ids = list_ids(data, column);
             references.extend(
                 ids.into_iter()
                     .filter(|id| !held.is_some_and(|held| held.contains(&normalize(id))))
@@ -1008,13 +994,7 @@ impl Scoped {
     ) -> Result<(), DbError> {
         let project = create_project(create_by);
         let mut references = self.relation_references(ctx.table, &create_by.data)?;
-        let none = |_: &str| Vec::new();
-        references.extend(self.list_references(
-            ctx.table,
-            &create_by.data,
-            &none,
-            &HashMap::new(),
-        )?);
+        references.extend(self.list_references(ctx.table, &create_by.data, &HashMap::new())?);
         validate_references_belong_to_project(
             ctx.service,
             project.as_deref(),
@@ -1039,23 +1019,10 @@ impl Scoped {
             .all_lists(ctx.table)
             .into_iter()
             .map(|(column, _)| column)
-            .filter(|column| {
-                !list_ids(&update_by.data, column, &added_to(update_by, column)).is_empty()
-            })
+            .filter(|column| !list_ids(&update_by.data, column).is_empty())
             .collect();
-        let slo_values: Vec<Value> = self
-            .slos
-            .map(|slos| {
-                let added = added_to(update_by, slos).into_iter().map(Value::String);
-                update_by
-                    .data
-                    .get(slos)
-                    .cloned()
-                    .into_iter()
-                    .chain(added)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let slos = self.slos.and_then(|slos| update_by.data.get(slos));
+        let slo_values: Vec<Value> = slos.cloned().into_iter().collect();
         let names_slos = !slo_ids(&slo_values).is_empty();
         if relations.is_empty() && lists.is_empty() && !names_slos {
             return Ok(());
@@ -1067,14 +1034,13 @@ impl Scoped {
             rows_of_update(ctx, update_by, &[], &lists).await?
         };
         let projects = held_to.map_or_else(|| distinct_projects(&rows), |project| vec![project]);
-        let added = |column: &str| added_to(update_by, column);
         for project in &projects {
             if names_slos {
                 check_slos(ctx.service, Some(project), self.subject, &slo_values).await?;
             }
             let held = held_ids(&rows, project, &lists);
             let mut references = relations.clone();
-            references.extend(self.list_references(ctx.table, &update_by.data, &added, &held)?);
+            references.extend(self.list_references(ctx.table, &update_by.data, &held)?);
             if references.is_empty() {
                 continue;
             }
