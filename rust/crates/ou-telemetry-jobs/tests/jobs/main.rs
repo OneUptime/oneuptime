@@ -12,6 +12,7 @@ mod exception_source_billing;
 mod measurement_backfill;
 mod merge_back_splits;
 mod message_queue_discovery;
+mod profile_billing;
 mod registry;
 mod rum_erasure;
 mod rum_finalize;

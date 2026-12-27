@@ -154,7 +154,7 @@ pub(super) async fn handle_get_list(
     }
 
     if hydrate_profile_stacks {
-        hydrate_profile_sample_rows(&state.client, caller.tenant_id.as_deref(), &mut rows).await;
+        hydrate_profile_sample_rows(&state.client, caller.tenant_id.as_deref(), &mut rows).await?;
         if !added_profile_cols.is_empty() {
             for row in &mut rows {
                 if let Some(obj) = row.as_object_mut() {
@@ -502,7 +502,7 @@ pub(super) async fn handle_get_item(
             caller.tenant_id.as_deref(),
             std::slice::from_mut(&mut item),
         )
-        .await;
+        .await?;
         if !added_profile_cols.is_empty() {
             if let Some(obj) = item.as_object_mut() {
                 for &col in &added_profile_cols {

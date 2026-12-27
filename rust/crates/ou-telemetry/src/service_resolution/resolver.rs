@@ -1,5 +1,7 @@
 use super::*;
 use crate::stored_stacks::StoredStacks;
+use crate::ttl_cache::SystemClock;
+use crate::wal_writer::WalBatchWriter;
 
 /// Files each resource's telemetry under its entity, finding or making its service and the
 /// resources it names, with retention overrides and fenced maintenance.
@@ -26,7 +28,7 @@ pub struct TelemetryServiceResolver {
     /// The deploys and rollouts the resources it resolves tell of.
     pub(crate) change_detector: ChangeDetector,
     /// The call stacks of profiles that are stored.
-    pub(crate) stored_stacks: StoredStacks,
+    pub(crate) stored_stacks: Arc<StoredStacks>,
 }
 
 impl std::fmt::Debug for TelemetryServiceResolver {
@@ -101,7 +103,7 @@ impl TelemetryServiceResolver {
             dashboard_url: DashboardUrl::default(),
             config_versions: None,
             maintenance_fences: LocalCacheBackend::new(MAINTENANCE_FENCE_MAX_ENTRIES),
-            stored_stacks: StoredStacks::default(),
+            stored_stacks: Arc::new(StoredStacks::new(Arc::new(SystemClock))),
         }
     }
 
@@ -124,6 +126,12 @@ impl TelemetryServiceResolver {
     pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
         self.dashboard_url = dashboard_url;
         self
+    }
+
+    /// Hears from `wal_writer` which call stacks of profiles ClickHouse took of what it drains:
+    /// the samples of those go without their frames.
+    pub fn hear_of_stacks_from(&self, wal_writer: &WalBatchWriter) {
+        wal_writer.add_flush_observer(self.stored_stacks.clone());
     }
 
     /// Where the dashboard is.

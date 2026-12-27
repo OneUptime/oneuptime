@@ -322,6 +322,7 @@ As versões anteriores à 18.8.0 rodam em Node.js e não olham onde as versões 
 - **As execuções de runbooks em andamento** não são retomadas por ninguém, e cada uma termina como falha quando passa o tempo das etapas dela. Deixe-as terminar antes de voltar, ou execute esses runbooks de novo à mão. **Runbooks → Execuções** as lista.
 - **A telemetria que o ClickHouse ainda não tinha aceitado** fica, com o Docker Compose, no volume `telemetry-wal`, que a versão anterior não lê. Volte enquanto o ClickHouse responde: o app então grava em segundos o que está guardando. O que ainda estiver no volume é gravado quando você atualizar de novo.
 - **Webhooks que agentes de IA registraram para eventos**, e o que você escolheu em **Autonomia conquistada**, não são conhecidos pela versão anterior. Registre-os e escolha de novo lá, se precisar deles. Eles voltam quando você atualizar outra vez.
+- **Os perfis que chegaram desde a atualização** mostram poucas das suas funções em uma versão anterior à 18.4.0, que não sabe que o OneUptime guarda uma pilha de chamadas uma única vez, e não com cada perfil. Um monitor de perfis encontra lá uma **Participação da função (em %)** pequena demais até que sua janela contenha só perfis mais novos. Os outros voltam a ficar completos quando você atualizar outra vez.
 
 #### O backup feito antes de uma atualização
 

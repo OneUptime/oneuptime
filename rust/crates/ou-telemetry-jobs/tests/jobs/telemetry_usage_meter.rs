@@ -56,6 +56,7 @@ const TELEMETRY_TABLES: &[&str] = &[
     "SecurityEventItemV1",
     "ProfileItemV3",
     "ProfileSampleItemV3",
+    "ProfileStackV1",
     "RumSessionV1",
 ];
 
@@ -957,6 +958,118 @@ async fn every_product_is_billed_as_when_rows_came_with_the_keys_of_their_attrib
     Ok(())
 }
 
+/// A sample of a profile may be stored without the frames of its call stack, which
+/// `ProfileStackV1` then holds once for all of them (#12728). It is billed as it was sent: two
+/// projects that sent the same pay the same, whether their samples have their frames or not, for
+/// each service and for each time that it keeps them.
+async fn a_sample_is_billed_as_it_was_sent_wherever_its_frames_are(
+    ch: &ClickHouseClient,
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let arrived = at(2098, 1, 1, 10, 0)?;
+    let written = |time: DateTime<Utc>| time.format("%Y-%m-%d %H:%M:%S").to_string();
+    let cart: &[&str] = &["cart@shop.js:10", "main@shop.js:1"];
+    let pay: &[&str] = &[
+        "größe@bezahlen.js:7",
+        "",
+        "cart@shop.js:10",
+        "main@shop.js:1",
+    ];
+    // Its hash may be another stack's, so its samples always keep their frames.
+    let joined: &[&str] = &["operator|@shop.cpp:3"];
+    let none: &[&str] = &[];
+    let [shop, bank] = [Uuid::new_v4(), Uuid::new_v4()];
+    // By whom, for how many days, how often, and with which frames.
+    let sent = [
+        (shop, 14, 3, cart),
+        (shop, 30, 2, cart),
+        (shop, 30, 5, pay),
+        (shop, 14, 1, joined),
+        (bank, 30, 4, pay),
+        (bank, 30, 2, none),
+    ];
+    let mut projects = Vec::new();
+    for with_frames in [true, false] {
+        let project = seed_project(&pool, 30).await?;
+        let mut samples = Vec::new();
+        for (sender, kept_days, times, frames) in sent {
+            let keeps_frames = with_frames || frames == joined;
+            // Some of the day before and of the day after, whose usage is another day's.
+            for minute in (0..times).chain([-60, 24 * 60]) {
+                samples.push(json!({
+                    "projectId": project, "primaryEntityId": sender,
+                    "primaryEntityType": "OpenTelemetry", "profileId": "cpu", "value": 1,
+                    "time": ch_time(at(2026, 10, 22, 0, 0)?, minute),
+                    "createdAt": written(arrived),
+                    "retentionDate": written(arrived + Duration::days(kept_days)),
+                    "stacktrace": if keeps_frames { frames } else { none },
+                    "stacktraceHash": frames.join("|"), "frameTypes": vec!["js"; frames.len()],
+                }));
+            }
+        }
+        insert(ch, "ProfileSampleItemV3", &samples).await?;
+        // Two servers have stored them. Another project's stack of the same hash is another one.
+        let stack = |project: Uuid, hash_of: &[&str], frames: &[&str]| {
+            json!({
+                "projectId": project, "stacktraceHash": hash_of.join("|"), "stacktrace": frames,
+                "retentionDate": RETENTION_DATE,
+            })
+        };
+        for _ in 0..2 {
+            let stacks = [
+                stack(project, cart, cart),
+                stack(project, pay, pay),
+                stack(Uuid::new_v4(), cart, &["another@place.js:1"; 9]),
+            ];
+            insert(ch, "ProfileStackV1", &stacks).await?;
+        }
+        projects.push(project);
+    }
+
+    let staging = UsageStaging {
+        pool: &pool,
+        clickhouse: ch,
+    };
+    let mut billed = Vec::new();
+    let mut held = Vec::new();
+    for project in projects {
+        let that_day = on_day("time", day(2026, 10, 22)?);
+        let of = |sender| {
+            format!("projectId = '{project}' AND primaryEntityId = '{sender}' AND {that_day}")
+        };
+        held.push([
+            gb(bytes_of(ch, "ProfileSampleItemV3", &of(shop)).await?),
+            gb(bytes_of(ch, "ProfileSampleItemV3", &of(bank)).await?),
+        ]);
+        staging
+            .stage_unstaged_days(
+                project,
+                UsageProduct::Profiles,
+                None,
+                UsageCost::Billed,
+                now()?,
+            )
+            .await?;
+        let rows = usage_rows(&pool, project).await?;
+        let mut usage = Vec::new();
+        for sender in [shop, bank] {
+            let row = the_row(&rows, "Profiles", "Oct 22, 2026", sender)?;
+            usage.push((row.gb, row.cost, row.retention));
+        }
+        billed.push(usage);
+    }
+    assert!(
+        held[1][0] < held[0][0] && held[1][1] < held[0][1],
+        "{held:?}"
+    );
+    for (row, held) in billed[0].iter().zip(held[0]) {
+        assert_close(row.0, held, "with its frames");
+        assert!(row.1 > 0.0, "{row:?}");
+    }
+    assert_eq!(billed[0], billed[1]);
+    Ok(())
+}
+
 /// The catch-up, billing, the run's turns and the billing cutoff,
 /// each over a PostgreSQL of its own and one ClickHouse.
 #[tokio::test]
@@ -968,6 +1081,7 @@ async fn staging_catches_up_bills_at_each_price_and_takes_turns() -> TestResult 
     a_run_skips_while_another_holds_its_lock_and_stops_at_its_deadline(&ch).await?;
     a_project_without_exceptions_has_none_and_a_day_before_the_cutoff_is_not_staged(&ch).await?;
     every_product_is_billed_as_when_rows_came_with_the_keys_of_their_attributes(&ch).await?;
+    a_sample_is_billed_as_it_was_sent_wherever_its_frames_are(&ch).await?;
     Ok(())
 }
 

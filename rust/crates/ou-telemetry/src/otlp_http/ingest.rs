@@ -1376,7 +1376,8 @@ impl OtlpIngestService {
         let mut stats = IngestResultStats::default();
         let whole = profiles_bytes(req, self.wal_writer.max_disk_bytes())?;
         let mut rows = RequestRows::new(self, project_id, now, whole);
-        let mut stacks = self.service_resolver.stored_stacks.of_request();
+        let stored_stacks = &self.service_resolver.stored_stacks;
+        let mut stacks = stored_stacks.of_request();
 
         for rp in &req.resource_profiles {
             let (ctx, resolved) = self
@@ -1408,12 +1409,16 @@ impl OtlpIngestService {
                     meter.record_row(metered, None, &p_row);
                     stats.accepted_rows += 1;
                     rows.add(TABLE_PROFILE_V3, &p_row)?;
-                    for sample in s_rows {
+                    let samples_until = retention_date(ctx.now, ctx.retention_days);
+                    for mut sample in s_rows {
                         rows.next_record().await;
+                        // Measured as it was sent: so it is billed, wherever its frames are.
                         meter.record_row(metered, None, &sample);
+                        if stored_stacks.have_frames_of(&sample, samples_until) {
+                            sample.stacktrace.clear();
+                        }
                         rows.add(TABLE_PROFILE_SAMPLE_V3, &sample)?;
                     }
-                    let samples_until = retention_date(ctx.now, ctx.retention_days);
                     for stack in st_rows {
                         if let Some(stack) = stacks.row(stack, samples_until) {
                             rows.add(TABLE_PROFILE_STACK_V1, &stack)?;

@@ -322,6 +322,7 @@ De releases vóór 18.8.0 draaien op Node.js en kijken niet waar de releases sin
 - **Runbookuitvoeringen die nog bezig zijn** worden door niemand overgenomen, en elk ervan eindigt als mislukt zodra de tijd voor zijn stappen voorbij is. Laat ze eindigen voordat u teruggaat, of voer die runbooks met de hand opnieuw uit. **Runbooks → Uitvoeringen** toont ze.
 - **Telemetrie die ClickHouse nog niet had aangenomen** blijft met Docker Compose in het volume `telemetry-wal`, dat de oudere versie niet leest. Ga terug terwijl ClickHouse antwoordt: de app schrijft dan binnen enkele seconden weg wat hij vasthoudt. Wat nog in het volume staat, wordt geschreven wanneer u opnieuw upgradet.
 - **Webhooks die AI-agents voor gebeurtenissen hebben geregistreerd**, en wat u onder **Verdiende autonomie** hebt gekozen, kent de oudere release niet. Registreer en kies ze daar opnieuw als u ze nodig hebt. Ze zijn terug wanneer u weer bijwerkt.
+- **Profielen die sinds de upgrade zijn binnengekomen**, tonen in een release vóór 18.4.0 maar weinig van hun functies: die weet niet dat OneUptime een aanroepstack één keer opslaat en niet met elk profiel. Een profielen-monitor vindt daar een te klein **Functieaandeel (in %)** totdat het venster alleen nieuwere profielen bevat. De andere zijn weer compleet wanneer u weer bijwerkt.
 
 #### De back-up vóór een upgrade
 

@@ -322,6 +322,7 @@ The releases before 18.8.0 run on Node.js, and do not look where the releases si
 - **Runbook runs that are under way** are taken up by nobody, and each ends as failed once the time of its steps is over. Let them end before you go back, or run those runbooks again by hand. **Runbooks → Executions** lists them.
 - **Telemetry that ClickHouse had not taken yet** stays, with Docker Compose, in the `telemetry-wal` volume, which the older release does not read. Go back while ClickHouse answers: the app then writes what it holds within seconds. What is still in the volume is written once you upgrade again.
 - **Webhooks that AI agents registered for events**, and what you chose under **Earned Autonomy**, are not known to the older release. Register and choose them again there if you need them. They are back when you update again.
+- **Profiles that arrived since the upgrade** show few of their functions in a release before 18.4.0, which does not know that OneUptime stores a call stack once and not with every profile. A Profiles monitor there finds too small a **Function Share (in %)** until its window holds only newer profiles. The others are complete again when you update again.
 
 #### The backup taken before an upgrade
 

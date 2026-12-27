@@ -920,7 +920,7 @@ pub(super) async fn profiles_get_pprof(
         .client
         .query_statement_json_values(&sample_stmt, &QuerySettings::interactive())
         .await?;
-    hydrate_profile_sample_rows(&st.client, Some(&req.project_id), &mut sample_rows).await;
+    hydrate_profile_sample_rows(&st.client, Some(&req.project_id), &mut sample_rows).await?;
 
     let samples: Vec<PprofSample> = sample_rows
         .into_iter()

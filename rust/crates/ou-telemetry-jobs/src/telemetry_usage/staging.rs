@@ -590,6 +590,37 @@ impl UsageStaging<'_> {
         self.read_groups(&statement).await
     }
 
+    /// What [`Self::group_usage`] misses of profile samples: the frames of those that came
+    /// without them, as `ProfileStackV1` has their stack. A sample is billed as it was sent, so
+    /// each counts for as many bytes as with its frames (`ProfileSampleService`'s
+    /// `groupTelemetryUsageByService`).
+    async fn group_frames_stored_apart(
+        &self,
+        project_id: Uuid,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<ScannedGroup>, StagingError> {
+        let database = self.clickhouse.database();
+        let without_frames = |select: &str| {
+            let table = PROFILE_SAMPLE_TABLE;
+            let mut read = window_read(database, select, table, project_id, start, end);
+            read.push_sql(" AND empty(stacktrace)");
+            read
+        };
+        let mut statement = Statement::from_sql(
+            "SELECT primaryEntityId, primaryEntityType, keptInDays, 0 AS rowCount, sum(samples * frameBytes) AS estimatedBytes FROM (",
+        );
+        statement.append(&without_frames(&format!("SELECT primaryEntityId, primaryEntityType, {KEPT_IN_DAYS_SQL} AS keptInDays, stacktraceHash, count() AS samples")));
+        statement.push_sql(" GROUP BY primaryEntityId, primaryEntityType, keptInDays, stacktraceHash) AS sampled GLOBAL INNER JOIN (SELECT stacktraceHash, any(byteSize(stacktrace)) - byteSize(emptyArrayString()) AS frameBytes FROM ");
+        statement.push_identifier(database);
+        statement.push_sql(".ProfileStackV1 WHERE projectId = ");
+        statement.push_param(ChParamType::String, project_id.to_string());
+        statement.push_sql(" AND stacktraceHash GLOBAL IN (");
+        statement.append(&without_frames("SELECT stacktraceHash"));
+        statement.push_sql(" GROUP BY stacktraceHash) GROUP BY stacktraceHash) AS stored USING (stacktraceHash) GROUP BY primaryEntityId, primaryEntityType, keptInDays");
+        self.read_groups(&statement).await
+    }
+
     /// Session replay's scan: the newest finalized header of each session
     /// that started in the window, its recorded `payloadBytes`, never the
     /// chunks (`groupSessionReplayUsageByEntity`).
@@ -757,6 +788,10 @@ impl UsageStaging<'_> {
                     profile_sample_row_bytes,
                     false,
                 );
+                let frames = self
+                    .group_frames_stored_apart(project_id, start, end)
+                    .await?;
+                add(frames, 0.0, false);
             }
         }
 

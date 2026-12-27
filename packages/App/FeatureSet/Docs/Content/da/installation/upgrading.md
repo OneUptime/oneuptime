@@ -322,6 +322,7 @@ Udgivelserne før 18.8.0 kører på Node.js og kigger ikke dér, hvor udgivelser
 - **Runbook-kørsler, der er i gang**, overtages af ingen, og hver af dem ender som mislykket, når tiden for dens trin er gået. Lad dem slutte, før du går tilbage, eller kør de runbooks igen i hånden. **Runbooks → Udførelser** viser dem.
 - **Telemetri, som ClickHouse endnu ikke havde taget imod**, bliver med Docker Compose i volumen `telemetry-wal`, som den ældre udgivelse ikke læser. Gå tilbage, mens ClickHouse svarer: så skriver appen det, den holder på, inden for få sekunder. Det, der stadig er i volumen, skrives, når du opgraderer igen.
 - **Webhooks, som AI-agenter har registreret for hændelser**, og det, du har valgt under **Optjent autonomi**, kender den ældre udgivelse ikke. Registrer og vælg dem igen der, hvis du har brug for dem. De er tilbage, når du opdaterer igen.
+- **Profiler, der er kommet siden opgraderingen**, viser kun få af deres funktioner i en udgivelse før 18.4.0, som ikke ved, at OneUptime gemmer en kaldstak én gang og ikke med hver profil. En profilmonitor finder der en for lille **Funktionsandel (i %)**, indtil dens vindue kun rummer nyere profiler. De andre er hele igen, når du opdaterer igen.
 
 #### Den backup, der tages før en opgradering
 
