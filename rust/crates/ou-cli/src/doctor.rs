@@ -1,14 +1,12 @@
-//! What `oneuptime doctor` says of the server's own health
-//! (`packages/CLI/Utils/ServerHealth.ts`, #12810), and the doctors of an
-//! installation it runs (`packages/CLI/Utils/InstallationDoctor.ts`,
-//! `Scripts/Install/OneDoctor.js`, #12819):
+//! What `oneuptime doctor` says of the server's own health (#12810), and the
+//! doctors of an installation it runs (#12819):
 //!
 //! - `--compose [folder]`: `npm run doctor`'s checks as the installation in
 //!   that folder has them, its own `Scripts/Install/Doctor.js`, run with
 //!   Node.js in the folder, so the doctor is always the one of the release
 //!   installed there. Its output, JSON and exit code are npm run doctor's.
-//! - `--kubernetes`: ou-ops' port of `KubernetesDoctor.js`, with kubectl
-//!   found on the CLI's PATH.
+//! - `--kubernetes`: ou-ops' doctor of a Helm release, with kubectl found on
+//!   the CLI's PATH.
 //!
 //! A run refused here, for an option of the other target or a folder with
 //! no OneUptime in it, ends as theirs do: its finding, or with `--json` the

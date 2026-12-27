@@ -5441,6 +5441,9 @@ exec_failure_words() {
   printf '%s' "${why:-kubectl exec gave no output}"
 }
 
+# What OneUptime Health says needs attention, asked from inside the app pod. A
+# check the server can make itself goes there, not into this script:
+# oneuptime doctor --kubernetes prints what OneUptime Health finds too (#13105).
 check_server_findings() {
   section "OneUptime's own checks"
   local pod

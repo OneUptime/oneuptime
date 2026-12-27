@@ -1,27 +1,19 @@
 /*
- * The question every doctor asks the app from inside its own container or
- * pod, and how it reads the answer (#12808, #12819): `npm run doctor` runs
- * it with `docker compose exec -T app node -e <script>` (DoctorInContainers.js),
- * `oneuptime doctor --kubernetes` with `kubectl exec <app pod> -- node -e
- * <script>` (KubernetesDoctor.js).
+ * How `npm run doctor` reads what the app answers from inside its own
+ * container, and what it asks one of a Node.js release, which has no
+ * `oneuptime` command: DoctorInContainers.js runs the script with `docker
+ * compose exec -T app node -e <script>` (#12808).
  *
  * The script is DoctorInAppContainer.js, as it is written: it asks the app
  * at 127.0.0.1, on the port it serves on, with the key the container runs
  * with, and prints one line - the mark, then JSON. The key never leaves
- * the container or pod: the command line holds the script, never the key,
- * and the script prints the answer, never the key. Common's ClusterKeyGuard
- * holds that file as one of the installation's own tools that present the
- * key.
- *
- * The CLI's bundle (packages/CLI/esbuild.config.js) has no file beside it
- * to read: it holds the script's text, as ONEUPTIME_APP_DOCTOR_SCRIPT, which
- * the bundle defines and plain Node.js does not.
+ * the container: the command line holds the script, never the key, and the
+ * script prints the answer, never the key. Common's ClusterKeyGuard holds
+ * that file as one of the installation's own tools that present the key.
  *
  * CommonJS with no dependencies, and no syntax newer than Node.js 12, as
  * the other install scripts.
  */
-
-/* global ONEUPTIME_APP_DOCTOR_SCRIPT */
 
 const fs = require("fs");
 const path = require("path");
@@ -31,12 +23,8 @@ const APP_ANSWER_MARK = "oneuptime-doctor-answer:";
 
 const APP_DOCTOR_SCRIPT_FILE = path.join(__dirname, "DoctorInAppContainer.js");
 
-// The script's text: the bundle's own copy, else the file's, read when the app is asked.
+// The script's text, read when the app is asked.
 const appDoctorScript = () => {
-  if (typeof ONEUPTIME_APP_DOCTOR_SCRIPT === "string") {
-    return ONEUPTIME_APP_DOCTOR_SCRIPT;
-  }
-
   return fs.readFileSync(APP_DOCTOR_SCRIPT_FILE, "utf8");
 };
 
