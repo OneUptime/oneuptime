@@ -2577,4 +2577,27 @@ mod tests {
             assert_eq!(said, (None, None));
         }
     }
+
+    #[test]
+    fn attribute_name_maps_extended_x509_oids_and_preserves_unknown() {
+        for (oid, expected) in [
+            ("2.5.4.12", "title"),
+            ("2.5.4.13", "description"),
+            ("2.5.4.15", "businessCategory"),
+            ("2.5.4.17", "postalCode"),
+            ("2.5.4.42", "GN"),
+            ("2.5.4.43", "initials"),
+            ("2.5.4.46", "dnQualifier"),
+            ("2.5.4.97", "organizationIdentifier"),
+            ("1.2.840.113549.1.9.1", "emailAddress"),
+            ("0.9.2342.19200300.100.1.1", "UID"),
+            ("0.9.2342.19200300.100.1.25", "DC"),
+            ("1.3.6.1.4.1.311.60.2.1.1", "jurisdictionL"),
+            ("1.3.6.1.4.1.311.60.2.1.2", "jurisdictionST"),
+            ("1.3.6.1.4.1.311.60.2.1.3", "jurisdictionC"),
+            ("1.2.3.4.5", "1.2.3.4.5"),
+        ] {
+            assert_eq!(attribute_name(oid), expected, "{oid}");
+        }
+    }
 }

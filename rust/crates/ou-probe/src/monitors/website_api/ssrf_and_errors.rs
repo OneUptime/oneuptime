@@ -1389,3 +1389,74 @@ pub(super) fn answered_badly(error_code: &str, words: &str, raw: String) -> Atte
         refusal: None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy_tunnel::open_tunnel;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn is_private_only_ssrf_block_distinguishes_private_forbidden_and_allowlisted_ips() {
+        let strict = SsrfPolicy::default();
+        assert!(is_private_only_ssrf_block(
+            &strict,
+            "app.example.com",
+            &[IpAddr::from([10, 0, 0, 5])]
+        ));
+        assert!(is_private_only_ssrf_block(
+            &strict,
+            "app.example.com",
+            &[
+                IpAddr::from([93, 184, 216, 34]),
+                IpAddr::from([10, 0, 0, 5])
+            ]
+        ));
+        assert!(!is_private_only_ssrf_block(
+            &strict,
+            "app.example.com",
+            &[IpAddr::from([10, 0, 0, 5]), IpAddr::from([127, 0, 0, 1])]
+        ));
+        assert!(!is_private_only_ssrf_block(
+            &strict,
+            "app.example.com",
+            &[IpAddr::from([93, 184, 216, 34])]
+        ));
+
+        let allow_private = SsrfPolicy {
+            allow_private_networks: true,
+            ..SsrfPolicy::default()
+        };
+        assert!(!is_private_only_ssrf_block(
+            &allow_private,
+            "app.example.com",
+            &[IpAddr::from([10, 0, 0, 5])]
+        ));
+    }
+
+    #[tokio::test]
+    async fn classify_tunnel_error_maps_tls_failure_to_tls_handshake_phase(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.write_all(b"not-a-tls-server-hello\r\n").await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        let proxy_url = Url::parse(&format!("https://127.0.0.1:{port}"))?;
+        let err = open_tunnel(&proxy_url, "example.com:443", &[])
+            .await
+            .err()
+            .ok_or("expected TLS tunnel failure")?;
+        assert!(matches!(err.kind(), TunnelErrorKind::TlsFailed));
+
+        let classified = classify_tunnel_error(&err, "example.com:443");
+        assert_eq!(classified.phase, RequestFailedPhase::TlsHandshake);
+        assert_eq!(classified.error_code.as_deref(), Some("TLS_ERROR"));
+        assert!(!classified.is_timeout);
+        Ok(())
+    }
+}

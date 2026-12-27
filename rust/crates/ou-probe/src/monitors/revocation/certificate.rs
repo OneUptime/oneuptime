@@ -351,3 +351,52 @@ fn add_url(urls: &mut Vec<String>, candidate: &str) {
         urls.push(url.to_string());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::openssl;
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::CertificateDer;
+
+    #[test]
+    fn is_signed_by_verifies_rsassa_pss_certificates_via_tls_algorithms(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let dir = tempfile::tempdir()?;
+        let key_path = dir.path().join("pss.key");
+        let cert_path = dir.path().join("pss.crt");
+        let key_str = key_path.to_str().ok_or("non-utf8 key path")?;
+        let cert_str = cert_path.to_str().ok_or("non-utf8 cert path")?;
+        openssl(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-sha256",
+            "-sigopt",
+            "rsa_padding_mode:pss",
+            "-sigopt",
+            "rsa_pss_saltlen:digest",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=pss-fallback-test",
+            "-keyout",
+            key_str,
+            "-out",
+            cert_str,
+        ])?;
+
+        let der = CertificateDer::from_pem_file(&cert_path)?.to_vec();
+        let mut parsed = CertificateInfo::parse(&der)?;
+        assert!(parsed.is_signed_by(&parsed.public_key));
+
+        // Flip a signature bit and confirm the fallback rejects it.
+        if let Some(first) = parsed.signed.signature.first_mut() {
+            *first ^= 0xff;
+        }
+        assert!(!parsed.is_signed_by(&parsed.public_key));
+        Ok(())
+    }
+}

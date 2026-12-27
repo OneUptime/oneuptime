@@ -233,3 +233,16 @@ impl<'a> TableReads<'a> {
 fn out_of_time() -> NotRead {
     NotRead::Lost("SNMP table walk exceeded its time budget before this table was read".to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_of_time_returns_lost_budget_reason() {
+        assert!(matches!(
+            out_of_time(),
+            NotRead::Lost(msg) if msg.contains("exceeded its time budget")
+        ));
+    }
+}

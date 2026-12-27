@@ -386,3 +386,16 @@ pub(super) async fn query_whois_with_referrals_with_resolver(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timed_out_marks_failure_as_retryable_timeout() {
+        let failure = timed_out("WHOIS read timed out");
+        assert_eq!(failure.message, "WHOIS read timed out");
+        assert!(failure.is_timeout);
+        assert!(failure.is_retryable);
+    }
+}

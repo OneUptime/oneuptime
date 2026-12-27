@@ -349,4 +349,126 @@ mod tests {
         let ok = resolve_pinned_addresses("10.20.30.40", 5986).await;
         assert_eq!(ok.ok(), Some(vec![IpAddr::from([10, 20, 30, 40])]));
     }
+
+    #[test]
+    fn map_pinned_error_covers_every_pinned_http_error_variant() {
+        let cert_with_fp = crate::pinned_tls::PresentedCertificate {
+            fingerprint256: "AA:BB".to_string(),
+            subject: "CN=host.local".to_string(),
+            issuer: "CN=ca.local".to_string(),
+            valid_from: None,
+            valid_to: None,
+            subject_alt_name: None,
+            is_self_signed: false,
+            verification_error: Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE".to_string()),
+        };
+        let empty_cert = crate::pinned_tls::PresentedCertificate {
+            fingerprint256: String::new(),
+            ..cert_with_fp.clone()
+        };
+
+        assert!(matches!(
+            map_pinned_error(
+                "srv",
+                PinnedHttpError::CertificateRejected(CertRejection::Untrusted {
+                    cert: Box::new(cert_with_fp.clone()),
+                    reason: "untrusted".to_string(),
+                })
+            ),
+            HostTransportError::CertificateUntrusted { message, .. } if message.contains("AA:BB")
+        ));
+        assert!(matches!(
+            map_pinned_error(
+                "srv",
+                PinnedHttpError::CertificateRejected(CertRejection::Untrusted {
+                    cert: Box::new(empty_cert),
+                    reason: "missing".to_string(),
+                })
+            ),
+            HostTransportError::CertificateUntrusted { message, .. } if message.contains("no certificate")
+        ));
+        assert!(matches!(
+            map_pinned_error(
+                "srv",
+                PinnedHttpError::CertificateRejected(CertRejection::Changed {
+                    cert: Box::new(cert_with_fp),
+                    expected_fingerprints: vec!["CC:DD".to_string()],
+                })
+            ),
+            HostTransportError::CertificateChanged { message, .. } if message.contains("CC:DD")
+        ));
+        assert!(matches!(
+            map_pinned_error(
+                "srv",
+                PinnedHttpError::ConnectionRefused {
+                    host: "srv".to_string(),
+                    port: 5986,
+                    detail: "refused".to_string(),
+                }
+            ),
+            HostTransportError::Unreachable { code, .. } if code == "ECONNREFUSED"
+        ));
+        assert!(matches!(
+            map_pinned_error(
+                "srv",
+                PinnedHttpError::ConnectTimedOut {
+                    host: "srv".to_string(),
+                    port: 5986,
+                    timeout: Duration::from_secs(5),
+                }
+            ),
+            HostTransportError::Timeout(msg) if msg.contains("5 seconds")
+        ));
+        assert!(matches!(
+            map_pinned_error(
+                "srv",
+                PinnedHttpError::RequestTimedOut {
+                    host: "srv".to_string(),
+                    port: 5986,
+                    path: "/wsman".to_string(),
+                    timeout: Duration::from_millis(250),
+                }
+            ),
+            HostTransportError::Timeout(msg) if msg.contains("250ms")
+        ));
+        assert!(matches!(
+            map_pinned_error(
+                "srv",
+                PinnedHttpError::ConnectionFailed {
+                    code: "EHOSTUNREACH",
+                    host: "srv".to_string(),
+                    port: 5986,
+                    detail: "no route".to_string(),
+                }
+            ),
+            HostTransportError::Unreachable { code, .. } if code == "EHOSTUNREACH"
+        ));
+        assert!(matches!(
+            map_pinned_error(
+                "srv",
+                PinnedHttpError::TlsFailed {
+                    host: "srv".to_string(),
+                    port: 5986,
+                    detail: "bad record mac".to_string(),
+                }
+            ),
+            HostTransportError::ProtocolError(msg) if msg.contains("bad record mac")
+        ));
+        assert!(matches!(
+            map_pinned_error("srv", PinnedHttpError::InvalidRequest("bad url".to_string())),
+            HostTransportError::ProtocolError(msg) if msg == "bad url"
+        ));
+        assert!(matches!(
+            map_pinned_error(
+                "srv",
+                PinnedHttpError::ResponseTooLarge {
+                    host: "srv".to_string(),
+                    port: 5986,
+                    path: "/wsman".to_string(),
+                    max_bytes: 1024,
+                }
+            ),
+            HostTransportError::ProtocolError(msg) if msg.contains("1024 bytes")
+        ));
+    }
 }

@@ -310,3 +310,89 @@ fn is_authorized_signature(
     }
     by_issuer
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monitors::revocation::certificate::PublicKey;
+    use crate::monitors::revocation::test_pki::TestPki;
+    use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_ASN1_SIGNING};
+
+    fn signed_versioned_ocsp(
+        key_pair: &EcdsaKeyPair,
+        version: u8,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+        // ecdsa-with-SHA256 (1.2.840.10045.4.3.2)
+        const ECDSA_SHA256_OID: [u8; 10] =
+            [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+        // id-pkix-ocsp-basic (1.3.6.1.5.5.7.48.1.1)
+        const OCSP_BASIC_OID: [u8; 11] = [
+            0x06, 0x09, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x01,
+        ];
+
+        let version_field = der::encode(0xa0, &der::encode(tag::INTEGER, &[version]));
+        let responder_id = der::encode(0xa1, &der::encode_sequence(&[]));
+        let produced_at = der::encode(tag::GENERALIZED_TIME, b"20260101000000Z");
+        let empty_responses = der::encode_sequence(&[]);
+        let tbs = der::encode_sequence(&[
+            &version_field,
+            &responder_id,
+            &produced_at,
+            &empty_responses,
+        ]);
+
+        let sig = key_pair
+            .sign(&SystemRandom::new(), &tbs)
+            .map_err(|_| "ecdsa sign failed")?;
+        let mut sig_bits = Vec::with_capacity(1 + sig.as_ref().len());
+        sig_bits.push(0);
+        sig_bits.extend_from_slice(sig.as_ref());
+        let alg_id = der::encode_sequence(&[&ECDSA_SHA256_OID]);
+        let basic =
+            der::encode_sequence(&[&tbs, &alg_id, &der::encode(tag::BIT_STRING, &sig_bits)]);
+        let response_bytes = der::encode(
+            0xa0,
+            &der::encode_sequence(&[&OCSP_BASIC_OID, &der::encode(tag::OCTET_STRING, &basic)]),
+        );
+        Ok(der::encode_sequence(&[
+            &der::encode(tag::ENUMERATED, &[0]),
+            &response_bytes,
+        ]))
+    }
+
+    #[test]
+    fn read_response_accepts_explicit_v1_and_rejects_v2(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let pki = TestPki::new("127.0.0.1:1")?;
+        let cert = CertificateInfo::parse(&pki.certificate("good")?)?;
+        let pkcs8 =
+            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
+                .map_err(|_| "ecdsa keygen failed")?;
+        let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
+            .map_err(|_| "ecdsa pkcs8 load failed")?;
+        let issuer = Issuer {
+            key: PublicKey::for_test(
+                oid::EC_PUBLIC_KEY,
+                Some("1.2.840.10045.3.1.7"),
+                key_pair.public_key().as_ref().to_vec(),
+            ),
+            fingerprint: "test-fp".to_string(),
+        };
+
+        let v1_bytes = signed_versioned_ocsp(&key_pair, 0)?;
+        let v1 = verify_response(&v1_bytes, &cert, &issuer, Utc::now());
+        assert!(matches!(
+            v1,
+            RevocationAnswer::NoAnswer(ref msg) if msg.contains("does not mention")
+        ));
+
+        let v2_bytes = signed_versioned_ocsp(&key_pair, 1)?;
+        let v2 = verify_response(&v2_bytes, &cert, &issuer, Utc::now());
+        assert!(matches!(
+            v2,
+            RevocationAnswer::NoAnswer(ref msg) if msg.contains("OCSP version 2")
+        ));
+        Ok(())
+    }
+}

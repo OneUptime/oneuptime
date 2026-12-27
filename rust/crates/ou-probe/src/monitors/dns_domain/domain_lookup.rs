@@ -1494,3 +1494,30 @@ pub(super) async fn resolve_whois_server_with_resolver(
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn query_whois_raw_reports_write_timeout() -> Result<(), Box<dyn std::error::Error>> {
+        // Bind a listening socket that accepts without reading, and send a payload larger than
+        // typical loopback socket buffers with a very short timeout so write_all times out.
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let _accept = tokio::spawn(async move {
+            let accepted = listener.accept().await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            drop(accepted);
+        });
+        let big_question = "a".repeat(8 * 1024 * 1024);
+        let err = query_whois_raw(&big_question, &[addr], Duration::from_millis(50))
+            .await
+            .err()
+            .ok_or("expected WHOIS write timeout")?;
+        assert!(err.is_timeout);
+        assert!(err.is_retryable);
+        Ok(())
+    }
+}

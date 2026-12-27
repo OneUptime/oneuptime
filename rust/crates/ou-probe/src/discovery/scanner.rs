@@ -965,3 +965,24 @@ pub(super) async fn report_discovery_failure(
         tracing::error!(scan_id, error = %err, "failed to upload discovery scan failure report");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mark_ping_broken_records_first_reason_once_and_truncates() {
+        let record = SweepRecord::default();
+        assert!(record.is_ping_available());
+        let long_reason = "x".repeat(SNMP_ERROR_EXCERPT_LEN + 40);
+        record.mark_ping_broken(&long_reason);
+        assert!(!record.is_ping_available());
+        let recorded = record.ping_failure_reason.lock().clone();
+        assert_eq!(recorded.len(), SNMP_ERROR_EXCERPT_LEN + 3);
+        assert!(recorded.ends_with('…'), "{recorded}");
+
+        // Subsequent failures do not overwrite the initial root cause.
+        record.mark_ping_broken("second reason");
+        assert!(!record.ping_failure_reason.lock().contains("second reason"));
+    }
+}

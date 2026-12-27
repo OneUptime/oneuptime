@@ -5599,4 +5599,56 @@ mod tests {
         server.abort();
         Ok(())
     }
+
+    #[tokio::test]
+    async fn device_reachability_refusal_path_trace_refusal_and_missing_ping_binary() -> TestResult
+    {
+        let (reach, ping_resp) = device_reachability_refused("target forbidden".to_string());
+        assert!(!reach.is_online);
+        assert_eq!(reach.packet_loss_percent, Some(100.0));
+        assert_eq!(reach.failure_cause.as_deref(), Some("target forbidden"));
+        assert_eq!(
+            ping_resp.and_then(|p| p.failure_cause).as_deref(),
+            Some("target forbidden")
+        );
+
+        let trace = path_trace_refused("169.254.169.254", "metadata blocked".to_string());
+        assert_eq!(
+            trace
+                .trace_route
+                .as_ref()
+                .and_then(|t| t.failure_message.as_deref()),
+            Some("metadata blocked")
+        );
+
+        let exec = executor()?
+            .with_ssrf_policy(SsrfPolicy {
+                allow_private_networks: true,
+                ..SsrfPolicy::default()
+            })
+            .with_ping_program(PingProgram::in_dir(
+                &PathBuf::from("/nonexistent-oneuptime-ping-dir"),
+                Duration::from_secs(1),
+            ));
+        let (missing_reach, missing_ping) = exec
+            .check_device_reachability_pinned(
+                "10.0.0.1",
+                &[IpAddr::from([10, 0, 0, 1])],
+                Duration::from_secs(1),
+                Echoes::OF_A_CHECK,
+                0,
+            )
+            .await;
+        assert!(!missing_reach.is_online);
+        assert!(
+            missing_reach
+                .failure_cause
+                .as_deref()
+                .is_some_and(|msg| msg.contains("error while executing the ping program")),
+            "unexpected failure_cause: {:?}",
+            missing_reach.failure_cause
+        );
+        assert!(missing_ping.is_none());
+        Ok(())
+    }
 }

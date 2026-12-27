@@ -843,4 +843,19 @@ mod tests {
         assert_eq!(from_legacy.period, 45);
         Ok(())
     }
+
+    #[test]
+    fn record_issued_codes_deduplicates_skips_empty_and_redacts() {
+        let mut issuer = TotpCodeIssuer::new(BTreeMap::new());
+        issuer.record_issued_codes(&[
+            String::new(),
+            "123456".to_string(),
+            "123456".to_string(),
+            "654321".to_string(),
+        ]);
+        assert_eq!(issuer.issued_codes, vec!["123456", "654321"]);
+        let redacted = issuer.redact_str("entered 123456 then 654321");
+        assert!(!redacted.contains("123456"));
+        assert!(!redacted.contains("654321"));
+    }
 }
