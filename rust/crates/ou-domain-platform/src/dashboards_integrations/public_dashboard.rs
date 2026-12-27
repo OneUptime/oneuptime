@@ -29,7 +29,7 @@ use crate::public_dashboard_promql::{
 use crate::request_transport::is_https_request;
 use crate::state::{
     verify_and_upgrade_master_password, DashboardRecord, DataSourceQueryRequest, ImageOwner,
-    PlatformDomainState, StoredFile,
+    PlatformDomainState,
 };
 use crate::{
     ip_allowlist_allows, limit_password_attempts, limit_public_dashboard, PlatformError,
@@ -40,8 +40,6 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine;
 use ou_base_api::extract_cookie_value;
 use ou_crypto::{sign_hs256_jwt, verify_hs256_jwt};
 use ou_db_ch::{parse_datetime_value, wire_value_to_f64, ChParamType, QuerySettings, Statement};
@@ -356,25 +354,6 @@ pub(super) fn parse_optional_json_object(
     }
 }
 
-pub(super) fn is_images_by_route_request(body: &Map<String, Value>) -> bool {
-    body.get("images").and_then(Value::as_str) == Some("routes")
-}
-
-pub(super) fn image_as_base64_json(image: Option<&StoredFile>) -> Value {
-    let Some(image) = image else {
-        return Value::Null;
-    };
-    let file_type = if image.file_type.is_empty() {
-        "image/png"
-    } else {
-        &image.file_type
-    };
-    json!({
-        "file": BASE64_STANDARD.encode(&image.bytes),
-        "fileType": file_type,
-    })
-}
-
 pub(super) async fn dashboard_seo(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -448,12 +427,10 @@ pub(super) async fn dashboard_asset_inner(
     } else {
         resolve_dashboard_favicon_access(state, id_or_domain, headers).await?
     };
-    let mut images = state
+    let image = state
         .store
-        .images_of(ImageOwner::Dashboard, &dash.id, &[key])
-        .await?;
-    let image = images
-        .remove(key)
+        .image_of(ImageOwner::Dashboard, &dash.id, key)
+        .await?
         .ok_or_else(|| PlatformError::NotFound(format!("Dashboard asset {key} not found.")))?;
     let cache_control = if is_dashboard_open_to_everyone(&dash) {
         PUBLIC_DASHBOARD_IMAGE_CACHE_CONTROL
@@ -595,7 +572,6 @@ pub(super) async fn dashboard_metadata(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
-    body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
     limit_public_dashboard(
         &state,
@@ -604,7 +580,6 @@ pub(super) async fn dashboard_metadata(
         &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
     )
     .await?;
-    let req_body = parse_optional_json_object(&body)?;
     let dash = dashboard_of_link(&state, &dashboard_id).await?;
     let (access, signed_in_as) = public_dashboard_access(&state, &headers, dash.as_ref()).await?;
     let dash = match (&access, dash) {
@@ -615,7 +590,6 @@ pub(super) async fn dashboard_metadata(
         (_, Some(dash)) => dash,
     };
     let is_unlocked = access == PublicDashboardAccess::Granted;
-    let is_images_by_route = is_images_by_route_request(&req_body);
     let name = if dash.name.is_empty() {
         "Dashboard"
     } else {
@@ -666,35 +640,15 @@ pub(super) async fn dashboard_metadata(
         }),
     );
 
-    if is_images_by_route {
-        out.insert("faviconFileId".to_string(), json!(dash.favicon_file_id));
-        out.insert(
-            "logoFileId".to_string(),
-            if is_unlocked {
-                json!(dash.logo_file_id)
-            } else {
-                Value::Null
-            },
-        );
-    } else {
-        let shown: &[&str] = if is_unlocked {
-            &["favicon", "logo"]
+    out.insert("faviconFileId".to_string(), json!(dash.favicon_file_id));
+    out.insert(
+        "logoFileId".to_string(),
+        if is_unlocked {
+            json!(dash.logo_file_id)
         } else {
-            &["favicon"]
-        };
-        let images = state
-            .store
-            .images_of(ImageOwner::Dashboard, &dash.id, shown)
-            .await?;
-        out.insert(
-            "faviconFile".to_string(),
-            image_as_base64_json(images.get("favicon")),
-        );
-        out.insert(
-            "logoFile".to_string(),
-            image_as_base64_json(images.get("logo")),
-        );
-    }
+            Value::Null
+        },
+    );
 
     Ok(Json(Value::Object(out)))
 }
@@ -703,7 +657,6 @@ pub(super) async fn dashboard_view_config(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
-    body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
     limit_public_dashboard(
         &state,
@@ -712,10 +665,8 @@ pub(super) async fn dashboard_view_config(
         &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
     )
     .await?;
-    let req_body = parse_optional_json_object(&body)?;
     let dash = resolve_dashboard_read_access(&state, &dashboard_id, &headers).await?;
     let public_view_config = sanitize_public_dashboard_view_config(&dash.view_config);
-    let is_images_by_route = is_images_by_route_request(&req_body);
     let name = if dash.name.is_empty() {
         "Dashboard"
     } else {
@@ -742,24 +693,6 @@ pub(super) async fn dashboard_view_config(
         "darkThemeLogoFileId".to_string(),
         json!(dash.dark_theme_logo_file_id),
     );
-    if !is_images_by_route {
-        let images = state
-            .store
-            .images_of(
-                ImageOwner::Dashboard,
-                &dash.id,
-                &["logo", "dark-theme-logo"],
-            )
-            .await?;
-        out.insert(
-            "logoFile".to_string(),
-            image_as_base64_json(images.get("logo")),
-        );
-        out.insert(
-            "darkThemeLogoFile".to_string(),
-            image_as_base64_json(images.get("dark-theme-logo")),
-        );
-    }
     out.insert(
         "dashboardViewConfig".to_string(),
         public_view_config.unwrap_or(Value::Null),
@@ -1240,21 +1173,11 @@ mod tests {
         let ov =
             dashboard_overview(State(Arc::clone(&state)), anon(), Path(dash_id.clone())).await?;
         assert!(ov.0.is_object());
-        let meta = dashboard_metadata(
-            State(Arc::clone(&state)),
-            anon(),
-            Path(dash_id.clone()),
-            Bytes::new(),
-        )
-        .await?;
+        let meta =
+            dashboard_metadata(State(Arc::clone(&state)), anon(), Path(dash_id.clone())).await?;
         assert!(meta.0.is_object());
-        let vc = dashboard_view_config(
-            State(Arc::clone(&state)),
-            anon(),
-            Path(dash_id.clone()),
-            Bytes::new(),
-        )
-        .await?;
+        let vc =
+            dashboard_view_config(State(Arc::clone(&state)), anon(), Path(dash_id.clone())).await?;
         assert!(vc.0.is_object());
 
         // 6. Live PG + ClickHouse dashboard_slo_history_aggregate with real SloHistory rows!

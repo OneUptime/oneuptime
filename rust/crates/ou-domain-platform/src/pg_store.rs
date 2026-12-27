@@ -1053,13 +1053,13 @@ impl PlatformStore for PgPlatformStore {
         self.pg_get_file(file_id).await
     }
 
-    async fn images_of(
+    async fn image_of(
         &self,
         owner: ImageOwner,
         owner_id: &str,
-        names: &[&str],
-    ) -> StoreResult<BTreeMap<String, StoredFile>> {
-        self.pg_images_of(owner, owner_id, names).await
+        name: &str,
+    ) -> StoreResult<Option<StoredFile>> {
+        self.pg_image_of(owner, owner_id, name).await
     }
 
     async fn find_form_by_share_key(&self, share_key: &str) -> StoreResult<Option<FormRecord>> {

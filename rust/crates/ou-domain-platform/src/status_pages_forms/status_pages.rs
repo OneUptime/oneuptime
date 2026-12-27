@@ -395,11 +395,11 @@ pub(super) async fn status_page_asset_inner(
     } else {
         PRIVATE_STATUS_PAGE_IMAGE_CACHE_CONTROL
     };
-    let mut images = state
+    let image = state
         .store
-        .images_of(ImageOwner::StatusPage, &page.id, &[asset_key])
+        .image_of(ImageOwner::StatusPage, &page.id, asset_key)
         .await?;
-    if let Some(image) = images.remove(asset_key) {
+    if let Some(image) = image {
         return Ok(cached_image_response(
             image.bytes,
             Some(&image.file_type),

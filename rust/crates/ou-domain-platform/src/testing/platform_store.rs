@@ -28,7 +28,7 @@ use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::ReadCondition;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[async_trait]
@@ -456,15 +456,15 @@ impl PlatformStore for TwinStore {
         }
     }
 
-    async fn images_of(
+    async fn image_of(
         &self,
         owner: ImageOwner,
         owner_id: &str,
-        names: &[&str],
-    ) -> StoreResult<BTreeMap<String, StoredFile>> {
+        name: &str,
+    ) -> StoreResult<Option<StoredFile>> {
         match &self.postgres {
-            Some(store) => store.images_of(owner, owner_id, names).await,
-            None => self.memory.images_of(owner, owner_id, names).await,
+            Some(store) => store.image_of(owner, owner_id, name).await,
+            None => self.memory.image_of(owner, owner_id, name).await,
         }
     }
 

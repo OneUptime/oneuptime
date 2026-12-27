@@ -31,7 +31,7 @@ use ou_domain_platform::topology::{
 };
 use ou_domain_platform::{build_router, PlatformAuth, PlatformError};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -612,14 +612,14 @@ impl PlatformStore for ScriptedStore {
         self.inner.get_file(file_id).await
     }
 
-    async fn images_of(
+    async fn image_of(
         &self,
         owner: ImageOwner,
         owner_id: &str,
-        names: &[&str],
-    ) -> StoreResult<BTreeMap<String, StoredFile>> {
-        self.gate("images_of")?;
-        self.inner.images_of(owner, owner_id, names).await
+        name: &str,
+    ) -> StoreResult<Option<StoredFile>> {
+        self.gate("image_of")?;
+        self.inner.image_of(owner, owner_id, name).await
     }
 
     async fn find_status_page(&self, id_or_domain: &str) -> StoreResult<Option<StatusPageRecord>> {

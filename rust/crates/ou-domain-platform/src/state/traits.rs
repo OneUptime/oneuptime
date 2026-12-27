@@ -16,7 +16,7 @@ use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::ReadCondition;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -183,7 +183,7 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<bool>;
     /// Loads the full master-page settings, header/footer links, SSO count,
     /// attached forms, and image ownership for `status_page_id`. The images
-    /// themselves are read for the answers that send them (`images_of`).
+    /// themselves are read for the answers that send them (`image_of`).
     async fn get_status_page_master_page(
         &self,
         status_page_id: &str,
@@ -433,14 +433,14 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<AttachmentHolder>>;
     /// A stored file (`File` by ID).
     async fn get_file(&self, file_id: &str) -> StoreResult<Option<StoredFile>>;
-    /// The images `names` of a status page or a public dashboard, as far as it has them, for the
-    /// answer that sends them: neither is loaded with its images.
-    async fn images_of(
+    /// The image `name` of a status page or a public dashboard, for the answer that sends it:
+    /// neither is loaded with its images.
+    async fn image_of(
         &self,
         owner: ImageOwner,
         owner_id: &str,
-        names: &[&str],
-    ) -> StoreResult<BTreeMap<String, StoredFile>>;
+        name: &str,
+    ) -> StoreResult<Option<StoredFile>>;
 
     // -- Forms & Follow-Ups -------------------------------------------------
     /// Looks up a form by share key.

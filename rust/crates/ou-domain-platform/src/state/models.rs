@@ -385,7 +385,7 @@ pub struct StatusPageRecord {
     /// Embedded form IDs attached to the status page.
     pub embedded_form_ids: Vec<String>,
     /// Its images (favicon, logo, dark-theme-logo, cover-image) by key, for a store to keep. A page
-    /// that is read comes without them (`PlatformStore::images_of` reads them).
+    /// that is read comes without them (`PlatformStore::image_of` reads them).
     pub assets: BTreeMap<String, Vec<u8>>,
     /// MIME content types for `assets` keyed by asset name (`"logo"`, `"favicon"`, etc.).
     #[serde(default)]
@@ -422,7 +422,7 @@ pub struct StatusPageMasterPageForm {
 }
 
 /// Whose file a status page's image is. The page's settings have no more of it than that
-/// (`PlatformStore::images_of` reads the image itself).
+/// (`PlatformStore::image_of` reads the image itself).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusPageMasterPageImage {
