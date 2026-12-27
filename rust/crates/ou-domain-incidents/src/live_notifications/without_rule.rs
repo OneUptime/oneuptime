@@ -2,6 +2,7 @@
 //! (`OnCallPageLine.ts`), and the emails to those who can change that, the owners of the policy
 //! and the person (`OnCallNotificationAlertingService`).
 
+use super::first_tries::{FirstTries, Tried};
 use super::unusable::{Reader, UnusableMethod};
 use super::{
     fit, DispatchChannel, LiveNotificationDispatcher, LoadedPageRow, RuleScope, PAGE_RULE_TYPES,
@@ -15,6 +16,7 @@ use ou_config::escape::escape_html;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::installation_brand;
 use ou_notifications::rules::UserOnCallPageStatus;
 use serde_json::{json, Map};
 use std::collections::HashSet;
@@ -112,15 +114,67 @@ pub(super) enum Fallback {
     NoMethod,
 }
 
-impl Fallback {
-    /// Which of the two things people are told of became of the page, for what remembers it.
-    const fn became(&self) -> &'static str {
-        match self {
-            Self::To(_) => SENT_ON,
-            Self::SwitchedOff | Self::NoMethod => REACHED_NOBODY,
+/// What became of such a page, for the emails that tell of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Became {
+    /// These channels of the methods they verified took it.
+    SentOn(Vec<&'static str>),
+    /// None of the channels of the methods they verified took it. What the log says of each.
+    NotTaken(Vec<(&'static str, String)>),
+    /// It went nowhere: the project does not fall back on people's methods.
+    SwitchedOff,
+    /// It went nowhere: they verified no method on a channel that is on.
+    NoMethod,
+}
+
+impl Became {
+    /// Of a page that went as `fallback` says, whose notifications were `tried`. `None` when
+    /// that is not known: another server sends them, or their sends broke off.
+    fn of(fallback: &Fallback, tried: Tried) -> Option<Self> {
+        match fallback {
+            Fallback::SwitchedOff => Some(Self::SwitchedOff),
+            Fallback::NoMethod => Some(Self::NoMethod),
+            Fallback::To(_) if !tried.taken_by.is_empty() => {
+                let channels = tried.taken_by.into_iter().map(DispatchChannel::name);
+                Some(Self::SentOn(each_once(channels.collect())))
+            }
+            Fallback::To(_) => {
+                let lines = tried.not_taken.into_iter();
+                let lines: Vec<_> = lines
+                    .map(|(channel, line)| (channel.name(), line))
+                    .collect();
+                (!lines.is_empty()).then_some(Self::NotTaken(lines))
+            }
         }
     }
+
+    /// Which of the two things people are told of it is, for what remembers it.
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::SentOn(_) => SENT_ON,
+            Self::NotTaken(_) | Self::SwitchedOff | Self::NoMethod => REACHED_NOBODY,
+        }
+    }
+
+    /// What the log says of each channel that did not take it, for an email.
+    fn why_not_taken(&self) -> Vec<String> {
+        let lines = match self {
+            Self::NotTaken(lines) => lines.as_slice(),
+            Self::SentOn(_) | Self::SwitchedOff | Self::NoMethod => &[],
+        };
+        let brand = installation_brand();
+        lines
+            .iter()
+            .map(|(channel, line)| {
+                let line = fit(line, LONGEST_LINE);
+                format!("{channel}: {}", escape_html(&brand.text(&line)))
+            })
+            .collect()
+    }
 }
+
+/// The most of a line of the log that an email repeats.
+const LONGEST_LINE: usize = 500;
 
 const SENT_ON: &str = "sent-on";
 const REACHED_NOBODY: &str = "reached-nobody";
@@ -384,7 +438,7 @@ fn rules_that_send_nothing(why: &NoRuleSends) -> String {
 /// The names in it are people's, so each is escaped: the template shows a message as it is.
 fn letter_to_owners(
     page: &PageWithoutRule,
-    fallback: &Fallback,
+    became: &Became,
     paged: &Paged,
     policy: Option<(String, String)>,
 ) -> Letter {
@@ -411,8 +465,15 @@ fn letter_to_owners(
         ),
     };
     let nowhere = "so this page reached them on no channel at all. If they are the only responder on this escalation level, it reached nobody.";
-    let (subject, went_out, how) = match fallback {
-        Fallback::To(channels) => (
+    let reached_nobody = |how: String| {
+        (
+            format!("A page in {} reached nobody", paged.project),
+            " and the page could not be delivered".to_string(),
+            how,
+        )
+    };
+    let (subject, went_out, how) = match became {
+        Became::SentOn(channels) => (
             format!("On-call fallback used in {}", paged.project),
             match page.why {
                 NoRuleSends::NoRule => ", but has no notification rule configured for it".to_string(),
@@ -425,21 +486,15 @@ fn letter_to_owners(
                 list(channels)
             ),
         ),
-        Fallback::SwitchedOff => (
-            format!("A page in {} reached nobody", paged.project),
-            " and the page could not be delivered".to_string(),
-            format!("They have {rules}, and the project has the fallback on people's verified methods switched off, {nowhere}"),
-        ),
-        Fallback::NoMethod => (
-            format!("A page in {} reached nobody", paged.project),
-            " and the page could not be delivered".to_string(),
-            format!("They have {rules}{no_method}, {nowhere}"),
-        ),
+        Became::NotTaken(_) => reached_nobody(format!("They have {rules}. We tried the methods they verified instead, and none of them took it so far, {nowhere}")),
+        Became::SwitchedOff => reached_nobody(format!("They have {rules}, and the project has the fallback on people's verified methods switched off, {nowhere}")),
+        Became::NoMethod => reached_nobody(format!("They have {rules}{no_method}, {nowhere}")),
     };
     let mut lines = vec![
         format!("{person} was paged for a {severity} {noun} in {project}{went_out}."),
         how,
     ];
+    lines.extend(became.why_not_taken());
     lines.extend(page.what_to_set_right(Reader::AnOwner));
     if let Some((name, link)) = policy {
         lines.push(format!(
@@ -459,7 +514,7 @@ fn letter_to_owners(
 
 fn letter_to_person(
     page: &PageWithoutRule,
-    fallback: &Fallback,
+    became: &Became,
     project: &str,
     rules_link: &str,
 ) -> Letter {
@@ -474,8 +529,13 @@ fn letter_to_person(
     let could_not_reach_you = format!("A page in {project} could not reach you");
     let safety_net = "That fallback is a safety net, not a setting: it ignores everything you may have configured about how and when you want to be reached.";
     let is_off = matches!(page.why, NoRuleSends::ChannelsOff(_));
-    let (subject, mut lines, to_do) = match (&page.why, fallback) {
-        (NoRuleSends::NoRule, Fallback::To(channels)) => (
+    let (subject, mut lines, to_do) = match (&page.why, became) {
+        (why, Became::NotTaken(_)) => (
+            could_not_reach_you,
+            vec![format!("{paged} and we could not deliver it. You have {}. We tried the methods you verified instead, and none of them took it so far.", rules_that_send_nothing(why))],
+            "Until that is set right, or you add another verified notification method, every page like it that is routed to you can be lost",
+        ),
+        (NoRuleSends::NoRule, Became::SentOn(channels)) => (
             format!("You were paged in {project} without a notification rule"),
             vec![
                 format!("{paged}, but you have no notification rule configured for it. We reached you on your verified {} instead.", list(channels)),
@@ -483,17 +543,17 @@ fn letter_to_person(
             ],
             "Set up a rule so future pages arrive the way you want them to",
         ),
-        (NoRuleSends::NoRule, Fallback::SwitchedOff) => (
+        (NoRuleSends::NoRule, Became::SwitchedOff) => (
             could_not_reach_you,
             vec![format!("{paged} and we could not deliver it. You have no notification rule for it, and the project has the fallback on people's verified methods switched off, so nothing was sent anywhere.")],
             "Until you add a rule, every page like it that is routed to you is lost",
         ),
-        (NoRuleSends::NoRule, Fallback::NoMethod) => (
+        (NoRuleSends::NoRule, Became::NoMethod) => (
             could_not_reach_you,
             vec![format!("{paged} and we could not deliver it. You have no notification rule for it and no verified notification method to fall back on, so nothing was sent anywhere.")],
             "Until you add a verified notification method and a rule, every page routed to you is lost",
         ),
-        (why, Fallback::To(channels)) => (
+        (why, Became::SentOn(channels)) => (
             format!(
                 "You were paged in {project} on another {} than your rules name",
                 if is_off { "channel" } else { "method" }
@@ -508,7 +568,7 @@ fn letter_to_person(
                 "Set that right, or add a rule with another method, so future pages arrive the way you want them to"
             },
         ),
-        (why, Fallback::SwitchedOff) => (
+        (why, Became::SwitchedOff) => (
             could_not_reach_you,
             vec![format!("{paged} and we could not deliver it. You have {}, and the project has the fallback on people's verified methods switched off, so nothing was sent anywhere.", rules_that_send_nothing(why))],
             if is_off {
@@ -517,7 +577,7 @@ fn letter_to_person(
                 "Until that is set right, or you add a rule with another method, every page like it that is routed to you is lost"
             },
         ),
-        (why, Fallback::NoMethod) => (
+        (why, Became::NoMethod) => (
             could_not_reach_you,
             vec![format!("{paged} and we could not deliver it. You have {}, and no verified notification method on a channel that is on, so nothing was sent anywhere.", rules_that_send_nothing(why))],
             if is_off {
@@ -527,6 +587,7 @@ fn letter_to_person(
             },
         ),
     };
+    lines.extend(became.why_not_taken());
     lines.extend(page.what_to_set_right(Reader::Themselves));
     lines.push(format!("{to_do}: {link}"));
     Letter {
@@ -566,13 +627,14 @@ impl LiveNotificationDispatcher {
     }
 
     /// Says in the log where `page` went, which none of its person's rules can send, and tells
-    /// those who can change that.
+    /// those who can change that what became of it, once its notifications were tried.
     pub(super) async fn note_fallback(
         &self,
         page: &LoadedPageRow,
         scope: &RuleScope,
         why: NoRuleSends,
         fallback: Fallback,
+        first_tries: FirstTries,
     ) -> Result<(), sqlx::Error> {
         let without_rule = self.without_rule(page, scope, why).await;
         let (status, line_status) = match fallback {
@@ -589,7 +651,7 @@ impl LiveNotificationDispatcher {
             .note_page(page, status, &message, (line_status, &message))
             .await;
         if noted.is_ok() || matches!(fallback, Fallback::To(_)) {
-            self.tell_of_missing_rule(without_rule, fallback);
+            self.tell_of_missing_rule(without_rule, fallback, first_tries);
         }
         noted
     }
@@ -635,40 +697,56 @@ impl LiveNotificationDispatcher {
     }
 
     /// Tells the owners of the page's policy, or the project's when it has none, and the person
-    /// what became of `page`, behind it. For each kind of record, each of them is told once in a
-    /// day of a page that was sent on, and once of one that reached nobody, also when they read
-    /// before that the pages arrive. Nobody is told of a test: whoever sent that reads its result.
-    fn tell_of_missing_rule(&self, page: PageWithoutRule, fallback: Fallback) {
+    /// what became of `page`, behind it and once each of its notifications was tried. For each
+    /// kind of record, each of them is told once in a day of a page that was sent on, and once of
+    /// one that reached nobody, also when they read before that the pages arrive. Nobody is told
+    /// of a test: whoever sent that reads its result.
+    fn tell_of_missing_rule(
+        &self,
+        page: PageWithoutRule,
+        fallback: Fallback,
+        first_tries: FirstTries,
+    ) {
         let Some(mail) = self.mail_service.clone().filter(|_| !page.is_test_page) else {
             return;
         };
         let dispatcher = self.clone();
-        on_their_way::after_pages(async move {
-            let paged = match dispatcher.paged(&page).await {
-                Ok(Some(paged)) => paged,
-                Ok(None) => return,
-                Err(error) => return page.not_told("anybody", &error),
-            };
-            let (owners, ()) = tokio::join!(
-                dispatcher.tell_owners(&mail, &page, &fallback, &paged),
-                dispatcher.tell_person(&mail, &page, &fallback, &paged)
-            );
-            if let Err(error) = owners {
-                page.not_told("the owners", &error);
+        // A provider may answer after minutes: that long no place at the database is held.
+        on_their_way::start(async move {
+            let tried = first_tries.ended().await;
+            if let Some(became) = Became::of(&fallback, tried) {
+                on_their_way::after_pages(async move {
+                    dispatcher.tell_what_became(&mail, &page, &became).await;
+                });
             }
         });
+    }
+
+    async fn tell_what_became(&self, mail: &MailService, page: &PageWithoutRule, became: &Became) {
+        let paged = match self.paged(page).await {
+            Ok(Some(paged)) => paged,
+            Ok(None) => return,
+            Err(error) => return page.not_told("anybody", &error),
+        };
+        let (owners, ()) = tokio::join!(
+            self.tell_owners(mail, page, became, &paged),
+            self.tell_person(mail, page, became, &paged)
+        );
+        if let Err(error) = owners {
+            page.not_told("the owners", &error);
+        }
     }
 
     async fn tell_owners(
         &self,
         mail: &MailService,
         page: &PageWithoutRule,
-        fallback: &Fallback,
+        became: &Became,
         paged: &Paged,
     ) -> Result<(), sqlx::Error> {
         let owners = self.owners(page.project_id, page.policy_id).await?;
         if owners.is_empty() {
-            let key = page.told_key(fallback.became(), ("log", page.project_id));
+            let key = page.told_key(became.kind(), ("log", page.project_id));
             if let Some(told) = self.claim(&key).await {
                 tracing::error!(
                     project_id = %page.project_id,
@@ -680,9 +758,9 @@ impl LiveNotificationDispatcher {
             return Ok(());
         }
         let policy = self.policy(page).await?;
-        let letter = letter_to_owners(page, fallback, paged, policy);
+        let letter = letter_to_owners(page, became, paged, policy);
         for (owner, email) in owners {
-            self.tell(mail, (page, fallback), ("owner", owner), email, &letter)
+            self.tell(mail, (page, became), ("owner", owner), email, &letter)
                 .await;
         }
         Ok(())
@@ -692,7 +770,7 @@ impl LiveNotificationDispatcher {
         &self,
         mail: &MailService,
         page: &PageWithoutRule,
-        fallback: &Fallback,
+        became: &Became,
         paged: &Paged,
     ) {
         if paged.email.is_empty() {
@@ -701,12 +779,12 @@ impl LiveNotificationDispatcher {
         let rules = format!("user-settings/on-call-rules{}", page.tab);
         let letter = letter_to_person(
             page,
-            fallback,
+            became,
             &paged.project,
             &self.dashboard_link(page, &rules),
         );
         let (person, email) = (("person", page.user_id), paged.email.clone());
-        self.tell(mail, (page, fallback), person, email, &letter)
+        self.tell(mail, (page, became), person, email, &letter)
             .await;
     }
 
@@ -715,18 +793,18 @@ impl LiveNotificationDispatcher {
     async fn tell(
         &self,
         mail: &MailService,
-        (page, fallback): (&PageWithoutRule, &Fallback),
+        (page, became): (&PageWithoutRule, &Became),
         reader: (&str, Uuid),
         email: String,
         letter: &Letter,
     ) {
-        let key = page.told_key(fallback.became(), reader);
+        let key = page.told_key(became.kind(), reader);
         let Some(told) = self.claim(&key).await else {
             return;
         };
         let is_sent = self.post(mail, page, reader.1, email, letter).await;
         remember(told, &key, is_sent).await;
-        if is_sent && matches!(fallback, Fallback::To(_)) {
+        if is_sent && matches!(became, Became::SentOn(_)) {
             // They read now that the pages arrive, so the next one that does not is news.
             remember(told, &page.told_key(REACHED_NOBODY, reader), false).await;
         }
@@ -939,4 +1017,52 @@ pub(crate) fn lines_without_rule() -> (String, Vec<String>) {
     })
     .collect();
     (page(NoRuleSends::NoRule).opted_out_message(), lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_became_what_its_channels_answered() {
+        let (email, slack) = (DispatchChannel::Email, DispatchChannel::Slack);
+        let refused = |channel| (channel, "refused".to_string());
+        let said = |channel| (channel, "refused".to_string());
+        let sent = || Fallback::To(vec!["Email", "Slack"]);
+        for (fallback, taken_by, not_taken, became) in [
+            (
+                sent(),
+                vec![email, slack, email],
+                vec![],
+                Some(Became::SentOn(vec!["Email", "Slack"])),
+            ),
+            (
+                sent(),
+                vec![slack],
+                vec![refused(email)],
+                Some(Became::SentOn(vec!["Slack"])),
+            ),
+            (
+                sent(),
+                vec![],
+                vec![refused(email), refused(slack)],
+                Some(Became::NotTaken(vec![said("Email"), said("Slack")])),
+            ),
+            // Another server sends them, or their sends broke off.
+            (sent(), vec![], vec![], None),
+            (
+                Fallback::SwitchedOff,
+                vec![],
+                vec![],
+                Some(Became::SwitchedOff),
+            ),
+            (Fallback::NoMethod, vec![], vec![], Some(Became::NoMethod)),
+        ] {
+            let tried = Tried {
+                taken_by,
+                not_taken,
+            };
+            assert_eq!(Became::of(&fallback, tried), became, "{fallback:?}");
+        }
+    }
 }

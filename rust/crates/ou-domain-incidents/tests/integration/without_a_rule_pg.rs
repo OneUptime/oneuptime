@@ -1,12 +1,14 @@
 //! Pages that none of their person's notification rules is for (#17006), or can send as each goes
 //! through a channel that is switched off (#18293): they go to the methods the person verified, or
 //! nowhere. The run's line, the person's page and the record's feed say which, and why; the
-//! policy's owners and the person are told by email, once in a day of each of the two (#18277).
+//! policy's owners and the person are told by email, once in a day of each of the two (#18277),
+//! and by what each channel answered (#20887).
 
 use crate::on_call_world::{
-    run_sql, without_links, Kind, OnCallWorld, Severity, TestResult, ADA, BOB, CAT, DAN, EVE, FAY,
-    PROJECT,
+    run_sql, without_links, Kind, OnCallWorld, Refusal, Severity, TestResult, ADA, BOB, CAT, DAN,
+    EVE, FAY, PROJECT,
 };
+use crate::two_at_once_pg::wait_until;
 use axum::http::{Method, StatusCode};
 use ou_domain_incidents::on_their_way;
 use ou_notifications::email::EmailError;
@@ -169,6 +171,48 @@ async fn verify_dan(w: &OnCallWorld, is_verified: bool) -> TestResult {
         format!(r#"UPDATE "UserEmail" SET "isVerified" = {is_verified} WHERE "userId" = '{DAN}'"#),
     )
     .await
+}
+
+/// Has Dan paged at an address that gets nothing else.
+async fn give_dan_a_pager(w: &OnCallWorld) -> TestResult {
+    run_sql(
+        &w.pool,
+        format!(
+            r#"UPDATE "UserEmail" SET "email" = 'pager@oncall.example.com' WHERE "userId" = '{DAN}'"#
+        ),
+    )
+    .await
+}
+
+/// The mail server knows nobody at this address.
+fn knows_nobody() -> EmailError {
+    let message = "550 5.1.1 <pager> is unknown".to_string();
+    EmailError::Smtp {
+        response_code: Some(550),
+        response: message.clone(),
+        message,
+        refused_inline_images: false,
+    }
+}
+
+fn is_away() -> EmailError {
+    EmailError::Transport("The mail server did not answer.".to_string())
+}
+
+/// The mail server was given the whole email, and the connection broke before it answered.
+fn is_silent() -> EmailError {
+    EmailError::Unanswered("The connection broke.".to_string())
+}
+
+/// What the last email to `person` with this subject says.
+fn last_letter(w: &OnCallWorld, person: &str, subject: &str) -> String {
+    let address = format!("{person}@example.com");
+    let letters = w.mail.letters().into_iter().rev();
+    letters
+        .filter(|mail| mail.to == address && mail.subject == subject)
+        .map(|mail| mail.html)
+        .next()
+        .unwrap_or_default()
 }
 
 /// The line that paged somebody, their page and the feed say the same of each: that they were
@@ -507,6 +551,151 @@ async fn an_email_that_was_not_sent_told_nobody() -> TestResult {
         told_of_ten(&w, Kind::Incident, policy).await?,
         emails([("cat", USED)])
     );
+    Ok(())
+}
+
+/// Dan's page goes to the one address he verified, and the mail server does not take it. His
+/// owner and he read that it reached nobody and why, once that day, and not that it was delivered.
+/// They read that of the next one it takes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_its_channel_did_not_take_is_told_of_as_one_that_reached_nobody() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let policy = w.policy("Payments", &[(&[DAN], 30)]).await?;
+    own(&w, policy, &[ADA]).await?;
+    give_dan_a_pager(&w).await?;
+    let cases: [(Kind, Refusal, &[&str]); 3] = [
+        (
+            Kind::Incident,
+            knows_nobody,
+            &["Email: ", "550 5.1.1 &lt;pager&gt; is unknown"],
+        ),
+        (
+            Kind::Alert,
+            is_away,
+            &["Email: Not sent yet. ", " tries again until the page is answered. Last try: The mail server did not answer."],
+        ),
+        (
+            Kind::AlertEpisode,
+            is_silent,
+            &["Email: It is not known whether this arrived. ", " sends it again until the page is answered. Last try: The connection broke."],
+        ),
+    ];
+    for (kind, refusal, why) in cases {
+        w.mail.refuse_to("pager", Some(refusal));
+        assert_eq!(
+            told_of_ten(&w, kind, policy).await?,
+            emails([("ada", NOBODY), ("dan", NOT_REACHED)]),
+            "{kind:?}"
+        );
+        let noun = noun(kind);
+        let to_ada = format!("Dan Rather (dan@example.com) was paged for a Critical {noun} in Acme and the page could not be delivered.");
+        let to_dan = format!("You were paged for a Critical {noun} in Acme and we could not deliver it. You have no notification rule for it. We tried the methods you verified instead, and none of them took it so far.");
+        let on_no_channel = "They have no notification rule for it. We tried the methods they verified instead, and none of them took it so far, so this page reached them on no channel at all.";
+        for (person, subject, said) in [
+            ("ada", NOBODY, &[to_ada.as_str(), on_no_channel][..]),
+            ("dan", NOT_REACHED, &[to_dan.as_str()][..]),
+        ] {
+            let letter = last_letter(&w, person, subject);
+            for sentence in said.iter().chain(why) {
+                assert!(
+                    letter.contains(sentence),
+                    "{person}, {kind:?}: {sentence}\n{letter}"
+                );
+            }
+        }
+
+        w.mail.refuse_to("pager", None);
+        assert_eq!(
+            told_of_ten(&w, kind, policy).await?,
+            emails([("ada", USED), ("dan", NO_RULE)]),
+            "{kind:?}"
+        );
+        // They read that the pages arrive: the next one that does not is news.
+        w.mail.refuse_to("pager", Some(refusal));
+        assert_eq!(
+            told_of_ten(&w, kind, policy).await?,
+            emails([("ada", NOBODY), ("dan", NOT_REACHED)]),
+            "{kind:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Of the methods a page went to, the emails name those that took it. Dan's account in Slack is
+/// one of a workspace that nobody connected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_channels_that_took_a_page_are_named() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let policy = w.policy("Payments", &[(&[DAN], 30)]).await?;
+    own(&w, policy, &[ADA]).await?;
+    run_sql(
+        &w.pool,
+        format!(
+            r#"INSERT INTO "UserSlack" ("version", "projectId", "userId", "slackUserId", "isVerified")
+               VALUES (1, '{PROJECT}', '{DAN}', 'U0DAN', true)"#
+        ),
+    )
+    .await?;
+    let incident = open(&w, Kind::Incident, policy).await?;
+    let went_to: Vec<(bool, String)> = sqlx::query_as(
+        r#"SELECT "userSlackId" IS NOT NULL, "status" FROM "UserOnCallLogTimeline"
+           WHERE "triggeredByIncidentId" = $1 ORDER BY 1"#,
+    )
+    .bind(incident)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(
+        went_to,
+        [(false, "Sent".to_string()), (true, "Error".to_string())]
+    );
+    assert_eq!(told(&w, 0), emails([("ada", USED), ("dan", NO_RULE)]));
+    for (person, subject, said) in [
+        (
+            "ada",
+            USED,
+            "delivered on their verified Email as a fallback",
+        ),
+        (
+            "dan",
+            NO_RULE,
+            "We reached you on your verified Email instead.",
+        ),
+    ] {
+        let letter = last_letter(&w, person, subject);
+        assert!(letter.contains(said), "{person}: {letter}");
+    }
+    Ok(())
+}
+
+/// Until the mail server answers nobody is told anything, and nobody waits for it: the run and the
+/// page go on. The next level is paged as soon as the page is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_became_of_a_page_is_told_once_it_is_known() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let policy = w.policy("Payments", &[(&[DAN], 30), (&[ADA], 30)]).await?;
+    own(&w, policy, &[CAT]).await?;
+    give_dan_a_pager(&w).await?;
+    let kind = Kind::Incident;
+    let answers = w.mail.mail_service.write().await;
+    let incident = w.open(kind, Severity::Critical, &[policy]).await?;
+    w.levels_paged().await?;
+    wait_until("the page is with the mail service", async || {
+        Ok(w.mail.in_hand() > 0)
+    })
+    .await?;
+    assert_eq!(
+        lines(&w, kind, incident).await?,
+        say([["Dan", "Notification Sent", BY_THE_FALLBACK]])
+    );
+    assert_eq!(
+        pages(&w, kind, incident).await?,
+        say([["Dan", "Completed", BY_THE_FALLBACK]])
+    );
+    w.mail.refuse_to("pager", Some(knows_nobody));
+    drop(answers);
+    assert_eq!(w.wait_for_people(kind, incident, 1).await?, ["Ada"]);
+    w.settle().await;
+    assert_eq!(told(&w, 0), emails([("cat", NOBODY), ("dan", NOT_REACHED)]));
     Ok(())
 }
 
