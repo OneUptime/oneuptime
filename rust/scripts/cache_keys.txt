@@ -189,7 +189,6 @@ monitor-maintenance-suppression-generation
 notification-global-config-generation
 on-duty-policies-generation
 permissions-mark
-replay:gate:off
 session-replay-settings
 snmp-trap-receiver-users-generation
 status-page-overview

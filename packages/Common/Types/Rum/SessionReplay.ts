@@ -887,7 +887,7 @@ export enum SessionReplayDisabledReason {
   /*
    * No policy for this project/application pair: the application is
    * switched off, the project is not allowed replay or is on a plan
-   * without it, the identifier does not match one, or a kill key is set.
+   * without it, or the identifier does not match one.
    */
   NotEnabledForApplication = "not-enabled-for-application",
 
@@ -1063,7 +1063,7 @@ export interface SessionReplayConfigResponse {
    * Narrows disabledReason so the customer's console and the Dashboard's
    * installation test can name the exact switch or budget: for
    * NotEnabledForApplication one of project-not-allowed,
-   * application-not-enabled, application-unknown, project-killed,
+   * application-not-enabled, application-unknown,
    * plan-not-included (on OneUptime Cloud, where nobody in a project below
    * the Growth plan could open a recording: issue #20436); for
    * BudgetExhausted one of project-daily-budget-exhausted,

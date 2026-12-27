@@ -1135,7 +1135,7 @@ impl SessionReplayState {
     ///
     /// `ou-app` builds it from its datastores:
     /// `SessionReplayGate::new(Arc::new(PgSessionReplayPolicySource::new(pool)),
-    /// valkey, clock)`, `RumApplicationLiveness::new(pool, valkey, clock)`,
+    /// cache, clock)`, `RumApplicationLiveness::new(pool, valkey, clock)`,
     /// `ValkeyReplay::new(cache.client().clone())`,
     /// `RecorderArtifacts::new(DEFAULT_RECORDER_PUBLIC_DIR)` and
     /// `SessionReplaySettings::from_env(env, encryption_secret, warnings)`.

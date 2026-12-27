@@ -1,14 +1,12 @@
-//! Session replay that is switched off stops at once (Node's `SessionReplayGateCacheStore`).
-//! Every server keeps an application's settings for a minute. Switching the recording off, for
-//! an application or for its whole project, and deleting an application do not wait for that:
-//! they set the project's kill key, which every server asks for every few seconds. Any other
-//! change of these settings takes the key away, so what is switched on again is recorded. The
-//! servers that hear of a change, this one first, forget the settings they keep.
+//! What was changed about session replay holds at once. Every server keeps the policy of an
+//! application for a minute (`ou_ingest::replay_policy`), and only for as long as the generation
+//! of its project's settings is the one it was read under. A new generation starts when a setting
+//! of one of the project's applications changes, when one is deleted, and when the project's own
+//! switch is turned: the next request of any recorder of the project then reads its policy again.
 
-use crate::cache_generations::CACHE_GENERATIONS_PUBSUB_CHANNEL;
+use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
 use crate::deps::{HookCache, ModelHookDeps};
 use async_trait::async_trait;
-use ou_cache::generations::dispatch_bump_message;
 use ou_db_pg::{
     CarryForward, DbError, DeleteBy, FindBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnDelete, OnUpdate, PgHookRegistry, PgRow,
@@ -17,92 +15,48 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
-/// What a change of a project's session replay settings is announced under.
+/// The generations of the projects' session replay settings, each under its project's id.
 pub const REPLAY_SETTINGS_NAMESPACE: &str = "session-replay-settings";
-/// The kill key's prefix; the project's id follows (`KILL_KEY_PREFIX`).
-const KILL_KEY_PREFIX: &str = "replay:gate:off:";
-/// How long a kill key stays: longer than a server keeps the settings (`KILL_KEY_TTL_SECONDS`).
-const KILL_KEY_TTL: Duration = Duration::from_secs(120);
 
-/// Whether an application is recorded, and whether a project allows it.
-const APPLICATION_SWITCH: &str = "isSessionReplayEnabled";
-const PROJECT_SWITCH: &str = "isSessionReplayAllowed";
+/// How the columns that a policy is made of start.
+const POLICY_COLUMNS: [&str; 4] = [
+    "isProductAnalytics",
+    "isSessionReplay",
+    "productAnalytics",
+    "sessionReplay",
+];
 
-/// The kill key of a project.
-pub fn kill_key(project_id: &str) -> String {
-    format!("{KILL_KEY_PREFIX}{project_id}")
-}
-
-/// What tells the servers that a project's session replay settings changed.
+/// What starts a new generation of a project's settings.
 #[derive(Clone)]
-struct ReplayGate {
+struct ReplaySettings {
     cache: Arc<dyn HookCache>,
 }
 
-impl fmt::Debug for ReplayGate {
+impl fmt::Debug for ReplaySettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ReplayGate").finish_non_exhaustive()
+        f.debug_struct("ReplaySettings").finish_non_exhaustive()
     }
 }
 
-impl ReplayGate {
-    /// Has the servers go by what is stored for `project` now. A server that cannot be told goes
-    /// by what it keeps for a minute at most, so the write itself does not fail.
-    async fn settings_changed(&self, project: &str, is_off: bool) {
-        let key = kill_key(project);
-        let written = if is_off {
-            self.cache.set(&key, "1".to_string(), KILL_KEY_TTL).await
-        } else {
-            self.cache.delete(&key).await
-        };
-        let change = Uuid::new_v4().to_string();
-        let message = json!([REPLAY_SETTINGS_NAMESPACE, project, change]).to_string();
-        dispatch_bump_message(&message);
-        let channel = CACHE_GENERATIONS_PUBSUB_CHANNEL;
-        let announced = self.cache.publish(channel, message).await;
-        for failed in [written, announced] {
-            if let Err(error) = failed {
-                tracing::warn!(
-                    project,
-                    %error,
-                    "The other servers could not be told that a project's session replay settings changed. They go by the old ones for up to a minute."
-                );
-            }
-        }
-    }
-
-    /// The same for the projects of `applications`: the one the caller works in, or else the
-    /// ones the rows name.
-    async fn applications_changed(
-        &self,
-        ctx: HookContext<'_>,
-        props: &InteractionProps,
-        applications: &[Uuid],
-        is_off: bool,
-    ) {
-        let projects = match props.normalized_tenant_id() {
-            Some(project) => BTreeSet::from([project]),
-            None => projects_of(ctx, applications)
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, "The projects of changed RUM applications could not be read. Every server goes by their old session replay settings for up to a minute.");
-                    BTreeSet::new()
-                }),
-        };
-        for project in projects {
-            self.settings_changed(&project, is_off).await;
-        }
+impl ReplaySettings {
+    /// Has every server read the policies of `projects` again.
+    async fn changed_in(&self, projects: BTreeSet<String>) {
+        let (cache, namespace) = (self.cache.as_ref(), REPLAY_SETTINGS_NAMESPACE);
+        bump_cache_generations(cache, namespace, projects, DEFAULT_GENERATION_TTL).await;
     }
 }
 
-/// The projects of `applications`.
+/// The projects of `applications`: the one the caller works in, or else the ones the rows name.
 async fn projects_of(
     ctx: HookContext<'_>,
+    props: &InteractionProps,
     applications: &[Uuid],
 ) -> Result<BTreeSet<String>, DbError> {
+    if let Some(project) = props.normalized_tenant_id() {
+        return Ok(BTreeSet::from([project]));
+    }
     let ids = json!({"_type": "Includes", "value": applications});
     let query = Map::from_iter([("_id".to_string(), ids)]);
     let mut find_by = FindBy::new(query, InteractionProps::root_no_hooks());
@@ -125,7 +79,7 @@ struct DeletedIn(BTreeSet<String>);
 
 /// The hooks of a RUM application's session replay settings (`invalidateSessionReplayPolicy`).
 #[derive(Debug, Clone)]
-struct ApplicationReplayHooks(ReplayGate);
+struct ApplicationReplayHooks(ReplaySettings);
 
 #[async_trait]
 impl ModelHooks for ApplicationReplayHooks {
@@ -135,17 +89,18 @@ impl ModelHooks for ApplicationReplayHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let written = &on_update.update_by.data;
-        let is_of_replay =
-            |column: &String| column.starts_with("sessionReplay") || column == APPLICATION_SWITCH;
-        if !written.keys().any(is_of_replay) {
+        let of_policy =
+            |column: &String| POLICY_COLUMNS.iter().any(|start| column.starts_with(start));
+        if !on_update.update_by.data.keys().any(of_policy) {
             return Ok(());
         }
-        let is_off = written.get(APPLICATION_SWITCH) == Some(&Value::Bool(false));
-        let props = &on_update.update_by.props;
-        self.0
-            .applications_changed(ctx, props, updated_ids, is_off)
-            .await;
+        match projects_of(ctx, &on_update.update_by.props, updated_ids).await {
+            Ok(projects) => self.0.changed_in(projects).await,
+            // The settings are saved: that does not fail for it.
+            Err(error) => {
+                tracing::warn!(%error, "The projects of changed RUM applications could not be read. Every server goes by their old session replay settings for up to a minute.");
+            }
+        }
         Ok(())
     }
 
@@ -171,7 +126,6 @@ impl ModelHooks for ApplicationReplayHooks {
         ))
     }
 
-    /// What a deleted application records stops as if it had been switched off.
     async fn on_delete_success(
         &self,
         _ctx: HookContext<'_>,
@@ -190,16 +144,14 @@ impl ModelHooks for ApplicationReplayHooks {
                     .unwrap_or_default()
             }
         };
-        for project in projects {
-            self.0.settings_changed(&project, true).await;
-        }
+        self.0.changed_in(projects).await;
         Ok(())
     }
 }
 
 /// The hooks of a project's own switch.
 #[derive(Debug, Clone)]
-struct ProjectReplayHooks(ReplayGate);
+struct ProjectReplayHooks(ReplaySettings);
 
 #[async_trait]
 impl ModelHooks for ProjectReplayHooks {
@@ -209,12 +161,10 @@ impl ModelHooks for ProjectReplayHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let Some(is_allowed) = on_update.update_by.data.get(PROJECT_SWITCH) else {
-            return Ok(());
-        };
-        let is_off = is_allowed != &Value::Bool(true);
-        for project in updated_ids {
-            self.0.settings_changed(&project.to_string(), is_off).await;
+        let written = &on_update.update_by.data;
+        if written.contains_key("isSessionReplayAllowed") {
+            let projects = updated_ids.iter().map(Uuid::to_string).collect();
+            self.0.changed_in(projects).await;
         }
         Ok(())
     }
@@ -228,8 +178,8 @@ pub(crate) fn register_replay_gate_hooks(
     let Some(cache) = deps.cache.clone() else {
         return Ok(());
     };
-    let gate = ReplayGate { cache };
-    let applications = Arc::new(ApplicationReplayHooks(gate.clone()));
+    let settings = ReplaySettings { cache };
+    let applications = Arc::new(ApplicationReplayHooks(settings.clone()));
     registry.register_additional("RumApplication", applications)?;
-    registry.register_additional("Project", Arc::new(ProjectReplayHooks(gate)))
+    registry.register_additional("Project", Arc::new(ProjectReplayHooks(settings)))
 }

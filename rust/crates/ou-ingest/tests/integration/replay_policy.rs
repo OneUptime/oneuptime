@@ -17,18 +17,19 @@ use ou_ingest::replay_artifacts::{
 use ou_ingest::replay_liveness::{with_jitter, LAST_SEEN_THROTTLE_SECONDS};
 use ou_ingest::replay_policy::{
     application_retention_in_days, frustration_signals_config, is_origin_allowed, is_sampled,
-    load_policy, new_application_view, normalize_frustration_settings, policy_of,
-    read_nullable_number, read_number, read_page_rules, PolicyReadError, ProjectReplay,
-    RumApplicationRow, SessionReplayPolicyRefusal, SessionReplayPolicySource,
+    new_application_view, normalize_frustration_settings, policy_of, read_nullable_number,
+    read_number, read_page_rules, PolicyReadError, ProjectReplay, RumApplicationRow,
+    SessionReplayGate, SessionReplayPolicyRefusal, SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, is_usable_user_ref,
     monthly_application_byte_key, parse_counter_value, target_key, ValkeyReplay,
 };
 use ou_model_hooks::rum_application::normalize_user_property_keys;
-use ou_model_hooks::rum_application::replay_gate::kill_key;
 use ou_model_hooks::rum_application::replay_settings::parse_masking_mode;
+use ou_telemetry::ttl_cache::ManualClock;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -324,7 +325,6 @@ fn keys_and_refusals_are_named_as_node_names_them() -> TestResult {
         monthly_application_byte_key("p1", "a1", at),
         "replay:rate:bytes-month:p1:a1:2026-01"
     );
-    assert_eq!(kill_key("p1"), "replay:gate:off:p1");
     for (refusal, said) in [
         (
             SessionReplayPolicyRefusal::ProjectNotAllowed,
@@ -338,7 +338,6 @@ fn keys_and_refusals_are_named_as_node_names_them() -> TestResult {
             SessionReplayPolicyRefusal::ApplicationUnknown,
             "application-unknown",
         ),
-        (SessionReplayPolicyRefusal::ProjectKilled, "project-killed"),
         (
             SessionReplayPolicyRefusal::PlanNotIncluded,
             "plan-not-included",
@@ -386,7 +385,8 @@ impl SessionReplayPolicySource for MadeButNotFound {
 
 #[tokio::test]
 async fn an_application_not_found_once_made_is_unknown_as_node_says() -> TestResult {
-    let resolution = load_policy(&MadeButNotFound, "p1", "shop").await?;
+    let gate = SessionReplayGate::new(Arc::new(MadeButNotFound), None, ManualClock::new());
+    let resolution = gate.resolve_policy("p1", "shop").await?;
     assert!(resolution.policy.is_none());
     assert_eq!(
         resolution.refusal,

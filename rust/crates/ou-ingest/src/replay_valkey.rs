@@ -1,7 +1,7 @@
 //! The Valkey keys session replay reads and writes, under the names and with
 //! the commands Node's App uses, so the two releases share them: the
-//! projects' kill keys, the applications' liveness gates, the byte counters
-//! a config is paused by, and the targets a config consumes.
+//! applications' liveness gates, the byte counters a config is paused by, and
+//! the targets a config consumes.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};

@@ -163,7 +163,7 @@ OneUptimeReplay.captureSession("installation test");
 | `config-accepted` | 策略已被接受。详细信息就是完整的策略 — `captureTrigger` 、 `samplePercentage` 、 `consentMode` 、 `maskingMode` 。 |
 | `config-field-defaulted` | 服务器没有发送某个策略字段（详细信息中会写明）的值，因此该录制器使用了产品默认值。仅供参考：通常是服务器比录制器旧。如果仪表板显示该字段是另一个值，请更新 OneUptime。 |
 | `config-value-unrecognised` | 服务器发送了这个版本的录制器不认识的值，因此它回退到了最安全的值 — 这可能与仪表板显示的值不同。通常是某个页面仍在运行上一次部署的录制器。 |
-| `directive-stop` | 服务器让这个录制器放弃录制。检查应用程序的录制健康状况，看是否有预算、速率限制或紧急开关。 |
+| `directive-stop` | 服务器让这个录制器放弃录制。检查应用程序的录制健康状况，看是否有预算、速率限制或已关闭的开关。 |
 
 #### 配置获取状态
 
@@ -182,7 +182,7 @@ OneUptimeReplay.captureSession("installation test");
 
 | 值 | 处理 |
 | --- | --- |
-| `not-enabled-for-application` | 这个 RUM 应用程序关闭了会话回放、标识符与任何应用程序都不匹配，或者项目不允许使用回放。 `disabledDetail` 会说明是哪一种： `application-not-enabled` （该应用程序的开关）、 `project-not-allowed` （位于 **真实用户监控 → 设置 → 会话回放** 下的项目级开关）、 `application-unknown` （没有应用程序使用这个 `appIdentifier` — 在应用程序的 **回放策略** 页面上核对拼写），或 `project-killed` （此部署上运维人员的紧急开关）。 `plan-not-included` 指项目在 OneUptime Cloud 上的套餐：会话回放需要 Growth 套餐，低于它时不会录制任何内容，也不会收费，而产品分析事件仍会被接收。项目使用该套餐后，录制会自动开始。 |
+| `not-enabled-for-application` | 这个 RUM 应用程序关闭了会话回放、标识符与任何应用程序都不匹配，或者项目不允许使用回放。 `disabledDetail` 会说明是哪一种： `application-not-enabled` （该应用程序的开关）、 `project-not-allowed` （位于 **真实用户监控 → 设置 → 会话回放** 下的项目级开关），或 `application-unknown` （没有应用程序使用这个 `appIdentifier` — 在应用程序的 **回放策略** 页面上核对拼写）。 `plan-not-included` 指项目在 OneUptime Cloud 上的套餐：会话回放需要 Growth 套餐，低于它时不会录制任何内容，也不会收费，而产品分析事件仍会被接收。项目使用该套餐后，录制会自动开始。 |
 | `budget-exhausted` | 项目的每日字节预算或应用程序的每月预算已经用完，因此录制器被告知不要录制，而不是上传会被拒绝的分块。 `disabledDetail` 为 `project-daily-budget-exhausted` 或 `app-monthly-budget-exhausted` ， `budgetResetsAt` 会说明何时解除。在 **回放策略** 页面上提高预算，或等待重置。 |
 | `recorder-not-built` | **该部署没有录制器构件。** 客户端无法修复这个问题。生成 `packages/App/FeatureSet/BrowserRecorder/public/dist/manifest.json` 的构建没有运行，或者其输出从未进入正在运行的镜像。重新构建并重新部署 OneUptime 应用。对于回放从未正常工作过的自托管安装，这就是典型的答案。 |
 | `disabled-by-default` | 此部署上的会话回放处于关闭状态，自托管服务器默认如此（`SESSION_REPLAY_ENABLED_BY_DEFAULT=false`）。在 Docker Compose 上，请在 `config.env` 中将其设为 `true`，或在 Helm values 中设置 `sessionReplay.enabledByDefault: true` — 并先设置 `SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`，因为回放是你最重的表。请参阅[自托管说明](/docs/telemetry/session-replay#自托管说明)。 |
@@ -272,7 +272,7 @@ OneUptimeReplay.captureSession("installation test");
 | 状态 | 含义 |
 | --- | --- |
 | `202` | 已接受并排队等待存储。如果它还带有原因为 `session-chunk-cap` 的 `directive: "stop"` ，说明这个请求中处于每会话上限以内的分块已经到达，之后的内容将永远不会到达 — 这是一个长时间打开的选项卡达到了会话能容纳的上限，而不是错误。 |
-| `204` | 已收到，但有意不存储。204 没有正文，因此指令通过标头传递：当录制器应当放弃录制时（回放已关闭、未被采样、预算超标、达到上限）， `x-oneuptime-replay-directive` 为 `stop` ；当只有这个请求被拒绝时为 `continue` ，而 `x-oneuptime-replay-reason` 携带原因。随 `continue` 返回的是 `consent-required` ：同意模式为 _Require explicit_ ，而页面尚未调用 `grantConsent()` ，因此录制器继续录制并会再次尝试。原因词汇表为 `ingest-disabled` 、 `instance-not-offering-replay` 、 `policy-unavailable` 、 `not-enabled` 、 `origin-not-allowed` 、 `session-chunk-cap` 、 `not-sampled` 、 `rate-limited` 、 `rate-counter-unavailable` 、 `budget-exhausted` 、 `budget-counter-unavailable` 、 `app-monthly-budget-exhausted` 和 `consent-required` ， **健康状况** 页面会按名称统计它们。 `plan-not-included` 不在那里统计：只要项目的套餐不包含会话回放，它就会与 `stop` 一起返回，而 **健康状况** 页面会直接说明这一点（参见 [disabledReason](#disabledreason) ）。 |
+| `204` | 已收到，但有意不存储。204 没有正文，因此指令通过标头传递：当录制器应当放弃录制时（回放已关闭、未被采样、预算超标、达到上限）， `x-oneuptime-replay-directive` 为 `stop` ；当只有这个请求被拒绝时为 `continue` ，而 `x-oneuptime-replay-reason` 携带原因。随 `continue` 返回的是 `consent-required` ：同意模式为 _Require explicit_ ，而页面尚未调用 `grantConsent()` ，因此录制器继续录制并会再次尝试。原因词汇表为 `ingest-disabled` 、 `instance-not-offering-replay` 、 `policy-unavailable` 、 `application-not-enabled`（计为 `not-enabled`）、 `origin-not-allowed` 、 `session-chunk-cap` 、 `not-sampled` 、 `rate-limited` 、 `rate-counter-unavailable` 、 `budget-exhausted` 、 `budget-counter-unavailable` 、 `app-monthly-budget-exhausted` 和 `consent-required` ， **健康状况** 页面会按名称统计它们。另有三种原因会与 `stop` 一起返回，但不在那里统计： `project-not-allowed` （项目级开关已关闭）、 `application-unknown` （页面打开期间应用程序被删除）和 `plan-not-included` （项目的套餐不包含会话回放，而 **健康状况** 页面会直接说明这一点）。参见 [disabledReason](#disabledreason) 。 |
 | `400` | 无法处理该帧，同一构建的下一帧也同样无法处理，因此正文带有 `directive: "stop"` 、一个 `message` 和一个稳定的 `error` 代码： `empty-body` 、 `missing-envelope` 、 `envelope-too-large` 、 `malformed-envelope` 、 `unsupported-wire-version` 、 `truncated-payload` 、 `too-many-frames` 、 `app-identifier-mismatch` 、 `missing-app-identifier` 、 `invalid-mobile-app-identifier` 、 `unsupported-recorder-kind` 、 `recorder-kind-mismatch` 或 `chunk-index-malformed` （ `chunkIndex` 缺失、为负、为小数或不合理）。其中每一个都会立即结束录制，并记录为 `server-directive` 和 `recorder-stopped-by-server` 。几乎总是改写请求的代理，或录制器与服务器的版本不一致。 |
 | `401` | 摄取密钥错误、已吊销、已过期或属于另一个项目。 |
 | `403` 加 `origin-not-allowed` | 页面的来源不在摄取密钥或应用程序的允许列表中； `message` 说明是两者中的哪一个。这是终止性的 — 录制器不会重试。 |

@@ -5,7 +5,7 @@
 //! peer replica invalidates its in-memory copy immediately.
 
 use crate::deps::HookCache;
-use ou_cache::generations::note_change_here;
+use ou_cache::generations::{dispatch_bump_message, note_change_here};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -40,12 +40,13 @@ pub async fn bump_cache_generation(
     if trimmed.is_empty() {
         return;
     }
-    note_change_here(namespace);
-
     let token = Uuid::new_v4().to_string();
-    let full_key = format_cache_key(namespace, trimmed);
+    let payload = json!([namespace, trimmed, token]).to_string();
+    note_change_here(namespace);
+    dispatch_bump_message(&payload);
 
-    if let Err(err) = cache.set(&full_key, token.clone(), ttl).await {
+    let full_key = format_cache_key(namespace, trimmed);
+    if let Err(err) = cache.set(&full_key, token, ttl).await {
         tracing::warn!(
             namespace,
             key = trimmed,
@@ -54,7 +55,6 @@ pub async fn bump_cache_generation(
         );
     }
 
-    let payload = json!([namespace, trimmed, token]).to_string();
     if let Err(err) = cache
         .publish(CACHE_GENERATIONS_PUBSUB_CHANNEL, payload)
         .await
