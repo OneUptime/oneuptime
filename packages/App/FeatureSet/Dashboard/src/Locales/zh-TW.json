@@ -54473,6 +54473,7 @@
   "This project's plan and usage are billed on your {{marketplace}} bill, at the prices on oneuptime.com/pricing. You can change the plan here; the purchase itself is managed on {{marketplace}}.": "此專案的方案和使用量會依 oneuptime.com/pricing 上的價格計入您的 {{marketplace}} 帳單。您可以在此變更方案；購買本身則在 {{marketplace}} 上管理。",
   "This project's plan does not include calendar feeds, so a link generated here would always show an empty calendar.": "此專案的方案不包含行事曆訂閱，因此在此產生的連結將永遠顯示空的行事曆。",
   "This project's plan does not include session replay, so nothing is recorded.": "此專案的方案不包含工作階段重播，因此不會錄製任何內容。",
+  "This project's plan does not include session replay, so the recorded sessions it was found in cannot be shown.": "此專案的方案不包含工作階段重播，因此無法顯示找到它的已錄製工作階段。",
   "This project's plan does not include this, so nothing new can be added here.": "此專案的方案不包含此功能，因此無法在此新增內容。",
   "This project's plan includes {{limit}} active monitors, and the project has no room left for this one. Delete monitors you no longer need, or change the plan, to bring it over.": "此專案的方案包含 {{limit}} 個作用中的監測器，此專案已沒有空間容納這一個。請刪除不再需要的監測器或變更方案，以匯入它。",
   "This project's subscription is unpaid, so AI cannot run.": "此專案的訂閱尚未付款，AI 無法執行。",

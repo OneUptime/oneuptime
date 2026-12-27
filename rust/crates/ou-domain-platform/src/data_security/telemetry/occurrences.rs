@@ -107,6 +107,7 @@ pub enum OccurrenceRecordKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OccurrencesUnavailableReason {
     NoTelemetryAccess,
+    SessionReplayNotInPlan,
     UnreadableLocation,
     NoOwner,
     ModelUnavailable,
@@ -1319,23 +1320,27 @@ pub fn telemetry_store_owner_id(
     is_js_uuid(owner).then(|| owner.to_string())
 }
 
-/// Checks whether the caller may read `owner_id`'s rows in `plan`'s ClickHouse table
+/// What keeps the caller from `owner_id`'s rows in `plan`'s ClickHouse table, if anything does
 /// (`DataSecurityAPI.canReadTelemetryOf`).
-pub async fn can_read_telemetry_of(
+async fn what_closes_telemetry_of(
     pool: &PgPool,
     props: &InteractionProps,
     plan: &OccurrencePlan,
     owner_id: &str,
-) -> Result<bool, DbError> {
+) -> Result<Option<OccurrencesUnavailableReason>, DbError> {
     let table = occurrence_table_name(plan.source);
     let requested = [owner_id.to_string()];
     match service_filter_of(Some(pool), props, table, Some(&requested)).await {
-        Ok(filter) => Ok(filter.allows(owner_id)),
-        Err(AnalyticsApiError::NotAuthorized(_)) => Ok(false),
-        Err(AnalyticsApiError::Refused(
-            ExceptionCode::NotAuthorizedException | ExceptionCode::PaymentRequiredException,
-            _,
-        )) => Ok(false),
+        Ok(filter) if filter.allows(owner_id) => Ok(None),
+        Ok(_)
+        | Err(
+            AnalyticsApiError::NotAuthorized(_)
+            | AnalyticsApiError::Refused(ExceptionCode::NotAuthorizedException, _),
+        ) => Ok(Some(OccurrencesUnavailableReason::NoTelemetryAccess)),
+        // Of all that a finding is looked up in, only the recorded sessions need a plan.
+        Err(AnalyticsApiError::Refused(ExceptionCode::PaymentRequiredException, _)) => {
+            Ok(Some(OccurrencesUnavailableReason::SessionReplayNotInPlan))
+        }
         Err(error) => Err(DbError::Database(error.to_string())),
     }
 }
@@ -1613,8 +1618,8 @@ pub async fn get_finding_occurrences(
         return Ok(unavailable(OccurrencesUnavailableReason::NoOwner));
     };
 
-    if !can_read_telemetry_of(pool, props, &plan, &owner_id).await? {
-        return Ok(unavailable(OccurrencesUnavailableReason::NoTelemetryAccess));
+    if let Some(reason) = what_closes_telemetry_of(pool, props, &plan, &owner_id).await? {
+        return Ok(unavailable(reason));
     }
 
     let sample_records_val: Option<Value> = row.try_get("sampleRecords").ok().flatten();

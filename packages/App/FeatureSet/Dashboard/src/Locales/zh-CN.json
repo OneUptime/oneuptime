@@ -54473,6 +54473,7 @@
   "This project's plan and usage are billed on your {{marketplace}} bill, at the prices on oneuptime.com/pricing. You can change the plan here; the purchase itself is managed on {{marketplace}}.": "此项目的套餐和用量按 oneuptime.com/pricing 上的价格计入您的 {{marketplace}} 账单。您可以在此更改套餐；购买本身在 {{marketplace}} 上管理。",
   "This project's plan does not include calendar feeds, so a link generated here would always show an empty calendar.": "此项目的套餐不包含日历订阅，因此在此生成的链接将始终显示空日历。",
   "This project's plan does not include session replay, so nothing is recorded.": "此项目的套餐不包含会话回放，因此不会录制任何内容。",
+  "This project's plan does not include session replay, so the recorded sessions it was found in cannot be shown.": "此项目的套餐不包含会话回放，因此无法显示找到它的已录制会话。",
   "This project's plan does not include this, so nothing new can be added here.": "此项目的套餐不包含此功能，因此无法在此添加新内容。",
   "This project's plan includes {{limit}} active monitors, and the project has no room left for this one. Delete monitors you no longer need, or change the plan, to bring it over.": "此项目的套餐包含 {{limit}} 个活动监视器，此项目已没有空间容纳这一个。请删除不再需要的监视器或更换套餐，以导入它。",
   "This project's subscription is unpaid, so AI cannot run.": "此项目的订阅未付款，AI 无法运行。",
