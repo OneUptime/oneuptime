@@ -14,6 +14,7 @@ use std::io::Write;
 pub mod change_events;
 pub mod client;
 pub mod diagnostics;
+pub mod insert_partitions;
 pub mod insert_refusals;
 pub mod mutable_metric;
 mod patterns;
@@ -51,6 +52,10 @@ pub use client::{
     ClickHouseClient, ClickHouseConfig, ClickHouseError, JsonRowStream, ReleaseTables,
     RowDeletionKind, RowDeletionStatements, RowsLeft, WalFlushReport, DEFAULT_IDLE_CONNECTION_TTL,
     DEFAULT_MAX_OPEN_CONNECTIONS,
+};
+pub use insert_partitions::{
+    parse_partition_key, slice_ndjson_by_partition, table_rows_partition, PartitionUnit,
+    RowsPartition, MERGEABLE_MAX_PARTITIONS, SLICE_MAX_PARTITIONS,
 };
 pub use insert_refusals::{unreadable_value, UnreadableValue};
 pub use mutable_metric::{
