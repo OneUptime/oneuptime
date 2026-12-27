@@ -4,6 +4,13 @@
 
 use std::sync::Arc;
 
+use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use axum::Router;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use chrono::{TimeZone, Utc};
 use ou_code_host::connections::CONNECTION_TABLE;
 use ou_code_host::github::app::GitHubApp;
@@ -180,5 +187,91 @@ async fn a_repository_oneuptime_has_no_reader_for_is_not_followed() -> TestResul
     ));
     assert!(relay.fill(Arc::new(reader)));
     assert_eq!(relay.read_state(&git, 1).await, not_followed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_github_linked_pull_request_is_read_through_the_bound_installation() -> TestResult {
+    let Some(db) = Db::fresh(PgHookRegistry::new()).await? else {
+        return Ok(());
+    };
+    db.add_project(PROJECT, Some("77")).await?;
+
+    let router = Router::new()
+        .route(
+            "/app/installations/77/access_tokens",
+            post(|| async {
+                (
+                    StatusCode::CREATED,
+                    [("content-type", "application/json")],
+                    json!({ "token": "ghs_pr_tok" }).to_string(),
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/repos/acme/search/pulls/42",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    [("content-type", "application/json")],
+                    json!({
+                        "state": "closed",
+                        "merged": true,
+                        "merge_commit_sha": "1111111111111111111111111111111111111111",
+                        "merged_at": "2026-12-03T12:00:00Z",
+                    })
+                    .to_string(),
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/repos/acme/search/pulls/43",
+            get(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    [("content-type", "application/json")],
+                    json!({ "message": "Not Found" }).to_string(),
+                )
+                    .into_response()
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+        .map_err(|_| "could not make RSA key")?;
+    let der: Pkcs8V1Der<'static> = key.as_der().map_err(|_| "could not encode RSA key")?;
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(der.as_ref())
+    );
+    let app = GitHubApp::new("10001", pem).with_api_base(format!("http://{addr}"));
+    let reader =
+        LinkedPullRequestReader::new(db.service.clone(), Arc::new(UnguardedTransportForTests))
+            .with_github_app(Arc::new(app));
+
+    let github = linked(
+        Uuid::new_v4(),
+        CodeRepositoryType::GitHub,
+        ("acme", "search"),
+        Some("77"),
+    );
+    assert_eq!(
+        reader.read_state(&github, 42).await,
+        Ok(LinkedPullRequestState {
+            state: PullRequestState::Merged,
+            merge_commit_sha: Some("1111111111111111111111111111111111111111".to_string()),
+            merged_at: Utc.with_ymd_and_hms(2026, 12, 3, 12, 0, 0).single(),
+        })
+    );
+    assert_eq!(
+        reader.read_state(&github, 43).await,
+        Err(LinkedPullRequestReadProblem::NotFound)
+    );
     Ok(())
 }
