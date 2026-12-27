@@ -16,8 +16,9 @@
 use super::targets::{NamedTargets, SkipReason, SkippedTarget, TargetPerson, TargetStep};
 use super::{
     EscalationEngine, ExecutionLogRecord, OnCallDutyPolicyStatus, PersonPaged, PersonToPage,
-    TriggeredRecordKind,
+    TriggeredRecordKind, UserNotificationExecutionStatus,
 };
+use crate::policy_runs::execute_pending::RecordLifecycleState;
 use crate::schedule_math::UserOverrideRecord;
 use crate::state::DomainError;
 use chrono::{DateTime, Duration, Utc};
@@ -34,6 +35,10 @@ pub const MAX_DIRECT_PAGE_TARGETS: usize = 100;
 /// have sent everything they had to send - for somebody whose one rule sends an SMS at once, a
 /// minute in - and ending the run then would say nobody acknowledged before anybody could have.
 pub const DIRECT_PAGE_ACKNOWLEDGE_WAIT_MINUTES: i64 = 30;
+
+/// For how long somebody who could not be sent a page about a record is taken not to be reached by
+/// another one ([`EscalationEngine::can_page_again`]).
+const NOT_SENT_COUNTS_FOR_MINUTES: i64 = 5;
 
 /// Whether a direct page whose paging started at `paging_started_at` has waited
 /// [`DIRECT_PAGE_ACKNOWLEDGE_WAIT_MINUTES`] for somebody to acknowledge by `at`
@@ -114,6 +119,15 @@ impl DirectPageTargets {
     /// How many targets it names, of every kind (`countOnCallDirectPageTargets`).
     pub fn count(&self) -> usize {
         self.user_ids.len() + self.team_ids.len() + self.schedule_ids.len()
+    }
+
+    fn named(&self) -> NamedTargets<'_> {
+        NamedTargets {
+            team_ids: &self.team_ids,
+            user_ids: &self.user_ids,
+            schedule_ids: &self.schedule_ids,
+            ..NamedTargets::default()
+        }
     }
 }
 
@@ -366,32 +380,80 @@ impl EscalationEngine {
         })
     }
 
+    /// Whether `request`, about a record that was paged about before, would reach anybody now.
+    /// It would not once somebody acknowledged or resolved the record, nor while each of the
+    /// people it names is away or, a moment ago, could not be sent a page about it: starting it
+    /// then leaves only one more run on the record that reached nobody.
+    ///
+    /// # Errors
+    ///
+    /// The store's error for a read that failed.
+    pub async fn can_page_again(&self, request: &DirectPageRequest) -> Result<bool, DomainError> {
+        let project_id = request.project_id.as_str();
+        let (record_kind, record_id) = request.about.record();
+        let state = self
+            .oncall_store
+            .read_triggered_record_state(project_id, record_kind, &record_id)
+            .await?;
+        if state != RecordLifecycleState::Open {
+            return Ok(false);
+        }
+        let now = self.clock.now();
+        let lately = now - Duration::minutes(NOT_SENT_COUNTS_FOR_MINUTES);
+        let steps = self
+            .direct_steps(project_id, request.targets.named(), now)
+            .await?;
+        for step in steps {
+            let TargetStep::Page(person) = step else {
+                continue;
+            };
+            let pages = self
+                .oncall_store
+                .list_pages_of_person_about(project_id, record_kind, &record_id, &person.user_id)
+                .await?;
+            let was_not_sent_lately = pages.iter().any(|page| {
+                page.status == UserNotificationExecutionStatus::Error && page.created_at > lately
+            });
+            if !was_not_sent_lately {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// What a page to `named` with no policy behind it does about each of them at `now`: the
+    /// project's global overrides decide who covers for whom.
+    async fn direct_steps(
+        &self,
+        project_id: &str,
+        named: NamedTargets<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<TargetStep>, DomainError> {
+        let overrides: Vec<UserOverrideRecord> = self
+            .oncall_store
+            .list_overrides(project_id)
+            .await?
+            .into_iter()
+            .map(|stored| stored.record)
+            .collect();
+        let resolved = self
+            .resolve_targets(project_id, None, named, &overrides, now)
+            .await?;
+        Ok(resolved.into_steps(&HashSet::new()))
+    }
+
     /// Pages a direct page's targets (`OnCallDutyPolicyEscalationRuleService.startDirectPage`),
     /// as a level pages its own: every one of them gets a line on the run's timeline, paged or
-    /// not. A page with no policy: the global overrides decide for its people.
+    /// not.
     async fn page_direct_targets(
         &self,
         run: &mut ExecutionLogRecord,
         targets: &DirectPageTargets,
         now: DateTime<Utc>,
     ) -> Result<DirectPageOutcome, DomainError> {
-        let overrides: Vec<UserOverrideRecord> = self
-            .oncall_store
-            .list_overrides(&run.project_id)
-            .await?
-            .into_iter()
-            .map(|stored| stored.record)
-            .collect();
-        let named = NamedTargets {
-            team_ids: &targets.team_ids,
-            user_ids: &targets.user_ids,
-            schedule_ids: &targets.schedule_ids,
-            ..NamedTargets::default()
-        };
         let steps = self
-            .resolve_targets(&run.project_id, None, named, &overrides, now)
-            .await?
-            .into_steps(&HashSet::new());
+            .direct_steps(&run.project_id, targets.named(), now)
+            .await?;
 
         let mut outcome = DirectPageOutcome::default();
         for step in steps {
@@ -427,21 +489,13 @@ impl EscalationEngine {
         project_id: &str,
         schedule_ids: &[String],
     ) -> Result<HashMap<String, String>, DomainError> {
-        let overrides: Vec<UserOverrideRecord> = self
-            .oncall_store
-            .list_overrides(project_id)
-            .await?
-            .into_iter()
-            .map(|stored| stored.record)
-            .collect();
         let named = NamedTargets {
             schedule_ids,
             ..NamedTargets::default()
         };
         let steps = self
-            .resolve_targets(project_id, None, named, &overrides, self.clock.now())
-            .await?
-            .into_steps(&HashSet::new());
+            .direct_steps(project_id, named, self.clock.now())
+            .await?;
         let on_call = steps.into_iter().filter_map(|step| {
             let (user_id, through) = match step {
                 TargetStep::Page(person) => (person.user_id, person.through),

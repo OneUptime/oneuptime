@@ -1097,6 +1097,159 @@ async fn the_hourly_limit_of_a_project_with_nobody_to_page_says_so() -> TestResu
     Ok(())
 }
 
+/// While the only security owner is away with nobody covering, further addresses past the hourly
+/// limit raise no second alert; once the owner returns within the hour, the next address pages
+/// them about that same alert; an hour later, a new limit hit raises a new alert (#20938).
+#[tokio::test]
+async fn at_the_hourly_limit_while_nobody_can_be_paged_there_is_one_alert_an_hour() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "securityAutomaticResponseMaxBlocksPerHour" = 1 WHERE "_id" = $1"#,
+    )
+    .bind(w.project)
+    .execute(&w.pool)
+    .await?;
+    let on_call_email = "ana-on-call@acme.example.com";
+    w.email_rule_for_alerts(on_call_email).await?;
+    // Ana is away with nobody covering for her.
+    let away_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyUserOverride" (
+               "_id", "version", "projectId", "overrideUserId", "routeAlertsToUserId",
+               "startsAt", "endsAt", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, NULL, NOW() - interval '1 hour', NOW() + interval '1 hour', 'System', NOW(), NOW())"#,
+    )
+    .bind(away_id)
+    .bind(w.project)
+    .bind(w.ana)
+    .execute(&w.pool)
+    .await?;
+
+    let on = w.policy("Custom", "On").await?;
+    let first = w
+        .detection("198.51.100.60", &["T1110"], kept_from("198.51.100.60"))
+        .await?;
+    w.decide(on, first, "198.51.100.60").await?;
+    for last in 61..=70 {
+        let address = format!("198.51.100.{last}");
+        let detection = w
+            .detection(&address, &["T1110"], kept_from(&address))
+            .await?;
+        w.decide(on, detection, &address).await?;
+    }
+
+    let alerts: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Alert" WHERE "projectId" = $1 ORDER BY "createdAt" ASC"#,
+    )
+    .bind(w.project)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(alerts.len(), 1, "one alert for all ten stops: {alerts:?}");
+    let first_alert = alerts[0];
+    let runs_while_away: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog" WHERE "projectId" = $1"#,
+    )
+    .bind(w.project)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(runs_while_away, 1, "no repeated empty runs while away");
+    assert!(w.actions(on).await?.iter().all(|action| !action.paged));
+    let away_lines: Vec<String> = w
+        .lines()
+        .await?
+        .into_iter()
+        .filter(|line| line.starts_with("⚠️"))
+        .collect();
+    assert_eq!(away_lines.len(), 10);
+    assert!(
+        away_lines.iter().all(|line| line.ends_with(
+            "OneUptime could not page your security owners: make sure the project has a Security Admin or a Project Owner who can be paged."
+        )),
+        "{away_lines:?}"
+    );
+
+    // Ana returns within the hour: the next address pages her about that same alert.
+    sqlx::query(r#"DELETE FROM "OnCallDutyPolicyUserOverride" WHERE "_id" = $1"#)
+        .bind(away_id)
+        .execute(&w.pool)
+        .await?;
+    for address in ["198.51.100.71", "198.51.100.72"] {
+        let detection = w.detection(address, &["T1110"], kept_from(address)).await?;
+        w.decide(on, detection, address).await?;
+    }
+    let alerts_after_return: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Alert" WHERE "projectId" = $1 ORDER BY "createdAt" ASC"#,
+    )
+    .bind(w.project)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(alerts_after_return, [first_alert]);
+    let pages: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "userId", "triggeredByAlertId" FROM "UserOnCallLog" WHERE "projectId" = $1"#,
+    )
+    .bind(w.project)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(pages, [(w.ana, Some(first_alert))]);
+    let paged_actions: Vec<bool> = w
+        .actions(on)
+        .await?
+        .into_iter()
+        .filter(|action| action.outcome == "StoppedAtLimit")
+        .map(|action| action.paged)
+        .collect();
+    assert_eq!(paged_actions.iter().filter(|paged| **paged).count(), 1);
+    let paged_mail: Vec<String> = w
+        .mail()
+        .await?
+        .into_iter()
+        .filter(|(to, ..)| to == on_call_email)
+        .map(|(_, subject, _)| subject)
+        .collect();
+    assert_eq!(paged_mail.len(), 1, "{paged_mail:?}");
+
+    // An hour later, hitting the limit again raises a new alert and pages Ana about it.
+    for statement in [
+        r#"UPDATE "Alert" SET "createdAt" = NOW() - interval '2 hours' WHERE "projectId" = $1"#,
+        r#"UPDATE "SecurityAutomaticResponseAction"
+           SET "createdAt" = NOW() - interval '2 hours',
+               "pagedAt" = CASE WHEN "pagedAt" IS NOT NULL THEN NOW() - interval '2 hours' END
+           WHERE "projectId" = $1"#,
+        r#"UPDATE "SecurityBlock" SET "createdAt" = NOW() - interval '2 hours' WHERE "projectId" = $1"#,
+    ] {
+        sqlx::query(statement)
+            .bind(w.project)
+            .execute(&w.pool)
+            .await?;
+    }
+    for address in ["198.51.100.80", "198.51.100.81"] {
+        let detection = w.detection(address, &["T1110"], kept_from(address)).await?;
+        w.decide(on, detection, address).await?;
+    }
+    let alerts_next_hour: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Alert" WHERE "projectId" = $1 ORDER BY "createdAt" ASC"#,
+    )
+    .bind(w.project)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(alerts_next_hour.len(), 2, "{alerts_next_hour:?}");
+    let second_alert = alerts_next_hour[1];
+    let pages_next_hour: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "userId", "triggeredByAlertId" FROM "UserOnCallLog"
+           WHERE "projectId" = $1 ORDER BY "createdAt" ASC"#,
+    )
+    .bind(w.project)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(
+        pages_next_hour,
+        [(w.ana, Some(first_alert)), (w.ana, Some(second_alert))]
+    );
+    Ok(())
+}
+
 /// A detection recorded through the case ingest is screened by the project's policies at once:
 /// a decision is queued for each policy in its trial run or on that may act on it, and none for a
 /// policy that is off.

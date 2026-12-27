@@ -276,6 +276,72 @@ async fn direct_page_covers_validation_teams_schedules_overrides_merges_and_unde
 }
 
 #[tokio::test]
+async fn can_page_again_checks_record_state_overrides_and_recent_errors() {
+    ou_testkit::trace_everything();
+    let Some(now) = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).single() else {
+        return;
+    };
+    let project_id = Uuid::new_v4().to_string();
+    let alert_id = Uuid::new_v4().to_string();
+    let owner = Uuid::new_v4().to_string();
+    let store = Arc::new(InMemoryOnCallStore::default());
+    store.set_accepted_project_members(&project_id, &[&owner]);
+    let clock = Arc::new(ManualClock::new(now));
+    let request = DirectPageRequest {
+        project_id: project_id.clone(),
+        about: DirectPageAbout::Alert {
+            id: alert_id.clone(),
+        },
+        title: "Limit alert".to_string(),
+        targets: DirectPageTargets {
+            user_ids: vec![owner.clone()],
+            team_ids: Vec::new(),
+            schedule_ids: Vec::new(),
+        },
+        asked: DirectPageAsk::default(),
+        workflow: None,
+        is_observer_page: false,
+    };
+
+    // While the only target is away with nobody covering, paging again would reach nobody.
+    let away = StoredUserOverride {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.clone(),
+        record: UserOverrideRecord {
+            on_call_duty_policy_id: None,
+            override_user_id: owner.clone(),
+            route_alerts_to_user_id: None,
+            starts_at: now - Duration::minutes(10),
+            ends_at: now + Duration::minutes(10),
+        },
+    };
+    let _ = store.upsert_override(away).await;
+    let engine = EscalationEngine::new(
+        Arc::clone(&store) as Arc<dyn OnCallStore>,
+        Arc::new(UndeliveredNotificationDispatcher),
+        clock.clone(),
+    );
+    assert_eq!(engine.can_page_again(&request).await.ok(), Some(false));
+
+    // Once the override ends, paging again could reach them.
+    clock.advance(Duration::minutes(11));
+    assert_eq!(engine.can_page_again(&request).await.ok(), Some(true));
+
+    // After a page could not go out, another one is held off for five minutes, then allowed again.
+    let failed = engine.start_direct_page(request.clone()).await;
+    assert!(failed.is_ok_and(|run| run.outcome.paged.is_empty()));
+    assert_eq!(engine.can_page_again(&request).await.ok(), Some(false));
+    clock.advance(Duration::minutes(6));
+    assert_eq!(engine.can_page_again(&request).await.ok(), Some(true));
+
+    // Once somebody acknowledged the alert, nobody is paged about it again.
+    let _ = store
+        .acknowledge_triggered_record(&project_id, TriggeredRecordKind::Alert, &alert_id, &owner)
+        .await;
+    assert_eq!(engine.can_page_again(&request).await.ok(), Some(false));
+}
+
+#[tokio::test]
 async fn execution_engine_covers_working_hours_holds_schedule_wake_resume_and_page_again() {
     ou_testkit::trace_everything();
     // 2026-06-15 is Monday 03:00 UTC (outside Tuesday 09:00..17:00 working hours)

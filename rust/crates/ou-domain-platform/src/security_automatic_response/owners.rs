@@ -3,11 +3,13 @@
 //! Admins - the people who turn policies on - or, in a project with none, its Project Owners.
 //!
 //! At the hourly limit an attack too large for a policy needs a person now, so they are paged
-//! ([`page`]): an alert of the project, and a direct page of each of them about it through their
-//! own notification rules. What a policy did stands whether or not anyone could be paged, and the
-//! log says why not. A block lifted because a signed-in user was seen from its address, and a trial
-//! run that finished, are an email each, which is queued with that ([`letters`]).
+//! ([`page`]): one alert of the project, however many addresses ask for the page, and a direct page
+//! of each of them about it through their own notification rules. What a policy did stands whether
+//! or not anyone could be paged, and the log says why not. A block lifted because a signed-in user
+//! was seen from its address, and a trial run that finished, are an email each, which is queued
+//! with that ([`letters`]).
 
+use chrono::{DateTime, Utc};
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::project_people::{users_holding, ProjectPerson, PROJECT_OWNER};
@@ -21,6 +23,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::owed_emails::OwedEmail;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 /// The permission the people who turn policies on hold.
@@ -47,19 +50,27 @@ pub async fn find(service: &PgService, project_id: Uuid) -> Result<Vec<ProjectPe
         .map_err(|error| error.to_string())
 }
 
-/// Pages the project's security owners about something new (`SecurityAutomaticResponseOwners.page`,
-/// `OnCallPageService.page`): raises an alert of the project - `title` and
-/// `description_in_markdown`, of its most severe alert severity - and pages each of them about it
-/// directly, all at once and through their own notification rules
+/// What the project's security owners are paged about.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct OwnersPage<'a> {
+    /// Its alert's title.
+    pub(super) title: &'a str,
+    /// Its alert's description.
+    pub(super) description_in_markdown: &'a str,
+    /// What its alert is known by in the project (its `seriesFingerprint`).
+    pub(super) known_by: &'a str,
+    /// An alert known by that is the page's own when it was raised since then.
+    pub(super) raised_since: DateTime<Utc>,
+}
+
+/// Pages the project's security owners about `page` (`SecurityAutomaticResponseOwners.page`,
+/// `OnCallPageService.page`): raises its alert, unless the project has it already, and pages each
+/// of them about it directly, all at once and through their own notification rules
 /// ([`ou_domain_incidents::escalation::EscalationEngine::start_direct_page`]). Acknowledging the
 /// page acknowledges the alert. Whether anyone was paged; false when nobody could be, and the log
 /// says why.
-pub async fn page(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    title: &str,
-    description_in_markdown: &str,
-) -> bool {
+pub(super) async fn page(deps: &ExecutorDeps, project_id: Uuid, page: &OwnersPage<'_>) -> bool {
+    let title = page.title;
     let owners = match find(&deps.service, project_id).await {
         Ok(owners) => owners,
         Err(error) => {
@@ -71,11 +82,32 @@ pub async fn page(
         tracing::warn!(%project_id, title, "SecurityAutomaticResponseOwners: the project has no Security Admin or Project Owner to page");
         return false;
     }
-    let alert_id = match raise_alert(deps, project_id, title, description_in_markdown).await {
-        Ok(alert_id) => alert_id,
-        Err(error) => {
+    page_all(deps, project_id, page, &owners)
+        .await
+        .unwrap_or_else(|error| {
             tracing::error!(%project_id, title, %error, "SecurityAutomaticResponseOwners: could not page the project's security owners");
-            return false;
+            false
+        })
+}
+
+/// Pages `owners` about the alert of `page`, and says whether that reached anyone. About an alert
+/// that is there already, only when it can reach somebody now: the page that came with the alert
+/// says on it why nobody was reached.
+async fn page_all(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    page: &OwnersPage<'_>,
+    owners: &[ProjectPerson],
+) -> Result<bool, String> {
+    let raised = raised_alert(&deps.pool, project_id, page)
+        .await
+        .map_err(|error| format!("The project's alerts could not be read: {error}"))?;
+    let is_raised = raised.is_some();
+    let (alert_id, title) = match raised {
+        Some(alert) => alert,
+        None => {
+            let alert_id = raise_alert(deps, project_id, page).await?;
+            (alert_id, page.title.trim().to_string())
         }
     };
     let request = DirectPageRequest {
@@ -83,7 +115,7 @@ pub async fn page(
         about: DirectPageAbout::Alert {
             id: alert_id.to_string(),
         },
-        title: title.trim().to_string(),
+        title,
         targets: DirectPageTargets {
             user_ids: owners.iter().map(|owner| owner.id.to_string()).collect(),
             ..DirectPageTargets::default()
@@ -92,29 +124,50 @@ pub async fn page(
         workflow: None,
         is_observer_page: false,
     };
-    match paging_engine(deps).start_direct_page(request).await {
-        Ok(run) => {
-            if run.outcome.paged.is_empty() {
-                tracing::warn!(%project_id, title, execution_log_id = %run.execution_log_id, "SecurityAutomaticResponseOwners: the page reached none of the project's security owners; its run says why");
-            }
-            !run.outcome.paged.is_empty()
-        }
-        Err(error) => {
-            tracing::error!(%project_id, title, %alert_id, %error, "SecurityAutomaticResponseOwners: could not page the project's security owners");
-            false
-        }
+    let engine = paging_engine(deps);
+    let not_started =
+        |error| format!("The page about the alert {alert_id} could not be started: {error}");
+    if is_raised && !engine.can_page_again(&request).await.map_err(not_started)? {
+        return Ok(false);
     }
+    let run = engine
+        .start_direct_page(request)
+        .await
+        .map_err(not_started)?;
+    let is_paged = !run.outcome.paged.is_empty();
+    if !is_paged {
+        tracing::warn!(%project_id, %alert_id, execution_log_id = %run.execution_log_id, "SecurityAutomaticResponseOwners: the page reached none of the project's security owners; its run says why");
+    }
+    Ok(is_paged)
 }
 
-/// Raises the alert a page is about (`OnCallPageService.createAlert`): `title` and
-/// `description_in_markdown`, of the project's most severe alert severity that is not archived,
-/// saying where it came from. Raised as OneUptime, through the alert's hooks, as any alert is:
-/// numbered, in its created state, in its feed and its channels. The alert's id.
+/// The alert of `page` that the project has already: its id, and its title now.
+async fn raised_alert(
+    pool: &PgPool,
+    project_id: Uuid,
+    page: &OwnersPage<'_>,
+) -> Result<Option<(Uuid, String)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "_id", "title" FROM "Alert"
+           WHERE "projectId" = $1 AND "seriesFingerprint" = $2 AND "createdAt" >= $3
+             AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(page.known_by)
+    .bind(page.raised_since)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Raises the alert of `page` (`OnCallPageService.createAlert`), of the project's most severe
+/// alert severity that is not archived, saying where it came from. Raised as OneUptime, through
+/// the alert's hooks, as any alert is: numbered, in its created state, in its feed and its
+/// channels. The alert's id.
 async fn raise_alert(
     deps: &ExecutorDeps,
     project_id: Uuid,
-    title: &str,
-    description_in_markdown: &str,
+    page: &OwnersPage<'_>,
 ) -> Result<Uuid, String> {
     let severity: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id" FROM "AlertSeverity"
@@ -130,9 +183,10 @@ async fn raise_alert(
     let alerts = find_table("Alert").ok_or("The Alert table is not known.")?;
     let mut alert = Map::new();
     alert.insert("projectId".into(), json!(project_id));
-    alert.insert("title".into(), json!(title.trim()));
+    alert.insert("title".into(), json!(page.title.trim()));
+    alert.insert("seriesFingerprint".into(), json!(page.known_by));
     alert.insert("alertSeverityId".into(), json!(severity));
-    let description = description_in_markdown.trim();
+    let description = page.description_in_markdown.trim();
     if !description.is_empty() {
         alert.insert("description".into(), json!(description));
     }
