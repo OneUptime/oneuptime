@@ -451,6 +451,38 @@ async fn whoever_signs_in_for_the_first_time_is_told_and_their_time_is_logged() 
     Ok(())
 }
 
+/// Leaving a team and joining the next are two changes to the server (#20892).
+#[tokio::test]
+async fn whoever_moves_to_another_team_is_told_which_policies_page_them_there() -> TestResult {
+    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    world.hear_of_policies(&[ADA]).await?;
+    let teams = Teams::of(&world)?;
+    let backend = world.team("Backend", &[]).await?;
+    let support = world.team("Support", &[]).await?;
+    let in_backend = teams.add(backend, ADA, true).await?;
+    world
+        .policy_of(
+            "Payments",
+            &[level(&[], &[backend], &[]), level(&[], &[support], &[])],
+        )
+        .await?;
+    world
+        .policy_of("Search", &[level(&[], &[backend], &[])])
+        .await?;
+    world.told_of_policies().await?;
+
+    teams.delete("TeamMember", in_backend).await?;
+    assert_eq!(world.told_of_policies_at_once().await?, NOBODY);
+    teams.add(support, ADA, true).await?;
+    let to_payments = "You have been added to the on-call policy Payments for team Support";
+    let from_search = "You have been removed from the on-call policy Search for team Backend";
+    assert_eq!(
+        world.told_of_policies().await?,
+        [told("ada", to_payments), told("ada", from_search)]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn whoever_leaves_a_team_is_told_which_policies_no_longer_page_them() -> TestResult {
     let world = ou_testkit::or_skip!(OnCallWorld::new().await?);

@@ -1232,14 +1232,25 @@ impl OnCallWorld {
     /// Runs the jobs that wait to tell people which policies page them, and what those queue, as
     /// the workers do: whom they emailed what.
     pub(crate) async fn told_of_policies(&self) -> TestResult<Vec<(String, String)>> {
+        self.told_by_policy_jobs(true).await
+    }
+
+    /// The same, but for what nobody is told yet, because it may no longer be so in a moment.
+    pub(crate) async fn told_of_policies_at_once(&self) -> TestResult<Vec<(String, String)>> {
+        self.told_by_policy_jobs(false).await
+    }
+
+    async fn told_by_policy_jobs(&self, with_later: bool) -> TestResult<Vec<(String, String)>> {
         let mut registry = DomainExecutorRegistry::ported_only();
         ou_domain_incidents::register_executors(&mut registry, &self.workers());
         let before = self.mail.sent().len();
         loop {
             let waiting: Vec<Value> = sqlx::query_scalar(
                 r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' LIKE 'OnCallDutyPolicy:Tell%'
+                     AND ($1 OR "available_at" <= NOW())
                    RETURNING "payload""#,
             )
+            .bind(with_later)
             .fetch_all(&self.pool)
             .await?;
             if waiting.is_empty() {

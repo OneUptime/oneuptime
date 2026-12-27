@@ -5,7 +5,9 @@
 //!
 //! - Somebody whom the rule paged already, by name or through a team, is not told that it pages
 //!   them; whoever is on call in a new schedule is not when the rule pages them in any way.
-//! - Nobody is told that a rule no longer pages them while it still does through another row.
+//! - Nobody is told that a policy no longer pages them while it still does, through another row of
+//!   the rule or another of its rules (#20892). They are told after [`MAY_BE_A_MOVE_FOR`]: whoever
+//!   was moved to another rule hears that this one pages them, and no more.
 //! - A schedule whose next in rotation is paged tells nobody: that is the backup's turn.
 //!
 //! That people are to be told is written down with the row that is added or taken out
@@ -17,7 +19,8 @@ use super::rule_reach::{
     paged_through_schedule, read_overrides, PathKind, RuleIds, RuleReach, RuleTargetKind,
 };
 use super::schedule_handoff::{
-    db_err, handoff_rule_vars, policy_link, read_members, HandoffRule, RULE_WITHOUT_NAME,
+    db_err, handoff_rule_vars, policy_link, read_members, read_policies_still_paging, HandoffRule,
+    RULE_WITHOUT_NAME,
 };
 use crate::pg::PgOnCallStore;
 use crate::state::{DomainError, OnCallStore};
@@ -43,13 +46,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, Row};
 use std::collections::HashSet;
+use std::time::Duration;
 use uuid::Uuid;
+
+/// How long somebody whom a policy pages no more is told nothing. Taking them off one of its rules
+/// and putting them on another are two changes, and so are leaving a team and joining the next: once
+/// the second is made, they are paged as before.
+const MAY_BE_A_MOVE_FOR: Duration = Duration::from_secs(2 * 60);
 
 /// The job that tells one person that a policy pages them from now on, or no longer does.
 const TELL_ADDED_OR_REMOVED_JOB: &str = "OnCallDutyPolicy:TellAddedOrRemoved";
 /// The job that decides whom a new row of an escalation rule is news to.
 const TELL_WHOM_A_ROW_PAGES_JOB: &str = "OnCallDutyPolicy:TellWhomANewRowPages";
-/// The job that decides whom a rule no longer pages without the rows that were taken out of it.
+/// The job that decides whom a policy no longer pages without the rows that were taken out of its
+/// rules.
 const TELL_WHOM_ROWS_PAGED_JOB: &str = "OnCallDutyPolicy:TellWhomRemovedRowsPaged";
 
 /// The notification setting a person is told under when a policy pages them from now on
@@ -136,25 +146,37 @@ impl Notice for ToldPerson {
 }
 
 impl ToldPerson {
-    /// Whether one of the rules pages them now, or none does any more. An archived policy pages
-    /// nobody.
+    /// Whether one of the rules pages them now, or nothing on the policy does any more. An archived
+    /// policy pages nobody, and whoever has left the project is told nothing.
     async fn is_still_so(&self, deps: &ExecutorDeps) -> Result<bool, DomainError> {
         let notice = &self.notice;
-        if notice.pages_them {
-            let is_in_service: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS (SELECT 1 FROM "OnCallDutyPolicy"
-                   WHERE "_id" = $1 AND NOT "isArchived" AND "deletedAt" IS NULL)"#,
-            )
-            .bind(notice.policy_id)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(db_err)?;
-            if !is_in_service {
-                return Ok(false);
-            }
-        }
         let (store, now) = (store_of(deps), Utc::now());
-        let mut is_paged = false;
+        if !notice.pages_them {
+            let paging = read_policies_still_paging(
+                &deps.pool,
+                &store,
+                notice.project_id,
+                self.user_id,
+                &[notice.policy_id],
+                now,
+            )
+            .await?;
+            let members = read_members(&deps.pool, notice.project_id, &[self.user_id])
+                .await
+                .map_err(db_err)?;
+            return Ok(paging.is_empty() && members.contains(&self.user_id));
+        }
+        let is_in_service: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM "OnCallDutyPolicy"
+               WHERE "_id" = $1 AND NOT "isArchived" AND "deletedAt" IS NULL)"#,
+        )
+        .bind(notice.policy_id)
+        .fetch_one(&deps.pool)
+        .await
+        .map_err(db_err)?;
+        if !is_in_service {
+            return Ok(false);
+        }
         for rule in &notice.rules {
             let ids = RuleIds {
                 project: notice.project_id,
@@ -162,9 +184,11 @@ impl ToldPerson {
                 rule: rule.id,
             };
             let reach = RuleReach::read(&deps.pool, &store, ids, true, now).await?;
-            is_paged |= reach.pages(self.user_id);
+            if reach.pages(self.user_id) {
+                return Ok(true);
+            }
         }
-        Ok(is_paged == notice.pages_them)
+        Ok(false)
     }
 }
 
@@ -178,8 +202,13 @@ pub(crate) async fn owe(
     let mut transaction = pool.begin().await?;
     for (user_id, notice) in notices {
         let name = format!("{name}:{}:{user_id}", notice.policy_id);
-        let told = ToldPerson { user_id, notice };
-        told.owed(name).write_on(&mut transaction).await?;
+        let waits = if notice.pages_them {
+            Duration::ZERO
+        } else {
+            MAY_BE_A_MOVE_FOR
+        };
+        let owed = ToldPerson { user_id, notice }.owed(name).after(waits);
+        owed.write_on(&mut transaction).await?;
     }
     transaction.commit().await
 }
@@ -319,27 +348,27 @@ impl Notice for RowAdded {
     }
 }
 
-/// Rows were taken out of an escalation rule: whomever they paged, and nothing on the rule pages
-/// any more, is to be told, once.
+/// Rows were taken out of the escalation rules of a policy: whomever they paged, and nothing on the
+/// policy pages any more, is to be told, once.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RowsRemoved {
-    /// As they were, all of one rule.
+    /// As they were, all of one policy.
     rows: Vec<RuleRow>,
-    /// What the rule still paged once they were gone. Whatever is taken out of it later is news to
+    /// What the policy still paged once they were gone. Whatever is taken out of it later is news to
     /// whomever that pages.
     left: Vec<Paged>,
 }
 
 impl RowsRemoved {
-    /// The notices of `rows`, which are gone from their rules: one for each rule, with what of
+    /// The notices of `rows`, which are gone from their rules: one for each policy, with what of
     /// `left` is on it.
-    fn of_each_rule(mut rows: Vec<RuleRow>, left: &[(Uuid, Paged)]) -> Vec<Self> {
-        rows.sort_by_key(|row| (row.ids.rule, row.id));
-        rows.chunk_by(|one, other| one.ids.rule == other.ids.rule)
+    fn of_each_policy(mut rows: Vec<RuleRow>, left: &[(Uuid, Paged)]) -> Vec<Self> {
+        rows.sort_by_key(|row| (row.ids.policy, row.rule_order, row.id));
+        rows.chunk_by(|one, other| one.ids.policy == other.ids.policy)
             .map(|rows| {
-                let rule = rows.first().map(|row| row.ids.rule);
-                let left = left.iter().filter(|(of, _)| Some(*of) == rule);
+                let policy = rows.first().map(|row| row.ids.policy);
+                let left = left.iter().filter(|(of, _)| Some(*of) == policy);
                 Self {
                     rows: rows.to_vec(),
                     left: left.map(|(_, paged)| *paged).collect(),
@@ -371,9 +400,9 @@ impl Notice for RowsRemoved {
     }
 }
 
-/// Rows that a delete takes out of their escalation rules. What is left on the rules is read in the
-/// delete's transaction, where another delete of rows of theirs waits: whomever two rows page that
-/// go at the same moment is told of the second, and nobody is told of one row twice.
+/// Rows that a delete takes out of their escalation rules. What is left on their policies is read in
+/// the delete's transaction, where another delete of rows of theirs waits: whomever two rows page
+/// that go at the same moment is told of the second, and nobody is told of one row twice.
 #[derive(Debug)]
 pub(crate) struct RowsBeingRemoved {
     kind: RuleTargetKind,
@@ -408,19 +437,19 @@ impl RowsBeingRemoved {
 }
 
 fn delete_error(error: sqlx::Error) -> DbError {
-    PostgresErrorTranslator::translate_sqlx(&error, Some("OnCallDutyPolicyEscalationRule"))
+    PostgresErrorTranslator::translate_sqlx(&error, Some("OnCallDutyPolicy"))
 }
 
 #[async_trait]
 impl ReadsWithDelete for RowsBeingRemoved {
     async fn before(&self, connection: &mut PgConnection) -> Result<(), DbError> {
-        let rules: Vec<Uuid> = self.rows.iter().map(|row| row.ids.rule).collect();
+        let policies: Vec<Uuid> = self.rows.iter().map(|row| row.ids.policy).collect();
         // Always in one order, so that no two deletes wait for each other in a circle.
         sqlx::query(
-            r#"SELECT 1 FROM "OnCallDutyPolicyEscalationRule"
+            r#"SELECT 1 FROM "OnCallDutyPolicy"
                WHERE "_id" = ANY($1) ORDER BY "_id" FOR NO KEY UPDATE"#,
         )
-        .bind(rules)
+        .bind(policies)
         .execute(&mut *connection)
         .await
         .map_err(delete_error)?;
@@ -434,11 +463,11 @@ impl ReadsWithDelete for RowsBeingRemoved {
         let still = self.read_there(&mut *connection).await?;
         let mut gone = self.rows.clone();
         gone.retain(|row| there.contains(&row.id) && !still.contains(&row.id));
-        let rules: Vec<Uuid> = gone.iter().map(|row| row.ids.rule).collect();
-        let left = read_left(&mut *connection, &rules)
+        let policies: Vec<Uuid> = gone.iter().map(|row| row.ids.policy).collect();
+        let left = read_left(&mut *connection, &policies)
             .await
             .map_err(delete_error)?;
-        for removed in RowsRemoved::of_each_rule(gone, &left) {
+        for removed in RowsRemoved::of_each_policy(gone, &left) {
             let owed = removed.owed(removed.name());
             owed.write_on(&mut *connection)
                 .await
@@ -448,10 +477,10 @@ impl ReadsWithDelete for RowsBeingRemoved {
     }
 }
 
-/// What the rows page that are on `rules` now, each with its rule.
+/// What the escalation rules of `policies` page now, each with its policy.
 async fn read_left(
     connection: &mut PgConnection,
-    rules: &[Uuid],
+    policies: &[Uuid],
 ) -> Result<Vec<(Uuid, Paged)>, sqlx::Error> {
     let mut left = Vec::new();
     for kind in [
@@ -466,21 +495,21 @@ async fn read_left(
             "FALSE"
         };
         let rows: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(AssertSqlSafe(format!(
-            r#"SELECT "onCallDutyPolicyEscalationRuleId", "{column}", {next} FROM "{}"
-               WHERE "onCallDutyPolicyEscalationRuleId" = ANY($1) AND "{column}" IS NOT NULL
-                 AND "deletedAt" IS NULL"#,
+            r#"SELECT DISTINCT "onCallDutyPolicyId", "{column}", {next} FROM "{}"
+               WHERE "onCallDutyPolicyId" = ANY($1) AND "{column}" IS NOT NULL
+                 AND "onCallDutyPolicyEscalationRuleId" IS NOT NULL AND "deletedAt" IS NULL"#,
             kind.table()
         )))
-        .bind(rules)
+        .bind(policies)
         .fetch_all(&mut *connection)
         .await?;
-        left.extend(rows.into_iter().map(|(rule, target, next_in_rotation)| {
+        left.extend(rows.into_iter().map(|(policy, target, next_in_rotation)| {
             let paged = Paged {
                 kind,
                 target,
                 next_in_rotation,
             };
-            (rule, paged)
+            (policy, paged)
         }));
     }
     Ok(left)
@@ -649,44 +678,45 @@ async fn read_added(
 }
 
 /// The members of the project whom the rows of `removed` would page at `now`, each once with what
-/// they are told, unless something that was left on the rule pages them too.
+/// they are told, unless something that was left on the policy pages them too.
 async fn read_removed(
     pool: &PgPool,
     store: &dyn OnCallStore,
     removed: &RowsRemoved,
     now: DateTime<Utc>,
 ) -> Result<Vec<(Uuid, PolicyNotice)>, DomainError> {
-    let Some(rule) = removed.rows.first().map(|row| row.ids) else {
+    let Some(of) = removed.rows.first().map(|row| row.ids) else {
         return Ok(Vec::new());
     };
     let mut paged_or_told: HashSet<Uuid> = HashSet::new();
     for paged in &removed.left {
-        paged_or_told.extend(read_paged_by(pool, store, rule, *paged, now).await?);
+        paged_or_told.extend(read_paged_by(pool, store, of, *paged, now).await?);
     }
     let mut notices = Vec::new();
     for row in &removed.rows {
         if row.pages_next_in_rotation {
             continue;
         }
-        for person in read_paged_by(pool, store, rule, row.paged(), now).await? {
+        for person in read_paged_by(pool, store, of, row.paged(), now).await? {
             if paged_or_told.insert(person) {
                 notices.push((person, row.notice(false)));
             }
         }
     }
     let people: Vec<Uuid> = notices.iter().map(|(person, _)| *person).collect();
-    let members = read_members(pool, rule.project, &people)
+    let members = read_members(pool, of.project, &people)
         .await
         .map_err(db_err)?;
     notices.retain(|(person, _)| members.contains(person));
     Ok(notices)
 }
 
-/// Whom `paged`, which is on `rule` or gone from it, would page at `now`.
+/// Whom `paged`, which is on a rule of the policy that `of` is one of, or gone from it, would page
+/// at `now`.
 async fn read_paged_by(
     pool: &PgPool,
     store: &dyn OnCallStore,
-    rule: RuleIds,
+    of: RuleIds,
     paged: Paged,
     now: DateTime<Utc>,
 ) -> Result<Vec<Uuid>, DomainError> {
@@ -697,15 +727,15 @@ async fn read_paged_by(
                WHERE "projectId" = $1 AND "teamId" = $2 AND "userId" IS NOT NULL
                  AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL"#,
         )
-        .bind(rule.project)
+        .bind(of.project)
         .bind(paged.target)
         .fetch_all(pool)
         .await
         .map_err(db_err)?,
         RuleTargetKind::Schedule => {
             let (schedule, next) = (paged.target, paged.next_in_rotation);
-            let overrides = read_overrides(store, rule.project).await?;
-            paged_through_schedule(store, &overrides, rule.policy, schedule, next, now)
+            let overrides = read_overrides(store, of.project).await?;
+            paged_through_schedule(store, &overrides, of.policy, schedule, next, now)
                 .await?
                 .into_iter()
                 .collect()
@@ -748,30 +778,32 @@ mod tests {
     }
 
     #[test]
-    fn a_delete_owes_a_notice_for_each_rule_it_takes_rows_out_of() {
-        let removed = |id: u128, rule: u128| RuleRow {
+    fn a_delete_owes_a_notice_for_each_policy_it_takes_rows_out_of() {
+        let removed = |id: u128, policy: u128, order: i32| RuleRow {
             id: Uuid::from_u128(id),
             ids: RuleIds {
                 project: PROJECT,
-                policy: POLICY,
-                rule: Uuid::from_u128(rule),
+                policy: Uuid::from_u128(policy),
+                rule: Uuid::from_u128(id + 100),
             },
+            rule_order: Some(order),
             ..row(RuleTargetKind::User, "")
         };
-        let rows = vec![removed(23, 32), removed(22, 31), removed(21, 32)];
+        let rows = vec![removed(21, 32, 2), removed(22, 31, 1), removed(23, 32, 1)];
         let ada = Paged {
             kind: RuleTargetKind::User,
             target: ADA,
             next_in_rotation: false,
         };
-        let notices = RowsRemoved::of_each_rule(rows, &[(Uuid::from_u128(32), ada)]);
+        let notices = RowsRemoved::of_each_policy(rows, &[(Uuid::from_u128(32), ada)]);
         let owed: Vec<(String, usize, Vec<Paged>)> = notices
             .into_iter()
             .map(|notice| (notice.name(), notice.rows.len(), notice.left))
             .collect();
         let name = |id| format!("policy-rows-removed:{}", Uuid::from_u128(id));
-        assert_eq!(owed, [(name(22), 1, Vec::new()), (name(21), 2, vec![ada])]);
-        assert!(RowsRemoved::of_each_rule(Vec::new(), &[]).is_empty());
+        // Called by the first of its rules.
+        assert_eq!(owed, [(name(22), 1, Vec::new()), (name(23), 2, vec![ada])]);
+        assert!(RowsRemoved::of_each_policy(Vec::new(), &[]).is_empty());
     }
 
     #[test]

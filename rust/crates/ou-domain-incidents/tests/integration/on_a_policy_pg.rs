@@ -18,7 +18,7 @@ const TEAMS: &str = "OnCallDutyPolicyEscalationRuleTeam";
 const SCHEDULES: &str = "OnCallDutyPolicyEscalationRuleSchedule";
 const NOBODY: [(String, String); 0] = [];
 
-/// The one rule of the policy "Payments".
+/// A rule of the policy "Payments".
 struct Rule<'a> {
     world: &'a OnCallWorld,
     policy: Uuid,
@@ -26,22 +26,33 @@ struct Rule<'a> {
 }
 
 impl<'a> Rule<'a> {
-    /// Everybody but Fay is emailed at once when a policy pages them from now on, and when it no
-    /// longer does.
+    /// The one rule of a policy that has one.
     async fn of(world: &'a OnCallWorld) -> TestResult<Self> {
+        let [rule] = Self::levels(world).await?;
+        Ok(rule)
+    }
+
+    /// Those of a policy that has several, which page nobody yet. Everybody but Fay is emailed at
+    /// once when a policy pages them from now on, and when it no longer does.
+    async fn levels<const N: usize>(world: &'a OnCallWorld) -> TestResult<[Self; N]> {
         world.hear_of_policies(&[ADA, BOB, CAT, DAN, EVE]).await?;
         let level = Level {
             minutes: 5,
             ..Level::default()
         };
-        let policy = world.policy_of("Payments", &[level]).await?;
-        let id = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "OnCallDutyPolicyEscalationRule" WHERE "onCallDutyPolicyId" = $1"#,
+        let policy = world.policy_of("Payments", &[level; N]).await?;
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "OnCallDutyPolicyEscalationRule" WHERE "onCallDutyPolicyId" = $1
+               ORDER BY "order""#,
         )
         .bind(policy)
-        .fetch_one(&world.pool)
+        .fetch_all(&world.pool)
         .await?;
-        Ok(Self { world, policy, id })
+        let rules: Vec<Self> = ids
+            .into_iter()
+            .map(|id| Self { world, policy, id })
+            .collect();
+        rules.try_into().map_err(|_| "a rule is missing".into())
     }
 
     /// A row of the rule: the person, team or schedule it names.
@@ -210,6 +221,99 @@ async fn whomever_nothing_on_a_rule_pages_any_more_is_told_once() -> TestResult 
             email("dan", removed)
         ]
     );
+    Ok(())
+}
+
+/// #20892: they are on the policy as long as one of its levels pages them, and are told once none
+/// does any more.
+#[tokio::test]
+async fn whomever_another_level_still_pages_is_not_told_that_they_were_removed() -> TestResult {
+    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let [first, second, third] = Rule::levels(&world).await?;
+    let backend = world.team("Backend", &[BOB]).await?;
+    let nights = world.schedule("Nights", &[CAT, DAN]).await?;
+    let mut on_second = Vec::new();
+    for (table, names) in [
+        (PEOPLE, json!({ "userId": ADA })),
+        (TEAMS, json!({ "teamId": backend })),
+        (SCHEDULES, json!({ "onCallDutyPolicyScheduleId": nights })),
+    ] {
+        first.add(table, names.clone()).await?;
+        on_second.push((table, second.add(table, names.clone()).await?));
+        third.add(table, names).await?;
+    }
+    // The first level pages Ada by her name, and Dan is on this one alone.
+    let support = world.team("Support", &[ADA, DAN]).await?;
+    let team = second.add(TEAMS, json!({ "teamId": support })).await?;
+    first.told().await?;
+
+    for (table, row) in on_second {
+        world.delete(table, row).await?;
+        assert_eq!(first.told().await?, NOBODY, "{table}");
+    }
+    let removed = "You have been removed from the on-call policy Payments";
+    world.delete(TEAMS, team).await?;
+    let for_support = format!("{removed} for team Support");
+    assert_eq!(first.told().await?, [email("dan", &for_support)]);
+    let levels = "OnCallDutyPolicyEscalationRule";
+    world.delete(levels, third.id).await?;
+    assert_eq!(first.told().await?, NOBODY);
+
+    world.delete(levels, first.id).await?;
+    assert_eq!(
+        first.told().await?,
+        [
+            email("ada", removed),
+            email("bob", &format!("{removed} for team Backend")),
+            email("cat", &format!("{removed} for schedule Nights")),
+        ]
+    );
+    Ok(())
+}
+
+/// Moving somebody is two changes to the server, and either may come first. They are told of the
+/// level that pages them now, and of nothing else.
+#[tokio::test]
+async fn whoever_is_moved_to_another_level_is_told_of_that_one_alone() -> TestResult {
+    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let [first, second] = Rule::levels(&world).await?;
+    let backend = world.team("Backend", &[BOB]).await?;
+    let nights = world.schedule("Nights", &[CAT, DAN]).await?;
+    for (table, names, person) in [
+        (PEOPLE, json!({ "userId": ADA }), "ada"),
+        (TEAMS, json!({ "teamId": backend }), "bob"),
+        (
+            SCHEDULES,
+            json!({ "onCallDutyPolicyScheduleId": nights }),
+            "cat",
+        ),
+    ] {
+        let on_first = first.add(table, names.clone()).await?;
+        let added = first.told().await?;
+        assert_eq!(added.len(), 1, "{added:?}");
+
+        // Taken off the first level, then put on the second.
+        world.delete(table, on_first).await?;
+        assert_eq!(world.told_of_policies_at_once().await?, NOBODY, "{table}");
+        let on_second = second.add(table, names.clone()).await?;
+        assert_eq!(first.told().await?, added, "{table}");
+        let read = world.letters_to(person).pop().unwrap_or_default();
+        assert!(read.contains("Level 2"), "{read}");
+
+        // Put on the first again, then taken off the second.
+        first.add(table, names).await?;
+        assert_eq!(first.told().await?, added, "{table}");
+        world.delete(table, on_second).await?;
+        assert_eq!(first.told().await?, NOBODY, "{table}");
+    }
+
+    // Whoever has left the project by the time they would be told is told nothing.
+    let dan = first.add(PEOPLE, json!({ "userId": DAN })).await?;
+    first.told().await?;
+    world.delete(PEOPLE, dan).await?;
+    assert_eq!(world.told_of_policies_at_once().await?, NOBODY);
+    world.leave_project(DAN).await?;
+    assert_eq!(first.told().await?, NOBODY);
     Ok(())
 }
 

@@ -19,6 +19,7 @@ use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
 use sqlx::{PgConnection, PgExecutor, PgPool, Postgres};
 use std::borrow::Cow;
+use std::time::Duration;
 
 /// The queue the notices wait in.
 const QUEUE: &str = "Worker";
@@ -43,6 +44,8 @@ pub struct OwedNotice {
     /// While a notice of this key waits, no second is written: the name, unless another is given.
     key: Option<String>,
     data: Value,
+    /// How long nobody is told of it.
+    waits: Duration,
 }
 
 impl OwedNotice {
@@ -55,6 +58,7 @@ impl OwedNotice {
             name: name.into(),
             key: None,
             data,
+            waits: Duration::ZERO,
         }
     }
 
@@ -63,6 +67,13 @@ impl OwedNotice {
     #[must_use]
     pub fn unless_owed(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());
+        self
+    }
+
+    /// The notice, whose job runs once `wait` is over: by then it may no longer be so.
+    #[must_use]
+    pub fn after(mut self, wait: Duration) -> Self {
+        self.waits = wait;
         self
     }
 
@@ -91,8 +102,9 @@ impl OwedNotice {
             return Ok(());
         }
         let queued = sqlx::query(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "max_attempts", "idempotency_key")
-               VALUES ($1, $2, 'queued', $3, $4)
+            r#"INSERT INTO "ou_jobs"
+                   ("queue", "payload", "status", "max_attempts", "idempotency_key", "available_at")
+               VALUES ($1, $2, 'queued', $3, $4, NOW() + make_interval(secs => $5))
                ON CONFLICT DO NOTHING"#,
         )
         .bind(QUEUE)
@@ -101,6 +113,7 @@ impl OwedNotice {
         ))))
         .bind(TRIES)
         .bind(&*storable_text(self.key.as_deref().unwrap_or(&self.name)))
+        .bind(self.waits.as_secs_f64())
         .execute(connection)
         .await;
         count_enqueue(
@@ -276,6 +289,15 @@ mod tests {
         assert_eq!(owed().await?, 1);
         other("test:2").write_down(&pool).await?;
         assert_eq!(owed().await?, 2);
+        // Two of them can run at once, and one in a quarter of an hour.
+        let later = other("test:3").after(Duration::from_secs(15 * 60));
+        later.write_down(&pool).await?;
+        let waiting = sqlx::query_as::<_, (i64, i64)>(
+            r#"SELECT COUNT(*) FILTER (WHERE "available_at" <= NOW()),
+                      COUNT(*) FILTER (WHERE "available_at" > NOW() + INTERVAL '14 minutes')
+               FROM "ou_jobs""#,
+        );
+        assert_eq!(waiting.fetch_one(&pool).await?, (2, 1));
         Ok(())
     }
 
