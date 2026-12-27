@@ -51,6 +51,7 @@ interface HostState {
 interface FakeAnswer {
   status: number;
   headers?: Record<string, string>;
+  body?: unknown;
 }
 
 interface SentRequest {
@@ -190,6 +191,13 @@ describe("ProductAnalytics", (): void => {
             get: (name: string): string | null => {
               return headers[name.toLowerCase()] ?? null;
             },
+          },
+          json: async (): Promise<unknown> => {
+            if (answer.body === undefined) {
+              throw new SyntaxError("Unexpected end of JSON input");
+            }
+
+            return answer.body;
           },
         });
       },
@@ -1169,15 +1177,42 @@ describe("ProductAnalytics", (): void => {
     });
 
     it.each([
-      [204, "not-enabled"],
-      [403, "origin-not-allowed"],
-      [400, "refused"],
+      [204, "not-enabled", "product-analytics-not-enabled", undefined],
+      [
+        403,
+        "origin-not-allowed",
+        "origin-not-allowed",
+        "Origin https://shop.example.com is not allowed for this browser ingestion key.",
+      ],
+      /* A server before the reasons of a key: it was the origin's. */
+      [403, "origin-not-allowed", "", undefined],
+      [
+        403,
+        "refused",
+        "key-disabled",
+        "This telemetry ingestion key has been disabled.",
+      ],
+      [
+        403,
+        "refused",
+        "key-pinned-to-another-app",
+        "This browser ingestion key can send session replays and product analytics events only for the application it is pinned to.",
+      ],
+      [400, "refused", "invalid-session-id", undefined],
+      [401, "refused", "", "Invalid service token"],
+      [404, "refused", "", undefined],
     ])(
-      "stops for good on a %d, says why, and keeps nothing",
-      async (status: number, reason: string): Promise<void> => {
+      "stops for good on a %d, says why, and keeps nothing: %s, %s",
+      async (
+        status: number,
+        reason: string,
+        code: string,
+        message: string | undefined,
+      ): Promise<void> => {
         answers.push({
           status: status,
-          headers: { "x-oneuptime-replay-reason": "product-analytics-off" },
+          headers: { "x-oneuptime-replay-reason": code },
+          body: message === undefined ? undefined : { message: message },
         });
 
         const tracker: ProductAnalytics = makeTracker();
@@ -1207,7 +1242,8 @@ describe("ProductAnalytics", (): void => {
 
         expect(stopped?.detail).toEqual({
           status: status,
-          reason: "product-analytics-off",
+          reason: code,
+          message: message ?? "not-reported",
         });
       },
     );

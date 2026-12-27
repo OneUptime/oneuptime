@@ -298,7 +298,7 @@ Le app Android e iOS native, e le altre piattaforme, non hanno un registratore d
 :::details La verifica della chiave restituisce 401, o la chiave viene rifiutata
 Un `401` significa che la chiave è sconosciuta, revocata, disattivata o scaduta: crea una chiave Mobile e ricompila l'app con essa.
 
-Una chiave Browser supera la verifica, ma ogni esportazione da un'app mobile viene rifiutata con un `422` che dice `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Usa una chiave **Mobile**. Anche una chiave Mobile viene rifiutata con un `422` tramite gRPC, da una pagina web e per una riproduzione della sessione il cui `appIdentifier` non è il suo **Nome del servizio fissato**: esporta tramite OTLP/HTTP e dai all'SDK di riproduzione il nome fissato della chiave.
+Una chiave Browser supera la verifica, ma ogni esportazione da un'app mobile viene rifiutata con un `422` che dice `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Usa una chiave **Mobile**. Anche una chiave Mobile viene rifiutata con un `422` tramite gRPC e da una pagina web, e con un `403` per una riproduzione della sessione il cui `appIdentifier` non è il suo **Nome del servizio fissato**: esporta tramite OTLP/HTTP e dai all'SDK di riproduzione il nome fissato della chiave.
 :::
 
 :::details L'app compare in Servizi invece che in Monitoraggio degli utenti reali

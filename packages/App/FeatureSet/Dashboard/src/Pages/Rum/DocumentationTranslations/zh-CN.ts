@@ -188,8 +188,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **客户端**——见过此应用的设备型号，来自 `device.model.identifier`。按型号粗略统计，绝不按单个终端用户统计。",
   "A `401` means the key is unknown, revoked, disabled or expired: pick or create a Mobile key in step 1 and rebuild the app with it.":
     "`401` 表示该密钥未知、已撤销、已停用或已过期：请在步骤 1 中选择或创建一个移动端密钥，并用它重新构建应用。",
-  "A `422` says what was refused. A Mobile key sends only the app's OTLP traces, logs and metrics, over HTTP, and its session replays, and never from a web page: an SDK that exports over gRPC, a request that carries an `Origin` header, or another app's recording, is refused. A Browser key passes the check but is refused from a mobile app, because it needs an `Origin` header and mobile SDKs send none.":
-    "`422` 会说明被拒绝的内容。移动端密钥只通过 HTTP 发送应用的 OTLP 追踪、日志和指标，以及该应用的会话回放，绝不从网页发送：通过 gRPC 导出的 SDK、带有 `Origin` 标头的请求，或其他应用的录制，都会被拒绝。浏览器密钥能通过检查，但从移动应用发送时会被拒绝，因为它需要 `Origin` 标头，而移动端 SDK 不会发送。",
+  "A `422`, or a `403` for a recording, says what was refused. A Mobile key sends only the app's OTLP traces, logs and metrics, over HTTP, and its session replays, and never from a web page: an SDK that exports over gRPC, a request that carries an `Origin` header, or another app's recording, is refused. A Browser key passes the check but is refused from a mobile app, because it needs an `Origin` header and mobile SDKs send none.":
+    "`422`（对于录制则是 `403`）会说明被拒绝的内容。移动端密钥只通过 HTTP 发送应用的 OTLP 追踪、日志和指标，以及该应用的会话回放，绝不从网页发送：通过 gRPC 导出的 SDK、带有 `Origin` 标头的请求，或其他应用的录制，都会被拒绝。浏览器密钥能通过检查，但从移动应用发送时会被拒绝，因为它需要 `Origin` 标头，而移动端 SDK 不会发送。",
   "The telemetry was sent with a Server key, and its resource carries no `device.id` or `device.model.identifier`, so it was filed as a backend Service. Send with a Mobile key (step 1), which files everything it sends as this app, or set them on the SDK's resource, as in step 2.":
     "该遥测是用服务器密钥发送的，且其资源中既没有 `device.id` 也没有 `device.model.identifier`，因此被存储为后端服务。请使用移动端密钥（步骤 1）发送——它会将发送的所有内容作为此应用存储——或者像步骤 2 那样在 SDK 的资源上设置这些属性。",
   "Client rows come from `device.model.identifier` specifically. An SDK that only sets `device.manufacturer` classifies as mobile, but lists no clients — set `device.model.identifier` as well.":

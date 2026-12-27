@@ -638,6 +638,9 @@ pub const MOBILE_KEY_SESSION_REPLAY_WEB_RECORDER_MESSAGE: &str = "A mobile inges
 /// `MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE`: a mobile key's replay for
 /// an app other than the one it is pinned to.
 pub const MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE: &str = "A mobile ingestion key can send session replays only for the app it is pinned to. Set the recorder's appIdentifier to the key's Pinned Service Name, or send with that app's own mobile ingestion key.";
+/// A browser key's session replay, or product analytics events, for an application other than
+/// the one it is pinned to.
+pub const BROWSER_KEY_OTHER_APP_MESSAGE: &str = "This browser ingestion key can send session replays and product analytics events only for the application it is pinned to. Set the recorder's appIdentifier to the key's Pinned Service Name, or send with a key of the application you record.";
 /// What Node's refusals call a route that names no surface.
 pub const UNNAMED_SURFACE_READABLE_NAME: &str = "this ingest endpoint";
 
@@ -664,6 +667,19 @@ pub fn is_mobile_key_pinned_to_app(
     let pinned = pinned_service_name.unwrap_or("").trim().to_lowercase();
     let named = app_identifier.unwrap_or("").trim().to_lowercase();
     !pinned.is_empty() && pinned == named
+}
+
+/// Whether a browser key is pinned to one application and the request names another, compared as
+/// a mobile key's app is. A key without a pinned name is every application's, and a request that
+/// names none is told so by its route.
+pub fn is_browser_key_pinned_to_another_app(
+    pinned_service_name: Option<&str>,
+    app_identifier: Option<&str>,
+) -> bool {
+    let is_named = |name: Option<&str>| name.is_some_and(|name| !name.trim().is_empty());
+    is_named(pinned_service_name)
+        && is_named(app_identifier)
+        && !is_mobile_key_pinned_to_app(pinned_service_name, app_identifier)
 }
 
 /// `getMobileKeySessionReplayRefusalMessage`: why a mobile key may not send
@@ -717,6 +733,38 @@ pub fn browser_key_origin_refusal(
         )),
         Some(_) => None,
     }
+}
+
+/// Why a browser key may not send this request, by the reason it is counted under and in words,
+/// or `None` when it may. Only the surfaces a web page sends to, only from an origin the key
+/// allows, and, pinned to one application, session replays and product analytics events only of
+/// that one (what it sends over OTLP is filed under the pinned name).
+pub fn browser_key_refusal(
+    headers: &HeaderMap,
+    surface: TelemetryIngestSurface,
+    allowed_origins: &[String],
+    pinned_service_name: Option<&str>,
+) -> Option<(TelemetryIngestRefusalReason, String)> {
+    if !surface.is_browser_allowed() {
+        return Some((
+            TelemetryIngestRefusalReason::BrowserKeyNotAllowedHere,
+            browser_key_surface_refusal_message(surface),
+        ));
+    }
+    let origin = resolve_telemetry_client_origin(headers, surface, true);
+    if let Some(message) = browser_key_origin_refusal(origin.as_deref(), allowed_origins) {
+        return Some((TelemetryIngestRefusalReason::OriginNotAllowed, message));
+    }
+    let app_identifier = header_str(headers, HEADER_SESSION_REPLAY_APP_ID);
+    if surface == TelemetryIngestSurface::SessionReplay
+        && is_browser_key_pinned_to_another_app(pinned_service_name, app_identifier)
+    {
+        return Some((
+            TelemetryIngestRefusalReason::KeyPinnedToAnotherApp,
+            BROWSER_KEY_OTHER_APP_MESSAGE.to_string(),
+        ));
+    }
+    None
 }
 
 /// `getMobileKeyRefusalMessage`: why a mobile key may not send this request,
@@ -1104,22 +1152,17 @@ pub async fn authorize_before_body(
     let resolved_client_origin =
         resolve_telemetry_client_origin(headers, surface, policy.key_type.is_public());
 
-    // Step 6: Browser key surface + origin allowlist (empty fails closed) -> 422
+    // Step 6: Browser key surface + origin allowlist (empty fails closed) + replay's
+    // application -> 422
     if policy.key_type == TelemetryIngestionKeyType::Browser {
-        if !surface.is_browser_allowed() {
+        if let Some((reason, message)) = browser_key_refusal(
+            headers,
+            surface,
+            &policy.allowed_origins,
+            policy.pinned_service_name.as_deref(),
+        ) {
             return Err(refused(
-                TelemetryIngestRefusalReason::BrowserKeyNotAllowedHere,
-                AuthRefusal::simple(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    browser_key_surface_refusal_message(surface),
-                ),
-            ));
-        }
-        if let Some(message) =
-            browser_key_origin_refusal(resolved_client_origin.as_deref(), &policy.allowed_origins)
-        {
-            return Err(refused(
-                TelemetryIngestRefusalReason::OriginNotAllowed,
+                reason,
                 AuthRefusal::simple(StatusCode::UNPROCESSABLE_ENTITY, message),
             ));
         }

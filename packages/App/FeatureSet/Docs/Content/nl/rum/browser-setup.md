@@ -166,7 +166,7 @@ Alles in het snippet gaat naar je bezoekers, dus iedereen kan het token van je p
 | --- | --- |
 | **Toegestane origins** | Verzoeken worden alleen vanaf deze origins geaccepteerd, elk met schema en eventuele poort. Een host mag beginnen met één jokerteken `*.`: `https://*.example.com` dekt elk subdomein van `example.com`, maar niet `example.com` zelf. |
 | **Limiet voor verzoeken per minuut** | Eén plafond voor alle bezoekers die de sleutel gebruiken: 6000 verzoeken per minuut, tenzij je een eigen limiet instelt. |
-| **Vastgezette servicenaam** | Dwingt `service.name` af op alles wat de sleutel schrijft, zodat een kopie alleen in die ene applicatie kan schrijven. |
+| **Vastgezette servicenaam** | Dwingt `service.name` af op alles wat de sleutel schrijft, zodat een kopie alleen in die ene applicatie kan schrijven. Sessieherhalingen en productanalysegebeurtenissen worden alleen aangenomen als de `appIdentifier` van de recorder deze naam is. |
 | **Verloopt om** | Na deze datum wordt de sleutel niet meer geaccepteerd. |
 | **Ingeschakeld** | Zet dit uit om een uitgelekte sleutel meteen te stoppen. |
 

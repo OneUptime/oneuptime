@@ -669,7 +669,88 @@ describe("Config diagnostics", (): void => {
       expect(detailOf("config-fetch-rejected")).toEqual({
         url: "https://oneuptime.com/telemetry/session-replay/v1/config",
         status: 401,
+        reason: "not-reported",
+        message: "not-reported",
       });
+    });
+
+    /*
+     * A 403 has several causes, each put right somewhere else: a key that is
+     * switched off, one that does not list the page's origin, one that is
+     * pinned to another application. The server's sentence says which.
+     */
+    it.each([
+      [
+        {
+          error: "key-disabled",
+          message: "This telemetry ingestion key has been disabled.",
+          directive: "stop",
+          reason: "key-disabled",
+        },
+        "key-disabled",
+        "This telemetry ingestion key has been disabled.",
+      ],
+      [
+        {
+          reason: "origin-not-allowed",
+          message:
+            "Origin https://shop.example.com is not allowed for this browser ingestion key.",
+        },
+        "origin-not-allowed",
+        "Origin https://shop.example.com is not allowed for this browser ingestion key.",
+      ],
+      [
+        { error: "This project has been blocked." },
+        "not-reported",
+        "This project has been blocked.",
+      ],
+      /* What is no short line of plain text is not the server's sentence. */
+      [
+        { reason: "a reason of words", message: "<h1>Blocked</h1>" },
+        "not-reported",
+        "not-reported",
+      ],
+      [{ message: "Two\nlines" }, "not-reported", "not-reported"],
+      [{ message: "x".repeat(257) }, "not-reported", "not-reported"],
+      [{ reason: 403, message: 42 }, "not-reported", "not-reported"],
+      ["Forbidden", "not-reported", "not-reported"],
+      [null, "not-reported", "not-reported"],
+    ])(
+      "says why the endpoint refuses, in the server's own words: %j",
+      async (body: unknown, reason: string, message: string): Promise<void> => {
+        globalRecord()["fetch"] = jest.fn().mockResolvedValue({
+          ok: false,
+          status: 403,
+          json: async (): Promise<unknown> => {
+            return body;
+          },
+        });
+
+        expect(await Config.fetchConfig(options)).toBeNull();
+
+        expect(detailOf("config-fetch-rejected")).toEqual({
+          url: "https://oneuptime.com/telemetry/session-replay/v1/config",
+          status: 403,
+          reason: reason,
+          message: message,
+        });
+      },
+    );
+
+    it("says the status of a refusal whose body is no JSON", async (): Promise<void> => {
+      globalRecord()["fetch"] = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 403,
+        json: async (): Promise<unknown> => {
+          throw new SyntaxError("Unexpected token <");
+        },
+      });
+
+      expect(await Config.fetchConfig(options)).toBeNull();
+
+      expect(codes()).toEqual(["config-fetch-start", "config-fetch-rejected"]);
+      expect(detailOf("config-fetch-rejected")["status"]).toBe(403);
+      expect(detailOf("config-fetch-rejected")["message"]).toBe("not-reported");
     });
 
     /*

@@ -483,7 +483,7 @@ fn frame(envelope: Value, payload: &[u8]) -> Vec<u8> {
 }
 
 /// A frame of `app`'s session `session_id`, chunk `chunk_index`.
-fn chunk(app: &str, session_id: &str, chunk_index: u32, extra: Value) -> Vec<u8> {
+pub(super) fn chunk(app: &str, session_id: &str, chunk_index: u32, extra: Value) -> Vec<u8> {
     let mut envelope = json!({
         "v": 1, "appIdentifier": app, "sessionId": session_id, "tabId": "t",
         "chunkIndex": chunk_index, "payloadEncoding": "identity", "payloadBytes": 2,
@@ -837,7 +837,12 @@ async fn chunks_are_gated_as_node_gates_them(backend: Backend) -> TestResult {
         (answer.status, answer.json()?),
         (
             StatusCode::FORBIDDEN,
-            json!({ "directive": "stop", "configEpoch": 41, "reason": "origin-not-allowed" })
+            json!({
+                "directive": "stop",
+                "configEpoch": 41,
+                "reason": "origin-not-allowed",
+                "message": "The origin of this request is not in the allowed origins of the application's replay policy. Add it there, or empty that list to allow every origin the ingestion key allows.",
+            })
         )
     );
     // Past a session's last chunk.

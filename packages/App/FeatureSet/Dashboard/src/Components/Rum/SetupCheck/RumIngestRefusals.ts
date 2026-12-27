@@ -1,6 +1,7 @@
 import {
   ALL_TELEMETRY_INGEST_REFUSAL_REASONS,
   PROJECT_WIDE_TELEMETRY_INGEST_REFUSAL_REASONS,
+  TelemetryIngestRefusalReason,
 } from "Common/Types/Telemetry/TelemetryIngestRefusal";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
@@ -26,6 +27,9 @@ export type { IngestRefusalFact } from "../../Telemetry/IngestRefusalFacts";
  *     sends with, it is refused the same way;
  *   - its key is pinned to the app's service.name - every Mobile key is
  *     (issue #6457), so a mobile app's own key always speaks for it;
+ *   - it was refused because its key is pinned to another application
+ *     (issue #20412), and the app is any browser app but that one: which app
+ *     the recorder named is not kept;
  *   - its key is an unpinned Browser key and the app is a browser app. A
  *     browser app's setup gives it a Browser key, and nothing but a page
  *     sends with one. A mobile app set up before Mobile keys may send with
@@ -83,9 +87,24 @@ export interface RumKindRefusal {
 }
 
 /*
+ * Whether a refusal's key is pinned to the app. The server compares the names
+ * trimmed and without case (issue #20412).
+ */
+function isKeyPinnedToRumApp(
+  fact: IngestRefusalFact,
+  app: RumRefusalApp,
+): boolean {
+  const pinned: string = (fact.pinnedServiceName || "").trim().toLowerCase();
+
+  return (
+    pinned !== "" && pinned === (app.appIdentifier || "").trim().toLowerCase()
+  );
+}
+
+/*
  * Whether a refusal is the application's own: it holds for every key of the
  * project, or its key is pinned to the app. The rest (an unpinned Browser
- * key's) may be another app's.
+ * key's, or one pinned to another application) may be another app's.
  */
 export function isIngestRefusalOwnedByRumApp(
   fact: IngestRefusalFact,
@@ -95,10 +114,9 @@ export function isIngestRefusalOwnedByRumApp(
     return true;
   }
 
-  return Boolean(
-    fact.pinnedServiceName &&
-      app.appIdentifier &&
-      fact.pinnedServiceName === app.appIdentifier,
+  return (
+    fact.reason !== TelemetryIngestRefusalReason.KeyPinnedToAnotherApp &&
+    isKeyPinnedToRumApp(fact, app)
   );
 }
 
@@ -111,10 +129,12 @@ export function isIngestRefusalForRumApp(
     return true;
   }
 
+  if (fact.reason === TelemetryIngestRefusalReason.KeyPinnedToAnotherApp) {
+    return app.client === "browser" && !isKeyPinnedToRumApp(fact, app);
+  }
+
   if (fact.pinnedServiceName) {
-    return Boolean(
-      app.appIdentifier && fact.pinnedServiceName === app.appIdentifier,
-    );
+    return isKeyPinnedToRumApp(fact, app);
   }
 
   return (

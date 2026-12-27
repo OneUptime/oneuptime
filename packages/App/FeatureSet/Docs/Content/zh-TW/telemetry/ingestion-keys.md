@@ -90,7 +90,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 | 設定 | 作用 |
 | --- | --- |
 | **允許的來源** | 接受該金鑰的唯一來源。來自其他任何來源的請求，或完全沒有 `Origin` 標頭的請求，都會遭到拒絕。瀏覽器金鑰必須至少保留一個來源。 |
-| **固定的服務名稱** | 把金鑰透過 OTLP/HTTP 傳送的所有內容都歸入這一個應用程式，無論傳送端設定了什麼 `service.name`。如此一來，金鑰的副本只能寫入該應用程式。 |
+| **固定的服務名稱** | 把金鑰透過 OTLP/HTTP 傳送的所有內容都歸入這一個應用程式，無論傳送端設定了什麼 `service.name`。如此一來，金鑰的副本只能寫入該應用程式。只接受 `appIdentifier` 為此名稱的錄製器所傳送的 Session Replay 和產品分析事件。 |
 | **每分鐘請求數上限** | 該金鑰每分鐘可被接受的最大請求數，由所有訪客共用。留空時，瀏覽器金鑰的上限為 6,000。 |
 | **到期於** | 過了這個日期，金鑰就會遭到拒絕，已公開的副本也隨之失效。 |
 
@@ -123,7 +123,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 | 目的 | 操作 | 傳送端看到的結果 |
 | --- | --- | --- |
-| 立即停用金鑰，之後還能恢復 | 點選 **編輯擷取金鑰**，開啟 **存取與限制** 並關閉 **已啟用**。狀態會顯示 **Disabled — telemetry refused**。 | 重新啟用之前傳回 `422` |
+| 立即停用金鑰，之後還能恢復 | 點選 **編輯擷取金鑰**，開啟 **存取與限制** 並關閉 **已啟用**。狀態會顯示 **Disabled — telemetry refused**。 | 重新啟用之前傳回 `422`；Session Replay 錄製器會收到 `403` 並停止 |
 | 替換外洩的密鑰值 | 點選 **重設密鑰** 並確認。金鑰保留其設定，並取得新的密鑰值。 | 傳送新密鑰值之前傳回 `401` |
 | 永久停用金鑰 | 點選頁面底部的 **刪除擷取金鑰**。 | `401` |
 
@@ -145,13 +145,14 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 | `422` 加 `A browser ingestion key cannot be used for` | 瀏覽器金鑰到達了只接受伺服器金鑰的端點。 |
 | `422` 加 `did not send an Origin header` | 瀏覽器金鑰是從瀏覽器之外傳送的。請在行動應用程式中使用行動裝置金鑰，在其他地方使用伺服器金鑰。 |
 | `422` 加 `A mobile ingestion key cannot be used for` | 行動裝置金鑰到達了透過 HTTP 傳送的 OTLP 追蹤、日誌和指標以及 Session Replay 以外的端點，例如 gRPC 或效能剖析資料。 |
-| `422` 加 `A mobile ingestion key can send session replays only` | 行動裝置金鑰傳送了網頁的錄製，或其他應用程式的錄製。請將金鑰的 **固定的服務名稱** 作為 React Native 錄製器的 `appIdentifier`。 |
+| `403` 加 `A mobile ingestion key can send session replays only` | 行動裝置金鑰傳送了網頁的錄製，或其他應用程式的錄製。請將金鑰的 **固定的服務名稱** 作為 React Native 錄製器的 `appIdentifier`。 |
+| `403` 加 `This browser ingestion key can send session replays and product analytics events only` | 有人用設定了 **固定的服務名稱** 的瀏覽器金鑰錄製另一個應用程式。請將該名稱作為錄製器的 `appIdentifier`，或使用它所錄製的應用程式的金鑰傳送。 |
 | `422` 加 `A mobile ingestion key cannot be used from a web page` | 行動裝置金鑰是從瀏覽器傳送的。請在網頁中使用瀏覽器金鑰。 |
 | `422` 加 `is not allowed for this browser ingestion key` | 頁面的來源不在 **允許的來源** 中。 |
 | `422` 加 `is pinned to a single service` | 有人用設定了 **固定的服務名稱** 的金鑰註冊代理程式。請改用沒有固定名稱的伺服器金鑰。 |
 | `429` 加 `Too many telemetry requests for this ingestion key` | 金鑰達到了它的 **每分鐘請求數上限**。匯出工具會在 `Retry-After` 的時間之後重試。 |
 
-關於 OTLP 匯出工具可能收到的其他回應，請參閱 [回應](/docs/telemetry/open-telemetry#回應)。
+對於錄製和產品分析事件，Session Replay 錄製器在本表寫著 `422` 的情況下會收到 `403` 並停止。關於 OTLP 匯出工具可能收到的其他回應，請參閱 [回應](/docs/telemetry/open-telemetry#回應)。
 
 :::details 停用金鑰後仍有資料到達
 每台 OneUptime 伺服器至少每秒檢查一次金鑰是否有變更，因此變更會在幾秒內傳到所有伺服器，之後的請求會遭到拒絕。當某台伺服器無法連線 OneUptime 的快取時，最多會在一分鐘內沿用它所知道的金鑰資訊。以該金鑰連線的 MQTT 用戶端會在幾秒內被中斷。

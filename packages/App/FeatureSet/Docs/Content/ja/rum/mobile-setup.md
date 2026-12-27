@@ -298,7 +298,7 @@ React Native アプリは `@oneuptime/react-native-replay` でセッションを
 :::details キーの確認で 401 が返る、またはキーが拒否される
 `401` は、キーが不明、取り消し済み、無効化済み、または期限切れであることを示します。モバイルキーを作成し、そのキーでアプリをビルドし直してください。
 
-ブラウザーキーは確認には通りますが、モバイルアプリからのエクスポートはすべて `422` と `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` で拒否されます。 **モバイル** キーを使ってください。モバイルキーも `422` で拒否されます。gRPC や Web ページから送ったときと、 `appIdentifier` がキーの **固定されたサービス名** と違うセッションリプレイを送ったときです。OTLP/HTTP でエクスポートし、リプレイ SDK にはキーの固定された名前を渡してください。
+ブラウザーキーは確認には通りますが、モバイルアプリからのエクスポートはすべて `422` と `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` で拒否されます。 **モバイル** キーを使ってください。モバイルキーも拒否されます。gRPC や Web ページから送ると `422`、 `appIdentifier` がキーの **固定されたサービス名** と違うセッションリプレイを送ると `403` です。OTLP/HTTP でエクスポートし、リプレイ SDK にはキーの固定された名前を渡してください。
 :::
 
 :::details アプリがリアルユーザーモニタリングではなくサービスに表示される

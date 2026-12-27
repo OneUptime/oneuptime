@@ -488,6 +488,86 @@ describe("mobile replay transport", () => {
     transport.destroy();
   });
 
+  /*
+   * A key that is switched off, or that is pinned to another app, is refused
+   * to every chunk alike: the first answer ends the recording, and the
+   * diagnostics say in the server's words what is wrong.
+   */
+  test.each([
+    [
+      403,
+      {
+        error: "key-disabled",
+        message: "This telemetry ingestion key has been disabled.",
+        directive: "stop",
+        reason: "key-disabled",
+        configEpoch: 0,
+      },
+      {
+        reason: "key-disabled",
+        message: "This telemetry ingestion key has been disabled.",
+      },
+    ],
+    [
+      401,
+      { message: "Invalid service token" },
+      { reason: null, message: "Invalid service token" },
+    ],
+    [
+      400,
+      {
+        error: "recorder-kind-mismatch",
+        message: "The recorder kind of this request differs from its header.",
+        directive: "stop",
+        reason: "recorder-kind-mismatch",
+      },
+      {
+        reason: "recorder-kind-mismatch",
+        message: "The recorder kind of this request differs from its header.",
+      },
+    ],
+    [
+      403,
+      { message: "<html>Request blocked</html>" },
+      { reason: null, message: null },
+    ],
+  ])(
+    "stops at the first HTTP %s and says why: %j",
+    async (
+      status: number,
+      body: Record<string, unknown>,
+      why: { reason: string | null; message: string | null },
+    ) => {
+      const outbox: ReplayOutbox = new ReplayOutbox(new MemoryStorage(), "app");
+      await seed(outbox, 0);
+      await seed(outbox, 1);
+      const fetch: jest.Mock = jest.fn(async () => {
+        return response(status, body);
+      });
+      const onDirective: jest.Mock = jest.fn();
+      const onDiagnostic: jest.Mock = jest.fn();
+      const transport: ReplayTransport = new ReplayTransport({
+        startOptions: validateStartOptions(startOptions({ fetch }))!,
+        outbox,
+        onDirective,
+        onDiagnostic,
+      });
+      await transport.restore();
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(onDirective).toHaveBeenCalledTimes(1);
+      expect(onDirective).toHaveBeenCalledWith(
+        "stop",
+        why.reason ?? "transport-disabled",
+      );
+      expect(onDiagnostic).toHaveBeenCalledWith("transport-disabled", {
+        status,
+        ...why,
+      });
+      expect(await outbox.list()).toEqual([]);
+    },
+  );
+
   test.each([401, 403, 404])(
     "terminal HTTP %s clears sensitive persisted backlog",
     async (status: number) => {

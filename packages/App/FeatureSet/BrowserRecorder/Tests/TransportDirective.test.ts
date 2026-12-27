@@ -649,6 +649,56 @@ describe("Transport directives and diagnostics", (): void => {
         });
       }
 
+      /*
+       * A key that is switched off, does not list the page's origin or is
+       * pinned to another application is refused to every chunk alike, so
+       * the first answer ends the recording, and the line says which it was
+       * in the server's words.
+       */
+      it.each([
+        ["key-disabled", "This telemetry ingestion key has been disabled."],
+        [
+          "origin-not-allowed",
+          "Origin https://shop.example.com is not allowed for this browser ingestion key.",
+        ],
+        [
+          "key-pinned-to-another-app",
+          "This browser ingestion key can send session replays and product analytics events only for the application it is pinned to.",
+        ],
+      ])(
+        "stops at the first answer to a key that may not send, and says why: %s",
+        async (reason: string, message: string): Promise<void> => {
+          clearDebugRecords();
+
+          const transport: Transport = makeTransport();
+          const fetchMock: jest.Mock = setFetch(
+            respond(
+              403,
+              JSON.stringify({
+                error: reason,
+                message: message,
+                directive: "stop",
+                reason: reason,
+                configEpoch: 0,
+              }),
+            ),
+          );
+
+          await transport.send(envelope, "[{}]");
+          await transport.send({ ...envelope, chunkIndex: 1 }, "[{}]");
+
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+          expect(transport.isDisabled()).toBe(true);
+          expect(permanentFailures).toEqual(["http-403"]);
+          expect(detailOf("chunk-rejected-terminal")).toMatchObject({
+            status: 403,
+            reason: reason,
+            message: message,
+            answeredBy: "oneuptime",
+          });
+        },
+      );
+
       it("never copies the block page itself into the record", async (): Promise<void> => {
         clearDebugRecords();
 
@@ -664,9 +714,10 @@ describe("Transport directives and diagnostics", (): void => {
         await transport.send(envelope, "[{}]");
 
         expect(serializedRecords()).not.toContain("20260922T132439Z");
-        expect(detailOf("chunk-rejected-terminal")["reason"]).toBe(
-          "not-reported",
-        );
+        expect(detailOf("chunk-rejected-terminal")).toMatchObject({
+          reason: "not-reported",
+          message: "not-reported",
+        });
       });
     });
 

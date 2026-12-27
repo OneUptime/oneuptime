@@ -177,8 +177,9 @@ live in `Common/Types/Rum/ProductAnalyticsEvents.ts`.
 - **Batches, not beacons.** A batch goes every 5 seconds and when the tab is
   hidden (a keepalive `fetch`, under the 64 KB those share), at most 100
   events and 100 metric points each. A failed batch is retried with backoff
-  up to 5 minutes (a `Retry-After` is honoured up to 300 seconds); a 204, 400
-  or 403 stops the channel for the page, with `analytics-stopped` saying why.
+  up to 5 minutes (a `Retry-After` is honoured up to 300 seconds); a 204, 400,
+  401, 403 or 404 stops the channel for the page, with `analytics-stopped`
+  saying why.
 - **The app's version.** `data-oneuptime-app-version` on the tag, or
   `appVersion` on the global (issue #6625), names the web app's version.
   It is trimmed, held to 64 characters and dropped if it holds a control
@@ -857,10 +858,13 @@ not the transport - and a chunk still over the 2 MB request cap after gzip is
 posted as its SIZE with an empty body, which the parser answers 422 so the
 session survives with a `snapshot-too-large` notice, instead of spending
 megabytes of the visitor's uplink on a request nginx will refuse with a 413). What stops the recorder outright, without retries: 401 /
-403 / 404, a 400 whose body names something about the recorder itself
+403 / 404 (a key that is switched off, does not list the page's origin or is
+pinned to another application is a 403 here, though the other ingest routes
+answer it 422), every 400 with `directive: "stop"`, which is each one this server
+sends, a 400 without it that names something about the recorder itself
 (`unsupported-wire-version`, `app-identifier-mismatch`, `missing-app-identifier`,
-`malformed-body`...), three unexplained 400s in a row, and any body carrying
-`directive: "stop"`. No `Content-Encoding` header is ever sent: the body is
+`malformed-envelope`...), three unexplained 400s in a row, and a `stop` in an
+answer that took the chunk. No `Content-Encoding` header is ever sent: the body is
 `<envelope JSON>\n<payload>` and only the payload is gzipped, which the
 envelope's `payloadEncoding` declares.
 

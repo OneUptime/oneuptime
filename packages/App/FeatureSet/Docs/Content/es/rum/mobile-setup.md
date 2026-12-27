@@ -298,7 +298,7 @@ Las aplicaciones nativas de Android e iOS, y las demás plataformas, no tienen g
 :::details La comprobación de la clave devuelve 401, o la clave se rechaza
 Un `401` significa que la clave es desconocida, se revocó, se desactivó o caducó: crea una clave de Móvil y vuelve a compilar la aplicación con ella.
 
-Una clave de Navegador supera la comprobación, pero cada exportación desde una aplicación móvil se rechaza con un `422` que dice `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Usa una clave de **Móvil**. Una clave de Móvil también se rechaza con un `422` por gRPC, desde una página web y para una reproducción de sesión cuyo `appIdentifier` no es su **Nombre de servicio fijado**: exporta por OTLP/HTTP y da al SDK de reproducción el nombre fijado de la clave.
+Una clave de Navegador supera la comprobación, pero cada exportación desde una aplicación móvil se rechaza con un `422` que dice `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Usa una clave de **Móvil**. Una clave de Móvil también se rechaza con un `422` por gRPC y desde una página web, y con un `403` para una reproducción de sesión cuyo `appIdentifier` no es su **Nombre de servicio fijado**: exporta por OTLP/HTTP y da al SDK de reproducción el nombre fijado de la clave.
 :::
 
 :::details La aplicación aparece en Servicios en lugar de en Monitoreo de usuarios reales

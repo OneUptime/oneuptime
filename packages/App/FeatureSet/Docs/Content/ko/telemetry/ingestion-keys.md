@@ -90,7 +90,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 | 설정 | 하는 일 |
 | --- | --- |
 | **허용된 출처** | 키를 수락하는 유일한 출처입니다. 다른 출처에서 온 요청이나 `Origin` 헤더가 아예 없는 요청은 거부됩니다. 브라우저 키에는 출처가 적어도 하나 있어야 합니다. |
-| **고정된 서비스 이름** | 보내는 쪽이 어떤 `service.name`을 설정했든, 키가 OTLP/HTTP로 보내는 모든 것을 이 애플리케이션 하나 아래에 기록합니다. 그러면 키의 복사본은 그 애플리케이션에만 쓸 수 있습니다. |
+| **고정된 서비스 이름** | 보내는 쪽이 어떤 `service.name`을 설정했든, 키가 OTLP/HTTP로 보내는 모든 것을 이 애플리케이션 하나 아래에 기록합니다. 그러면 키의 복사본은 그 애플리케이션에만 쓸 수 있습니다. Session Replay와 제품 분석 이벤트는 `appIdentifier`가 이 이름인 레코더에서만 받습니다. |
 | **분당 요청 한도** | 키가 매분 수락되는 최대 요청 수이며, 모든 방문자가 함께 씁니다. 비워 두면 브라우저 키에는 6,000이 적용됩니다. |
 | **만료 시각** | 이 날짜 이후에는 키가 거부되므로, 공개된 복사본이 더 이상 작동하지 않습니다. |
 
@@ -123,7 +123,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 | 목적 | 할 일 | 보내는 쪽에 보이는 것 |
 | --- | --- | --- |
-| 키를 즉시 멈추고, 나중에 되돌릴 수 있게 하기 | **수집 키 편집**을 클릭하고, **액세스 및 제한**을 열어 **활성화됨**을 끕니다. 상태에 **Disabled — telemetry refused** 문구가 표시됩니다. | 다시 켤 때까지 `422` |
+| 키를 즉시 멈추고, 나중에 되돌릴 수 있게 하기 | **수집 키 편집**을 클릭하고, **액세스 및 제한**을 열어 **활성화됨**을 끕니다. 상태에 **Disabled — telemetry refused** 문구가 표시됩니다. | 다시 켤 때까지 `422`. Session Replay 레코더는 `403`을 받고 멈춥니다 |
 | 유출된 시크릿 바꾸기 | **비밀 키 재설정**을 클릭하고 확인합니다. 키는 설정을 유지한 채 새 시크릿을 받습니다. | 새 시크릿을 보낼 때까지 `401` |
 | 키를 영구히 멈추기 | 페이지 맨 아래의 **수집 키 삭제**를 클릭합니다. | `401` |
 
@@ -145,13 +145,14 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 | `422`와 `A browser ingestion key cannot be used for` | 브라우저 키가 서버 키만 받는 엔드포인트에 도달했습니다. |
 | `422`와 `did not send an Origin header` | 브라우저 키가 브라우저 밖에서 전송되었습니다. 모바일 앱에서는 모바일 키를, 그 밖의 모든 곳에서는 서버 키를 쓰세요. |
 | `422`와 `A mobile ingestion key cannot be used for` | 모바일 키가 HTTP를 통한 OTLP 트레이스, 로그, 메트릭과 Session Replay가 아닌 엔드포인트(예: gRPC, 프로파일)에 도달했습니다. |
-| `422`와 `A mobile ingestion key can send session replays only` | 모바일 키가 웹 페이지의 녹화나 다른 앱의 녹화를 보냈습니다. React Native 레코더에 키의 **고정된 서비스 이름**을 `appIdentifier`로 주세요. |
+| `403`과 `A mobile ingestion key can send session replays only` | 모바일 키가 웹 페이지의 녹화나 다른 앱의 녹화를 보냈습니다. React Native 레코더에 키의 **고정된 서비스 이름**을 `appIdentifier`로 주세요. |
+| `403`과 `This browser ingestion key can send session replays and product analytics events only` | **고정된 서비스 이름** 값이 있는 브라우저 키로 다른 애플리케이션을 녹화하려 했습니다. 레코더에 그 이름을 `appIdentifier`로 주거나, 녹화하는 애플리케이션의 키로 보내세요. |
 | `422`와 `A mobile ingestion key cannot be used from a web page` | 모바일 키가 브라우저에서 전송되었습니다. 웹 페이지에서는 브라우저 키를 쓰세요. |
 | `422`와 `is not allowed for this browser ingestion key` | 페이지의 출처가 **허용된 출처** 목록에 없습니다. |
 | `422`와 `is pinned to a single service` | **고정된 서비스 이름** 값이 있는 키로 에이전트를 등록하려 했습니다. 이름이 고정되지 않은 서버 키를 쓰세요. |
 | `429`와 `Too many telemetry requests for this ingestion key` | 키가 **분당 요청 한도** 값에 도달했습니다. 익스포터는 `Retry-After` 시간이 지난 뒤 다시 시도합니다. |
 
-OTLP 익스포터가 받을 수 있는 다른 응답은 [응답](/docs/telemetry/open-telemetry#응답)을 참고하세요.
+Session Replay 레코더는 녹화와 제품 분석 이벤트 모두 이 표의 `422` 대신 `403`을 받고 멈춥니다. OTLP 익스포터가 받을 수 있는 다른 응답은 [응답](/docs/telemetry/open-telemetry#응답)을 참고하세요.
 
 :::details 키를 끈 뒤에도 데이터가 들어옵니다
 각 OneUptime 서버는 키가 바뀌었는지 적어도 1초에 한 번 확인하므로, 변경 사항은 몇 초 안에 모든 서버에 반영되고 그 이후의 요청은 거부됩니다. 서버가 OneUptime 캐시에 연결할 수 없는 동안에는 최대 1분 동안 키에 대해 알던 내용대로 동작할 수 있습니다. 그 키로 연결한 MQTT 클라이언트는 몇 초 안에 끊깁니다.

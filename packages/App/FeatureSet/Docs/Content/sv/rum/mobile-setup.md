@@ -298,7 +298,7 @@ Inbyggda Android- och iOS-appar och de andra plattformarna har ingen sessionsins
 :::details Nyckelkontrollen ger 401, eller nyckeln avvisas
 En `401` betyder att nyckeln är okänd, återkallad, avstängd eller har gått ut: Skapa en Mobil-nyckel och bygg om appen med den.
 
-En Browser-nyckel klarar kontrollen, men varje export från en mobilapp avvisas med en `422` som lyder `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Använd en **Mobil**-nyckel. En Mobil-nyckel avvisas också med en `422` över gRPC, från en webbsida och för en sessionsuppspelning vars `appIdentifier` inte är dess **Fäst tjänstnamn**: Exportera över OTLP/HTTP och ge uppspelnings-SDK:t nyckelns fästa namn.
+En Browser-nyckel klarar kontrollen, men varje export från en mobilapp avvisas med en `422` som lyder `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Använd en **Mobil**-nyckel. En Mobil-nyckel avvisas också med en `422` över gRPC och från en webbsida, och med en `403` för en sessionsuppspelning vars `appIdentifier` inte är dess **Fäst tjänstnamn**: Exportera över OTLP/HTTP och ge uppspelnings-SDK:t nyckelns fästa namn.
 :::
 
 :::details Appen visas under Tjänster i stället för Övervakning av verkliga användare

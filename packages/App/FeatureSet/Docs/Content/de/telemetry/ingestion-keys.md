@@ -90,7 +90,7 @@ Ein Browser-Schlüssel steht in Ihrer Seite, wo ihn jeder kopieren kann. Alles, 
 | Einstellung | Was sie bewirkt |
 | --- | --- |
 | **Zulässige Ursprünge** | Die einzigen Ursprünge, von denen der Schlüssel angenommen wird. Eine Anfrage von jedem anderen Ursprung, oder ganz ohne `Origin`-Header, wird abgelehnt. Ein Browser-Schlüssel muss mindestens einen behalten. |
-| **Festgelegter Dienstname** | Legt alles, was der Schlüssel über OTLP/HTTP sendet, unter dieser einen Anwendung ab, egal welchen `service.name` der Sender gesetzt hat. Eine Kopie des Schlüssels kann dann nur in diese Anwendung schreiben. |
+| **Festgelegter Dienstname** | Legt alles, was der Schlüssel über OTLP/HTTP sendet, unter dieser einen Anwendung ab, egal welchen `service.name` der Sender gesetzt hat. Eine Kopie des Schlüssels kann dann nur in diese Anwendung schreiben. Session Replays und Produktanalyse-Ereignisse werden nur von einem Recorder angenommen, dessen `appIdentifier` dieser Name ist. |
 | **Limit für Anfragen pro Minute** | Die meisten Anfragen, für die der Schlüssel pro Minute angenommen wird, geteilt von allen Besuchern. Ein Browser-Schlüssel bekommt 6.000, wenn Sie das Feld leer lassen. |
 | **Läuft ab am** | Das Datum, nach dem der Schlüssel abgelehnt wird, damit eine veröffentlichte Kopie nicht mehr funktioniert. |
 
@@ -123,7 +123,7 @@ Die Seite eines Schlüssels zeigt **Status**, **Geheimer Schlüssel** hinter **Z
 
 | Um | Tun Sie Folgendes | Was Sender sehen |
 | --- | --- | --- |
-| Einen Schlüssel sofort stoppen und es später rückgängig machen | Klicken Sie auf **Ingestion-Schlüssel bearbeiten**, öffnen Sie **Zugriff & Limits** und schalten Sie **Aktiviert** aus. Der Status lautet **Deaktiviert — Telemetrie abgelehnt**. | `422`, bis Sie ihn wieder einschalten |
+| Einen Schlüssel sofort stoppen und es später rückgängig machen | Klicken Sie auf **Ingestion-Schlüssel bearbeiten**, öffnen Sie **Zugriff & Limits** und schalten Sie **Aktiviert** aus. Der Status lautet **Deaktiviert — Telemetrie abgelehnt**. | `422`, bis Sie ihn wieder einschalten. Ein Session-Replay-Recorder bekommt `403` und hält an |
 | Ein nach außen gelangtes Geheimnis ersetzen | Klicken Sie auf **Geheimen Schlüssel zurücksetzen** und bestätigen Sie. Der Schlüssel behält seine Einstellungen und bekommt ein neues Geheimnis. | `401`, bis sie das neue Geheimnis senden |
 | Einen Schlüssel endgültig stoppen | Klicken Sie unten auf seiner Seite auf **Ingestion-Schlüssel löschen**. | `401` |
 
@@ -145,13 +145,14 @@ Die Seite des Schlüssels zählt mit: **Abgelehnte Telemetrie** listet, was in d
 | `422` mit `A browser ingestion key cannot be used for` | Ein Browser-Schlüssel hat einen Endpunkt erreicht, der nur Server-Schlüssel annimmt. |
 | `422` mit `did not send an Origin header` | Ein Browser-Schlüssel wurde von außerhalb eines Browsers gesendet. Nutzen Sie in einer Mobil-App einen Mobil-Schlüssel und überall sonst einen Server-Schlüssel. |
 | `422` mit `A mobile ingestion key cannot be used for` | Ein Mobil-Schlüssel hat einen anderen Endpunkt als OTLP-Traces, -Protokolle und -Metriken über HTTP und Session Replay erreicht, etwa gRPC oder Profile. |
-| `422` mit `A mobile ingestion key can send session replays only` | Ein Mobil-Schlüssel hat die Aufzeichnung einer Webseite oder einer anderen App gesendet. Geben Sie dem React-Native-Recorder den Namen aus **Festgelegter Dienstname** des Schlüssels als `appIdentifier`. |
+| `403` mit `A mobile ingestion key can send session replays only` | Ein Mobil-Schlüssel hat die Aufzeichnung einer Webseite oder einer anderen App gesendet. Geben Sie dem React-Native-Recorder den Namen aus **Festgelegter Dienstname** des Schlüssels als `appIdentifier`. |
+| `403` mit `This browser ingestion key can send session replays and product analytics events only` | Ein Browser-Schlüssel, bei dem **Festgelegter Dienstname** gesetzt ist, wurde zum Aufzeichnen einer anderen Anwendung verwendet. Geben Sie dem Recorder diesen Namen als `appIdentifier`, oder senden Sie mit einem Schlüssel der Anwendung, die er aufzeichnet. |
 | `422` mit `A mobile ingestion key cannot be used from a web page` | Ein Mobil-Schlüssel wurde von einem Browser gesendet. Nutzen Sie auf einer Webseite einen Browser-Schlüssel. |
 | `422` mit `is not allowed for this browser ingestion key` | Der Ursprung der Seite steht nicht in **Zulässige Ursprünge**. |
 | `422` mit `is pinned to a single service` | Ein Schlüssel, bei dem **Festgelegter Dienstname** gesetzt ist, wurde zum Registrieren eines Agenten verwendet. Nutzen Sie einen Server-Schlüssel ohne festgelegten Namen. |
 | `429` mit `Too many telemetry requests for this ingestion key` | Der Schlüssel hat sein **Limit für Anfragen pro Minute** erreicht. Exporter versuchen es nach der `Retry-After`-Zeit erneut. |
 
-Die übrigen Antworten, die ein OTLP-Exporter bekommen kann, finden Sie unter [Antworten](/docs/telemetry/open-telemetry#antworten).
+Ein Session-Replay-Recorder bekommt `403`, wo diese Tabelle `422` nennt, für Aufzeichnungen wie für Produktanalyse-Ereignisse, und hält an. Die übrigen Antworten, die ein OTLP-Exporter bekommen kann, finden Sie unter [Antworten](/docs/telemetry/open-telemetry#antworten).
 
 :::details Nach dem Ausschalten des Schlüssels kommen noch Daten an
 Jeder OneUptime-Server prüft mindestens einmal pro Sekunde, ob sich ein Schlüssel geändert hat, daher erreicht eine Änderung alle Server innerhalb weniger Sekunden, und Anfragen danach werden abgelehnt. Solange ein Server den Cache von OneUptime nicht erreicht, kann er bis zu einer Minute lang mit dem arbeiten, was er über den Schlüssel wusste. Ein MQTT-Client, der sich mit dem Schlüssel verbunden hat, wird innerhalb weniger Sekunden getrennt.

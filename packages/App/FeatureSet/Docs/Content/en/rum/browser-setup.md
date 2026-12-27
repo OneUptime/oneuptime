@@ -166,7 +166,7 @@ Everything in the snippet ships to your visitors, so anyone can copy the token f
 | --- | --- |
 | **Allowed Origins** | Requests are accepted only from these origins, each with its scheme and any port. A host may start with one `*.` wildcard: `https://*.example.com` covers every subdomain of `example.com`, but not `example.com` itself. |
 | **Requests Per Minute Limit** | One ceiling for every visitor using the key: 6000 requests per minute unless you set your own. |
-| **Pinned Service Name** | Forces `service.name` on everything the key writes, so a copy can write only into that one application. |
+| **Pinned Service Name** | Forces `service.name` on everything the key writes, so a copy can write only into that one application. Session replays and product analytics events are taken only when the recorder's `appIdentifier` is this name. |
 | **Expires At** | The key stops being accepted after this date. |
 | **Enabled** | Switch it off to stop a leaked key at once. |
 

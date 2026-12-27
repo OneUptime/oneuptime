@@ -298,7 +298,7 @@ React Native ऐप `@oneuptime/react-native-replay` से सेशन रि�
 :::details कुंजी जाँच 401 लौटाती है, या कुंजी अस्वीकार होती है
 `401` का मतलब है कि कुंजी अज्ञात, रद्द, बंद या समाप्त है: एक मोबाइल कुंजी बनाएँ और उसके साथ ऐप फिर से बिल्ड करें।
 
-Browser कुंजी जाँच पास कर लेती है, लेकिन मोबाइल ऐप का हर एक्सपोर्ट `422` के साथ अस्वीकार होता है, जिसमें लिखा होता है `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` **मोबाइल** कुंजी इस्तेमाल करें। मोबाइल कुंजी भी `422` के साथ अस्वीकार होती है: gRPC पर, किसी वेब पेज से, और ऐसे सेशन रीप्ले के लिए जिसका `appIdentifier` उसका **पिन किया गया सेवा नाम** नहीं है। OTLP/HTTP पर एक्सपोर्ट करें, और रीप्ले SDK को कुंजी का पिन किया गया नाम दें।
+Browser कुंजी जाँच पास कर लेती है, लेकिन मोबाइल ऐप का हर एक्सपोर्ट `422` के साथ अस्वीकार होता है, जिसमें लिखा होता है `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` **मोबाइल** कुंजी इस्तेमाल करें। मोबाइल कुंजी भी अस्वीकार होती है: gRPC पर और किसी वेब पेज से `422` के साथ, और ऐसे सेशन रीप्ले के लिए `403` के साथ जिसका `appIdentifier` उसका **पिन किया गया सेवा नाम** नहीं है। OTLP/HTTP पर एक्सपोर्ट करें, और रीप्ले SDK को कुंजी का पिन किया गया नाम दें।
 :::
 
 :::details ऐप वास्तविक उपयोगकर्ता मॉनिटरिंग के बजाय सेवाएं में दिखता है

@@ -166,7 +166,7 @@ Tudo o que está no snippet vai para os seus visitantes, então qualquer pessoa 
 | --- | --- |
 | **Origens permitidas** | As requisições só são aceitas destas origens, cada uma com seu esquema e a porta, se houver. Um host pode começar com um único curinga `*.`: `https://*.example.com` abrange todos os subdomínios de `example.com`, mas não o próprio `example.com`. |
 | **Limite de solicitações por minuto** | Um único teto para todos os visitantes que usam a chave: 6000 requisições por minuto, a menos que você defina o seu. |
-| **Nome do serviço fixado** | Força `service.name` em tudo o que a chave grava, para que uma cópia só possa gravar nessa única aplicação. |
+| **Nome do serviço fixado** | Força `service.name` em tudo o que a chave grava, para que uma cópia só possa gravar nessa única aplicação. As reproduções de sessão e os eventos de análise de produto só são aceitos quando o `appIdentifier` do gravador é este nome. |
 | **Expira em** | Depois desta data, a chave deixa de ser aceita. |
 | **Habilitado** | Desligue para interromper na hora uma chave vazada. |
 

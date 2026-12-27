@@ -53,6 +53,7 @@ mod prometheus_remote_write;
 mod pushed_connection_alerts;
 mod replay_and_sourcemaps;
 mod replay_counters;
+mod replay_guide;
 mod replay_of_deep_pages;
 mod replay_on_two_servers;
 mod replay_policy;

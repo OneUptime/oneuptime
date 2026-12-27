@@ -166,7 +166,7 @@ Todo lo que hay en el fragmento llega a tus visitantes, así que cualquiera pued
 | --- | --- |
 | **Orígenes permitidos** | Solo se aceptan solicitudes de estos orígenes, cada uno con su esquema y su puerto, si lo hay. Un host puede empezar con un único comodín `*.`: `https://*.example.com` cubre todos los subdominios de `example.com`, pero no `example.com` en sí. |
 | **Límite de solicitudes por minuto** | Un único tope para todos los visitantes que usan la clave: 6000 solicitudes por minuto, salvo que fijes el tuyo. |
-| **Nombre de servicio fijado** | Impone `service.name` en todo lo que escribe la clave, para que una copia solo pueda escribir en esa única aplicación. |
+| **Nombre de servicio fijado** | Impone `service.name` en todo lo que escribe la clave, para que una copia solo pueda escribir en esa única aplicación. Las reproducciones de sesiones y los eventos de analítica de producto solo se aceptan cuando el `appIdentifier` del grabador es este nombre. |
 | **Caduca el** | Después de esta fecha, la clave deja de aceptarse. |
 | **Habilitado** | Desactívalo para detener al instante una clave filtrada. |
 

@@ -18,14 +18,20 @@ use ou_ingest::auth::{
     TelemetryKeyStore, TelemetryState,
 };
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
-use ou_ingest::replay_policy::{new_application_view, RumApplicationRow};
-use ou_ingest::session_replay::{self, SessionReplayChunkStorage, SessionReplayState};
+use ou_ingest::replay_policy::{
+    new_application_view, InMemorySessionReplayPolicySource, RumApplicationRow,
+    SessionReplayPolicySource,
+};
+use ou_ingest::session_replay::{
+    self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
+};
 use ou_ingest::source_maps::{self, SourceMapState};
 use ou_ingest::wire::hmac_sha256_hex;
 use ou_ingest::{compatible, secondary};
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
 };
+use ou_telemetry::auth::BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE;
 use ou_telemetry::ingestion_keys::{
     IngestionKeyError, KeySecrets, PayAsYouGo, PgIngestionKeys, ProjectAdmission,
     PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE, PROJECT_BLOCKED_MESSAGE,
@@ -60,6 +66,8 @@ const SHOP_APP: &str = "com.example.shop";
 
 const WEB_RECORDER: &str = "A mobile ingestion key can send session replays only from a React Native app's recorder. Use a browser ingestion key in a web page.";
 const OTHER_APP: &str = "A mobile ingestion key can send session replays only for the app it is pinned to. Set the recorder's appIdentifier to the key's Pinned Service Name, or send with that app's own mobile ingestion key.";
+const OTHER_APPLICATION: &str = "This browser ingestion key can send session replays and product analytics events only for the application it is pinned to. Set the recorder's appIdentifier to the key's Pinned Service Name, or send with a key of the application you record.";
+const SWITCHED_OFF: &str = "This telemetry ingestion key has been disabled.";
 const FROM_A_PAGE: &str = "A mobile ingestion key cannot be used from a web page: this request sent an Origin header, which only a browser sends. Use a browser ingestion key in a web page.";
 
 struct Answer {
@@ -222,12 +230,39 @@ impl Keys {
     }
 }
 
-/// The ingest under test: its state, its keys and every ingest router. A
-/// case holds its keys to its end: on PostgreSQL they hold the case's database.
+/// The ingest under test: its state, its keys, the applications it records and every ingest
+/// router. A case holds its keys to its end: on PostgreSQL they hold the case's database.
 struct Ingest {
     state: TelemetryState,
     keys: Keys,
+    applications: Arc<InMemorySessionReplayPolicySource>,
     app: axum::Router,
+}
+
+/// Where a recorder sends its chunks and its events, and reads its policy.
+const RECORDER_ROUTES: [(Method, &str); 3] = [
+    (Method::POST, "/session-replay/v1/chunk"),
+    (Method::GET, "/session-replay/v1/config"),
+    (Method::POST, "/session-replay/v1/events"),
+];
+
+/// Holds an answer to the one that ends a recording: a 403 with a stop, which the recorders of
+/// every release end on, and why, as a code (in a header too) and in words.
+fn assert_stops(answer: &Answer, reason: &str, message: &str, case: &str) {
+    assert_eq!(
+        (answer.status, &answer.body),
+        (
+            StatusCode::FORBIDDEN,
+            &json!({ "error": reason, "message": message, "directive": "stop", "reason": reason, "configEpoch": 0 })
+        ),
+        "{case}"
+    );
+    let header = answer.headers.get("x-oneuptime-replay-reason");
+    assert_eq!(
+        header.map(|value| value.as_bytes()),
+        Some(reason.as_bytes()),
+        "{case}"
+    );
 }
 
 /// A key's id, made at run time: a UUID of `n`.
@@ -315,7 +350,7 @@ async fn ingest(backend: Backend) -> Result<Option<Ingest>, Box<dyn std::error::
     old.expired = true;
     keys.add(old).await?;
 
-    // The project records replays of its web app.
+    // The instance offers replays, and the project records those of its web app.
     let (replay, policies, _) = SessionReplayState::in_memory(
         store.clone(),
         SessionReplayChunkStorage::new(
@@ -324,6 +359,13 @@ async fn ingest(backend: Backend) -> Result<Option<Ingest>, Box<dyn std::error::
             false,
         ),
     );
+    let replay = SessionReplayState {
+        settings: Arc::new(SessionReplaySettings {
+            enabled_by_default: true,
+            ..SessionReplaySettings::default()
+        }),
+        ..replay
+    };
     policies.put_project(PROJECT, true);
     policies.put_application(
         PROJECT,
@@ -340,7 +382,12 @@ async fn ingest(backend: Backend) -> Result<Option<Ingest>, Box<dyn std::error::
         .merge(compatible::router(state.clone()))
         .merge(session_replay::router(replay))
         .merge(source_maps::router(maps));
-    Ok(Some(Ingest { state, keys, app }))
+    Ok(Some(Ingest {
+        state,
+        keys,
+        applications: policies,
+        app,
+    }))
 }
 
 /// Runs each case on both key stores.
@@ -369,6 +416,8 @@ on_both_key_stores!(
     each_route_refuses_a_published_key_by_the_routes_own_name,
     a_key_is_checked_in_nodes_order_and_answered_in_its_words,
     a_mobile_key_sends_session_replays_only_from_its_own_react_native_app,
+    a_key_that_may_not_send_ends_the_recording_and_says_why,
+    a_pinned_browser_key_sends_only_for_its_own_application,
     replay_header_refusals_are_nodes,
     the_replay_validate_probe_answers_as_node_does,
     refusals_past_the_key_check_are_answered_as_nodes_error_handler_answers,
@@ -654,12 +703,7 @@ async fn a_mobile_key_sends_session_replays_only_from_its_own_react_native_app(
     else {
         return Ok(());
     };
-    let routes = [
-        (Method::POST, "/session-replay/v1/chunk"),
-        (Method::GET, "/session-replay/v1/config"),
-        (Method::POST, "/session-replay/v1/events"),
-    ];
-    for (method, uri) in routes {
+    for (method, uri) in RECORDER_ROUTES {
         let refusals: [(Headers, &str); 5] = [
             // The web recorder, said or not.
             (&[("x-oneuptime-app-identifier", SHOP_APP)], WEB_RECORDER),
@@ -698,14 +742,8 @@ async fn a_mobile_key_sends_session_replays_only_from_its_own_react_native_app(
             let mut headers = vec![("x-oneuptime-token", MOBILE)];
             headers.extend_from_slice(sent);
             let answer = send(&app, request(method.clone(), uri, &headers, "")?).await?;
-            assert_eq!(
-                (answer.status, answer.body),
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    json!({ "message": message })
-                ),
-                "{uri} {sent:?}"
-            );
+            let case = format!("{uri} {sent:?}");
+            assert_stops(&answer, "mobile-key-not-allowed-here", message, &case);
         }
 
         // Its own app's React Native recorder, whatever the case and
@@ -725,8 +763,180 @@ async fn a_mobile_key_sends_session_replays_only_from_its_own_react_native_app(
             )?,
         )
         .await?;
-        assert_ne!(answer.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert_ne!(answer.status, StatusCode::FORBIDDEN, "{uri}");
         assert_ne!(answer.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    Ok(())
+}
+
+/// What a key may not send is refused to every request of the page alike: its recorder is told
+/// to stop at the first one, and why. A refusal that another request may not meet is not.
+async fn a_key_that_may_not_send_ends_the_recording_and_says_why(backend: Backend) -> TestResult {
+    let Some(Ingest { app, keys, .. }) = ingest(backend).await? else {
+        return Ok(());
+    };
+    let blocked = id_of(51);
+    keys.add_project(&blocked, true).await?;
+    let blocked_key = id_of(52);
+    keys.add(TelemetryKeyPolicy::server(
+        id_of(53),
+        &blocked,
+        &blocked_key,
+    ))
+    .await?;
+    for (method, uri) in RECORDER_ROUTES {
+        let ask = |key: &str, origin: Option<&str>| {
+            let mut headers = vec![
+                ("x-oneuptime-token", key),
+                ("x-oneuptime-app-identifier", "web"),
+            ];
+            headers.extend(origin.map(|origin| ("origin", origin)));
+            let asked = request(method.clone(), uri, &headers, "");
+            let app = &app;
+            async move { send(app, asked?).await }
+        };
+        let elsewhere =
+            "Origin https://elsewhere.example is not allowed for this browser ingestion key.";
+        for (key, origin, reason, message) in [
+            (
+                DISABLED_AND_EXPIRED,
+                Some(SHOP),
+                "key-disabled",
+                SWITCHED_OFF,
+            ),
+            (
+                BROWSER,
+                Some("https://elsewhere.example"),
+                "origin-not-allowed",
+                elsewhere,
+            ),
+            (
+                BROWSER,
+                None,
+                "origin-not-allowed",
+                BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE,
+            ),
+        ] {
+            let answer = ask(key, origin).await?;
+            assert_stops(&answer, reason, message, &format!("{uri} {reason}"));
+        }
+
+        // The answers a recorder already ended on, or waits after, are as they were.
+        for (key, status, body) in [
+            (
+                "no-such-key",
+                StatusCode::UNAUTHORIZED,
+                json!({ "message": "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header." }),
+            ),
+            (
+                EXPIRED,
+                StatusCode::UNAUTHORIZED,
+                json!({ "message": "This telemetry ingestion key expired." }),
+            ),
+            (
+                blocked_key.as_str(),
+                StatusCode::FORBIDDEN,
+                json!({ "error": PROJECT_BLOCKED_MESSAGE }),
+            ),
+        ] {
+            let answer = ask(key, Some(SHOP)).await?;
+            assert_eq!((answer.status, answer.body), (status, body), "{uri} {key}");
+        }
+    }
+    Ok(())
+}
+
+/// A browser key that is pinned to an application sends session replays and product analytics
+/// events for that one alone, its name compared as a mobile key's is. What it is refused for makes
+/// no application.
+async fn a_pinned_browser_key_sends_only_for_its_own_application(backend: Backend) -> TestResult {
+    let Some(Ingest {
+        app,
+        keys,
+        applications,
+        ..
+    }) = ingest(backend).await?
+    else {
+        return Ok(());
+    };
+    let pinned_key = id_of(61);
+    let mut pinned = TelemetryKeyPolicy::browser(id_of(62), PROJECT, &pinned_key);
+    pinned.allowed_origins = vec![SHOP.to_string()];
+    pinned.pinned_service_name = Some("Checkout Web".to_string());
+    keys.add(pinned).await?;
+
+    let named = [
+        // The application a key is pinned to, whatever the case and the blanks around it.
+        (pinned_key.as_str(), "Checkout Web", true),
+        (pinned_key.as_str(), " checkout web ", true),
+        (pinned_key.as_str(), "checkout-web", false),
+        (pinned_key.as_str(), "web", false),
+        // A browser key that is pinned to none, and a server key, name any.
+        (BROWSER, "first-seen-by-a-browser-key", true),
+        (PINNED, "first-seen-by-a-server-key", true),
+    ];
+    for (method, uri) in RECORDER_ROUTES {
+        for (key, application, is_taken) in named {
+            let case = format!("{uri} {application}");
+            let answer = send(
+                &app,
+                request(
+                    method.clone(),
+                    uri,
+                    &[
+                        ("x-oneuptime-token", key),
+                        ("x-oneuptime-app-identifier", application),
+                        ("origin", SHOP),
+                    ],
+                    "",
+                )?,
+            )
+            .await?;
+            if is_taken {
+                assert_ne!(answer.status, StatusCode::FORBIDDEN, "{case}");
+                assert_ne!(answer.status, StatusCode::UNAUTHORIZED, "{case}");
+            } else {
+                assert_stops(
+                    &answer,
+                    "key-pinned-to-another-app",
+                    OTHER_APPLICATION,
+                    &case,
+                );
+            }
+        }
+
+        // A request that names none is told so by its route, as with any key.
+        let unnamed = send(
+            &app,
+            request(
+                method,
+                uri,
+                &[("x-oneuptime-token", pinned_key.as_str()), ("origin", SHOP)],
+                "",
+            )?,
+        )
+        .await?;
+        let code = unnamed
+            .body
+            .get("error")
+            .or_else(|| unnamed.body.get("reason"));
+        assert_eq!(
+            (unnamed.status, code),
+            (
+                StatusCode::BAD_REQUEST,
+                Some(&json!("missing-app-identifier"))
+            ),
+            "{uri}"
+        );
+    }
+    for (application, is_made) in [
+        ("checkout web", true),
+        ("first-seen-by-a-browser-key", true),
+        ("first-seen-by-a-server-key", true),
+        ("checkout-web", false),
+    ] {
+        let row = applications.find_application(PROJECT, application).await?;
+        assert_eq!(row.is_some(), is_made, "{application}");
     }
     Ok(())
 }
@@ -879,10 +1089,7 @@ async fn replay_header_refusals_are_nodes(backend: Backend) -> TestResult {
 }
 
 async fn the_replay_validate_probe_answers_as_node_does(backend: Backend) -> TestResult {
-    let Some(Ingest {
-        app, keys: _keys, ..
-    }) = ingest(backend).await?
-    else {
+    let Some(Ingest { app, keys, .. }) = ingest(backend).await? else {
         return Ok(());
     };
     let probe = |headers: Vec<(&'static str, &'static str)>| {
@@ -941,9 +1148,32 @@ async fn the_replay_validate_probe_answers_as_node_does(backend: Backend) -> Tes
             json!({ "tokenProvided": true, "valid": false, "keyType": "Mobile", "reason": "surface-not-allowed-for-mobile-key", "message": OTHER_APP })
         )
     );
-    // A browser key is not asked for its page here, nor a mobile key for
-    // an app it was not given.
-    for (key, key_type, app_id) in [(BROWSER, "Browser", Some("web")), (MOBILE, "Mobile", None)] {
+    // Nor may a browser key that is pinned to one application send for another.
+    let pinned_key: &'static str = concat!("13883000-0000-4000-8000-", "000000000009");
+    let mut pinned = TelemetryKeyPolicy::browser(id_of(63), PROJECT, pinned_key);
+    pinned.allowed_origins = vec![SHOP.to_string()];
+    pinned.pinned_service_name = Some("Web".to_string());
+    keys.add(pinned).await?;
+    let other_application = probe(vec![
+        ("x-oneuptime-token", pinned_key),
+        ("x-oneuptime-app-identifier", "checkout"),
+    ])
+    .await?;
+    assert_eq!(
+        (other_application.status, other_application.body),
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({ "tokenProvided": true, "valid": false, "keyType": "Browser", "reason": "key-pinned-to-another-app", "message": OTHER_APPLICATION })
+        )
+    );
+    // A browser key is not asked for its page here, nor a key that is pinned to one application
+    // for an application it was not given.
+    for (key, key_type, app_id) in [
+        (BROWSER, "Browser", Some("web")),
+        (MOBILE, "Mobile", None),
+        (pinned_key, "Browser", Some("web")),
+        (pinned_key, "Browser", None),
+    ] {
         let mut headers = vec![("x-oneuptime-token", key)];
         if let Some(app_id) = app_id {
             headers.push(("x-oneuptime-app-identifier", app_id));
@@ -978,6 +1208,7 @@ async fn refusals_past_the_key_check_are_answered_as_nodes_error_handler_answers
         state,
         app,
         keys: _keys,
+        ..
     }) = ingest(backend).await?
     else {
         return Ok(());
@@ -1107,6 +1338,7 @@ async fn each_route_is_shed_for_the_signals_node_sheds_it_for(backend: Backend) 
         state,
         app,
         keys: _keys,
+        ..
     }) = ingest(backend).await?
     else {
         return Ok(());

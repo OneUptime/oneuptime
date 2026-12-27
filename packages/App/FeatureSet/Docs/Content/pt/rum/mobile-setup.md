@@ -298,7 +298,7 @@ Aplicativos nativos de Android e iOS, e as demais plataformas, não têm gravado
 :::details A verificação da chave devolve 401, ou a chave é recusada
 Um `401` significa que a chave é desconhecida, foi revogada, desativada ou expirou: crie uma chave Celular e recompile o aplicativo com ela.
 
-Uma chave Browser passa na verificação, mas toda exportação de um aplicativo móvel é recusada com um `422` que diz `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Use uma chave **Celular**. Uma chave Celular também é recusada com um `422` por gRPC, a partir de uma página web e para uma reprodução de sessão cujo `appIdentifier` não é o **Nome do serviço fixado** dela: exporte por OTLP/HTTP e dê ao SDK de reprodução o nome fixado da chave.
+Uma chave Browser passa na verificação, mas toda exportação de um aplicativo móvel é recusada com um `422` que diz `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Use uma chave **Celular**. Uma chave Celular também é recusada com um `422` por gRPC e a partir de uma página web, e com um `403` para uma reprodução de sessão cujo `appIdentifier` não é o **Nome do serviço fixado** dela: exporte por OTLP/HTTP e dê ao SDK de reprodução o nome fixado da chave.
 :::
 
 :::details O aplicativo aparece em Serviços em vez de Monitoramento de Usuários Reais
