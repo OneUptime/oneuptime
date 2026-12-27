@@ -198,6 +198,7 @@ fn iso(at: DateTime<Utc>) -> String {
 /// Records `signals` as detections of cases (`SecurityCaseIngest.recordDetections`), project by
 /// project, each under the project's lock. For a source that cannot bring them again: what could
 /// not be recorded is logged.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn record_detections(
     deps: &ExecutorDeps,
     signals: Vec<SecurityDetectionSignal>,

@@ -27,9 +27,6 @@ use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// The job this runs.
-pub const CHECK_BI_REFRESHES: &str = "DataObservability:CheckBiRefreshes";
-
 /// The BI tools read at a time (`CONNECTIONS_PER_PAGE`).
 pub const CONNECTIONS_PER_PAGE: i64 = 500;
 

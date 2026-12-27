@@ -72,6 +72,7 @@ const NOT_SINGLE_STATEMENT: &str = "Only a single SQL statement is allowed per q
 
 /// Validates that `sql` is a single read-only SQL statement under the conservative
 /// dialect-agnostic mode ([`SqlReadOnlyDialect::Generic`]).
+#[cfg(any(test, feature = "testkit"))]
 pub fn validate_read_only_sql(sql: &str) -> Result<(), String> {
     validate_read_only_sql_for_dialect(sql, SqlReadOnlyDialect::Generic).map(|_| ())
 }

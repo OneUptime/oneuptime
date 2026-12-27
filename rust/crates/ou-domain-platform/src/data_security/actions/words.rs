@@ -80,7 +80,6 @@ pub mod changes {
         "{{owners}} become the owners of every store that matches: {{conditions}}";
     pub const LABEL_RULE: &str =
         "Every store that matches gets the labels {{labels}}: {{conditions}}";
-    pub const RULE_APPLIES_TO_NEW_STORES: &str = "It applies to every store found from now on.";
     pub const RULE_APPLIED_TO_STORES_TODAY: &str =
         "It is applied now to the stores it matches today, and to every store found from now on.";
     pub const BLOCK_PUBLIC_ACCESS_S3: &str = "Turns on the bucket's four Block Public Access settings, so nobody on the internet can read it. No object is changed.";

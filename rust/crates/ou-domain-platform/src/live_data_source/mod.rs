@@ -19,9 +19,10 @@ mod sql_safety_and_net;
 mod tests;
 
 pub use sql_engines::sanitize_sql_error;
+#[cfg(any(test, feature = "testkit"))]
+pub use sql_safety_and_net::validate_read_only_sql;
 pub use sql_safety_and_net::{
-    apply_grafana_interval_macros, apply_sql_time_macros, validate_read_only_sql,
-    validate_read_only_sql_for_dialect,
+    apply_grafana_interval_macros, apply_sql_time_macros, validate_read_only_sql_for_dialect,
 };
 pub(crate) use sql_safety_and_net::{decrypt_custom_headers, resolve_and_validate_url};
 

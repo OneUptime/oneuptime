@@ -57,6 +57,7 @@ fn policy_of_the_server() -> EgressPolicy {
 
 impl Egress {
     /// Addresses held to `policy`, their hosts looked up by `resolver`: a test's.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_policy(policy: EgressPolicy, resolver: Arc<dyn HostResolver>) -> Self {
         Self {
             policy: Some(policy),

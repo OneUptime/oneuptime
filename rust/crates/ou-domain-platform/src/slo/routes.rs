@@ -15,7 +15,7 @@ use super::*;
 use crate::canary_gate::{read_body, read_query};
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::pg_slo::measure_live_event_release_check;
-use crate::state::{CallerPrincipal, PlatformDomainState, SloRecord};
+use crate::state::{CallerPrincipal, PlatformDomainState, SliType, SloRecord};
 use crate::{
     assert_authenticated_project_principal, assert_table_permission, PlatformError, RequestHeaders,
 };

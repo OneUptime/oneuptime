@@ -33,11 +33,8 @@ pub const DATA_SOURCE_MAX_NARROWING_TEXT_LENGTH: usize = 4096;
 pub const BLOCKLIST_FEED_ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";
 /// Constant 404 body for blocklist feed misses (never echoes URL or secret).
 pub const BLOCKLIST_FEED_NOT_FOUND_MESSAGE: &str = "Not found.";
-/// HTTP Basic auth realm for blocklist feeds.
-pub const BLOCKLIST_FEED_REALM: &str = "OneUptime blocklist feed";
 /// The Basic challenge a feed asked for without its secret answers with:
-/// `Basic realm="<BLOCKLIST_FEED_REALM>", charset="UTF-8"`, as
-/// SecurityBlocklistFeedAPI sends it.
+/// `Basic realm="<the feed's realm>", charset="UTF-8"`, as Node's SecurityBlocklistFeedAPI does.
 pub const BLOCKLIST_FEED_CHALLENGE: &str =
     "Basic realm=\"OneUptime blocklist feed\", charset=\"UTF-8\"";
 /// Retry-After seconds when protected-address lookup is unavailable.
@@ -521,11 +518,12 @@ pub(crate) use blocklist_feed::{
 };
 pub use blocklist_feed::{
     blocklist_source_ip_allows, hash_blocklist_secret, match_blocklist_secret, md5_hex,
-    mint_blocklist_secret, parse_blocklist_feed_file, render_blocklist_feed,
-    render_blocklist_feed_for_family, verify_blocklist_secret, BlocklistFeedFormat,
-    ParsedBlocklistFile, SecretMatchKind, BLOCKLIST_EMPTY_IPV4_PLACEHOLDER,
+    mint_blocklist_secret, parse_blocklist_feed_file, render_blocklist_feed_for_family,
+    BlocklistFeedFormat, ParsedBlocklistFile, SecretMatchKind, BLOCKLIST_EMPTY_IPV4_PLACEHOLDER,
     BLOCKLIST_EMPTY_IPV6_PLACEHOLDER,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use blocklist_feed::{render_blocklist_feed, verify_blocklist_secret};
 pub(crate) use case_routes::reads_security_case;
 pub use case_routes::SECURITY_CASE_EVENTS_CASE_NOT_FOUND;
 pub(crate) use data_sources_and_guards::{

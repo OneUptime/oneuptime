@@ -35,9 +35,6 @@ use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
-/// The job this runs.
-pub const CHECK_DATA_PRODUCTS: &str = "DataObservability:CheckDataProducts";
-
 /// The products read at a time (`PRODUCTS_PER_PAGE`).
 pub const PRODUCTS_PER_PAGE: i64 = 200;
 

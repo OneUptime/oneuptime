@@ -317,6 +317,7 @@ pub fn read_record_field_value(field: RecordField, value: Option<&Value>) -> Rec
 }
 
 /// An empty value of `field`: `""`, or `[]` for the people it is about.
+#[cfg(any(test, feature = "testkit"))]
 pub fn empty_value(field: RecordField) -> RecordFieldValue {
     match field {
         RecordField::People => RecordFieldValue::People(Vec::new()),
@@ -1221,27 +1222,6 @@ pub fn record_transfers(store: &RecordStoreInput, copies: &[RecordCopy]) -> Reco
         transfers,
         unknown_because,
     }
-}
-
-/// Why OneUptime AI drafted nothing for a store (`RecordDraftSkip`), as the API sends it: never
-/// rename one.
-pub mod draft_skip {
-    /// The store holds no personal data: it is not in the record.
-    pub const NOT_PERSONAL_DATA: &str = "not-personal-data";
-    /// OneUptime declares the store and fills in its record itself (#10398).
-    pub const DECLARED: &str = "declared";
-    /// Every field is a person's, filled in by OneUptime, or up to date.
-    pub const NOTHING_TO_DRAFT: &str = "nothing-to-draft";
-    /// OneUptime AI's answer could not be read, or none of it held to its facts.
-    pub const NOTHING_HELD: &str = "nothing-held";
-    /// No LLM provider is set up for the project.
-    pub const NO_LLM_PROVIDER: &str = "no-llm-provider";
-    /// The project has no AI credits left.
-    pub const NO_AI_CREDITS: &str = "no-ai-credits";
-    /// The project reached its AI limit for today.
-    pub const AI_DAILY_LIMIT_REACHED: &str = "ai-daily-limit-reached";
-    /// OneUptime AI could not draft it.
-    pub const FAILED: &str = "failed";
 }
 
 /// What a store's record says of one field, as the API sends it (`RecordFieldView`): the value in

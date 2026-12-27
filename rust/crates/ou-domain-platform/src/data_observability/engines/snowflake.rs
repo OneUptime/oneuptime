@@ -76,18 +76,6 @@ fn parse_rsa_key(pem: &str) -> Result<RsaKeyPair, String> {
     .map_err(|_| "The Snowflake private key could not be loaded as an RSA key.".to_string())
 }
 
-/// Snowflake's SHA-256 public key fingerprint (`SHA256:<base64>` of SPKI DER)
-/// (`getPublicKeyFingerprint`).
-pub fn get_public_key_fingerprint(private_key_pem: &str) -> Result<String, String> {
-    let key_pair = parse_rsa_key(private_key_pem)?;
-    let components = PublicKeyComponents::<Vec<u8>>::from(key_pair.public_key());
-    let spki: PublicKeyX509Der<'static> = components
-        .as_der()
-        .map_err(|_| "Could not encode the Snowflake public key.".to_string())?;
-    let digest = Sha256::digest(spki.as_ref());
-    Ok(format!("SHA256:{}", STANDARD.encode(digest)))
-}
-
 /// Builds a Snowflake key-pair RS256 JWT (`buildSnowflakeToken`).
 pub fn build_snowflake_token(
     connection: &SnowflakeConnection,
@@ -1237,8 +1225,6 @@ mod tests {
         )?;
         assert_eq!(conn.account, "xy12345.us-east-1");
         assert_eq!(get_token_account(&conn.account), "XY12345");
-        let fp = get_public_key_fingerprint(&conn.private_key)?;
-        assert!(fp.starts_with("SHA256:"));
         let now = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")?.to_utc();
         let jwt = build_snowflake_token(&conn, now)?;
         let parts: Vec<&str> = jwt.split('.').collect();
@@ -1246,7 +1232,6 @@ mod tests {
         let payload_bytes = URL_SAFE_NO_PAD.decode(parts[1])?;
         let payload: Value = serde_json::from_slice(&payload_bytes)?;
         assert_eq!(payload["sub"], "XY12345.READER");
-        assert_eq!(payload["iss"], format!("XY12345.READER.{fp}"));
         Ok(())
     }
 

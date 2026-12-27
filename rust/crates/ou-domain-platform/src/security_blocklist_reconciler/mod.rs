@@ -256,6 +256,7 @@ impl ReconcileDeps {
     }
 
     /// Reads fewer rows with one statement, for tests.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_rows_per_page(mut self, rows: usize) -> Self {
         self.rows_per_page = rows.max(1);

@@ -1,5 +1,5 @@
 //! Comprehensive HTTP & unit tests for Wave 5 Status Pages, Subscribers (incl.
-//! legacy non-mutating unsubscribe), RSS & `/llms.txt`, Scheduled Maintenance
+//! legacy non-mutating unsubscribe), Scheduled Maintenance
 //! (forward-only stages, batched pause [1000] / release [8], overlapping hold),
 //! and Public / Custom-Domain Forms + Staff Follow-Up.
 use crate::common;
@@ -105,7 +105,7 @@ async fn assert_follow_ups_not_available(
 }
 
 #[tokio::test]
-async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt() -> TestResult {
+async fn status_page_data_assets_subscribers_and_legacy_unsubscribe() -> TestResult {
     let (state, store) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let page_id = Uuid::new_v4().to_string();
@@ -635,71 +635,6 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
     )
     .await?;
 
-    // RSS & /llms.txt (public 200 vs private 404 + noindex)
-    let rss_id = send(
-        &router,
-        Method::GET,
-        &format!("/status-page/{page_id}/rss"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(rss_id.status, StatusCode::OK);
-    assert!(rss_id.text()?.contains("Acme &amp; Co &lt;Status&gt;"));
-
-    let rss_host = send(
-        &router,
-        Method::GET,
-        "/rss",
-        &[("host", "status.acme.test")],
-        None,
-    )
-    .await?;
-    assert_eq!(rss_host.status, StatusCode::OK);
-
-    let rss_priv = send(
-        &router,
-        Method::GET,
-        &format!("/status-page/{private_page_id}/rss"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(rss_priv.status, StatusCode::NOT_FOUND);
-    assert_eq!(rss_priv.header("x-robots-tag"), Some("noindex"));
-
-    let llms_id = send(
-        &router,
-        Method::GET,
-        &format!("/status-page/{page_id}/llms.txt"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(llms_id.status, StatusCode::OK);
-    assert!(llms_id.text()?.contains("# Acme & Co <Status>"));
-
-    let llms_host = send(
-        &router,
-        Method::GET,
-        "/llms.txt",
-        &[("host", "status.acme.test")],
-        None,
-    )
-    .await?;
-    assert_eq!(llms_host.status, StatusCode::OK);
-
-    let llms_priv = send(
-        &router,
-        Method::GET,
-        "/llms.txt",
-        &[("host", "private.acme.test")],
-        None,
-    )
-    .await?;
-    assert_eq!(llms_priv.status, StatusCode::NOT_FOUND);
-    assert_eq!(llms_priv.header("x-robots-tag"), Some("noindex"));
-
     Ok(())
 }
 
@@ -1212,18 +1147,6 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            "/rss",
-            &[("host", "archived.acme.test")],
-            None
-        )
-        .await?
-        .status,
-        StatusCode::NOT_FOUND
-    );
     // Missing favicon falls back to the default status-green PNG (200 image/png),
     // while missing logo returns 404.
     let default_fav = send(
@@ -1395,28 +1318,6 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::BAD_REQUEST
     );
-
-    // No-index RSS & llms.txt emit X-Robots-Tag: noindex on 200!
-    let ni_rss = send(
-        &router,
-        Method::GET,
-        &format!("/status-page/{noindex_id}/rss"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(ni_rss.status, StatusCode::OK);
-    assert_eq!(ni_rss.header("x-robots-tag"), Some("noindex"));
-    let ni_llms = send(
-        &router,
-        Method::GET,
-        &format!("/status-page/{noindex_id}/llms.txt"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(ni_llms.status, StatusCode::OK);
-    assert_eq!(ni_llms.header("x-robots-tag"), Some("noindex"));
 
     // Embedded form error branches
     assert_eq!(
@@ -1642,121 +1543,6 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         StatusCode::NOT_FOUND
     );
 
-    Ok(())
-}
-
-fn plain_status_page(
-    id: &str,
-    custom_domain: &str,
-    is_public: bool,
-) -> (StatusPageRecord, StatusPageContent) {
-    (
-        StatusPageRecord {
-            id: id.to_string(),
-            project_id: Uuid::new_v4().to_string(),
-            name: "Acme".to_string(),
-            description: String::new(),
-            domains: vec![common::verified_domain(custom_domain, None)],
-            is_public,
-            is_archived: false,
-            is_search_engine_indexing_enabled: true,
-            master_password: None,
-            sso_enabled: false,
-            oidc_enabled: false,
-            show_announcements: true,
-            show_scheduled_maintenance_events: true,
-            embedded_form_ids: vec![],
-            assets: BTreeMap::new(),
-            ..StatusPageRecord::default()
-        },
-        StatusPageContent {
-            overall_status: "Operational".to_string(),
-            uptime_percentage: 100.0,
-            resources: vec![],
-            incidents: vec![json!({ "id": "inc-untitled" })],
-            episodes: vec![],
-            scheduled_maintenances: vec![json!({ "id": "sm-untitled" })],
-            announcements: vec![],
-        },
-    )
-}
-
-/// A status page's llms.txt is the document StatusPage's LlmsTxt.ts writes:
-/// the page's title, what it is, and its RSS feed and overview JSON under
-/// the request's protocol and host - the feed under the preview path on
-/// /status-page/{id}/llms.txt - kept ten minutes; a page it cannot serve is
-/// "Status page not found", not to be indexed.
-async fn a_status_page_llms_txt_is_written_as_llms_txt_ts_writes_it() -> TestResult {
-    let (state, store) = common::twin_platform();
-    let page_id = Uuid::new_v4().to_string();
-    let private_id = Uuid::new_v4().to_string();
-    common::seed_twin_page(
-        &store,
-        plain_status_page(&page_id, "status.example.test", true),
-    )
-    .await?;
-    common::seed_twin_page(
-        &store,
-        plain_status_page(&private_id, "private.example.test", false),
-    )
-    .await?;
-    let router = common::router(state);
-    let document = |rss: &str, overview: &str| {
-        format!(
-            "# Acme Status\n\n> This is a service status page powered by OneUptime. It shows real-time status, incidents, announcements, and maintenance events.\n\n- [RSS Feed]({rss}): RSS feed of incidents, announcements, and maintenance events.\n- [Status Overview JSON]({overview}): Machine-readable JSON overview of the current status, resources, active incidents, announcements, and maintenance events (HTTP GET).\n"
-        )
-    };
-
-    let preview = send(
-        &router,
-        Method::GET,
-        &format!("/status-page/{page_id}/llms.txt"),
-        &[
-            ("host", "app.example.test:8443"),
-            ("x-forwarded-proto", "https, http"),
-        ],
-        None,
-    )
-    .await?;
-    assert_eq!(preview.status, StatusCode::OK);
-    assert_eq!(preview.header("cache-control"), Some("public, max-age=600"));
-    assert_eq!(
-        preview.text()?,
-        document(
-            &format!("https://app.example.test:8443/status-page/{page_id}/rss"),
-            &format!("https://app.example.test:8443/status-page-api/overview/{page_id}"),
-        )
-    );
-
-    let own_host = send(
-        &router,
-        Method::GET,
-        "/llms.txt",
-        &[("host", "status.example.test")],
-        None,
-    )
-    .await?;
-    assert_eq!(own_host.status, StatusCode::OK);
-    assert_eq!(
-        own_host.text()?,
-        document(
-            "http://status.example.test/rss",
-            &format!("http://status.example.test/status-page-api/overview/{page_id}"),
-        )
-    );
-
-    for (uri, host) in [
-        (
-            format!("/status-page/{private_id}/llms.txt"),
-            "app.example.test",
-        ),
-        ("/llms.txt".to_string(), "private.example.test"),
-    ] {
-        let refused = send(&router, Method::GET, &uri, &[("host", host)], None).await?;
-        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{uri}");
-        assert_eq!(refused.header("x-robots-tag"), Some("noindex"), "{uri}");
-        assert_eq!(refused.text()?, "Status page not found", "{uri}");
-    }
     Ok(())
 }
 
@@ -3592,6 +3378,5 @@ async fn maintenance_note_attachments_enforce_label_and_owned_through_rbac_pg() 
 ou_domain_platform::twin_tests!(
     attachments_are_served_as_node_serves_them,
     a_private_status_page_is_read_only_with_its_master_password,
-    a_status_page_llms_txt_is_written_as_llms_txt_ts_writes_it,
     a_forms_allowlist_reads_the_address_the_proxy_wrote,
 );

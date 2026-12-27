@@ -367,12 +367,8 @@ pub enum SentenceTemplate {
 }
 
 impl SentenceTemplate {
-    /// Static helper for single template strings.
-    pub fn single(s: impl Into<String>) -> Self {
-        Self::Single(s.into())
-    }
-
     /// Static helper for plural template pairs.
+    #[cfg(test)]
     pub fn plural(one: impl Into<String>, other: impl Into<String>) -> Self {
         Self::Plural {
             one: one.into(),

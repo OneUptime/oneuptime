@@ -41,8 +41,6 @@ use uuid::Uuid;
 pub const WORKER_QUEUE: &str = "Worker";
 /// The job that reads a tool or imports what was chosen.
 pub const RUN_TOOL_IMPORT_JOB: &str = "ToolImport:RunToolImport";
-/// How long a run may take on a worker.
-pub const TOOL_IMPORT_RUN_TIMEOUT_MS: i64 = 70 * 60 * 1000;
 /// A run nothing was heard from for this long stopped.
 pub const TOOL_IMPORT_STALE_AFTER_MS: i64 = 90 * 60 * 1000;
 /// The most runs the list shows.

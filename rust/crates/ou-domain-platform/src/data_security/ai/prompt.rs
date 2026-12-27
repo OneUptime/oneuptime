@@ -6,7 +6,7 @@
 //! on each question, each naming the facts it rests on. This module holds what it is asked, in
 //! OneUptime's own words; every fact is the builder's.
 
-use super::facts::{AnalysisAnswer, Part, MAX_LINE_LENGTH, PARTS, VERDICTS};
+use super::facts::{AnalysisAnswer, MAX_LINE_LENGTH, PARTS, VERDICTS};
 use super::input::{analysis_facts, DataTypeNamer, Dossier, Marks, Prompt};
 use super::strict_answer::{read_strict_answer, Shape};
 use crate::data_security::checks::is_telemetry_finding_check;
@@ -170,13 +170,9 @@ pub fn read_analysis_answer(content: &str) -> Option<AnalysisAnswer> {
     Some(AnalysisAnswer { verdict, lines })
 }
 
-/// The part an answer's key is.
-pub fn part_named(name: &str) -> Option<Part> {
-    PARTS.into_iter().find(|part| part.as_str() == name)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::facts::Part;
     use super::*;
 
     #[test]

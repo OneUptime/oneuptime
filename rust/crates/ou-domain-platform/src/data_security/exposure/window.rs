@@ -252,11 +252,6 @@ pub struct Window {
     pub earlier_periods: Vec<Period>,
 }
 
-/// `toTime` of a time: its milliseconds.
-pub fn time_of(at: Option<DateTime<Utc>>) -> Option<i64> {
-    at.map(|at| at.timestamp_millis())
-}
-
 /// `toTime` of a text: its milliseconds, none for what is no time.
 pub fn time_of_text(text: Option<&str>) -> Option<i64> {
     let text = text.filter(|text| !text.is_empty())?;

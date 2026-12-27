@@ -37,10 +37,6 @@ pub const STAMPED_WHEN_STORED_PRODUCT_NAMES: [&str; 3] = [
     "Azure Activity Log",
 ];
 
-/// Azure resource audit log product names (`AZURE_RESOURCE_LOG_PRODUCT_NAMES`).
-pub const AZURE_RESOURCE_LOG_PRODUCT_NAMES: [&str; 3] =
-    ["Azure Key Vault", "Azure Storage", "Azure SQL"];
-
 /// Products whose records more than one way can bring in (`SHARED_RECORD_PRODUCT_NAMES`).
 pub const SHARED_RECORD_PRODUCT_NAMES: [&str; 7] = [
     ENTRA_ID_PRODUCT_NAME,

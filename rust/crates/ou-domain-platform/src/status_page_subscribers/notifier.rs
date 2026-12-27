@@ -203,6 +203,7 @@ impl LiveSubscriberNotifier {
     /// Builds a production notifier backed by `pool` and the server's email settings, reading
     /// `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, and `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`
     /// from `env`, with admin links addressed to `{public_base_url}/admin`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn from_env(
         pool: Option<PgPool>,
         env: &EnvSource,

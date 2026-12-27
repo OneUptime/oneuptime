@@ -160,6 +160,7 @@ impl DataSecurityAiExecutor {
 }
 
 /// Registers [`DataSecurityAiExecutor`] for each job it runs.
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_executors(
     registry: &mut DomainExecutorRegistry,
     deps: &ExecutorDeps,

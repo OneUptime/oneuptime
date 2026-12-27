@@ -142,6 +142,7 @@ impl DataSecurityExecutor {
 
     /// Replaces the database/search host egress guard (tests inject a guard that admits
     /// local mock servers).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_host_guard(mut self, guard: Arc<dyn DatabaseHostGuard>) -> Self {
         self.host_guard = Some(guard);

@@ -202,58 +202,6 @@ pub fn normalize_case_write(data: &mut PgRow) -> Result<(), DbError> {
     Ok(())
 }
 
-/// Computed SLA due dates and check timestamps for a security case (`SecurityCaseTargets.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CaseTargetDates {
-    /// Acknowledge SLA deadline (or `None` when not configured / already met).
-    pub acknowledge_due_at: Option<DateTime<Utc>>,
-    /// Contain SLA deadline (or `None` when not configured / already met).
-    pub contain_due_at: Option<DateTime<Utc>>,
-    /// Earliest outstanding SLA due timestamp.
-    pub next_due_at: Option<DateTime<Utc>>,
-    /// Earliest time the target checker should next evaluate warnings/misses (last 20% window).
-    pub next_target_check_at: Option<DateTime<Utc>>,
-}
-
-/// Computes `acknowledgeDueAt`, `containDueAt`, `nextDueAt`, and `nextTargetCheckAt`
-/// matching Node's `SecurityCaseTargets.ts` (`getDueTimesForNewCase` + `getTargetBookkeeping`).
-pub fn compute_case_targets(
-    opened_at: DateTime<Utc>,
-    acknowledge_within_minutes: Option<i64>,
-    contain_within_minutes: Option<i64>,
-    acknowledged_at: Option<DateTime<Utc>>,
-    contained_at: Option<DateTime<Utc>>,
-    closed_at: Option<DateTime<Utc>>,
-) -> CaseTargetDates {
-    let priority = PriorityTargets {
-        acknowledge_within_in_minutes: acknowledge_within_minutes,
-        contain_within_in_minutes: contain_within_minutes,
-    };
-    let (acknowledge_due_at, contain_due_at) = due_times_for_new_case(
-        &priority,
-        opened_at,
-        acknowledged_at,
-        contained_at,
-        closed_at,
-    );
-    let moments = TargetMoments {
-        created_at: Some(opened_at),
-        acknowledged_at,
-        contained_at,
-        closed_at,
-        acknowledge_due_at,
-        contain_due_at,
-        ..TargetMoments::default()
-    };
-    let (next_due_at, next_target_check_at) = target_bookkeeping(&moments, &priority);
-    CaseTargetDates {
-        acknowledge_due_at,
-        contain_due_at,
-        next_due_at,
-        next_target_check_at,
-    }
-}
-
 fn format_case_number_with_prefix(prefix: Option<&str>, counter: i64) -> String {
     match prefix.map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) => format!("{p}{counter}"),

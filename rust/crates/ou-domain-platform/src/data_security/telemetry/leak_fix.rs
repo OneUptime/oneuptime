@@ -879,6 +879,7 @@ async fn plan_service_for(
 }
 
 /// Plans all browser telemetry leak fixes for one RUM application (`TelemetryLeakFix.planRumApplication`).
+#[cfg(any(test, feature = "testkit"))]
 pub async fn plan_rum_application(
     deps: &TelemetryLeakFixDeps<'_>,
     project_id: Uuid,

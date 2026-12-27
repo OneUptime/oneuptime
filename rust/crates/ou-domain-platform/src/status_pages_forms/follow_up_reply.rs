@@ -11,9 +11,10 @@ use crate::public_form::{
 };
 use crate::state::{FormFollowUpDetail, FormFollowerRecord, FormRecord};
 use crate::PlatformError;
+use axum::http::HeaderMap;
 use axum::Json;
 use ou_db_pg::InteractionProps;
-use serde_json::{json, Map};
+use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 /// Who writes a message or adds somebody: whoever follows the request, or the signed-in visitor

@@ -10,17 +10,9 @@ use super::common::{id_of, select, SecurityDataHookDeps};
 use crate::data_observability::check_rules::read_data_asset_column_names;
 use async_trait::async_trait;
 use ou_db_pg::{DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
-use ou_model_hooks::feed::FeedTable;
 use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use serde_json::Value;
 use uuid::Uuid;
-
-/// A data asset's feed (`DataAssetFeed`).
-pub const DATA_ASSET_FEED: FeedTable = FeedTable {
-    table: "DataAssetFeed",
-    record_column: "dataAssetId",
-    event_type_column: "dataAssetFeedEventType",
-};
 
 /// `DataAssetService`'s hooks.
 #[derive(Debug, Clone)]

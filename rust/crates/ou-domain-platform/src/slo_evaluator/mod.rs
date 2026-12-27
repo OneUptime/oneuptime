@@ -184,6 +184,7 @@ pub fn slo_evaluation_concurrency_from_env(env: &EnvSource) -> usize {
 }
 
 /// Evaluates every SLO that is due at `now`: see [`evaluate_due_slos_until`].
+#[cfg(any(test, feature = "testkit"))]
 pub async fn evaluate_due_slos(
     deps: &ExecutorDeps,
     now: DateTime<Utc>,
@@ -1027,6 +1028,7 @@ async fn evaluate_slo_rules_and_tiers(
 
 /// Evaluates one specific SLO by `(project_id, slo_id)` at instant `now`. It is due again five
 /// minutes later.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn evaluate_single_slo(
     deps: &ExecutorDeps,
     project_id: Uuid,

@@ -339,6 +339,7 @@ pub enum SecurityCaseStage {
     Closed = 3,
 }
 
+#[cfg(test)]
 impl SecurityCaseStage {
     /// Parses a stage name as returned by `CaseValues::status_stage`.
     pub fn from_name(name: &str) -> Self {

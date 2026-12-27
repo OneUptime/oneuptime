@@ -14,7 +14,11 @@ mod calendar_feeds_rbac;
 use self::calendar_feeds::*;
 use self::calendar_feeds_rbac::*;
 use crate::dashboards_integrations::map_db_error;
-use crate::state::{CachedHealthOutcome, PlatformDomainState, ShortLinkRecord};
+#[cfg(any(test, feature = "testkit"))]
+use crate::state::CachedHealthOutcome;
+use crate::state::PlatformDomainState;
+#[cfg(any(test, feature = "testkit"))]
+use crate::state::ShortLinkRecord;
 use crate::{assert_authenticated_project_member, assert_can_write, PlatformError, RequestHeaders};
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
@@ -29,10 +33,14 @@ use ou_security::OnCallCalendarFeedRateLimit;
 use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
+#[cfg(any(test, feature = "testkit"))]
 use std::future::Future;
+#[cfg(any(test, feature = "testkit"))]
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(any(test, feature = "testkit"))]
 use tokio::sync::watch;
+#[cfg(any(test, feature = "testkit"))]
 use uuid::Uuid;
 
 // ============================================================================
@@ -43,8 +51,6 @@ use uuid::Uuid;
 pub const ICALENDAR_LINE_BREAK: &str = "\r\n";
 /// RFC 5545 §3.1 maximum physical line octets excluding CRLF.
 pub const ICALENDAR_MAX_LINE_OCTETS: usize = 75;
-/// Calendar feed token length (32 CSPRNG bytes -> 43 base64url chars).
-pub const CALENDAR_FEED_TOKEN_LENGTH: usize = 43;
 /// Grace period in days for a rotated-out calendar token (serves 200 empty VCALENDAR).
 pub const PREVIOUS_TOKEN_GRACE_DAYS: i64 = 30;
 /// Maximum VEVENT items rendered in one `.ics` response (auto-shrinks `future_days`).
@@ -69,8 +75,6 @@ pub const CALENDAR_FEED_ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";
 pub const STALE_WARNING_HEADER: &str = "110 - \"Response is Stale\"";
 /// ShortLink billing TTL in days (`3` days when `IsBillingEnabled`).
 pub const SHORT_LINK_BILLING_TTL_DAYS: i64 = 3;
-/// Max runs returned by `GET /tool-import/runs`.
-pub const TOOL_IMPORT_RUN_LIST_LIMIT: usize = 20;
 
 // ============================================================================
 // RFC 5545 iCalendar Serializer (`ICalendar`)
@@ -233,6 +237,7 @@ pub fn ics_fold_line(line: &str) -> String {
 
 /// Reverses RFC 5545 line folding (`\r\n ` or `\r\n\t`), as `ICalendar.unfold`'s
 /// `/\r\n[ \t]/g` does.
+#[cfg(any(test, feature = "testkit"))]
 pub fn ics_unfold(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
@@ -394,6 +399,7 @@ pub fn is_valid_calendar_token_shape(token: &str) -> bool {
 }
 
 /// Generates an 8-character random alphanumeric `ShortLink.shortId`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn generate_short_id() -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     let mut bytes = [0u8; 8];
@@ -504,6 +510,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
 }
 
 /// Builds `StatusAPI` & `VersionAPI` routes (mounted at BOTH `/{appName}` and `/`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn ops_routes() -> Router<Arc<PlatformDomainState>> {
     Router::new()
         .route("/version", get(version_handler))
@@ -796,6 +803,7 @@ pub(super) async fn tool_import_cancel_run(
 // StatusAPI & VersionAPI (5s TTL Cache + Single-Flight + 3500ms Ready Timeout)
 // ============================================================================
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn version_handler(State(state): State<Arc<PlatformDomainState>>) -> Json<Value> {
     Json(json!({
         "version": state.config.app_version,
@@ -803,19 +811,23 @@ pub(super) async fn version_handler(State(state): State<Arc<PlatformDomainState>
     }))
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn app_name_handler(State(state): State<Arc<PlatformDomainState>>) -> Json<Value> {
     Json(json!({ "app": state.config.app_name }))
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn status_ok_handler() -> Json<Value> {
     Json(json!({ "status": "ok" }))
 }
 
 /// A status check's probe: `Ok`, or the status and message it fails with.
+#[cfg(any(test, feature = "testkit"))]
 pub(super) type HealthCheckProbe = Pin<Box<dyn Future<Output = Result<(), (u16, String)>> + Send>>;
 
 /// StatusAPI.runCachedCheck: a check that ran in the last TTL answers from
 /// the cache; otherwise callers share the one check in flight.
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn run_cached_health_check(
     state: &Arc<PlatformDomainState>,
     check_name: &'static str,
@@ -859,6 +871,7 @@ pub(super) async fn run_cached_health_check(
 
 /// Runs a check, caches its outcome (not readiness during shutdown) and
 /// gives it to everyone waiting on it.
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn finish_health_check(
     state: Arc<PlatformDomainState>,
     check_name: &'static str,
@@ -891,6 +904,7 @@ pub(super) async fn finish_health_check(
     answer.send_replace(Some(outcome));
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) fn outcome_to_response(
     outcome: CachedHealthOutcome,
     _default_error_msg: &str,
@@ -910,6 +924,7 @@ pub(super) fn outcome_to_response(
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn status_ready_handler(
     State(state): State<Arc<PlatformDomainState>>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -944,6 +959,7 @@ pub(super) async fn status_ready_handler(
     .await
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn status_live_handler(
     State(state): State<Arc<PlatformDomainState>>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -963,6 +979,7 @@ pub(super) async fn status_live_handler(
     .await
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn status_database_handler(
     State(state): State<Arc<PlatformDomainState>>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -976,6 +993,7 @@ pub(super) async fn status_database_handler(
     .await
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn status_global_cache_handler(
     State(state): State<Arc<PlatformDomainState>>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -989,6 +1007,7 @@ pub(super) async fn status_global_cache_handler(
     .await
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn status_analytics_database_handler(
     State(state): State<Arc<PlatformDomainState>>,
 ) -> Result<Json<Value>, PlatformError> {
@@ -1009,6 +1028,7 @@ pub(super) async fn status_analytics_database_handler(
 
 // Re-export ShortLinkRecord helper convenience
 /// Helper to build a new `ShortLinkRecord` with a freshly minted 8-char `short_id`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn new_short_link_record(
     link: impl Into<String>,
     created_at: DateTime<Utc>,

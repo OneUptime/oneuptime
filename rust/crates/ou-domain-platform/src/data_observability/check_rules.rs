@@ -439,13 +439,6 @@ pub fn check_custom_sql_for_dialect(
     Ok(sql)
 }
 
-/// `checkCustomSql`: a custom query is one SELECT (or WITH), with no second statement, balanced
-/// parentheses, and none of the words that change data. Returns the query as it runs: trimmed,
-/// without a final `;`.
-pub fn check_custom_sql(value: &str) -> Result<&str, String> {
-    check_custom_sql_for_dialect(value, SqlReadOnlyDialect::Generic)
-}
-
 /// Whether `value` (at nesting `depth`) holds a forbidden MongoDB pipeline stage or operator
 /// (`$out`, `$merge`, `$function`, `$accumulator`, `$where`), or exceeds
 /// [`MAX_MONGO_PIPELINE_DEPTH`] (failing closed so deeply nested stages cannot slip past).
@@ -508,6 +501,13 @@ pub fn check_mongo_pipeline(text: &str) -> Result<Vec<Value>, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `checkCustomSql`: a custom query is one SELECT (or WITH), with no second statement, balanced
+    /// parentheses, and none of the words that change data. Returns the query as it runs: trimmed,
+    /// without a final `;`.
+    fn check_custom_sql(value: &str) -> Result<&str, String> {
+        check_custom_sql_for_dialect(value, SqlReadOnlyDialect::Generic)
+    }
 
     fn draft(value: Value) -> Map<String, Value> {
         match value {

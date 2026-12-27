@@ -1,5 +1,5 @@
 //! Wave 5: `StatusPageAPI`, `StatusPageSubscriberAPI`, `StatusPageAnnouncementAPI`,
-//! Status Page RSS & `/llms.txt`, `ScheduledMaintenanceAPI` (forward-only stages &
+//! the writers of a status page's feed, `ScheduledMaintenanceAPI` (forward-only stages &
 //! batched monitor pause/release), `FormAPI` (share-key & custom-domain public routes,
 //! foreign-page origin guard, JSON body enforcement, separate read/submit rate limits),
 //! and `FormFollowUpRecordAPI`.
@@ -30,16 +30,13 @@ pub use status_pages::*;
 pub use status_pages_items::*;
 
 use crate::custom_domain_readiness;
-use crate::state::{PlatformDomainState, StatusPageContent, StatusPageRecord};
+use crate::state::PlatformDomainState;
 use crate::status_page_content;
 use crate::status_page_reach;
 use crate::status_page_subscribers;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::Router;
 use ou_config::escape::escape_xml;
-use serde_json::Value;
 use std::sync::Arc;
 
 // ============================================================================
@@ -59,7 +56,7 @@ pub const FORM_PAGE_HEADER: &str = "x-oneuptime-form";
 pub const FORM_PAGE_HEADER_VALUE: &str = "1";
 
 // ============================================================================
-// Pure Engines: Scheduled Maintenance State Machine & RSS / llms.txt Rendering
+// RSS / llms.txt Rendering
 // ============================================================================
 
 /// Default product name used in rendered `llms.txt` documents when unset or blank.
@@ -95,7 +92,7 @@ pub struct RssFeedItem {
     pub pub_date: Option<String>,
 }
 
-/// Shared RSS 2.0 XML renderer used by both `ou-domain-platform` and `ou-frontend-host`.
+/// The RSS 2.0 document of a feed.
 pub fn render_rss_2_0_xml(channel: &RssChannelMeta<'_>, items: &[RssFeedItem]) -> String {
     let mut xml = String::new();
     xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -155,68 +152,7 @@ pub fn render_rss_2_0_xml(channel: &RssChannelMeta<'_>, items: &[RssFeedItem]) -
     xml
 }
 
-/// Renders an RSS 2.0 XML document for a public Status Page reached at `link`.
-pub fn render_status_page_rss(
-    page: &StatusPageRecord,
-    content: &StatusPageContent,
-    link: &str,
-) -> String {
-    let mut items = Vec::with_capacity(content.incidents.len() + content.announcements.len());
-    for inc in &content.incidents {
-        items.push(RssFeedItem {
-            title: inc
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("Incident")
-                .to_string(),
-            description: inc
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            link: None,
-            guid: format!(
-                "incident-{}",
-                inc.get("id").and_then(Value::as_str).unwrap_or("incident")
-            ),
-            pub_date: None,
-        });
-    }
-    for ann in &content.announcements {
-        items.push(RssFeedItem {
-            title: ann
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("Announcement")
-                .to_string(),
-            description: ann
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            link: None,
-            guid: format!(
-                "announcement-{}",
-                ann.get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("announcement")
-            ),
-            pub_date: None,
-        });
-    }
-    render_rss_2_0_xml(
-        &RssChannelMeta {
-            title: &page.name,
-            link,
-            description: &page.description,
-            atom_self_href: None,
-            last_build_date: None,
-        },
-        &items,
-    )
-}
-
-/// Canonical status page `/llms.txt` renderer shared across `ou-domain-platform` and `ou-frontend-host`.
+/// What a status page's `/llms.txt` says.
 pub fn render_status_page_llms_txt_with_product(
     title: &str,
     product_name: &str,
@@ -236,7 +172,7 @@ pub fn render_status_page_llms_txt_with_product(
     )
 }
 
-/// Canonical public dashboard `/llms.txt` renderer shared across `ou-domain-platform` and `ou-frontend-host`.
+/// What a public dashboard's `/llms.txt` says.
 pub fn render_public_dashboard_llms_txt_with_product(
     title: &str,
     product_name: &str,
@@ -252,84 +188,6 @@ pub fn render_public_dashboard_llms_txt_with_product(
 > This is a public dashboard powered by {product}. It shows real-time charts, metrics, and monitoring data.\n\n\
 - [Dashboard Overview JSON]({overview_api_url}): Machine-readable JSON overview of this dashboard — its title, description, widgets, and the metric names it displays (HTTP GET).\n"
     )
-}
-
-/// What a status page's `/llms.txt` says, as StatusPage's LlmsTxt.ts writes
-/// it: the page's title, what a status page is, and where its RSS feed and
-/// its overview JSON are.
-pub fn render_status_page_llms_txt(
-    title: &str,
-    rss_feed_url: &str,
-    overview_api_url: &str,
-) -> String {
-    render_status_page_llms_txt_with_product(
-        title,
-        DEFAULT_LLMS_PRODUCT_NAME,
-        rss_feed_url,
-        overview_api_url,
-    )
-}
-
-/// `{protocol}://{host}` of a request as Express's `req.protocol` and
-/// `req.get("host")` read it behind OneUptime's own proxies: the first
-/// X-Forwarded-Proto, else http, and the Host header as sent.
-pub fn request_origin(headers: &HeaderMap) -> String {
-    let protocol = headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|protocol| !protocol.is_empty())
-        .unwrap_or("http");
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
-    format!("{protocol}://{host}")
-}
-
-/// A status page's `/llms.txt` answer, as LlmsTxt.ts sends it: under the
-/// page's own host, or - on its `/status-page/{id}` preview path - under that
-/// path; its overview JSON always under the host's `/status-page-api`.
-pub fn status_page_llms_txt_response(
-    page: &StatusPageRecord,
-    headers: &HeaderMap,
-    is_preview: bool,
-) -> Response {
-    let origin = request_origin(headers);
-    let base_url = if is_preview {
-        format!("{origin}/status-page/{}", page.id)
-    } else {
-        origin.clone()
-    };
-    llms_txt_ok_response(
-        render_status_page_llms_txt(
-            &page.name,
-            &format!("{base_url}/rss"),
-            &format!("{origin}/status-page-api/overview/{}", page.id),
-        ),
-        page.is_search_engine_indexing_enabled,
-    )
-}
-
-/// LlmsTxt.ts's answer for a status page it cannot serve: 404, not to be
-/// indexed, "Status page not found" (sent by Express as HTML).
-pub fn status_page_llms_not_found_response() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/html; charset=utf-8"),
-            ),
-            (
-                header::HeaderName::from_static("x-robots-tag"),
-                HeaderValue::from_static("noindex"),
-            ),
-        ],
-        "Status page not found",
-    )
-        .into_response()
 }
 
 // ============================================================================
@@ -650,19 +508,5 @@ fn maintenance_and_form_api_routes() -> Router<Arc<PlatformDomainState>> {
         .route(
             "/form-follow-up/{recordType}/{recordId}/people/{followerId}/remove",
             post(staff_follow_up_remove_person),
-        )
-}
-
-/// Builds root-level Status Page RSS & `/llms.txt` routes (`StatusPage/Serve.ts`).
-pub fn root_serve_routes() -> Router<Arc<PlatformDomainState>> {
-    Router::new()
-        .route("/rss", get(status_page_rss_by_host))
-        .route(
-            "/status-page/{statusPageId}/rss",
-            get(status_page_rss_by_id),
-        )
-        .route(
-            "/status-page/{statusPageId}/llms.txt",
-            get(status_page_llms_by_id),
         )
 }

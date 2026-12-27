@@ -38,7 +38,7 @@ use ou_security::log_parsers::client_address_trust::{
 };
 use ou_security::log_parsers::helpers::is_cloud_resource_id_like;
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -1550,14 +1550,6 @@ async fn read_risk(
             entity_type
         },
     })
-}
-
-/// Helper to read an optional JSON map column cleanly.
-pub fn object_of(row: &PgRow, key: &str) -> Map<String, Value> {
-    row.get(key)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

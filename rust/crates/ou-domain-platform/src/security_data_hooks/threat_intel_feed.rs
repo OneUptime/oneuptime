@@ -312,6 +312,7 @@ pub struct ThreatIntelFeedHooks {
 
 impl ThreatIntelFeedHooks {
     /// The hooks, holding the addresses a feed names to `egress`: a test's.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_egress(egress: Egress) -> Self {
         Self { egress }
     }

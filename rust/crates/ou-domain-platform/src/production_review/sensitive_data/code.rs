@@ -200,11 +200,6 @@ fn is_name_part(code: Option<u16>) -> bool {
     is_name_start(code) || is_digit(code)
 }
 
-fn unit(character: char) -> Option<u16> {
-    let mut buffer = [0u16; 2];
-    character.encode_utf16(&mut buffer).first().copied()
-}
-
 /// What [`tokenize`] read (`TokenizeResult`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenizeResult {
@@ -642,19 +637,14 @@ pub fn receiver_of(chain: &str) -> &str {
     chain.rsplit_once('.').map_or("", |(receiver, _)| receiver)
 }
 
-/// A line read for the tokenizer: its code units.
-pub fn js_lines<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<JsString> {
-    texts.into_iter().map(JsString::from).collect()
-}
-
-/// Whether `character` is the code unit `code` (for callers matching one character).
-pub fn is_unit(code: Option<u16>, character: char) -> bool {
-    code.is_some() && code == unit(character)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line read for the tokenizer: its code units.
+    fn js_lines<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<JsString> {
+        texts.into_iter().map(JsString::from).collect()
+    }
 
     fn read(lines: &[&str], extension: &str) -> Vec<CodeToken> {
         let lines = js_lines(lines.iter().copied());
@@ -807,7 +797,5 @@ mod tests {
         assert_eq!(receiver_of("user.email"), "user");
         assert_eq!(last_part_of("email"), "email");
         assert_eq!(receiver_of("email"), "");
-        assert!(is_unit(Some(0x28), '('));
-        assert!(!is_unit(None, '('));
     }
 }

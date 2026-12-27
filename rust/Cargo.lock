@@ -4677,6 +4677,7 @@ dependencies = [
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-log-redaction",
  "ou-markdown",
  "ou-mcp",

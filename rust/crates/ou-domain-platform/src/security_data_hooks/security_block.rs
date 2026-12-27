@@ -127,6 +127,7 @@ pub trait BlockTargets: std::fmt::Debug + Send + Sync {
 
 /// The kinds of place OneUptime enforces a blocklist at, as Node's production sources list
 /// them (`getSecurityBlockDestinationSources`).
+#[cfg(any(test, feature = "testkit"))]
 const DESTINATION_PROVIDERS: [&str; 8] = [
     "Cloudflare",
     "AwsWaf",
@@ -142,9 +143,11 @@ const DESTINATION_PROVIDERS: [&str; 8] = [
 /// by Node alone: nothing can be read, as when Node cannot reach them. A value is refused, as
 /// Node refuses one whose protection it could not read; each kind of place is one that could
 /// not be listed, so nothing is refused for want of a place to hold it.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UnreadBlockTargets;
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl BlockTargets for UnreadBlockTargets {
     async fn find_protection(

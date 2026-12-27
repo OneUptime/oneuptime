@@ -140,6 +140,7 @@ pub struct FoundAccess {
 
 impl FoundAccess {
     /// What a read that could ask for everything found.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn whole(data_store_id: Uuid, entries: Vec<AccessEntry>) -> Self {
         Self {
             data_store_id,

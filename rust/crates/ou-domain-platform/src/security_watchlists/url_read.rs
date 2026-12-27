@@ -47,8 +47,6 @@ use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
 
-/// The job.
-pub const READ_LISTS_FROM_URLS_JOB: &str = "SecurityWatchlists:ReadListsFromUrls";
 /// How many projects' lists are read at once (`maxConcurrentProjects`).
 pub const MAX_CONCURRENT_PROJECTS: usize = 8;
 /// How long one download may take: a list file, not a feed

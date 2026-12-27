@@ -486,7 +486,6 @@ fn breach_law_table_enums_roundtrip_and_rules_are_well_formed() {
         assert!(place_codes.insert(code), "duplicate place code {code}");
         assert_eq!(BreachPlace::parse(code), Some(place));
         assert!(!place.words().is_empty());
-        assert!(!place.choice().is_empty());
     }
     assert_eq!(BreachPlace::parse("NO-SUCH-PLACE"), None);
 

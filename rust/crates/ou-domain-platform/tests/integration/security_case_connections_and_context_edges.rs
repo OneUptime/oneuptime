@@ -22,16 +22,15 @@ use ou_db_pg::{
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_case_connections::match_rules::{
-    fold_connection_value, get_short_host_name, is_email_like, is_host_name_like, match_host_name,
+    fold_connection_value, get_short_host_name, is_email_like, is_host_name_like,
 };
 use ou_domain_platform::security_case_connections::records::get_log_resource_kind;
 use ou_domain_platform::security_case_connections::{
     address_in_project, get_serverless_function_cloud_resource_id, is_refused_analytics_error,
     is_refused_db_error, key_for_inventory_entity, key_for_openstack_cloud, name_in_project,
     parse_clickhouse_date, parse_clickhouse_u64, read_cloud_change_title_facts,
-    read_cloud_health_title_facts, read_withheld_profiles_in_project, SecurityConnectionCertainty,
-    SecurityConnectionKind, SecurityConnectionReason, WithheldInviteeProfile,
-    SECURITY_CONNECTION_KINDS,
+    read_cloud_health_title_facts, read_withheld_profiles_in_project, SecurityConnectionKind,
+    WithheldInviteeProfile,
 };
 use ou_domain_platform::security_case_context::impact::SecurityCaseImpactSource;
 use ou_domain_platform::security_case_context::matches::{
@@ -113,13 +112,6 @@ async fn insert_ch_row(ch: &ClickHouseClient, table: &str, row: &Value) -> TestR
 
 #[test]
 fn connection_kinds_parsers_serverless_ids_and_cloud_title_facts() {
-    // 1. All 12 SecurityConnectionKind helpers
-    for (idx, kind) in SECURITY_CONNECTION_KINDS.iter().enumerate() {
-        assert_eq!(SecurityConnectionKind::parse(kind.as_str()), Some(*kind));
-        assert_eq!(kind.order(), idx);
-        assert!(!kind.noun().is_empty());
-        let _ = kind.affected_resource_relation();
-    }
     assert_eq!(SecurityConnectionKind::parse("Unknown"), None);
 
     for (svc_type, expected) in [
@@ -368,20 +360,6 @@ fn connection_kinds_parsers_serverless_ids_and_cloud_title_facts() {
     assert!(is_email_like("ana@acme.test"));
     assert!(!is_email_like("not-an-email"));
     assert_eq!(fold_connection_value("  Web-01  "), "web-01");
-    let v_short = match_host_name(
-        "web-01",
-        Some("Host"),
-        Some("web-01.prod.internal"),
-        SecurityConnectionReason::HostName,
-    );
-    assert!(v_short.is_some_and(|v| v.certainty == SecurityConnectionCertainty::Possible));
-    let v_untyped = match_host_name(
-        "web-01",
-        Some("Other"),
-        Some("web-01"),
-        SecurityConnectionReason::HostName,
-    );
-    assert!(v_untyped.is_some_and(|v| v.reason == SecurityConnectionReason::UntypedValue));
 
     // 6. security_case_context pure helpers
     for src in [

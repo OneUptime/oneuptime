@@ -1059,6 +1059,7 @@ pub fn build_telemetry_occurrence_statement(input: &OccurrenceStatementInput<'_>
 
 /// Builds a closure that returns the masked value when `value` matches `data_type_id` at
 /// `location` (`buildOccurrenceMatcher`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_occurrence_matcher<'a>(
     data_type_id: &'a str,
     location: &'a str,

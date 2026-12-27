@@ -242,14 +242,6 @@ pub fn object_id(id: &str) -> Value {
     typed("ObjectID", Value::String(id.to_string()))
 }
 
-/// A moment as Node writes a `Date`.
-pub fn date_time(at: DateTime<Utc>) -> Value {
-    typed(
-        "DateTime",
-        Value::String(at.to_rfc3339_opts(SecondsFormat::Millis, true)),
-    )
-}
-
 /// A moment PostgreSQL wrote as JSON, as JavaScript's `toISOString` writes
 /// it: in UTC, to the millisecond.
 fn iso_date(value: &Value) -> String {
@@ -285,12 +277,4 @@ pub fn id(row: &NodeRow, column: &str) -> Option<Uuid> {
 /// A row's numeric column, when it holds one.
 pub fn number(row: &NodeRow, column: &str) -> Option<f64> {
     row.get(column).and_then(Value::as_f64)
-}
-
-/// A row's timestamp column parsed from RFC 3339, when it holds one.
-pub fn timestamp(row: &NodeRow, column: &str) -> Option<DateTime<Utc>> {
-    let raw = row.get(column).and_then(Value::as_str)?;
-    DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|at| at.with_timezone(&Utc))
 }

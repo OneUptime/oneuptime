@@ -9,9 +9,7 @@
 //! 4. Exact normalized name match with the service/app name, or the project's only repository.
 //! 5. Otherwise `None`: a person picks.
 
-use super::leak_types::{
-    TelemetryFixRepositoryChoice, TelemetryLeakFrame, TelemetryLeakPlace, TelemetryLeakToPlace,
-};
+use super::leak_types::{TelemetryFixRepositoryChoice, TelemetryLeakFrame, TelemetryLeakToPlace};
 use ou_ai::code_task::{normalize_path, ResolvableRepository};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -27,42 +25,6 @@ pub struct TelemetryLeakRepositoryGroup {
     pub choice: Option<TelemetryFixRepositoryChoice>,
     pub folder: Option<String>,
     pub leaks: Vec<TelemetryLeakToPlace>,
-}
-
-/// Formats a leak's places as a synthetic stack trace (`getTelemetryLeakStackTrace`).
-pub fn get_telemetry_leak_stack_trace(places: &[TelemetryLeakPlace]) -> Option<String> {
-    let mut lines: Vec<String> = Vec::new();
-    let mut add = |frame: &TelemetryLeakFrame| {
-        let fn_part = frame
-            .function_name
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|f| format!("{f} "))
-            .unwrap_or_default();
-        let line = format!(
-            "    at {fn_part}({}:{})",
-            frame.file_path,
-            frame.line_number.unwrap_or(1)
-        );
-        if !lines.contains(&line) {
-            lines.push(line);
-        }
-    };
-    for place in places {
-        if let Some(file_path) = place.file_path.as_deref().filter(|s| !s.is_empty()) {
-            add(&TelemetryLeakFrame {
-                file_path: file_path.to_string(),
-                function_name: place.function_name.clone(),
-                line_number: place.line_number,
-            });
-        }
-        if let Some(frames) = place.frames.as_deref() {
-            for frame in frames {
-                add(frame);
-            }
-        }
-    }
-    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// Indexed repository file paths grouped by basename (`RepositoryMatchState`).
@@ -576,6 +538,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use super::super::leak_types::TelemetryLeakPlace;
     use super::*;
     use crate::data_security::telemetry::leak_types::TelemetryLeakSignal;
 

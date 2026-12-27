@@ -88,14 +88,6 @@ const RECURRENCE_ENTITY_TYPES: [&str; 3] = ["IP Address", "User", "Host"];
 /// Active AI response states (`SECURITY_CASE_AI_ACTIVE_RESPONSE_STATES`).
 pub const ACTIVE_AI_RESPONSE_STATES: [&str; 2] = ["Working", "WaitingForPeople"];
 
-/// Playbook triggers whose `PageOnCall` step respects an AI hold
-/// (`SECURITY_CASE_AI_HOLD_PAGE_TRIGGERS`).
-const PAGE_HOLD_TRIGGERS: [&str; 3] = [
-    "Case Opened",
-    "Detection Added",
-    "Triaged as Likely Malicious",
-];
-
 /// Clamps a project's hold length to `[1, 30]`, defaulting to `10` (`getSecurityCaseAiHoldMinutes`).
 pub fn ai_hold_minutes(value: Option<i64>) -> i64 {
     match value {
@@ -177,24 +169,6 @@ impl AiHoldOutcome {
             "TakenByPerson" => Self::TakenByPerson,
             _ => return None,
         })
-    }
-
-    /// Whether ending the hold with this outcome alerts people (`isSecurityCaseAiHoldAlerting`).
-    pub const fn is_alerting(self) -> bool {
-        matches!(
-            self,
-            Self::NeedsApproval
-                | Self::HandedOff
-                | Self::TimeRanOut
-                | Self::NotStarted
-                | Self::NotMalicious
-                | Self::NotVerified
-                | Self::ActiveAttack
-                | Self::TurnedOff
-                | Self::ProductOff
-                | Self::PageNow
-                | Self::RoseInPriority
-        )
     }
 }
 
@@ -439,46 +413,6 @@ pub fn review_ai_hold(state: &AiHoldState) -> Option<AiHoldOutcome> {
         return Some(AiHoldOutcome::TimeRanOut);
     }
     None
-}
-
-/// Decision for a `PageOnCall` playbook step (`SecurityCaseAiHoldPageDecision`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AiHoldPageDecision {
-    /// Page as configured.
-    Page,
-    /// Pause in `Waiting for OneUptime AI` until the hold ends.
-    Wait,
-    /// Skip the page because the hold ended without alerting people.
-    Skip,
-}
-
-/// Pure page decision rule (`decideSecurityCaseAiHoldPage`).
-pub fn decide_ai_hold_page(
-    outcome: Option<&str>,
-    hold_ended_at: Option<DateTime<Utc>>,
-    trigger: Option<&str>,
-    is_started_by_person: bool,
-    run_created_at: Option<DateTime<Utc>>,
-) -> AiHoldPageDecision {
-    if is_started_by_person || !trigger.is_some_and(|t| PAGE_HOLD_TRIGGERS.contains(&t)) {
-        return AiHoldPageDecision::Page;
-    }
-    let Some(outcome) = outcome.and_then(AiHoldOutcome::parse) else {
-        return AiHoldPageDecision::Page;
-    };
-    if outcome == AiHoldOutcome::Holding {
-        return AiHoldPageDecision::Wait;
-    }
-    if let (Some(created), Some(ended)) = (run_created_at, hold_ended_at) {
-        if created > ended {
-            return AiHoldPageDecision::Page;
-        }
-    }
-    if outcome.is_alerting() {
-        AiHoldPageDecision::Page
-    } else {
-        AiHoldPageDecision::Skip
-    }
 }
 
 /// Whether the case's title, description, or entity values contain steering text

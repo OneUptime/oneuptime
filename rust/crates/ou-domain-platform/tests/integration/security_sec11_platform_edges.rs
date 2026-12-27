@@ -24,7 +24,6 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_case_notifications::{
     approval_requested_job, run_job as run_case_notification_job,
 };
-use ou_domain_platform::security_data_hooks::security_case::compute_case_targets;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_event_forward::send::{
     DestinationAnswer, DestinationRequest, DestinationTransport,
@@ -690,15 +689,6 @@ async fn live_pg_ch_setup_campaigns_and_threat_intel_matcher_edges() -> TestResu
     assert_eq!(matched.alerts_created, 1);
     assert_eq!(matched.incidents_created, 1);
     assert_eq!(matched.findings_written, 1);
-
-    // 4. security_case_notifications::handlers::read_fallback_approval_email_evidence +
-    //    security_data_hooks::security_case::{compute_case_targets, pool-less status/priority lookup}
-    let now_t = Utc::now();
-    let targets = compute_case_targets(now_t, Some(30), Some(120), None, None, None);
-    assert!(targets.acknowledge_due_at.is_some());
-    assert!(targets.contain_due_at.is_some());
-    assert!(targets.next_due_at.is_some());
-    assert!(targets.next_target_check_at.is_some());
 
     // Pool-less SecurityDataHookDeps exercises load_project_statuses / load_project_priorities
     let mut poolless_hooks = PgHookRegistry::new();

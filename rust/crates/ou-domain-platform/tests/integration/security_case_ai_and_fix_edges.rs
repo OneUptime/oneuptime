@@ -18,11 +18,10 @@ use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::security_case_ai_hold::{
-    ai_hold_minutes, decide_ai_hold, decide_ai_hold_page, end_every_hold, end_hold,
-    find_shared_hold_entity, has_security_case_steering_text, hold_ended_color,
-    hold_ended_markdown, on_case_changed, on_case_opened, review, review_ai_hold, review_holds,
-    AiHoldFacts, AiHoldOutcome, AiHoldPageDecision, AiHoldSkip, AiHoldState, ATTACK_CASE_COUNT,
-    START_GRACE_IN_MINUTES,
+    ai_hold_minutes, decide_ai_hold, end_every_hold, end_hold, find_shared_hold_entity,
+    has_security_case_steering_text, hold_ended_color, hold_ended_markdown, on_case_changed,
+    on_case_opened, review, review_ai_hold, review_holds, AiHoldFacts, AiHoldOutcome, AiHoldSkip,
+    AiHoldState, ATTACK_CASE_COUNT, START_GRACE_IN_MINUTES,
 };
 use ou_domain_platform::security_case_ai_hold_words::{
     build_ai_hold_alert_markdown, build_ai_hold_resolved_lines, build_ai_hold_resolved_markdown,
@@ -404,7 +403,7 @@ fn ai_hold_words_and_decision_pure_helpers_cover_every_branch() {
     }
 
     // 6. security_case_ai_hold pure functions: AiHoldOutcome, AiHoldSkip, decide_ai_hold, review_ai_hold,
-    //    decide_ai_hold_page, steering text, find_shared_hold_entity, hold_ended_markdown/color
+    //    steering text, find_shared_hold_entity, hold_ended_markdown/color
     assert_eq!(ai_hold_minutes(None), 10);
     assert_eq!(ai_hold_minutes(Some(0)), 1);
     assert_eq!(ai_hold_minutes(Some(99)), 30);
@@ -425,7 +424,6 @@ fn ai_hold_words_and_decision_pure_helpers_cover_every_branch() {
         AiHoldOutcome::TakenByPerson,
     ] {
         assert_eq!(AiHoldOutcome::parse(o.as_str()), Some(o));
-        let _ = o.is_alerting();
         let _ = hold_ended_color(o);
         let _ = hold_ended_markdown(o, true, Some(3));
         let _ = hold_ended_markdown(o, false, None);
@@ -663,43 +661,6 @@ fn ai_hold_words_and_decision_pure_helpers_cover_every_branch() {
             ..base_state
         }),
         Some(AiHoldOutcome::TimeRanOut)
-    );
-
-    assert_eq!(
-        decide_ai_hold_page(Some("Holding"), None, Some("Case Opened"), false, None),
-        AiHoldPageDecision::Wait
-    );
-    assert_eq!(
-        decide_ai_hold_page(
-            Some("Resolved"),
-            Some(now),
-            Some("Case Opened"),
-            false,
-            Some(now - ChronoDuration::seconds(10))
-        ),
-        AiHoldPageDecision::Skip
-    );
-    assert_eq!(
-        decide_ai_hold_page(
-            Some("Resolved"),
-            Some(now),
-            Some("Case Opened"),
-            false,
-            Some(now + ChronoDuration::seconds(10))
-        ),
-        AiHoldPageDecision::Page
-    );
-    assert_eq!(
-        decide_ai_hold_page(Some("Holding"), None, Some("Manual"), false, None),
-        AiHoldPageDecision::Page
-    );
-    assert_eq!(
-        decide_ai_hold_page(Some("HandedOff"), None, Some("Case Opened"), false, None),
-        AiHoldPageDecision::Page
-    );
-    assert_eq!(
-        decide_ai_hold_page(None, None, Some("Case Opened"), false, None),
-        AiHoldPageDecision::Page
     );
 
     assert!(has_security_case_steering_text(

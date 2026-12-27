@@ -344,6 +344,7 @@ pub async fn read_scrub_plan_finding_record(
 
 /// Proves each planned candidate in turn on real ClickHouse records and selects the narrowest
 /// passing rule (`planProvenScrubRule`).
+#[cfg(any(test, feature = "testkit"))]
 #[allow(clippy::too_many_arguments)]
 pub async fn plan_proven_scrub_rule(
     pool: &PgPool,

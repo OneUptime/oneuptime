@@ -34,9 +34,6 @@ use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// The job this runs.
-pub const CHECK_PIPELINE_SCHEDULES: &str = "DataObservability:CheckPipelineSchedules";
-
 /// The pipelines read at a time (`PIPELINES_PER_PAGE`).
 pub const PIPELINES_PER_PAGE: i64 = 1000;
 

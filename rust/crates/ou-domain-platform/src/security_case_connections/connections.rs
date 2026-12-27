@@ -36,7 +36,7 @@ use ou_db_pg::{
 };
 use ou_telemetry::otlp_codec::TABLE_CHANGE_EVENT_V1;
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1820,15 +1820,6 @@ async fn find_log_owners_naming(
         }
     }
     dedupe_security_log_owners(owners)
-}
-
-/// Helper reading a JSON map attribute string (reused by `SecurityCaseImpact` / `SecurityCaseStory`).
-pub fn change_event_attr<'a>(attrs: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    attrs
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
 }
 
 #[cfg(test)]

@@ -71,14 +71,11 @@ pub const MICROSOFT_TEAMS_RECORDING_PERMISSIONS: &[&str] =
 
 pub(super) const DEFAULT_ZOOM_AUTHORIZE_URL: &str = "https://zoom.us/oauth/authorize";
 pub(super) const DEFAULT_ZOOM_TOKEN_URL: &str = "https://zoom.us/oauth/token";
-pub(super) const DEFAULT_ZOOM_REVOKE_URL: &str = "https://zoom.us/oauth/revoke";
 pub(super) const DEFAULT_ZOOM_API_BASE_URL: &str = "https://api.zoom.us/v2";
 pub(super) const DEFAULT_GOOGLE_AUTHORIZE_URL: &str =
     "https://accounts.google.com/o/oauth2/v2/auth";
 pub(super) const DEFAULT_GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-pub(super) const DEFAULT_GOOGLE_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 pub(super) const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-pub(super) const REVOKE_ACCESS_TOKEN_MARGIN_SECS: i64 = 60;
 
 /// Supported one-click OAuth video call providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,16 +192,12 @@ pub struct VideoCallOAuthConfig {
     pub zoom_authorize_url: String,
     /// Zoom token endpoint.
     pub zoom_token_url: String,
-    /// Zoom OAuth revoke endpoint (`https://zoom.us/oauth/revoke`).
-    pub zoom_revoke_url: String,
     /// Zoom REST API base URL (default `https://api.zoom.us/v2`).
     pub zoom_api_base_url: String,
     /// Google OAuth authorize endpoint.
     pub google_authorize_url: String,
     /// Google OAuth token endpoint.
     pub google_token_url: String,
-    /// Google OAuth revoke endpoint (`https://oauth2.googleapis.com/revoke`).
-    pub google_revoke_url: String,
     /// Microsoft Entra sign-in origin (Commercial / GCC High / DoD).
     pub microsoft_sign_in_origin: String,
     /// Microsoft Graph origin (Commercial / GCC High / DoD).
@@ -225,11 +218,9 @@ impl Default for VideoCallOAuthConfig {
             microsoft_teams: None,
             zoom_authorize_url: DEFAULT_ZOOM_AUTHORIZE_URL.to_string(),
             zoom_token_url: DEFAULT_ZOOM_TOKEN_URL.to_string(),
-            zoom_revoke_url: DEFAULT_ZOOM_REVOKE_URL.to_string(),
             zoom_api_base_url: DEFAULT_ZOOM_API_BASE_URL.to_string(),
             google_authorize_url: DEFAULT_GOOGLE_AUTHORIZE_URL.to_string(),
             google_token_url: DEFAULT_GOOGLE_TOKEN_URL.to_string(),
-            google_revoke_url: DEFAULT_GOOGLE_REVOKE_URL.to_string(),
             microsoft_sign_in_origin: "https://login.microsoftonline.com".to_string(),
             microsoft_graph_origin: "https://graph.microsoft.com".to_string(),
             microsoft_cloud_error: None,
@@ -365,7 +356,6 @@ mod tests {
     use serde_json::{json, Value};
     use std::collections::HashMap;
     use std::future::IntoFuture as _;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::net::TcpListener;
     use tokio::sync::Notify;
@@ -588,9 +578,9 @@ mod tests {
         );
     }
 
-    /// What a provider's three requests come to when it is at `url`: the one for tokens, the one
-    /// for who signed in, and the one that takes a sign-in back.
-    async fn asked_at(url: &str, ssrf_policy: SsrfPolicy) -> [Result<Value, String>; 3] {
+    /// What a provider's two requests come to when it is at `url`: the one for tokens, and the one
+    /// for who signed in.
+    async fn asked_at(url: &str, ssrf_policy: SsrfPolicy) -> [Result<Value, String>; 2] {
         let provider = LiveVideoCallOAuthProvider::new(VideoCallOAuthConfig {
             ssrf_policy,
             ..VideoCallOAuthConfig::default()
@@ -599,8 +589,7 @@ mod tests {
         let tokens = tokens.await.map_err(|failure| format!("{failure:?}"));
         let person = provider.get_json(url, HeaderMap::new());
         let person = person.await.map_err(|failure| format!("{failure:?}"));
-        let taken_back = provider.post_allow_empty(url, HeaderMap::new(), String::new());
-        [tokens, person, taken_back.await.map(|()| Value::Null)]
+        [tokens, person]
     }
 
     /// #17553: a provider is asked through the outbound proxy the environment names, and directly
@@ -623,7 +612,7 @@ mod tests {
             tokio::spawn(axum::serve(listener, app).into_future());
             assert_eq!(
                 asked_at(&near, loopback_ssrf()).await,
-                [Ok(person.clone()), Ok(person), Ok(Value::Null)]
+                [Ok(person.clone()), Ok(person)]
             );
 
             // Refused before anybody is asked, as without a proxy.
@@ -633,7 +622,7 @@ mod tests {
         }
         let test = "video_call_oauth::tests::a_provider_is_asked_through_the_proxy";
         let asked = run_behind_a_proxy(test, "127.0.0.1").await?;
-        assert_eq!(asked, ["CONNECT 93.184.216.34:443"; 3]);
+        assert_eq!(asked, ["CONNECT 93.184.216.34:443"; 2]);
         Ok(())
     }
 
@@ -751,10 +740,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_exchange_refresh_revoke_and_oauth_trait_paths() -> TestResult {
-        let revokes = Arc::new(AtomicUsize::new(0));
-        let revokes_clone = revokes.clone();
-
+    async fn provider_exchange_and_oauth_trait_paths() -> TestResult {
         let app = Router::new()
             .route(
                 "/zoom/token",
@@ -812,19 +798,6 @@ mod tests {
                 }),
             )
             .route(
-                "/zoom/revoke",
-                post(move |body: String| {
-                    let c = revokes_clone.clone();
-                    async move {
-                        if body.contains("fail-revoke") {
-                            return StatusCode::BAD_GATEWAY;
-                        }
-                        c.fetch_add(1, Ordering::SeqCst);
-                        StatusCode::OK
-                    }
-                }),
-            )
-            .route(
                 "/google/token",
                 post(|body: String| async move {
                     if body.contains("code=no-scope") {
@@ -857,19 +830,6 @@ mod tests {
                             "id_token": fake_jwt(&json!({"aud": "g-cid", "sub": "gsub-1", "email": "g@ex.test", "hd": "ex.test"}))
                         })),
                     )
-                }),
-            )
-            .route(
-                "/google/revoke",
-                post(move |body: String| {
-                    let c = revokes.clone();
-                    async move {
-                        if body.contains("bad-tok") {
-                            return StatusCode::BAD_REQUEST;
-                        }
-                        c.fetch_add(1, Ordering::SeqCst);
-                        StatusCode::OK
-                    }
                 }),
             )
             .route(
@@ -958,11 +918,9 @@ mod tests {
             }),
             zoom_authorize_url: format!("{base}/zoom/authorize"),
             zoom_token_url: format!("{base}/zoom/token"),
-            zoom_revoke_url: format!("{base}/zoom/revoke"),
             zoom_api_base_url: format!("{base}/zoom/v2"),
             google_authorize_url: format!("{base}/google/authorize"),
             google_token_url: format!("{base}/google/token"),
-            google_revoke_url: format!("{base}/google/revoke"),
             microsoft_sign_in_origin: base.clone(),
             microsoft_graph_origin: base.clone(),
             microsoft_cloud_error: None,
@@ -1010,10 +968,6 @@ mod tests {
                 "c",
                 false
             )
-            .await
-            .is_err());
-        assert!(bad_live
-            .refresh_tokens(VideoCallOAuthProviderKind::MicrosoftTeams, "rt", None, now)
             .await
             .is_err());
 
@@ -1133,72 +1087,6 @@ mod tests {
             .await,
             Err(ExchangeFailure::CouldNotFinish(_))
         ));
-
-        // Refresh tokens across all 3 providers.
-        assert!(live
-            .refresh_tokens(VideoCallOAuthProviderKind::Zoom, "rt", None, now)
-            .await
-            .is_ok());
-        assert!(live
-            .refresh_tokens(VideoCallOAuthProviderKind::GoogleMeet, "rt", None, now)
-            .await
-            .is_ok());
-        assert!(live
-            .refresh_tokens(
-                VideoCallOAuthProviderKind::MicrosoftTeams,
-                "rt",
-                Some("custom-scope"),
-                now
-            )
-            .await
-            .is_ok());
-
-        // Revoke tokens across all 3 providers (fresh access token, expired -> refresh-then-revoke, errors).
-        assert!(live
-            .revoke_tokens(VideoCallOAuthProviderKind::MicrosoftTeams, &json!({}), now)
-            .await
-            .is_ok());
-        assert!(live
-            .revoke_tokens(
-                VideoCallOAuthProviderKind::GoogleMeet,
-                &json!({"accessToken": "g-at"}),
-                now
-            )
-            .await
-            .is_ok());
-        assert!(live
-            .revoke_tokens(VideoCallOAuthProviderKind::GoogleMeet, &json!({}), now)
-            .await
-            .is_err());
-        assert!(live
-            .revoke_tokens(
-                VideoCallOAuthProviderKind::GoogleMeet,
-                &json!({"refreshToken": "bad-tok"}),
-                now
-            )
-            .await
-            .is_err());
-        let future_exp = (now + chrono::Duration::minutes(30)).to_rfc3339();
-        assert!(live
-            .revoke_tokens(
-                VideoCallOAuthProviderKind::Zoom,
-                &json!({"accessToken": "fresh-at", "accessTokenExpiresAt": future_exp}),
-                now
-            )
-            .await
-            .is_ok());
-        assert!(live
-            .revoke_tokens(
-                VideoCallOAuthProviderKind::Zoom,
-                &json!({"refreshToken": "expired-triggers-refresh"}),
-                now
-            )
-            .await
-            .is_ok());
-        assert!(live
-            .revoke_tokens(VideoCallOAuthProviderKind::Zoom, &json!({}), now)
-            .await
-            .is_err());
 
         // OAuthProvider trait methods.
         assert!(live.as_video_call_oauth().is_some());
@@ -1408,7 +1296,7 @@ mod tests {
             0
         );
 
-        // Live PG test for revoke_sign_in_if_unused + find_unused_connection_name + remove_sign_in marking IncidentVideoCall.
+        // Against PostgreSQL: find_unused_connection_name, and remove_sign_in marking IncidentVideoCall.
         if let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
             let proj = Uuid::new_v4();
             let user = Uuid::new_v4();
@@ -1484,28 +1372,6 @@ mod tests {
                 find_unused_connection_name(&pool, proj, "Zoom").await?,
                 "Zoom 2"
             );
-            assert!(
-                !revoke_sign_in_if_unused(
-                    &pool,
-                    &live,
-                    VideoCallOAuthProviderKind::Zoom,
-                    "",
-                    &json!({}),
-                    now
-                )
-                .await?
-            );
-            assert!(
-                !revoke_sign_in_if_unused(
-                    &pool,
-                    &live,
-                    VideoCallOAuthProviderKind::Zoom,
-                    "acct-z1",
-                    &json!({"accessToken": "fresh-at", "accessTokenExpiresAt": future_exp}),
-                    now
-                )
-                .await?
-            );
 
             // Zoom app_deauthorized webhook removes sign-in & marks IncidentVideoCall.
             let deauth_body = json!({
@@ -1521,18 +1387,6 @@ mod tests {
             let deauth_resp =
                 handle_zoom_events(&pg_state, &live, &deauth_hdrs, deauth_body.into()).await?;
             assert_eq!(deauth_resp.status(), StatusCode::OK);
-
-            assert!(
-                revoke_sign_in_if_unused(
-                    &pool,
-                    &live,
-                    VideoCallOAuthProviderKind::Zoom,
-                    "acct-z1",
-                    &json!({"accessToken": "fresh-at", "accessTokenExpiresAt": future_exp}),
-                    now
-                )
-                .await?
-            );
 
             // assert_may_finish branches with live PG: invalid UUID, missing user, blocked user,
             // master admin existing & missing project, non-member.
@@ -1892,21 +1746,10 @@ mod tests {
             let oe_resp = handle_zoom_events(&pg_arc, &live, &oe_hdrs, other_evt.into()).await?;
             assert_eq!(oe_resp.status(), StatusCode::OK);
 
-            // Empty account IDs early return in remove_sign_in & revoke_sign_in_if_unused
+            // An empty account id ends remove_sign_in early
             assert_eq!(
                 remove_sign_in(&pg_arc, VideoCallOAuthProviderKind::Zoom, "   ", "reason").await?,
                 0
-            );
-            assert!(
-                !revoke_sign_in_if_unused(
-                    &pool,
-                    &live,
-                    VideoCallOAuthProviderKind::Zoom,
-                    "  ",
-                    &json!({}),
-                    now
-                )
-                .await?
             );
         }
 

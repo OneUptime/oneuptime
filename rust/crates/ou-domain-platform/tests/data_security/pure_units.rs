@@ -38,8 +38,8 @@ use ou_domain_platform::data_security::ai::owners::prompt::{
     evidence_facts as owner_evidence_facts, owner_instructions, owner_prompt,
 };
 use ou_domain_platform::data_security::ai::plan::{
-    read_rule_text, without_asking_verdict, AskReason, Autonomy, ChangeFacts, ChangeSafety,
-    ProposalKind, WorkDecision,
+    without_asking_verdict, AskReason, Autonomy, ChangeFacts, ChangeSafety, ProposalKind,
+    WorkDecision,
 };
 use ou_domain_platform::data_security::ai::scrub_plan::{
     count_scrub_readers, describe_scrub_plan_rule, describe_scrub_readers, join_rule_lines,
@@ -87,10 +87,9 @@ use ou_domain_platform::data_security::exposure::window::ChangeDirection;
 use ou_domain_platform::data_security::finding_verdict::{
     are_findings_similar, finding_field_name, finding_name_key, finding_name_words,
     get_finding_verdict_input_hash, get_person_decision, get_wrong_match_signs,
-    is_finding_awaiting_judgement, read_finding_verdict_record, select_finding_precedent,
-    DataStoreFindingDecision, DataStoreFindingPrecedent, DataStoreFindingVerdict,
-    DataStoreFindingVerdictRecord, FindingJudgementFacts, FindingPlaceFacts, FindingWrongMatchSign,
-    PrecedentCandidate, PrecedentSubject, DATA_STORE_FINDING_VERDICT_VERSION,
+    is_finding_awaiting_judgement, select_finding_precedent, DataStoreFindingDecision,
+    DataStoreFindingVerdict, FindingJudgementFacts, FindingPlaceFacts, FindingWrongMatchSign,
+    PrecedentCandidate, PrecedentSubject,
 };
 use ou_domain_platform::data_security::fix_not_applied_notice::{
     build_fix_not_applied_markdown, NotAppliedStore,
@@ -140,8 +139,8 @@ use ou_domain_platform::data_security::telemetry::leak_places::{
     to_own_resolved_frames,
 };
 use ou_domain_platform::data_security::telemetry::leak_repositories::{
-    choose_repository_of_files, choose_telemetry_leak_repositories, get_telemetry_leak_stack_trace,
-    match_path_in_tree, shared_folder, to_repository_path,
+    choose_repository_of_files, choose_telemetry_leak_repositories, match_path_in_tree,
+    shared_folder, to_repository_path,
 };
 use ou_domain_platform::data_security::telemetry::leak_template::{
     align_telemetry_leak_templates, build_telemetry_leak_template, mask_unproven_name_parts,
@@ -571,30 +570,6 @@ fn finding_verdict_covers_enums_signs_precedent_and_meaning_ranking() {
     assert_eq!(get_person_decision(false, true, true), None);
     assert_eq!(get_person_decision(false, false, false), None);
 
-    // Record parsing: Confirm drops draft; invalid precedent filtered
-    let rec = DataStoreFindingVerdictRecord {
-        version: DATA_STORE_FINDING_VERDICT_VERSION,
-        verdict: DataStoreFindingVerdict::Confirm,
-        reason: "Real emails".to_string(),
-        draft: "ignored draft".to_string(),
-        precedent: vec![DataStoreFindingPrecedent {
-            finding_id: "f1".to_string(),
-            data_store_id: "s1".to_string(),
-            location: "users.email".to_string(),
-            decision: DataStoreFindingDecision::Confirmed,
-            reason: String::new(),
-            is_same_name: true,
-            decided_at: Some("2026-12-01T00:00:00.000Z".to_string()),
-        }],
-        signs: vec![FindingWrongMatchSign::NamePointsElsewhere],
-        language: "en".to_string(),
-        written_at: "2026-12-20T00:00:00.000Z".to_string(),
-    };
-    let parsed = read_finding_verdict_record(Some(&rec.to_json()));
-    assert!(parsed
-        .as_ref()
-        .is_some_and(|r| r.draft.is_empty() && r.precedent.len() == 1));
-    assert!(read_finding_verdict_record(Some(&json!({"verdict": "Bad"}))).is_none());
     let _ = get_finding_verdict_input_hash(&json!({"k": "v"}), "en", Some(1));
 
     // Field names & generic words & similarity & NamePointsElsewhere sign
@@ -1129,11 +1104,6 @@ async fn telemetry_leak_types_places_repositories_and_prompts_cover_all_branches
         function_name: None,
         line_number: None,
     }]);
-    let st_text = get_telemetry_leak_stack_trace(&[p_with_frames.clone()]);
-    assert!(st_text
-        .as_deref()
-        .is_some_and(|t| t.contains("charge.ts:10") && t.contains("router.ts:1")));
-    assert!(get_telemetry_leak_stack_trace(&[]).is_none());
 
     assert!(match_path_in_tree("src/a.ts", &["apps/web/src/a.ts".to_string()]).is_some());
     assert_eq!(
@@ -3346,12 +3316,6 @@ fn pure_coverage_sweep_scrub_writer_owners_prompt_plan_and_occurrences() {
     );
     assert!(!op.data.is_empty());
 
-    // 3. ai/plan.rs: read_rule_text across every Value type + Autonomy::Off verdict
-    assert_eq!(read_rule_text(Some(&json!("hello"))), "hello");
-    assert_eq!(read_rule_text(Some(&json!(42))), "42");
-    assert_eq!(read_rule_text(Some(&json!(true))), "true");
-    assert_eq!(read_rule_text(Some(&Value::Null)), "");
-    assert_eq!(read_rule_text(None), "");
     let off_work = WorkDecision {
         autonomy: Autonomy::Off,
         from_defaults: false,

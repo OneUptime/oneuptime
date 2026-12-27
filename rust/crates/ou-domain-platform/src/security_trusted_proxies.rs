@@ -91,6 +91,7 @@ static PROJECTS: LazyLock<Mutex<HashMap<Uuid, (Instant, TrustedProxies)>>> =
 static CLOUDFLARE: LazyLock<Mutex<Option<CachedRanges>>> = LazyLock::new(|| Mutex::new(None));
 
 /// Clears cached trusted proxies and own load balancer reads (for tests).
+#[cfg(any(test, feature = "testkit"))]
 pub fn clear_cache() {
     PROJECTS.lock().clear();
     crate::security_own_load_balancers::clear_cache();

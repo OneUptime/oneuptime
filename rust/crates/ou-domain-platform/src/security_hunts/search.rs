@@ -328,12 +328,6 @@ pub fn apply_search_to_query(
     query
 }
 
-/// Whether the text holds anything the grammar turns into a filter (`hasSecurityEventSearch`).
-pub fn has_security_event_search(raw: &str) -> bool {
-    let filters = parse_security_event_search(raw);
-    filters.free_text.is_some() || !filters.fields.is_empty() || !filters.attributes.is_empty()
-}
-
 // ---------------------------------------------------------------------------------------------
 // The chips
 // ---------------------------------------------------------------------------------------------

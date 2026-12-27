@@ -11,7 +11,7 @@ use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ou_domain_platform::security_data::{
     hash_blocklist_secret, md5_hex, BLOCKLIST_FEED_CHALLENGE, BLOCKLIST_FEED_NOT_FOUND_MESSAGE,
-    BLOCKLIST_FEED_REALM, DATA_SOURCE_MAX_QUERY_LENGTH, SELF_APPROVAL_REFUSED_MESSAGE,
+    DATA_SOURCE_MAX_QUERY_LENGTH, SELF_APPROVAL_REFUSED_MESSAGE,
 };
 use ou_domain_platform::state::{
     BlocklistFeedEntry, DashboardRecord, DataSourceRecord, InMemoryPlatformStore,
@@ -575,7 +575,6 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
     let case_id = Uuid::new_v4().to_string();
     let ds_id = Uuid::new_v4().to_string();
     let pub_dash_id = Uuid::new_v4().to_string();
-    let priv_dash_id = Uuid::new_v4().to_string();
 
     let mut ev_files = BTreeMap::new();
     ev_files.insert(
@@ -685,21 +684,6 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
             ]
         }),
         assets: dash_assets,
-        ..DashboardRecord::default()
-    });
-
-    store.seed_dashboard(DashboardRecord {
-        id: priv_dash_id.clone(),
-        project_id: project_id.clone(),
-        name: "Private Board".to_string(),
-        description: "Internal".to_string(),
-        custom_domain: Some("priv-dash.acme.test".to_string()),
-        is_public: false,
-        is_archived: false,
-        master_password: None,
-        stored_promql_queries: BTreeMap::new(),
-        view_config: json!({}),
-        assets: BTreeMap::new(),
         ..DashboardRecord::default()
     });
 
@@ -904,7 +888,7 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         StatusCode::BAD_REQUEST
     );
 
-    // DashboardAPI + PublicDashboard /llms.txt (200 public vs 404+noindex private/missing)
+    // DashboardAPI
     for uri in [
         format!("/api/dashboard/seo/{pub_dash_id}"),
         format!("/api/dashboard/favicon/{pub_dash_id}"),
@@ -1095,50 +1079,6 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         .status,
         StatusCode::OK
     );
-
-    // PublicDashboard /llms.txt
-    let pub_llms = send(
-        &router,
-        Method::GET,
-        &format!("/public-dashboard/{pub_dash_id}/llms.txt"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(pub_llms.status, StatusCode::OK);
-    assert!(pub_llms.text()?.contains("# Public SLO Board"));
-
-    let host_dash_llms = send(
-        &router,
-        Method::GET,
-        "/llms.txt",
-        &[("host", "dash.acme.test")],
-        None,
-    )
-    .await?;
-    assert_eq!(host_dash_llms.status, StatusCode::OK);
-
-    let priv_llms = send(
-        &router,
-        Method::GET,
-        &format!("/public-dashboard/{priv_dash_id}/llms.txt"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(priv_llms.status, StatusCode::NOT_FOUND);
-    assert_eq!(priv_llms.header("x-robots-tag"), Some("noindex"));
-
-    let priv_host_llms = send(
-        &router,
-        Method::GET,
-        "/llms.txt",
-        &[("host", "priv-dash.acme.test")],
-        None,
-    )
-    .await?;
-    assert_eq!(priv_host_llms.status, StatusCode::NOT_FOUND);
-    assert_eq!(priv_host_llms.header("x-robots-tag"), Some("noindex"));
 
     // Video call sign-in (Zoom, Google Meet, Microsoft Teams) and Zoom's events
     for provider in ["zoom", "google-meet", "microsoft-teams"] {
@@ -1872,13 +1812,6 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         assert_eq!(answer.status, status, "{id}");
     }
     assert_eq!(
-        send(&router, Method::GET, "/llms.txt", &[], None)
-            .await?
-            .status,
-        StatusCode::NOT_FOUND
-    );
-
-    assert_eq!(
         send(
             &router,
             Method::GET,
@@ -2126,46 +2059,6 @@ async fn a_missing_dashboard_is_not_found_in_nodes_words() -> TestResult {
         assert_eq!(unlock.status, StatusCode::NOT_FOUND, "{id}");
         assert_eq!(unlock.json()?["message"], "Dashboard not found", "{id}");
     }
-    Ok(())
-}
-
-/// A public dashboard's llms.txt leaves out a blank description, and a
-/// host that is neither a status page nor a dashboard gets the 404 that
-/// tells crawlers not to index it.
-#[tokio::test]
-async fn llms_txt_for_a_bare_dashboard_and_an_unknown_host() -> TestResult {
-    let (state, store) = common::platform();
-    let project_id = Uuid::new_v4().to_string();
-    let bare = dashboard(&project_id, "   ");
-    let bare_id = bare.id.clone();
-    store.seed_dashboard(bare);
-    let router = common::router(Arc::clone(&state));
-
-    let llms = send(
-        &router,
-        Method::GET,
-        &format!("/public-dashboard/{bare_id}/llms.txt"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(llms.status, StatusCode::OK);
-    assert_eq!(
-        llms.text()?,
-        format!("# Ops Board\n\nDashboard ID: {bare_id}\nStored PromQL Widgets: 0\n")
-    );
-
-    let unknown = send(
-        &router,
-        Method::GET,
-        "/llms.txt",
-        &[("host", "nowhere.example:8443")],
-        None,
-    )
-    .await?;
-    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
-    assert_eq!(unknown.header("x-robots-tag"), Some("noindex"));
-    assert_eq!(unknown.text()?, "Not found.");
     Ok(())
 }
 
@@ -2617,10 +2510,6 @@ async fn a_blocklist_feed_without_its_secret_and_with_an_uncommented_entry() -> 
     let router = common::router(state);
     let uri = format!("/api/blocklist-feed/{feed_id}/blocklist.txt?comments=1");
 
-    assert_eq!(
-        BLOCKLIST_FEED_CHALLENGE,
-        format!("Basic realm=\"{BLOCKLIST_FEED_REALM}\", charset=\"UTF-8\"")
-    );
     let empty_password = format!("Basic {}", STANDARD.encode("fw:"));
     let refused = send(
         &router,

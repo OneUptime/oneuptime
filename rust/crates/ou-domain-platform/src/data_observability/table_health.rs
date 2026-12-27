@@ -532,25 +532,6 @@ pub(crate) async fn open_session(
     }
 }
 
-/// Whether this server reads `engine`'s catalog itself.
-pub fn is_collected_here(engine: &str) -> bool {
-    matches!(
-        engine,
-        "postgresql"
-            | "mysql"
-            | "sqlserver"
-            | "redshift"
-            | "snowflake"
-            | "bigquery"
-            | "clickhouse"
-            | "databricks"
-            | "athena"
-            | "oracle"
-            | "mongodb"
-            | "dataverse"
-    )
-}
-
 /// Default guarded HTTP transport for collector HTTP engines when the caller supplies none.
 pub fn default_collector_transport() -> Arc<dyn ConnectorTransport> {
     let env = ou_config::EnvSource::from_process_env().unwrap_or_default();
@@ -614,6 +595,7 @@ fn to_collected(table: ou_database_agent::work::DatabaseAgentTable) -> Collected
 /// `collectTableHealth`: one store's catalog, its due checks and its freshness columns, read
 /// in one session. A database that cannot be reached, or a catalog that cannot be listed, is
 /// the error - with every secret of the connection string taken out.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn collect_table_health(
     engine: &str,
     connection_string: &str,
@@ -1813,24 +1795,6 @@ mod tests {
 
     #[tokio::test]
     async fn covers_targets_secrets_assemble_engine_session_restarts_and_http_transport() {
-        // 1. is_collected_here + TableHealthTarget::to_json + default_collector_transport.
-        for eng in [
-            "postgresql",
-            "mysql",
-            "sqlserver",
-            "redshift",
-            "snowflake",
-            "bigquery",
-            "clickhouse",
-            "databricks",
-            "athena",
-            "oracle",
-            "mongodb",
-            "dataverse",
-        ] {
-            assert!(is_collected_here(eng));
-        }
-        assert!(!is_collected_here("unknown_db"));
         let _ = default_collector_transport();
         let target_json = TableHealthTarget {
             database_name: Some("db".into()),

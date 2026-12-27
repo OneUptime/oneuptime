@@ -195,12 +195,6 @@ impl SecurityBlockReason {
         })
     }
 
-    /// Whether this reason is a held-back protection reason (`isSecurityBlockHeldBackReason`).
-    pub fn is_held_back(&self) -> bool {
-        self.template == reason_frames::HELD_BACK
-            || self.template == reason_frames::HELD_BACK_OVERLAPPING
-    }
-
     /// Renders the reason in English (`fillSecurityBlockReason`).
     pub fn fill_english(&self) -> String {
         let mut out = self.template.clone();

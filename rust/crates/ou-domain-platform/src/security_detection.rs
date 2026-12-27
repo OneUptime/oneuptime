@@ -21,6 +21,7 @@
 
 use crate::live_data_source::resolve_and_validate_url;
 use crate::security_connections::SecurityConnections;
+use crate::security_hunts::scheduler::RUN_SCHEDULED_HUNTS_JOB;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
@@ -45,7 +46,9 @@ use uuid::Uuid;
 // 1. Detection Rules Engine (#14474 Finding 1)
 // ============================================================================
 
-pub use crate::detection_rule_evaluator::real_time::{evaluate_real_time, run_real_time_job, Try};
+#[cfg(any(test, feature = "testkit"))]
+pub use crate::detection_rule_evaluator::real_time::evaluate_real_time;
+pub use crate::detection_rule_evaluator::real_time::{run_real_time_job, Try};
 pub use crate::detection_rule_evaluator::{evaluate_due_detection_rules, DetectionEvalSummary};
 
 // ============================================================================
@@ -261,6 +264,7 @@ impl SecurityDetectionAndOpsExecutor {
     }
 
     /// Asks connected security products through `transport`: a test's fake ones.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_connector_transport(mut self, transport: Arc<dyn ConnectorTransport>) -> Self {
         self.connector_transport = Some(transport);
@@ -493,7 +497,7 @@ impl SecurityDetectionAndOpsExecutor {
                     ),
                 })
             }
-            "SecurityHunts:RunScheduledHunts" => {
+            RUN_SCHEDULED_HUNTS_JOB => {
                 // Hunts are started while a minute of the job's time is left; a hunt left over
                 // is still due next minute.
                 let budget = ctx
@@ -715,7 +719,7 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
             }
             "ThreatIntel:PollThreatIntelFeeds"
             | "ThreatIntel:MatchThreatIntelIndicators"
-            | "SecurityHunts:RunScheduledHunts"
+            | RUN_SCHEDULED_HUNTS_JOB
             | "SecurityWatchlists:ReadListsFromUrls"
             | "SecurityWatchlists:RemoveExpiredValues"
             | "SecurityEntityRisk:Refresh"

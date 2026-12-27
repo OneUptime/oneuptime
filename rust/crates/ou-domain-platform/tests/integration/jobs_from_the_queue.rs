@@ -27,6 +27,7 @@ use ou_domain_platform::security_cloud_waf::service::blocklist_mutex_key;
 use ou_domain_platform::security_connections::source_alerts::case_closed_job;
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::security_data_hooks::common::worker_job;
+use ou_domain_platform::security_data_hooks::data_security_jobs::queue_data_security_scan_tuning;
 use ou_domain_platform::security_data_hooks::security_blocklist_jobs::SECURITY_BLOCKLIST_RECONCILE_JOB;
 use ou_domain_platform::security_data_hooks::security_case_step_checks::request_check;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
@@ -235,7 +236,7 @@ impl Server {
         ai::jobs::queue_data_type_discovery(pool, project).await;
         ai::jobs::queue_field_suggestions(pool, project, STORE).await;
         ai::jobs::queue_finding_verdicts(pool, project, STORE).await;
-        ai::jobs::queue_scan_tuning(pool, project).await;
+        queue_data_security_scan_tuning(Some(pool), &project_id).await;
         ai::jobs::queue_telemetry_fixes(pool, project).await;
 
         case_closed_job(&project_id, &case_id)

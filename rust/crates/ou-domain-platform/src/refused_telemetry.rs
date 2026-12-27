@@ -26,8 +26,6 @@ pub const REFUSED_TELEMETRY_KEPT_FOR_IN_DAYS: i64 = 31;
 pub const MAX_REFUSED_TELEMETRY_KEPT: usize = 100;
 /// Two stretches of the same budget closer than 15 minutes are joined into one.
 pub const REFUSED_TELEMETRY_JOIN_GAP_IN_MINUTES: i64 = 15;
-/// What the overview and setup talk about: ongoing or ended within the last 24 hours.
-pub const RECENT_REFUSED_TELEMETRY_IN_HOURS: i64 = 24;
 /// One read of a project's counters serves its sources for 20 seconds.
 pub const REFUSED_TELEMETRY_STATUS_CACHE_TTL: Duration = Duration::from_secs(20);
 
@@ -149,6 +147,7 @@ static STATUS_CACHE: LazyLock<Mutex<StatusCache>> = LazyLock::new(|| {
 });
 
 /// Clears the in-process budget status cache (for tests).
+#[cfg(any(test, feature = "testkit"))]
 pub fn clear_refused_telemetry_cache() {
     STATUS_CACHE.lock().entries.clear();
 }

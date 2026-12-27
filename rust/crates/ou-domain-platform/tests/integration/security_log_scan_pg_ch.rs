@@ -34,10 +34,10 @@ use ou_domain_platform::security_event_store_once::{
 use ou_domain_platform::security_log_scan::scan_logs_for_security_events;
 use ou_domain_platform::security_threats_waiting::{CASES_PER_RUN, OPEN_WAITING_CASES_JOB};
 use ou_domain_platform::security_trusted_proxies::clear_cache as clear_trusted_proxies_cache;
-use ou_domain_platform::security_user_erasure::erased_tokens::clear_cache as clear_erased_tokens_cache;
 use ou_domain_platform::security_vault_lookups::clear_scrub_rule_cache;
 use ou_jobs::PgJobQueue;
 use ou_security::log_parsers::SecurityLogFormat;
+use ou_telemetry::security_vault::clear_vault_caches;
 use ou_testkit::TestClickHouseDatabase;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
@@ -482,7 +482,7 @@ async fn log_scan_parses_windows_gcp_azure_openstack_follows_traces_resolves_vau
     );
 
     clear_trusted_proxies_cache();
-    clear_erased_tokens_cache();
+    clear_vault_caches();
     clear_scrub_rule_cache();
 
     let project = seed_project(&pool).await?;

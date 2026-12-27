@@ -87,6 +87,7 @@ pub struct StatusPageContent {
 
 /// What the in-memory store answers for a status page's contents, which
 /// are read from Node's tables (#14031).
+#[cfg(any(test, feature = "testkit"))]
 pub const CONTENTS_IN_POSTGRES_ONLY: &str =
     "A status page's contents are read from PostgreSQL, and this server keeps its records in memory.";
 
@@ -697,6 +698,7 @@ pub struct ActiveFormPrivateUserSession {
 }
 
 /// In-memory seed record for a form private-user session.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormPrivateUserSessionRecord {
     /// `FormPrivateUserSession._id`.

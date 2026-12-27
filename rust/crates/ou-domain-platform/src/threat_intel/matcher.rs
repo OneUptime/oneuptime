@@ -75,8 +75,6 @@ use std::time::Duration as StdDuration;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-/// The job.
-pub const MATCH_THREAT_INTEL_INDICATORS_JOB: &str = "ThreatIntel:MatchThreatIntelIndicators";
 /// How far back a check reads, at most (`THREAT_INTEL_MATCH_MAX_LOOKBACK_IN_MINUTES`).
 pub const MATCH_MAX_LOOKBACK_IN_MINUTES: i64 = 24 * 60;
 /// How far back a feed's first check reads (`THREAT_INTEL_FIRST_MATCH_WINDOW_IN_MINUTES`), and

@@ -6,9 +6,9 @@
 //! not legal advice. Pure; times are milliseconds since the epoch.
 
 use super::breach_laws::{
-    breach_place_of_country, covered_places, uncovered_us_states, BreachCondition,
-    BreachDataElement, BreachDeadlineStart, BreachDeadlineUnit, BreachLawId, BreachLawRule,
-    BreachPeopleThreshold, BreachPlace, BREACH_LAW_RULES,
+    breach_place_of_country, uncovered_us_states, BreachCondition, BreachDataElement,
+    BreachDeadlineStart, BreachDeadlineUnit, BreachLawId, BreachLawRule, BreachPeopleThreshold,
+    BreachPlace,
 };
 use super::reads::{Reads, ReadsLogged};
 use super::whose::WhoseData;
@@ -653,11 +653,6 @@ pub fn apply_breach_laws(facts: &LawFacts<'_>, rules: &[BreachLawRule]) -> Vec<O
     obligations
 }
 
-/// `applyBreachLaws` over the whole table.
-pub fn apply_the_breach_laws(facts: &LawFacts<'_>) -> Vec<Obligation> {
-    apply_breach_laws(facts, &BREACH_LAW_RULES)
-}
-
 /// `getMostUrgentObligation`: the obligation to read first - of those that may apply where the
 /// people are known to live, or wherever they live, the one due soonest, one the law asks for
 /// immediately before any counted in hours or days. None when none with a deadline is known to
@@ -853,15 +848,21 @@ pub fn is_place_unknown(whose: &WhoseData) -> bool {
     whose.places.is_empty()
 }
 
-/// `getCoveredPlaces`: the places the table covers that the people may live in, for the question
-/// "Where do the people live?".
-pub fn the_covered_places() -> Vec<BreachPlace> {
-    covered_places()
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::breach_laws::{covered_places, BREACH_LAW_RULES};
     use super::*;
+
+    /// `applyBreachLaws` over the whole table.
+    fn apply_the_breach_laws(facts: &LawFacts<'_>) -> Vec<Obligation> {
+        apply_breach_laws(facts, &BREACH_LAW_RULES)
+    }
+
+    /// `getCoveredPlaces`: the places the table covers that the people may live in, for the question
+    /// "Where do the people live?".
+    fn the_covered_places() -> Vec<BreachPlace> {
+        covered_places()
+    }
 
     /// 2026-12-01T00:00:00.000Z, a Tuesday.
     const T0: i64 = 1_796_083_200_000;

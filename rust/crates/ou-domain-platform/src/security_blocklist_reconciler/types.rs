@@ -3,7 +3,6 @@
 //! `SecurityBlockChallenge.ts`, `SecurityBlockEnforcement.ts`).
 
 use crate::security_cloud_waf::types::{reason_frames, SecurityBlockReason};
-use crate::security_data_hooks::network_address_block::parse as parse_address_block;
 use crate::security_data_hooks::security_block_rules::{
     read_value, value_key, Action, IndicatorType, Reach,
 };
@@ -867,11 +866,6 @@ pub fn plan_destination(
         overflow,
         waiting,
     }
-}
-
-/// Checks whether `value` parses as a valid IPv4/IPv6 address or CIDR range.
-pub fn is_valid_address_or_range(value: &str) -> bool {
-    parse_address_block(value).is_some()
 }
 
 #[cfg(test)]

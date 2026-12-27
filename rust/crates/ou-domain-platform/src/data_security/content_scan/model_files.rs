@@ -23,20 +23,6 @@ pub use ou_data_classifier::ner_model::manifest::{
     MODEL_LICENCE, MODEL_NAME, PINNED_MODEL_FILES, VOCABULARY_FILE_NAME,
 };
 
-/// Checks `directory` for the pinned model files and returns the exact `ScanWarnings.ts` sentence
-/// explaining why free-text names-and-addresses NER could not run on this server.
-pub fn server_model_unavailable_warning(directory: &str) -> String {
-    match check_model_files(directory) {
-        ModelFilesCheck::NotReady { reason } => {
-            format!("Names and street addresses in free text were not looked for: {reason} on this server.")
-        }
-        ModelFilesCheck::Ready { .. } => {
-            "Names and street addresses in free text were not looked for: the model could not start on this server."
-                .to_string()
-        }
-    }
-}
-
 /// Lazily initializes a [`ModelScanContext`] for a server scan on Tokio's blocking thread pool so
 /// SHA-256 verification and ONNX loading never block async worker threads.
 pub async fn create_server_model_context(
@@ -375,15 +361,6 @@ mod tests {
                 .ok_or_else(|| format!("missing object {key}"))?;
             Ok(bytes[..bytes.len().min(max_bytes)].to_vec())
         }
-    }
-
-    #[test]
-    fn missing_model_directory_emits_exact_node_warning() {
-        let missing = "/nonexistent-oneuptime-model-dir-test";
-        assert_eq!(
-            server_model_unavailable_warning(missing),
-            "Names and street addresses in free text were not looked for: the model's model_quantized.onnx is not installed on this server."
-        );
     }
 
     #[tokio::test]

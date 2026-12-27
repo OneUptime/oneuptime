@@ -1,4 +1,3 @@
-use super::super::*;
 use super::matrix::{extract_matrix_hs_token, verify_matrix_hs_token};
 use super::mattermost::{encode_path_segment, normalize_mattermost_server_url};
 use super::*;
@@ -7,6 +6,7 @@ use crate::video_call_oauth::{self, LiveVideoCallOAuthProvider, VideoCallOAuthCo
 use crate::workspace_connecting::{keep_connection, NewConnection};
 use crate::{build_router, PlatformAuth};
 use axum::body::Body;
+use axum::extract::Path;
 use axum::http::Request;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::routing::{get, post, put};

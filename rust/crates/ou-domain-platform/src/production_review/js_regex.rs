@@ -34,6 +34,7 @@ impl JsPattern {
     }
 
     /// Whether it compiled.
+    #[cfg(test)]
     pub fn compiles(&self) -> bool {
         self.0.is_some()
     }

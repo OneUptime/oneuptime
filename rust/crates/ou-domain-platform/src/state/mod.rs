@@ -372,11 +372,6 @@ impl PlatformConfig {
         )
     }
 
-    /// Resolves a project's `paymentProviderPlanId` to a [`PlanType`].
-    pub fn resolve_plan_type(&self, plan_id: Option<&str>) -> Option<PlanType> {
-        resolve_plan_type_from_list(&self.subscription_plans, plan_id)
-    }
-
     /// Attaches a ClickHouse client configuration (for tests or server wiring).
     pub fn with_clickhouse(mut self, clickhouse: ClickHouseConfig) -> Self {
         self.clickhouse = Some(clickhouse);
@@ -389,6 +384,7 @@ impl PlatformConfig {
     }
 
     /// Sets or clears the deterministic clock override.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_now(&self, now: Option<DateTime<Utc>>) {
         *self.now_override.write() = now;
     }
@@ -1048,6 +1044,7 @@ impl PlatformDomainState {
     }
 
     /// Overrides DNS resolution for AWS load balancers in automatic trusted proxies (for tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_own_load_balancer_dns(
         mut self,
         dns: Arc<dyn crate::security_own_load_balancers::OwnLoadBalancerDnsResolver>,
@@ -1062,14 +1059,8 @@ impl PlatformDomainState {
         self
     }
 
-    /// Keeps the calendar feeds' bodies in `cache` (a test's, shared by the states it
-    /// makes as a cluster's processes share Valkey).
-    pub fn with_calendar_feed_cache(mut self, cache: CalendarFeedCache) -> Self {
-        self.calendar_feed_cache = cache;
-        self
-    }
-
     /// Reads calendars now through `reader` (a test's, whose server is on this machine).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_external_calendar_reader(mut self, reader: ExternalCalendarReader) -> Self {
         self.external_calendar_reader = Some(reader);
         self
@@ -1091,6 +1082,7 @@ impl PlatformDomainState {
     }
 
     /// Reads the BI tools through `transport`: a test's fake tools.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_bi_transport(
         mut self,
@@ -1139,14 +1131,9 @@ impl PlatformDomainState {
 
     /// Reads when OneUptime was not receiving data through `coverage` (a
     /// test's, without its cache).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_receiving_coverage(mut self, coverage: ReceivingCoverage) -> Self {
         self.receiving_coverage = Some(coverage);
-        self
-    }
-
-    /// Overrides the data source executor (for tests or custom connector setups).
-    pub fn with_data_source_executor(mut self, executor: Arc<dyn DataSourceExecutor>) -> Self {
-        self.data_source_executor = executor;
         self
     }
 
@@ -1182,12 +1169,14 @@ impl PlatformDomainState {
     }
 
     /// Replaces the `FormRateLimit` (useful for tests exercising custom tight limits).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_form_rate_limit(mut self, rate_limit: FormRateLimit) -> Self {
         self.form_rate_limit = rate_limit;
         self
     }
 
     /// Replaces the `PublicDashboardRateLimit` (useful for tests exercising custom tight limits).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_public_dashboard_rate_limit(
         mut self,
         rate_limit: PublicDashboardRateLimit,
@@ -1197,6 +1186,7 @@ impl PlatformDomainState {
     }
 
     /// Attaches a custom [`SubscriberNotifier`] (e.g. recording test spy or live mail/SMS sender).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_subscriber_notifier(mut self, notifier: Arc<dyn SubscriberNotifier>) -> Self {
         self.subscriber_notifier = notifier;
         self
@@ -1278,6 +1268,7 @@ impl PlatformDomainState {
     }
 
     /// Attaches a [`WorkflowTriggerEmitter`] for subscriber and platform write hooks.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_workflow_emitter(mut self, emitter: Arc<dyn WorkflowTriggerEmitter>) -> Self {
         self.workflow_emitter = Some(emitter);
         self
@@ -1302,6 +1293,7 @@ impl PlatformDomainState {
     }
 
     /// Marks `product` as switched off in memory (useful for unit tests without PG).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_product_off(&self, product: ProductKey, reason: ServerProductOffReason) {
         self.server_disabled_products
             .write()
@@ -1309,6 +1301,7 @@ impl PlatformDomainState {
     }
 
     /// Clears all in-memory disabled products.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn clear_disabled_products(&self) {
         self.server_disabled_products.write().clear();
     }
@@ -1375,6 +1368,7 @@ impl PlatformDomainState {
     }
 
     /// Triggers graceful shutdown and immediately invalidates cached `/status/ready` success.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn begin_graceful_shutdown(&self) {
         self.config.graceful_shutdown.store(true, Ordering::SeqCst);
         self.health_coordinator.lock().await.invalidate("ready");
@@ -1410,6 +1404,28 @@ mod tests {
     use ou_security_connectors::transport::GuardedTransport;
     use parking_lot::Mutex as SyncMutex;
     use serde_json::{json, Value};
+
+    impl PlatformConfig {
+        /// Resolves a project's `paymentProviderPlanId` to a [`PlanType`].
+        fn resolve_plan_type(&self, plan_id: Option<&str>) -> Option<PlanType> {
+            resolve_plan_type_from_list(&self.subscription_plans, plan_id)
+        }
+    }
+
+    impl PlatformDomainState {
+        /// Keeps the calendar feeds' bodies in `cache` (a test's, shared by the states it
+        /// makes as a cluster's processes share Valkey).
+        fn with_calendar_feed_cache(mut self, cache: CalendarFeedCache) -> Self {
+            self.calendar_feed_cache = cache;
+            self
+        }
+
+        /// Overrides the data source executor (for tests or custom connector setups).
+        fn with_data_source_executor(mut self, executor: Arc<dyn DataSourceExecutor>) -> Self {
+            self.data_source_executor = executor;
+            self
+        }
+    }
 
     struct TestRuleRuns;
 

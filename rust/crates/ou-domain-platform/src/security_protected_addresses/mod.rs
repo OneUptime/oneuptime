@@ -306,6 +306,7 @@ pub struct AddressProtection {
 
 impl AddressProtection {
     /// The address block it protects; `None` for a domain or a file.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn block(&self) -> Option<&NetworkAddressBlock> {
         self.block.as_ref()
     }

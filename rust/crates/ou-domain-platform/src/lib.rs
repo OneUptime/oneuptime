@@ -5,13 +5,13 @@
 //! - SLOs, SLIs, Error Budgets, Burn Rate Rules, Policy Tiers, Deploy Gate,
 //!   Release Check (`HTTP 412`), and Monthly Reports (`slo`)
 //! - Status Pages, Subscribers (including legacy non-mutating unsubscribe),
-//!   RSS & `/llms.txt`, Scheduled Maintenance forward-only stages & batched
-//!   monitor pause/release, and Public/Custom-Domain Forms (`status_pages_forms`)
+//!   Scheduled Maintenance forward-only stages & batched monitor pause/release,
+//!   and Public/Custom-Domain Forms (`status_pages_forms`)
 //! - Security Cases, Playbook Runs (two-person rule, target narrowing, CAS, undo),
 //!   Watchlists, Attack Campaigns, Firewall Blocklist Feeds (constant fallback,
 //!   24h rotation grace), Data Observability, Data Security, and Data Sources (`security_data`)
-//! - Dashboards, PublicDashboard (`/llms.txt` + 404/`noindex`), Mattermost,
-//!   VideoCall OAuth (Zoom/Google Meet/MS Teams), and Topology (`dashboards_integrations`)
+//! - Dashboards, Mattermost, VideoCall OAuth (Zoom/Google Meet/MS Teams), and Topology
+//!   (`dashboards_integrations`)
 //! - RFC 5545 `.ics` Calendar Feeds, ShortLinks, ToolImport (11 sources, human-only),
 //!   and `StatusAPI` / `VersionAPI` (`ical_shortlink_import_ops`).
 
@@ -510,11 +510,6 @@ impl IntoResponse for PlatformError {
 // Caller Principal Extraction & CommonAPI Guards
 // ============================================================================
 
-/// The caller the caller layer verified, or `None` if anonymous (or refused).
-pub fn extract_principal(headers: &RequestHeaders) -> Option<CallerPrincipal> {
-    headers.principal()
-}
-
 /// Requires any authenticated credential (HTTP 401 on anonymous; a refused
 /// credential is answered with its refusal).
 pub fn assert_credentials_present(
@@ -529,7 +524,7 @@ pub fn assert_authenticated_project_member(
     headers: &RequestHeaders,
 ) -> Result<(CallerPrincipal, String, String), PlatformError> {
     let principal = assert_credentials_present(headers)?;
-    // extract_principal names a user for a session, and for nothing else.
+    // Only a session names a user.
     let Some(user_id) = principal.user_id.clone() else {
         return Err(PlatformError::NotAuthorized(
             "This action requires a signed-in user session; API keys are not permitted."
@@ -611,10 +606,11 @@ pub fn assert_table_permission(
 // ============================================================================
 
 /// Builds the complete `ou-domain-platform` Axum `Router` mounting all Wave 5,
-/// Wave 6, and Phase 5.9 routes under `/api`, root StatusPage/PublicDashboard
-/// RSS & `/llms.txt` routes, and `StatusAPI`/`VersionAPI` on both `/{appName}` and `/`.
+/// Wave 6, and Phase 5.9 routes under `/api`, and `StatusAPI`/`VersionAPI` on both
+/// `/{appName}` and `/`.
 ///
 /// Every route tells its caller apart with `auth` (see [`caller`]).
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_router(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Router {
     routes(state, auth, ical_shortlink_import_ops::ops_routes)
 }
@@ -624,15 +620,12 @@ pub fn build_router(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Rout
 /// `/app-name` and the rest): for a server whose runtime answers those
 /// itself, as `ou_runtime::build_runtime_router` does. Merging both would
 /// panic on the overlap.
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_router_without_probes(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Router {
     routes(state, auth, Router::new)
 }
 
-/// The routes [`build_router_without_probes`] mounts under `/api`, without
-/// the status pages' and public dashboards' feeds at the root (`/rss`,
-/// `/llms.txt`, `/status-page/:statusPageId/rss` and `/llms.txt`,
-/// `/public-dashboard/:dashboardId/llms.txt`): for a server whose frontends
-/// answer those, as ou-app's do.
+/// The platform's routes, all under `/api`, as ou-app mounts them.
 pub fn build_api_router(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Router {
     caller::with_callers(Router::new().nest("/api", api_routes()), auth).with_state(state)
 }
@@ -649,6 +642,7 @@ fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .merge(workspace_user_group_routes::routes())
 }
 
+#[cfg(any(test, feature = "testkit"))]
 fn routes(
     state: Arc<PlatformDomainState>,
     auth: PlatformAuth,
@@ -661,11 +655,7 @@ fn routes(
         api_router = api_router.merge(probes());
     }
 
-    let mut root = Router::new()
-        .nest("/api", api_router)
-        .merge(probes())
-        .merge(status_pages_forms::root_serve_routes())
-        .merge(dashboards_integrations::root_public_dashboard_routes());
+    let mut root = Router::new().nest("/api", api_router).merge(probes());
 
     if !app_name.is_empty() && app_name != "api" {
         root = root.nest(&format!("/{app_name}"), probes());
@@ -684,6 +674,7 @@ fn routes(
 /// - GDPR Personal Data & RUM Session Erasure (`#14442`)
 /// - Moving over from PagerDuty and Opsgenie: reading a tool, importing what
 ///   was chosen, and sweeping runs that went quiet (`#14473`)
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     register_executors_with_ai(registry, deps, None);
 }
@@ -712,7 +703,7 @@ pub fn register_executors_with_ai(
         "SecurityEvents:ForwardSecurityEvents",
         "ThreatIntel:PollThreatIntelFeeds",
         "ThreatIntel:MatchThreatIntelIndicators",
-        "SecurityHunts:RunScheduledHunts",
+        security_hunts::scheduler::RUN_SCHEDULED_HUNTS_JOB,
         "SecurityWatchlists:ReadListsFromUrls",
         "SecurityWatchlists:RemoveExpiredValues",
         "SecurityEntityRisk:Refresh",

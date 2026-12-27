@@ -19,10 +19,6 @@ use ou_db_pg::natural_order::natural_sort_key;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-/// The file name every maintenance calendar is served and downloaded as
-/// (`MAINTENANCE_CALENDAR_FILE_NAME`).
-pub const MAINTENANCE_CALENDAR_FILE_NAME: &str = "maintenance.ics";
-
 /// Domain used in scheduled maintenance `UID`s (`MAINTENANCE_CALENDAR_UID_DOMAIN`).
 pub const MAINTENANCE_CALENDAR_UID_DOMAIN: &str = "oneuptime";
 

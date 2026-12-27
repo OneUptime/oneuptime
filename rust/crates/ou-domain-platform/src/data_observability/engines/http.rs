@@ -65,6 +65,7 @@ impl DataCheckRestarts {
         Self::default()
     }
 
+    #[cfg(test)]
     pub fn without_sleep(mut self) -> Self {
         self.skip_sleep = true;
         self
