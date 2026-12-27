@@ -139,6 +139,38 @@ pub fn read_athena_connection(value: &str) -> Result<AthenaConnection, String> {
     })
 }
 
+fn describe_scan_limit(max_bytes_scanned: u64) -> String {
+    let gigabytes = ((max_bytes_scanned as f64) / (1024.0 * 1024.0 * 1024.0)).round() as u64;
+    format!(
+        "This check would read more than the {gigabytes} GB a check may read, so it was stopped. Sample it, or raise the limit in Data Observability's Settings."
+    )
+}
+
+fn athena_string_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn interpolate_athena_params(sql: &str, params: &[String]) -> String {
+    if params.is_empty() {
+        return sql.to_string();
+    }
+    let mut param_idx = 0usize;
+    let mut out = String::with_capacity(sql.len());
+    for ch in sql.chars() {
+        if ch == '?' {
+            if let Some(val) = params.get(param_idx) {
+                out.push_str(&athena_string_literal(val));
+            } else {
+                out.push('?');
+            }
+            param_idx += 1;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn read_glue_kind(table_type: Option<&Value>) -> &'static str {
     if table_type
         .and_then(Value::as_str)
@@ -199,6 +231,7 @@ struct AthenaApiClient {
     athena_endpoint: String,
     http: GuardedHttpClient,
     poll_wait: Duration,
+    query_deadline: Duration,
 }
 
 impl AthenaApiClient {
@@ -216,6 +249,7 @@ impl AthenaApiClient {
             athena_endpoint,
             http: GuardedHttpClient::new(trusted_cas, policy, REQUEST_TIMEOUT),
             poll_wait,
+            query_deadline: ATHENA_QUERY_DEADLINE,
         }
     }
 
@@ -349,10 +383,12 @@ impl AthenaApiClient {
         &self,
         sql: &str,
         params: &[String],
+        max_bytes_scanned: Option<u64>,
         operation: &str,
     ) -> Result<Vec<Row>, String> {
+        let statement = interpolate_athena_params(sql, params);
         let mut start_req = json!({
-            "QueryString": sql,
+            "QueryString": statement,
             "ClientRequestToken": Uuid::new_v4().to_string(),
             "QueryExecutionContext": {
                 "Database": self.connection.database,
@@ -360,9 +396,6 @@ impl AthenaApiClient {
             },
             "WorkGroup": self.connection.workgroup,
         });
-        if !params.is_empty() {
-            start_req["ExecutionParameters"] = json!(params);
-        }
         if let Some(loc) = &self.connection.output_location {
             start_req["ResultConfiguration"] = json!({ "OutputLocation": loc });
         }
@@ -398,8 +431,9 @@ impl AthenaApiClient {
                 .and_then(|q| q.get("Status"))
                 .and_then(|s| s.get("State"))
                 .and_then(Value::as_str)
-                .unwrap_or_default();
-            match state {
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            match state.as_str() {
                 "SUCCEEDED" => break,
                 "FAILED" | "CANCELLED" => {
                     let reason = status_body
@@ -411,17 +445,30 @@ impl AthenaApiClient {
                     return Err(format!("Athena query {state}: {reason}"));
                 }
                 _ => {
-                    if started_at.elapsed() > ATHENA_QUERY_DEADLINE {
+                    let scanned = status_body
+                        .get("QueryExecution")
+                        .and_then(|q| q.get("Statistics"))
+                        .and_then(|s| s.get("DataScannedInBytes"))
+                        .and_then(|v| read_count_json(Some(v)));
+                    let is_over_limit = max_bytes_scanned
+                        .filter(|&limit| limit > 0)
+                        .is_some_and(|limit| scanned.is_some_and(|bytes| bytes > limit));
+                    let is_over_deadline = started_at.elapsed() > self.query_deadline;
+                    if is_over_limit || is_over_deadline {
                         let _ = self
                             .aws_rpc(
                                 "athena",
                                 &self.athena_endpoint,
                                 "AmazonAthena.StopQueryExecution",
                                 &json!({ "QueryExecutionId": exec_id }),
-                                "stopping timed-out query",
+                                "stopping query",
                             )
                             .await;
-                        return Err("Athena query did not finish in time.".to_string());
+                        return Err(if is_over_limit {
+                            describe_scan_limit(max_bytes_scanned.unwrap_or(0))
+                        } else {
+                            "Athena query did not finish in time.".to_string()
+                        });
                     }
                     if !self.poll_wait.is_zero() {
                         tokio::time::sleep(self.poll_wait).await;
@@ -471,9 +518,9 @@ impl CheckQueryRunner for AthenaApiClient {
         &mut self,
         sql: &str,
         params: &[String],
-        _max_bytes_scanned: Option<u64>,
+        max_bytes_scanned: Option<u64>,
     ) -> Result<Vec<Row>, String> {
-        self.query_athena(sql, params, "running an Athena check")
+        self.query_athena(sql, params, max_bytes_scanned, "running an Athena check")
             .await
     }
 }
@@ -655,4 +702,308 @@ async fn collect_athena_at(
         work,
         secrets,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::serve;
+    use axum::{
+        http::{HeaderMap, StatusCode},
+        response::IntoResponse,
+        routing::post,
+        Json, Router,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+
+    fn test_connection() -> AthenaConnection {
+        AthenaConnection {
+            region: "us-east-1".to_string(),
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+            session_token: None,
+            database: "lakehouse".to_string(),
+            catalog: "AwsDataCatalog".to_string(),
+            workgroup: "primary".to_string(),
+            output_location: Some("s3://results-bucket/athena/".to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn query_athena_quotes_parameters_and_reads_multiple_result_pages(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let seen_sql: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let seen_sql_bg = Arc::clone(&seen_sql);
+        let polls = Arc::new(AtomicUsize::new(0));
+        let polls_bg = Arc::clone(&polls);
+
+        let app = Router::new().route(
+            "/",
+            post(move |headers: HeaderMap, body_text: String| {
+                let seen_sql = Arc::clone(&seen_sql_bg);
+                let polls = Arc::clone(&polls_bg);
+                async move {
+                    let body: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+                    let target = headers
+                        .get("x-amz-target")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    match target {
+                        "AmazonAthena.StartQueryExecution" => {
+                            assert!(body.get("ExecutionParameters").is_none());
+                            if let Ok(mut guard) = seen_sql.lock() {
+                                *guard = body
+                                    .get("QueryString")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string);
+                            }
+                            Json(json!({ "QueryExecutionId": "qe-pages" }))
+                        }
+                        "AmazonAthena.GetQueryExecution" => {
+                            let n = polls.fetch_add(1, Ordering::SeqCst);
+                            let state = if n == 0 { "RUNNING" } else { "SUCCEEDED" };
+                            Json(json!({ "QueryExecution": { "Status": { "State": state } } }))
+                        }
+                        "AmazonAthena.GetQueryResults" => {
+                            if body.get("NextToken").is_none() {
+                                Json(json!({
+                                    "ResultSet": {
+                                        "ResultSetMetadata": { "ColumnInfo": [{ "Name": "value" }] },
+                                        "Rows": [
+                                            { "Data": [{ "VarCharValue": "value" }] },
+                                            { "Data": [{ "VarCharValue": "10" }] }
+                                        ]
+                                    },
+                                    "NextToken": "tok-page-2"
+                                }))
+                            } else {
+                                Json(json!({
+                                    "ResultSet": {
+                                        "ResultSetMetadata": { "ColumnInfo": [{ "Name": "value" }] },
+                                        "Rows": [
+                                            { "Data": [{ "VarCharValue": "20" }] }
+                                        ]
+                                    }
+                                }))
+                            }
+                        }
+                        other => Json(json!({ "unexpected": other })),
+                    }
+                }
+            }),
+        );
+
+        let addr = serve(app).await?;
+        let endpoint = format!("http://{addr}/");
+        let client = AthenaApiClient::new(
+            test_connection(),
+            endpoint.clone(),
+            endpoint,
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        );
+        let rows = client
+            .query_athena(
+                "SELECT value FROM clicks WHERE author = ? AND extra = ?",
+                &["O'Reilly".to_string()],
+                None,
+                "running test query",
+            )
+            .await
+            .map_err(|e| format!("athena query failed: {e}"))?;
+
+        assert_eq!(polls.load(Ordering::SeqCst), 2);
+        let captured = seen_sql
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or("QueryString not captured")?;
+        assert_eq!(
+            captured,
+            "SELECT value FROM clicks WHERE author = 'O''Reilly' AND extra = ?"
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get("value").as_text().as_deref(), Some("10"));
+        assert_eq!(rows[1].get("value").as_text().as_deref(), Some("20"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_athena_stops_on_scan_limit_deadline_and_reports_failures(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let stops = Arc::new(AtomicUsize::new(0));
+        let stops_bg = Arc::clone(&stops);
+        let app = Router::new().route(
+            "/",
+            post(move |headers: HeaderMap, body_text: String| {
+                let stops = Arc::clone(&stops_bg);
+                async move {
+                    let body: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+                    let target = headers
+                        .get("x-amz-target")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    match target {
+                        "AmazonAthena.StartQueryExecution" => {
+                            let sql = body
+                                .get("QueryString")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let id = if sql.contains("OVER_LIMIT") {
+                                "qe-limit"
+                            } else if sql.contains("TIMEOUT") {
+                                "qe-timeout"
+                            } else {
+                                "qe-failed"
+                            };
+                            Json(json!({ "QueryExecutionId": id }))
+                        }
+                        "AmazonAthena.GetQueryExecution" => {
+                            let id = body
+                                .get("QueryExecutionId")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            match id {
+                                "qe-limit" => Json(json!({
+                                    "QueryExecution": {
+                                        "Status": { "State": "RUNNING" },
+                                        "Statistics": { "DataScannedInBytes": 6_000_000_000u64 }
+                                    }
+                                })),
+                                "qe-timeout" => Json(json!({
+                                    "QueryExecution": { "Status": { "State": "RUNNING" } }
+                                })),
+                                _ => Json(json!({
+                                    "QueryExecution": {
+                                        "Status": {
+                                            "State": "FAILED",
+                                            "StateChangeReason": "Table not found"
+                                        }
+                                    }
+                                })),
+                            }
+                        }
+                        "AmazonAthena.StopQueryExecution" => {
+                            stops.fetch_add(1, Ordering::SeqCst);
+                            Json(json!({}))
+                        }
+                        other => Json(json!({ "unexpected": other })),
+                    }
+                }
+            }),
+        );
+
+        let addr = serve(app).await?;
+        let endpoint = format!("http://{addr}/");
+        let mut client = AthenaApiClient::new(
+            test_connection(),
+            endpoint.clone(),
+            endpoint,
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        );
+
+        let limit_err = client
+            .run_check_query("SELECT OVER_LIMIT", &[], Some(2 * 1024 * 1024 * 1024))
+            .await
+            .err()
+            .ok_or("expected scan limit error")?;
+        assert!(limit_err.contains("2 GB"));
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+
+        let failed_err = client
+            .run_check_query("SELECT FAILED", &[], None)
+            .await
+            .err()
+            .ok_or("expected failed query error")?;
+        assert!(failed_err.contains("FAILED"));
+        assert!(failed_err.contains("Table not found"));
+
+        client.query_deadline = Duration::ZERO;
+        let timeout_err = client
+            .run_check_query("SELECT TIMEOUT", &[], None)
+            .await
+            .err()
+            .ok_or("expected timeout error")?;
+        assert!(timeout_err.contains("did not finish in time"));
+        assert_eq!(stops.load(Ordering::SeqCst), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn aws_rpc_reports_http_errors_redirects_and_non_json(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/json-err",
+                post(|| async {
+                    (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "Message": "AccessDeniedException" })),
+                    )
+                }),
+            )
+            .route(
+                "/plain-err",
+                post(|| async { (StatusCode::SERVICE_UNAVAILABLE, "throttled") }),
+            )
+            .route(
+                "/redirect",
+                post(|| async {
+                    (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [(axum::http::header::LOCATION, "https://example.com")],
+                    )
+                        .into_response()
+                }),
+            )
+            .route("/not-json", post(|| async { (StatusCode::OK, "plain") }));
+
+        let addr = serve(app).await?;
+        let base = format!("http://{addr}");
+        let client = AthenaApiClient::new(
+            test_connection(),
+            base.clone(),
+            base.clone(),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        );
+
+        let err_json = client
+            .aws_rpc("athena", &format!("{base}/json-err"), "T", &json!({}), "op")
+            .await
+            .err()
+            .ok_or("expected 403")?;
+        assert!(err_json.contains("HTTP 403"));
+        assert!(err_json.contains("AccessDeniedException"));
+
+        let err_plain = client
+            .aws_rpc("glue", &format!("{base}/plain-err"), "T", &json!({}), "op")
+            .await
+            .err()
+            .ok_or("expected 503")?;
+        assert!(err_plain.contains("HTTP 503"));
+        assert!(err_plain.contains("throttled"));
+
+        let err_redir = client
+            .aws_rpc("athena", &format!("{base}/redirect"), "T", &json!({}), "op")
+            .await
+            .err()
+            .ok_or("expected 307")?;
+        assert!(err_redir.contains("redirect"));
+
+        let err_non_json = client
+            .aws_rpc("athena", &format!("{base}/not-json"), "T", &json!({}), "op")
+            .await
+            .err()
+            .ok_or("expected non-json")?;
+        assert!(err_non_json.contains("non-JSON"));
+        Ok(())
+    }
 }
