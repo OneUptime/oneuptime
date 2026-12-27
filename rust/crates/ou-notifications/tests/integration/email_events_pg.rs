@@ -188,15 +188,24 @@ fn postmark_box(username: &str, password: &str) -> Value {
 }
 
 fn resend(key: &str) -> Result<Post, BoxError> {
+    resend_with_header_names(key, "svix-id", "svix-timestamp", "svix-signature")
+}
+
+fn resend_with_header_names(
+    key: &str,
+    id_header: &'static str,
+    timestamp_header: &'static str,
+    signature_header: &'static str,
+) -> Result<Post, BoxError> {
     let body = r#"{"type":"email.delivered"}"#;
     let timestamp = Utc::now().timestamp().to_string();
     let signature = hmac_sha256(key.as_bytes(), &format!("msg_1.{timestamp}.{body}"))?;
     let signature = format!("v1,{}", STANDARD.encode(signature));
     Ok(Post {
         headers: vec![
-            ("svix-id", "msg_1".to_owned()),
-            ("svix-timestamp", timestamp),
-            ("svix-signature", signature),
+            (id_header, "msg_1".to_owned()),
+            (timestamp_header, timestamp),
+            (signature_header, signature),
         ],
         ..Post::unsigned("resend", body)
     })
@@ -526,6 +535,66 @@ async fn resend_events_are_verified_with_their_svix_signature() -> TestResult {
     let refused = server.answers(&unsigned).await?;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
     assert!(!refused.error()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn resend_events_accept_standard_webhook_headers_when_svix_headers_are_missing_or_blank(
+) -> TestResult {
+    let server = or_skip!(Server::start().await?);
+    server.saves(resend_box("resend-signing-key")).await?;
+    let standard = resend_with_header_names(
+        "resend-signing-key",
+        "webhook-id",
+        "webhook-timestamp",
+        "webhook-signature",
+    )?;
+    assert_eq!(server.answers(&standard).await?.status, StatusCode::OK);
+
+    let mut with_blank_svix = resend("resend-signing-key")?;
+    with_blank_svix.headers.extend(
+        standard
+            .headers
+            .iter()
+            .map(|(name, value)| (*name, value.clone())),
+    );
+    for (name, value) in &mut with_blank_svix.headers {
+        if name.starts_with("svix-") {
+            *value = String::new();
+        }
+    }
+    assert_eq!(
+        server.answers(&with_blank_svix).await?.status,
+        StatusCode::OK
+    );
+
+    let mut with_oversized_svix = resend("resend-signing-key")?;
+    with_oversized_svix.headers.extend(
+        standard
+            .headers
+            .iter()
+            .map(|(name, value)| (*name, value.clone())),
+    );
+    for (name, value) in &mut with_oversized_svix.headers {
+        if name.starts_with("svix-") {
+            *value = "x".repeat(4097);
+        }
+    }
+    assert_eq!(
+        server.answers(&with_oversized_svix).await?.status,
+        StatusCode::OK
+    );
+
+    let mut wrong_signature = standard;
+    for (name, value) in &mut wrong_signature.headers {
+        if *name == "webhook-signature" {
+            *value = "v1,invalid".to_owned();
+        }
+    }
+    assert_eq!(
+        server.answers(&wrong_signature).await?.status,
+        StatusCode::UNAUTHORIZED
+    );
     Ok(())
 }
 

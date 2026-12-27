@@ -95,6 +95,22 @@ async fn forget_email_event(state: &NotificationRouterState, ev: &EmailEvent) {
         .await;
 }
 
+/// The longest Standard Webhooks signature header value read, as in Node's `StandardWebhookSignature`.
+const STANDARD_WEBHOOK_HEADER_MAX_LENGTH: usize = 4096;
+
+/// Reads a Standard Webhooks header from `primary` first, then `fallback`, skipping blank and oversized values.
+fn standard_webhook_header<'a>(
+    headers: &'a HeaderMap,
+    primary: &str,
+    fallback: &str,
+) -> Option<&'a str> {
+    [primary, fallback].into_iter().find_map(|name| {
+        header_str(headers, name)
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= STANDARD_WEBHOOK_HEADER_MAX_LENGTH)
+    })
+}
+
 /// Checks a post of `service`'s events with what is saved for that service now: a change counts for
 /// the next event, on every server. `Err` is the answer to a post that is not taken.
 async fn check_email_event(
@@ -140,9 +156,11 @@ async fn check_email_event(
         }
         DeliveryProvider::Resend => {
             let secret = secrets.resend_webhook_secret.ok_or_else(not_set_up)?;
-            let id = header_str(headers, "svix-id").unwrap_or("");
-            let ts = header_str(headers, "svix-timestamp").unwrap_or("");
-            let sig = header_str(headers, "svix-signature").unwrap_or("");
+            let id = standard_webhook_header(headers, "svix-id", "webhook-id").unwrap_or("");
+            let ts = standard_webhook_header(headers, "svix-timestamp", "webhook-timestamp")
+                .unwrap_or("");
+            let sig = standard_webhook_header(headers, "svix-signature", "webhook-signature")
+                .unwrap_or("");
             verify_resend_event(&secret, id, ts, sig, body, Utc::now().timestamp())
         }
         DeliveryProvider::AmazonSes if !secrets.sns_allowed_topic_arns.is_empty() => {
