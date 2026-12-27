@@ -641,10 +641,7 @@ resource "aws_s3_bucket" "site_b" {
     ])
     .await?;
 
-    let llm = FeatureLlm::new(&[(
-        "AI Data Security Issue Group Name",
-        r#"{"name":"Static site buckets are open to everyone","facts":["F1"]}"#,
-    )]);
+    let llm = FeatureLlm::new(&[]);
     let clouds = Arc::new(Clouds::local(
         "http://127.0.0.1:9",
         AwsKeys {
@@ -664,9 +661,11 @@ resource "aws_s3_bucket" "site_b" {
         )
         .await?;
     assert!(
-        summary.contains("1 open groups") && summary.contains("1 named"),
+        summary.contains("1 open groups") && summary.contains("1 to be named"),
         "{summary}"
     );
+    // It asks no model, which might hold up the fixes: the names have a job of their own.
+    assert!(llm.calls().is_empty());
 
     // 1. Verify `find_code` discovered terraform/static-site.tf and stamped facts.codeLookedUpAt!
     let groups = h

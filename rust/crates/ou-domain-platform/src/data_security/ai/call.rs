@@ -234,16 +234,18 @@ pub fn picked_provider(picked: &str) -> Option<Uuid> {
     Uuid::parse_str(picked).ok()
 }
 
-/// What bounds a call that is part of an AI run (`aiRunId`, `requestTimeoutInMs`,
-/// `requestRetries`): a pull request's production review. None of it, for every other call.
+/// What bounds a call beyond what bounds every one: the run it is part of (`aiRunId`), its time
+/// (`requestTimeoutInMs`) and its tries (`requestRetries`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RunBounds {
     /// The run the call is part of: its AI Logs row then names it.
     pub ai_run_id: Option<Uuid>,
     /// The LLM provider picked for the run.
     pub llm_provider_id: Option<Uuid>,
-    /// How long one request may take.
+    /// How long one request may take, where a person waits for it.
     pub request_timeout_in_ms: Option<u64>,
+    /// How long one may take on a provider without a Response Timeout, where nobody does.
+    pub default_timeout_in_ms: Option<u64>,
     /// How often a failed request is sent again.
     pub request_retries: Option<u32>,
 }
@@ -253,7 +255,7 @@ pub async fn ask(llm: &dyn ProjectLlm, call: CallRequest<'_>) -> Result<AiLogRes
     ask_within(llm, call, RunBounds::default()).await
 }
 
-/// `DataSecurityAiCall.ask`, of a call that is part of an AI run and bounded as it says.
+/// `DataSecurityAiCall.ask`, bounded as `bounds` say.
 pub async fn ask_within(
     llm: &dyn ProjectLlm,
     call: CallRequest<'_>,
@@ -271,6 +273,7 @@ pub async fn ask_within(
     request.user_id = call.user_id;
     request.ai_run_id = bounds.ai_run_id;
     request.request_timeout_in_ms = bounds.request_timeout_in_ms;
+    request.default_timeout_in_ms = bounds.default_timeout_in_ms;
     request.request_retries = bounds.request_retries;
     let picked = call.for_rules.map(|by| by.rules.llm_provider_id.as_str());
     request.llm_provider_id = bounds

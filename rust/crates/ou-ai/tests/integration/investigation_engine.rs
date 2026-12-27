@@ -55,6 +55,8 @@ pub(crate) struct ScriptedProjectLlm {
     script: Mutex<VecDeque<Reply>>,
     /// What the confidence's classification answers.
     verdict: &'static str,
+    /// Whether what is asked about the finished report is answered.
+    answers_about_the_report: bool,
     decider: AiService,
 }
 
@@ -98,6 +100,19 @@ impl ScriptedProjectLlm {
             seen: Mutex::default(),
             script: Mutex::new(script.into()),
             verdict,
+            answers_about_the_report: true,
+            decider: ai_service_on(pool),
+        })
+    }
+
+    /// One on a server that stops before anything asked about the report is answered.
+    fn on_a_server_that_stops(pool: &PgPool, script: Vec<Reply>) -> Arc<Self> {
+        Arc::new(Self {
+            pool: pool.clone(),
+            seen: Mutex::default(),
+            script: Mutex::new(script.into()),
+            verdict: "CODE_FIX",
+            answers_about_the_report: false,
             decider: ai_service_on(pool),
         })
     }
@@ -131,6 +146,13 @@ impl ProjectLlm for ScriptedProjectLlm {
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
         self.seen.lock().push(request.clone());
         let reply = match request.feature.as_str() {
+            AI_INVESTIGATION_TLDR_FEATURE | AI_CONFIDENCE_CLASSIFICATION_FEATURE
+                if !self.answers_about_the_report =>
+            {
+                return Err(DbError::BadData(
+                    "OneUptime was stopping, and the model had not answered yet.".to_string(),
+                ));
+            }
             AI_INVESTIGATION_TLDR_FEATURE => (TLDR.to_string(), None),
             AI_CONFIDENCE_CLASSIFICATION_FEATURE => (self.verdict.to_string(), None),
             _ => {
@@ -555,13 +577,17 @@ async fn an_investigation_is_shown_as_it_works_and_posts_its_report() -> TestRes
     );
     assert_eq!(run.try_get::<Option<i32>, _>("llmCallCount")?, Some(2));
     assert_eq!(run.try_get::<Option<i32>, _>("toolCallCount")?, Some(1));
-    // The TL;DR and the confidence are asked about the finished report, as data.
-    for feature in [
-        AI_INVESTIGATION_TLDR_FEATURE,
-        AI_CONFIDENCE_CLASSIFICATION_FEATURE,
+    // The TL;DR and the confidence are asked about the finished report, as data. Nobody waits for
+    // them: a slow model has the Response Timeout set on its provider, unless the server stops.
+    for (feature, own_seconds) in [
+        (AI_INVESTIGATION_TLDR_FEATURE, 60),
+        (AI_CONFIDENCE_CLASSIFICATION_FEATURE, 120),
     ] {
         let calls = llm.calls_of(feature);
         assert_eq!(calls.len(), 1, "{feature}");
+        let seconds = [None, Some(900)].map(|timeout| calls[0].seconds_on(timeout));
+        assert_eq!(seconds, [own_seconds, 900], "{feature}");
+        assert!(calls[0].is_given_up_at_shutdown);
         assert_eq!(calls[0].incident_id, Some(f.incident));
         assert_eq!(calls[0].ai_run_id, Some(f.run));
         assert!(!calls[0].store_content_previews);
@@ -939,6 +965,35 @@ async fn an_inconclusive_investigation_opens_the_instrumentation_it_lacked_on_it
         .calls_of(AI_CONFIDENCE_CLASSIFICATION_FEATURE)
         .is_empty());
     assert_eq!(f.instrumentation_fixes().await?.len(), 1);
+    Ok(())
+}
+
+/// The report does not wait for what is asked about it when no answer comes: the card shows its own
+/// summary then, and no fix is offered for a cause nobody was sure of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_is_posted_without_the_answers_about_it_that_did_not_come() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool).await?;
+    let script = vec![Reply::Tool("query_incidents", json!({})), Reply::Report];
+    let llm = ScriptedProjectLlm::on_a_server_that_stops(&f.pool, script);
+    f.investigate(&llm).await?;
+    assert_eq!(llm.calls_of(AI_INVESTIGATION_TLDR_FEATURE).len(), 1);
+    assert_eq!(llm.calls_of(AI_CONFIDENCE_CLASSIFICATION_FEATURE).len(), 1);
+    let posted = f.posted().await?;
+    assert_eq!(posted.len(), 1);
+    assert!(posted[0].contains("A leak in the pool [C1]."), "{posted:?}");
+    let (summary, fix): (Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "analysisTldr", "codeFixRecommendation" FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(f.run)
+    .fetch_one(&f.pool)
+    .await?;
+    let summary = summary.unwrap_or_default();
+    assert!(
+        summary.starts_with("Checkout is down: its connection pool is exhausted"),
+        "{summary}"
+    );
+    assert_eq!(fix.as_deref(), Some("NotRecommended"));
     Ok(())
 }
 

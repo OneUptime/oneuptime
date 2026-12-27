@@ -37,6 +37,7 @@ use ou_config::{ConfigWarning, EnvSource};
 use ou_jobs::{retry_backoff_for_attempt, ClaimedJob, EnqueueJob, NackOutcome};
 use ou_runtime::app_metrics::worker as worker_metrics;
 use ou_runtime::app_metrics::worker::QueueSizes;
+use ou_runtime::job_time;
 use ou_runtime::own_telemetry::{in_span, note_failure, take_queueing_trace};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::Mutex;
@@ -1277,14 +1278,14 @@ impl WorkerRuntime {
                 ))
             }
             never = time_is_up => match never {},
-            outcome = tokio::time::timeout(hard_cutoff, run_handler(handler.as_ref(), ctx)) => {
+            outcome = job_time::within(hard_cutoff, run_handler(handler.as_ref(), ctx)) => {
                 match outcome {
-                    Ok(Ok(())) => match report.into_failure() {
+                    Some(Ok(())) => match report.into_failure() {
                         Some(rep_err) => Err(HandlerError::Failed(rep_err.message)),
                         None => Ok(()),
                     },
-                    Ok(Err(err)) => Err(err),
-                    Err(_) => Err(HandlerError::Timeout(format!("{job_name} timed out"))),
+                    Some(Err(err)) => Err(err),
+                    None => Err(HandlerError::Timeout(format!("{job_name} timed out"))),
                 }
             }
         };

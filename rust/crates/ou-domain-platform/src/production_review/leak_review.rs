@@ -14,12 +14,11 @@
 //!   ([`build_pull_request_review_prompt`]), and asked through [`call::ask`], which keeps nothing
 //!   of it in the AI Logs.
 //!
-//! Bounded as every production review read is: one call, no retries, a deadline, and the read
-//! only when the points or the diff changed since the last one ([`input_hash`]). It never fails:
-//! the section stands on its rules without it.
+//! Bounded as every production review read is: one call, no retries, and the read only when the
+//! points or the diff changed since the last one ([`input_hash`]). It never fails: the section
+//! stands on its rules without it.
 
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use ou_ai::production_review::runner::{LeakFile, LeakReviewInput, LeakReviewResult};
 use ou_ai::production_review::sensitive_report::{
@@ -40,9 +39,8 @@ use crate::data_security::ai::input::{
 };
 use crate::data_security::ai::strict_answer::{read_strict_answer, Shape};
 
-/// One call's own time, and the read's whole.
-pub const PULL_REQUEST_LEAK_REVIEW_TIMEOUT: Duration = Duration::from_secs(90);
-pub const PULL_REQUEST_LEAK_REVIEW_DEADLINE: Duration = Duration::from_secs(2 * 60);
+/// How long a model may take whose provider has no Response Timeout.
+const PULL_REQUEST_LEAK_REVIEW_TIMEOUT_IN_MS: u64 = 90_000;
 pub const PULL_REQUEST_LEAK_REVIEW_MAX_TOKENS: u32 = 1500;
 
 /// The id each candidate is told by: L1, L2...
@@ -424,7 +422,7 @@ pub async fn read(llm: &dyn ProjectLlm, input: LeakReviewInput<'_>) -> LeakRevie
         input.files,
         input.section.is_fail_on,
     );
-    let call = call::ask_within(
+    let answer = call::ask_within(
         llm,
         CallRequest {
             project_id: input.project_id,
@@ -439,28 +437,26 @@ pub async fn read(llm: &dyn ProjectLlm, input: LeakReviewInput<'_>) -> LeakRevie
         RunBounds {
             ai_run_id: Some(input.ai_run_id),
             llm_provider_id: input.picked_llm_provider_id,
-            request_timeout_in_ms: u64::try_from(PULL_REQUEST_LEAK_REVIEW_TIMEOUT.as_millis()).ok(),
+            default_timeout_in_ms: Some(PULL_REQUEST_LEAK_REVIEW_TIMEOUT_IN_MS),
             request_retries: Some(0),
+            ..RunBounds::default()
         },
-    );
+    )
+    .await;
     let failed = || LeakReviewResult {
         section: input.section.clone(),
         note: Some(SensitiveDataAiNoteCode::Failed),
     };
-    match tokio::time::timeout(PULL_REQUEST_LEAK_REVIEW_DEADLINE, call).await {
-        Ok(Ok(response)) => match read_answer(&response.content, points) {
+    match answer {
+        Ok(response) => match read_answer(&response.content, points) {
             Some(readings) => LeakReviewResult {
                 section: apply(input.section, &readings, input.files),
                 note: None,
             },
             None => failed(),
         },
-        Ok(Err(error)) => {
+        Err(error) => {
             tracing::warn!(ai_run_id = %input.ai_run_id, "Production review: OneUptime AI's read of the sensitive data failed: {error}");
-            failed()
-        }
-        Err(_) => {
-            tracing::warn!(ai_run_id = %input.ai_run_id, "Production review: OneUptime AI's read of the sensitive data took longer than {} seconds.", PULL_REQUEST_LEAK_REVIEW_DEADLINE.as_secs());
             failed()
         }
     }

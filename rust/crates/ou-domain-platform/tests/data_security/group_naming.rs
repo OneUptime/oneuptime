@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::DbError;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -79,13 +80,30 @@ async fn buckets(h: &Harness, ai: bool) -> TestResult {
     .await
 }
 
-async fn group(h: &Harness, model: &Arc<Namer>) -> TestResult<String> {
-    h.ai_job(
-        "DataSecurity:GroupIssues",
-        json!({ "projectId": h.project.to_string() }),
-        Arc::clone(model) as Arc<dyn ProjectLlm>,
-    )
-    .await
+/// Groups the project's issues, which asks no model, and has their groups named until `deadline`
+/// where that is due: what the two jobs did.
+async fn group_until(
+    deadline: JobDeadline,
+    h: &Harness,
+    model: &Arc<Namer>,
+) -> TestResult<(String, Option<String>)> {
+    let llm = || Arc::clone(model) as Arc<dyn ProjectLlm>;
+    let asked = model.calls().len();
+    let project = json!({ "projectId": h.project.to_string() });
+    let grouped = h.ai_job("DataSecurity:GroupIssues", project, llm());
+    let grouped = grouped.await?;
+    assert_eq!(model.calls().len(), asked);
+    let mut queued = h.take_jobs().await?.into_iter();
+    let Some((naming, project)) = queued.find(|(name, _)| name == "DataSecurity:NameIssueGroups")
+    else {
+        return Ok((grouped, None));
+    };
+    let named = h.ai_job_until(deadline, &naming, project, llm()).await?;
+    Ok((grouped, Some(named)))
+}
+
+async fn group(h: &Harness, model: &Arc<Namer>) -> TestResult<(String, Option<String>)> {
+    group_until(JobDeadline::none(), h, model).await
 }
 
 async fn groups(h: &Harness) -> TestResult<Vec<Value>> {
@@ -105,8 +123,13 @@ async fn an_open_group_gets_the_name_the_model_gives_held_to_its_facts_once() ->
     let model = Namer::answering(
         r#"{"name": "the static-site module leaves its buckets open to everyone", "facts": ["F1", "F2"]}"#,
     );
-    let said = group(&h, &model).await?;
-    assert!(said.contains("1 named"), "{said}");
+    let (grouped, named) = group(&h, &model).await?;
+    assert!(grouped.contains("1 to be named"), "{grouped}");
+    let named = named.unwrap_or_default();
+    assert!(
+        named.ends_with("1 groups named, 0 left for the next run"),
+        "{named}"
+    );
     let found = groups(&h).await?;
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(
@@ -145,8 +168,35 @@ async fn an_open_group_gets_the_name_the_model_gives_held_to_its_facts_once() ->
     // The same facts are not asked about again, however the issues open and resolve.
     h.run(&[r#"UPDATE "DataSecurityIssue" SET "status" = 'Resolved' WHERE "issueKey" = 'example-site-01-public-read'"#])
         .await?;
-    let said = group(&h, &model).await?;
-    assert!(said.contains("0 named"), "{said}");
+    let (grouped, named) = group(&h, &model).await?;
+    assert!(grouped.contains("0 to be named"), "{grouped}");
+    assert_eq!(named, None);
+    assert_eq!(model.calls().len(), 1);
+    Ok(())
+}
+
+/// A slow model may take longer over the names than a run has: the next one asks for those left.
+#[tokio::test]
+async fn a_run_whose_time_is_up_leaves_the_names_to_the_next_one() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    buckets(&h, true).await?;
+    let model = Namer::answering(
+        r#"{"name": "the static-site module leaves its buckets open", "facts": ["F1"]}"#,
+    );
+    let time_is_up = JobDeadline::none();
+    time_is_up.end(DeadlineReason::Timeout("time is up".to_string()));
+    let (_, named) = group_until(time_is_up, &h, &model).await?;
+    let named = named.unwrap_or_default();
+    assert!(
+        named.ends_with("0 groups named, 1 left for the next run"),
+        "{named}"
+    );
+    assert!(model.calls().is_empty());
+
+    let (_, named) = group(&h, &model).await?;
+    assert!(named.is_some_and(|named| named.contains("1 groups named")));
     assert_eq!(model.calls().len(), 1);
     Ok(())
 }
@@ -178,11 +228,12 @@ async fn with_oneuptime_ai_off_nothing_is_asked() -> TestResult {
     let model = Namer::answering(
         r#"{"name": "the static-site module leaves its buckets open", "facts": ["F1"]}"#,
     );
-    let said = group(&h, &model).await?;
+    let (grouped, named) = group(&h, &model).await?;
     assert!(
-        said.contains("1 open groups") && said.contains("0 named"),
-        "{said}"
+        grouped.contains("1 open groups") && grouped.contains("0 to be named"),
+        "{grouped}"
     );
+    assert_eq!(named, None);
     assert!(model.calls().is_empty());
     let found = groups(&h).await?;
     assert_eq!(found[0]["name"], Value::Null);

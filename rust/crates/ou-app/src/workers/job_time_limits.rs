@@ -7,7 +7,6 @@ use std::time::Duration;
 use ou_ai::code_fix::fix_production::verifier;
 use ou_ai::llm_connections::chats::LLM_CHAT_READ_MAX_DURATION;
 use ou_ai::production_review::poller::POLL_TICK_BUDGET;
-use ou_ai::production_review::runner::REVIEW_TICK_BUDGET;
 use ou_domain_core::cloud_reads::lanes::CLOUD_READ_DEADLINE;
 use ou_domain_core::cloud_streams::reader::CLOUD_STREAM_READ_DEADLINE;
 use ou_domain_core::infra_jobs::{
@@ -28,9 +27,7 @@ use ou_telemetry_jobs::{container_databases, liveness_sweeps};
 use ou_workers::catalog::find_job_spec;
 
 use super::ai_executors::{AI_INSIGHT_SCAN_JOB_NAME, AI_INSIGHT_SCAN_START_RESERVE_MS};
-use crate::production_reviews::{
-    FIND_PULL_REQUESTS_TO_REVIEW_JOB_NAME, REVIEW_PULL_REQUESTS_JOB_NAME,
-};
+use crate::production_reviews::FIND_PULL_REQUESTS_TO_REVIEW_JOB_NAME;
 use crate::remediation_jobs;
 
 fn seconds(count: i64) -> Duration {
@@ -62,7 +59,6 @@ fn planned_times() -> Vec<(&'static str, Duration)> {
             Duration::from_millis(remediation_jobs::START_RESERVE_MS),
         ),
         (FIND_PULL_REQUESTS_TO_REVIEW_JOB_NAME, POLL_TICK_BUDGET),
-        (REVIEW_PULL_REQUESTS_JOB_NAME, REVIEW_TICK_BUDGET),
         ("AIAgent:VerifyFixesInProduction", verifier::RUN_TIME_BUDGET),
         (
             AI_INSIGHT_SCAN_JOB_NAME,

@@ -1679,7 +1679,7 @@ async fn billing_hooks_read_replica_valkey_cache_and_code_webhooks_cover_product
         product_name: "OneUptime".into(),
     };
     assert!(format!("{review_jobs:?}").contains("ReviewJobs"));
-    production_reviews::register_executors(&mut registry, &deps, review_jobs);
+    let reviews = production_reviews::register_executors(&mut registry, &deps, review_jobs);
     for job_name in [
         FIND_PULL_REQUESTS_TO_REVIEW_JOB_NAME,
         REVIEW_PULL_REQUESTS_JOB_NAME,
@@ -1689,6 +1689,7 @@ async fn billing_hooks_read_replica_valkey_cache_and_code_webhooks_cover_product
         let res = exec.execute(s, &ctx).await?;
         assert_eq!(res.records_processed, 0);
     }
+    reviews.finish().await;
 
     // code_webhooks: ci_repairs + live + GitHub/GitLab/Forgejo/Gitea deliveries
     let repairs = code_webhooks::ci_repairs(

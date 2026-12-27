@@ -114,20 +114,21 @@ pub(super) fn build_ai_core(parts: WiringParts<'_>) -> AiCore {
     let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(
         ou_ai::LLMClient::new().with_block_private_addresses(parts.blocks_private_addresses()),
     );
-    let ai_service = Arc::new(ou_ai::AiService::new(
+    let ai_service = ou_ai::AiService::new(
         store.clone(),
         store.clone(),
         store.clone(),
         usage.clone(),
         billing.clone(),
         Arc::clone(&llm),
-    ));
+    )
+    .with_gate(parts.gate.clone());
     AiCore {
         store,
         usage,
         billing,
         llm,
-        ai_service,
+        ai_service: Arc::new(ai_service),
         dashboard_url: parts.dashboard_url(),
         has_charger,
     }

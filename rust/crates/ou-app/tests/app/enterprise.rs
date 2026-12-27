@@ -269,6 +269,7 @@ struct Parts {
     database: AppDatabase,
     edition: Edition,
     auth: Arc<PgAuthResolver>,
+    gate: StartupGate,
     log_levels: Arc<DynamicLogLevelController>,
 }
 
@@ -293,6 +294,7 @@ fn parts(role: AppRole, module: Option<Arc<dyn EnterpriseModule>>) -> TestResult
         database,
         edition,
         auth,
+        gate: StartupGate::new("OneUptime", ""),
         log_levels: Arc::new(DynamicLogLevelController::default()),
     })
 }
@@ -310,6 +312,7 @@ impl Parts {
             database: &self.database,
             edition: &self.edition,
             auth: &self.auth,
+            gate: &self.gate,
             workers: None,
             realtime: None,
             otlp: None,

@@ -588,11 +588,11 @@ async fn covers_runner_data_ai_read_posting_limits_and_postgres_skips() -> TestR
         .await?
         .is_none());
 
-    // 2. run_due_reviews skips when Code product is switched off, and returns 0 when queue empty.
+    // 2. begin_due_reviews skips when Code product is switched off, and returns 0 when queue empty.
     let products_off = ServerProducts::new(Arc::clone(&db), "code", false);
     let runner_with_products = runner_base.clone().with_server_products(products_off);
-    assert_eq!(runner_with_products.run_due_reviews().await?, 0);
-    assert_eq!(runner_base.run_due_reviews().await?, 0);
+    assert_eq!(runner_with_products.begin_due_reviews().await?, 0);
+    assert_eq!(runner_base.begin_due_reviews().await?, 0);
 
     // 3. review() skip paths on real AIRun rows: missing context & unconnected repository.
     let run_no_ctx_id = Uuid::new_v4();
@@ -1193,7 +1193,7 @@ impl Claimed {
                 },
             })
             .await?;
-        let run = runner.queue.claim_due(Utc::now()).await?;
+        let run = runner.queue.claim_due(Utc::now(), &[]).await?;
         Ok(Some(Self {
             _db: db,
             pool,
@@ -1273,7 +1273,7 @@ async fn a_review_that_is_not_through_in_its_time_is_tried_again_a_little_later(
     let failed_attempts = now.review().map(|review| review.failed_attempts());
     assert_eq!(failed_attempts, Some(1));
     let at = |minutes| Utc::now() + ChronoDuration::minutes(minutes);
-    assert!(runner.queue.claim_due(at(1)).await?.is_none());
-    assert!(runner.queue.claim_due(at(3)).await?.is_some());
+    assert!(runner.queue.claim_due(at(1), &[]).await?.is_none());
+    assert!(runner.queue.claim_due(at(3), &[]).await?.is_some());
     Ok(())
 }

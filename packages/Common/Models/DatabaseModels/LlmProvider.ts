@@ -593,7 +593,7 @@ export default class LlmProvider extends BaseModel {
     type: TableColumnType.Number,
     title: "Response Timeout (Seconds)",
     description:
-      "How long to wait for the provider to answer one request, in seconds (10 to 3600). Leave empty for the default: 120 seconds, or 300 for Ollama. Raise it for a slow or self-hosted model.",
+      "How long to wait for the provider to answer one request, in seconds (10 to 3600). Leave empty for the default: 120 seconds, or 300 for Ollama. Raise it for a slow or self-hosted model. However high it is, a draft, an explanation or a rule that someone asks for gets at most 4 minutes, and a workflow's Generate Text with AI at most one.",
   })
   public requestTimeoutInSeconds?: number = undefined;
 }
