@@ -69,6 +69,7 @@ import UserSMS from "Common/Models/DatabaseModels/UserSMS";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
 import Search from "Common/Types/BaseDatabase/Search";
 import Select from "Common/Types/BaseDatabase/Select";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -667,9 +668,13 @@ export default class OnCallSetupApi {
         select: { _id: true, order: true, escalateAfterInMinutes: true },
         sort: { order: SortOrder.Ascending },
       }),
+      /*
+       * A row saved without a person, team or schedule pages nobody, so it
+       * is no responder of its level.
+       */
       ModelAPI.getList<OnCallDutyPolicyEscalationRuleUser>({
         modelType: OnCallDutyPolicyEscalationRuleUser,
-        query: { onCallDutyPolicyId: policyId },
+        query: { onCallDutyPolicyId: policyId, userId: new NotNull() },
         limit: LIMIT_PER_PROJECT,
         skip: 0,
         select: {
@@ -682,7 +687,7 @@ export default class OnCallSetupApi {
       }),
       ModelAPI.getList<OnCallDutyPolicyEscalationRuleTeam>({
         modelType: OnCallDutyPolicyEscalationRuleTeam,
-        query: { onCallDutyPolicyId: policyId },
+        query: { onCallDutyPolicyId: policyId, teamId: new NotNull() },
         limit: LIMIT_PER_PROJECT,
         skip: 0,
         select: {
@@ -694,7 +699,10 @@ export default class OnCallSetupApi {
       }),
       ModelAPI.getList<OnCallDutyPolicyEscalationRuleSchedule>({
         modelType: OnCallDutyPolicyEscalationRuleSchedule,
-        query: { onCallDutyPolicyId: policyId },
+        query: {
+          onCallDutyPolicyId: policyId,
+          onCallDutyPolicyScheduleId: new NotNull(),
+        },
         limit: LIMIT_PER_PROJECT,
         skip: 0,
         select: {

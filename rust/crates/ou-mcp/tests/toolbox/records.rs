@@ -447,7 +447,7 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
     )
     .await?;
     let mut rules = Vec::new();
-    for (order, name) in [(1, "First"), (2, "Then")] {
+    for (order, name) in [(1, "First"), (2, "Then"), (3, "Last")] {
         rules.push(
             make(
                 &pool,
@@ -474,6 +474,10 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
             1,
             json!({ "onCallDutyPolicyScheduleId": weekly, "pageNextInRotation": true }),
         ),
+        // Saved without a person, team or schedule: they page nobody.
+        ("User", 2, json!({})),
+        ("Team", 2, json!({})),
+        ("Schedule", 2, json!({})),
     ] {
         let mut link = json!({
             "onCallDutyPolicyId": policy, "onCallDutyPolicyEscalationRuleId": rules[rule],
@@ -499,7 +503,7 @@ async fn on_call_says_who_is_paged_and_who_was() -> TestResult {
     assert_eq!(field(&rows, "name"), ["Primary", "Second"], "{policies}");
     assert_eq!(
         rows[0].split_once("escalationChain=").map(|(_, chain)| chain),
-        Some("1. First: users [Bo Berg], schedules [Weekly] (escalates after 5m) | 2. Then: teams [Payments], schedules [Weekly (next in rotation: the person after whoever is on call, passing over anyone away)] (escalates after 5m)")
+        Some("1. First: users [Bo Berg], schedules [Weekly] (escalates after 5m) | 2. Then: teams [Payments], schedules [Weekly (next in rotation: the person after whoever is on call, passing over anyone away)] (escalates after 5m) | 3. Last: no targets (escalates after 5m)")
     );
     assert!(rows[1].ends_with("escalationChain=No escalation rules configured"));
     let old = mcp

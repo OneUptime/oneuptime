@@ -257,6 +257,7 @@ export default class OnCallDutyPolicyEscalationRuleSchedule extends BaseModel {
   })
   @TableColumn({
     type: TableColumnType.ObjectID,
+    required: true,
     title: "On-Call Schedule ID",
     description:
       "ID of the on-call schedule the escalation rule pages: whoever is on call in it",

@@ -1,9 +1,9 @@
 //! `SecurityBlocklistFeed` through `PgService` and its hooks on the test PostgreSQL, as the feed
-//! form saves, edits and reads one: a feed named after its firewall unless someone names it, a
-//! name trimmed and never cleared, a firewall and the addresses it serves from their lists, the
-//! blocklist of the feeds' own projects reconciled when one is changed or deleted, and what only
-//! OneUptime reads left out of what a person selects. Node's `SecurityBlocklistFeedService` is
-//! the reference.
+//! form saves, edits and reads one: a feed named after its firewall unless someone names it, and
+//! numbered when that name is taken, a name trimmed and never cleared, a firewall and the
+//! addresses it serves from their lists, the blocklist of the feeds' own projects reconciled when
+//! one is changed or deleted, and what only OneUptime reads left out of what a person selects.
+//! Node's `SecurityBlocklistFeedService` is the reference.
 
 use crate::common;
 use axum::http::{header, Method, StatusCode};
@@ -217,6 +217,39 @@ async fn a_feed_is_named_after_its_firewall_and_holds_to_the_firewalls_and_famil
         assert_eq!(refusal(create(data.clone()).await), words, "{data}");
     }
     assert_eq!(count(&pool, project).await?, 3);
+    Ok(())
+}
+
+/// Where names have to be unique, a name that nobody typed is numbered, and one that somebody did
+/// is refused.
+#[tokio::test]
+async fn a_feed_nobody_named_is_numbered_when_its_name_is_taken() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = seed_project(&pool).await?;
+    let service = service(&pool)?;
+    let admin = security_admin(project);
+    let name_of = async |name: Value| -> TestResult<String> {
+        let feed = json!({ "projectId": project, "firewall": "CheckPoint", "name": name });
+        let created = service.create(feeds()?, record(feed), &admin, Vec::new());
+        Ok(stored(&pool, id_of(&created.await?)?).await?.0)
+    };
+    for _ in 0..2 {
+        assert_eq!(name_of(Value::Null).await?, "Check Point feed");
+    }
+
+    sqlx::query(r#"UPDATE "Project" SET "requireUniqueNames" = TRUE WHERE "_id" = $1"#)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    assert_eq!(name_of(Value::Null).await?, "Check Point feed 2");
+    assert_eq!(name_of(json!("  ")).await?, "Check Point feed 3");
+    let typed = name_of(json!("Check Point feed")).await;
+    let refusal = typed.err().ok_or("a typed name was numbered")?;
+    assert!(matches!(
+        refusal.downcast_ref::<DbError>(),
+        Some(DbError::NameTaken { .. })
+    ));
+    assert_eq!(count(&pool, project).await?, 4);
     Ok(())
 }
 
