@@ -32,6 +32,7 @@ flowchart TB
 - **Los procesadores también se ejecutan en orden**, y cada uno ve lo que produjo el anterior, así que un analizador tiene que ir antes que un procesador que lee los campos que él extrae. El filtro de una canalización posterior también ve lo que cambiaron las anteriores.
 - **El procesamiento ocurre en la ingesta.** Cambiar una canalización afecta a los registros que llegan después, en unos segundos; los registros ya guardados no se vuelven a procesar.
 - **Un procesador nunca descarta ni vacía un registro.** Una línea que un analizador no puede leer pasa sin cambios. Para descartar registros, use **Registros → Ajustes → Filtros de descarte**.
+- **Indique un atributo tal como se envía**, también uno que envía el recurso, como `deployment.environment`. Con `resource.` delante, como en `resource.deployment.environment`, se refiere solo al del recurso.
 - **Solo se ejecutan las canalizaciones y los procesadores habilitados.** Desactive uno en su página para pausarlo sin perder su configuración.
 
 ## Tipos de procesador

@@ -56,6 +56,7 @@ import NamedSentence from "Common/UI/Components/DeleteConfirmation/NamedSentence
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { RowActionConfirmation } from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import { translatableTerm } from "Common/Types/Translator";
+import NAMED_ATTRIBUTE_GUIDE from "../../../Components/Telemetry/NamedAttributeGuide";
 import ScrubRuleProofBadge from "../../../Components/Telemetry/ScrubRuleCounts/ScrubRuleProofBadge";
 import ScrubRuleValueCountCell from "../../../Components/Telemetry/ScrubRuleCounts/ScrubRuleValueCountCell";
 import {
@@ -209,6 +210,8 @@ A **Custom Regex** is written without slashes or flags (\`\\bSECRET-[A-Z0-9]+\\b
 | **Events** | Only its events' attribute values |
 
 A **Sensitive Attribute Keys** rule always scrubs attribute and event attribute values, since it matches their keys. The action and the fields are under **More fields** in the form.
+
+${NAMED_ATTRIBUTE_GUIDE}
 
 ## Whose Spans
 

@@ -185,7 +185,7 @@ Starten Sie den Collector neu. Jeder Dienst, dessen Traces durch ihn laufen, sen
 
 ## Was mit Metriken beim Eintreffen geschieht
 
-**Metriken → Einstellungen → Pipeline-Regeln** ändert Metriken beim Eintreffen, bevor sie gespeichert werden. Regeln laufen in der Reihenfolge der Liste, die Sie durch Ziehen ändern; eine Regel für einen Dienst läuft vor den Regeln für alle Dienste.
+**Metriken → Einstellungen → Pipeline-Regeln** ändert Metriken beim Eintreffen, bevor sie gespeichert werden. Regeln laufen in der Reihenfolge der Liste, die Sie durch Ziehen ändern; eine Regel für einen Dienst läuft vor den Regeln für alle Dienste. Nennen Sie ein Attribut so, wie es gesendet wird, auch eines, das die Ressource sendet, etwa `deployment.environment`. Mit `resource.` davor, wie in `resource.deployment.environment`, ist nur das der Ressource gemeint.
 
 | Regeltyp | Was er tut |
 | --- | --- |

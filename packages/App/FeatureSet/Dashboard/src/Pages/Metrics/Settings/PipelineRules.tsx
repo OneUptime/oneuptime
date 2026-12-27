@@ -38,6 +38,7 @@ import {
   Indigo500,
   Gray500,
 } from "Common/Types/BrandColors";
+import NAMED_ATTRIBUTE_GUIDE from "../../../Components/Telemetry/NamedAttributeGuide";
 import React, { FunctionComponent, ReactElement } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -180,6 +181,8 @@ A pipeline rule changes metric data points as they arrive, before they are store
 | **Remove Attribute** | Removes an attribute |
 | **Redact Attribute** | Replaces an attribute's value with a placeholder |
 | **Sample** | Keeps the share of them you set, and drops the rest |
+
+${NAMED_ATTRIBUTE_GUIDE}
 
 ## Match Criteria
 

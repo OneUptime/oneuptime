@@ -702,6 +702,12 @@ fn scrub_proof_pure_helpers_and_candidate_planner_cover_all_branches() {
         Some("s1"),
         Some("s1")
     ));
+    // `user.email` names the resource's too.
+    let c_of_resource = ScrubRuleCandidate {
+        attribute_keys: vec!["resource.user.email".to_string()],
+        ..c_a.clone()
+    };
+    assert!(!can_merge_scrub_rules(&c_a, &c_of_resource, None, None));
     assert!(can_merge_scrub_rules(&c_empty, &c_empty, None, None));
     assert_eq!(
         merge_scrub_rule_keys(

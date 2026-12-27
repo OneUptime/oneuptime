@@ -8,13 +8,12 @@
 //! For whoever may write a log or trace scrub rule, and named as they may read each record: the
 //! rest are counted. It reads; it changes nothing.
 //!
-//! Whether a rule takes away what a saved query reads is Node's `doesScrubRuleTakeFrom`
-//! (`ScrubRuleFieldReads`), asked of the very pattern ingest runs ([`does_scrub_rule_find`]): the
-//! rule reaches the same records (the signal, services that meet) and the same part of them, and
-//! hides what the reference reads there. Which attributes hold what it hides is known, not guessed:
-//! those Data Security found its data type under in the records it reaches, one whose name says it
-//! holds it ("customer_email"), and those the client's address is sent under, for an IP Address
-//! rule.
+//! Whether a rule takes away what a saved query reads ([`does_scrub_rule_take_from`]) is asked of the
+//! very pattern ingest runs ([`does_scrub_rule_find`]): the rule reaches the same records (the
+//! signal, services that meet) and the same part of them, and hides what the reference reads there.
+//! Which attributes hold what it hides is known, not guessed: those Data Security found its data
+//! type under in the records it reaches, one whose name says it holds it ("customer_email"), and
+//! those the client's address is sent under, for an IP Address rule.
 //!
 //! Every kind Node's lookup walks is walked ([`crate::telemetry_field_readers`]): monitors,
 //! dashboards, saved views, recording rules and request SLOs. A kind whose records could not be
@@ -35,6 +34,7 @@ use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
+use ou_db_ch::attribute_keys;
 use ou_db_pg::{InteractionProps, PgService};
 use ou_security::log_parsers::client_address_trust::span_address_attributes;
 use ou_telemetry::pipelines::{
@@ -239,7 +239,7 @@ pub fn read_scrub_rule_readers_request(body: &Value) -> Result<ScrubRuleReading,
 }
 
 // ============================================================================
-// What the rule hides (`ScrubRuleFieldReads`)
+// What the rule hides
 // ============================================================================
 
 /// The data type each built-in pattern type finds (`DATA_TYPE_OF_SCRUB_PATTERN_TYPE`).
@@ -457,9 +457,27 @@ fn is_partial_text(text: &str) -> bool {
 ///
 /// An exact filter of such an attribute whose value the pattern does not find is left out: the
 /// rule keeps that value, so the filter still matches what it matched.
+///
+/// The attribute that a reading names is the record's own or, where it has none, its resource's: a
+/// rule that hides either takes from it.
 pub fn does_scrub_rule_take_from(
     compiled: &CompiledScrubRuleReading,
     reference: &FieldReference,
+) -> bool {
+    let takes = |key: Option<&str>| does_scrub_rule_take_under(compiled, reference, key);
+    match reference.key.as_deref() {
+        Some(key) if reference.part == FieldPart::Attributes => {
+            attribute_keys(key).iter().any(|key| takes(Some(key)))
+        }
+        key => takes(key),
+    }
+}
+
+/// [`does_scrub_rule_take_from`] of what stands under `key` in the part that is read.
+fn does_scrub_rule_take_under(
+    compiled: &CompiledScrubRuleReading,
+    reference: &FieldReference,
+    key: Option<&str>,
 ) -> bool {
     if reference.signal != compiled.rule.signal
         || !compiled.parts.contains(&reference.part)
@@ -470,7 +488,6 @@ pub fn does_scrub_rule_take_from(
     {
         return false;
     }
-    let key = reference.key.as_deref();
     if compiled.is_sensitive_keys_rule {
         return key.is_some_and(is_key_hidden_by_sensitive_keys_rule);
     }
@@ -1220,6 +1237,13 @@ mod tests {
         assert!(takes(&named, Some("CUSTOMER")));
         assert!(!takes(&named, Some("customers")));
         assert!(!takes(&named, None));
+        // The resource's too, which a filter of the same name reads where the record has none.
+        assert!(takes(&named, Some("resource.customer.full_name")));
+        let mut of_resource = rule(Signal::Log, "namedKeys");
+        of_resource.attribute_keys = vec!["resource.customer".to_string()];
+        let of_resource = compile_scrub_rule_reading(of_resource, &none);
+        assert!(takes(&of_resource, Some("customer.full_name")));
+        assert!(!takes(&of_resource, Some("customers")));
     }
 
     #[test]

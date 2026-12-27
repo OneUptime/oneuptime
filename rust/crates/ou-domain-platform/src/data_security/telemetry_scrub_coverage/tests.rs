@@ -109,15 +109,16 @@ fn a_metric_rule_that_redacts_or_removes_the_attribute_for_the_service_or_every_
             ));
         }
     }
-    // Its resource's attribute, by its key as the row holds it.
-    assert!(covered_by_metric_rule(
-        &metric_rule(
-            "RedactAttribute",
-            Some("resource.client.ip"),
-            None,
-            json!([])
-        ),
-        &metric_finding("attributes.resource.client.ip", "ip-address"),
+    // Its resource's attribute, by the name it was sent with or by its key as the row holds it,
+    // which names no attribute of the row's own.
+    let address = |key: &str| metric_rule("RedactAttribute", Some(key), None, json!([]));
+    let of_resource = metric_finding("attributes.resource.client.ip", "ip-address");
+    for key in ["client.ip", "resource.client.ip"] {
+        assert!(covered_by_metric_rule(&address(key), &of_resource), "{key}");
+    }
+    assert!(!covered_by_metric_rule(
+        &address("resource.client.ip"),
+        &metric_finding("attributes.client.ip", "ip-address"),
     ));
     // A service's id is compared in lower case.
     assert!(covered_by_metric_rule(
@@ -726,6 +727,20 @@ fn a_named_attributes_rule_hides_the_whole_value_of_an_attribute_it_names() {
             "{location}"
         );
     }
+    // What the resource sent is named as it was sent, or alone, as it is stored.
+    let mut of_resource = named.clone();
+    of_resource.attribute_keys = vec!["resource.customer".to_string()];
+    let location = "attributes.resource.customer.name";
+    for rule in [&named, &of_resource] {
+        assert!(covered(rule, kind::TELEMETRY_LOGS, location, "person-name"));
+    }
+    let own = "attributes.customer.name";
+    assert!(!covered(
+        &of_resource,
+        kind::TELEMETRY_LOGS,
+        own,
+        "person-name"
+    ));
     // A trace rule reads its own fields' attributes: an event's attribute is the last part of
     // its place, and an event's own name is no attribute.
     let mut events = rule(ScrubRuleSignal::Trace, "namedKeys", "events");

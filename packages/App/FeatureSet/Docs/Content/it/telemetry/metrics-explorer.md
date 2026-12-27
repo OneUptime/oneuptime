@@ -185,7 +185,7 @@ Riavviate il collector. Ogni servizio le cui tracce lo attraversano invia allora
 
 ## Che cosa succede alle metriche quando arrivano
 
-**Metriche → Impostazioni → Regole pipeline** modifica le metriche quando arrivano, prima che vengano memorizzate. Le regole vengono eseguite nell'ordine dell'elenco, che cambiate trascinandole; una regola per un servizio viene eseguita prima delle regole per tutti i servizi.
+**Metriche → Impostazioni → Regole pipeline** modifica le metriche quando arrivano, prima che vengano memorizzate. Le regole vengono eseguite nell'ordine dell'elenco, che cambiate trascinandole; una regola per un servizio viene eseguita prima delle regole per tutti i servizi. Indicate un attributo così come viene inviato, anche uno inviato dalla risorsa, come `deployment.environment`. Con `resource.` davanti, come in `resource.deployment.environment`, si intende solo quello della risorsa.
 
 | Tipo di regola | Cosa fa |
 | --- | --- |

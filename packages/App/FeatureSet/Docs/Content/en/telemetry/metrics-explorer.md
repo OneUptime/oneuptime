@@ -185,7 +185,7 @@ Restart the collector. Each service whose traces pass through it then sends `tra
 
 ## What happens to metrics as they arrive
 
-**Metrics → Settings → Pipeline Rules** changes metrics as they arrive, before they are stored. Rules run in the order of the list, which you change by dragging; a rule for one service runs before the rules for every service.
+**Metrics → Settings → Pipeline Rules** changes metrics as they arrive, before they are stored. Rules run in the order of the list, which you change by dragging; a rule for one service runs before the rules for every service. Name an attribute as it is sent, also one that the resource sends, such as `deployment.environment`. With `resource.` in front, as in `resource.deployment.environment`, only the resource's is meant.
 
 | Rule type | What it does |
 | --- | --- |

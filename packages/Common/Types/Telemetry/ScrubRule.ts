@@ -547,10 +547,9 @@ export function scrubRegExpFromRanges(data: {
  * and #10960 for emails and cards, #11025 and #11030 for phone and Social
  * Security numbers) - the code every place a rule runs compiles it with:
  * the log and trace engines (App/FeatureSet/Telemetry/Services/
- * LogScrubRuleService.ts, TraceScrubRuleService.ts), and the lookup of
- * what reads a value a rule would hide (Utils/Telemetry/
- * ScrubRuleFieldReads), so the answer is what ingest does. Each is used
- * through scrubRegExpFromBuiltIn, which gives every use its own lastIndex.
+ * LogScrubRuleService.ts, TraceScrubRuleService.ts), so the answer is what
+ * ingest does. Each is used through scrubRegExpFromBuiltIn, which gives
+ * every use its own lastIndex.
  *
  * IP Address is not here: its matches are what Data Security's own
  * detectors call an IP address (Utils/Telemetry/ScrubIpAddress, #10393).

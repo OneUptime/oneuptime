@@ -51,8 +51,7 @@ import { readSavedViewFilters, SavedViewFilterTuple } from "./SavedViewFilters";
  * the text a filter or a search looks for.
  *
  * A caller asks of each reference whether what it takes away is read there
- * - a scrub rule (ScrubRuleFieldReads), a drop or sample filter (#10436) -
- * so the walk is written once, here, without the database: the server reads
+ * - a scrub rule, a drop or sample filter (#10436) - so the walk is written once, here, without the database: the server reads
  * the records (Server/Utils/Telemetry/TelemetryFieldReaders) and hands each
  * one's stored query to the walker of its kind.
  *
