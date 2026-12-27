@@ -497,8 +497,20 @@ mod tests {
         assert!(parts.datastores.cache.is_none());
         let _wiring = SharedWiring::build(parts);
 
-        let host = uuid::Uuid::new_v4().to_string();
-        write_extras(&server.pool, &HOST, &host, &Vec::new()).await;
+        // Only of a host that has a row is it kept that it was written.
+        let host: uuid::Uuid = sqlx::query_scalar(
+            r#"WITH "acme" AS (
+                   INSERT INTO "Project" (version, name, slug)
+                   VALUES (1, 'Acme', 'acme') RETURNING "_id"
+               )
+               INSERT INTO "Host" (version, "projectId", name, slug, "hostIdentifier")
+               SELECT 1, "_id", 'web-01', 'web-01', 'web-01' FROM "acme"
+               RETURNING "_id""#,
+        )
+        .fetch_one(&server.pool)
+        .await?;
+        let is_written = write_extras(&server.pool, &HOST, &host.to_string(), &Vec::new()).await;
+        assert!(is_written);
         let kept = parts
             .datastores
             .local_cache
