@@ -55,15 +55,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 De sonde voert uitsluitend alleen-lezen opdrachten uit die `/proc`, `df`, `systemctl` en `ps` uitlezen via TCP-poort `22`.
 
 @tab Windows (WinRM)
-Schakel WinRM via HTTPS in op TCP-poort `5986` en maak een apart lokaal account of Active Directory-account aan met alleen-lezen rechten voor WMI en prestatiemeteritems (geen lokaal Administrator-lidmaatschap vereist):
+Schakel WinRM via HTTPS in op TCP-poort `5986` en maak een apart lokaal account of Active Directory-account aan. Voor CPU, geheugen, schijven, netwerk en processen heeft het geen beheerdersrechten nodig:
 
 ```powershell
 winrm quickconfig -transport:https
-Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"
+Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"
 Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"
 ```
 
-Geef het account de rechten **Execute Methods**, **Enable Account** en **Remote Enable** op de WMI-naamruimte `root\cimv2` via `wmimgmt.msc` (of via Groepsbeleid in een domein). Geef de voorkeur aan **WinRM NTLM** (NTLMv2 via HTTPS `5986`) boven **WinRM Basic**.
+Geef het account de rechten **Enable Account** en **Remote Enable** op de WMI-naamruimte `root\cimv2` via `wmimgmt.msc` (of via Groepsbeleid in een domein). Op een domeincontroller zijn de twee groepen groepen van het domein: voeg het account toe met `Add-ADGroupMember`. Geef de voorkeur aan **WinRM NTLM** (NTLMv2 via HTTPS `5986`) boven **WinRM Basic**.
+
+Windows-services vragen meer. Via het netwerk toont Windows ze alleen aan een beheerder van de server, of aan een account dat [het recht heeft gekregen om ze op te sommen en op te vragen](https://learn.microsoft.com/windows/win32/services/service-security-and-access-rights). Een domeinaccount is de beste keuze: via het netwerk houdt Windows de rechten van een lokale beheerder achter zolang `LocalAccountTokenFilterPolicy` niet is ingesteld. Zonder services: zet **Servicestatussen verzamelen** uit onder **Meer velden**, of later op de pagina **Instellingen** van de host.
 
 @tab SNMP
 Configureer `snmpd` op UDP-poort `161` met een alleen-lezen SNMPv3 `authPriv`-gebruiker (SHA-256- of SHA-512-authenticatie en AES-128- of AES-256-versleuteling). Gebruik SNMPv2c-communitystrings alleen op geïsoleerde legacy-netwerken:
@@ -93,11 +95,11 @@ Open **Producten → Infrastructuur → Hosts**, klik op **Host toevoegen** en k
 
 ### Kies een protocol, sonde en profiel
 
-Kies **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** of **Bare-metal BMC (Redfish)**. Vul het IP-adres of de hostnaam in, kies je aangepaste sonde en selecteer het inloggegevensprofiel. Open **Geavanceerd** om de poort, TLS-instelling, het verzamelinterval (1 tot 60 minuten) of proces- en serviceopties aan te passen.
+Kies **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** of **Bare-metal BMC (Redfish)**. Vul het IP-adres of de hostnaam in, kies je aangepaste sonde en selecteer het inloggegevensprofiel. Open **Meer velden** om de poort, TLS-instelling, het verzamelinterval (1 tot 60 minuten) of proces- en serviceopties aan te passen.
 
 ### Test de verbinding en vertrouw de vingerafdruk
 
-Klik op **Verbinding testen**. De sonde maakt verbinding met de host, controleert de authenticatie en meldt het gedetecteerde besturingssysteem, de CPU-kernen, het geheugen en de bestandssystemen.
+Klik op **Verbinding testen**. De sonde maakt verbinding met de host, controleert de authenticatie en meldt het gedetecteerde besturingssysteem, de CPU-kernen, het geheugen en de bestandssystemen. Onder Windows meldt ze ook of het account services of prestatiemeteritems niet mag lezen.
 
 Bij SSH-hosts en zelfondertekende WinRM HTTPS- of Redfish-certificaten stopt de eerste test voordat inloggegevens worden verstuurd (of mislukt de certificaatvalidatie) en wordt de SHA-256-vingerafdruk van de host getoond. Controleer de vingerafdruk op de host en klik op **Deze vingerafdruk vertrouwen en opnieuw testen**.
 
@@ -180,7 +182,7 @@ OneUptime pauzeert het pollen automatisch bij `AuthenticationFailed` om Active D
 :::
 
 :::details Toegang geweigerd bij het lezen van metrics of services
-Controleer of de Linux-gebruiker `/proc` kan lezen en `systemctl list-units` kan uitvoeren, of het Windows-account lid is van `WinRMRemoteWMIUsers__` en `Performance Monitor Users` met alleen-lezen toegang tot `root\cimv2`, of dat de Redfish-gebruiker de rol **ReadOnly** heeft.
+Controleer of de Linux-gebruiker `/proc` kan lezen en `systemctl list-units` kan uitvoeren, of het Windows-account lid is van `Remote Management Users` en `Performance Monitor Users` met alleen-lezen toegang tot `root\cimv2`, of dat de Redfish-gebruiker de rol **ReadOnly** heeft. Wordt alleen een deel geweigerd, zoals Windows-services, dan wordt de rest verzameld en staat op de pagina **Instellingen** van de host wat ontbreekt en waarom.
 :::
 
 :::details Host onbereikbaar of time-out bij verbinding

@@ -55,15 +55,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 프로브는 TCP 포트 `22`를 통해 `/proc`, `df`, `systemctl`, `ps`를 읽는 엄격한 읽기 전용 명령만 실행합니다.
 
 @tab Windows (WinRM)
-TCP 포트 `5986`에서 HTTPS를 통한 WinRM을 활성화하고, 읽기 전용 WMI 및 성능 카운터 권한을 가진 전용 로컬 또는 Active Directory 계정을 만드세요(로컬 관리자 그룹 구성원 자격은 필요하지 않습니다).
+TCP 포트 `5986`에서 HTTPS를 통한 WinRM을 활성화하고, 전용 로컬 또는 Active Directory 계정을 만드세요. CPU, 메모리, 디스크, 네트워크, 프로세스를 읽는 데는 관리자 권한이 필요하지 않습니다.
 
 ```powershell
 winrm quickconfig -transport:https
-Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"
+Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"
 Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"
 ```
 
-`wmimgmt.msc`(또는 도메인 전체의 그룹 정책)를 통해 `root\cimv2` WMI 네임스페이스에 대한 **Execute Methods**, **Enable Account**, **Remote Enable** 권한을 계정에 부여하세요. **WinRM Basic** 보다 **WinRM NTLM**(HTTPS `5986`을 통한 NTLMv2)을 권장합니다.
+`wmimgmt.msc`(또는 도메인 전체의 그룹 정책)를 통해 `root\cimv2` WMI 네임스페이스에 대한 **Enable Account** 및 **Remote Enable** 권한을 계정에 부여하세요. 도메인 컨트롤러에서는 두 그룹이 도메인의 그룹이므로 `Add-ADGroupMember`로 계정을 추가하세요. **WinRM Basic** 보다 **WinRM NTLM**(HTTPS `5986`을 통한 NTLMv2)을 권장합니다.
+
+Windows 서비스에는 더 많은 권한이 필요합니다. 네트워크를 통해서는 Windows가 서버의 관리자 또는 [서비스를 나열하고 조회할 권한](https://learn.microsoft.com/windows/win32/services/service-security-and-access-rights)을 받은 계정에만 서비스를 나열합니다. 도메인 계정을 쓰는 것이 가장 좋습니다. `LocalAccountTokenFilterPolicy`가 설정되어 있지 않으면 Windows는 네트워크를 통한 로컬 관리자의 권한을 제한합니다. 서비스 없이 사용하려면 **추가 필드** 아래의 **서비스 상태 수집** 을 끄거나, 나중에 호스트의 **설정** 페이지에서 끄세요.
 
 @tab SNMP
 UDP 포트 `161`에서 `snmpd`를 구성하고 읽기 전용 SNMPv3 `authPriv` 사용자(SHA-256 또는 SHA-512 인증 및 AES-128 또는 AES-256 암호화)를 설정하세요. SNMPv2c 커뮤니티 문자열은 격리된 레거시 네트워크에서만 사용하세요.
@@ -93,11 +95,11 @@ TCP 포트 `443`으로 연결할 수 있는 서버의 BMC 웹 인터페이스(De
 
 ### 프로토콜, 프로브 및 프로필 선택
 
-**Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP**, 또는 **베어메탈 BMC (Redfish)** 중에서 선택합니다. 호스트의 IP 주소나 호스트 이름을 입력하고, 사용자 지정 프로브와 자격 증명 프로필을 고릅니다. 포트, TLS 설정, 수집 간격(1~60분) 또는 프로세스 및 서비스 옵션을 바꾸려면 **고급** 을 엽니다.
+**Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP**, 또는 **베어메탈 BMC (Redfish)** 중에서 선택합니다. 호스트의 IP 주소나 호스트 이름을 입력하고, 사용자 지정 프로브와 자격 증명 프로필을 고릅니다. 포트, TLS 설정, 수집 간격(1~60분) 또는 프로세스 및 서비스 옵션을 바꾸려면 **추가 필드** 을 엽니다.
 
 ### 연결 테스트 및 지문 신뢰
 
-**연결 테스트** 를 클릭합니다. 프로브가 호스트에 연결해 인증을 검증하고 감지된 OS, CPU 코어 수, 메모리, 파일 시스템을 보고합니다.
+**연결 테스트** 를 클릭합니다. 프로브가 호스트에 연결해 인증을 검증하고 감지된 OS, CPU 코어 수, 메모리, 파일 시스템을 보고합니다. Windows에서는 계정이 서비스나 성능 카운터를 읽을 수 없는 경우에도 알려 줍니다.
 
 SSH 호스트와 자체 서명된 WinRM HTTPS 또는 Redfish 인증서의 경우 첫 테스트는 자격 증명을 보내기 전에 중지되거나(또는 인증서 검증에 실패하고) 호스트의 SHA-256 지문을 표시합니다. 대상 호스트에서 지문을 확인한 뒤 **이 지문 신뢰 및 다시 테스트** 를 클릭합니다.
 
@@ -180,7 +182,7 @@ OneUptime은 Active Directory 계정 잠금과 `fail2ban` 차단을 방지하기
 :::
 
 :::details 메트릭 또는 서비스 읽기 권한 거부됨
-Linux 사용자가 `/proc`을 읽고 `systemctl list-units`를 실행할 수 있는지, Windows 계정이 `WinRMRemoteWMIUsers__` 및 `Performance Monitor Users` 그룹에 속하며 `root\cimv2`에 대한 읽기 전용 권한이 있는지, 또는 Redfish 사용자에게 **ReadOnly** 역할이 있는지 확인하세요.
+Linux 사용자가 `/proc`을 읽고 `systemctl list-units`를 실행할 수 있는지, Windows 계정이 `Remote Management Users` 및 `Performance Monitor Users` 그룹에 속하며 `root\cimv2`에 대한 읽기 전용 권한이 있는지, 또는 Redfish 사용자에게 **ReadOnly** 역할이 있는지 확인하세요. Windows 서비스처럼 일부만 거부되면 나머지는 수집되며, 호스트의 **설정** 페이지에 무엇이 왜 빠졌는지 표시됩니다.
 :::
 
 :::details 호스트에 연결할 수 없거나 연결 시간 초과

@@ -1,6 +1,10 @@
 import AppLink from "../AppLink/AppLink";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import HostCollectionOptionSwitches, {
+  hasHostCollectionOptionSwitches,
+} from "./HostCollectionOptionSwitches";
+import HostCollectionWarningsList from "./HostCollectionWarningsList";
 import Host from "Common/Models/DatabaseModels/Host";
 import HostCredentialProfile from "Common/Models/DatabaseModels/HostCredentialProfile";
 import Probe from "Common/Models/DatabaseModels/Probe";
@@ -17,7 +21,10 @@ import HostCollectionProtocol, {
   HostCollectionProtocolUtil,
 } from "Common/Types/HostCollection/HostCollectionProtocol";
 import HostCollectionStatus from "Common/Types/HostCollection/HostCollectionStatus";
-import { HostPresentedIdentity } from "Common/Types/HostCollection/HostProbeCollection";
+import {
+  HostCollectionOptions,
+  HostPresentedIdentity,
+} from "Common/Types/HostCollection/HostProbeCollection";
 import { RETRY_PROBE_COLLECTION_ROUTE } from "Common/Types/HostCollector/HostCollectorRoutes";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
@@ -39,11 +46,16 @@ import {
   readPickedDropdownValue,
 } from "Common/UI/Components/Dropdown/DropdownChoices";
 import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
+import Icon from "Common/UI/Components/Icon/Icon";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate, {
+  ModelAction,
+  PermissionGateResult,
+} from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -161,6 +173,10 @@ const HostProbeCollectionCard: FunctionComponent<
   const [isBusy, setIsBusy] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   const [successMsg, setSuccessMsg] = useState<string>("");
+  // The switches as they were just set, until they are saved.
+  const [pickedOptions, setPickedOptions] =
+    useState<HostCollectionOptions | null>(null);
+  const [areOptionsSaved, setAreOptionsSaved] = useState<boolean>(false);
 
   // Switch Collector -> Probe state
   const [probes, setProbes] = useState<Array<Probe>>([]);
@@ -188,6 +204,8 @@ const HostProbeCollectionCard: FunctionComponent<
           collectionPort: true,
           collectionUseTls: true,
           collectionIntervalInMinutes: true,
+          collectionOptions: true,
+          collectionSummary: true,
           collectionStatus: true,
           collectionErrorCode: true,
           collectionErrorMessage: true,
@@ -286,6 +304,29 @@ const HostProbeCollectionCard: FunctionComponent<
       setError(API.getFriendlyMessage(err));
     } finally {
       setIsBusy(false);
+    }
+  };
+
+  const saveOptions: (options: HostCollectionOptions) => Promise<void> = async (
+    options: HostCollectionOptions,
+  ): Promise<void> => {
+    setError("");
+    setSuccessMsg("");
+    setAreOptionsSaved(false);
+    setPickedOptions(options);
+
+    try {
+      await ModelAPI.updateById<Host>({
+        modelType: Host,
+        id: props.hostId,
+        data: { collectionOptions: options as JSONObject },
+      });
+      await loadHost();
+      setAreOptionsSaved(true);
+    } catch (err) {
+      setError(API.getFriendlyMessage(err));
+    } finally {
+      setPickedOptions(null);
     }
   };
 
@@ -556,6 +597,12 @@ const HostProbeCollectionCard: FunctionComponent<
     ) && presentedIdentity?.fingerprint256,
   );
   const pollIntervalMinutes: number = host.collectionIntervalInMinutes || 1;
+  const options: HostCollectionOptions =
+    pickedOptions || host.collectionOptions || {};
+  const editGate: PermissionGateResult = PermissionGate.check(
+    new Host(),
+    ModelAction.Update,
+  );
 
   return (
     <div className="mb-6" data-testid="host-probe-collection-card">
@@ -714,6 +761,37 @@ const HostProbeCollectionCard: FunctionComponent<
                   />
                 </div>
               )}
+            </div>
+          )}
+
+          {!host.collectionErrorMessage && (
+            <HostCollectionWarningsList
+              title="Left out of the last collection:"
+              summary={host.collectionSummary}
+              options={options}
+            />
+          )}
+
+          {hasHostCollectionOptionSwitches(host.collectionProtocol) && (
+            <div className="border-t border-gray-200 pt-4">
+              <HostCollectionOptionSwitches
+                protocol={host.collectionProtocol}
+                options={options}
+                isDisabled={Boolean(pickedOptions) || !editGate.isAllowed}
+                disabledReason={editGate.disabledReason}
+                onChange={(next: HostCollectionOptions): void => {
+                  saveOptions(next).catch(() => {});
+                }}
+              />
+              {/* Always there, so that a screen reader hears "Saved". */}
+              <div role="status" className="mt-2 pl-14 text-sm">
+                {areOptionsSaved && (
+                  <span className="inline-flex items-center gap-1 text-emerald-700">
+                    <Icon icon={IconProp.Check} className="h-4 w-4" />
+                    {translator.translateText("Saved")}
+                  </span>
+                )}
+              </div>
             </div>
           )}
         </div>

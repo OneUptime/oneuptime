@@ -55,15 +55,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 A sonda executa exclusivamente comandos somente leitura que leem `/proc`, `df`, `systemctl` e `ps` na porta TCP `22`.
 
 @tab Windows (WinRM)
-Habilite o WinRM por HTTPS na porta TCP `5986` e crie uma conta local ou do Active Directory dedicada com permissões somente leitura de WMI e de contadores de desempenho (não é necessário pertencer ao grupo local Administrators):
+Habilite o WinRM por HTTPS na porta TCP `5986` e crie uma conta local ou do Active Directory dedicada. Para CPU, memória, discos, rede e processos, ela não precisa de direitos de administrador:
 
 ```powershell
 winrm quickconfig -transport:https
-Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"
+Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"
 Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"
 ```
 
-Conceda à conta as permissões **Execute Methods**, **Enable Account** e **Remote Enable** no namespace WMI `root\cimv2` via `wmimgmt.msc` (ou via Diretiva de Grupo em um domínio). Prefira **WinRM NTLM** (NTLMv2 por HTTPS `5986`) em vez de **WinRM Basic**.
+Conceda à conta as permissões **Enable Account** e **Remote Enable** no namespace WMI `root\cimv2` via `wmimgmt.msc` (ou via Diretiva de Grupo em um domínio). Em um controlador de domínio, os dois grupos são grupos do domínio: adicione a conta com `Add-ADGroupMember`. Prefira **WinRM NTLM** (NTLMv2 por HTTPS `5986`) em vez de **WinRM Basic**.
+
+Os serviços do Windows precisam de mais. Pela rede, o Windows só os lista para um administrador do servidor, ou para uma conta que recebeu [o direito de listá-los e consultá-los](https://learn.microsoft.com/windows/win32/services/service-security-and-access-rights). O melhor é uma conta de domínio: pela rede, o Windows retém os direitos de um administrador local enquanto `LocalAccountTokenFilterPolicy` não estiver definido. Para ficar sem os serviços, desative **Coletar estados de serviços** em **Mais campos**, ou depois na página **Configurações** do host.
 
 @tab SNMP
 Configure o `snmpd` na porta UDP `161` com um usuário SNMPv3 `authPriv` somente leitura (autenticação SHA-256 ou SHA-512 e privacidade AES-128 ou AES-256). Use strings de comunidade SNMPv2c apenas em redes legadas isoladas:
@@ -93,11 +95,11 @@ Abra **Produtos → Infraestrutura → Hosts**, clique em **Adicionar host** e s
 
 ### Escolha protocolo, sonda e perfil
 
-Escolha **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** ou **BMC bare-metal (Redfish)**. Informe o endereço IP ou o nome do host, escolha sua sonda personalizada e selecione o perfil de credenciais. Abra **Avançado** para alterar a porta, a configuração TLS, o intervalo de coleta (de 1 a 60 minutos) ou as opções de processos e serviços.
+Escolha **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** ou **BMC bare-metal (Redfish)**. Informe o endereço IP ou o nome do host, escolha sua sonda personalizada e selecione o perfil de credenciais. Abra **Mais campos** para alterar a porta, a configuração TLS, o intervalo de coleta (de 1 a 60 minutos) ou as opções de processos e serviços.
 
 ### Teste a conexão e confie na impressão digital
 
-Clique em **Testar conexão**. A sonda se conecta ao host, verifica a autenticação e informa o sistema operacional detectado, os núcleos de CPU, a memória e os sistemas de arquivos.
+Clique em **Testar conexão**. A sonda se conecta ao host, verifica a autenticação e informa o sistema operacional detectado, os núcleos de CPU, a memória e os sistemas de arquivos. No Windows, ela também avisa quando a conta não pode ler os serviços ou os contadores de desempenho.
 
 Para hosts SSH e certificados autoassinados de WinRM HTTPS ou Redfish, o primeiro teste para antes de enviar credenciais (ou falha na validação do certificado) e exibe a impressão digital SHA-256 do host. Verifique a impressão digital no host e clique em **Confiar nesta impressão digital e testar novamente**.
 
@@ -180,7 +182,7 @@ O OneUptime pausa a consulta automaticamente em caso de `AuthenticationFailed` p
 :::
 
 :::details Permissão negada ao ler métricas ou serviços
-Verifique se o usuário Linux pode ler `/proc` e executar `systemctl list-units`, se a conta do Windows pertence aos grupos `WinRMRemoteWMIUsers__` e `Performance Monitor Users` com acesso somente leitura a `root\cimv2`, ou se o usuário Redfish tem a função **ReadOnly**.
+Verifique se o usuário Linux pode ler `/proc` e executar `systemctl list-units`, se a conta do Windows pertence aos grupos `Remote Management Users` e `Performance Monitor Users` com acesso somente leitura a `root\cimv2`, ou se o usuário Redfish tem a função **ReadOnly**. Quando só uma parte é recusada, como os serviços do Windows, o resto é coletado, e a página **Configurações** do host mostra o que ficou de fora e por quê.
 :::
 
 :::details Host inacessível ou tempo limite de conexão esgotado

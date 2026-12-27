@@ -10,6 +10,7 @@ pub mod snmp;
 pub mod ssh;
 pub mod tls;
 pub mod types;
+mod unread;
 pub mod winrm;
 
 #[cfg(test)]

@@ -55,15 +55,17 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 Die Sonde führt ausschließlich schreibgeschützte Befehle aus, die `/proc`, `df`, `systemctl` und `ps` über TCP-Port `22` lesen.
 
 @tab Windows (WinRM)
-Aktivieren Sie WinRM über HTTPS auf TCP-Port `5986` und erstellen Sie ein dediziertes lokales oder Active-Directory-Konto mit schreibgeschützten WMI- und Leistungsindikator-Berechtigungen (keine Mitgliedschaft in der lokalen Gruppe Administratoren erforderlich):
+Aktivieren Sie WinRM über HTTPS auf TCP-Port `5986` und erstellen Sie ein dediziertes lokales oder Active-Directory-Konto. Für CPU, Arbeitsspeicher, Datenträger, Netzwerk und Prozesse braucht es keine Administratorrechte:
 
 ```powershell
 winrm quickconfig -transport:https
-Add-LocalGroupMember -Group "WinRMRemoteWMIUsers__" -Member "oneuptime"
+Add-LocalGroupMember -Group "Remote Management Users" -Member "oneuptime"
 Add-LocalGroupMember -Group "Performance Monitor Users" -Member "oneuptime"
 ```
 
-Gewähren Sie dem Konto über `wmimgmt.msc` (oder per Gruppenrichtlinie in einer Domäne) die Rechte **Execute Methods**, **Enable Account** und **Remote Enable** für den WMI-Namespace `root\cimv2`. Bevorzugen Sie **WinRM NTLM** (NTLMv2 über HTTPS `5986`) gegenüber **WinRM Basic**.
+Gewähren Sie dem Konto über `wmimgmt.msc` (oder per Gruppenrichtlinie in einer Domäne) die Rechte **Enable Account** und **Remote Enable** für den WMI-Namespace `root\cimv2`. Auf einem Domänencontroller sind die beiden Gruppen Gruppen der Domäne: Fügen Sie das Konto dort mit `Add-ADGroupMember` hinzu. Bevorzugen Sie **WinRM NTLM** (NTLMv2 über HTTPS `5986`) gegenüber **WinRM Basic**.
+
+Windows-Dienste brauchen mehr. Über das Netzwerk listet Windows sie nur einem Administrator des Servers auf oder einem Konto, das [das Recht hat, sie aufzulisten und abzufragen](https://learn.microsoft.com/windows/win32/services/service-security-and-access-rights). Am besten nehmen Sie ein Domänenkonto: Über das Netzwerk hält Windows die Rechte eines lokalen Administrators zurück, solange `LocalAccountTokenFilterPolicy` nicht gesetzt ist. Wenn Sie auf Dienste verzichten, schalten Sie **Dienststatus erfassen** unter **Weitere Felder** aus, oder später auf der Seite **Einstellungen** des Hosts.
 
 @tab SNMP
 Konfigurieren Sie `snmpd` auf UDP-Port `161` mit einem schreibgeschützten SNMPv3-`authPriv`-Benutzer (SHA-256- oder SHA-512-Authentifizierung sowie AES-128- oder AES-256-Verschlüsselung). Verwenden Sie SNMPv2c-Community-Strings nur in isolierten Altsystem-Netzwerken:
@@ -93,11 +95,11 @@ Die Sonde ruft ausschließlich HTTP-`GET`-Endpunkte unter `/redfish/v1/` auf und
 
 ### Protokoll, Sonde und Profil wählen
 
-Wählen Sie **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** oder **Bare-Metal BMC (Redfish)**. Geben Sie die IP-Adresse oder den Hostnamen des Hosts ein, wählen Sie Ihre benutzerdefinierte Sonde und das Zugangsdatenprofil. Öffnen Sie **Erweitert**, um Port, TLS-Einstellung, Erfassungsintervall (1 bis 60 Minuten) oder Prozess- und Dienstoptionen anzupassen.
+Wählen Sie **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** oder **Bare-Metal BMC (Redfish)**. Geben Sie die IP-Adresse oder den Hostnamen des Hosts ein, wählen Sie Ihre benutzerdefinierte Sonde und das Zugangsdatenprofil. Öffnen Sie **Weitere Felder**, um Port, TLS-Einstellung, Erfassungsintervall (1 bis 60 Minuten) oder Prozess- und Dienstoptionen anzupassen.
 
 ### Verbindung testen und Fingerabdruck vertrauen
 
-Klicken Sie auf **Verbindung testen**. Die Sonde verbindet sich mit dem Host, prüft die Authentifizierung und meldet das erkannte Betriebssystem, CPU-Kerne, Arbeitsspeicher und Dateisysteme.
+Klicken Sie auf **Verbindung testen**. Die Sonde verbindet sich mit dem Host, prüft die Authentifizierung und meldet das erkannte Betriebssystem, CPU-Kerne, Arbeitsspeicher und Dateisysteme. Unter Windows sagt sie auch, wenn das Konto Dienste oder Leistungsindikatoren nicht lesen darf.
 
 Bei SSH-Hosts sowie selbstsignierten WinRM-HTTPS- oder Redfish-Zertifikaten stoppt der erste Test vor dem Senden der Zugangsdaten (oder die Zertifikatsprüfung schlägt fehl) und zeigt den SHA-256-Fingerabdruck des Hosts an. Vergleichen Sie den Fingerabdruck mit dem Host und klicken Sie auf **Diesem Fingerabdruck vertrauen und erneut testen**.
 
@@ -180,7 +182,7 @@ OneUptime pausiert Abfragen bei `AuthenticationFailed` automatisch, um Active-Di
 :::
 
 :::details Zugriff verweigert beim Lesen von Metriken oder Diensten
-Prüfen Sie, ob der Linux-Benutzer `/proc` lesen und `systemctl list-units` ausführen kann, ob das Windows-Konto den Gruppen `WinRMRemoteWMIUsers__` und `Performance Monitor Users` mit schreibgeschütztem Zugriff auf `root\cimv2` angehört oder ob der Redfish-Benutzer die Rolle **ReadOnly** besitzt.
+Prüfen Sie, ob der Linux-Benutzer `/proc` lesen und `systemctl list-units` ausführen kann, ob das Windows-Konto den Gruppen `Remote Management Users` und `Performance Monitor Users` mit schreibgeschütztem Zugriff auf `root\cimv2` angehört oder ob der Redfish-Benutzer die Rolle **ReadOnly** besitzt. Wird nur ein Teil verweigert, etwa Windows-Dienste, wird der Rest erfasst, und die Seite **Einstellungen** des Hosts listet auf, was fehlt und warum.
 :::
 
 :::details Host nicht erreichbar oder Verbindungs-Timeout
