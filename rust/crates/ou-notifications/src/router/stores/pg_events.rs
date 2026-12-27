@@ -20,6 +20,70 @@ use crate::user_notification_rule_defaults::VerifiedNotificationMethod;
 
 use super::*;
 
+fn row_id(row: &sqlx::postgres::PgRow, table: &'static str) -> Result<Uuid, DbError> {
+    row.try_get("_id")
+        .map_err(|e| DbError::Database(format!("Failed reading {table}._id: {e}")))
+}
+
+fn row_col_err(
+    table: &'static str,
+    id: Uuid,
+    col: &'static str,
+) -> impl FnOnce(sqlx::Error) -> DbError {
+    move |e| DbError::Database(format!("Failed reading {table}.{col} (id {id}): {e}"))
+}
+
+fn email_log_from_row(
+    log: &sqlx::postgres::PgRow,
+    from: &[&str],
+    next: &str,
+) -> Result<(Uuid, Option<String>, ReportedEmail), DbError> {
+    let id = row_id(log, "EmailLog")?;
+    let status: Option<String> = log
+        .try_get("status")
+        .map_err(row_col_err("EmailLog", id, "status"))?;
+    let status_str = status.as_deref().unwrap_or_default();
+    let has_moved = from.contains(&status_str);
+    let before: Option<String> = if has_moved {
+        log.try_get("statusMessage")
+            .map_err(row_col_err("EmailLog", id, "statusMessage"))?
+    } else {
+        None
+    };
+    let to: Option<String> = log
+        .try_get("toEmail")
+        .map_err(row_col_err("EmailLog", id, "toEmail"))?;
+    let project: Option<Uuid> =
+        log.try_get("projectId")
+            .map_err(row_col_err("EmailLog", id, "projectId"))?;
+    let page: Option<Uuid> = log.try_get("userOnCallLogTimelineId").map_err(row_col_err(
+        "EmailLog",
+        id,
+        "userOnCallLogTimelineId",
+    ))?;
+    let smtp_config_id: Option<Uuid> = log.try_get("projectSmtpConfigId").map_err(row_col_err(
+        "EmailLog",
+        id,
+        "projectSmtpConfigId",
+    ))?;
+    let written_at: DateTime<Utc> =
+        log.try_get("createdAt")
+            .map_err(row_col_err("EmailLog", id, "createdAt"))?;
+    Ok((
+        id,
+        before,
+        ReportedEmail {
+            has_moved,
+            says_so: has_moved || status_str == next,
+            to,
+            project,
+            page,
+            is_of_the_server: smtp_config_id.is_none(),
+            written_at,
+        },
+    ))
+}
+
 impl PgNotificationDataStore {
     pub(super) async fn claim_telegram_verification_code_impl(
         &self,
@@ -46,10 +110,14 @@ impl PgNotificationDataStore {
         let Some(row) = pending else {
             return Ok(TelegramVerificationOutcome::Invalid);
         };
-        let id: Uuid = row.get("_id");
-        let (Some(project_id), Some(user_id)): (Option<Uuid>, Option<Uuid>) =
-            (row.get("projectId"), row.get("userId"))
-        else {
+        let id = row_id(&row, "UserTelegram")?;
+        let project_id: Option<Uuid> =
+            row.try_get("projectId")
+                .map_err(row_col_err("UserTelegram", id, "projectId"))?;
+        let user_id: Option<Uuid> =
+            row.try_get("userId")
+                .map_err(row_col_err("UserTelegram", id, "userId"))?;
+        let (Some(project_id), Some(user_id)) = (project_id, user_id) else {
             return Ok(TelegramVerificationOutcome::Invalid);
         };
         if !self
@@ -103,10 +171,19 @@ impl PgNotificationDataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(db)?;
-        let is_bound = claimed.is_some_and(|row| {
-            row.get::<Option<bool>, _>("isVerified") == Some(true)
-                && row.get::<Option<String>, _>("telegramChatId").as_deref() == Some(chat_id)
-        });
+        let is_bound =
+            match claimed {
+                Some(row) => {
+                    let is_verified: Option<bool> = row
+                        .try_get("isVerified")
+                        .map_err(row_col_err("UserTelegram", id, "isVerified"))?;
+                    let bound_chat_id: Option<String> = row
+                        .try_get("telegramChatId")
+                        .map_err(row_col_err("UserTelegram", id, "telegramChatId"))?;
+                    is_verified == Some(true) && bound_chat_id.as_deref() == Some(chat_id)
+                }
+                None => false,
+            };
         if !is_bound {
             return Ok(TelegramVerificationOutcome::AlreadyClaimed);
         }
@@ -174,31 +251,21 @@ impl PgNotificationDataStore {
         .map_err(db)?;
         let mut emails = Vec::with_capacity(logs.len());
         for log in &logs {
-            let status = log.get::<Option<&str>, _>("status").unwrap_or_default();
-            let has_moved = from.contains(&status);
-            if has_moved {
-                let before: Option<&str> = log.get("statusMessage");
+            let (id, before, reported) = email_log_from_row(log, from, next)?;
+            if reported.has_moved {
                 sqlx::query(
                     r#"UPDATE "EmailLog"
                        SET "status" = $2, "statusMessage" = $3, "updatedAt" = NOW()
                        WHERE "_id" = $1"#,
                 )
-                .bind(log.get::<Uuid, _>("_id"))
+                .bind(id)
                 .bind(next)
-                .bind(event.log_message(before.unwrap_or_default()))
+                .bind(event.log_message(before.as_deref().unwrap_or_default()))
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
             }
-            emails.push(ReportedEmail {
-                has_moved,
-                says_so: has_moved || status == next,
-                to: log.get("toEmail"),
-                project: log.get("projectId"),
-                page: log.get("userOnCallLogTimelineId"),
-                is_of_the_server: log.get::<Option<Uuid>, _>("projectSmtpConfigId").is_none(),
-                written_at: log.get("createdAt"),
-            });
+            emails.push(reported);
         }
         tx.commit().await.map_err(db)?;
         Ok(emails)
@@ -289,4 +356,134 @@ struct ReportedEmail {
     /// Whether it went out through the server's own mail service.
     is_of_the_server: bool,
     written_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod row_get_tests {
+    use std::sync::Arc;
+
+    use chrono::{DateTime, Duration, Utc};
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_delivery_ledger::DeliveryProvider;
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn verification_token(issued_at: DateTime<Utc>) -> String {
+        const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        let mut n = u64::try_from(issued_at.timestamp()).unwrap_or(0);
+        let mut ts = [b'0'; 8];
+        for slot in ts.iter_mut().rev() {
+            *slot = DIGITS[(n % 36) as usize];
+            n /= 36;
+        }
+        format!(
+            "{}_{}",
+            std::str::from_utf8(&ts).unwrap_or("00000000"),
+            "A".repeat(43)
+        )
+    }
+
+    #[tokio::test]
+    async fn pg_events_readers_handle_nullable_columns_and_return_errors_without_panicking(
+    ) -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let store = PgNotificationDataStore::new(pool.clone(), service);
+
+        let project_id = Uuid::new_v4();
+        let telegram_id = Uuid::new_v4();
+        let email_log_id = Uuid::new_v4();
+        let token = verification_token(Utc::now() - Duration::seconds(5));
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Null Events Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("ne-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // UserTelegram with NULL userId and NULL telegramChatId does not panic.
+        sqlx::query(
+            r#"INSERT INTO "UserTelegram" (
+                   "_id", "version", "projectId", "userId", "telegramChatId",
+                   "isVerified", "verificationCode"
+               ) VALUES ($1, 1, $2, NULL, NULL, FALSE, $3)"#,
+        )
+        .bind(telegram_id)
+        .bind(project_id)
+        .bind(&token)
+        .execute(&pool)
+        .await?;
+
+        let outcome = store
+            .claim_telegram_verification_code_impl(&token, "chat-null-test", 15)
+            .await?;
+        assert!(matches!(outcome, TelegramVerificationOutcome::Invalid));
+
+        // EmailLog with every nullable column NULL does not panic and moves cleanly.
+        let message_id = format!("<null-events-{}@example.test>", email_log_id.simple());
+        sqlx::query(
+            r#"INSERT INTO "EmailLog" (
+                   "_id", "version", "projectId", "subject", "status",
+                   "toEmail", "statusMessage", "projectSmtpConfigId",
+                   "userOnCallLogTimelineId", "providerMessageId"
+               ) VALUES ($1, 1, $2, 'Subj', 'Success', NULL, NULL, NULL, NULL, $3)"#,
+        )
+        .bind(email_log_id)
+        .bind(project_id)
+        .bind(&message_id)
+        .execute(&pool)
+        .await?;
+
+        let event = EmailEvent {
+            service: DeliveryProvider::SendGrid,
+            kind: EmailDeliveryEventKind::Delivered,
+            message_ids: vec![message_id],
+            recipient: None,
+            answer: None,
+            code: None,
+            reply_code: None,
+            at: Some(Utc::now()),
+        };
+        let moved = store.move_email_logs(&event).await?;
+        assert_eq!(moved.len(), 1);
+        assert!(moved[0].has_moved);
+        assert!(moved[0].to.is_none());
+        assert!(moved[0].page.is_none());
+        assert!(moved[0].is_of_the_server);
+
+        // Missing or mismatched columns return structured DbError naming table and column.
+        let missing_id_row = sqlx::query(r#"SELECT 1 AS "wrong""#)
+            .fetch_one(&pool)
+            .await?;
+        let missing_err = email_log_from_row(&missing_id_row, &["Success"], "Delivered")
+            .err()
+            .ok_or("expected missing _id error")?;
+        assert!(
+            missing_err.to_string().contains("EmailLog._id"),
+            "{missing_err}"
+        );
+
+        let wrong_type_row = sqlx::query(r#"SELECT $1::uuid AS "_id", 123::int AS "status""#)
+            .bind(email_log_id)
+            .fetch_one(&pool)
+            .await?;
+        let wrong_err = email_log_from_row(&wrong_type_row, &["Success"], "Delivered")
+            .err()
+            .ok_or("expected wrong status type error")?;
+        let wrong_msg = wrong_err.to_string();
+        assert!(
+            wrong_msg.contains("EmailLog.status") && wrong_msg.contains(&email_log_id.to_string()),
+            "{wrong_msg}"
+        );
+
+        Ok(())
+    }
 }
