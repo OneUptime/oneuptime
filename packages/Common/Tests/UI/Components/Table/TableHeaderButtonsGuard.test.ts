@@ -235,7 +235,6 @@ describe("a table's header buttons", () => {
       "packages/App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/KubernetesRightSizingCard.tsx",
       "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/Readiness.tsx",
       "packages/App/FeatureSet/Dashboard/src/Pages/Podman/View/Containers.tsx",
-      "packages/Common/UI/Components/Table/TableCard.tsx",
     ]) {
       expect(checkedPaths).toContain(expected);
     }

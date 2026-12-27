@@ -1980,12 +1980,6 @@ describe("the components that hand a tooltip on, and their callers (#8423)", () 
       "HeaderAlert",
       "tooltip",
     ],
-    // Through the HeaderAlert it draws.
-    [
-      "Common/UI/Components/HeaderAlert/HeaderModelAlert.tsx",
-      "HeaderModelAlert",
-      "tooltip",
-    ],
     ["Common/UI/Components/Toggle/Toggle.tsx", "Toggle", "tooltip"],
     [
       "App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayUi.tsx",

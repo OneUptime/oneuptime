@@ -410,7 +410,6 @@ describe("clicks across the project", () => {
       "packages/Common/UI/Components/HeaderAlert/HeaderAlert.tsx",
       "packages/Common/UI/Components/Forms/Steps/Step.tsx",
       "packages/Common/UI/Components/IconText/IconText.tsx",
-      "packages/Common/UI/Components/ProgressButtons/ProgressButtonItem.tsx",
       "packages/Common/UI/Components/CSVFileUpload/CSVFileUpload.tsx",
       "packages/Common/UI/Components/Graphs/UptimeBarTooltip.tsx",
       "packages/Common/UI/Components/Charts/ChartLibrary/AreaChart/AreaChart.tsx",

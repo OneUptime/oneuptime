@@ -2,7 +2,7 @@ import readHelpDocument, {
   findHelpHeadings,
   getHelpHeadingText,
   HelpDocument,
-} from "./HelpDocument";
+} from "../../UI/Components/Help/HelpDocument";
 
 /*
  * WHAT A HELP DOCUMENT HAS TO BE (#8889, Docs/ux/README.md#help-dialogs).
