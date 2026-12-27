@@ -17,7 +17,6 @@
 
 use crate::state_changes::in_background;
 use crate::{js, DashboardUrl};
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::heap_future::boxed;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
@@ -28,7 +27,6 @@ use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
-use std::fmt;
 use uuid::Uuid;
 
 /// `Blue500`: a feed item's colour when its writer names none.
@@ -349,34 +347,6 @@ impl RecordPage {
             name.unwrap_or_default(),
             &link,
         ))
-    }
-}
-
-/// How a feed names the records of one kind: as a Markdown link to the record's page
-/// (`get<Record>MarkdownLink`). A [`RecordPage`] names a kind whose records all link alike; a
-/// kind whose label or page depends on the record names its records its own way.
-#[async_trait]
-pub trait RecordLink: fmt::Debug + Send + Sync {
-    /// The record `record_id` of `project_id`, as a Markdown link to its page.
-    async fn markdown_link(
-        &self,
-        service: &PgService,
-        dashboard_url: &DashboardUrl,
-        project_id: &str,
-        record_id: &str,
-    ) -> Result<MarkdownText, DbError>;
-}
-
-#[async_trait]
-impl RecordLink for RecordPage {
-    async fn markdown_link(
-        &self,
-        service: &PgService,
-        dashboard_url: &DashboardUrl,
-        project_id: &str,
-        record_id: &str,
-    ) -> Result<MarkdownText, DbError> {
-        RecordPage::markdown_link(self, service, dashboard_url, project_id, record_id).await
     }
 }
 

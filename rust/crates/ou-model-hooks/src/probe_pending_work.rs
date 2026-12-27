@@ -330,11 +330,6 @@ pub fn with_feature_pending_at(hint: Option<&str>, feature: &str, marked_at_ms: 
     serde_json::to_value(state).unwrap_or_else(|_| json!({ "flags": { feature: true } }))
 }
 
-/// `hint` (the stored JSON, if any) with `feature` marked pending now.
-pub fn with_feature_pending(hint: Option<&str>, feature: &str) -> Value {
-    with_feature_pending_at(hint, feature, Utc::now().timestamp_millis())
-}
-
 /// Marks `feature` pending for `probe_id` as of now. Never fails: a probe not told finds
 /// the work at its fallback poll, so a cache that cannot be reached is only logged.
 pub async fn mark_pending(cache: &dyn CacheBackend, probe_id: &str, feature: &str) {
@@ -463,6 +458,11 @@ pub async fn record_poll_outcome(
 mod tests {
     use super::*;
     use ou_cache::LocalCacheBackend;
+
+    /// `hint` (the stored JSON, if any) with `feature` marked pending now.
+    fn with_feature_pending(hint: Option<&str>, feature: &str) -> Value {
+        with_feature_pending_at(hint, feature, Utc::now().timestamp_millis())
+    }
 
     #[test]
     fn a_feature_marked_pending_keeps_the_others_drops_its_due_time_and_sets_mark_margin() {

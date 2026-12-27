@@ -19,18 +19,6 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-/// All tables registered with activation milestone hooks.
-pub const ACTIVATION_MILESTONE_HOOK_TABLES: &[&str] = &[
-    "Monitor",
-    "StatusPageResource",
-    "StatusPageSubscriber",
-    "TeamMember",
-    "UserOnCallLogTimeline",
-    "OnCallDutyPolicyExecutionLog",
-    "IncidentStateTimeline",
-    "AlertStateTimeline",
-];
-
 /// Registers activation milestone hooks onto `registry`.
 pub fn register_activation_milestone_hooks(
     registry: &mut PgHookRegistry,

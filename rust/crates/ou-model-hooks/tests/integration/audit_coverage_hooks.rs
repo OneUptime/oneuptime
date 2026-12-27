@@ -4184,7 +4184,7 @@ async fn audit_batch7_slo_owner_rules_cloud_pass_global_config_and_feeds() -> Te
         1
     );
 
-    // 4. feed::user_name_parts, RecordFeeds::write_and_post, StateChangePost::for_its_feed_alone,
+    // 4. feed::user_name_parts, RecordFeeds::write_and_post_entry, StateChangePost::for_its_feed_alone,
     //    edit_entries with IncidentCustomField, and activation_milestones acknowledged state timeline
     let parts = user_name_parts(&service, &pending_named).await?;
     assert_eq!(
@@ -4231,7 +4231,7 @@ async fn audit_batch7_slo_owner_rules_cloud_pass_global_config_and_feeds() -> Te
     .await?;
     let inc_rec = WorkspaceRecord::new(&pid, WorkspaceEventType::Incident, &inc_id);
     let posted = feeds
-        .write_and_post(
+        .write_and_post_entry(
             &service,
             &inc_rec,
             RecordEntry::new("IncidentUpdated", "Manual post"),

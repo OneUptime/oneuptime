@@ -432,6 +432,17 @@ async fn an_update_that_writes_a_maintenance_events_state_moves_it_through_its_t
     .fetch_one(&pool)
     .await?;
     assert_eq!(subscribers, (Some(true), Some("Pending".to_string())));
+    // Its feed says that it moved, once.
+    let told: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ScheduledMaintenanceFeed"
+           WHERE "scheduledMaintenanceId" = $1::uuid
+             AND "scheduledMaintenanceFeedEventType" = 'ScheduledMaintenanceStateChanged'
+             AND "feedInfoInMarkdown" LIKE '%Ongoing%'"#,
+    )
+    .bind(EVENT)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(told, 1);
 
     let back = json!({ "currentScheduledMaintenanceStateId": SCHEDULED });
     assert_eq!(

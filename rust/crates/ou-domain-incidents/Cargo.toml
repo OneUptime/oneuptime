@@ -62,6 +62,9 @@ uuid.workspace = true
 
 [dev-dependencies]
 # What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-ai = { version = "18.8.0", path = "../ou-ai", features = ["testkit"] }
+ou-auth = { workspace = true, features = ["testing"] }
+ou-cache = { workspace = true, features = ["testing"] }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
@@ -75,7 +78,7 @@ ou-domain-incidents = { path = ".", features = ["testing"] }
 # An outbound proxy, and tests run again in a child process behind it.
 ou-http-kit = { workspace = true, features = ["testing"] }
 # A monitor's incidents and alerts are created as the server creates them: by its evaluator.
-ou-monitor.workspace = true
+ou-monitor = { workspace = true, features = ["testkit"] }
 # The routes a call to a schedule comes in through.
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 # What a request is answered with, and what the log says of it.
@@ -83,4 +86,5 @@ ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # What runs the notices that people are owed.
 ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
+sqlx = { workspace = true, features = ["testkit"] }
 tower.workspace = true

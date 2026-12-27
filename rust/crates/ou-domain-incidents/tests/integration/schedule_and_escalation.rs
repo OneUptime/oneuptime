@@ -12,7 +12,6 @@ use ou_domain_incidents::escalation::{
     ExecutionLogRecord, NotDeliveredLevel, OnCallDutyPolicyStatus, StartExecutionRequest,
     TriggeredRecordKind, UserNotificationExecutionStatus,
 };
-use ou_domain_incidents::oncall_api::mobile_oncall_contract_routes;
 use ou_domain_incidents::schedule_math::{
     apply_restrictions, parse_timezone, step_rotation, DailyRestriction, DayOfWeek, HolidayDates,
     LayerConfig, LayerInput, RestrictionTimes, RestrictionType, RotationInterval, RotationUnit,
@@ -1023,7 +1022,6 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         .await?;
 
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
-    assert!(mobile_oncall_contract_routes().len() >= 9);
 
     // 1. Current on-duty escalation policies.
     let (st, val) = send_json(

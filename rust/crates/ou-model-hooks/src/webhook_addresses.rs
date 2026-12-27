@@ -78,6 +78,7 @@ impl WebhookAddresses {
     }
 
     /// The same, looking names up with `dns`.
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_dns(mut self, dns: Arc<dyn DnsLookup>) -> Self {
         self.dns = dns;
         self

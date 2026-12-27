@@ -19,7 +19,7 @@ pub(super) use ou_tz::Tz;
 use ou_wire::RESTRICTION_TYPE_KEYS_IN_ANSWERS;
 use serde::ser::SerializeMap as _;
 pub(super) use serde::{Deserialize, Deserializer, Serialize, Serializer};
-pub(super) use std::collections::{BTreeMap, HashSet};
+pub(super) use std::collections::BTreeMap;
 
 mod on_call_time;
 mod resolution;
@@ -1282,15 +1282,4 @@ pub fn working_hours_next_start(
         return Some(start);
     }
     None
-}
-
-/// Whether `at` is inside `hours` on `timezone`'s clock and not on any holiday
-/// (`WorkingHours.isWithin`).
-pub fn is_within_working_hours(
-    hours: &RestrictionTimes,
-    timezone: Option<&str>,
-    holidays: &[HolidayDates],
-    at: DateTime<Utc>,
-) -> bool {
-    working_hours_next_start(hours, timezone, holidays, at) == Some(at)
 }

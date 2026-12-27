@@ -164,21 +164,6 @@ async fn state_timeline_monotonicity_numbering_privacy_and_deletion_invariants()
     let s2 = StateMoveState::from(&states[1]);
     let s3 = StateMoveState::from(&states[2]);
 
-    assert!(StateMoveUtil::is_move_allowed(
-        &states,
-        Some(ST_CREATED),
-        ST_ACK
-    ));
-    assert!(!StateMoveUtil::is_move_allowed(
-        &states,
-        Some(ST_ACK),
-        ST_ACK
-    ));
-    assert!(!StateMoveUtil::is_move_allowed(
-        &states,
-        Some(ST_RES),
-        ST_CREATED
-    ));
     assert!(StateMoveUtil::get_move_refusal(
         StateTimelineRecordKind::Incident,
         Some(&s2),
@@ -203,10 +188,6 @@ async fn state_timeline_monotonicity_numbering_privacy_and_deletion_invariants()
         true
     )
     .is_none());
-    assert_eq!(
-        StateMoveUtil::get_states_to_move_to(&states, Some(ST_CREATED)).len(),
-        2
-    );
 
     // Privacy filter.
     let priv_scope = PrivacyScope {
@@ -256,7 +237,6 @@ async fn state_timeline_monotonicity_numbering_privacy_and_deletion_invariants()
     // NumberPrefixUtil & atomic numbering.
     assert_eq!(NumberPrefixUtil::format_number(Some("INC-"), 42), "INC-42");
     assert_eq!(NumberPrefixUtil::format_number(None, 7), "#7");
-    assert!(NumberPrefixUtil::normalize(Some("INC-"), "Incident Prefix")?.is_some());
 
     let (resolver, _owner_jwt) = build_wave3_auth()?;
     let (state, inc_store, _oncall, _disp, _tr, clock, _members) =

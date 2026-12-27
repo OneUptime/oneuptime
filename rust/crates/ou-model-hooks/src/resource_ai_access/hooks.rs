@@ -47,7 +47,8 @@ fn places() -> Vec<(Place, cleanup::Deleted, &'static str)> {
 }
 
 /// The tables whose hooks [`register_resource_ai_access_hooks`] registers.
-pub fn resource_tables() -> Vec<&'static str> {
+#[cfg(test)]
+pub(crate) fn resource_tables() -> Vec<&'static str> {
     places().into_iter().map(|(_, _, table)| table).collect()
 }
 

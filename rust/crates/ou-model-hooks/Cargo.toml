@@ -70,8 +70,10 @@ ou-base-api = { workspace = true, features = ["testkit"] }
 ou-cache = { workspace = true, features = ["testing"] }
 # The PostgreSQL tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-model-hooks = { path = ".", features = ["testing"] }
 ou-testkit.workspace = true
 parking_lot.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 uuid.workspace = true

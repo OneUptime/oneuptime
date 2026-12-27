@@ -440,6 +440,7 @@ impl ModelHookDeps {
 
     /// The same, handing off AI first-responder holds through `handoff` when on-call rules stop
     /// holding pages (`A5-T2-05`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_ai_first_responder_handoff(
         mut self,
         handoff: AiFirstResponderHandoffRelay,

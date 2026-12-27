@@ -65,10 +65,6 @@ pub const KNOWN_END_REASONS: [&str; 5] = [
     "CaptureToolStopped",
 ];
 
-/// Message returned when a global probe reports packet capture capability
-/// (`GLOBAL_PROBE_REPORT_MESSAGE`).
-pub const GLOBAL_PROBE_REPORT_MESSAGE: &str = "Packet capture runs only on a project's own probes. This is a global probe, so its captures stay off.";
-
 /// Failure reason when a claimed capture names an invalid interface (`findUnrunnableReason`).
 pub const UNRUNNABLE_INTERFACE_MESSAGE: &str =
     "This capture names an interface the probe cannot capture on.";

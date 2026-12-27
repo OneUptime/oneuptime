@@ -64,19 +64,3 @@ pub async fn find_project_attachment(
         .ok_or_else(|| DomainError::NotFound("Attachment not found".to_string()))?;
     Ok(file)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::state_change_feed_markdown;
-
-    #[test]
-    fn state_change_feed_escapes_state_name_as_text() {
-        assert_eq!(
-            state_change_feed_markdown("Investigating"),
-            "State changed to **Investigating**."
-        );
-        let md = state_change_feed_markdown("[Fixed](https://evil.example) <!channel>");
-        assert!(md.contains("\\[Fixed\\]"), "{md}");
-        assert!(!md.contains("<!channel>"), "{md}");
-    }
-}

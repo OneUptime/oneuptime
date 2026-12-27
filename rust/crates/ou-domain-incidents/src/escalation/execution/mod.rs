@@ -352,6 +352,7 @@ impl EscalationEngine {
     ///   `OnCallRulePagingHold.getHold` does: a page held for hours that never come is lost.
     /// - Otherwise transitions `Started -> Executing` and executes the first reachable level
     ///   immediately.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn start_execution(
         &self,
         req: StartExecutionRequest,
@@ -361,6 +362,7 @@ impl EscalationEngine {
 
     /// Starts a policy execution with explicit `walks_escalation` (for test pages / fire drills,
     /// `#13876`) and `is_observer_page` flags.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn start_execution_with_options(
         &self,
         req: StartExecutionRequest,
@@ -435,6 +437,7 @@ impl EscalationEngine {
     }
 
     /// Wakes a `Waiting` execution whose `wait_until <= now` and advances it atomically.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn wake_waiting_execution(
         &self,
         execution_log_id: &str,
@@ -526,6 +529,7 @@ impl EscalationEngine {
     /// - A pass that reached nobody is not repeated: the run waits for the first of its
     ///   schedules to begin its on-call hours (never a test page, which says what a page does
     ///   now), or ends - `ExecutionCompletedNoOneNotified` when it reached nobody at all.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn advance_execution(
         &self,
         execution_log_id: &str,

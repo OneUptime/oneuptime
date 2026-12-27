@@ -669,6 +669,88 @@ pub fn register_model_hooks(
 mod tests {
     use super::*;
 
+    /// All tables registered with activation milestone hooks.
+    const ACTIVATION_MILESTONE_HOOK_TABLES: &[&str] = &[
+        "Monitor",
+        "StatusPageResource",
+        "StatusPageSubscriber",
+        "TeamMember",
+        "UserOnCallLogTimeline",
+        "OnCallDutyPolicyExecutionLog",
+        "IncidentStateTimeline",
+        "AlertStateTimeline",
+    ];
+
+    /// Tables registered by [`register_subscriber_notification_hooks`].
+    const SUBSCRIBER_NOTIFICATION_HOOK_TABLES: [&str; 8] = [
+        "Incident",
+        "IncidentStateTimeline",
+        "IncidentEpisodeStateTimeline",
+        "IncidentEpisode",
+        "StatusPageAnnouncement",
+        "IncidentPublicNote",
+        "IncidentEpisodePublicNote",
+        "ScheduledMaintenancePublicNote",
+    ];
+
+    /// Tables registered by [`register_wave4_hooks`].
+    const WAVE4_HOOK_TABLES: &[&str] = &[
+        "IoTDeviceCredential",
+        "NetworkDeviceRole",
+        "InventoryItem",
+        "IncomingRequestSecret",
+        "AIAgent",
+        "Probe",
+        "Runner",
+        "IncidentMeasurement",
+        "AlertMeasurement",
+        "ScheduledMaintenanceMeasurement",
+        "ScheduledMaintenanceCalendarFeed",
+        "UserEmail",
+        "UserSMS",
+        "UserCall",
+        "UserWhatsApp",
+        "UserTelegram",
+        "UserIncomingCallNumber",
+        "CustomNotificationChannel",
+        "MetricRecordingRule",
+        "LogRecordingRule",
+        "TraceRecordingRule",
+        "IncidentCustomField",
+        "AlertCustomField",
+        "MonitorCustomField",
+        "ScheduledMaintenanceCustomField",
+        "Alert",
+        "Incident",
+        "ScheduledMaintenance",
+        "StatusPageCustomField",
+        "SecurityCaseCustomField",
+        "InventoryItemCustomField",
+        "ServiceCustomField",
+        "OnCallDutyPolicyCustomField",
+        "TeamCustomField",
+        "TeamMemberCustomField",
+        "Monitor",
+        "MonitorTest",
+        "MonitorSecret",
+        "UserNotificationRule",
+        "UserNotificationSetting",
+        "IncidentOnCallRule",
+        "AlertOnCallRule",
+        "IncidentEpisodeOnCallRule",
+        "AlertEpisodeOnCallRule",
+        "IncidentReminderRule",
+        "AlertReminderRule",
+        "ScheduledMaintenanceReminderRule",
+        "AutoRemediationRule",
+        "AIPostmortemRule",
+        "CodeRepository",
+        "Team",
+        "TeamOwnerUser",
+        "TeamOwnerTeam",
+        "User",
+    ];
+
     #[test]
     fn every_hook_registers_once() -> Result<(), HookRegistryError> {
         let mut registry = PgHookRegistry::new();
@@ -786,8 +868,8 @@ mod tests {
                 .iter()
                 .map(|takeover| takeover.table),
         );
-        tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
-        tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
+        tables.extend(WAVE4_HOOK_TABLES);
+        tables.extend(SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
         tables.extend(resource_feeds::resource_feed_tables());
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATIONS.map(|(table, _, _)| table));
@@ -802,7 +884,7 @@ mod tests {
                 .iter()
                 .map(|kind| kind.table),
         );
-        tables.extend(activation_milestones::ACTIVATION_MILESTONE_HOOK_TABLES);
+        tables.extend(ACTIVATION_MILESTONE_HOOK_TABLES);
         tables.extend(["DatabaseServer", "DatabaseServerEndpoint", "MessageQueue"]);
         tables.push("RumSessionErasureRequest");
         tables.extend(settings_checks::checked_tables());

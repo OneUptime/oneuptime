@@ -3,9 +3,12 @@
 use super::*;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+#[cfg(any(test, feature = "testing"))]
 use parking_lot::RwLock;
+#[cfg(any(test, feature = "testing"))]
 use std::collections::HashMap;
 use std::fmt;
+#[cfg(any(test, feature = "testing"))]
 use uuid::Uuid;
 
 // ============================================================================
@@ -209,6 +212,7 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
 
 /// Thread-safe in-memory test implementation of `IncidentsStore` (production servers use
 /// PostgreSQL stores).
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default)]
 pub struct InMemoryIncidentsStore {
     projects: RwLock<HashMap<String, ProjectRecord>>,
@@ -230,6 +234,7 @@ pub struct InMemoryIncidentsStore {
     status_pages: RwLock<HashMap<String, StatusPageSummary>>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl InMemoryIncidentsStore {
     /// Seeds an incident or alert severity in `project_id` (used in tests).
     pub fn seed_project_severity(
@@ -257,6 +262,7 @@ impl InMemoryIncidentsStore {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl InMemoryIncidentsStore {
     /// Creates an empty in-memory incidents store.
     pub fn new() -> Self {
@@ -264,6 +270,7 @@ impl InMemoryIncidentsStore {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl IncidentsStore for InMemoryIncidentsStore {
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError> {

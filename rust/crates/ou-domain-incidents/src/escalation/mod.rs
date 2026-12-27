@@ -341,15 +341,6 @@ pub const TEST_PAGE_RULES_RAN_MESSAGE: &str =
 /// that is about to start.
 pub const PAGE_SCHEDULED_MESSAGE: &str = ON_CALL_RUN_SCHEDULED_MESSAGE;
 
-/// The words of a page's status, as Node writes it in `status` (and in `statusMessage`
-/// where the page has none of its own).
-pub fn page_status_text(status: UserNotificationExecutionStatus) -> String {
-    serde_json::to_value(status)
-        .ok()
-        .and_then(|text| text.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
-
 /// One `OnCallDutyPolicyExecutionLog` row.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -613,18 +604,6 @@ pub struct UserOnCallLogRecord {
     pub created_at: DateTime<Utc>,
     /// Last update timestamp.
     pub updated_at: DateTime<Utc>,
-}
-
-impl UserOnCallLogRecord {
-    /// Whether it is a page of `user_id` in `run`, or in any run about the record `run` pages
-    /// about.
-    pub fn is_of_person_in(&self, run: &ExecutionLogRecord, user_id: &str) -> bool {
-        self.user_id.eq_ignore_ascii_case(user_id)
-            && (self.execution_log_id.eq_ignore_ascii_case(&run.id)
-                || (!run.is_test_page
-                    && self.record_kind == run.record_kind
-                    && self.record_id.eq_ignore_ascii_case(&run.record_id)))
-    }
 }
 
 /// One `UserOnCallLogTimeline` row (single channel attempt, e.g., SMS/Call/Push/Email).

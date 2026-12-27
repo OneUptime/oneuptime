@@ -49,7 +49,7 @@ use crate::policy_runs::in_flight::{
 };
 use crate::readiness::{assess, ReadinessFacts};
 use crate::schedule_math::{
-    is_within_working_hours, DailyRestriction, DayOfWeek, HolidayDates, RestrictionTimes,
+    working_hours_next_start, DailyRestriction, DayOfWeek, HolidayDates, RestrictionTimes,
     RestrictionType, WallClockTime, WeeklyRestriction,
 };
 use crate::setup_health::model::{
@@ -1001,7 +1001,7 @@ async fn wave10_pure_helpers_schedule_math_maintenance_in_flight_prompts_and_sta
         return;
     };
 
-    // 1. schedule_math::is_within_working_hours (weekly, daily, holiday exclusion)
+    // 1. The working hours that hold an instant start with it (weekly, daily, not on a holiday).
     let wh = RestrictionTimes {
         restriction_type: RestrictionType::Weekly,
         day_restriction_times: None,
@@ -1012,17 +1012,16 @@ async fn wave10_pure_helpers_schedule_math_maintenance_in_flight_prompts_and_sta
             end_time: WallClockTime::new(17, 0, 0),
         }],
     };
-    assert!(is_within_working_hours(&wh, Some("UTC"), &[], now));
-    assert!(!is_within_working_hours(
-        &wh,
-        Some("UTC"),
-        &[HolidayDates {
-            name: Some("Holiday".to_string()),
-            starts_on: "2026-07-01".to_string(),
-            ends_on: "2026-07-01".to_string(),
-        }],
-        now,
-    ));
+    let is_within = |hours: &RestrictionTimes, holidays: &[HolidayDates]| {
+        working_hours_next_start(hours, Some("UTC"), holidays, now) == Some(now)
+    };
+    assert!(is_within(&wh, &[]));
+    let holiday = HolidayDates {
+        name: Some("Holiday".to_string()),
+        starts_on: "2026-07-01".to_string(),
+        ends_on: "2026-07-01".to_string(),
+    };
+    assert!(!is_within(&wh, &[holiday]));
     let daily_wh = RestrictionTimes {
         restriction_type: RestrictionType::Daily,
         day_restriction_times: Some(DailyRestriction {
@@ -1031,7 +1030,7 @@ async fn wave10_pure_helpers_schedule_math_maintenance_in_flight_prompts_and_sta
         }),
         weekly_restriction_times: Vec::new(),
     };
-    assert!(is_within_working_hours(&daily_wh, Some("UTC"), &[], now));
+    assert!(is_within(&daily_wh, &[]));
 
     // 2. maintenance_schedule: DST spring-forward gap & fall-back overlap in America/New_York!
     let Some(dst_spring) = Utc.with_ymd_and_hms(2026, 3, 8, 6, 30, 0).single() else {

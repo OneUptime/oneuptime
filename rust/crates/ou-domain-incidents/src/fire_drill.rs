@@ -155,10 +155,10 @@ pub struct WhoIsToldEvent {
 
 /// One policy that a drill tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PolicyToTest<'a> {
-    pub(crate) policy: &'a WhoIsToldPolicy,
+pub struct PolicyToTest<'a> {
+    pub policy: &'a WhoIsToldPolicy,
     /// Which page the test stands in for: that of the failure, or of its episode.
-    pub(crate) kind: TestedKind,
+    pub kind: TestedKind,
 }
 
 impl WhoIsToldEvent {
@@ -167,7 +167,7 @@ impl WhoIsToldEvent {
     /// that waits for more records opens none for one failure. Those that only the episode pages
     /// are tested as pages of an episode, which go by other rules of each person, and all at the
     /// severity that the failure has, and its episode with it.
-    pub(crate) fn policies_to_test(&self) -> Vec<PolicyToTest<'_>> {
+    pub fn policies_to_test(&self) -> Vec<PolicyToTest<'_>> {
         let rule = self.grouping_rule.as_ref();
         let episode = rule
             .and_then(|rule| rule.episode.as_ref())
@@ -302,6 +302,7 @@ pub fn fire_drill_failures(result: &WhoIsToldResult) -> Vec<FireDrillFailure<'_>
 }
 
 /// Whether a monitor has a failure a drill can rehearse (`hasOnCallFireDrill`).
+#[cfg(any(test, feature = "testing"))]
 pub fn has_fire_drill(result: &WhoIsToldResult) -> bool {
     !fire_drill_failures(result).is_empty()
 }
@@ -394,20 +395,6 @@ pub fn fire_drill_policies(
             record_kind: kind,
         })
         .collect()
-}
-
-/// Every policy of a drill, or none (`start`): a drill that skipped one would say all is well.
-pub fn assert_may_test_every_policy(
-    event: &WhoIsToldEvent,
-    may_test: &mut dyn FnMut(&str) -> bool,
-) -> Result<(), DomainError> {
-    let policies = event.policies_to_test();
-    if policies.iter().all(|tested| may_test(&tested.policy.id)) {
-        return Ok(());
-    }
-    Err(DomainError::NotAuthorized(
-        ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE.to_string(),
-    ))
 }
 
 /// The incident an alert incident rule declares, as a drill offers it

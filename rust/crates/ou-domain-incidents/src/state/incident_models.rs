@@ -62,6 +62,7 @@ pub struct ProjectRecord {
     pub require_phone_method_for_on_call: bool,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl ProjectRecord {
     /// Creates a new project record with OneUptime defaults.
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {

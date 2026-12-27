@@ -545,6 +545,14 @@ fn the_projects_a_caller_may_open_are_each_named_once_in_order() {
             is_sso_sign_in_awaited: false,
         },
     );
+    // And one that awaits the caller's sign-in with SSO.
+    caller.user_tenant_access_permission.insert(
+        "44444444-4444-4444-8444-444444444444".to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectUser")],
+            is_sso_sign_in_awaited: true,
+        },
+    );
     assert_eq!(
         get_openable_project_ids(&caller),
         vec![PROJ.to_string(), OTHER_PROJ.to_string()]

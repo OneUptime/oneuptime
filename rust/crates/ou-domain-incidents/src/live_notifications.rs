@@ -381,6 +381,7 @@ impl LiveNotificationDispatcher {
 
     /// Overrides the SSRF policy used when fetching external holiday calendars (e.g., to
     /// allow loopback test servers).
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_calendar_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
         self.calendar_ssrf_policy = Some(policy);
         self
@@ -439,6 +440,7 @@ impl LiveNotificationDispatcher {
     }
 
     /// Overrides the SSRF policy used when delivering user/custom webhooks.
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_webhook_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
         self.webhook_ssrf_policy = Some(policy);
         self

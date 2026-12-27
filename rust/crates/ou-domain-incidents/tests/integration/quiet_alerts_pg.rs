@@ -20,9 +20,7 @@ use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
 use ou_testkit::TestPgDatabase;
-use ou_workers::execution::{
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
-};
+use ou_workers::execution::{InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
 use ou_workers::{
@@ -306,8 +304,7 @@ pub(super) async fn worker_with(
         ))),
     );
     worker
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await
+        .open_boot_gate(true, true)
         .map_err(|err| err.to_string())?;
     let run_feed = OnCallRunFeedRelay::default();
     run_feed.fill(Arc::new(PagingFeed::new(

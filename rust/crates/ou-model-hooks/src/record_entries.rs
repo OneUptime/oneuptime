@@ -223,13 +223,6 @@ impl RecordEntry {
         self
     }
 
-    /// Of a change made with `api_key`, named when no person is.
-    #[must_use]
-    pub fn by_api_key(mut self, api_key: FeedApiKeyActor) -> Self {
-        self.api_key = api_key;
-        self
-    }
-
     /// Of what happened `at`.
     #[must_use]
     pub fn at(mut self, at: DateTime<Utc>) -> Self {
@@ -469,18 +462,6 @@ impl RecordFeeds {
         self.write_and_post_entry(service, record, entry)
             .await
             .is_some()
-    }
-
-    /// [`Self::write`]: the messages posted, none when the entry could not be written.
-    pub async fn write_and_post(
-        &self,
-        service: &PgService,
-        record: &WorkspaceRecord,
-        entry: RecordEntry,
-    ) -> Option<Vec<WorkspacePostedMessage>> {
-        self.write_and_post_entry(service, record, entry)
-            .await
-            .map(|posted| posted.messages)
     }
 
     /// [`Self::write`]: the feed row id and messages posted, none when the entry could not be

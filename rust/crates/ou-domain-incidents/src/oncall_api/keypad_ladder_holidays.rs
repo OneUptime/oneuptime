@@ -636,36 +636,3 @@ pub(super) async fn holiday_calendar_read_now(
         "nextReadAt": calendar.next_read_at,
     })))
 }
-
-/// Helper summarizing mobile on-call endpoint contract coverage for integration checks.
-pub fn mobile_oncall_contract_routes() -> HashMap<&'static str, &'static str> {
-    HashMap::from([
-        (
-            "currentOnDutyPolicies",
-            "GET /on-call-duty-policy/current-on-duty-escalation-policies",
-        ),
-        ("passOn", "POST /on-call-page/pass-on/:recordType/:recordId"),
-        (
-            "acknowledge",
-            "POST /on-call-page/acknowledge/:recordType/:recordId",
-        ),
-        ("seen", "POST /on-call-page/seen/:recordType/:recordId"),
-        (
-            "overrideAddAccess",
-            "POST /on-call-duty-policy-user-override/add-access",
-        ),
-        (
-            "overrideEndNow",
-            "POST /on-call-duty-policy-user-override/:id/end-now",
-        ),
-        ("testPagePerson", "POST /on-call-test-page/page-person"),
-        (
-            "testPageAcknowledge",
-            "POST /on-call-test-page/acknowledge/:userOnCallLogTimelineId",
-        ),
-        (
-            "testPageResult",
-            "GET /on-call-test-page/result/:executionLogId",
-        ),
-    ])
-}

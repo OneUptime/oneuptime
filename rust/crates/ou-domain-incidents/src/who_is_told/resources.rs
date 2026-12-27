@@ -55,6 +55,7 @@ impl RecordResources {
     }
 
     /// Everything it is about, of every kind, as the create links it.
+    #[cfg(any(test, feature = "testing"))]
     pub fn resolved(&self) -> &ResolvedResources {
         &self.resolved
     }

@@ -44,7 +44,6 @@ mod test_page_preview;
 mod test_page_result;
 mod timeline;
 
-pub use keypad_ladder_holidays::mobile_oncall_contract_routes;
 use keypad_ladder_holidays::*;
 use layers_audit::LayersAudit;
 use pass_on_readiness::*;
@@ -91,11 +90,12 @@ use crate::schedule_math::{
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_credential_can_write, assert_credentials_present, assert_tenant_scoped,
-    authenticate_http, holds_any_permission, json_no_cache, parse_uuid, schedule_layers_state_of,
-    DomainError, FireDrillRecord, IncidentsDomainState, OnCallPolicyRecord, OnCallRuleKind,
-    OnCallScheduleRecord, PagingLadderKeepCard, PagingLadderRuleChange, PagingLadderSaveResult,
-    PagingLadderSaveStep, PagingLadderStep, ProjectReadinessSettings, StoredScheduleLayer,
-    StoredScheduleLayerUser, TeamRecord, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    authenticate_http, get_openable_project_ids, holds_any_permission, json_no_cache, parse_uuid,
+    schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
+    OnCallPolicyRecord, OnCallRuleKind, OnCallScheduleRecord, PagingLadderKeepCard,
+    PagingLadderRuleChange, PagingLadderSaveResult, PagingLadderSaveStep, PagingLadderStep,
+    ProjectReadinessSettings, StoredScheduleLayer, StoredScheduleLayerUser, TeamRecord,
+    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, RawQuery, State};
@@ -393,30 +393,18 @@ pub(super) async fn current_on_duty_escalation_policies(
             .filter(|s| !s.is_empty())
             .ok_or_else(|| DomainError::BadData("Invalid userId.".to_string()))?
             .to_lowercase();
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut projects: Vec<String> = Vec::new();
-        for (pid, tenant) in &props.user_tenant_access_permission {
-            if !is_uuid_text(pid) || tenant.is_sso_sign_in_awaited {
-                continue;
-            }
-            if holds_any_permission(&props, pid, &["ProjectUser"])
-                && seen.insert(pid.to_lowercase())
-            {
-                projects.push(pid.to_lowercase());
-            }
-        }
+        let mut projects = get_openable_project_ids(&props);
         if projects.is_empty() && (props.is_root || props.is_master_admin) {
-            for pid in state
+            projects = state
                 .oncall_store
                 .list_user_projects_with_on_call_policies(&uid)
                 .await?
-            {
-                if seen.insert(pid.to_lowercase()) {
-                    projects.push(pid.to_lowercase());
-                }
-            }
+                .iter()
+                .map(|project| project.to_lowercase())
+                .collect();
+            projects.sort();
+            projects.dedup();
         }
-        projects.sort();
         (projects, uid)
     } else {
         let (project_id, uid) = assert_authenticated_project_member(&props)?;

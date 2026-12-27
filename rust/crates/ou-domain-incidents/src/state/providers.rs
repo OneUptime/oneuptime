@@ -1,13 +1,16 @@
 //! Provider traits and reference implementations (AI drafts, call transcripts, notifications, holidays).
 
 use super::*;
+#[cfg(any(test, feature = "testing"))]
 use crate::draft_prompts::template_of;
 use crate::readiness::PersonReadiness;
 use crate::schedule_math::HolidayDates;
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
 use ou_db_pg::InteractionProps;
-use ou_workers::external_calendars::{CalendarReadError, CalendarReadFailure};
+#[cfg(any(test, feature = "testing"))]
+use ou_workers::external_calendars::CalendarReadError;
+use ou_workers::external_calendars::CalendarReadFailure;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -55,6 +58,7 @@ impl DraftKind {
 
     /// The note's audience as the Dashboard names it ("public", "internal"); `None` for a
     /// postmortem.
+    #[cfg(any(test, feature = "testing"))]
     pub fn note_type(self) -> Option<&'static str> {
         match self {
             Self::IncidentNote(audience) | Self::ScheduledMaintenanceNote(audience) => {
@@ -174,11 +178,12 @@ pub trait AiDraftProvider: Send + Sync + fmt::Debug {
 }
 
 /// Deterministic reference AI draft provider, for tests: its drafts are fixed text, and a
-/// code task it starts is no task. A server with no LLM provider runs
-/// [`UnconfiguredAiDraftProvider`].
+/// code task it starts is no task.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default)]
 pub struct ReferenceAiDraftProvider;
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl AiDraftProvider for ReferenceAiDraftProvider {
     async fn generate_draft(&self, request: &DraftRequest) -> Result<String, DomainError> {
@@ -222,18 +227,21 @@ impl AiDraftProvider for ReferenceAiDraftProvider {
 
 /// What OneUptime AI answers for a project with no LLM provider to ask (Node's
 /// `AIService.executeWithLogging`): a 400.
+#[cfg(any(test, feature = "testing"))]
 pub const NO_LLM_PROVIDER_MESSAGE: &str = "No LLM provider configured for this project. Please configure an LLM provider in Project Settings > AI > LLM Providers.";
 
 /// What an AI code task answers for a project with no LLM provider to ask (Node's
 /// `CodeFixReadiness.getLlmProviderCheck`, refused through `CodeTaskGate`): a 400.
+#[cfg(any(test, feature = "testing"))]
 pub const CODE_TASK_NO_LLM_PROVIDER_MESSAGE: &str = "AI fix tasks need an LLM provider. Add one in Project Settings > AI > LLM Providers. Self-hosted instances can alternatively set the GLOBAL_LLM_PROVIDER_* environment variables to register a global provider for every project.";
 
-/// The AI provider of a server that has no LLM provider to ask yet (#14087): every draft,
-/// call summary and code task is refused, in Node's words and status, as Node refuses them
-/// for a project with no LLM provider. Nothing is made up.
+/// The AI provider of a project that has no LLM provider, for tests: every draft, call summary
+/// and code task is refused, in the words and with the status that OneUptime AI refuses them.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UnconfiguredAiDraftProvider;
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl AiDraftProvider for UnconfiguredAiDraftProvider {
     async fn generate_draft(&self, _request: &DraftRequest) -> Result<String, DomainError> {
@@ -294,13 +302,13 @@ pub trait TranscriptProvider: Send + Sync + fmt::Debug {
     ) -> Result<ProviderTranscriptResult, DomainError>;
 }
 
-/// Reference in-memory transcript provider, for tests. A server that cannot ask meeting
-/// providers runs [`UnconfiguredTranscriptProvider`].
+/// Reference in-memory transcript provider, for tests.
 #[derive(Debug, Default)]
 pub struct ReferenceTranscriptProvider {
     transcripts: RwLock<HashMap<String, ProviderTranscriptResult>>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl ReferenceTranscriptProvider {
     /// Registers a provider response for `call_id`.
     pub fn set_response(&self, call_id: impl Into<String>, response: ProviderTranscriptResult) {
@@ -329,19 +337,22 @@ impl TranscriptProvider for ReferenceTranscriptProvider {
 
 /// Why the transcript of a call is not read from its provider on a server that cannot ask
 /// meeting providers yet (Node's `VideoCallTranscriptUnavailableReason.NotSupported`).
+#[cfg(any(test, feature = "testing"))]
 pub const TRANSCRIPT_NOT_ASKED_REASON: &str = "NotSupported";
 
 /// What the person is told when a call's transcript is not read from its provider: that it
 /// is not, and to add it themselves, as Node ends each of its `NotSupported` answers.
+#[cfg(any(test, feature = "testing"))]
 pub const TRANSCRIPT_NOT_ASKED_MESSAGE: &str =
     "OneUptime cannot ask the provider for this call's transcript. Add the transcript yourself.";
 
-/// The transcript provider of a server that cannot ask a meeting provider for a call's
-/// transcript yet: no transcript is read, and the person is told to add it themselves.
-/// Nothing is promised for later.
+/// A transcript provider that asks no meeting provider, for tests: no transcript is read, and
+/// the person is told to add it themselves.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UnconfiguredTranscriptProvider;
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl TranscriptProvider for UnconfiguredTranscriptProvider {
     async fn fetch_from_provider(
@@ -459,8 +470,7 @@ pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
 type HolidayResponseMap = HashMap<String, Result<Vec<HolidayDates>, CalendarReadFailure>>;
 
 /// Reference dispatcher recording all dispatches and supporting simulated failures, for
-/// tests: it sends nothing. A server that cannot page yet runs
-/// [`UndeliveredNotificationDispatcher`].
+/// tests: it sends nothing.
 #[derive(Debug, Default)]
 pub struct RecordingNotificationDispatcher {
     sent: RwLock<Vec<DispatchedNotification>>,
@@ -482,6 +492,7 @@ impl RecordingNotificationDispatcher {
     /// A recording dispatcher that also does with each page what a pager does: it finds the
     /// person's page in the run in `store` - written already, or the dispatch is an error -
     /// and writes the page's one notification on it, a push, sent or not as the page went.
+    #[cfg(any(test, feature = "testing"))]
     pub fn paging_through(store: Arc<dyn OnCallStore>) -> Self {
         Self {
             pages: Some(store),
@@ -495,6 +506,7 @@ impl RecordingNotificationDispatcher {
     }
 
     /// Marks `user_id` as undeliverable on page dispatch.
+    #[cfg(any(test, feature = "testing"))]
     pub fn set_user_undeliverable(&self, user_id: impl Into<String>, undeliverable: bool) {
         let key = user_id.into().to_lowercase();
         let mut guard = self.undeliverable_users.write();
@@ -506,6 +518,7 @@ impl RecordingNotificationDispatcher {
     }
 
     /// Marks `user_id` as having only delayed notification rules (`WaitingForDelayedRules`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn set_user_delayed_only(&self, user_id: impl Into<String>, delayed: bool) {
         let key = user_id.into().to_lowercase();
         let mut guard = self.delayed_users.write();
@@ -517,6 +530,7 @@ impl RecordingNotificationDispatcher {
     }
 
     /// Marks `user_id` as returning a hard dispatch error (simulating DB/transport error).
+    #[cfg(any(test, feature = "testing"))]
     pub fn set_user_dispatch_error(&self, user_id: impl Into<String>, error: Option<String>) {
         let key = user_id.into().to_lowercase();
         let mut guard = self.error_users.write();
@@ -531,6 +545,7 @@ impl RecordingNotificationDispatcher {
     }
 
     /// Marks `user_id` as failing setup reminder mail delivery.
+    #[cfg(any(test, feature = "testing"))]
     pub fn set_reminder_failure(&self, user_id: impl Into<String>, fails: bool) {
         let key = user_id.into().to_lowercase();
         let mut guard = self.failed_reminder_users.write();
@@ -542,6 +557,7 @@ impl RecordingNotificationDispatcher {
     }
 
     /// Configures a canned holiday refresh result for `calendar_id`.
+    #[cfg(any(test, feature = "testing"))]
     pub fn set_holiday_refresh(
         &self,
         calendar_id: impl Into<String>,
@@ -702,13 +718,14 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
 /// `OnCallSetupReminderService`, `SetupReminderOutcome.Failed`).
 pub const SETUP_REMINDER_NOT_SENT_MESSAGE: &str = "We could not send this reminder. Nothing was delivered - try again, and check the notification settings for this install if it keeps failing.";
 
-/// The dispatcher of a server that cannot page anybody yet (#14048): it sends nothing and
-/// keeps nothing. Each page is not delivered, so the page and the run's line for it end as
-/// errors and its level moves on at once; a setup reminder is not sent, in Node's words; and
-/// a holiday calendar's link is not read, as Node writes a link it could not reach.
+/// A dispatcher that delivers nothing and keeps nothing, for tests: each page is not delivered,
+/// so the page and the run's line for it end as errors and its level moves on at once; a setup
+/// reminder is not sent; and a holiday calendar's link is not read.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UndeliveredNotificationDispatcher;
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl NotificationDispatcher for UndeliveredNotificationDispatcher {
     async fn dispatch_page(

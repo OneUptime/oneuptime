@@ -16,9 +16,6 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// The status a delivery is written in (`OpenStackProjectNoticeDeliveryStatus.Pending`).
-pub const PENDING: &str = "Pending";
-
 /// What an incident's feed says of who is told (`IncidentFeedEventType.SubscriberNotificationSent`).
 pub const SUBSCRIBER_NOTIFICATION_SENT: &str = "SubscriberNotificationSent";
 

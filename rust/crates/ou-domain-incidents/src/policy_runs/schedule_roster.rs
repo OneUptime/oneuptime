@@ -512,6 +512,7 @@ impl ScheduleChangeTeller {
 
     /// The same, replacing the messages that asked people to approve a public note through
     /// `posts`.
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_bot_posts(mut self, posts: WorkspaceBotPosts) -> Self {
         self.public_notes = PublicNoteAsks::new(
