@@ -7,8 +7,8 @@ import {
   OnCallPolicyRunWaitReason,
   readOnCallPolicyRunWaitReason,
 } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunWait";
+import fs from "fs";
 import path from "path";
-import { readRustModuleSource } from "../../Helpers/RustSource";
 
 /*
  * ISSUE #7552: WHY A WAITING RUN WAITS, READ BACK FROM ITS MESSAGE.
@@ -71,11 +71,12 @@ describe("the lines the server writes", () => {
    * word, so a line it changes on its own is found here.
    */
   test("are read back into their reasons", () => {
-    const source: string = readRustModuleSource(
+    const source: string = fs.readFileSync(
       path.resolve(
         __dirname,
         "../../../../../rust/crates/ou-domain-incidents/src/policy_runs/run_wait.rs",
       ),
+      "utf8",
     );
     const lines: Array<string> = [
       ...source.matchAll(/"(Waiting[^"]* Paging starts [^"{]+)"/g),
