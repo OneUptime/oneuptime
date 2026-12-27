@@ -3,10 +3,14 @@
 //! stops right then (#19486).
 
 use crate::failed_starts_pg::run_sql;
-use crate::on_call_world::{Kind, OnCallWorld, Severity, TestResult, PROJECT};
+use crate::on_call_world::{Kind, OnCallWorld, Severity, State, TestResult, PROJECT};
 use crate::raised_episodes_pg::{add, Way};
 use futures::future::{try_join, try_join_all};
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{find_table, DeleteBy, InteractionProps};
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -194,6 +198,118 @@ async fn a_record_that_leaves_two_episodes_at_the_same_moment_is_in_none_pg() ->
         for episode in [first, second] {
             assert_eq!(count_of(&w, kind, count, episode).await?, 0, "{kind:?}");
         }
+    }
+    Ok(())
+}
+
+/// The record was opened fifty days ago and resolved ten days later.
+async fn resolved_long_ago(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult {
+    let (timeline, record_column, _) = kind.state_timeline();
+    let resolved_at = match kind {
+        Kind::Incident | Kind::Alert => "",
+        Kind::IncidentEpisode | Kind::AlertEpisode => {
+            r#", "resolvedAt" = now() - interval '40 days'"#
+        }
+    };
+    run_sql(
+        w,
+        &format!(
+            r#"UPDATE "{}"
+               SET "{}" = '{}', "createdAt" = now() - interval '50 days'{resolved_at}
+               WHERE "_id" = '{record}'"#,
+            kind.table(),
+            kind.state_column(),
+            kind.state(State::Resolved),
+        ),
+    )
+    .await?;
+    run_sql(
+        w,
+        &format!(
+            r#"UPDATE "{timeline}" SET "startsAt" = now() - interval '40 days'
+               WHERE "{record_column}" = '{record}'"#
+        ),
+    )
+    .await
+}
+
+/// A project keeps what is resolved for thirty days. The job that deletes what is older leaves the
+/// episodes that lose a record counted and named right, which their workflows hear once, and
+/// deletes those that nothing is left in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_job_that_deletes_what_is_old_leaves_the_episodes_right_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    run_sql(
+        &w,
+        r#"UPDATE "Project" SET "incidentRetentionInDays" = 30, "alertRetentionInDays" = 30"#,
+    )
+    .await?;
+    let mut jobs = DomainExecutorRegistry::ported_only();
+    ou_workers::register_executors(&mut jobs, &w.workers());
+    for ((kind, count), job) in COUNTED.into_iter().zip([
+        "Incident:DeleteResolvedIncidents",
+        "Alert:DeleteResolvedAlerts",
+    ]) {
+        let episodes = kind.episode();
+        // The first record of each episode is old, and so are the first two episodes.
+        let mut holding = Vec::new();
+        for (held, is_old) in [(2, true), (1, true), (1, false)] {
+            let row = json!({
+                "projectId": PROJECT,
+                "title": "Checkout down",
+                "titleTemplate": format!("{{{{{count}}}}} at once"),
+                "descriptionTemplate": format!("Holds {{{{{count}}}}}"),
+                episodes.severity_column(): episodes.severity(Severity::Low),
+            });
+            let episode = w.create_row(episodes.table(), row).await?;
+            let mut records = Vec::new();
+            for _ in 0..held {
+                records.push(w.open(kind, Severity::Low, &[]).await?);
+            }
+            add(&w, kind, episode, &records, Way::ByHand).await?;
+            resolved_long_ago(&w, kind, records[0]).await?;
+            if is_old {
+                resolved_long_ago(&w, episodes, episode).await?;
+            }
+            holding.push((episode, records));
+        }
+        let told = ToldWorkflows::install(&w.pool);
+
+        let spec = find_job_spec(job, false).ok_or("no such job")?;
+        let run = WorkerJobContext::new(spec.name, spec.queue, json!({}), JobDeadline::none());
+        let deleted = jobs.resolve(spec).execute(spec, &run).await?;
+
+        // Two records, and the episode that held nothing else.
+        assert_eq!(deleted.records_processed, 3, "{kind:?}");
+        assert!(run.report.into_failure().is_none(), "{kind:?}");
+        let left: Vec<(Uuid, i32, String, Option<String>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "_id", "{count}", "title", "description" FROM "{}"
+                   ORDER BY "createdAt""#,
+                episodes.table()
+            )))
+            .fetch_all(&w.pool)
+            .await?;
+        let holds_one = |episode| {
+            let (title, description) = ("1 at once".to_string(), "Holds 1".to_string());
+            (episode, 1, title, Some(description))
+        };
+        assert_eq!(
+            left,
+            [holds_one(holding[0].0), holds_one(holding[2].0)],
+            "{kind:?}"
+        );
+        let told = told.updated(episodes.table()).into_iter();
+        let mut heard_of: Vec<String> = told.map(|(episode, _)| episode).collect();
+        heard_of.sort_unstable();
+        let mut lost_one = [holding[0].0.to_string(), holding[1].0.to_string()];
+        lost_one.sort_unstable();
+        assert_eq!(heard_of, lost_one, "{kind:?}");
+        let in_open_episode = holding[2].1[0];
+        assert!(
+            w.state_of(kind, in_open_episode).await?.is_some(),
+            "{kind:?}"
+        );
     }
     Ok(())
 }

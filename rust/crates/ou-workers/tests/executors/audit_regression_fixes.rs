@@ -2998,7 +2998,7 @@ async fn domain_crate_owned_jobs_are_refused_by_ou_workers_fallbacks() -> TestRe
 // ============================================================================
 
 #[tokio::test]
-async fn resolved_retention_refreshes_surviving_episode_count_and_persists_cursor() -> TestResult {
+async fn resolved_retention_keeps_a_completed_postmortem_and_persists_cursor() -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (deps, cache) = deps(&pool, Vec::new());
@@ -3108,14 +3108,14 @@ async fn resolved_retention_refreshes_surviving_episode_count_and_persists_curso
             .fetch_one(&pool)
             .await?
     );
-    let refreshed_count: i32 =
-        sqlx::query_scalar(r#"SELECT "incidentCount" FROM "IncidentEpisode" WHERE _id = $1"#)
-            .bind(episode_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(
-        refreshed_count, 1,
-        "surviving IncidentEpisode must refresh incidentCount after losing deleted members"
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS(SELECT 1 FROM "IncidentEpisode" WHERE _id = $1)"#
+        )
+        .bind(episode_id)
+        .fetch_one(&pool)
+        .await?,
+        "an episode that still holds an incident must survive"
     );
     let saved_cursor =
         ou_cache::CacheBackend::get(cache.as_ref(), "resolved-record-retention-cursor:incident")
