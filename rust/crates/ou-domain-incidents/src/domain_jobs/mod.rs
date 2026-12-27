@@ -19,9 +19,10 @@
 //! And runs four of its own: monitors that nothing pauses any more are checked again, and those of
 //! a maintenance event in progress are paused ([`give_back_monitors_nothing_pauses`],
 //! [`hold_monitors_of_events_in_progress`]), a record that is in another state than its timeline
-//! says is put right ([`put_states_right`]), an incident's owners are told of an SLA deadline it
-//! missed ([`sla_breach_notice`]), and the next reminders of a project's open records are worked
-//! out again after a change of its reminder rules ([`crate::next_reminders`]).
+//! says, or whose states do not end where the next ones begin, is put right
+//! ([`put_states_right`]), an incident's owners are told of an SLA deadline it missed
+//! ([`sla_breach_notice`]), and the next reminders of a project's open records are worked out again
+//! after a change of its reminder rules ([`crate::next_reminders`]).
 
 use crate::hooks::put_states_right;
 use crate::maintenance_schedule::MaintenanceTemplateSchedule;

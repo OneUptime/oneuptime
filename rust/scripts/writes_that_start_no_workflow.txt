@@ -177,6 +177,9 @@ rust/crates/ou-domain-incidents/src/hooks/records/record_hooks.rs
   on_delete_success: DELETE {member_table} - Node: the cascade of a deleted incident or alert takes its members
   page_and_group_created: UPDATE Alert - Node: AlertService.releaseCreatedNotificationHeldForOwners, without hooks
 
+rust/crates/ou-domain-incidents/src/hooks/records/state_moves.rs
+  write: UPDATE {timeline} - told by end_update_of_lines
+
 rust/crates/ou-domain-incidents/src/incidents_api/episodes_alerts.rs
   finalize_episode_members_added: UPDATE {member_table_name} - only without the server's service, which the server always sets
 

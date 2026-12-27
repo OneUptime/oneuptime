@@ -26,11 +26,13 @@ use alert_monitor::{keep_monitor_of_raised_alerts, MONITOR_KEYS};
 use data_alert::write_down_data_alert;
 use declared_from_alerts::apply_carried_incident_alerts;
 pub(crate) use declared_from_alerts::DeclaredAlerts;
+pub(super) use episodes::TimelineDeleteSpec;
 use episodes::*;
 use helpers::*;
 pub(super) use helpers::{add_owners, status_page_ids, written_by_api_key};
 pub(super) use moves_of_many::{announce_moves, move_alone, Moved, MovingRecords, ToMove};
 use privacy::{ask_privacy_rules, is_last_try, is_privacy_open, settle_privacy};
+pub(super) use state_moves::put_ends_right;
 use state_moves::*;
 use status_page_scope::*;
 use timelines::*;
@@ -52,6 +54,7 @@ use super::role_feed_text::RoleCause;
 use super::roles::IncidentRole;
 use super::state_on_update::{
     StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
+    SCHEDULED_MAINTENANCE_STATE,
 };
 use super::state_steps::{is_a_step_left, FollowersNotice, StateSteps};
 use super::{
@@ -392,12 +395,24 @@ impl Names {
             state_column: self.timeline_state_keys[0],
             parent_table: self.table,
             parent_state_column: self.state_keys[0],
-            state_table: Some(self.state_table),
+            state_table: self.state_table,
             kind: self.kind,
             updates_resolved_at: false,
         }
     }
 }
+
+/// The timeline of each kind of record with a state, and that state as an update writes it.
+pub(super) const TIMELINES: [(TimelineDeleteSpec, StateWrittenByUpdate); 5] = [
+    (INCIDENT.delete_spec(), INCIDENT_STATE),
+    (ALERT.delete_spec(), ALERT_STATE),
+    (INCIDENT_EPISODE.delete_spec(), INCIDENT_EPISODE_STATE),
+    (ALERT_EPISODE.delete_spec(), ALERT_EPISODE_STATE),
+    (
+        SCHEDULED_MAINTENANCE_DELETE_SPEC,
+        SCHEDULED_MAINTENANCE_STATE,
+    ),
+];
 
 /// An incident's other names of what a template fills in, the ID column first.
 pub(super) const TEMPLATE_KEYS: [&str; 2] =

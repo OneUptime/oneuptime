@@ -490,7 +490,7 @@ Een incident waarvoor niemand werd opgeroepen, heeft geen waarde: **Nog niet beg
 
 Elke meting wordt vanaf nul opnieuw berekend telkens als de gegevens eronder veranderen — een item van de statustijdlijn dat wordt aangemaakt, bewerkt of verwijderd, `Impact Started At`, `Declared At` of `Postmortem Posted At` die op het incident worden gecorrigeerd, of de eerste oproep ervan die uitgaat. Er wordt niets stapsgewijs bijgewerkt, dus er is geen verouderde waarde om te herstellen.
 
-Het veld **Begint op** van een item van de statustijdlijn is bewerkbaar. Werd een incident om 09:12 bevestigd maar zegt het item 09:29, corrigeer dan het item, en elke meting die ervan is afgeleid, schuift mee.
+Het veld **Begint op** van een item van de statustijdlijn is bewerkbaar. Werd een incident om 09:12 bevestigd maar zegt het item 09:29, corrigeer dan het item, en elke meting die ervan is afgeleid, schuift mee. Het item ervoor eindigt dan op de nieuwe tijd, die tussen het begin van het item ervoor en dat van het item erna moet liggen.
 
 ### Grafieken, API en Terraform
 

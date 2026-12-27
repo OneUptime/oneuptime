@@ -490,7 +490,7 @@ Um incidente sobre o qual ninguém foi acionado não tem valor: **Ainda não com
 
 Toda medição é recalculada do zero sempre que os dados por baixo dela mudam — uma entrada da linha do tempo de estados criada, editada ou excluída, `Impact Started At`, `Declared At` ou `Postmortem Posted At` corrigido no incidente, ou o envio do primeiro acionamento dele. Nada é remendado aos poucos, então não há valor desatualizado para consertar.
 
-O campo **Começa em** de uma entrada da linha do tempo de estados é editável. Se um incidente foi confirmado às 09:12, mas a entrada diz 09:29, corrija a entrada e toda medição derivada dela se move junto.
+O campo **Começa em** de uma entrada da linha do tempo de estados é editável. Se um incidente foi confirmado às 09:12, mas a entrada diz 09:29, corrija a entrada e toda medição derivada dela se move junto. A entrada anterior passa a terminar no novo horário, que deve ficar entre os inícios das entradas anterior e seguinte.
 
 ### Gráficos, API e Terraform
 

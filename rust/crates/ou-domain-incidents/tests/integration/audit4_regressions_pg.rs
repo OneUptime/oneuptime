@@ -1437,7 +1437,8 @@ async fn a4_t2_04_measurement_and_analytics_sink_lifecycle_hooks_pg() -> TestRes
             tbl("IncidentStateTimeline")?,
             UpdateBy::by_id(
                 inc_tl_id,
-                obj(json!({ "startsAt": (Utc::now() - Duration::minutes(1)).to_rfc3339() })),
+                // Still after the state before it.
+                obj(json!({ "startsAt": Utc::now().to_rfc3339() })),
                 root.clone(),
             ),
         )

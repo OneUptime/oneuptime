@@ -338,17 +338,17 @@ impl ModelHooks for EpisodeTimelineHooks {
     }
 }
 
-/// Static column/table metadata for shared state timeline delete handling across all 5 tables
+/// The tables and columns of a state timeline and its records, for what all five do alike
 /// (`IncidentStateTimeline`, `AlertStateTimeline`, `IncidentEpisodeStateTimeline`,
 /// `AlertEpisodeStateTimeline`, `ScheduledMaintenanceStateTimeline`).
 #[derive(Debug, Clone, Copy)]
-pub(in crate::hooks::records) struct TimelineDeleteSpec {
-    pub(in crate::hooks::records) timeline_table: &'static str,
-    pub(in crate::hooks::records) record_column: &'static str,
+pub(in crate::hooks) struct TimelineDeleteSpec {
+    pub(in crate::hooks) timeline_table: &'static str,
+    pub(in crate::hooks) record_column: &'static str,
     pub(in crate::hooks::records) state_column: &'static str,
-    pub(in crate::hooks::records) parent_table: &'static str,
+    pub(in crate::hooks) parent_table: &'static str,
     pub(in crate::hooks::records) parent_state_column: &'static str,
-    pub(in crate::hooks::records) state_table: Option<&'static str>,
+    pub(in crate::hooks::records) state_table: &'static str,
     pub(in crate::hooks::records) kind: StateTimelineRecordKind,
     pub(in crate::hooks::records) updates_resolved_at: bool,
 }
@@ -552,8 +552,9 @@ pub(in crate::hooks::records) async fn timeline_on_delete_success(
             let mut update = object([(spec.parent_state_column, json!(&latest_state_id))]);
             if spec.updates_resolved_at {
                 let project_id = id_of(&latest_row, "projectId");
-                if let (Some(state_table), false) = (spec.state_table, project_id.is_empty()) {
-                    let states = project_states_for_table(ctx, state_table, &project_id).await?;
+                if !project_id.is_empty() {
+                    let states =
+                        project_states_for_table(ctx, spec.state_table, &project_id).await?;
                     if !is_resolved_among(&states, &latest_state_id) {
                         update.insert("resolvedAt".to_string(), Value::Null);
                     } else {
@@ -644,7 +645,7 @@ pub(in crate::hooks::records) const SCHEDULED_MAINTENANCE_DELETE_SPEC: TimelineD
         state_column: "scheduledMaintenanceStateId",
         parent_table: "ScheduledMaintenance",
         parent_state_column: "currentScheduledMaintenanceStateId",
-        state_table: None,
+        state_table: "ScheduledMaintenanceState",
         kind: StateTimelineRecordKind::ScheduledMaintenance,
         updates_resolved_at: false,
     };
