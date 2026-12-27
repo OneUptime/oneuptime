@@ -1,4 +1,4 @@
-//! Static frontend SPA host, ACME/X.509 certificate helpers, 17-locale `/docs`
+//! What the frontends' pages are served with, ACME/X.509 certificate helpers, 17-locale `/docs`
 //! engine, and `ou-schema-ir`-powered `/reference` APIReference
 //! (`#13756`, `#13767`, `#14410`).
 

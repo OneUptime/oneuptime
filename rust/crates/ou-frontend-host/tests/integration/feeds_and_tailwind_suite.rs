@@ -33,9 +33,9 @@ use ou_frontend_host::public_pages::{
     stylesheet_holds_custom_code_classes,
 };
 use ou_frontend_host::spa::{
-    CustomDomainKind, FrontendDomainResolver, InMemoryFrontendResolver, ProductBranding,
-    PublicDashboardDocumentMeta, SpaApp, SpaHostConfig, SpaHostState,
-    StaticProductBrandingProvider, StatusPageDocumentMeta,
+    CustomDomainKind, Feed, FrontendDomainResolver, InMemoryFrontendResolver, PageFeeds,
+    ProductBranding, PublicDashboardDocumentMeta, StaticProductBrandingProvider,
+    StatusPageDocumentMeta,
 };
 use ou_frontend_host::testing::{rows, Dashboard, Page, PRIMARY_HOST, SIGNING_KEY};
 use sqlx::PgPool;
@@ -62,33 +62,28 @@ async fn body_string(resp: axum::response::Response) -> Result<String, Box<dyn s
     Ok(String::from_utf8(bytes.to_vec())?)
 }
 
-fn build_spa_host(
+fn page_feeds(
     resolver: Arc<dyn FrontendDomainResolver>,
     branding: Option<ProductBranding>,
-    app_public_dirs: HashMap<SpaApp, std::path::PathBuf>,
-) -> SpaHostState {
-    SpaHostState {
-        config: Arc::new(SpaHostConfig {
-            primary_host: PRIMARY_HOST.to_string(),
-            http_protocol: "https".to_string(),
-            app_public_dirs,
-            ..SpaHostConfig::default()
-        }),
+) -> PageFeeds {
+    PageFeeds {
+        primary_host: PRIMARY_HOST.to_string(),
+        http_protocol: "https".to_string(),
         branding: Arc::new(StaticProductBrandingProvider(branding)),
         resolver,
-        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
+        limits: ou_frontend_host::in_process_calendar_limits(),
     }
 }
 
 async fn send_req(
-    host: &SpaHostState,
+    feeds: &PageFeeds,
     method: Method,
     host_header: &str,
     uri: &str,
     extra_headers: &[(&str, &str)],
 ) -> Result<axum::response::Response, Box<dyn std::error::Error>> {
     send_req_with_ip(
-        host,
+        feeds,
         method,
         host_header,
         uri,
@@ -99,7 +94,7 @@ async fn send_req(
 }
 
 async fn send_req_with_ip(
-    host: &SpaHostState,
+    feeds: &PageFeeds,
     method: Method,
     host_header: &str,
     uri: &str,
@@ -117,8 +112,9 @@ async fn send_req_with_ip(
         );
     }
     let parsed_uri: Uri = uri.parse()?;
-    Ok(host
-        .handle_request_with_method(&method, &headers, &parsed_uri, client_ip)
+    let feed = Feed::at(parsed_uri.path()).ok_or_else(|| format!("{uri} is no feed's address"))?;
+    Ok(feeds
+        .answer(feed, &method, &headers, &parsed_uri, client_ip)
         .await)
 }
 
@@ -395,77 +391,6 @@ async fn status_page_loads_tailwind_runtime_covers_all_five_branches() -> TestRe
         )
         .await
     );
-
-    // Also verify end-to-end HTML rendering in SpaHostState with compiled Tailwind CSS.
-    let dir = tempdir()?;
-    let sp_public = dir.path().join("status-page");
-    std::fs::create_dir_all(sp_public.join("dist"))?;
-    std::fs::write(
-        sp_public.join("dist").join("tailwind-0123456789AB.css"),
-        ".flex{display:flex}.md\\:flex{display:flex}",
-    )?;
-
-    let mut mem = InMemoryFrontendResolver::default();
-    let covered_id = Uuid::new_v4().to_string();
-    let uncovered_id = Uuid::new_v4().to_string();
-    mem.status_pages.insert(
-        "covered.acme.test".to_string(),
-        StatusPageDocumentMeta {
-            id: covered_id.clone(),
-            title: "Covered".to_string(),
-            lang: "en".to_string(),
-            dir: "ltr".to_string(),
-            has_custom_code: true,
-            custom_code_classes: Some(vec!["flex".to_string()]),
-            ..StatusPageDocumentMeta::default()
-        },
-    );
-    mem.customization_hosts
-        .insert("covered.acme.test".to_string(), covered_id);
-
-    let uncovered_doc = StatusPageDocumentMeta {
-        id: uncovered_id.clone(),
-        title: "Uncovered".to_string(),
-        lang: "en".to_string(),
-        dir: "ltr".to_string(),
-        has_custom_code: true,
-        custom_code_classes: Some(vec!["w-[13px]".to_string()]),
-        ..StatusPageDocumentMeta::default()
-    };
-    mem.status_pages
-        .insert("uncovered.acme.test".to_string(), uncovered_doc.clone());
-    mem.status_pages.insert(uncovered_id.clone(), uncovered_doc);
-    mem.customization_hosts
-        .insert("uncovered.acme.test".to_string(), uncovered_id.clone());
-
-    let mut dirs = HashMap::new();
-    dirs.insert(SpaApp::StatusPage, sp_public);
-    let host = build_spa_host(Arc::new(mem), None, dirs);
-
-    // Covered custom HTML -> compiled stylesheet linked (no runtime).
-    let covered_resp = send_req(&host, Method::GET, "covered.acme.test", "/", &[]).await?;
-    let covered_html = body_string(covered_resp).await?;
-    assert!(covered_html.contains("data-oneuptime-tailwind"));
-    assert!(!covered_html.contains("tailwind-3.4.5.js"));
-
-    // Uncovered custom HTML on verified domain -> loads Tailwind runtime.
-    let uncovered_resp = send_req(&host, Method::GET, "uncovered.acme.test", "/", &[]).await?;
-    let uncovered_html = body_string(uncovered_resp).await?;
-    assert!(uncovered_html.contains("tailwind-3.4.5.js"));
-    assert!(!uncovered_html.contains("data-oneuptime-tailwind"));
-
-    // Preview URL for the same uncovered page -> compiled stylesheet (runtime never loads on preview).
-    let preview_resp = send_req(
-        &host,
-        Method::GET,
-        PRIMARY_HOST,
-        &format!("/status-page/{uncovered_id}"),
-        &[],
-    )
-    .await?;
-    let preview_html = body_string(preview_resp).await?;
-    assert!(preview_html.contains("data-oneuptime-tailwind"));
-    assert!(!preview_html.contains("tailwind-3.4.5.js"));
 
     Ok(())
 }
@@ -1142,10 +1067,10 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
         product_name: Some("Acme Cloud".to_string()),
         ..Default::default()
     };
-    let host = build_spa_host(Arc::new(resolver), Some(branding), HashMap::new());
+    let feeds = page_feeds(Arc::new(resolver), Some(branding));
 
     // --- RSS custom domain + ETag/304 + HEAD ---
-    let rss_resp = send_req(&host, Method::GET, "status.acme.test", "/rss", &[]).await?;
+    let rss_resp = send_req(&feeds, Method::GET, "status.acme.test", "/rss", &[]).await?;
     assert_eq!(rss_resp.status(), StatusCode::OK);
     assert_eq!(
         header_str(&rss_resp, "content-type").as_deref(),
@@ -1165,7 +1090,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
     // Conditional 304 with weak W/ prefix
     let weak = format!("W/{rss_etag_val}");
     let rss_304 = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/rss",
@@ -1176,7 +1101,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
     assert!(body_string(rss_304).await?.is_empty());
 
     // HEAD /rss returns 200 with headers and empty body
-    let rss_head = send_req(&host, Method::HEAD, "status.acme.test", "/rss", &[]).await?;
+    let rss_head = send_req(&feeds, Method::HEAD, "status.acme.test", "/rss", &[]).await?;
     assert_eq!(rss_head.status(), StatusCode::OK);
     assert_eq!(
         header_str(&rss_head, "etag").as_deref(),
@@ -1186,7 +1111,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
 
     // Preview /status-page/{id}/rss ALWAYS sets X-Robots-Tag: noindex, nofollow
     let rss_prev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         PRIMARY_HOST,
         &format!("/status-page/{sp_id}/rss"),
@@ -1204,7 +1129,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
 
     // Private RSS -> no-store, no leaked incidents
     let rss_priv = send_req(
-        &host,
+        &feeds,
         Method::GET,
         PRIMARY_HOST,
         &format!("/status-page/{private_sp_id}/rss"),
@@ -1220,7 +1145,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
 
     // --- Maintenance .ics full feed, ?event=, 304, private & disabled ---
     let ics_resp = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/maintenance.ics",
@@ -1257,7 +1182,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
 
     // Conditional 304 on .ics
     let ics_304 = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/maintenance.ics",
@@ -1268,7 +1193,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
 
     // Single event ?event={uuid} download
     let one_resp = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={}", event_id.to_uppercase()),
@@ -1285,7 +1210,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
 
     // Invalid UUID -> 404; unknown valid UUID -> 404
     let bad_ev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/maintenance.ics?event=not-a-uuid",
@@ -1294,7 +1219,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
     .await?;
     assert_eq!(bad_ev.status(), StatusCode::NOT_FOUND);
     let missing_ev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={}", Uuid::new_v4()),
@@ -1305,7 +1230,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
 
     // Private page: full feed -> 200 empty VCALENDAR; ?event= -> 401
     let priv_ics = send_req(
-        &host,
+        &feeds,
         Method::GET,
         PRIMARY_HOST,
         &format!("/status-page/{private_sp_id}/maintenance.ics"),
@@ -1318,7 +1243,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
     assert!(priv_ics_body.contains(&escape_ical_text(STATUS_PAGE_CALENDAR_PRIVATE_REASON)));
 
     let priv_ev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         PRIMARY_HOST,
         &format!("/status-page/{private_sp_id}/maintenance.ics?event={event_id}"),
@@ -1329,7 +1254,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
 
     // Maintenance-disabled page: full feed -> 200 empty VCALENDAR; ?event= -> 404
     let dis_ics = send_req(
-        &host,
+        &feeds,
         Method::GET,
         PRIMARY_HOST,
         &format!("/status-page/{no_maint_sp_id}/maintenance.ics"),
@@ -1342,7 +1267,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
     assert!(dis_ics_body.contains(STATUS_PAGE_CALENDAR_NO_MAINTENANCE_REASON));
 
     let dis_ev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         PRIMARY_HOST,
         &format!("/status-page/{no_maint_sp_id}/maintenance.ics?event={event_id}"),
@@ -1352,7 +1277,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
     assert_eq!(dis_ev.status(), StatusCode::NOT_FOUND);
 
     // --- llms.txt (custom domains, preview paths, verbatim Node copy, HEAD) ---
-    let sp_llms = send_req(&host, Method::GET, "status.acme.test", "/llms.txt", &[]).await?;
+    let sp_llms = send_req(&feeds, Method::GET, "status.acme.test", "/llms.txt", &[]).await?;
     assert_eq!(sp_llms.status(), StatusCode::OK);
     assert_eq!(
         header_str(&sp_llms, "content-type").as_deref(),
@@ -1373,7 +1298,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
 
     // Preview status page llms.txt has X-Robots-Tag: noindex, nofollow
     let prev_llms = send_req(
-        &host,
+        &feeds,
         Method::GET,
         PRIMARY_HOST,
         &format!("/status-page/{sp_id}/llms.txt"),
@@ -1396,7 +1321,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
     );
 
     // Custom domain dashboard /llms.txt + HEAD
-    let dash_llms = send_req(&host, Method::GET, "dash.acme.test", "/llms.txt", &[]).await?;
+    let dash_llms = send_req(&feeds, Method::GET, "dash.acme.test", "/llms.txt", &[]).await?;
     assert_eq!(dash_llms.status(), StatusCode::OK);
     assert_eq!(
         header_str(&dash_llms, "cache-control").as_deref(),
@@ -1409,7 +1334,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
     );
     assert_eq!(body_string(dash_llms).await?, expected_dash_llms);
 
-    let head_llms = send_req(&host, Method::HEAD, "dash.acme.test", "/llms.txt", &[]).await?;
+    let head_llms = send_req(&feeds, Method::HEAD, "dash.acme.test", "/llms.txt", &[]).await?;
     assert_eq!(head_llms.status(), StatusCode::OK);
     assert_eq!(
         header_str(&head_llms, "content-type").as_deref(),
@@ -1419,7 +1344,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
 
     // Direct /public-dashboard/{id}/llms.txt
     let path_dash_llms = send_req(
-        &host,
+        &feeds,
         Method::GET,
         PRIMARY_HOST,
         &format!("/public-dashboard/{dash_id}/llms.txt"),
@@ -1435,7 +1360,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
 }
 
 // ============================================================================
-// 5. Live PostgreSQL Integration Tests (PgFrontendResolver + SpaHostState)
+// 5. Live PostgreSQL Integration Tests (PgFrontendResolver + PageFeeds)
 // ============================================================================
 
 async fn seed_monitor_status(pool: &PgPool, project_id: Uuid) -> Result<Uuid, TestResultError> {
@@ -1842,10 +1767,10 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
             host: PRIMARY_HOST.to_string(),
         },
     ));
-    let host = build_spa_host(resolver, None, HashMap::new());
+    let feeds = page_feeds(resolver, None);
 
     // 1. Live PG RSS feed on custom domain + 304 ETag check.
-    let rss_resp = send_req(&host, Method::GET, "status.acme.test", "/rss", &[]).await?;
+    let rss_resp = send_req(&feeds, Method::GET, "status.acme.test", "/rss", &[]).await?;
     assert_eq!(rss_resp.status(), StatusCode::OK);
     let rss_etag_hdr = header_str(&rss_resp, "etag").ok_or("etag")?;
     let rss_xml = body_string(rss_resp).await?;
@@ -1865,7 +1790,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     assert!(!rss_xml.contains("Draft Unpublished Maintenance"));
 
     let rss_304 = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/rss",
@@ -1876,7 +1801,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
 
     // 2. Live PG Maintenance Calendar (.ics): resource displayName masks monitor name, called-off = CANCELLED.
     let ics_resp = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/maintenance.ics",
@@ -1896,7 +1821,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
 
     // Verify called-off event specifically via ?event=
     let called_off_resp = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_called_off}"),
@@ -1916,7 +1841,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
 
     // Verify completed-after-ongoing event is CONFIRMED (not CANCELLED)
     let completed_resp = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_completed}"),
@@ -1930,7 +1855,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
 
     // Unpublished event via ?event= -> 404
     let unpub_resp = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_unpublished}"),
@@ -1940,13 +1865,13 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     assert_eq!(unpub_resp.status(), StatusCode::NOT_FOUND);
 
     // 3. Live PG llms.txt on status page domain & dashboard domain.
-    let sp_llms = send_req(&host, Method::GET, "status.acme.test", "/llms.txt", &[]).await?;
+    let sp_llms = send_req(&feeds, Method::GET, "status.acme.test", "/llms.txt", &[]).await?;
     assert_eq!(sp_llms.status(), StatusCode::OK);
     assert!(body_string(sp_llms).await?.starts_with(
         "# Acme Cloud Status Status\n\n> This is a service status page powered by OneUptime."
     ));
 
-    let dash_llms = send_req(&host, Method::GET, "dash.acme.test", "/llms.txt", &[]).await?;
+    let dash_llms = send_req(&feeds, Method::GET, "dash.acme.test", "/llms.txt", &[]).await?;
     assert_eq!(dash_llms.status(), StatusCode::OK);
     assert!(body_string(dash_llms)
         .await?
@@ -1961,7 +1886,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
         false,
     )
     .await?;
-    let priv_rss = send_req(&host, Method::GET, "status.acme.test", "/rss", &[]).await?;
+    let priv_rss = send_req(&feeds, Method::GET, "status.acme.test", "/rss", &[]).await?;
     assert_eq!(priv_rss.status(), StatusCode::OK);
     assert_eq!(
         header_str(&priv_rss, "cache-control").as_deref(),
@@ -1970,7 +1895,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     assert!(!body_string(priv_rss).await?.contains("<item>"));
 
     let priv_ics = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/maintenance.ics",
@@ -1986,7 +1911,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     );
 
     let priv_ev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_upcoming}"),
@@ -2038,7 +1963,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     let private_cookie = format!("user-token-{status_page_str}={private_jwt}");
 
     let authed_rss = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/rss",
@@ -2056,7 +1981,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     assert!(authed_rss_xml.contains("Scheduled Maintenance: Upcoming Storage Maintenance"));
 
     let authed_ics = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/maintenance.ics",
@@ -2076,7 +2001,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     );
 
     let authed_ev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_upcoming}"),
@@ -2105,7 +2030,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     .execute(&pool)
     .await?;
     let login_code_ev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_upcoming}"),
@@ -2124,7 +2049,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     .execute(&pool)
     .await?;
     let revoked_ev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_upcoming}"),
@@ -2150,7 +2075,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     )
     .await?;
     let pwd_on_sso = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_upcoming}"),
@@ -2180,7 +2105,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     .execute(&pool)
     .await?;
     let sso_ev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_upcoming}"),
@@ -2195,7 +2120,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
         .execute(&pool)
         .await?;
     let disabled_sso_ev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_upcoming}"),
@@ -2229,7 +2154,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     );
     let mp_cookie = format!("status-page-master-password-{status_page_str}={mp_jwt}");
     let mp_rss = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/rss",
@@ -2246,7 +2171,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
         .contains("Incident: Edge DNS Slowdown"));
 
     let mp_ev = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_upcoming}"),
@@ -2346,7 +2271,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     let outsider_bearer = format!("Bearer {outsider_token}");
 
     let member_rss = send_req(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/rss",
@@ -2360,7 +2285,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
 
     for bearer in [&member_bearer, &outsider_bearer] {
         let event = send_req(
-            &host,
+            &feeds,
             Method::GET,
             "status.acme.test",
             &format!("/maintenance.ics?event={ev_upcoming}"),
@@ -2392,7 +2317,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     let blocked_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
 
     let ip_ok_rss = send_req_with_ip(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/rss",
@@ -2411,7 +2336,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
         .contains("Incident: Edge DNS Slowdown"));
 
     let ip_ok_ev = send_req_with_ip(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_upcoming}"),
@@ -2422,7 +2347,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     assert_eq!(ip_ok_ev.status(), StatusCode::OK);
 
     let ip_denied_rss = send_req_with_ip(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         "/rss",
@@ -2434,7 +2359,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     assert!(!body_string(ip_denied_rss).await?.contains("<item>"));
 
     let ip_denied_ev = send_req_with_ip(
-        &host,
+        &feeds,
         Method::GET,
         "status.acme.test",
         &format!("/maintenance.ics?event={ev_upcoming}"),
@@ -2463,7 +2388,7 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     .await?;
     rows::set(&pool, "Project", &project_str, "isBlocked", true).await?;
     for uri in ["/rss", "/maintenance.ics", "/llms.txt"] {
-        let resp = send_req(&host, Method::GET, "status.acme.test", uri, &[]).await?;
+        let resp = send_req(&feeds, Method::GET, "status.acme.test", uri, &[]).await?;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "blocked {uri}");
     }
 

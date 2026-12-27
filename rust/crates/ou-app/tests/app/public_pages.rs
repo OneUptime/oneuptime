@@ -4,7 +4,9 @@
 //! Node writes (`ou_frontend_host::testing`).
 
 use std::path::Path;
+use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::http::{HeaderMap, HeaderValue, Method, Uri};
 use http_body_util::BodyExt;
 use ou_app::frontend::env::FrontendEnvironment;
@@ -13,17 +15,19 @@ use ou_app::frontend::page::{
     LIGHT_THEME_COLOR,
 };
 use ou_app::frontend::public_pages::{
-    form_domain_page_answer, form_domain_page_location, form_domain_page_title, is_feed_path,
-    named_in_path, status_page_rss_feed_path, FormDomainPageAnswer, PublicDashboardHead,
-    StatusPageHead, FORM_DOMAIN_PAGE_CACHE_CONTROL, PUBLIC_DASHBOARD_PREVIEW_SEGMENT,
-    STATUS_PAGE_PREVIEW_SEGMENT,
+    form_domain_page_answer, form_domain_page_location, form_domain_page_title, named_in_path,
+    status_page_rss_feed_path, FormDomainPageAnswer, PublicDashboardHead, StatusPageHead,
+    FORM_DOMAIN_PAGE_CACHE_CONTROL, PUBLIC_DASHBOARD_PREVIEW_SEGMENT, STATUS_PAGE_PREVIEW_SEGMENT,
 };
 use ou_app::frontend::{
     FirstAccount, FrontendHost, FrontendSettings, PublicPages, NOINDEX_ROBOTS_DIRECTIVE,
 };
 use ou_config::EnvSource;
 use ou_frontend_host::public_pages::StatusPageBootstrap;
-use ou_frontend_host::spa::{PublicDashboardDocumentMeta, StatusPageDocumentMeta};
+use ou_frontend_host::spa::{
+    CustomDomainKind, FrontendDomainResolver, InMemoryFrontendResolver,
+    PublicDashboardDocumentMeta, StatusPageDocumentMeta,
+};
 use ou_frontend_host::testing::{rows, Dashboard, Page as TestPage, Pages, PRIMARY_HOST, STORES};
 use ou_security::ClientIpResolver;
 use sqlx::PgPool;
@@ -197,28 +201,6 @@ fn the_page_a_path_names_is_read_as_node_reads_it() {
     );
     assert_eq!(status_page_rss_feed_path(Some("")), "/rss");
     assert_eq!(status_page_rss_feed_path(None), "/rss");
-    for path in [
-        "/rss",
-        "/maintenance.ics",
-        "/llms.txt",
-        "/status-page/a/rss",
-        "/status-page/a/maintenance.ics",
-        "/status-page/a/llms.txt",
-        "/public-dashboard/a/llms.txt",
-    ] {
-        assert!(is_feed_path(path), "{path}");
-    }
-    for path in [
-        "/rss/",
-        "/status-page/rss",
-        "/status-page//rss",
-        "/status-page/a/b/rss",
-        "/public-dashboard/a/rss",
-        "/status-page/a",
-        "/x/rss",
-    ] {
-        assert!(!is_feed_path(path), "{path}");
-    }
 }
 
 #[test]
@@ -557,6 +539,8 @@ impl Host {
 const DARK_HOST: &str = "status.acme-one.test";
 const LIGHT_HOST: &str = "light.acme-two.test";
 const DASHBOARD_HOST: &str = "dash.acme-three.test";
+const SECRET_DASHBOARD_HOST: &str = "dash.acme-seven.test";
+const DELETED_DASHBOARD_HOST: &str = "dash.acme-eight.test";
 const FORM_HOST: &str = "forms.acme-four.test";
 const GUARDED_FORM_HOST: &str = "guarded.acme-six.test";
 
@@ -608,6 +592,14 @@ async fn status_pages_dashboards_and_forms_are_served_with_their_own_pages() -> 
                 })
                 .await,
         )?;
+        plain(pages.dashboard_domain(&secret, SECRET_DASHBOARD_HOST).await)?;
+        let deleted = plain(pages.dashboard(Dashboard::titled("Gone", "Deleted")).await)?;
+        plain(
+            pages
+                .dashboard_domain(&deleted, DELETED_DASHBOARD_HOST)
+                .await,
+        )?;
+        plain(pages.delete_dashboard(&deleted).await)?;
         plain(pages.form_domain(FORM_HOST, "  Feedback <form>  ").await)?;
         // On PostgreSQL, a form shown only to one address.
         if let Some((pool, project)) = plain(pages.project().await)? {
@@ -694,6 +686,22 @@ async fn status_pages_dashboards_and_forms_are_served_with_their_own_pages() -> 
             assert!(light_page.body.contains(&part), "{store}: {part}");
         }
         assert!(!light_page.body.contains("robots"), "{store}");
+        // The installation's own apps are not served there: the page answers their addresses
+        // too, all but the files a form's page loads.
+        for uri in ["/dashboard", "/dashboard/env.js", "/admin/users"] {
+            let answer = host.get(uri, LIGHT_HOST).await?;
+            assert_eq!(answer.status, 200, "{store}: {uri}");
+            assert!(
+                answer.body.contains("<title>Plain</title>"),
+                "{store}: {uri}"
+            );
+        }
+        let accounts = host.get("/accounts/env.js", LIGHT_HOST).await?;
+        assert_eq!(
+            (accounts.status, accounts.header("content-type")),
+            (200, "text/javascript"),
+            "{store}"
+        );
         let head = host
             .ask(Method::HEAD, "/", LIGHT_HOST, &[])
             .await?
@@ -751,18 +759,22 @@ async fn status_pages_dashboards_and_forms_are_served_with_their_own_pages() -> 
             .get(&format!("/public-dashboard/{board}"), PRIMARY_HOST)
             .await?;
         assert_eq!(linked.body, expected, "{store}");
-        let hidden = host
-            .get(&format!("/public-dashboard/{secret}"), PRIMARY_HOST)
-            .await?;
-        assert_eq!(hidden.status, 404, "{store}");
-        assert_eq!(hidden.header("x-robots-tag"), NOINDEX_ROBOTS_DIRECTIVE);
-        for part in [
-            r#"<html lang="en" data-public-dashboard-theme="system">"#,
-            r#"<meta name="color-scheme" content="light dark">"#,
-            r#"<meta name="robots" content="noindex, nofollow">"#,
-            "<title>Dashboard</title>",
+        for (uri, on) in [
+            (format!("/public-dashboard/{secret}"), PRIMARY_HOST),
+            ("/".to_string(), SECRET_DASHBOARD_HOST),
+            ("/".to_string(), DELETED_DASHBOARD_HOST),
         ] {
-            assert!(hidden.body.contains(part), "{store}: {part}");
+            let hidden = host.get(&uri, on).await?;
+            assert_eq!(hidden.status, 404, "{store}: {on}{uri}");
+            assert_eq!(hidden.header("x-robots-tag"), NOINDEX_ROBOTS_DIRECTIVE);
+            for part in [
+                r#"<html lang="en" data-public-dashboard-theme="system">"#,
+                r#"<meta name="color-scheme" content="light dark">"#,
+                r#"<meta name="robots" content="noindex, nofollow">"#,
+                "<title>Dashboard</title>",
+            ] {
+                assert!(hidden.body.contains(part), "{store}: {on}{uri}: {part}");
+            }
         }
         // A link that names no dashboard — with or without a trailing slash,
         // including on `localhost` (checked by `Tests/Scripts/status-check.sh`)
@@ -951,12 +963,83 @@ async fn status_pages_dashboards_and_forms_are_served_with_their_own_pages() -> 
     Ok(())
 }
 
+/// A resolver whose reads fail: it can say nothing of any page.
+#[derive(Debug)]
+struct CannotTell;
+
+#[async_trait]
+impl FrontendDomainResolver for CannotTell {
+    async fn resolve_custom_domain(&self, _raw_host: &str) -> Option<CustomDomainKind> {
+        None
+    }
+
+    async fn resolve_status_page(
+        &self,
+        _id_or_host: &str,
+        _is_preview_path: bool,
+    ) -> Option<StatusPageDocumentMeta> {
+        None
+    }
+
+    async fn resolve_public_dashboard(
+        &self,
+        _id_or_host: &str,
+        _is_preview_path: bool,
+    ) -> Option<PublicDashboardDocumentMeta> {
+        None
+    }
+}
+
+/// A page whose data cannot be read just now is served all the same, from Node's defaults;
+/// under a preview link it is never indexed.
+#[tokio::test]
+async fn a_page_whose_data_cannot_be_read_is_served_from_nodes_defaults() -> TestResult {
+    let files = image()?;
+    write_public_page_views(files.path())?;
+    let host = Host::new(
+        files.path(),
+        unreachable_pool()?,
+        PublicPages {
+            resolver: Arc::new(CannotTell),
+            client_ip: ClientIpResolver::default(),
+        },
+    )
+    .await;
+    let id = "5f3c3b2a-1d4e-4f6a-8b7c-9d0e1f2a3b4c";
+    for (uri, on, robots, title) in [
+        (
+            format!("/status-page/{id}"),
+            PRIMARY_HOST,
+            NOINDEX_ROBOTS_DIRECTIVE,
+            "<title>Status Page</title>",
+        ),
+        (
+            "/".to_string(),
+            LIGHT_HOST,
+            "",
+            "<title>Status Page</title>",
+        ),
+        (
+            format!("/public-dashboard/{id}"),
+            PRIMARY_HOST,
+            "",
+            "<title>Dashboard</title>",
+        ),
+    ] {
+        let answer = host.get(&uri, on).await?;
+        assert_eq!(
+            (answer.status, answer.header("x-robots-tag")),
+            (200, robots),
+            "{on}{uri}"
+        );
+        assert!(answer.body.contains(title), "{on}{uri}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn status_page_loads_tailwind_runtime_only_when_custom_code_needs_uncompiled_classes(
 ) -> TestResult {
-    use ou_frontend_host::spa::{CustomDomainKind, InMemoryFrontendResolver};
-    use std::sync::Arc;
-
     let files = image()?;
     let root = files.path();
     // Compiled Tailwind stylesheet containing only `bg-gray-50` and `text-red-500`.

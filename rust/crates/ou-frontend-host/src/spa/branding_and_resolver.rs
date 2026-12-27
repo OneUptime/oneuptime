@@ -420,7 +420,7 @@ pub struct SessionReadError {
     pub message: String,
 }
 
-/// Trait resolving custom domains, status page metadata, public dashboards, and first-account state.
+/// Finds whose page a host's or a link's is, and reads what the page and its feeds hold.
 #[async_trait]
 pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
     /// Resolves custom domain type strictly from raw `Host` header (never `X-Forwarded-Host`):
@@ -468,11 +468,6 @@ pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
         _raw_host: &str,
         _status_page_id: &str,
     ) -> bool {
-        false
-    }
-
-    /// Returns `true` if a self-hosted installation has zero accounts yet (redirects `/accounts` to register).
-    async fn needs_first_account_setup(&self) -> bool {
         false
     }
 

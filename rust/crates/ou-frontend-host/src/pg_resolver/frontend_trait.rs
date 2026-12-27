@@ -155,26 +155,6 @@ impl FrontendDomainResolver for PgFrontendResolver {
         })
     }
 
-    async fn needs_first_account_setup(&self) -> bool {
-        if self.settings.billing_enabled || self.has_had_an_account.load(Ordering::Relaxed) {
-            return false;
-        }
-        match sqlx::query_scalar::<_, bool>(AWAITING_FIRST_ACCOUNT)
-            .fetch_one(&self.pool)
-            .await
-        {
-            Ok(true) => true,
-            Ok(false) => {
-                self.has_had_an_account.store(true, Ordering::Relaxed);
-                false
-            }
-            Err(error) => {
-                tracing::warn!(%error, "Could not tell whether this server has an account yet; showing the usual sign-in page.");
-                false
-            }
-        }
-    }
-
     async fn read_session(&self, headers: &HeaderMap) -> Result<RequestSession, SessionReadError> {
         let Some(token) = request_access_token(headers) else {
             return Ok(RequestSession::None);

@@ -40,6 +40,7 @@ impl Sample {
     }
 
     /// The value, its fields in no order.
+    #[cfg(any(test, feature = "testing"))]
     pub(super) fn to_value(&self) -> Value {
         match self {
             Self::Plain(value) => value.clone(),

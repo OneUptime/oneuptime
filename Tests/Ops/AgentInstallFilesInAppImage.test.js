@@ -41,7 +41,7 @@ const RUNTIME_STAGE = STAGES.find((stage) => {
   return stage.name === "runtime";
 });
 
-// Where the App reads them (rust/crates/ou-frontend-host/src/spa/env_and_assets.rs).
+// Where the App reads them (rust/crates/ou-app/src/lib.rs).
 const IMAGE_ROOT = "/usr/src";
 
 const COPY = /^COPY\s+((?:--\S+\s+)*)(\S+)\s+(\S+)$/;
@@ -129,21 +129,13 @@ describe("the App's Dockerfile", () => {
   });
 
   test("the App reads them where the Dockerfile puts them", () => {
-    const spa = fs.readFileSync(
-      path.join(
-        REPO_ROOT,
-        "rust",
-        "crates",
-        "ou-frontend-host",
-        "src",
-        "spa",
-        "env_and_assets.rs",
-      ),
+    const settings = fs.readFileSync(
+      path.join(REPO_ROOT, "rust", "crates", "ou-app", "src", "lib.rs"),
       "utf8",
     );
 
-    expect(spa).toContain(
-      `pub const DEFAULT_IMAGE_FILES_ROOT: &str = "${IMAGE_ROOT}";`,
+    expect(settings).toContain(
+      `pub const DEFAULT_ROOT: &'static str = "${IMAGE_ROOT}";`,
     );
   });
 });

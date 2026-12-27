@@ -236,6 +236,24 @@ fn the_classes_a_pages_code_writes_are_read_as_node_reads_them() -> TestResult {
     Ok(())
 }
 
+/// A status page's bootstrap goes into a `<script>` of its page: whatever its host holds, it
+/// ends or hides nothing there (`Common/Utils/InlineScriptJson.ts`).
+#[test]
+fn a_pages_bootstrap_is_escaped_for_the_script_it_is_written_in() {
+    let bootstrap = StatusPageBootstrap {
+        status_page_id: "sp-1".to_string(),
+        host: "</script><!--&\u{2028}\u{2029}".to_string(),
+        is_open_to_everyone: false,
+    };
+    assert_eq!(
+        bootstrap.script_json(),
+        concat!(
+            r#"{"statusPageId":"sp-1","host":"\u003c/script\u003e\u003c!--\u0026\u2028\u2029","#,
+            r#""isOpenToEveryone":false}"#,
+        )
+    );
+}
+
 #[test]
 fn a_pages_own_html_is_read_once_from_start_to_end() {
     let classes = |html: &str| status_page_custom_code_classes(Some(html), None, None);

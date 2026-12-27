@@ -24,7 +24,10 @@ use ou_app::licensing::{
 use ou_config::EnvSource;
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_frontend_host::site_links::DocsSiteLinksReader;
-use ou_frontend_host::spa::{InMemoryFrontendResolver, ProductBranding};
+use ou_frontend_host::spa::{
+    InMemoryFrontendResolver, ProductBranding, FRONTEND_ENVIRONMENT_CACHE_CONTROL,
+};
+use ou_frontend_host::testing::rows;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{
     EmailSendError, EmailSendOptions, MailService, MailTransports, OutgoingEmail,
@@ -93,6 +96,11 @@ fn the_pages_and_frontends_are_named_as_node_names_them() {
     assert_eq!(Page::read(Path::new("/nonexistent/index.html")), None);
 }
 
+/// A test's error, as `ou_frontend_host::testing` gives it.
+fn plain<T>(result: Result<T, Box<dyn std::error::Error>>) -> TestResult<T> {
+    result.map_err(|error| error.to_string().into())
+}
+
 async fn add_project(pool: &PgPool) -> TestResult {
     insert_unchecked(
         pool,
@@ -118,9 +126,29 @@ async fn a_server_waits_for_its_first_account_until_it_has_one() -> TestResult {
     };
     let first = FirstAccount::new(pool.clone(), false);
     assert!(first.is_waiting().await);
-    add_project(&pool).await?;
+    assert!(!FirstAccount::new(pool.clone(), true).is_waiting().await);
+    // Rows deleted are no account.
+    let project = plain(rows::project(&pool, "Deleted").await)?;
+    plain(rows::soft_delete(&pool, "Project", &project).await)?;
+    let person = plain(rows::user(&pool, false, false).await)?;
+    plain(rows::soft_delete(&pool, "User", &person).await)?;
+    assert!(first.is_waiting().await);
+    // A table that cannot be read: the usual sign-in page, and asked again.
+    sqlx::query(r#"ALTER TABLE "User" RENAME TO "UserAway""#)
+        .execute(&pool)
+        .await?;
     assert!(!first.is_waiting().await);
+    sqlx::query(r#"ALTER TABLE "UserAway" RENAME TO "User""#)
+        .execute(&pool)
+        .await?;
+    assert!(first.is_waiting().await);
+    // A project alone is an account. Once there has been one the server waits no more, though
+    // the account goes.
+    let project = plain(rows::project(&pool, "First").await)?;
     assert!(!first.is_waiting().await);
+    plain(rows::soft_delete(&pool, "Project", &project).await)?;
+    assert!(!first.is_waiting().await);
+    assert!(FirstAccount::new(pool, false).is_waiting().await);
     Ok(())
 }
 
@@ -249,6 +277,38 @@ async fn the_environment_carries_the_stored_browser_push_key() -> TestResult {
     assert!(script.contains(&fresh_pair.public_key));
     assert!(!script.contains(&fresh_pair.private_key));
     assert!(!script.contains(&encrypted_fresh_priv));
+    Ok(())
+}
+
+/// What a page carries in a `<script>` is JSON as `Common/Utils/InlineScriptJson.ts` escapes it:
+/// no setting's `</script>` or `<!--` ends or hides anything of the page. env.js is a script of
+/// its own and holds the setting as it is.
+#[tokio::test]
+async fn a_setting_in_a_pages_script_is_escaped() -> TestResult {
+    let setting = "</script><script>alert(1)</script> & <!-- \u{2028}\u{2029}";
+    let pairs = [
+        ("STATUS_PAGE_CNAME_RECORD", setting),
+        ("VAPID_PUBLIC_KEY", "public"),
+        ("VAPID_PRIVATE_KEY", concat!("not-", "shown")),
+    ];
+    let environment = FrontendEnvironment::new(
+        &EnvSource::from_pairs(pairs),
+        &pairs.map(|(name, _)| name.to_string()),
+        unreachable_pool()?,
+    );
+    let in_a_page = environment.inline_script_for(false).await;
+    let escaped = concat!(
+        r#""STATUS_PAGE_CNAME_RECORD":"\u003c/script\u003e\u003cscript\u003ealert(1)\u003c/script\u003e "#,
+        r#"\u0026 \u003c!-- \u2028\u2029""#,
+    );
+    assert!(in_a_page.contains(escaped), "{in_a_page}");
+    assert!(
+        !in_a_page.contains(['<', '>', '&', '\u{2028}', '\u{2029}']),
+        "{in_a_page}"
+    );
+    let env_js = environment.script_for(false).await;
+    let plain = format!("\"STATUS_PAGE_CNAME_RECORD\":{}", json!(setting));
+    assert!(env_js.contains(&plain), "{env_js}");
     Ok(())
 }
 
@@ -389,7 +449,14 @@ async fn each_frontend_is_served_as_node_serves_it() -> TestResult {
         (env_js.status, env_js.header("content-type")),
         (200, "text/javascript")
     );
-    assert_eq!(env_js.header("pragma"), "no-cache");
+    assert_eq!(
+        (
+            env_js.header("cache-control"),
+            env_js.header("pragma"),
+            env_js.header("expires")
+        ),
+        (FRONTEND_ENVIRONMENT_CACHE_CONTROL, "no-cache", "0")
+    );
     let missing = ask(
         &frontends,
         Method::GET,

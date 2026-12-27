@@ -32,27 +32,6 @@ use ou_security::http_guards::StatusPageContentSecurityPolicy;
 use super::page::{write_escaped, PageVariant, Slot, ThemeHead};
 use super::{Frontend, FrontendHost, Site, NOINDEX_ROBOTS_DIRECTIVE};
 
-/// Whether Node answers `path` with a status page's or public dashboard's
-/// feed or `llms.txt`, ahead of the pages (Frontend/Index.ts's `init`):
-/// `/rss`, `/maintenance.ics` and `/llms.txt`, and under a page's preview
-/// link. Those are not served here yet; the pages never answer them.
-pub fn is_feed_path(path: &str) -> bool {
-    let under = |prefix: &str, files: &[&str]| {
-        path.strip_prefix(prefix).is_some_and(|rest| {
-            files.iter().any(|file| {
-                rest.strip_suffix(file)
-                    .is_some_and(|id| !id.is_empty() && !id.contains('/'))
-            })
-        })
-    };
-    matches!(path, "/rss" | "/maintenance.ics" | "/llms.txt")
-        || under(
-            STATUS_PAGE_PREVIEW_SEGMENT,
-            &["/rss", "/maintenance.ics", "/llms.txt"],
-        )
-        || under(PUBLIC_DASHBOARD_PREVIEW_SEGMENT, &["/llms.txt"])
-}
-
 /// What names a status page in a path (`isStatusPagePreviewPath`): a preview link.
 pub const STATUS_PAGE_PREVIEW_SEGMENT: &str = "/status-page/";
 

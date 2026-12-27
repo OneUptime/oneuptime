@@ -915,41 +915,6 @@ async fn a_pages_own_code_is_served_only_on_its_verified_domain() -> TestResult 
     Ok(())
 }
 
-/// `isWaitingForFirstAccount`: a server without billing, with no person and no project yet -
-/// and once it has had one, it waits no more.
-#[tokio::test]
-async fn the_first_account_is_waited_for_as_node_waits_for_it() -> TestResult {
-    ou_testkit::trace_everything();
-    let Some(mut pages) = Pages::new(Store::Postgres).await? else {
-        return Ok(());
-    };
-    let pool = pages.pool().ok_or("a PostgreSQL store")?;
-    let waiting = resolver(&pool);
-    let billed = resolver_with(&pool, PgAuthSettings::default(), true);
-    assert!(waiting.needs_first_account_setup().await);
-    assert!(!billed.needs_first_account_setup().await);
-    // Rows deleted are no account.
-    let project = rows::project(&pool, "Deleted").await?;
-    rows::soft_delete(&pool, "Project", &project).await?;
-    let user = rows::user(&pool, false, false).await?;
-    rows::soft_delete(&pool, "User", &user).await?;
-    assert!(waiting.needs_first_account_setup().await);
-    // A table that cannot be read: the usual sign-in page, and asked again.
-    break_table(&pool, "User").await?;
-    assert!(!waiting.needs_first_account_setup().await);
-    restore(&pool, "User").await?;
-    assert!(waiting.needs_first_account_setup().await);
-    // A project alone is an account.
-    let (_, project) = pages.project().await?.ok_or("a PostgreSQL store")?;
-    assert!(!waiting.needs_first_account_setup().await);
-    // Once it has had one, it waits no more, though the account goes.
-    rows::soft_delete(&pool, "Project", &project).await?;
-    assert!(!waiting.needs_first_account_setup().await);
-    assert!(resolver(&pool).needs_first_account_setup().await);
-    assert_eq!(pages.store(), Store::Postgres);
-    Ok(())
-}
-
 /// The headers of a request carrying `token` in the `user-token` cookie.
 fn with_token(token: &str) -> Result<HeaderMap, Box<dyn std::error::Error>> {
     let mut headers = HeaderMap::new();

@@ -205,10 +205,6 @@ pub fn is_search_engine_indexing_allowed(is_preview_path: bool, flag: Option<boo
     !is_preview_path && flag != Some(false)
 }
 
-/// Global property written to `window` for status-page HTML bootstrap
-/// (`STATUS_PAGE_BOOTSTRAP_GLOBAL`).
-pub const STATUS_PAGE_BOOTSTRAP_GLOBAL: &str = "__ONEUPTIME_STATUS_PAGE__";
-
 /// Escapes serialized JSON so it can be embedded safely inside an HTML `<script>` element
 /// (`Common/Utils/InlineScriptJson.ts`): each `<`, `>`, `&`, U+2028, and U+2029 becomes its
 /// `\u` escape, preserving identical JSON and JavaScript semantics.
@@ -260,15 +256,6 @@ impl StatusPageBootstrap {
     /// (`toInlineScriptJson`).
     pub fn script_json(&self) -> String {
         inline_script_json_str(&serde_json::to_string(self).unwrap_or_default())
-    }
-
-    /// Renders the canonical `<script>window.__ONEUPTIME_STATUS_PAGE__ = ...;</script>` tag
-    /// injected into status-page HTML documents.
-    pub fn inline_script_tag(&self) -> String {
-        format!(
-            "<script>window.{STATUS_PAGE_BOOTSTRAP_GLOBAL} = {};</script>",
-            self.script_json()
-        )
     }
 }
 

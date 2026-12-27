@@ -2,8 +2,7 @@
 //! covering `spa`, `docs`, and `api_reference`.
 
 use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
-use http_body_util::BodyExt;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use ou_frontend_host::api_reference::{
     is_master_admin_api_table, pascal_case_to_dashes, ApiReferenceEngine,
 };
@@ -14,36 +13,18 @@ use ou_frontend_host::docs::{
 use ou_frontend_host::spa::{
     apply_product_branding_to_manifest, get_install_script_entry, install_not_found_text,
     is_frontend_static_file_path, is_route_reserved_against_spa_fallback,
-    is_status_page_fallback_document_path, replace_product_name_words, served_version,
-    should_skip_dashboard_fallback_route, should_skip_status_page_domain_fallback_route,
-    stamp_diagnose_script, ProductBranding, SpaApp, SpaHostConfig, SpaHostState,
-    StaticProductBrandingProvider,
+    replace_product_name_words, served_version, should_skip_dashboard_fallback_route,
+    should_skip_status_page_domain_fallback_route, stamp_diagnose_script, ProductBranding,
 };
-use ou_frontend_host::testing::{Page, Pages, Store};
 use serde_json::json;
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use tempfile::tempdir;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-#[tokio::test]
-async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling_in_memory(
-) -> TestResult {
-    spa_host_branding_env_js_install_scripts_and_custom_domain_handling(Store::Memory).await
-}
-
-#[tokio::test]
-async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling_on_postgres(
-) -> TestResult {
-    spa_host_branding_env_js_install_scripts_and_custom_domain_handling(Store::Postgres).await
-}
-
-async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling(
-    store: Store,
-) -> TestResult {
+#[test]
+fn routes_branding_and_install_scripts_are_read_as_node_reads_them() -> TestResult {
     // Route fallback guards
     assert!(is_route_reserved_against_spa_fallback(
         &["/api", "/docs"],
@@ -57,8 +38,6 @@ async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling(
         "/dashboard",
         "/dashboard/assets/app-abc12345.js"
     ));
-    assert!(is_status_page_fallback_document_path("/status-page/123"));
-    assert!(!is_status_page_fallback_document_path("/incidents/123"));
 
     // Branding replacement & manifest rewriting
     let brand = ProductBranding {
@@ -88,105 +67,6 @@ async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling(
     let stamped = stamp_diagnose_script(b"SCRIPT_RELEASE=\"\"\necho hi\n", "18.8.0");
     assert!(String::from_utf8_lossy(&stamped).contains("18.8.0"));
     assert!(!install_not_found_text().is_empty());
-
-    // Build real temp SPA root & test SpaHostState
-    let dir = tempdir()?;
-    let dash_dir = dir.path().join("dashboard");
-    let sp_dir = dir.path().join("status-page");
-    std::fs::create_dir_all(&dash_dir)?;
-    std::fs::create_dir_all(&sp_dir)?;
-    std::fs::write(dash_dir.join("app.js"), "console.log('ok');")?;
-
-    let Some(mut pages) = Pages::new(store).await? else {
-        return Ok(());
-    };
-    let status_page = pages
-        .status_page(Page::titled("Acme Status", "All systems operational"))
-        .await?;
-    pages
-        .status_page_domain(&status_page, "status.acme.test")
-        .await?;
-    let resolver = pages.resolver().await?;
-
-    let mut roots = HashMap::new();
-    roots.insert(SpaApp::Dashboard, dash_dir);
-    roots.insert(SpaApp::StatusPage, sp_dir);
-
-    let spa_cfg = SpaHostConfig {
-        primary_host: "oneuptime.test".to_string(),
-        http_protocol: "https".to_string(),
-        app_public_dirs: roots,
-        ..Default::default()
-    };
-    let spa_state = SpaHostState {
-        config: Arc::new(spa_cfg),
-        resolver,
-        branding: Arc::new(StaticProductBrandingProvider(Some(brand))),
-        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
-    };
-
-    let env_js = spa_state.render_env_js();
-    assert!(env_js.contains("window.process.env"));
-
-    // Serve SPA static file + reject path traversal
-    let ok_js = spa_state.serve_spa_static_file(
-        SpaApp::Dashboard,
-        "oneuptime.test",
-        "/dashboard/app.js",
-        Some("gzip"),
-    );
-    assert_eq!(ok_js.status(), StatusCode::OK);
-    let bad_trav = spa_state.serve_spa_static_file(
-        SpaApp::Dashboard,
-        "oneuptime.test",
-        "/dashboard/../../etc/passwd",
-        None,
-    );
-    assert!(bad_trav.status().is_client_error());
-
-    // Handle SPA document request on primary host and custom status-page domain
-    let mut primary_hdrs = HeaderMap::new();
-    primary_hdrs.insert(header::HOST, HeaderValue::from_static("oneuptime.test"));
-    let dash_resp = spa_state
-        .handle_request(
-            &primary_hdrs,
-            &Uri::from_static("/dashboard/projects"),
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-        )
-        .await;
-    assert_eq!(dash_resp.status(), StatusCode::OK);
-    let dash_body = dash_resp.into_body().collect().await?.to_bytes();
-    assert!(String::from_utf8_lossy(&dash_body).contains("Acme Status"));
-
-    let mut sp_hdrs = HeaderMap::new();
-    sp_hdrs.insert(header::HOST, HeaderValue::from_static("status.acme.test"));
-    let sp_resp = spa_state
-        .handle_request(
-            &sp_hdrs,
-            &Uri::from_static("/"),
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-        )
-        .await;
-    assert_eq!(sp_resp.status(), StatusCode::OK);
-    // A page search engines may index is sent without a robots header, as Node sends it;
-    // its preview link is kept out of search results.
-    assert_eq!(sp_resp.headers().get("x-robots-tag"), None);
-    let sp_body = sp_resp.into_body().collect().await?.to_bytes();
-    assert!(String::from_utf8_lossy(&sp_body).contains("<title>Acme Status</title>"));
-    let mut primary_hdrs = HeaderMap::new();
-    primary_hdrs.insert(header::HOST, HeaderValue::from_static("oneuptime.test"));
-    let preview_resp = spa_state
-        .handle_request(
-            &primary_hdrs,
-            &format!("/status-page/{status_page}").parse::<Uri>()?,
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-        )
-        .await;
-    assert_eq!(preview_resp.status(), StatusCode::OK);
-    assert_eq!(
-        preview_resp.headers().get("x-robots-tag"),
-        Some(&HeaderValue::from_static("noindex, nofollow"))
-    );
 
     Ok(())
 }

@@ -1,6 +1,6 @@
 //! The PostgreSQL [`FrontendDomainResolver`]: custom domains, status pages'
-//! and public dashboards' page data, the first account a server waits for,
-//! and sessions, read from Node's rows as Node's frontend serving reads them
+//! and public dashboards' page data, and sessions, read from Node's rows as
+//! Node's frontend serving reads them
 //! (`packages/App/FeatureSet/Frontend`).
 //!
 //! Every read is Node's query: the same tables, columns and conditions, a
@@ -10,10 +10,9 @@
 //! (`/api/status-page/custom-domain-allowed`) answers from, so the two never
 //! read a name differently; each of Node's questions about a name - which page
 //! it opens, which page's data it serves, whether a page's own code is served
-//! there - is asked of those rows. Nothing is kept between requests but the answer
-//! that a server has had an account, as Node keeps it: a page's data is read
-//! fresh on each request, so a change is served at once where Node's caches
-//! serve it within a minute.
+//! there - is asked of those rows. Nothing is kept between requests: a page's data is
+//! read fresh on each, so a change is served at once where Node's caches serve it
+//! within a minute.
 
 mod frontend_trait;
 mod sql_and_decoding;
@@ -24,7 +23,6 @@ use sql_and_decoding::*;
 pub use sql_and_decoding::{PgFrontendResolver, PgFrontendSettings};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -72,7 +70,6 @@ impl PgFrontendResolver {
             pool,
             auth,
             settings,
-            has_had_an_account: AtomicBool::new(false),
         }
     }
 

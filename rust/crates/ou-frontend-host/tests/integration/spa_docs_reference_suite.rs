@@ -2,7 +2,7 @@
 //! and `ou_frontend_host::api_reference`.
 
 use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use ou_frontend_host::api_reference::{
@@ -21,12 +21,12 @@ use ou_frontend_host::ingress::gzip_bytes_level5;
 use ou_frontend_host::spa::{
     apply_product_branding_to_manifest, get_install_script_entry, get_install_script_file,
     install_not_found_text, is_frontend_static_file_path, is_route_reserved_against_spa_fallback,
-    is_status_page_fallback_document_path, replace_product_name_words, served_version,
-    should_skip_dashboard_fallback_route, should_skip_status_page_domain_fallback_route,
-    stamp_diagnose_script, DefaultProductBrandingProvider, InstallScriptHost, ProductBranding,
-    SpaApp, SpaHostConfig, SpaHostState, StaticProductBrandingProvider, STATUS_PAGE_FALLBACK_CSP,
+    replace_product_name_words, served_version, should_skip_dashboard_fallback_route,
+    should_skip_status_page_domain_fallback_route, stamp_diagnose_script,
+    DefaultProductBrandingProvider, Feed, InstallScriptHost, PageFeeds, ProductBranding,
 };
 use ou_frontend_host::testing::{Dashboard, Page, Pages, Store};
+use serde_json::json;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -36,19 +36,118 @@ use tower::ServiceExt;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[tokio::test]
-async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts_in_memory() -> TestResult {
-    spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(Store::Memory).await
+async fn a_pages_feeds_are_served_under_its_link_and_at_its_domain_in_memory() -> TestResult {
+    a_pages_feeds_are_served_under_its_link_and_at_its_domain(Store::Memory).await
 }
 
 #[tokio::test]
-async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts_on_postgres() -> TestResult
-{
-    spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(Store::Postgres).await
+async fn a_pages_feeds_are_served_under_its_link_and_at_its_domain_on_postgres() -> TestResult {
+    a_pages_feeds_are_served_under_its_link_and_at_its_domain(Store::Postgres).await
 }
 
-async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(
-    store: Store,
-) -> TestResult {
+async fn a_pages_feeds_are_served_under_its_link_and_at_its_domain(store: Store) -> TestResult {
+    let Some(mut pages) = Pages::new(store).await? else {
+        return Ok(());
+    };
+    let page = pages
+        .status_page(Page {
+            indexing: false,
+            theme: "Dark".to_string(),
+            language: "fa".to_string(),
+            ..Page::titled("Acme Status", "Live uptime")
+        })
+        .await?;
+    pages.status_page_domain(&page, "status.acme.test").await?;
+    let archived = pages
+        .status_page(Page {
+            archived: true,
+            ..Page::titled("Old", "Old")
+        })
+        .await?;
+    let dashboard = pages
+        .dashboard(Dashboard {
+            theme: "Dark".to_string(),
+            ..Dashboard::titled("Public Metrics", "Latency and errors")
+        })
+        .await?;
+    pages.dashboard_domain(&dashboard, "dash.acme.test").await?;
+    let private = pages
+        .dashboard(Dashboard {
+            public: false,
+            ..Dashboard::titled("Secret", "Private")
+        })
+        .await?;
+    let feeds = PageFeeds {
+        primary_host: "oneuptime.test".to_string(),
+        http_protocol: "https".to_string(),
+        branding: Arc::new(DefaultProductBrandingProvider),
+        resolver: pages.resolver().await?,
+        limits: ou_frontend_host::in_process_calendar_limits(),
+    };
+    for (host, path, status) in [
+        (
+            "oneuptime.test",
+            format!("/status-page/{page}/rss"),
+            StatusCode::OK,
+        ),
+        (
+            "oneuptime.test",
+            format!("/status-page/{page}/maintenance.ics"),
+            StatusCode::OK,
+        ),
+        (
+            "oneuptime.test",
+            format!("/status-page/{page}/llms.txt"),
+            StatusCode::OK,
+        ),
+        (
+            "oneuptime.test",
+            format!("/public-dashboard/{dashboard}/llms.txt"),
+            StatusCode::OK,
+        ),
+        (
+            "oneuptime.test",
+            format!("/status-page/{archived}/rss"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "oneuptime.test",
+            format!("/public-dashboard/{private}/llms.txt"),
+            StatusCode::NOT_FOUND,
+        ),
+        ("status.acme.test", "/rss".to_string(), StatusCode::OK),
+        (
+            "status.acme.test",
+            "/maintenance.ics".to_string(),
+            StatusCode::OK,
+        ),
+        ("status.acme.test", "/llms.txt".to_string(), StatusCode::OK),
+        ("dash.acme.test", "/llms.txt".to_string(), StatusCode::OK),
+        ("dash.acme.test", "/rss".to_string(), StatusCode::NOT_FOUND),
+        (
+            "oneuptime.test",
+            "/llms.txt".to_string(),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static(host));
+        let answer = feeds
+            .answer(
+                Feed::at(&path).ok_or("a feed's address")?,
+                &Method::GET,
+                &headers,
+                &path.parse()?,
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+            )
+            .await;
+        assert_eq!(answer.status(), status, "{host}{path}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn routes_branding_and_install_scripts_are_served_as_node_serves_them() -> TestResult {
     // Route reservation segment boundaries (must not over-match!)
     assert!(is_route_reserved_against_spa_fallback(
         &["/server-monitor", "/runbook"],
@@ -74,8 +173,6 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(
         "/dashboard",
         "/dashboard/dist/app-ABCD1234.js"
     ));
-    assert!(is_status_page_fallback_document_path("/status-page/abc"));
-    assert!(!is_status_page_fallback_document_path("/custom-page"));
 
     // Branding & manifest rewriting with favicon + shortcuts + screenshots removal
     let custom_brand = ProductBranding {
@@ -88,365 +185,17 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(
         replace_product_name_words("OneUptime and OneUptimeX use OneUptime.", "AcmeCloud"),
         "AcmeCloud and OneUptimeX use AcmeCloud."
     );
-    let default_cfg = SpaHostConfig::default();
-    let branded =
-        apply_product_branding_to_manifest(&default_cfg.base_manifest, Some(&custom_brand))
-            .ok_or("branded manifest")?;
+    let manifest = json!({
+        "name": "OneUptime",
+        "iarc_rating_id": "",
+        "screenshots": [{ "src": "/assets/img/screenshot.png" }],
+    });
+    let branded = apply_product_branding_to_manifest(&manifest, Some(&custom_brand))
+        .ok_or("branded manifest")?;
     assert!(branded.get("screenshots").is_none());
     assert!(branded.get("iarc_rating_id").is_none());
     assert_eq!(branded["name"], "AcmeCloud");
-    assert!(apply_product_branding_to_manifest(&default_cfg.base_manifest, None).is_none());
-
-    // Build SPA temp static assets (hashed + unhashed)
-    let dir = tempdir()?;
-    let accounts_dir = dir.path().join("accounts");
-    let dash_dir = dir.path().join("dashboard");
-    let sp_dir = dir.path().join("status-page");
-    std::fs::create_dir_all(accounts_dir.join("dist"))?;
-    std::fs::create_dir_all(dash_dir.join("dist"))?;
-    std::fs::create_dir_all(sp_dir.join("dist"))?;
-    std::fs::write(
-        accounts_dir.join("dist/app-ABCDEF12.js"),
-        "console.log('accounts');",
-    )?;
-    std::fs::write(dash_dir.join("dist/main.js"), "console.log('dash');")?;
-    std::fs::write(sp_dir.join("dist/sp-12345678.js"), "console.log('sp');")?;
-
-    let Some(mut pages) = Pages::new(store).await? else {
-        return Ok(());
-    };
-    let member_token = pages.session(false).await?;
-    let admin_token = pages.session(true).await?;
-    let sp = pages
-        .status_page(Page {
-            indexing: false,
-            theme: "Dark".to_string(),
-            language: "fa".to_string(),
-            ..Page::titled("Acme Status", "Live uptime")
-        })
-        .await?;
-    pages.status_page_domain(&sp, "status.acme.test").await?;
-    let sp_archived = pages
-        .status_page(Page {
-            archived: true,
-            ..Page::titled("Old", "Old")
-        })
-        .await?;
-    let dash = pages
-        .dashboard(Dashboard {
-            theme: "Dark".to_string(),
-            ..Dashboard::titled("Public Metrics", "Latency and errors")
-        })
-        .await?;
-    pages.dashboard_domain(&dash, "dash.acme.test").await?;
-    let dash_private = pages
-        .dashboard(Dashboard {
-            public: false,
-            ..Dashboard::titled("Secret", "Private")
-        })
-        .await?;
-    pages
-        .form_domain("form.acme.test", "Report an Issue")
-        .await?;
-    // A server with no account yet, beside it.
-    let mut first_run = Pages::new(store).await?.ok_or("no store to run on")?;
-    first_run.awaiting_first_account();
-    let at = |path: String| path.parse::<Uri>();
-
-    let mut dirs = HashMap::new();
-    dirs.insert(SpaApp::Accounts, accounts_dir);
-    dirs.insert(SpaApp::Dashboard, dash_dir);
-    dirs.insert(SpaApp::StatusPage, sp_dir);
-
-    let state = SpaHostState {
-        config: Arc::new(SpaHostConfig {
-            primary_host: "oneuptime.test".to_string(),
-            http_protocol: "https".to_string(),
-            billing_enabled: false,
-            app_public_dirs: dirs,
-            ..Default::default()
-        }),
-        branding: Arc::new(StaticProductBrandingProvider(Some(custom_brand))),
-        resolver: pages.resolver().await?,
-        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
-    };
-    let first_run = SpaHostState {
-        resolver: first_run.resolver().await?,
-        ..state.clone()
-    };
-
-    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    let mut primary = HeaderMap::new();
-    primary.insert(header::HOST, HeaderValue::from_static("oneuptime.test"));
-
-    // Root static/discovery routes
-    assert_eq!(
-        state
-            .handle_request(&primary, &Uri::from_static("/manifest.json"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(&primary, &Uri::from_static("/service-worker.js"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(&primary, &Uri::from_static("/sw.js"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(&primary, &Uri::from_static("/browserconfig.xml"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-
-    // /accounts first-account setup 302 redirect, /accounts/login 200, /accounts/env.js 200
-    let acc_root = first_run
-        .handle_request(&primary, &Uri::from_static("/accounts"), ip)
-        .await;
-    assert_eq!(acc_root.status(), StatusCode::FOUND);
-    assert_eq!(
-        state
-            .handle_request(&primary, &Uri::from_static("/accounts"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(&primary, &Uri::from_static("/accounts/login"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(&primary, &Uri::from_static("/accounts/env.js"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-
-    // /admin is refused to a member's session, and served to a master admin's
-    let mut member_hdrs = primary.clone();
-    member_hdrs.insert(
-        header::COOKIE,
-        HeaderValue::from_str(&format!("user-token={member_token}"))?,
-    );
-    assert_eq!(
-        state
-            .handle_request(&member_hdrs, &Uri::from_static("/admin"), ip)
-            .await
-            .status(),
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    let mut admin_hdrs = primary.clone();
-    admin_hdrs.insert(
-        header::COOKIE,
-        HeaderValue::from_str(&format!("user-token={admin_token}"))?,
-    );
-    assert_eq!(
-        state
-            .handle_request(&admin_hdrs, &Uri::from_static("/admin"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-
-    // /status-page/sp-1 has fallback CSP & noindex; /status-page/sp-archived -> 404
-    let sp_primary = state
-        .handle_request(&primary, &at(format!("/status-page/{sp}"))?, ip)
-        .await;
-    assert_eq!(sp_primary.status(), StatusCode::OK);
-    assert_eq!(
-        sp_primary
-            .headers()
-            .get(header::CONTENT_SECURITY_POLICY)
-            .and_then(|v| v.to_str().ok()),
-        Some(STATUS_PAGE_FALLBACK_CSP)
-    );
-    assert_eq!(
-        state
-            .handle_request(&primary, &at(format!("/status-page/{sp_archived}"))?, ip)
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-
-    // /public-dashboard/dash-1 -> 200; /public-dashboard/dash-private -> 404
-    assert_eq!(
-        state
-            .handle_request(&primary, &at(format!("/public-dashboard/{dash}"))?, ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(
-                &primary,
-                &at(format!("/public-dashboard/{dash_private}"))?,
-                ip
-            )
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-
-    // Subpath feeds & llms.txt
-    assert_eq!(
-        state
-            .handle_request(&primary, &at(format!("/status-page/{sp}/rss"))?, ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(
-                &primary,
-                &at(format!("/status-page/{sp}/maintenance.ics"))?,
-                ip
-            )
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(&primary, &at(format!("/status-page/{sp}/llms.txt"))?, ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(
-                &primary,
-                &at(format!("/public-dashboard/{dash}/llms.txt"))?,
-                ip
-            )
-            .await
-            .status(),
-        StatusCode::OK
-    );
-
-    // Custom domains: StatusPage (NO fallback CSP!), DashboardDomain, FormDomain (raw Host only!)
-    let mut sp_dom = HeaderMap::new();
-    sp_dom.insert(header::HOST, HeaderValue::from_static("status.acme.test"));
-    let sp_cust_resp = state
-        .handle_request(&sp_dom, &Uri::from_static("/"), ip)
-        .await;
-    assert_eq!(sp_cust_resp.status(), StatusCode::OK);
-    assert!(!sp_cust_resp
-        .headers()
-        .contains_key(header::CONTENT_SECURITY_POLICY));
-    // Custom domain /accounts/dist/... stays accessible (`static_files_on_every_host`), /dashboard/dist/... -> 404
-    assert_eq!(
-        state
-            .handle_request(
-                &sp_dom,
-                &Uri::from_static("/accounts/dist/app-ABCDEF12.js"),
-                ip
-            )
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(&sp_dom, &Uri::from_static("/dashboard/dist/main.js"), ip)
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        state
-            .handle_request(&sp_dom, &Uri::from_static("/dist/sp-12345678.js"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(&sp_dom, &Uri::from_static("/dist/missing.js"), ip)
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        state
-            .handle_request(&sp_dom, &Uri::from_static("/llms.txt"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(&sp_dom, &Uri::from_static("/install/diagnose"), ip)
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-
-    let mut dash_dom = HeaderMap::new();
-    dash_dom.insert(header::HOST, HeaderValue::from_static("dash.acme.test"));
-    assert_eq!(
-        state
-            .handle_request(&dash_dom, &Uri::from_static("/"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        state
-            .handle_request(&dash_dom, &Uri::from_static("/llms.txt"), ip)
-            .await
-            .status(),
-        StatusCode::OK
-    );
-
-    let mut form_dom = HeaderMap::new();
-    form_dom.insert(header::HOST, HeaderValue::from_static("form.acme.test"));
-    form_dom.insert("x-forwarded-host", HeaderValue::from_static("evil.test"));
-    let form_resp = state
-        .handle_request(&form_dom, &Uri::from_static("/"), ip)
-        .await;
-    assert_eq!(form_resp.status(), StatusCode::OK);
-    let form_body = form_resp.into_body().collect().await?.to_bytes();
-    assert!(String::from_utf8_lossy(&form_body).contains("Report an Issue"));
-
-    // Primary reserved prefix fallback -> 404; default branding manifest -> public max-age=3600
-    assert_eq!(
-        state
-            .handle_request(&primary, &Uri::from_static("/api/not-spa"), ip)
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    let default_state = SpaHostState {
-        branding: Arc::new(DefaultProductBrandingProvider),
-        ..state
-    };
-    let pub_manifest = default_state
-        .handle_request(&primary, &Uri::from_static("/manifest.json"), ip)
-        .await;
-    assert_eq!(
-        pub_manifest
-            .headers()
-            .get(header::CACHE_CONTROL)
-            .and_then(|v| v.to_str().ok()),
-        Some("public, max-age=3600")
-    );
+    assert!(apply_product_branding_to_manifest(&manifest, None).is_none());
 
     // InstallScriptHost: load_from_root, from_in_memory, diagnose stamping, router 200/404/500
     let entry = get_install_script_entry("xcp-ng-agent").ok_or("xcp-ng-agent")?;
