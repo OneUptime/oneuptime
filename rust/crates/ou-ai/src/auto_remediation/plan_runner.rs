@@ -447,6 +447,7 @@ pub(super) fn executed(
 
 /// Ends the run as `Error` with why, for good (`finalizeRunAsError`).
 pub(super) async fn end_as_error(pool: &PgPool, run_id: Uuid, why: &str) -> String {
+    let stored_why: String = why.chars().take(500).collect();
     let ended = sqlx::query(
         r#"UPDATE "AIRun"
               SET "status" = 'Error', "completedAt" = now(), "errorMessage" = $2,
@@ -454,7 +455,7 @@ pub(super) async fn end_as_error(pool: &PgPool, run_id: Uuid, why: &str) -> Stri
             WHERE "_id" = $1 AND "status" = 'Running'"#,
     )
     .bind(run_id)
-    .bind(why)
+    .bind(stored_why)
     .execute(pool)
     .await;
     if let Err(error) = ended {

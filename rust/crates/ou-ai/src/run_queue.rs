@@ -483,6 +483,7 @@ impl SilentRun {
         status: &str,
         message: &str,
     ) -> Result<bool, sqlx::Error> {
+        let clipped: String = message.chars().take(500).collect();
         let moved = sqlx::query(
             r#"UPDATE "AIRun"
                   SET "status" = $4::text, "errorMessage" = $5,
@@ -497,7 +498,7 @@ impl SilentRun {
         .bind(self.attempt_count)
         .bind(self.last_heartbeat_at)
         .bind(status)
-        .bind(message)
+        .bind(clipped)
         .execute(pool)
         .await?;
         Ok(moved.rows_affected() > 0)
@@ -731,5 +732,47 @@ mod tests {
             }
             assert_eq!(Arc::strong_count(&beating), 1, "{end:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn silent_run_move_to_clips_overlong_error_message_pg(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = uuid::Uuid::new_v4();
+        let run_id = uuid::Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'SilentRunProj', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("sr-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "attemptCount")
+               VALUES ($1, 1, $2, 'Investigation', 'Running', 1)"#,
+        )
+        .bind(run_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let silent = super::SilentRun {
+            id: run_id,
+            project_id,
+            last_heartbeat_at: None,
+            attempt_count: 1,
+            handed_back_count: 0,
+        };
+        let long_msg = "s".repeat(700);
+        assert!(silent.move_to(&pool, "Stale", &long_msg).await?);
+        let (status, stored): (String, Option<String>) =
+            sqlx::query_as(r#"SELECT "status", "errorMessage" FROM "AIRun" WHERE "_id" = $1"#)
+                .bind(run_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(status, "Stale");
+        assert_eq!(stored.as_deref(), Some("s".repeat(500).as_str()));
+        Ok(())
     }
 }

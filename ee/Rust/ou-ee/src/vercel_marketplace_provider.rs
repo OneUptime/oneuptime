@@ -1151,7 +1151,12 @@ impl VercelProvider {
         )
         .bind(id)
         .bind(project_id)
-        .bind(format!("Made for the Vercel resource {resource_name}. The Vercel projects connected to it send their traces with it (OTEL_EXPORTER_OTLP_HEADERS), and their log and trace drains too."))
+        .bind(
+            format!("Made for the Vercel resource {resource_name}. The Vercel projects connected to it send their traces with it (OTEL_EXPORTER_OTLP_HEADERS), and their log and trace drains too.")
+                .chars()
+                .take(500)
+                .collect::<String>(),
+        )
         .bind(created_by)
         .bind(secret)
         .bind(lookup_hash)

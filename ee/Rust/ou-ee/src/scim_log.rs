@@ -164,6 +164,10 @@ fn sanitize_scim_log_value(value: &Value) -> Value {
     }
 }
 
+fn fit_column(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
 impl PgScimStore {
     /// Writes a request to its connection's log, with the steps it noted. A request does not fail
     /// because its log could not be written.
@@ -189,6 +193,12 @@ impl PgScimStore {
             }
         }
         let details = Value::Object(details).to_string();
+        let operation_type = fit_column(entry.operation_type, 100);
+        let status = fit_column(entry.status, 100);
+        let status_message = fit_column(entry.status_message, 500);
+        let http_method = fit_column(entry.http_method, 100);
+        let request_path = fit_column(entry.request_path, 500);
+        let affected_user_email = entry.affected_user_email.map(|text| fit_column(text, 100));
         let insert = if let Some(status_page_id) = conn.status_page_id {
             sqlx::query(
                 r#"INSERT INTO "StatusPageSCIMLog"
@@ -201,16 +211,17 @@ impl PgScimStore {
             .bind(Uuid::new_v4())
             .bind(conn.project_id)
             .bind(conn.config.id)
-            .bind(entry.operation_type)
-            .bind(entry.status)
-            .bind(entry.status_message)
+            .bind(operation_type)
+            .bind(status)
+            .bind(status_message)
             .bind(details)
-            .bind(entry.http_method)
-            .bind(entry.request_path)
+            .bind(http_method)
+            .bind(request_path)
             .bind(i32::from(entry.http_status_code.as_u16()))
-            .bind(entry.affected_user_email)
+            .bind(affected_user_email)
             .bind(status_page_id)
         } else {
+            let affected_group_name = entry.affected_group_name.map(|text| fit_column(text, 100));
             sqlx::query(
                 r#"INSERT INTO "ProjectSCIMLog"
                    (_id, version, "projectId", "projectScimId",
@@ -222,15 +233,15 @@ impl PgScimStore {
             .bind(Uuid::new_v4())
             .bind(conn.project_id)
             .bind(conn.config.id)
-            .bind(entry.operation_type)
-            .bind(entry.status)
-            .bind(entry.status_message)
+            .bind(operation_type)
+            .bind(status)
+            .bind(status_message)
             .bind(details)
-            .bind(entry.http_method)
-            .bind(entry.request_path)
+            .bind(http_method)
+            .bind(request_path)
             .bind(i32::from(entry.http_status_code.as_u16()))
-            .bind(entry.affected_user_email)
-            .bind(entry.affected_group_name)
+            .bind(affected_user_email)
+            .bind(affected_group_name)
         };
         if let Err(error) = insert.execute(self.pool()).await {
             tracing::warn!(%error, "A SCIM connection's log could not be written.");

@@ -295,3 +295,85 @@ async fn covers_public_p0_and_zero_hit_pg_helpers() -> TestResult {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn ai_ask_store_clips_overlong_error_messages_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let conv_id = Uuid::new_v4();
+    let run_id = Uuid::new_v4();
+    let msg_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'ClipAskProj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("cap-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+           VALUES ($1, 1, 'Clip User', $2, $3)"#,
+    )
+    .bind(user_id)
+    .bind(format!("clip-{}@acme.test", user_id.simple()))
+    .bind(format!("cu-{}", user_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIConversation" ("_id", "version", "projectId", "createdByUserId", "title", "permissionMode")
+           VALUES ($1, 1, $2, $3, 'Clip Conv', 'ReadOnly')"#,
+    )
+    .bind(conv_id)
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "conversationId")
+           VALUES ($1, 1, $2, 'Chat', 'Running', $3)"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .bind(conv_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIConversationMessage" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "conversationId",
+               "userId", "role", "status", "contentInMarkdown", "aiRunId"
+           ) VALUES ($1, now(), now(), 1, $2, $3, $4, 'Assistant', 'InProgress', '', $5)"#,
+    )
+    .bind(msg_id)
+    .bind(project_id)
+    .bind(conv_id)
+    .bind(user_id)
+    .bind(run_id)
+    .execute(&pool)
+    .await?;
+
+    let ask_store = AskAiStore::new(pool.clone());
+    let long_run_err = "r".repeat(700);
+    let long_msg_err = "m".repeat(700);
+    ask_store.cancel_raced_run(run_id, &long_run_err).await?;
+    ask_store.fail_message(msg_id, &long_msg_err).await?;
+
+    let (run_status, run_err): (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "status", "errorMessage" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(run_status, "Cancelled");
+    assert_eq!(run_err.as_deref(), Some("r".repeat(500).as_str()));
+
+    let (msg_status, msg_err): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT "status", "errorMessage" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+    )
+    .bind(msg_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(msg_status, "Error");
+    assert_eq!(msg_err.as_deref(), Some("m".repeat(500).as_str()));
+    Ok(())
+}

@@ -4467,3 +4467,47 @@ async fn what_vercel_does_not_vouch_for_signs_nobody_in() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn vercel_rotate_secrets_clips_overlong_resource_description() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let resource = cloud.add("Shop", "").await?;
+    let resource_id = resource["id"].as_str().ok_or("an ID")?;
+
+    let long_name = "v".repeat(400);
+    sqlx::query(
+        r#"UPDATE "MarketplaceSubscription"
+           SET details = jsonb_set(details, '{name}', to_jsonb($1::text))
+           WHERE "externalSubscriptionId" = $2"#,
+    )
+    .bind(&long_name)
+    .bind(resource_id)
+    .execute(&pool)
+    .await?;
+
+    let rotate = format!("installations/{INSTALLATION}/resources/{resource_id}/secrets/rotate");
+    let (status, rotated) = cloud
+        .call(
+            &vercels_own(),
+            Method::POST,
+            &rotate,
+            json!({ "delayOldSecretsExpirationHours": 0 }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{rotated}");
+
+    let descriptions: Vec<String> = sqlx::query_scalar(
+        r#"SELECT description FROM "TelemetryIngestionKey" WHERE description IS NOT NULL"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert!(
+        descriptions.iter().any(|d| d.chars().count() == 500),
+        "expected clipped 500-char description in {descriptions:?}"
+    );
+    Ok(())
+}
