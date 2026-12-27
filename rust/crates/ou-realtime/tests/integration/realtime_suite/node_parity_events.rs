@@ -482,7 +482,10 @@ async fn project_usage_and_postmortem_edits_reach_only_those_who_may_still_hear(
     let pm_room = postmortem_document_room_id(TENANT_1, INCIDENT_1);
 
     // Both may: the reader hears the usage change and the edit, the writer only the change.
-    srv.emit_project_usage_changed(TENANT_1).await;
+    srv.apply_access_change(AccessChange::ProjectUsageChanged {
+        project_id: TENANT_1.to_string(),
+    })
+    .await;
     send_event(
         &mut writer,
         client_events::POSTMORTEM_DOCUMENT_UPDATE,
@@ -521,7 +524,10 @@ async fn project_usage_and_postmortem_edits_reach_only_those_who_may_still_hear(
     // The reader is no longer a member of the project: it hears neither.
     provider.blocked_users.lock().insert(USER_2.to_string());
     srv.readers().clear();
-    srv.emit_project_usage_changed(TENANT_1).await;
+    srv.apply_access_change(AccessChange::ProjectUsageChanged {
+        project_id: TENANT_1.to_string(),
+    })
+    .await;
     send_event(
         &mut writer,
         client_events::POSTMORTEM_DOCUMENT_UPDATE,
@@ -555,13 +561,13 @@ async fn project_usage_and_postmortem_edits_reach_only_those_who_may_still_hear(
         Vec::<String>::new()
     );
 
-    // Sessions over: an edit made on another replica reaches no one.
+    // Sessions over: an edit made on another replica reaches no one, nor does a change of usage.
     provider
         .postmortem_access
         .lock()
         .insert(USER_2.to_string(), PostmortemAccess::ReadOnly);
     clock.advance_ms(200_000);
-    let peer = srv.bus().peer_in_memory().ok_or("no peer")?;
+    let peer = srv.bus().peer();
     peer.publish_cluster(&ClusterMessage::PostmortemEvent {
         origin: peer.node_id().to_string(),
         tenant_id: TENANT_1.to_string(),
@@ -573,11 +579,10 @@ async fn project_usage_and_postmortem_edits_reach_only_those_who_may_still_hear(
         exclude_socket_id: None,
     })
     .await?;
-    peer.publish_cluster(&ClusterMessage::ProjectUsage {
-        origin: peer.node_id().to_string(),
-        tenant_id: TENANT_1.to_string(),
+    srv.apply_access_change(AccessChange::ProjectUsageChanged {
+        project_id: TENANT_1.to_string(),
     })
-    .await?;
+    .await;
     assert_eq!(
         heard_until_quiet(&mut writer, 300).await,
         Vec::<String>::new()
@@ -602,7 +607,10 @@ async fn access_changes_do_what_they_name_and_nothing_more(
     let (mut ws, sid) = usage_listener(port, &[TENANT_1]).await?;
     let room = project_usage_room_id(TENANT_1);
     // A usage change reads who the person is in the project, and keeps it.
-    srv.emit_project_usage_changed(TENANT_1).await;
+    srv.apply_access_change(AccessChange::ProjectUsageChanged {
+        project_id: TENANT_1.to_string(),
+    })
+    .await;
     assert_eq!(heard_until_quiet(&mut ws, 300).await.len(), 1);
     assert_eq!(srv.readers().len(), 1);
     srv.rooms().join("ghost", &room);

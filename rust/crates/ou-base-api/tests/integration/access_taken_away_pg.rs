@@ -14,7 +14,7 @@ use super::pg_auth_node::{
 use async_trait::async_trait;
 use http::HeaderMap;
 use ou_base_api::{
-    announce_all_access_changed, AccessChange, AuthResolver, PgAuthResolver, ProjectAuthState,
+    announce_access_change, AccessChange, AuthResolver, PgAuthResolver, ProjectAuthState,
     ResolvedApiKey, SsoCheckStatus, ACCESS_CHANGES_CHANNEL, PERMISSION_MARK_KEYS_START,
 };
 use ou_cache::generations::CACHE_GENERATIONS_CHANNEL;
@@ -908,7 +908,7 @@ async fn after_a_restore_every_server_asks_again() -> TestResult {
                 let mark = format!("{PERMISSION_MARK_KEYS_START}{whose}");
                 shared.delete(&mark).await?;
             }
-            announce_all_access_changed(shared).await?;
+            announce_access_change(shared, AccessChange::AllAccessChanged).await?;
             for right in rights {
                 for server in &both {
                     assert!(is_gone_soon(*right, server).await?, "{right:?}");

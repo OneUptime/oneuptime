@@ -1,5 +1,5 @@
 //! The access changes servers tell each other of (`RealtimeAccessChanges`), on the wire: how a
-//! message of one is read (`validate`), split (`split`) and written (`publish`), in Node's own
+//! message of one is read (`receive`), split (`split`) and written (`publish`), in Node's own
 //! message shapes, so that Node's servers and this app's hear each other.
 
 use ou_db_pg::AccessChange;
@@ -8,9 +8,27 @@ use serde_json::Value;
 /// The most sessions one message names (`MAX_SESSIONS_PER_MESSAGE`); more go in several.
 const MAX_SESSIONS_PER_MESSAGE: usize = 500;
 
+/// The change a `message` on [`ACCESS_CHANGES_CHANNEL`](super::ACCESS_CHANGES_CHANNEL) tells of
+/// (`RealtimeAccessChanges.receive`). `None` for one the server `own_origin` announced, which
+/// holds it already, and for what is no change of access, which the log says.
+pub fn heard_access_change(message: &str, own_origin: Option<&str>) -> Option<AccessChange> {
+    let Ok(envelope) = serde_json::from_str::<Value>(message) else {
+        tracing::warn!("An access change that is not JSON is ignored.");
+        return None;
+    };
+    if own_origin.is_some() && envelope.get("origin").and_then(Value::as_str) == own_origin {
+        return None;
+    }
+    let change = change_of(envelope.get("change"));
+    if change.is_none() {
+        tracing::warn!("An access change of an unknown shape is ignored.");
+    }
+    change
+}
+
 /// `RealtimeAccessChanges.validate`: the change `value` is, or `None` when it is none Node
 /// knows. Each kind holds to what it names, and to nothing else.
-pub(super) fn change_of(value: Option<&Value>) -> Option<AccessChange> {
+fn change_of(value: Option<&Value>) -> Option<AccessChange> {
     let change = value?.as_object()?;
     let id_text = |value: &Value| {
         value

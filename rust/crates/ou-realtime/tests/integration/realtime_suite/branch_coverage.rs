@@ -457,13 +457,6 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     .await?;
     tokio::time::sleep(Duration::from_millis(20)).await;
 
-    // emit_model_events_batch exceeding MAX_WAITING_EVENTS caps gracefully
-    let many_ids: Vec<String> = (0..(MAX_WAITING_EVENTS + 5))
-        .map(|i| format!("00000000-0000-0000-0000-{i:012}"))
-        .collect();
-    srv.emit_model_events_batch(TENANT_1, "Incident", ModelEventType::Create, &many_ids)
-        .await;
-
     // SocketPacket::Disconnect cleanly tears down the WS session
     ws.send(ClientWsMessage::Text(
         SocketPacket::Disconnect {
@@ -475,7 +468,7 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     .await?;
     tokio::time::sleep(Duration::from_millis(20)).await;
 
-    // 7. Polling GET woken mid-poll by emit_project_usage_changed + POST error responses
+    // 7. Polling GET woken mid-poll by a change of the usage + POST error responses
     let http_client = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{port}{REALTIME_SOCKET_PATH}");
     assert_eq!(
@@ -550,7 +543,11 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     let srv_emit = srv.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(30)).await;
-        srv_emit.emit_project_usage_changed(TENANT_1).await;
+        srv_emit
+            .apply_access_change(AccessChange::ProjectUsageChanged {
+                project_id: TENANT_1.to_string(),
+            })
+            .await;
     });
     let woken_body = http_client
         .get(format!("{base}?EIO=4&transport=polling&sid={sid}"))
@@ -578,46 +575,30 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     assert_eq!(post_upgrade_poll, "6");
     let _ = upgraded_ws.close(None).await;
 
-    // 8. In-memory peer bus delivery (cluster + access-changes + receiver drop cleanup)
-    let bus_a = RealtimeBus::in_memory();
-    let bus_b = bus_a.peer_in_memory().ok_or("expected in-memory peer")?;
-    assert!(
-        RealtimeBus::with_pubsub(Arc::new(LocalCacheBackend::new(100)))
-            .peer_in_memory()
-            .is_none()
-    );
+    // 8. What a peer on the same channels tells is heard, and a subscriber that is gone stops nobody
+    let shared = Arc::new(LocalCacheBackend::new(100));
+    let bus_a = RealtimeBus::with_pubsub(shared.clone());
+    let bus_b = bus_a.peer();
     let mut b_cluster_rx = bus_b.subscribe_cluster().await?;
     let mut b_access_rx = bus_b.subscribe_access_changes().await?;
-    bus_a
-        .publish_cluster(&ClusterMessage::ProjectUsage {
-            origin: bus_a.node_id().to_string(),
-            tenant_id: TENANT_1.to_string(),
-        })
-        .await?;
-    bus_a
-        .publish_access_change(AccessChange::MasterApiKeyChanged)
-        .await?;
-    assert!(
-        tokio::time::timeout(Duration::from_secs(1), b_cluster_rx.recv())
-            .await?
-            .is_some()
+    let opened = ClusterMessage::PollingSessionOpened {
+        origin: bus_a.node_id().to_string(),
+        sid: "a-session".to_string(),
+    };
+    bus_a.publish_cluster(&opened).await?;
+    announce_access_change(shared.as_ref(), AccessChange::MasterApiKeyChanged).await?;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), b_cluster_rx.recv()).await?,
+        Some(opened.clone())
     );
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(1), b_access_rx.recv()).await?,
         Some(AccessChange::MasterApiKeyChanged)
     );
-    // Drop receivers and publish again so sender tasks cleanly observe receiver close & break
     drop(b_cluster_rx);
     drop(b_access_rx);
-    bus_a
-        .publish_cluster(&ClusterMessage::ProjectUsage {
-            origin: bus_a.node_id().to_string(),
-            tenant_id: TENANT_1.to_string(),
-        })
-        .await?;
-    bus_a
-        .publish_access_change(AccessChange::MasterApiKeyChanged)
-        .await?;
+    bus_a.publish_cluster(&opened).await?;
+    announce_access_change(shared.as_ref(), AccessChange::MasterApiKeyChanged).await?;
     tokio::time::sleep(Duration::from_millis(20)).await;
 
     // 9. Polling upgrade with buffered packets AND in-flight polling GET released on upgrade
@@ -771,7 +752,10 @@ async fn realtime_comprehensive_branch_coverage_and_transport_paths(
     // Deliveries skip expired session without panicking or leaking events
     srv.emit_model_event(TENANT_1, "Incident", ModelEventType::Create, INCIDENT_1)
         .await;
-    srv.emit_project_usage_changed(TENANT_1).await;
+    srv.apply_access_change(AccessChange::ProjectUsageChanged {
+        project_id: TENANT_1.to_string(),
+    })
+    .await;
     // Update on expired session returns AuthenticationRequired
     ws_exp
         .send(ClientWsMessage::Text(
@@ -1224,7 +1208,11 @@ async fn per_socket_room_cap_and_outbound_queue_overflow_protect_server(
 
     // Emit more events than max_outbound_queue_len (4) while the polling client never polls.
     for _ in 0..6 {
-        server.emit_project_usage_changed(TENANT_1).await;
+        server
+            .apply_access_change(AccessChange::ProjectUsageChanged {
+                project_id: TENANT_1.to_string(),
+            })
+            .await;
     }
 
     // The stalled socket must be closed and evicted from sockets & rooms automatically.

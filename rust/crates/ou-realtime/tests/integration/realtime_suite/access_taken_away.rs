@@ -621,7 +621,10 @@ async fn a_server_that_missed_changes_of_access_is_told_that_anything_may_have_c
     let account_changed = AccessChange::AccountChanged {
         user_id: USER_1.to_string(),
     };
-    let told = json!({ "origin": "another", "change": account_changed });
+    let told = json!({
+        "origin": "another",
+        "change": { "kind": "AccountChanged", "userId": USER_1 },
+    });
     for event in [
         PubSubEvent::ResyncRequired,
         PubSubEvent::Message(told.to_string()),
@@ -635,18 +638,18 @@ async fn a_server_that_missed_changes_of_access_is_told_that_anything_may_have_c
 
     // What the servers send each other for their pages goes on without a word about it.
     let mut cluster = bus.subscribe_cluster().await?;
-    let of_usage = ClusterMessage::ProjectUsage {
+    let opened = ClusterMessage::PollingSessionOpened {
         origin: "another".to_string(),
-        tenant_id: TENANT_1.to_string(),
+        sid: "a-session".to_string(),
     };
     for event in [
         PubSubEvent::ResyncRequired,
-        PubSubEvent::Message(serde_json::to_string(&of_usage)?),
+        PubSubEvent::Message(serde_json::to_string(&opened)?),
     ] {
         pubsub.send(REALTIME_CLUSTER_CHANNEL, event).await?;
     }
     let heard = tokio::time::timeout(Duration::from_secs(3), cluster.recv()).await?;
-    assert_eq!(heard, Some(of_usage));
+    assert_eq!(heard, Some(opened));
     Ok(())
 }
 
@@ -656,7 +659,7 @@ async fn the_word_after_a_restore_reaches_the_live_updates() -> TestResult {
     let cache = Arc::new(LocalCacheBackend::new(100));
     let bus = RealtimeBus::with_pubsub(cache.clone());
     let mut changes = bus.subscribe_access_changes().await?;
-    ou_base_api::announce_all_access_changed(cache.as_ref()).await?;
+    announce_access_change(cache.as_ref(), AccessChange::AllAccessChanged).await?;
     let heard = tokio::time::timeout(Duration::from_secs(3), changes.recv()).await?;
     assert_eq!(heard, Some(AccessChange::AllAccessChanged));
     Ok(())

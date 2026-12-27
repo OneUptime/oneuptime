@@ -1,12 +1,15 @@
-//! Dual fan-out bus (in-memory Tokio broadcast single-node default + multi-replica
-//! HA adapter over `ou-cache` `PubSubBackend`), `ActiveRoomRegistry`, and bounded
+//! What the servers tell each other for their pages, over `ou-cache`'s `PubSubBackend`: Valkey's
+//! channels, or the server's own where there is no Valkey. Also `ActiveRoomRegistry` and the bounded
 //! `ModelEventBatcher` (`MAX_EVENTS_PER_DELIVERY = 100`, `MAX_WAITING_EVENTS = 5000`).
 
-use crate::access::{AccessChange, AccessChangeEnvelope, ACCESS_CHANGES_CHANNEL};
 use crate::rooms::{
     parse_room_id, room_scope, room_tenant_id, ModelEventType, ParsedRoom, PostmortemDocumentEvent,
 };
+use ou_base_api::{heard_access_change, ACCESS_CHANGES_CHANNEL};
+#[cfg(any(test, feature = "testkit"))]
+use ou_cache::LocalCacheBackend;
 use ou_cache::{CacheError, PubSubBackend, PubSubEvent};
+use ou_db_pg::AccessChange;
 use ou_runtime::app_metrics::realtime::{count_events, EventOutcome};
 use ou_runtime::faults::essential;
 use parking_lot::Mutex;
@@ -15,7 +18,7 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 /// Cluster broadcast channel matching `SOCKET_IO_CLUSTER_CHANNEL`.
@@ -78,14 +81,6 @@ pub enum ClusterMessage {
         event_type: ModelEventType,
         /// The records the write changes.
         model_ids: Vec<String>,
-    },
-    /// Project product usage update notification (`{}` to `{tenantId}-ProjectUsage`).
-    #[serde(rename_all = "camelCase")]
-    ProjectUsage {
-        /// Originating replica ID.
-        origin: String,
-        /// Tenant/project UUID.
-        tenant_id: String,
     },
     /// Postmortem collaboration Yjs document or awareness broadcast.
     #[serde(rename_all = "camelCase")]
@@ -188,7 +183,6 @@ impl ClusterMessage {
         match self {
             Self::ModelEvents { origin, .. }
             | Self::ReadersBefore { origin, .. }
-            | Self::ProjectUsage { origin, .. }
             | Self::PostmortemEvent { origin, .. }
             | Self::EngineRequest { origin, .. }
             | Self::EngineRelayAccepted { origin, .. }
@@ -600,95 +594,43 @@ impl Drop for ModelEventBatcher {
 }
 
 // ============================================================================
-// Dual Fan-Out Bus: In-Memory Tokio Broadcast Default + `ou-cache` Pub/Sub HA
+// The Bus
 // ============================================================================
 
-/// Fan-out bus backend mode.
+/// One server's place on the channels the servers tell each other on.
 #[derive(Clone)]
-pub enum RealtimeBusBackend {
-    /// Zero-Valkey single-node in-process Tokio broadcast bus.
-    InMemory {
-        /// Broadcast sender for cluster messages.
-        cluster_tx: broadcast::Sender<String>,
-        /// Broadcast sender for access changes.
-        access_tx: broadcast::Sender<String>,
-        /// Broadcast sender for the servers' answers to a writer.
-        answers_tx: broadcast::Sender<String>,
-    },
-    /// Multi-replica HA adapter over `ou-cache` `PubSubBackend` (e.g. `ValkeyCacheBackend`
-    /// or shared `LocalCacheBackend`).
-    PubSub(Arc<dyn PubSubBackend>),
-}
-
-impl std::fmt::Debug for RealtimeBusBackend {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InMemory { .. } => f.write_str("RealtimeBusBackend::InMemory"),
-            Self::PubSub(_) => f.write_str("RealtimeBusBackend::PubSub"),
-        }
-    }
-}
-
-/// Dual-mode cluster & access-change fan-out bus.
-#[derive(Debug, Clone)]
 pub struct RealtimeBus {
     node_id: String,
-    backend: RealtimeBusBackend,
+    pubsub: Arc<dyn PubSubBackend>,
+}
+
+impl std::fmt::Debug for RealtimeBus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RealtimeBus")
+            .field("node_id", &self.node_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RealtimeBus {
-    /// Creates the default zero-Valkey single-node in-memory broadcast bus.
+    /// A bus over channels of its own.
     #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory() -> Self {
-        let (cluster_tx, _) = broadcast::channel(512);
-        let (access_tx, _) = broadcast::channel(512);
-        let (answers_tx, _) = broadcast::channel(512);
-        Self {
-            node_id: Uuid::new_v4().to_string(),
-            backend: RealtimeBusBackend::InMemory {
-                cluster_tx,
-                access_tx,
-                answers_tx,
-            },
-        }
+        Self::with_pubsub(Arc::new(LocalCacheBackend::new(100)))
     }
 
-    /// Creates a multi-replica HA bus backed by an `ou-cache` `PubSubBackend`.
+    /// A bus over `pubsub`'s channels, under a fresh `node_id`.
     pub fn with_pubsub(pubsub: Arc<dyn PubSubBackend>) -> Self {
         Self {
             node_id: Uuid::new_v4().to_string(),
-            backend: RealtimeBusBackend::PubSub(pubsub),
+            pubsub,
         }
     }
 
     /// Another member of this bus, under a fresh `node_id`: it hears what this one publishes,
     /// and this one hears it (an emitter in the same process as a server, or a second server).
     pub fn peer(&self) -> Self {
-        Self {
-            node_id: Uuid::new_v4().to_string(),
-            backend: self.backend.clone(),
-        }
-    }
-
-    /// Creates a sibling peer sharing this bus's in-memory broadcast channels under a fresh
-    /// `node_id` (returns `None` when using an external `PubSubBackend`).
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn peer_in_memory(&self) -> Option<Self> {
-        match &self.backend {
-            RealtimeBusBackend::InMemory {
-                cluster_tx,
-                access_tx,
-                answers_tx,
-            } => Some(Self {
-                node_id: Uuid::new_v4().to_string(),
-                backend: RealtimeBusBackend::InMemory {
-                    cluster_tx: cluster_tx.clone(),
-                    access_tx: access_tx.clone(),
-                    answers_tx: answers_tx.clone(),
-                },
-            }),
-            RealtimeBusBackend::PubSub(_) => None,
-        }
+        Self::with_pubsub(self.pubsub.clone())
     }
 
     /// Unique identifier of this replica node.
@@ -701,24 +643,11 @@ impl RealtimeBus {
         tag_of(&self.node_id)
     }
 
-    /// Returns `true` when operating in multi-replica `ou-cache` Pub/Sub mode.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn is_ha_pubsub(&self) -> bool {
-        matches!(self.backend, RealtimeBusBackend::PubSub(_))
-    }
-
     /// Publishes a `ClusterMessage` to `oneuptime:realtime:cluster`.
     pub async fn publish_cluster(&self, msg: &ClusterMessage) -> Result<(), CacheError> {
-        let json = json!(msg).to_string();
-        match &self.backend {
-            RealtimeBusBackend::InMemory { cluster_tx, .. } => {
-                let _ = cluster_tx.send(json);
-                Ok(())
-            }
-            RealtimeBusBackend::PubSub(pubsub) => {
-                pubsub.publish(REALTIME_CLUSTER_CHANNEL, json).await
-            }
-        }
+        self.pubsub
+            .publish(REALTIME_CLUSTER_CHANNEL, json!(msg).to_string())
+            .await
     }
 
     /// Publishes a `ClusterMessage` to `oneuptime:realtime:cluster`, and says how many servers
@@ -727,16 +656,9 @@ impl RealtimeBus {
         &self,
         msg: &ClusterMessage,
     ) -> Result<Option<u64>, CacheError> {
-        let json = json!(msg).to_string();
-        match &self.backend {
-            RealtimeBusBackend::InMemory { cluster_tx, .. } => {
-                let reached = cluster_tx.send(json).unwrap_or(0);
-                Ok(Some(u64::try_from(reached).unwrap_or(u64::MAX)))
-            }
-            RealtimeBusBackend::PubSub(pubsub) => {
-                pubsub.publish_counted(REALTIME_CLUSTER_CHANNEL, json).await
-            }
-        }
+        self.pubsub
+            .publish_counted(REALTIME_CLUSTER_CHANNEL, json!(msg).to_string())
+            .await
     }
 
     /// Publishes a server's answer to a writer's [`ClusterMessage::ReadersBefore`].
@@ -744,18 +666,12 @@ impl RealtimeBus {
         &self,
         answer: &ReadersBeforeAnswer,
     ) -> Result<(), CacheError> {
-        let json = json!(answer).to_string();
-        match &self.backend {
-            RealtimeBusBackend::InMemory { answers_tx, .. } => {
-                let _ = answers_tx.send(json);
-                Ok(())
-            }
-            RealtimeBusBackend::PubSub(pubsub) => {
-                pubsub
-                    .publish(REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL, json)
-                    .await
-            }
-        }
+        self.pubsub
+            .publish(
+                REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL,
+                json!(answer).to_string(),
+            )
+            .await
     }
 
     /// The answers to this member's [`ClusterMessage::ReadersBefore`], from now on.
@@ -764,11 +680,14 @@ impl RealtimeBus {
     ) -> Result<mpsc::Receiver<ReadersBeforeAnswer>, CacheError> {
         let (tx, rx) = mpsc::channel(512);
         let own_tag = self.node_tag();
-        let mut feed = self.raw_feed(REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL).await?;
+        let mut feed = self
+            .pubsub
+            .subscribe(REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL)
+            .await?;
         tokio::spawn(essential(
             "The realtime answers of other servers",
             async move {
-                while let Some(raw) = feed.next().await {
+                while let Some(raw) = feed.recv().await {
                     let Ok(answer) = serde_json::from_str::<ReadersBeforeAnswer>(&raw) else {
                         continue;
                     };
@@ -781,33 +700,21 @@ impl RealtimeBus {
         Ok(rx)
     }
 
-    /// The raw messages of `channel` from now on.
-    async fn raw_feed(&self, channel: &str) -> Result<RawFeed, CacheError> {
-        Ok(match &self.backend {
-            RealtimeBusBackend::InMemory {
-                cluster_tx,
-                access_tx,
-                answers_tx,
-            } => RawFeed::Broadcast(match channel {
-                REALTIME_CLUSTER_CHANNEL => cluster_tx.subscribe(),
-                REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL => answers_tx.subscribe(),
-                _ => access_tx.subscribe(),
-            }),
-            RealtimeBusBackend::PubSub(pubsub) => {
-                RawFeed::PubSub(pubsub.subscribe_events(channel).await?)
-            }
-        })
-    }
-
     /// Subscribes to `oneuptime:realtime:cluster` messages from other replicas.
     pub async fn subscribe_cluster(&self) -> Result<mpsc::Receiver<ClusterMessage>, CacheError> {
         let (tx, rx) = mpsc::channel(512);
         let own_node = self.node_id.clone();
-        let mut feed = self.raw_feed(REALTIME_CLUSTER_CHANNEL).await?;
+        let mut feed = self
+            .pubsub
+            .subscribe_events(REALTIME_CLUSTER_CHANNEL)
+            .await?;
         tokio::spawn(essential(
             "The realtime messages of other servers",
             async move {
-                while let Some(raw) = feed.next().await {
+                while let Some(event) = feed.recv().await {
+                    let PubSubEvent::Message(raw) = event else {
+                        continue;
+                    };
                     if let Some(msg) = decode_remote_cluster(&raw, &own_node) {
                         if tx.send(msg).await.is_err() {
                             break;
@@ -819,42 +726,20 @@ impl RealtimeBus {
         Ok(rx)
     }
 
-    /// Publishes an `AccessChange` (automatically chunking `SessionsEnded` to `<= 500` IDs)
-    /// to `oneuptime:realtime:access-changes`.
-    pub async fn publish_access_change(&self, change: AccessChange) -> Result<(), CacheError> {
-        for part in change.split_for_publish() {
-            let env = AccessChangeEnvelope {
-                origin: self.node_id.clone(),
-                change: part,
-            };
-            let json = json!(env).to_string();
-            match &self.backend {
-                RealtimeBusBackend::InMemory { access_tx, .. } => {
-                    let _ = access_tx.send(json);
-                }
-                RealtimeBusBackend::PubSub(pubsub) => {
-                    pubsub.publish(ACCESS_CHANGES_CHANNEL, json).await?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Subscribes to `oneuptime:realtime:access-changes` messages from other replicas,
-    /// ignoring self-originated messages and invalid payloads. Where messages were missed, it
-    /// says that anything may have changed.
+    /// The changes of access every server announces, this one too: a write announces its own past
+    /// this bus ([`PgAuthResolver::announce`](ou_base_api::PgAuthResolver::announce)). Where some
+    /// were missed, that anything may have changed.
     pub async fn subscribe_access_changes(
         &self,
     ) -> Result<mpsc::Receiver<AccessChange>, CacheError> {
         let (tx, rx) = mpsc::channel(512);
-        let own_node = self.node_id.clone();
-        let mut feed = self.raw_feed(ACCESS_CHANGES_CHANNEL).await?;
+        let mut feed = self.pubsub.subscribe_events(ACCESS_CHANGES_CHANNEL).await?;
         tokio::spawn(essential(
             "The changes of access other servers tell of",
             async move {
-                while let Some(event) = feed.next_event().await {
+                while let Some(event) = feed.recv().await {
                     let change = match event {
-                        PubSubEvent::Message(raw) => decode_remote_access_change(&raw, &own_node),
+                        PubSubEvent::Message(message) => heard_access_change(&message, None),
                         PubSubEvent::ResyncRequired => Some(AccessChange::AllAccessChanged),
                     };
                     if let Some(change) = change {
@@ -869,38 +754,6 @@ impl RealtimeBus {
     }
 }
 
-/// Where a subscription's raw messages come from.
-enum RawFeed {
-    Broadcast(broadcast::Receiver<String>),
-    PubSub(mpsc::Receiver<PubSubEvent>),
-}
-
-impl RawFeed {
-    /// The next message, or `None` once the channel has ended. A subscriber that fell behind
-    /// the in-memory channel's buffer goes on from the oldest message still held, as a slow
-    /// Redis subscriber loses what it missed and keeps its subscription.
-    async fn next(&mut self) -> Option<String> {
-        loop {
-            if let PubSubEvent::Message(raw) = self.next_event().await? {
-                return Some(raw);
-            }
-        }
-    }
-
-    /// The next message, or word that some were missed: the connection was made again, or the
-    /// subscriber fell behind. `None` once the channel has ended.
-    async fn next_event(&mut self) -> Option<PubSubEvent> {
-        match self {
-            Self::Broadcast(rx) => match rx.recv().await {
-                Ok(raw) => Some(PubSubEvent::Message(raw)),
-                Err(broadcast::error::RecvError::Lagged(_)) => Some(PubSubEvent::ResyncRequired),
-                Err(broadcast::error::RecvError::Closed) => None,
-            },
-            Self::PubSub(rx) => rx.recv().await,
-        }
-    }
-}
-
 /// A replica's id as a session id carries it ([`RealtimeBus::node_tag`]).
 pub fn tag_of(node_id: &str) -> String {
     node_id.replace('-', "")
@@ -909,9 +762,4 @@ pub fn tag_of(node_id: &str) -> String {
 fn decode_remote_cluster(raw: &str, own_node: &str) -> Option<ClusterMessage> {
     let msg = serde_json::from_str::<ClusterMessage>(raw).ok()?;
     (msg.origin() != own_node).then_some(msg)
-}
-
-fn decode_remote_access_change(raw: &str, own_node: &str) -> Option<AccessChange> {
-    let env = serde_json::from_str::<AccessChangeEnvelope>(raw).ok()?;
-    (env.origin != own_node && env.change.is_valid()).then_some(env.change)
 }

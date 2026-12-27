@@ -462,34 +462,6 @@ async fn access_credentials_readers_lru_audience_sessions_and_batcher(
     clock.advance_ms(3_600_001);
     assert!(!sessions.was_ended(ADMIN_USER, None, clock.now_ms() - 3_600_001));
 
-    // AccessChange chunking (1250 session IDs -> 500 + 500 + 250) & validation
-    let ids: Vec<String> = (0..1250)
-        .map(|_| uuid::Uuid::new_v4().to_string())
-        .collect();
-    let chunks = AccessChange::SessionsEnded {
-        user_id: Some(USER_1.to_string()),
-        session_ids: Some(ids),
-    }
-    .split_for_publish();
-    assert_eq!(chunks.len(), 3);
-    assert!(chunks.iter().all(AccessChange::is_valid));
-    assert!(!AccessChange::PermissionsChanged {
-        user_id: None,
-        project_id: None
-    }
-    .is_valid());
-    assert!(!AccessChange::AccountChanged {
-        user_id: "bad".to_string()
-    }
-    .is_valid());
-    assert!(!AccessChange::SessionsEnded {
-        user_id: None,
-        session_ids: None
-    }
-    .is_valid());
-    assert!(AccessChange::SessionLengthsChanged.is_valid());
-    assert!(AccessChange::MasterApiKeyChanged.is_valid());
-
     // ModelEventBatcher: caps at MAX_WAITING_EVENTS and drains <= MAX_EVENTS_PER_DELIVERY
     let batcher = ModelEventBatcher::with_limits(100, 250);
     let _ = ModelEventBatcher::default();

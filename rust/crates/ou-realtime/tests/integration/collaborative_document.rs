@@ -469,7 +469,7 @@ fn document_to_markdown_mentions_comments_tables_code_and_full_postmortem() {
             text("The pool "),
             marked(
                 "ran out",
-                vec![DocumentMark::with_attrs(mark_type::COMMENT, comment_attrs)]
+                vec![DocumentMark::with_attrs("comment", comment_attrs)]
             ),
             text("."),
         ])])),
@@ -629,7 +629,7 @@ fn yjs_round_trip_node_interop_and_comment_preservation() -> TestResult {
         Some("primary Postgres node")
     );
     assert_eq!(summary_after.content[1].marks.len(), 1);
-    assert_eq!(summary_after.content[1].marks[0].kind, mark_type::COMMENT);
+    assert_eq!(summary_after.content[1].marks[0].kind, "comment");
     assert_eq!(
         summary_after.content[1].marks[0].attrs.get("threadId"),
         Some(&json!("thread-1"))
@@ -919,6 +919,15 @@ fn mentions_extraction_from_document_and_single_updates() -> TestResult {
 // Known-state edit rules (#14117)
 // ============================================================================
 
+/// Whether two stored documents hold the same words and the same deletions.
+fn holds_the_same(before: &[u8], after: &[u8]) -> Result<bool, Box<dyn std::error::Error>> {
+    let before = read_known_document_state(before)?;
+    let after = read_known_document_state(after)?;
+    Ok(StateVector::decode_v1(&before.state_vector)?
+        == StateVector::decode_v1(&after.state_vector)?
+        && before.deleted == after.deleted)
+}
+
 #[test]
 fn known_state_distinguishes_rejoined_deletions_from_real_edits() -> TestResult {
     let server = create_ydoc_from_markdown("One line.\n\nAnother line.");
@@ -927,7 +936,7 @@ fn known_state_distinguishes_rejoined_deletions_from_real_edits() -> TestResult 
     let known = read_known_document_state(&stored)?;
 
     // Re-sent own state is known.
-    assert!(is_same_document_state(
+    assert!(holds_the_same(
         &stored,
         &merge_updates_v1([stored.as_slice(), stored.as_slice()])?
     )?);
@@ -943,18 +952,18 @@ fn known_state_distinguishes_rejoined_deletions_from_real_edits() -> TestResult 
         missing.len() > 2,
         "deletions should travel in missing update"
     );
-    assert!(is_same_document_state(
+    assert!(holds_the_same(
         &stored,
         &merge_updates_v1([stored.as_slice(), missing.as_slice()])?
     )?);
-    assert!(!adds_content(&missing, &stored)?);
+    assert!(!adds_content_beyond(&missing, &known.state_vector)?);
     assert!(is_known_to_document(&missing, &known)?);
 
     // Words typed are NOT known.
     apply_markdown_to_ydoc(&page, "One line.\n\nMore.");
     let typed = page.transact().encode_state_as_update_v1(&server_sv);
     assert!(!is_known_to_document(&typed, &known)?);
-    assert!(!is_same_document_state(
+    assert!(!holds_the_same(
         &stored,
         &merge_updates_v1([stored.as_slice(), typed.as_slice()])?
     )?);
@@ -971,7 +980,7 @@ fn known_state_distinguishes_rejoined_deletions_from_real_edits() -> TestResult 
     apply_markdown_to_ydoc(&page2, "One line.");
     let deletion_only = page2.transact().encode_state_as_update_v1(&before2);
     assert!(!is_known_to_document(&deletion_only, &known2)?);
-    assert!(!is_same_document_state(
+    assert!(!holds_the_same(
         &stored2,
         &merge_updates_v1([stored2.as_slice(), deletion_only.as_slice()])?
     )?);
@@ -987,7 +996,8 @@ fn known_state_distinguishes_rejoined_deletions_from_real_edits() -> TestResult 
     let after_first = page3.transact().state_vector();
     apply_markdown_to_ydoc(&page3, "One line.\n\nTwo.\n\nThree.");
     let second_only = page3.transact().encode_state_as_update_v1(&after_first);
-    assert!(adds_content(&second_only, &stored3)?);
+    let known3 = read_known_document_state(&stored3)?;
+    assert!(adds_content_beyond(&second_only, &known3.state_vector)?);
 
     Ok(())
 }
@@ -1024,7 +1034,7 @@ fn collaborative_document_attributes_markdown_yjs_and_merge_edge_cases() -> Test
     assert!(!get_boolean_attribute(&attrs, "flag_false"));
     assert!(!get_boolean_attribute(&attrs, "obj"));
 
-    // 2. Plain text & emptiness helpers across HardBreak, Mention (id fallback), Image, HR, Table.
+    // 2. Plain text across HardBreak, Mention (id fallback), Image, HR, Table.
     let mut id_only_mention = Map::new();
     id_only_mention.insert("id".to_string(), json!("user-99"));
     let mut img_attrs = Map::new();
@@ -1043,19 +1053,6 @@ fn collaborative_document_attributes_markdown_yjs_and_merge_edge_cases() -> Test
     ]);
     let plain = get_document_plain_text(&rich_doc);
     assert!(plain.contains("Line 1\n@user-99 Latency Chart"), "{plain}");
-    assert!(!is_document_empty(&rich_doc));
-    assert!(is_document_empty(&create_document(vec![para(vec![text(
-        "   "
-    )])])));
-    assert!(!is_document_empty(&create_document(vec![
-        DocumentNode::new(node_type::HORIZONTAL_RULE)
-    ])));
-    assert!(!is_document_empty(&create_document(vec![
-        DocumentNode::new(node_type::TABLE)
-    ])));
-    assert!(!is_document_empty(&create_document(vec![para(vec![
-        DocumentNode::with_attrs_and_content(node_type::IMAGE, img_attrs, Vec::new())
-    ])])));
 
     // 3. Markdown -> Document -> Markdown across bare URLs, inline/block HTML, mixed task lists,
     // headings H1-H6, indented code, empty blockquote, CRLF/CR, and image alt code/breaks.

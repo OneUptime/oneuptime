@@ -13,9 +13,9 @@ use ou_base_api::{
     SsoCheckStatus, UserSessionClaims as ApiSessionClaims,
 };
 use ou_db_pg::{
-    find_table, DbError, InMemoryPgExecutor, InteractionProps, NoopPgHooks, PgExecutor, PgRow,
-    PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    find_table, AccessChange, DbError, InMemoryPgExecutor, InteractionProps, NoopPgHooks,
+    PgExecutor, PgRow, PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_realtime::*;
 use ou_testkit::TestPgDatabase;
@@ -58,77 +58,20 @@ async fn a_provider_and_a_handshake_print_no_credential() -> TestResult {
 /// it keeps what it read for a while too.
 #[tokio::test]
 async fn each_change_of_access_is_told_to_the_resolver() -> TestResult {
-    use ou_db_pg::AccessChange as Told;
     let world = World::new(Backend::Memory)
         .await?
         .ok_or("the in-memory stores are always there")?;
-    let [user, project, session] = [(); 3].map(|()| Uuid::new_v4().to_string());
-    let changes = [
-        (
-            AccessChange::PermissionsChanged {
-                user_id: Some(user.clone()),
-                project_id: Some(project.clone()),
-            },
-            Told::PermissionsChanged {
-                user_id: Some(user.clone()),
-                project_id: Some(project.clone()),
-            },
-        ),
-        (
-            AccessChange::AccountChanged {
-                user_id: user.clone(),
-            },
-            Told::AccountChanged {
-                user_id: user.clone(),
-            },
-        ),
-        (
-            AccessChange::SessionsEnded {
-                user_id: Some(user.clone()),
-                session_ids: Some(vec![session.clone()]),
-            },
-            Told::SessionsEnded {
-                user_id: Some(user),
-                session_ids: Some(vec![session]),
-            },
-        ),
-        (
-            AccessChange::SignInRulesChanged {
-                project_id: Some(project.clone()),
-            },
-            Told::SignInRulesChanged {
-                project_id: Some(project.clone()),
-            },
-        ),
-        (
-            AccessChange::ProjectBlockChanged {
-                project_id: project.clone(),
-            },
-            Told::ProjectBlockChanged {
-                project_id: project.clone(),
-            },
-        ),
-        (
-            AccessChange::SessionLengthsChanged,
-            Told::SessionLengthsChanged,
-        ),
-        (
-            AccessChange::ProjectUsageChanged {
-                project_id: project.clone(),
-            },
-            Told::ProjectUsageChanged {
-                project_id: project,
-            },
-        ),
-        (AccessChange::MasterApiKeyChanged, Told::MasterApiKeyChanged),
-        (AccessChange::AllAccessChanged, Told::AllAccessChanged),
+    let changes = vec![
+        AccessChange::PermissionsChanged {
+            user_id: Some(Uuid::new_v4().to_string()),
+            project_id: Some(Uuid::new_v4().to_string()),
+        },
+        AccessChange::AllAccessChanged,
     ];
-    let mut expected = Vec::new();
-    for (change, told) in changes {
-        world.provider.access_changed(&change);
-        expected.push(told);
+    for change in &changes {
+        world.provider.access_changed(change);
     }
-    assert_eq!(*world.resolver.told.lock(), expected);
+    assert_eq!(*world.resolver.told.lock(), changes);
     Ok(())
 }
 
@@ -216,7 +159,7 @@ impl SessionLengthsSource for FixedLengths {
 struct FlakyResolver {
     inner: InMemoryAuthResolver,
     is_down: AtomicBool,
-    told: Mutex<Vec<ou_db_pg::AccessChange>>,
+    told: Mutex<Vec<AccessChange>>,
 }
 
 impl FlakyResolver {
@@ -297,7 +240,7 @@ impl AuthResolver for FlakyResolver {
         self.inner.get_user_team_ids(user_id, project_id).await
     }
 
-    fn access_changed(&self, change: &ou_db_pg::AccessChange) {
+    fn access_changed(&self, change: &AccessChange) {
         self.told.lock().push(change.clone());
     }
 }

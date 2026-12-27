@@ -8,7 +8,7 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::testing::{owed_notices, Outage};
 use ou_realtime::collaborative_document::node_type;
-use ou_realtime::postmortem::{ADD_EDIT, INSERT_DOCUMENT, NODE_STATEMENTS};
+use ou_realtime::postmortem::{ADD_EDIT, INSERT_DOCUMENT};
 use ou_realtime::*;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
@@ -1467,19 +1467,6 @@ async fn the_rows_node_writes_are_read_and_written_alike(world: &World) -> TestR
         NODE_EDITED_XML
     );
     Ok(())
-}
-
-#[test]
-fn the_statements_target_postmortem_document_tables() {
-    assert!(!NODE_STATEMENTS.is_empty());
-    for statement in NODE_STATEMENTS {
-        assert!(!statement.trim().is_empty());
-        assert!(
-            statement.contains("\"IncidentPostmortemDocument\"")
-                || statement.contains("\"IncidentPostmortemDocumentEdit\""),
-            "unexpected statement target: {statement}"
-        );
-    }
 }
 
 #[test]

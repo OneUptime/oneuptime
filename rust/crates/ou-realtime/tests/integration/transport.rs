@@ -5,7 +5,9 @@
 use async_trait::async_trait;
 use futures::{SinkExt as _, StreamExt as _};
 use http::{HeaderValue, StatusCode};
-use ou_cache::{CacheError, PubSubBackend, ValkeyCacheBackend};
+use ou_base_api::announce_access_change;
+use ou_cache::{CacheError, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_db_pg::AccessChange;
 use ou_realtime::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -442,7 +444,8 @@ async fn ask_through(
 
 #[tokio::test]
 async fn what_another_replica_sends_reaches_the_pages_here() -> TestResult {
-    let here = replica(RealtimeBus::in_memory(), steady()).await?;
+    let shared = Arc::new(LocalCacheBackend::new(100));
+    let here = replica(RealtimeBus::with_pubsub(shared.clone()), steady()).await?;
     let elsewhere = here.server.bus().peer();
     let http = reqwest::Client::new();
     let project = Uuid::new_v4().to_string();
@@ -470,11 +473,11 @@ async fn what_another_replica_sends_reaches_the_pages_here() -> TestResult {
     // Another replica tells of each.
     let origin = elsewhere.node_id().to_string();
     let edit = "AQHMm4qlCgAHAQdkZWZhdWx0AwlwYXJhZ3JhcGgA".to_string();
+    let used = AccessChange::ProjectUsageChanged {
+        project_id: project.clone(),
+    };
+    announce_access_change(shared.as_ref(), used).await?;
     for message in [
-        ClusterMessage::ProjectUsage {
-            origin: origin.clone(),
-            tenant_id: project.clone(),
-        },
         ClusterMessage::ModelEvents {
             origin: origin.clone(),
             tenant_id: project.clone(),
@@ -531,7 +534,12 @@ async fn polling_works_whichever_replica_a_request_reaches() -> TestResult {
     // What the holder sends reaches a poll waiting on the other replica.
     let (heard, ()) = tokio::join!(poll(&http, &other.base, &sid), async {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        holder.server.emit_project_usage_changed(&project).await;
+        holder
+            .server
+            .apply_access_change(AccessChange::ProjectUsageChanged {
+                project_id: project.clone(),
+            })
+            .await;
     });
     let (status, body) = heard?;
     assert_eq!(status, StatusCode::OK);
@@ -680,7 +688,12 @@ async fn two_replicas_sharing_one_valkey_answer_each_other_s_polls() -> TestResu
     assert_eq!(answer, json!({ "outcome": "Joined" }));
     let (heard, ()) = tokio::join!(poll(&http, &other.base, &sid), async {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        holder.server.emit_project_usage_changed(&project).await;
+        holder
+            .server
+            .apply_access_change(AccessChange::ProjectUsageChanged {
+                project_id: project.clone(),
+            })
+            .await;
     });
     assert!(heard?.1.contains(&project_usage_room_id(&project)));
     Ok(())

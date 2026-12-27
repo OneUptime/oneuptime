@@ -42,12 +42,12 @@ use ou_db_pg::{
 };
 use ou_runtime::faults::caught;
 use parking_lot::Mutex;
-use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
+pub use access::heard_access_change;
 pub use api_keys::SubscriptionPlan;
 pub use marks::PERMISSION_MARK_KEYS_START;
 pub use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
@@ -61,13 +61,19 @@ pub const ACCESS_CHANGES_CHANNEL: &str = "oneuptime:realtime:access-changes";
 /// holds a write here no longer than this.
 const ANNOUNCE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Tells every server on `pubsub`, this one too, that anything may have changed for everybody:
-/// for what replaces the whole database, as a restore does. Each forgets what it keeps of who
-/// may do what.
-pub async fn announce_all_access_changed(pubsub: &dyn PubSubBackend) -> Result<(), CacheError> {
+/// Tells every server on `pubsub`, this one too, of `change`: for what changes access past this
+/// server's [`PgAuthResolver`], as a restore does, which replaces the whole database
+/// ([`AccessChange::AllAccessChanged`]).
+pub async fn announce_access_change(
+    pubsub: &dyn PubSubBackend,
+    change: AccessChange,
+) -> Result<(), CacheError> {
     let origin = Uuid::new_v4().to_string();
-    let message = access::message(&AccessChange::AllAccessChanged, &origin);
-    pubsub.publish(ACCESS_CHANGES_CHANNEL, message).await
+    for part in access::split(change) {
+        let message = access::message(&part, &origin);
+        pubsub.publish(ACCESS_CHANGES_CHANNEL, message).await?;
+    }
+    Ok(())
 }
 
 /// What `McpDelegationAuthorization` answers for a delegation token it cannot use.
@@ -418,19 +424,7 @@ impl PgAuthResolver {
     /// did), or whose change is not of a shape `RealtimeAccessChanges.validate` knows, is
     /// ignored.
     pub fn apply_access_change(&self, message: &str) -> bool {
-        let Ok(envelope) = serde_json::from_str::<Value>(message) else {
-            tracing::warn!("An access change that is not JSON is ignored.");
-            return false;
-        };
-        // An array is an object to JavaScript: Node asks it for its change too.
-        if !envelope.is_object() && !envelope.is_array() {
-            return false;
-        }
-        if envelope.get("origin").and_then(Value::as_str) == Some(self.origin.as_str()) {
-            return false;
-        }
-        let Some(change) = access::change_of(envelope.get("change")) else {
-            tracing::warn!("An access change of an unknown shape is ignored.");
+        let Some(change) = heard_access_change(message, Some(&self.origin)) else {
             return false;
         };
         self.apply(change);
@@ -744,7 +738,7 @@ mod tests {
     use super::*;
     use ou_auth::session_length::SessionLengths;
     use ou_auth::AuthError;
-    use serde_json::Map;
+    use serde_json::{json, Map, Value};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -810,10 +804,7 @@ mod tests {
         for case in cases {
             let message = case["message"].as_str().ok_or("no message")?;
             let node = case["node"].clone();
-            let rust = serde_json::from_str::<Value>(message)
-                .ok()
-                .filter(|envelope| envelope.is_object() || envelope.is_array())
-                .and_then(|envelope| access::change_of(envelope.get("change")));
+            let rust = heard_access_change(message, None);
             assert_eq!(
                 rust.as_ref().map_or(Value::Null, as_node),
                 node,
@@ -821,6 +812,32 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_access_change_names_ids_in_the_form_object_id_takes() {
+        let heard = |change: Value| {
+            let message = json!({ "origin": "another-server", "change": change });
+            heard_access_change(&message.to_string(), None)
+        };
+        let account = |user_id: &str| heard(json!({ "kind": "AccountChanged", "userId": user_id }));
+        let user = "a0000000-0000-4000-8000-00000000000a";
+        assert!(account(user).is_some());
+        assert!(account(&user.to_ascii_uppercase()).is_some());
+        // `ObjectID.isValidUUID` takes the form with hyphens and no other.
+        for other_form in [
+            user.replace('-', ""),
+            format!("{{{user}}}"),
+            format!("urn:uuid:{user}"),
+        ] {
+            assert!(account(&other_form).is_none(), "{other_form}");
+            for change in [
+                json!({ "kind": "SessionsEnded", "sessionIds": [other_form] }),
+                json!({ "kind": "ProjectUsageChanged", "projectId": other_form }),
+            ] {
+                assert!(heard(change).is_none(), "{other_form}");
+            }
+        }
     }
 
     /// Lengths that count how often they were asked, and told to forget what they keep.

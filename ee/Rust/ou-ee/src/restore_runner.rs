@@ -37,7 +37,7 @@ use crate::postgres_tools::restore_archive;
 use crate::restore_preview::{issues_text, major_of, unacknowledged_warnings, BackupRow};
 use chrono::Utc;
 use futures::future::try_join_all;
-use ou_base_api::{announce_all_access_changed, PERMISSION_MARK_KEYS_START};
+use ou_base_api::{announce_access_change, AccessChange, PERMISSION_MARK_KEYS_START};
 use ou_cache::CacheBackend;
 use ou_config::DatastoreConfig;
 use ou_db_ch::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
@@ -649,7 +649,9 @@ impl BackupRunner<'_> {
                 notes.push(clear_cached_permissions(cache, "").await?);
                 // Every server also keeps for a while who may do what, and shows live updates to
                 // who could see them before.
-                if let Err(error) = announce_all_access_changed(cache).await {
+                if let Err(error) =
+                    announce_access_change(cache, AccessChange::AllAccessChanged).await
+                {
                     tracing::warn!(%error, "The servers could not be told of the restored data; they ask again who may do what within a few minutes.");
                 }
             }

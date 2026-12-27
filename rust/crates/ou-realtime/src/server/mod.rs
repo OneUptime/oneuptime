@@ -3,13 +3,13 @@
 //! session expiry/renewal, and multi-replica HA fan-out).
 
 pub(super) use crate::access::{
-    AccessChange, AudienceQuery, HandshakeAuthResult, HandshakeCredentials, JoinRefusal,
-    PostmortemAccess, RealtimeAudience, RealtimeAuthProvider, RealtimeJoinAccess, RealtimeReader,
+    AudienceQuery, HandshakeAuthResult, HandshakeCredentials, JoinRefusal, PostmortemAccess,
+    RealtimeAudience, RealtimeAuthProvider, RealtimeJoinAccess, RealtimeReader,
     RealtimeReaderIdentity, RealtimeReaders, RealtimeSessions,
 };
 pub(super) use crate::bus::{
-    tag_of, waiting_events, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer,
-    ModelEventBatcher, ReadersBeforeAnswer, RealtimeBus,
+    tag_of, waiting_events, ActiveRoomRegistry, ClusterMessage, EngineAnswer, ReadersBeforeAnswer,
+    RealtimeBus,
 };
 #[cfg(any(test, feature = "testkit"))]
 use crate::postmortem::InMemoryPostmortemDocumentStore;
@@ -52,6 +52,7 @@ pub(super) use ou_admin::realtime_connections::{
     RealtimeConnectionCounts, RealtimeConnectionErrorKind, RealtimeTransport,
 };
 pub(super) use ou_cache::CacheBackend;
+pub(super) use ou_db_pg::AccessChange;
 pub(super) use ou_runtime::app_metrics::realtime::{
     self as live_updates, count_events, observe_live_updates, EventOutcome, LiveUpdatesNow,
 };
@@ -439,7 +440,6 @@ pub struct RealtimeServer {
     sessions: Arc<RealtimeSessions>,
     join_access: Arc<RealtimeJoinAccess>,
     rooms: Arc<ActiveRoomRegistry>,
-    batcher: Arc<ModelEventBatcher>,
     bus: RealtimeBus,
     sockets: Mutex<HashMap<String, Arc<ConnectedSocket>>>,
     /// The ids of the newest sessions, in the order they were opened in.
@@ -640,7 +640,7 @@ impl RealtimeServerBuilder {
 }
 
 impl RealtimeServer {
-    /// Creates an in-memory `RealtimeServer` (Tokio broadcast bus, in-memory postmortem store)
+    /// Creates an in-memory `RealtimeServer` (a bus of its own, an in-memory postmortem store)
     /// for tests. Production servers use [`RealtimeServerBuilder`].
     #[cfg(any(test, feature = "testkit"))]
     pub fn new(provider: Arc<dyn RealtimeAuthProvider>) -> Arc<Self> {
@@ -697,7 +697,6 @@ impl RealtimeServer {
             sessions,
             join_access,
             rooms: Arc::new(ActiveRoomRegistry::new()),
-            batcher: Arc::new(ModelEventBatcher::new()),
             bus,
             sockets: Mutex::new(HashMap::new()),
             newest_sessions: Mutex::new(VecDeque::new()),
@@ -1226,8 +1225,7 @@ impl RealtimeServer {
     // Server -> Client Emission & Cross-Replica Broadcast API
     // ========================================================================
 
-    /// Enqueues and delivers a model event (draining in batches of `<= 100`) to authorized
-    /// local listeners AND publishes to HA cluster peers.
+    /// Hands a model event to the authorized listeners here, and to the other servers for theirs.
     pub async fn emit_model_event(
         &self,
         tenant_id: &str,
@@ -1235,71 +1233,26 @@ impl RealtimeServer {
         event_type: ModelEventType,
         model_id: &str,
     ) {
-        let key = BatchKey {
+        count_events(model_name, event_type.as_str(), EventOutcome::Enqueued, 1);
+        let model_ids = vec![model_id.to_string()];
+        let owner_ids = HashMap::new();
+        self.deliver_model_events_locally(
+            tenant_id,
+            model_name,
+            event_type,
+            (&model_ids, &owner_ids, None),
+        )
+        .await;
+        let message = ClusterMessage::ModelEvents {
+            origin: self.bus.node_id().to_string(),
             tenant_id: tenant_id.to_string(),
             model_name: model_name.to_string(),
             event_type,
+            model_ids,
+            owner_ids,
             readers_before: None,
         };
-        let _ = self.batcher.enqueue(key.clone(), model_id.to_string());
-        self.flush_model_events(&key).await;
-    }
-
-    /// Enqueues a batch of model IDs (enforcing `MAX_WAITING_EVENTS`) and flushes in
-    /// `<= MAX_EVENTS_PER_DELIVERY` (100) chunks locally and across HA replicas.
-    pub async fn emit_model_events_batch(
-        &self,
-        tenant_id: &str,
-        model_name: &str,
-        event_type: ModelEventType,
-        model_ids: &[String],
-    ) {
-        let key = BatchKey {
-            tenant_id: tenant_id.to_string(),
-            model_name: model_name.to_string(),
-            event_type,
-            readers_before: None,
-        };
-        for (at, id) in model_ids.iter().enumerate() {
-            if !self.batcher.enqueue(key.clone(), id.clone()) {
-                // The rest are dropped with it, each counted, as Node drops each past the limit.
-                let rest = u64::try_from(model_ids.len() - at - 1).unwrap_or(u64::MAX);
-                count_events(
-                    &key.model_name,
-                    key.event_type.as_str(),
-                    EventOutcome::Dropped,
-                    rest,
-                );
-                break;
-            }
-        }
-        self.flush_model_events(&key).await;
-    }
-
-    async fn flush_model_events(&self, key: &BatchKey) {
-        loop {
-            let (batch, owner_ids) = self.batcher.drain_next_with_owners(key);
-            if batch.is_empty() {
-                break;
-            }
-            self.deliver_model_events_locally(
-                &key.tenant_id,
-                &key.model_name,
-                key.event_type,
-                (&batch, &owner_ids, key.readers_before.as_deref()),
-            )
-            .await;
-            let cluster_msg = ClusterMessage::ModelEvents {
-                origin: self.bus.node_id().to_string(),
-                tenant_id: key.tenant_id.clone(),
-                model_name: key.model_name.clone(),
-                event_type: key.event_type,
-                model_ids: batch,
-                owner_ids,
-                readers_before: key.readers_before.clone(),
-            };
-            let _ = self.bus.publish_cluster(&cluster_msg).await;
-        }
+        let _ = self.bus.publish_cluster(&message).await;
     }
 
     /// The pages of this server listening for these records of `model_name` - in its room for
@@ -1485,16 +1438,7 @@ impl RealtimeServer {
         );
     }
 
-    /// Emits `{}` to `{tenantId}-ProjectUsage` locally and across HA replicas.
-    pub async fn emit_project_usage_changed(&self, tenant_id: &str) {
-        self.deliver_project_usage_locally(tenant_id).await;
-        let msg = ClusterMessage::ProjectUsage {
-            origin: self.bus.node_id().to_string(),
-            tenant_id: tenant_id.to_string(),
-        };
-        let _ = self.bus.publish_cluster(&msg).await;
-    }
-
+    /// Tells the pages listening here for `tenant_id`'s usage that it changed.
     async fn deliver_project_usage_locally(&self, tenant_id: &str) {
         let room = project_usage_room_id(tenant_id);
         let listeners = self.rooms.sockets_in_room(&room);
