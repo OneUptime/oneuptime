@@ -541,6 +541,7 @@
   "Signed in at:": "Date de connexion :",
   "Signed out at:": "Date de déconnexion :",
   "Single sign-on:": "Authentification unique :",
+  "Skipped at {{time}}: {{reason}}": "Ignoré à {{time}} : {{reason}}",
   "Somebody acknowledged it already, so there is nothing to escalate.": "Quelqu'un l'a déjà pris en compte, il n'y a donc rien à escalader.",
   "Someone": "Quelqu'un",
   "Someone asked for the single sign-on (SSO) sign-in links of the projects your {{product}} account is in. Each button below opens that project's SSO sign-in page.": "Quelqu'un a demandé les liens de connexion par authentification unique (SSO) des projets dont fait partie votre compte {{product}}. Chaque bouton ci-dessous ouvre la page de connexion SSO de ce projet.",

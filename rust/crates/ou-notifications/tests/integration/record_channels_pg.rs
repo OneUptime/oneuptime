@@ -1504,6 +1504,77 @@ async fn a_person_s_own_copy_is_edited_only_where_it_was_sent() -> TestResult {
     Ok(())
 }
 
+/// An approved step that had nothing to do is told as skipped, and why, in the words it has on the
+/// case, by every copy of its message: while the run goes on, and once it is over.
+#[tokio::test]
+async fn an_approved_step_that_was_skipped_says_so_and_why() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    let (_, run, approver) = playbook_run_waiting(&world).await?;
+    let (project, run_id) = (world.project.to_string(), run.to_string());
+    let own = json!({
+        "language": "de", "directMessageUserId": approver.to_string(),
+        "workspaceProjectId": "T_ACME",
+    });
+    for status in ["Running", "Succeeded"] {
+        world
+            .execute(r#"DELETE FROM "WorkspaceLiveMessage""#.to_string())
+            .await?;
+        world.forget_calls();
+        keep_copy(&world, run, "C_OPS", json!({})).await?;
+        keep_copy(&world, run, "D_ADA", own.clone()).await?;
+        sqlx::query(
+            r#"UPDATE "SecurityPlaybookRun" SET "status" = $2, "stepResults" = $3
+               WHERE "_id" = $1"#,
+        )
+        .bind(run)
+        .bind(status)
+        .bind(step_results(json!({
+            "stepId": "suspend", "action": "Suspend Okta User", "status": "Skipped",
+            "completedAt": "2026-12-18T10:05:00.000Z",
+            "message": "No user to act on: `alice@acme.test` is protected.",
+            "approval": {
+                "decision": "Approved", "decidedByUserId": approver.to_string(),
+                "decidedAt": "2026-12-18T10:00:00.000Z",
+            },
+            "targets": proposed_targets(),
+        })))
+        .execute(&world.pool)
+        .await?;
+        world
+            .engine
+            .refresh_playbook_approvals(&project, &run_id)
+            .await;
+
+        let updates = world.sent("/api/chat.update");
+        assert_eq!(updates.len(), 2, "{status}: {updates:?}");
+        for (channel, says) in [
+            (
+                "C_OPS",
+                "Approved by Ada Approver at 10:00 UTC Skipped at 10:05 UTC: No user to act on: alice@acme.test is protected.",
+            ),
+            (
+                "D_ADA",
+                "Von Ada Approver um 10:00 UTC genehmigt Übersprungen um 10:05 UTC: No user to act on: alice@acme.test is protected.",
+            ),
+        ] {
+            let update = updates
+                .iter()
+                .find(|update| update["channel"] == channel)
+                .ok_or(channel)?;
+            assert_eq!(update["text"], says, "{status}");
+            let said = words(update);
+            assert!(
+                said.contains(": No user to act on: `alice@acme.test` is protected."),
+                "{status}: {said}"
+            );
+        }
+    }
+    Ok(())
+}
+
 // --------------------------------------------- the message that follows an on-call run
 
 /// A run as the on-call domain reads it.

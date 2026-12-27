@@ -276,6 +276,11 @@ pub enum Progress {
     Running,
     /// Done, at `completed_at`.
     Done { completed_at: Option<DateTime<Utc>> },
+    /// Skipped, at `completed_at`: it had nothing to do, and why, as the case says it.
+    Skipped {
+        completed_at: Option<DateTime<Utc>>,
+        reason: MarkdownText,
+    },
     /// Failed, at `completed_at`, with what went wrong.
     Failed {
         completed_at: Option<DateTime<Utc>>,
@@ -597,6 +602,10 @@ pub fn read_run_approval(run: &StoredRun<'_>, step_index: u32) -> Option<RunAppr
             let completed_at = moment(result.and_then(|result| result.get("completedAt")));
             let progress = match result_text("status") {
                 Some("Succeeded") => Progress::Done { completed_at },
+                Some("Skipped") => Progress::Skipped {
+                    completed_at,
+                    reason: FeedMarkdown::as_markdown(result_text("message").unwrap_or_default()),
+                },
                 Some("Failed") => Progress::Failed {
                     completed_at,
                     error: result_text("error").unwrap_or_default().to_owned(),
@@ -1220,6 +1229,52 @@ mod tests {
         assert_eq!(intro, words.label(FORM_INTRO));
     }
 
+    fn make_run<'a>(
+        case_id: Uuid,
+        steps: &'a Value,
+        status: &'a str,
+        step_results: &'a Value,
+    ) -> StoredRun<'a> {
+        StoredRun {
+            project_id: Uuid::new_v4(),
+            run_id: Uuid::new_v4(),
+            security_case_id: Some(case_id),
+            security_playbook_id: None,
+            automatic_response_policy_id: None,
+            trigger: "Manual",
+            status,
+            steps,
+            step_results,
+            started_by: None,
+            playbook_name: "PB",
+        }
+    }
+
+    /// An approved step that was skipped is that, and says why, while its run goes on and however
+    /// the run ends.
+    #[test]
+    fn an_approved_step_that_was_skipped_is_neither_running_nor_stopped() {
+        let steps = json!([{ "id": "s1", "action": "Declare Incident" }]);
+        let results = json!([{
+            "stepId": "s1", "status": "Skipped", "completedAt": "2026-12-18T10:05:00.000Z",
+            "message": "An incident is **already** declared.",
+            "approval": { "decision": "Approved" },
+        }]);
+        let skipped = Standing::Approved {
+            decided_by: None,
+            decided_at: None,
+            progress: Progress::Skipped {
+                completed_at: moment(Some(&json!("2026-12-18T10:05:00Z"))),
+                reason: FeedMarkdown::as_markdown("An incident is **already** declared."),
+            },
+        };
+        for status in ["Running", "Succeeded", "Failed", "Cancelled"] {
+            let run = make_run(Uuid::new_v4(), &steps, status, &results);
+            let standing = read_run_approval(&run, 0).map(|approval| approval.standing);
+            assert_eq!(standing.as_ref(), Some(&skipped), "{status}");
+        }
+    }
+
     #[test]
     fn a_run_is_read_however_its_steps_are_stored() {
         assert_eq!(action_of(REJECT), "reject this playbook step");
@@ -1234,26 +1289,6 @@ mod tests {
 
         let steps_str = json!("[{\"id\":\"s1\",\"action\":\"Block Address\"}]");
         let case_id = Uuid::new_v4();
-        fn make_run<'a>(
-            case_id: Uuid,
-            steps: &'a Value,
-            status: &'a str,
-            step_results: &'a Value,
-        ) -> StoredRun<'a> {
-            StoredRun {
-                project_id: Uuid::new_v4(),
-                run_id: Uuid::new_v4(),
-                security_case_id: Some(case_id),
-                security_playbook_id: None,
-                automatic_response_policy_id: None,
-                trigger: "Manual",
-                status,
-                steps,
-                step_results,
-                started_by: None,
-                playbook_name: "PB",
-            }
-        }
         let res_rej =
             json!([{"stepId":"s1","status":"Rejected","approval":{"decision":"Rejected"}}]);
         let r_rej = read_run_approval(&make_run(case_id, &steps_str, "Rejected", &res_rej), 0);

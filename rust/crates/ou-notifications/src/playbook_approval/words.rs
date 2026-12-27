@@ -9,7 +9,7 @@
 use chrono::{DateTime, Utc};
 use ou_i18n::figures::format_number;
 use ou_i18n::{list_separator, ServerTranslator, DEFAULT_LANGUAGE};
-use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_markdown::{convert_to_plain_text, FeedMarkdown, MarkdownArg, MarkdownText};
 
 use super::{
     action_title, ApprovalAnswer, ApprovalEvidence, ApprovalSource, ApprovalTargetView, Progress,
@@ -38,6 +38,14 @@ impl ApprovalLine {
         Self {
             markdown: FeedMarkdown::code(value).into_string(),
             text: value.to_owned(),
+        }
+    }
+
+    /// What the server wrote in Markdown, as it is.
+    fn written(value: &MarkdownText) -> Self {
+        Self {
+            markdown: value.as_str().to_owned(),
+            text: convert_to_plain_text(value.as_str()),
         }
     }
 
@@ -255,6 +263,16 @@ impl ApprovalWords {
             Progress::Done { completed_at } => {
                 self.say("Done at {{time}}.", &[("time", &finished(*completed_at))])
             }
+            Progress::Skipped {
+                completed_at,
+                reason,
+            } => self.say(
+                "Skipped at {{time}}: {{reason}}",
+                &[
+                    ("time", &finished(*completed_at)),
+                    ("reason", &ApprovalLine::written(reason)),
+                ],
+            ),
             Progress::Failed {
                 completed_at,
                 error,
@@ -605,6 +623,13 @@ mod tests {
         }
     }
 
+    fn skipped() -> Progress {
+        Progress::Skipped {
+            completed_at: None,
+            reason: FeedMarkdown::as_markdown("No user to act on: `ada` is **protected**."),
+        }
+    }
+
     fn rejected() -> Standing {
         Standing::Rejected {
             decided_by: None,
@@ -619,6 +644,7 @@ mod tests {
             Standing::Waiting,
             approved(Progress::Running),
             approved(Progress::Done { completed_at: None }),
+            approved(skipped()),
             approved(Progress::Failed {
                 completed_at: None,
                 error: "timeout".to_owned(),
@@ -797,6 +823,15 @@ mod tests {
         });
         assert_eq!(done.text, "203.0.113.5: erledigt · blocked");
         assert_eq!(done.markdown, "`203.0.113.5`: erledigt · blocked");
+        // Why a step was skipped is on the case in Markdown already.
+        let skipped = german.progress(&approved(skipped()));
+        assert_eq!(
+            skipped,
+            Some(ApprovalLine {
+                markdown: "Übersprungen um {{TIME(1970-01-01T00:00:00Z)}}: No user to act on: `ada` is **protected**.".to_owned(),
+                text: "Übersprungen um 00:00 UTC: No user to act on: ada is protected.".to_owned(),
+            })
+        );
     }
 
     #[test]

@@ -541,6 +541,7 @@
   "Signed in at:": "Aangemeld op:",
   "Signed out at:": "Afgemeld op:",
   "Single sign-on:": "Single sign-on:",
+  "Skipped at {{time}}: {{reason}}": "Overgeslagen om {{time}}: {{reason}}",
   "Somebody acknowledged it already, so there is nothing to escalate.": "Iemand heeft het al bevestigd, dus er is niets te escaleren.",
   "Someone": "Iemand",
   "Someone asked for the single sign-on (SSO) sign-in links of the projects your {{product}} account is in. Each button below opens that project's SSO sign-in page.": "Iemand heeft de single sign-on-inloglinks (SSO) aangevraagd van de projecten waarin uw {{product}}-account zit. Elke knop hieronder opent de SSO-inlogpagina van dat project.",

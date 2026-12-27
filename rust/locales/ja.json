@@ -541,6 +541,7 @@
   "Signed in at:": "サインイン日時:",
   "Signed out at:": "サインアウト日時:",
   "Single sign-on:": "シングルサインオン:",
+  "Skipped at {{time}}: {{reason}}": "{{time}} にスキップ：{{reason}}",
   "Somebody acknowledged it already, so there is nothing to escalate.": "すでに誰かが確認したため、エスカレーションするものはありません。",
   "Someone": "誰か",
   "Someone asked for the single sign-on (SSO) sign-in links of the projects your {{product}} account is in. Each button below opens that project's SSO sign-in page.": "{{product}} アカウントが参加しているプロジェクトのシングルサインオン（SSO）サインインリンクがリクエストされました。下の各ボタンから、そのプロジェクトの SSO サインインページが開きます。",

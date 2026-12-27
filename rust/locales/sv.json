@@ -541,6 +541,7 @@
   "Signed in at:": "Inloggad:",
   "Signed out at:": "Utloggad:",
   "Single sign-on:": "Enkel inloggning:",
+  "Skipped at {{time}}: {{reason}}": "Hoppades över kl. {{time}}: {{reason}}",
   "Somebody acknowledged it already, so there is nothing to escalate.": "Någon har redan kvitterat, så det finns inget att eskalera.",
   "Someone": "Någon",
   "Someone asked for the single sign-on (SSO) sign-in links of the projects your {{product}} account is in. Each button below opens that project's SSO sign-in page.": "Någon bad om inloggningslänkarna för enkel inloggning (SSO) till de projekt som ditt {{product}}-konto ingår i. Varje knapp nedan öppnar det projektets SSO-inloggningssida.",
