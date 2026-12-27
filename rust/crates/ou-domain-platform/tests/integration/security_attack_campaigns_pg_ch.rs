@@ -927,3 +927,113 @@ async fn attack_campaigns_of_case_address_finds_siblings_and_checks_standings() 
     assert_eq!(wrong_addr.status, StatusCode::BAD_REQUEST);
     Ok(())
 }
+
+/// Covers private/invalid address refusal (`checked_value`), unread protection sources
+/// (`CannotTell`), `create_with` `BadData` refusal on `block`, and non-admin refusal on
+/// `network-challenge` for unchecked ASNs.
+#[tokio::test]
+async fn attack_campaigns_cover_private_address_unread_protections_and_challenge_refusals(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(
+        fresh_clickhouse_tables(&["SecurityEventItemV1", "SpanItemV3", "LogItemV3"]).await?
+    );
+    let state = build_hooked_state(&pool, ch.clone())?;
+    let project_id = seed_project(&pool).await?;
+
+    // 1. Invalid IP -> Refused and RFC1918 private IP -> Protected on both `block-check` and
+    //    `block`; valid public IP -> Blockable on check, Blocked on first `block`, AlreadyBlocked
+    //    on repeat.
+    let values = json!(["not-an-ip", "10.0.0.5", "198.51.100.91"]);
+    let check = post_as(
+        &state,
+        project_id,
+        "SecurityMember",
+        "/api/security-event/attack-campaigns/block-check",
+        json!({ "values": values }),
+    )
+    .await?;
+    assert_eq!(check.status, StatusCode::OK);
+    let check_addrs = check.json()?["addresses"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(check_addrs.len(), 3);
+    assert_eq!(check_addrs[0]["standing"], "Refused");
+    assert_eq!(check_addrs[1]["standing"], "Protected");
+    assert_eq!(check_addrs[2]["standing"], "Blockable");
+
+    let blocked = post_as(
+        &state,
+        project_id,
+        "SecurityMember",
+        "/api/security-event/attack-campaigns/block",
+        json!({ "values": values, "duration": "OneDay" }),
+    )
+    .await?;
+    assert_eq!(blocked.status, StatusCode::OK);
+    let block_addrs = blocked.json()?["addresses"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(block_addrs.len(), 3);
+    assert_eq!(block_addrs[0]["standing"], "Refused");
+    assert_eq!(block_addrs[1]["standing"], "Protected");
+    assert_eq!(block_addrs[2]["standing"], "Blocked");
+
+    let repeat = post_as(
+        &state,
+        project_id,
+        "SecurityMember",
+        "/api/security-event/attack-campaigns/block",
+        json!({ "values": ["198.51.100.91"], "duration": "OneDay" }),
+    )
+    .await?;
+    assert_eq!(repeat.status, StatusCode::OK);
+    assert_eq!(repeat.json()?["addresses"][0]["standing"], "AlreadyBlocked");
+
+    // 2. Connect Cloudflare, then test `network-challenge` as a non-admin on an ASN (Unchecked /
+    //    NeedsSecurityAdmin -> 400 refused).
+    seed_cloudflare_blocking_connection(&pool, project_id).await?;
+    let member_asn = post_as(
+        &state,
+        project_id,
+        "SecurityMember",
+        "/api/security-event/attack-campaigns/network-challenge",
+        json!({
+            "value": "AS64512",
+            "duration": "OneDay",
+            "acknowledgesUnchecked": true,
+        }),
+    )
+    .await?;
+    assert_eq!(member_asn.status, StatusCode::BAD_REQUEST);
+
+    // 3. When a protection source cannot be read, both `block-check` and `block` return
+    //    `CannotTell` for a fresh project rather than silently blocking.
+    let project_unread = seed_project(&pool).await?;
+    seed_cloudflare_blocking_connection(&pool, project_unread).await?;
+    sqlx::query(r#"ALTER TABLE "NetworkEndpoint" RENAME TO "NetworkEndpointMoved""#)
+        .execute(&pool)
+        .await?;
+    for path in ["block-check", "block"] {
+        let resp = post_as(
+            &state,
+            project_unread,
+            "SecurityMember",
+            &format!("/api/security-event/attack-campaigns/{path}"),
+            json!({ "values": ["198.51.100.92"], "duration": "OneDay" }),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK, "{path}");
+        let body = resp.json()?;
+        assert_eq!(
+            body["addresses"][0]["standing"], "CannotTell",
+            "{path}: {body}"
+        );
+    }
+    sqlx::query(r#"ALTER TABLE "NetworkEndpointMoved" RENAME TO "NetworkEndpoint""#)
+        .execute(&pool)
+        .await?;
+    Ok(())
+}
