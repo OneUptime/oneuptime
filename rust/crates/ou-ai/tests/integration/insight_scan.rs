@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 mod about;
 mod attention;
+mod compose;
 mod first_day;
 mod over;
 mod turns;

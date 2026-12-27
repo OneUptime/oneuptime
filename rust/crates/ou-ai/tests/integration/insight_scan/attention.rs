@@ -3,7 +3,7 @@
 use super::*;
 
 /// The project's insights that ask for attention: their titles, in order.
-async fn asking(pool: &PgPool, project_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
+pub(super) async fn asking(pool: &PgPool, project_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         r#"SELECT "title" FROM "AIInsight"
             WHERE "projectId" = $1 AND "status" = 'ActionRequired' ORDER BY "title" COLLATE "C""#,
