@@ -617,7 +617,7 @@ const ScheduledMaintenanceCreate: FunctionComponent<
                 getOwnersFormField({
                   stepId: "event",
                   description:
-                    "Who owns this event. They are notified when its status changes.",
+                    "Who owns this event. They receive updates they turned on in Notification Settings.",
                   collapsibleSection: advancedSection,
                 }),
                 getLabelsFormField<ScheduledMaintenance>({

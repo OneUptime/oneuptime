@@ -63,7 +63,7 @@ fn monitoring_and_slo_setup_tools() -> Vec<SetupTool> {
         SetupTool {
             name: "set_up_website_monitoring",
             title: "Set Up Website Monitoring",
-            description: format!("Monitor a website or API address in one call, as the website guided setup does: a Website monitor (API with isApi) that opens an incident when the address does not answer or answers with an error, checked every 5 minutes (checkEveryMinutes) from the locations new monitors start with. The person owns it and is emailed when its status changes. An address a monitor checks already gets no second one. {FREE_PLAN_MONITOR_PRICE} {AS_THE_PERSON}"),
+            description: format!("Monitor a website or API address in one call, as the website guided setup does: a Website monitor (API with isApi) that opens an incident when the address does not answer or answers with an error, checked every 5 minutes (checkEveryMinutes) from the locations new monitors start with. The person owns it; Monitor status changed email starts off by default, so pass emailOnStatusChange true to turn it on when they want to be emailed on status changes. An address a monitor checks already gets no second one. {FREE_PLAN_MONITOR_PRICE} {AS_THE_PERSON}"),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -78,6 +78,10 @@ fn monitoring_and_slo_setup_tools() -> Vec<SetupTool> {
                     "checkEveryMinutes": {
                         "type": "number",
                         "description": "1, 2, 5, 10, 15, 30 or 60. Defaults to 5.",
+                    },
+                    "emailOnStatusChange": {
+                        "type": "boolean",
+                        "description": "True to turn on the person's Monitor status changed email notification (off by default). Defaults to false.",
                     },
                 },
                 "required": ["address"],

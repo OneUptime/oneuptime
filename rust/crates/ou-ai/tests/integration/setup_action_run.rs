@@ -1217,3 +1217,162 @@ async fn who_is_told_answers_person_api_key_and_read_only_connection_and_checks_
     assert!(error_of(&refused).contains("Monitors"), "{refused}");
     Ok(())
 }
+
+#[tokio::test]
+async fn set_up_website_monitoring_respects_monitor_status_changed_email_setting() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool.clone(), None).await?;
+    let event_type = "Send monitor status changed notification when I am the owner of the monitor";
+
+    // 1. Default new member (no row): Monitor status changed is off, details and message say so
+    //    without promising email, and no row is silently created.
+    let (status, answer) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "set_up_website_monitoring",
+                "arguments": { "address": "default-off.example" },
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let details = answer["details"].to_string();
+    let message = answer["message"].as_str().unwrap_or_default();
+    assert!(
+        details.contains(
+            "Monitor status changed is off in your notification settings, so you are not emailed"
+        ),
+        "expected off detail: {details}"
+    );
+    assert!(
+        !details.contains("so you are emailed"),
+        "must not promise email when off: {details}"
+    );
+    assert!(
+        message.contains("Monitor status changed is off"),
+        "expected off message: {message}"
+    );
+    assert!(
+        !message.contains("so they are emailed"),
+        "must not tell model they are emailed when off: {message}"
+    );
+    let count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationSetting"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "eventType" = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .bind(f.owner)
+    .bind(event_type)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(count, 0, "must not silently create setting row");
+
+    // 2. Explicit opt-out (row exists with alertByEmail = FALSE): stays FALSE, never told emailed.
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting" (
+               "_id", "createdAt", "updatedAt", "version",
+               "projectId", "userId", "eventType",
+               "alertByEmail", "alertBySMS", "alertByCall", "alertByPush",
+               "alertByWhatsApp", "alertByTelegram", "alertByWebhook",
+               "alertBySlack", "alertByMicrosoftTeams", "alertByMattermost",
+               "alertByCustomChannel"
+           ) VALUES (
+               $1, NOW(), NOW(), 1,
+               $2, $3, $4,
+               FALSE, FALSE, FALSE, FALSE,
+               FALSE, FALSE, FALSE,
+               FALSE, FALSE, FALSE,
+               FALSE
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(f.project)
+    .bind(f.owner)
+    .bind(event_type)
+    .execute(&f.pool)
+    .await?;
+    let (status, answer) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "set_up_website_monitoring",
+                "arguments": { "address": "explicit-off.example" },
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(answer["details"]
+        .to_string()
+        .contains("Monitor status changed is off"));
+    let alert_by_email: bool = sqlx::query_scalar(
+        r#"SELECT "alertByEmail" FROM "UserNotificationSetting"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "eventType" = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .bind(f.owner)
+    .bind(event_type)
+    .fetch_one(&f.pool)
+    .await?;
+    assert!(!alert_by_email, "explicit opt-out must stay false");
+
+    // 3. Explicit opt-in (emailOnStatusChange: true): turns alertByEmail = TRUE and says so.
+    let (status, answer) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "set_up_website_monitoring",
+                "arguments": { "address": "opt-in.example", "emailOnStatusChange": true },
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(
+        answer["details"]
+            .to_string()
+            .contains("turns on Monitor status changed email for you so you are emailed"),
+        "{answer}"
+    );
+    assert!(
+        answer["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Monitor status changed email was turned on"),
+        "{answer}"
+    );
+    let alert_by_email: bool = sqlx::query_scalar(
+        r#"SELECT "alertByEmail" FROM "UserNotificationSetting"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "eventType" = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(f.project)
+    .bind(f.owner)
+    .bind(event_type)
+    .fetch_one(&f.pool)
+    .await?;
+    assert!(alert_by_email, "opt-in must turn on alertByEmail");
+
+    // 4. Now that alertByEmail is TRUE, subsequent monitor setup promises email as before.
+    let (status, answer) = f
+        .run(
+            Caller::Person(f.owner),
+            json!({
+                "action": "set_up_website_monitoring",
+                "arguments": { "address": "already-on.example" },
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(
+        answer["details"]
+            .to_string()
+            .contains("You own this monitor, so you are emailed when its status changes."),
+        "{answer}"
+    );
+    assert!(
+        answer["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("The person owns it, so they are emailed when its status changes."),
+        "{answer}"
+    );
+    Ok(())
+}

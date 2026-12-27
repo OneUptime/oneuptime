@@ -46,7 +46,7 @@ Under **Who should be told?**, what you see depends on the project:
 
 - With no on-call policy or on-call rule yet, you are already in **Who is paged**. Click **Add teammates** to add people who are already in the project, then click **Save and continue**. This creates **Default on-call policy**, which pages them for every new incident and alert in the project. Each person is paged the way their **How to Reach Me** says: the link opens yours in a new tab.
 - With an on-call policy or rule, the project's own rules decide who is paged: click **Continue**.
-- As a member, who may not set up paging, you are told you will be emailed as the monitor's owner: click **Continue**.
+- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
 
 ### Send yourself a test
 
