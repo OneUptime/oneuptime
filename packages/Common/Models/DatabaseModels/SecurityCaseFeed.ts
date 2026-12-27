@@ -62,6 +62,8 @@ export enum SecurityCaseFeedEventType {
    * the case's readers who may read the store's findings.
    */
   ExposureAssessment = "ExposureAssessment",
+  // Which notes writing it up read: the project's, and the AI rules'.
+  AiContext = "AiContext",
 }
 
 /*

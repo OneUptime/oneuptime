@@ -177,6 +177,33 @@ impl App {
 }
 
 impl Fixture {
+    /// Claims the triage `run` and works it to its end, as the queue's worker does.
+    async fn triage(&self, run: Uuid, llm: &Arc<Answering>, service: PgService) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "AIRun" SET status = 'Running', "attemptCount" = 1, "startedAt" = now() WHERE "_id" = $1"#,
+        )
+        .bind(run)
+        .execute(&self.pool)
+        .await?;
+        execute_queued_ai_run(
+            &QueuedRunServices {
+                pool: self.pool.clone(),
+                clickhouse: None,
+                project_llm: Arc::clone(llm) as Arc<dyn ProjectLlm>,
+                run_limits: Arc::new(PgAiRunLimitsReader::new(self.pool.clone())),
+                external_mcp: None,
+                model_service: Some(Arc::new(service)),
+                remediation: None,
+                recording_sample_percent: 0,
+            },
+            Some(run),
+            None,
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// An insight about a new exception, with a triage that ended as `status`.
     async fn insight(&self, status: &str) -> Result<(Uuid, Uuid, Uuid), Failure> {
         let exception: Uuid = sqlx::query_scalar(
@@ -246,12 +273,6 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
     );
 
     sqlx::query(
-        r#"UPDATE "AIRun" SET status = 'Running', "attemptCount" = 1, "startedAt" = now() WHERE "_id" = $1"#,
-    )
-    .bind(run)
-    .execute(&f.pool)
-    .await?;
-    sqlx::query(
         r#"UPDATE "Project" SET "autoArchiveNonActionableExceptions" = TRUE WHERE "_id" = $1"#,
     )
     .bind(f.project)
@@ -270,22 +291,7 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
             ..PgServiceConfig::default()
         },
     );
-    execute_queued_ai_run(
-        &QueuedRunServices {
-            pool: f.pool.clone(),
-            clickhouse: None,
-            project_llm: Arc::clone(&llm) as Arc<dyn ProjectLlm>,
-            run_limits: Arc::new(PgAiRunLimitsReader::new(f.pool.clone())),
-            external_mcp: None,
-            model_service: Some(Arc::new(service)),
-            remediation: None,
-            recording_sample_percent: 0,
-        },
-        Some(run),
-        None,
-        None,
-    )
-    .await?;
+    f.triage(run, &llm, service).await?;
 
     // It read the finding, as a triage and not as an incident's investigation.
     // One finding is one conversation: no summary is asked for that nobody reads.
@@ -359,6 +365,65 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
     assert_eq!(
         refused["message"],
         json!("Only a triage that did not finish can be tried again.")
+    );
+    Ok(())
+}
+
+/// A triage reads the project's notes and then those of the rules that have the problem
+/// investigated, and its activity says so. A rule that only fixes it adds none.
+#[tokio::test]
+async fn a_triage_reads_the_notes_of_the_rules_that_have_its_problem_investigated() -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    let llm = Arc::new(Answering::default());
+    let (_, _, run) = f.insight("Queued").await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableExceptionInsights" = TRUE,
+                  "aiContext" = 'Payments run on pg-main.' WHERE "_id" = $1"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    for (name, investigates) in [("Sessions", true), ("Repairs", false)] {
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType", investigates, fixes, "aiContext")
+               VALUES (1, $1, $2, 'Exception', $3, NOT $3, 'Notes of ' || $2)"#,
+        )
+        .bind(f.project)
+        .bind(name)
+        .bind(investigates)
+        .execute(&f.pool)
+        .await?;
+    }
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(f.pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    f.triage(run, &llm, service).await?;
+
+    let asked = llm.seen.lock().clone();
+    let system = asked
+        .first()
+        .and_then(|call| call.messages.first())
+        .map(|message| message.content.clone())
+        .ok_or("the model was not asked")?;
+    let notes = "<project_ai_context source=\"project\">\nPayments run on pg-main.\n</project_ai_context>\n\n<project_ai_context source=\"ai_rule\" rule=\"Sessions\">\nNotes of Sessions\n</project_ai_context>\n\n---\n\n";
+    assert!(system.contains(notes), "{system}");
+    assert!(!system.contains("Repairs"), "{system}");
+    let said: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "resultSummary"->>'message' FROM "AIRunEvent"
+            WHERE "aiRunId" = $1 AND "resultSummary"->'aiContext' IS NOT NULL"#,
+    )
+    .bind(run)
+    .fetch_all(&f.pool)
+    .await?;
+    let [said] = &said[..] else {
+        return Err(format!("the notes are said once: {said:?}").into());
+    };
+    assert!(
+        said.starts_with(
+            "Read the project's AI context and the AI context of AI rule \"Sessions\" (about "
+        ),
+        "{said}"
     );
     Ok(())
 }

@@ -197,7 +197,7 @@ Sans règle, OneUptime AI examine immédiatement chaque exception qu'il trouve e
 | **Investiguer** | **Immédiatement**, ou **Seulement s'il est encore trouvé après une attente** : une exception qui disparaît pendant l'attente n'est pas examinée. |
 | **Correction** | **Ne pas corriger**, **Demander avant de corriger** ou **Corriger sans demander**. Demander d'abord laisse la pull request à une personne : le constat propose **Corriger avec l'IA**. |
 
-Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs MCP et le fournisseur de LLM qu'OneUptime AI peut utiliser pour elle. Si rien n'est choisi, il peut tous les utiliser, ainsi que le fournisseur de LLM par défaut du projet.
+Sous **Plus de champs**, une règle choisit les dépôts de code, les serveurs MCP et le fournisseur de LLM qu'OneUptime AI peut utiliser pour elle. Si rien n'est choisi, il peut tous les utiliser, ainsi que le fournisseur de LLM par défaut du projet. Son **Contexte IA** contient [des notes sur ce qu'elle cible](/docs/ai/ai-context#les-notes-propres-à-une-règle-ia), qu'OneUptime AI lit après celles du projet.
 
 ### Voir ce qu'il a fait
 

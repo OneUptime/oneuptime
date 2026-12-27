@@ -63,6 +63,7 @@ use crate::code_fix::fix_production::follow_up::{
     evaluate_auto_follow_up_gate, has_project_auto_follow_up_opt_in, AutoFollowUpGateInput,
     FollowUpOutcome, FollowUpSwitches,
 };
+use crate::code_fix::rule_notes::name_rules;
 use crate::governance::untrusted_line;
 use crate::insight_scan::exceptions::group_fingerprints;
 use crate::production_review::host::{
@@ -652,6 +653,16 @@ pub(super) fn build_round_two_context_notes(
     notes
 }
 
+/// What a second round keeps in its task context: the fix it follows up, and the AI rules that
+/// started that fix's run, whose notes its agent reads too.
+fn follow_up_context(follow_up: Value, first_round: Option<&OriginalRun>) -> Map<String, Value> {
+    let mut context = Map::from_iter([("regressionFollowUp".to_string(), follow_up)]);
+    if let Some(run) = first_round {
+        name_rules(&mut context, &run.ai_rule_ids);
+    }
+    context
+}
+
 /// A second round a run's task context names (`getFixRegressionFollowUpTaskContext`): the fix
 /// it follows up, and who started it - none for a context that holds no well-formed one.
 fn follow_up_of(task_context: Option<&Value>) -> Option<(String, RoundTwoTrigger)> {
@@ -906,10 +917,7 @@ pub(crate) async fn trigger_manual_round_two_fix(
                         .and_then(|run| run.triggered_by_data_security_issue_id),
                     carried_incident_ids: payload.carried_incident_ids,
                     carried_alert_ids: payload.carried_alert_ids,
-                    task_context: Map::from_iter([(
-                        "regressionFollowUp".to_string(),
-                        payload.regression_follow_up,
-                    )]),
+                    task_context: follow_up_context(payload.regression_follow_up, run),
                     ..TurnLinks::default()
                 },
             },
@@ -1848,10 +1856,7 @@ async fn automatic_round_two(
                         .and_then(|run| run.triggered_by_data_security_issue_id),
                     carried_incident_ids: payload.carried_incident_ids,
                     carried_alert_ids: payload.carried_alert_ids,
-                    task_context: Map::from_iter([(
-                        "regressionFollowUp".to_string(),
-                        payload.regression_follow_up,
-                    )]),
+                    task_context: follow_up_context(payload.regression_follow_up, run),
                     ..TurnLinks::default()
                 },
             },

@@ -11,7 +11,7 @@ use super::group_names::describe_issue_group_cause;
 use super::group_timelines::{on_proposed, read_waiting_issue_ids};
 use super::plan::{
     decide_work, without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind,
-    RulesRead, Work, WorkDecision, ASKS_A_PERSON,
+    RulesRead, Work, WorkDecision, WorkRules, ASKS_A_PERSON,
 };
 use super::proposals::{
     count_changes_without_asking_this_hour, propose as propose_change, PlannedChange, Proposal,
@@ -190,7 +190,7 @@ async fn decide_fix_work(
     member: &GroupFixMember,
     rules: Option<&[PgRow]>,
     category_of: &HashMap<String, String>,
-) -> Option<WorkDecision> {
+) -> Option<(WorkDecision, WorkRules)> {
     let rules = rules?;
     let rules = if rules.is_empty() {
         Some(RulesRead::default())
@@ -220,7 +220,7 @@ async fn decide_fix_work(
     if plan.skip.is_some() {
         None
     } else {
-        Some(plan.work(Work::Fix).clone())
+        Some((plan.work(Work::Fix).clone(), plan.rules_of(Work::Fix)))
     }
 }
 
@@ -564,7 +564,8 @@ async fn propose_for_group(
         .iter()
         .max_by_key(|m| m.risk_score)
         .ok_or_else(|| "no members".to_string())?;
-    let Some(work) = decide_fix_work(&deps.pool, project_id, riskiest, rules, category_of).await
+    let Some((work, rules)) =
+        decide_fix_work(&deps.pool, project_id, riskiest, rules, category_of).await
     else {
         return Ok(0);
     };
@@ -601,7 +602,10 @@ async fn propose_for_group(
             .and_then(Value::as_str)
             .is_some_and(|s| matches!(s, "writing" | "opened" | "waiting"));
         if let (Some(loc), false, false) = (&pr.location, pr.stores.is_empty(), is_on_its_way) {
-            let change = build_pull_request_group_change(&gid, pr, loc, check_title, &cause);
+            let mut change = build_pull_request_group_change(&gid, pr, loc, check_title, &cause);
+            if let Some(plan) = change.plan.as_object_mut() {
+                rules.starting().keep_in(plan);
+            }
             let mut verdict = without_asking_verdict(&ChangeFacts {
                 work: &work,
                 safety: ChangeSafety::OpensPullRequest,

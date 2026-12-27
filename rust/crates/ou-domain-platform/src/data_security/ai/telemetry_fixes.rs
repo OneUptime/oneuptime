@@ -13,7 +13,7 @@ use super::owners::actions::{ChangeMade, Maker};
 use super::owners::writes::holds_any_of;
 use super::plan::{
     decide_work, without_asking_verdict, AskReason, Autonomy, ChangeFacts, ChangeSafety,
-    ProposalKind, RulesRead, WithoutAskingVerdict, Work, WorkDecision, ASKS_A_PERSON,
+    ProposalKind, RulesRead, WithoutAskingVerdict, Work, WorkDecision, WorkRules, ASKS_A_PERSON,
 };
 use super::proposals::{
     count_changes_without_asking_this_hour, propose_with_code_tasks, PlannedChange, Proposal,
@@ -30,6 +30,7 @@ use crate::data_security::telemetry::leak_types::{
 };
 use chrono::{DateTime, Utc};
 use ou_ai::closed_loop::held_levels::held_at_manual;
+use ou_ai::code_fix::rule_notes::StartedByRules;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::{AiPipelineStore as _, PgAiPipelinesStore};
 use ou_code_host::task_type::CodeFixTaskType;
@@ -205,11 +206,9 @@ pub fn build_telemetry_fix_preview(plan: &TelemetryLeakFixPlan) -> String {
     lines.join("\n")
 }
 
-/// `TelemetryLeakFixProposals.toChange`.
-pub fn telemetry_fix_to_change(
-    plan: &TelemetryLeakFixPlan,
-    llm_provider_id: Option<&str>,
-) -> PlannedChange {
+/// `TelemetryLeakFixProposals.toChange`: the change of a `plan` that the AI `rules` have
+/// proposed.
+pub fn telemetry_fix_to_change(plan: &TelemetryLeakFixPlan, rules: &WorkRules) -> PlannedChange {
     let service_label = if plan.service_name.is_empty() {
         "a service"
     } else {
@@ -248,9 +247,7 @@ pub fn telemetry_fix_to_change(
     plan_obj.insert("placeCount".to_string(), json!(plan.decision.place_count));
     plan_obj.insert("startFiles".to_string(), json!(plan.start_files));
     plan_obj.insert("fingerprint".to_string(), json!(plan.fingerprint));
-    if let Some(provider_id) = llm_provider_id.filter(|id| is_js_uuid(id)) {
-        plan_obj.insert("llmProviderId".to_string(), json!(provider_id));
-    }
+    rules.starting().keep_in(&mut plan_obj);
 
     PlannedChange {
         title: utf16_prefix(&title, 500).to_string(),
@@ -407,7 +404,7 @@ async fn decide_fix_work(
     service: &ServiceLeakSummary,
     rules: &[PgRow],
     category_of: &HashMap<String, String>,
-) -> Result<Option<(WorkDecision, String)>, sqlx::Error> {
+) -> Result<Option<(WorkDecision, WorkRules)>, sqlx::Error> {
     let rules = if rules.is_empty() {
         Some(RulesRead::default())
     } else {
@@ -440,7 +437,10 @@ async fn decide_fix_work(
     if plan.skip.is_some() {
         return Ok(None);
     }
-    Ok(Some((plan.work(Work::Fix).clone(), plan.llm_provider_id)))
+    Ok(Some((
+        plan.work(Work::Fix).clone(),
+        plan.rules_of(Work::Fix),
+    )))
 }
 
 /// What a run that proposes the telemetry fixes of a project's services works with.
@@ -513,7 +513,7 @@ impl ProposingRun<'_> {
     ) -> Result<usize, DbError> {
         let (pool, project_id) = (&self.deps.pool, self.project_id);
         let decided = decide_fix_work(pool, project_id, service, self.rules, self.category_of);
-        let Some((work, llm_provider_id)) = decided
+        let Some((work, rules)) = decided
             .await
             .map_err(|error| DbError::Database(error.to_string()))?
             .filter(|(work, _)| work.autonomy != Autonomy::Off)
@@ -564,10 +564,7 @@ impl ProposingRun<'_> {
                     continue;
                 }
             };
-            let change = telemetry_fix_to_change(
-                &plan,
-                (!llm_provider_id.is_empty()).then_some(llm_provider_id.as_str()),
-            );
+            let change = telemetry_fix_to_change(&plan, &rules);
             let proposal = Proposal {
                 project_id,
                 issue: Some(ProposalIssue {
@@ -823,7 +820,6 @@ pub async fn apply_telemetry_leak_fix(
                 .to_string(),
         ));
     }
-    let llm_provider_id = read_uuid_field(plan_value, "llmProviderId");
     let repo_id_str = repo_id.to_string();
     let (started, was_already_asked) = start_telemetry_leak_fix(
         &fix_deps,
@@ -831,7 +827,7 @@ pub async fn apply_telemetry_leak_fix(
         &plan,
         maker.props,
         Some(&repo_id_str),
-        llm_provider_id,
+        &StartedByRules::kept_in(plan_value),
         None,
     )
     .await?;

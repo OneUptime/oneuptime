@@ -62,6 +62,7 @@ use super::{
 };
 use crate::code_fix::github_review::GitHubTaskContext;
 use crate::code_fix::on_its_way::{FixesOnTheirWay, Problem, RunFacts};
+use crate::code_fix::rule_notes::{name_rules, StartedByRules};
 use crate::code_fix::task_number::next_task_number;
 use crate::production_review::ask::{
     pull_request_number_refused_message, read_pull_request_number, AskRefused, AskedRepository,
@@ -363,6 +364,20 @@ pub(crate) struct TurnLinks {
     pub(crate) carried_alert_ids: Vec<String>,
     /// Kept in its task context beside the request.
     pub(crate) task_context: Map<String, Value>,
+}
+
+impl TurnLinks {
+    /// Of a task that AI rules start: the LLM provider they pick, and the rules themselves, whose
+    /// notes its agent reads.
+    pub(crate) fn of_rules(llm_provider_id: Option<Uuid>, rule_ids: &[Uuid]) -> Self {
+        let mut task_context = Map::new();
+        name_rules(&mut task_context, rule_ids);
+        Self {
+            llm_provider_id,
+            task_context,
+            ..Self::default()
+        }
+    }
 }
 
 /// `ids` and then each of `more` it does not hold, each once.
@@ -953,7 +968,8 @@ async fn start_for_with_links(
 /// in `repository_id` (`TelemetryLeakFix.start` / `DataSecurityCodeTask.requestGroupFix` ->
 /// `CodeTaskAccess.getReadableRepository`, `CodeTaskGate.assertCanStart`,
 /// `SubjectCodeFixRun.enqueueSubjectCodeFixRun`): returns the queued run's id and the
-/// repository's full name. Supports `props.is_root` for automated proposals and playbooks.
+/// repository's full name. Supports `props.is_root` for automated proposals and playbooks. Its
+/// context names the AI `rules` that proposed it, whose notes its agent reads.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn enqueue_data_security_subject_fix(
     state: &CodeTaskApiState,
@@ -961,10 +977,11 @@ pub(crate) async fn enqueue_data_security_subject_fix(
     project_id: Uuid,
     repository_id: Uuid,
     task_type: CodeFixTaskType,
-    task_context: Map<String, Value>,
-    llm_provider_id: Option<Uuid>,
+    mut task_context: Map<String, Value>,
+    rules: &StartedByRules,
     triggered_by_security_case_id: Option<Uuid>,
 ) -> Result<(Uuid, String), DbError> {
+    name_rules(&mut task_context, &rules.rule_ids);
     let repository = state
         .access(props, project_id)
         .get_readable_repository(repository_id)
@@ -981,7 +998,7 @@ pub(crate) async fn enqueue_data_security_subject_fix(
             security_case_id: triggered_by_security_case_id,
             user_id: user_of(props),
             task_context,
-            llm_provider_id,
+            llm_provider_id: rules.llm_provider_id,
             code_repository_id: Some(repository.id),
         },
     )

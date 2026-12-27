@@ -568,7 +568,7 @@ pub async fn draft_framework_audit_evidence(
             max_tokens: AUDIT_EVIDENCE_MAX_TOKENS,
             temperature: Some(AUDIT_EVIDENCE_TEMPERATURE),
             protect_request_parameters: false,
-            rule_picked_provider_id: "",
+            for_rules: None,
         },
     )
     .await?;

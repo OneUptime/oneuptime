@@ -7,7 +7,7 @@
 //! safety checks. Every rule it returns is only a candidate; ClickHouse verification proves it
 //! before anything is offered.
 
-use super::call::{ask_within, picked_provider, CallRequest, Feature, RunBounds};
+use super::call::{ask_within, picked_provider, CallRequest, Feature, ForRules, RunBounds};
 use super::data::Data;
 use super::facts::sha256_hex;
 use super::input::{customer_text, Marks, Prompt, MAX_WORD_LENGTH};
@@ -495,18 +495,19 @@ pub fn to_scrub_rule_candidate(
     }
 }
 
-/// Asks OneUptime AI to write scrub rule candidates for `places` (`ScrubRuleWriter.write`).
+/// Asks OneUptime AI to write scrub rule candidates for `places` (`ScrubRuleWriter.write`), for
+/// the AI rules that have their issue contained.
 pub async fn write_scrub_rules(
     llm: &dyn ProjectLlm,
     project_id: Uuid,
     places: &[ScrubRuleWriterPlace],
-    llm_provider_id: &str,
+    for_rules: Option<ForRules<'_>>,
 ) -> ScrubRuleWriterOutcome {
     let slice = &places[..places.len().min(MAX_SCRUB_RULE_WRITER_PLACES)];
     if slice.is_empty() {
         return ScrubRuleWriterOutcome::Nothing(nothing::NO_PLACE);
     }
-    let picked = picked_provider(llm_provider_id);
+    let picked = for_rules.and_then(|by| picked_provider(&by.rules.llm_provider_id));
     match llm.automatic_work_blocker(project_id, picked).await {
         Ok(Some(PROVIDER_MISSING)) => {
             return ScrubRuleWriterOutcome::Nothing(nothing::NO_PROVIDER);
@@ -535,12 +536,12 @@ pub async fn write_scrub_rules(
             max_tokens: SCRUB_RULE_WRITER_MAX_TOKENS,
             temperature: Some(SCRUB_RULE_WRITER_TEMPERATURE),
             protect_request_parameters: true,
-            rule_picked_provider_id: llm_provider_id,
+            for_rules,
         },
         RunBounds {
-            ai_run_id: None,
             request_timeout_in_ms: Some(SCRUB_RULE_WRITER_TIMEOUT_IN_MS),
             request_retries: Some(0),
+            ..RunBounds::default()
         },
     )
     .await
@@ -642,7 +643,7 @@ mod tests {
     #[tokio::test]
     async fn a_scrub_rule_is_asked_for_once_with_ninety_seconds() {
         let model = Model::default();
-        let written = write_scrub_rules(&model, Uuid::new_v4(), &[sample_place()], "").await;
+        let written = write_scrub_rules(&model, Uuid::new_v4(), &[sample_place()], None).await;
         assert!(
             matches!(&written, ScrubRuleWriterOutcome::Written(rules) if rules.is_empty()),
             "{written:?}"

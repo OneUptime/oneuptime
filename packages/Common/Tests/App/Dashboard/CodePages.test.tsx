@@ -22,6 +22,7 @@ import { createInstance, i18n } from "i18next";
 import type { SpyInstance } from "jest-mock";
 import React, { ReactElement } from "react";
 import { I18nextProvider, initReactI18next } from "react-i18next";
+import AIRunEventType from "../../../Types/AI/AIRunEventType";
 import AIRunStatus from "../../../Types/AI/AIRunStatus";
 import CodeFixTaskType from "../../../Types/AI/CodeFixTaskType";
 import {
@@ -369,6 +370,22 @@ const PAGE_PROPS: {
 
 function draw(element: ReactElement): void {
   render(<I18nextProvider i18n={translation}>{element}</I18nextProvider>);
+}
+
+// The task's Log, at an address that names no turn.
+function logPage(): ReactElement {
+  return (
+    <MemoryRouter
+      initialEntries={[`/dashboard/${PROJECT_ID}/code/tasks/${TASK_ID}/log`]}
+    >
+      <Routes>
+        <RouterRoute
+          path="/dashboard/:projectId/code/tasks/:id/log"
+          element={<CodeTaskLog {...PAGE_PROPS} />}
+        />
+      </Routes>
+    </MemoryRouter>
+  );
 }
 
 /*
@@ -3786,18 +3803,7 @@ describe("a task's conversation", () => {
               trails.push(links);
             }}
           >
-            <MemoryRouter
-              initialEntries={[
-                `/dashboard/${PROJECT_ID}/code/tasks/${TASK_ID}/log`,
-              ]}
-            >
-              <Routes>
-                <RouterRoute
-                  path="/dashboard/:projectId/code/tasks/:id/log"
-                  element={<CodeTaskLog {...PAGE_PROPS} />}
-                />
-              </Routes>
-            </MemoryRouter>
+            {logPage()}
           </PageBreadcrumbsContext.Provider>
         </I18nextProvider>,
       );
@@ -3827,6 +3833,74 @@ describe("a task's conversation", () => {
       expect(
         await screen.findByTestId("code-log-call-tokens"),
       ).toHaveTextContent("2,650 tokens");
+    } finally {
+      postSpy.mockRestore();
+    }
+  });
+
+  test("a turn's Log says which notes the turn read, and View opens them", async () => {
+    getTaskMock.mockResolvedValue(taskAnswer() as never);
+    const postSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(API, "post")
+      .mockResolvedValue(
+        new HTTPResponse<JSONObject>(
+          200,
+          {
+            run: { _id: TASK_ID, status: AIRunStatus.Completed },
+            events: [
+              {
+                _id: "9e8d7c6b-5a49-4382-9716-a5b4c3d2e1f1",
+                sequence: 1,
+                eventType: AIRunEventType.ProgressLog,
+                resultSummary: {
+                  message:
+                    'Read the AI context of AI rule "Sign-in" (about 8 tokens).',
+                  aiContext: {
+                    parts: [
+                      {
+                        source: "AiRule",
+                        ruleId: "9e8d7c6b-5a49-4382-9716-a5b4c3d2e1f2",
+                        ruleName: "Sign-in",
+                        text: "Team Door owns the login page.",
+                      },
+                    ],
+                    characterCount: 30,
+                    estimatedTokenCount: 8,
+                  },
+                },
+              },
+            ],
+            llmLogs: [],
+            canReadContent: false,
+          },
+          {},
+        ) as never,
+      );
+
+    try {
+      draw(logPage());
+
+      // In the reader's words, not the server's English line.
+      expect(
+        await screen.findByTestId("code-task-log-entry-message"),
+      ).toHaveTextContent("Read the AI context of 1 AI rule · about 8 tokens");
+      expect(screen.queryByTestId("ai-context-activity-part")).toBeNull();
+
+      await userEvent.click(
+        screen.getByTestId("ai-context-activity-view-button"),
+      );
+      const notes: HTMLElement = await screen.findByTestId(
+        "ai-context-activity-part",
+      );
+
+      expect(notes).toHaveTextContent("Sign-in");
+      // The notes are Markdown, whose viewer loads when it is first drawn.
+      await waitFor(
+        () => {
+          expect(notes).toHaveTextContent("Team Door owns the login page.");
+        },
+        { timeout: 20000 },
+      );
     } finally {
       postSpy.mockRestore();
     }

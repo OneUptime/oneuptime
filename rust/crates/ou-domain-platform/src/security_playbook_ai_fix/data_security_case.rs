@@ -33,6 +33,7 @@ use crate::data_security::telemetry::leak_fix::{
     TELEMETRY_FIX_NOTHING_TO_FIX_MESSAGE,
 };
 use chrono::{DateTime, Utc};
+use ou_ai::code_fix::rule_notes::StartedByRules;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_code_host::declared_code::{managed_as_code, read_declared_code};
 use ou_db_pg::heap_future::boxed;
@@ -473,7 +474,7 @@ impl CaseFix<'_> {
             &plan,
             &self.root,
             Some(&repository.id.to_string()),
-            None,
+            &StartedByRules::default(),
             Some(self.case_id),
         )
         .await?;

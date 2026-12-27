@@ -68,6 +68,7 @@ use ou_domain_platform::data_security::ai::jobs::{
 use ou_domain_platform::data_security::ai::owners::actions::Maker;
 use ou_domain_platform::data_security::ai::plan::{
     without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind, WorkDecision,
+    WorkRules,
 };
 use ou_domain_platform::data_security::ai::proposal_actions::{approve, ApproveAsk, Press};
 use ou_domain_platform::data_security::ai::proposals::{
@@ -1086,7 +1087,7 @@ async fn scrub_fallbacks_rollback_ai_writer_proposals_and_numeric_proof() -> Tes
             store_service_id: Some(svc_id),
             store_key: None,
             namer: &namer,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             now,
         },
     )
@@ -1884,7 +1885,7 @@ async fn telemetry_fixes_open_pr_cap_actions_rules_stores_proposals_and_linked_f
             feature: AiFeature::DraftRecord,
             user_id: None,
             force: false,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             namer: None,
             code_tasks: None,
             now,
@@ -1902,7 +1903,7 @@ async fn telemetry_fixes_open_pr_cap_actions_rules_stores_proposals_and_linked_f
             feature: AiFeature::DraftRecordOnRequest,
             user_id: Some(&u1.to_string()),
             force: true,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             namer: None,
             code_tasks: None,
             now,
@@ -1935,7 +1936,7 @@ async fn telemetry_fixes_open_pr_cap_actions_rules_stores_proposals_and_linked_f
             feature: AiFeature::DraftRecordOnRequest,
             user_id: Some(&u1.to_string()),
             force: true,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             namer: None,
             code_tasks: None,
             now,

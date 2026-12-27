@@ -671,11 +671,13 @@ mod tests {
             llm_provider_id: None,
             investigation_repositories: EVERY_CODE_REPOSITORY,
             mcp_servers: McpServerAllowance::Every,
+            investigation_notes: Vec::new(),
             repositories: if fix == RuleFix::DoNotFix {
                 NO_CODE_REPOSITORY
             } else {
                 EVERY_CODE_REPOSITORY
             },
+            fixing_rule_ids: Vec::new(),
         }
     }
 

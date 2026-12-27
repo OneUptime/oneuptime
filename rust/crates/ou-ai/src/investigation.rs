@@ -8,7 +8,7 @@ use crate::agentic::{
     AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner, CancellationProbe,
     LlmCompletionBackend, NewContextSource, ObservabilityToolExecutor, RunEnd,
 };
-use crate::ai_context::AiContextActivity;
+use crate::ai_context::{AiContextActivity, AiContextRule};
 use crate::ai_rules::{
     ai_context_rules, code_repository_allowance, mcp_server_allowance, InvestigationAllowance,
     RuleEntity,
@@ -656,19 +656,16 @@ async fn mcp_servers(
         })
 }
 
-/// What the project's team wrote for OneUptime AI, and the notes of the AI rules that investigate
-/// this incident or alert and match it: first in the prompt, and recorded in the run's activity
+/// What the project's team wrote for OneUptime AI, and the notes of `rules`, the AI rules that
+/// have the run's record investigated: first in the prompt, and recorded in the run's activity
 /// word for word.
 async fn ai_context(
     pool: &PgPool,
     run: &InvestigationToRun,
+    rules: &[AiContextRule],
     activity: &RunActivity,
 ) -> Option<AiContextActivity> {
-    let rules = match RuleEntity::of_kind(run.subject_kind) {
-        Some(entity) => ai_context_rules(pool, run.project_id, entity, run.subject_id).await,
-        None => Vec::new(),
-    };
-    let ai_context = AiContextActivity::read(pool, run.project_id, &rules).await?;
+    let ai_context = AiContextActivity::read(pool, run.project_id, rules).await?;
     activity
         .emit(ActivityEvent {
             event_type: "ProgressLog",
@@ -679,8 +676,9 @@ async fn ai_context(
     Some(ai_context)
 }
 
-/// The code repositories and the MCP servers the run may use: those that the AI rules that
-/// investigate its incident or alert name, or those of the product whose problem its insight is.
+/// The code repositories and the MCP servers the run may use, and whose notes it reads: those of
+/// the AI rules that investigate its incident or alert, or of the rules of the product whose
+/// problem its insight is.
 async fn allowance(pool: &PgPool, run: &InvestigationToRun) -> InvestigationAllowance {
     let (project_id, subject_id) = (run.project_id, run.subject_id);
     match RuleEntity::of_kind(run.subject_kind) {
@@ -688,6 +686,7 @@ async fn allowance(pool: &PgPool, run: &InvestigationToRun) -> InvestigationAllo
             code_repositories: code_repository_allowance(pool, project_id, entity, subject_id)
                 .await,
             mcp_servers: mcp_server_allowance(pool, project_id, entity, subject_id).await,
+            ai_context_rules: ai_context_rules(pool, project_id, entity, subject_id).await,
         },
         None => allowance_of_triage(pool, project_id, subject_id).await,
     }
@@ -750,7 +749,7 @@ pub async fn run_agentic_investigation(
             .await;
     }
 
-    let ai_context = ai_context(pool, &run, &activity).await;
+    let ai_context = ai_context(pool, &run, &allowed.ai_context_rules, &activity).await;
     let mcp = mcp_servers(services, &run, &allowed.mcp_servers).await;
     let prompt_time = Utc::now();
     let briefing = brief(

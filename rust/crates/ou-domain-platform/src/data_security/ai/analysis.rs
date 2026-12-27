@@ -21,7 +21,7 @@
 //! `aiAnalyzedAt`, `aiAnalysisInputHash`, `aiAnalysisLlmLogId`), and its timeline gets one entry
 //! per analysis written - its verdict. Never its status, never its severity: checks decide.
 
-use super::call::{ask, CallRequest, Feature};
+use super::call::{ask, picked_provider, CallRequest, Feature, ForRules};
 use super::decision::DecisionReason;
 use super::dossier::read_dossier_with_code_tasks;
 use super::engine::read_data_types;
@@ -29,12 +29,12 @@ use super::facts::{
     analysis_input_hash, hold_analysis_to_facts, read_analysis, AnalysisRecord, Verdict,
 };
 use super::input::{analysis_facts, AnalysisFacts, DataTypeNamer, Dossier, Marks};
+use super::plan::WorkRules;
 use super::prompt::{
     issue_analysis_prompt, read_analysis_answer, ANALYSIS_MAX_TOKENS, ANALYSIS_TEMPERATURE,
 };
-use crate::data_security::feed::{write_issue_line, IssueLine};
+use crate::data_security::feed::{write_issue_line, IssueLine, ISSUE_FEED};
 use chrono::{DateTime, Utc};
-use ou_ai::ai_context::AiContextActivity;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::governance::AI_DISABLED_MESSAGE;
 use ou_ai::run_queue::{INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING};
@@ -257,8 +257,8 @@ async fn read_input(
 }
 
 /// The engine's Analyze (`DataSecurityIssueAnalysis.analyze`): the issue's analysis, written as
-/// OneUptime AI when what it is written from changed - or it has none. Never fails: what stopped
-/// it is the outcome's reason.
+/// OneUptime AI when what it is written from changed - or it has none - for the `rules` that have
+/// the issue analyzed. Never fails: what stopped it is the outcome's reason.
 #[allow(clippy::too_many_arguments)]
 pub async fn analyze(
     deps: &ExecutorDeps,
@@ -267,7 +267,7 @@ pub async fn analyze(
     project_id: Uuid,
     issue_id: Uuid,
     namer: &DataTypeNamer,
-    llm_provider_id: &str,
+    rules: &WorkRules,
     now: DateTime<Utc>,
 ) -> AnalysisOutcome {
     let stored = match read_stored(&deps.pool, project_id, issue_id).await {
@@ -307,7 +307,7 @@ pub async fn analyze(
     {
         return AnalysisOutcome::not_analyzed(DecisionReason::AlreadyAnalyzed, stored);
     }
-    let picked = super::call::picked_provider(llm_provider_id);
+    let picked = picked_provider(&rules.llm_provider_id);
     match llm.automatic_work_blocker(project_id, picked).await {
         Ok(Some(PROVIDER_MISSING)) => {
             return AnalysisOutcome::not_analyzed(DecisionReason::NoLlmProvider, stored);
@@ -335,7 +335,7 @@ pub async fn analyze(
         &input,
         stored.as_ref(),
         namer,
-        llm_provider_id,
+        rules,
     )
     .await;
     match written {
@@ -408,7 +408,7 @@ pub async fn analyze_for_person(
         &input,
         stored.as_ref(),
         &namer,
-        "",
+        &WorkRules::default(),
     )
     .await?;
     match written {
@@ -462,12 +462,9 @@ async fn write(
     input: &AnalysisInput,
     previous: Option<&StoredAnalysis>,
     namer: &DataTypeNamer,
-    llm_provider_id: &str,
+    rules: &WorkRules,
 ) -> Result<Option<StoredAnalysis>, DbError> {
-    // The project's AI context first: the team's notes on its systems, so the path to fixed is
-    // the team's own.
-    let ai_context = AiContextActivity::read(pool, project_id, &[]).await;
-    let prompt = issue_analysis_prompt(&input.dossier, &input.language, namer, ai_context.as_ref());
+    let prompt = issue_analysis_prompt(&input.dossier, &input.language, namer);
     let response = ask(
         llm,
         CallRequest {
@@ -479,7 +476,11 @@ async fn write(
             temperature: Some(ANALYSIS_TEMPERATURE),
             // No person started it: the call's own messages and bounds hold.
             protect_request_parameters: user_id.is_none(),
-            rule_picked_provider_id: llm_provider_id,
+            // The team's notes on its systems, so that the path to fixed is the team's own.
+            for_rules: Some(ForRules {
+                always_reads_notes: true,
+                ..ForRules::new(rules, service, pool, ISSUE_FEED, issue_id)
+            }),
         },
     )
     .await?;

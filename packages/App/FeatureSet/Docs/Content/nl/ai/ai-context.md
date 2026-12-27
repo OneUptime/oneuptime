@@ -50,11 +50,13 @@ Schrijf op wat je zou vertellen aan iemand die net in het team begint:
 
 ## De eigen notities van een AI-regel
 
-Een AI-regel kan eigen notities hebben over de incidenten of waarschuwingen waarop hij van toepassing is: de diensten van één product, wie ze beheert, waar hun logs staan. Schrijf ze in het veld **AI-context** van de regel, onder **Meer velden**, na **LLM-provider**. Een regel die alleen elke keer zijn runbooks uitvoert, vraagt OneUptime AI niets en heeft dus geen AI-context om te schrijven.
+Een AI-regel kan eigen notities hebben over alles waarop hij van toepassing is, of het nu incidenten, waarschuwingen, telemetrie of gegevensbeveiligingsproblemen zijn: de diensten van één product, wie ze beheert, waar hun logs staan. Schrijf ze in het veld **AI-context** van de regel, onder **Meer velden**, na **LLM-provider**. Een regel die alleen elke keer zijn runbooks uitvoert, vraagt OneUptime AI niets en heeft dus geen AI-context om te schrijven. Een AI-regel voor besparingen heeft er ook geen: OneUptime AI vraagt geen model iets over een besparing.
 
 - Een onderzoek leest de notities van het project, dan die van elke ingeschakelde AI-regel die onderzoekt en van toepassing is op het incident of de waarschuwing, in de volgorde van de namen van de regels.
 - Een fix leest de notities van het project, dan die van zijn eigen regel. Een fix via de AI-agent op een cluster of host leest die van elke passende regel die met OneUptime AI herstelt, in de volgorde van de namen van de regels.
 - Het gesprek over een incident of een waarschuwing leest dezelfde notities als het onderzoek ervan.
+- Een fix in de code die een AI-regel start, leest de notities van het project, dan die van de regels die hem hebben gestart. Wat erop volgt, leest ze ook: een antwoord op een reviewopmerking, het herstel van de controles van zijn pull request en een tweede ronde.
+- Het werk van OneUptime AI aan een gegevensbeveiligingsprobleem leest de notities van de regels die dat soort werk aanzetten. Een analyse leest altijd eerst de notities van het project. De rest, zoals het schrijven van een opschoonregel of het beoordelen van bevindingen, leest ze alleen als een van die regels eigen notities heeft.
 
 ## Wat hem leest
 
@@ -62,11 +64,14 @@ Een AI-regel kan eigen notities hebben over de incidenten of waarschuwingen waar
 | --- | --- |
 | Onderzoeken van AI SRE, en hun nieuwe controles wanneer er een nieuwe waarschuwing opent | De notities van het project, en die van de AI-regels die van toepassing zijn |
 | De fixes die een AI-regel start: hun plannen, opdrachten en MCP-servers | De notities van het project, en die van de regel |
+| De fixes in de code die een AI-regel start, en wat erop volgt | De notities van het project, en die van de regels |
 | AI vragen, en het gesprek over een incident of een waarschuwing | De notities van het project; bij een incident of een waarschuwing ook die van de AI-regels die van toepassing zijn |
 | Antwoorden in Slack en Microsoft Teams | De notities van het project |
 | Postmortem-concepten, voor incidenten en episodes | De notities van het project |
-| De triage van AI Insights en die van beveiligingszaken | De notities van het project |
+| De triage van AI Insights | De notities van het project, en die van de AI-regels die van toepassing zijn |
+| De triage van beveiligingszaken | De notities van het project |
 | Uitleggen met AI, bij een gegevensbeveiligingsprobleem | De notities van het project |
+| Wat een AI-regel start bij een gegevensbeveiligingsprobleem | De notities van de AI-regels die van toepassing zijn, na die van het project |
 
 Aanroepen die alleen herformuleren of beoordelen wat ze krijgen, lezen hem niet: concepten van notities en openbare notities, samenvattingen van gesprekken, de samenvatting, de zekerheid en het cijfer van een onderzoek, en de titel van een gesprek. Evenmin de prompts die mensen zelf schrijven, in de AI-stap van een workflow of een runbook.
 
@@ -84,7 +89,7 @@ Het aantal tokens is een schatting: de grootte van de notities in UTF-8-bytes ge
 
 ## Wat een run heeft gelezen
 
-Elke run legt woord voor woord vast welke notities hij heeft gelezen. Zijn activiteit zegt **AI-context van het project gelezen**, of van hoeveel AI-regels hij ook de notities heeft gelezen, met ongeveer hoeveel tokens dat was. **Bekijken** opent de notities zoals de run ze heeft gelezen: eerst die van het project, dan die van elke regel onder zijn naam, ook nadat ze zijn gewijzigd. Als de notities van een regel zijn weggelaten vanwege de limiet van de run, zegt een melding dat.
+Elke run legt woord voor woord vast welke notities hij heeft gelezen. Zijn activiteit zegt **AI-context van het project gelezen**, of van hoeveel AI-regels hij ook de notities heeft gelezen, met ongeveer hoeveel tokens dat was. **Bekijken** opent de notities zoals de run ze heeft gelezen: eerst die van het project, dan die van elke regel onder zijn naam, ook nadat ze zijn gewijzigd. Als de notities van een regel zijn weggelaten vanwege de limiet van de run, zegt een melding dat. Het werk van OneUptime AI aan een gegevensbeveiligingsprobleem is geen eigen run: de tijdlijn van het probleem, van de gegevensopslag of van de beveiligingszaak zegt welke notities het heeft gelezen.
 
 ## Wie hem kan wijzigen
 

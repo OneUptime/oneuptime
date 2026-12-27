@@ -38,6 +38,7 @@ use super::response::NO_CLOUDS_ON_THIS_SERVER;
 use crate::caller_guard::holds_any_of;
 use chrono::{DateTime, Utc};
 use futures::future::join_all;
+use ou_ai::code_fix::rule_notes::StartedByRules;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_code_host::declared_code::{
     best as best_declared_code_candidate, managed_as_code, read_declared_code, DeclaredCode,
@@ -675,6 +676,8 @@ pub struct RunGroupFixOptions<'a> {
     pub only_store_actions: Option<HashMap<String, String>>,
     /// Triggering security case id when invoked from a security playbook.
     pub triggered_by_security_case_id: Option<Uuid>,
+    /// The AI rules that proposed the pull request.
+    pub rules: StartedByRules,
 }
 
 fn holds(props: &InteractionProps, permissions: &[&str]) -> bool {
@@ -1477,8 +1480,7 @@ impl GroupFixDesk<'_> {
                             &plan,
                             &pr_members,
                             props,
-                            options.code_repository_id,
-                            options.triggered_by_security_case_id,
+                            options,
                         )
                         .await?,
                     );
@@ -1625,7 +1627,6 @@ impl GroupFixDesk<'_> {
         Ok(result)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn open_pull_request(
         &self,
         project_id: Uuid,
@@ -1633,8 +1634,7 @@ impl GroupFixDesk<'_> {
         plan: &GroupFixPlan,
         members: &[&GroupFixMember],
         props: &InteractionProps,
-        code_repository_id: Option<&str>,
-        triggered_by_security_case_id: Option<Uuid>,
+        options: &RunGroupFixOptions<'_>,
     ) -> Result<GroupPullRequestRunResult, DbError> {
         if let (Some(existing), Some(task_id)) = (
             plan.pull_request
@@ -1695,7 +1695,8 @@ impl GroupFixDesk<'_> {
             })
             .collect();
 
-        let requested = code_repository_id
+        let requested = options
+            .code_repository_id
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
                 props.is_root.then(|| {
@@ -1765,7 +1766,8 @@ impl GroupFixDesk<'_> {
             &issue_ids,
             requested,
             fix_context,
-            triggered_by_security_case_id,
+            &options.rules,
+            options.triggered_by_security_case_id,
             || async { Ok(build_issue_group_fix_request(&facts, &prompt_stores)) },
         )
         .await?;

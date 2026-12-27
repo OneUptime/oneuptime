@@ -489,10 +489,11 @@ pub async fn suggest_fields_for_store(
                 max_tokens: FIELD_SUGGESTION_MAX_COMPLETION_TOKENS,
                 temperature: Some(0.0),
                 protect_request_parameters: true,
-                rule_picked_provider_id: "",
+                for_rules: None,
             },
             RunBounds {
                 ai_run_id: None,
+                llm_provider_id: None,
                 request_timeout_in_ms: Some(FIELD_SUGGESTION_TIMEOUT_IN_MS),
                 request_retries: Some(0),
             },

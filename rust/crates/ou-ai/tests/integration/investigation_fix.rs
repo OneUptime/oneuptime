@@ -710,6 +710,53 @@ async fn a_kind_held_at_level_0_waits_for_a_person_after_an_investigation() -> T
     Ok(())
 }
 
+/// The pull requests that an AI rule opens after an investigation name the rule, whose notes
+/// their agent reads. A rule that only investigates the incident opens none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pull_request_names_the_ai_rules_that_opened_it() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    sqlx::query(r#"UPDATE "Project" SET "enableAutomaticIncidentRemediation" = TRUE"#)
+        .execute(&h.pool)
+        .await?;
+    let project = Uuid::parse_str(PROJ)?;
+    let incident = FixSubject {
+        kind: SubjectKind::Incident,
+        id: Uuid::parse_str(INCIDENT)?,
+    };
+    let mut rules = Vec::new();
+    for (name, fixes) in [("Investigates", false), ("Fixes", true)] {
+        let rule: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType",
+                   investigates, fixes, "openCodeFixPullRequests", "openTelemetryPullRequests")
+               VALUES (1, $1, $2, 'Incident', NOT $3, $3, TRUE, TRUE) RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(name)
+        .bind(fixes)
+        .fetch_one(&h.pool)
+        .await?;
+        rules.push(rule);
+    }
+
+    auto_enqueue_from_recommended_investigation(
+        &h.service,
+        &h.pool,
+        project,
+        Uuid::parse_str(INVESTIGATION)?,
+        REPORT,
+        incident,
+    )
+    .await;
+    enqueue_for_inconclusive_investigation(&h.service, &h.pool, project, incident).await;
+    let fixes = h.fixes().await?;
+    assert_eq!(fixes.len(), 2);
+    for fix in &fixes {
+        let context: Value = fix.try_get("taskContext")?;
+        assert_eq!(context["aiRuleIds"], json!(rules[1..]), "{context}");
+    }
+    Ok(())
+}
+
 /// A fix that was queued before anybody knew its repository is not made where people hold its
 /// kind at Level 0, and its Runner is told why - unless a person asked for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

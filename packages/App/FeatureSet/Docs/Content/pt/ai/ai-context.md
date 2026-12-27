@@ -50,11 +50,13 @@ Escreva o que você contaria a alguém que acabou de entrar na equipe:
 
 ## As notas próprias de uma regra de IA
 
-Uma regra de IA pode ter notas próprias sobre os incidentes ou alertas que ela abrange: os serviços de um produto, os responsáveis por eles, onde ficam os logs. Escreva-as no campo **Contexto de IA** da regra, em **Mais campos**, depois de **Provedor LLM**. Uma regra que só executa os seus runbooks todas as vezes não pede nada à OneUptime AI, então não tem contexto de IA para escrever.
+Uma regra de IA pode ter notas próprias sobre o que ela abrange, sejam incidentes, alertas, telemetria ou problemas de segurança de dados: os serviços de um produto, os responsáveis por eles, onde ficam os logs. Escreva-as no campo **Contexto de IA** da regra, em **Mais campos**, depois de **Provedor LLM**. Uma regra que só executa os seus runbooks todas as vezes não pede nada à OneUptime AI, então não tem contexto de IA para escrever. Uma regra de IA para economias também não tem: a OneUptime AI não consulta nenhum modelo sobre uma economia.
 
 - Uma investigação lê as notas do projeto e depois as de cada regra de IA habilitada que investiga e corresponde ao incidente ou ao alerta, na ordem dos nomes das regras.
 - Uma correção lê as notas do projeto e depois as da sua própria regra. Uma correção por meio do agente de IA em um cluster ou host lê as de cada regra correspondente que corrige com a OneUptime AI, na ordem dos nomes das regras.
 - A conversa sobre um incidente ou um alerta lê as mesmas notas que a investigação dele.
+- Uma correção no código que uma regra de IA inicia lê as notas do projeto e depois as das regras que a iniciaram. O que decorre dela também as lê: uma resposta a um comentário de revisão, o reparo das verificações do pull request dela e uma segunda rodada.
+- O trabalho da OneUptime AI em um problema de segurança de dados lê as notas das regras que ligam esse tipo de trabalho. Uma análise sempre lê primeiro as notas do projeto. O resto, como escrever uma regra de limpeza ou julgar descobertas, só as lê quando uma dessas regras tem notas próprias.
 
 ## O que o lê
 
@@ -62,11 +64,14 @@ Uma regra de IA pode ter notas próprias sobre os incidentes ou alertas que ela 
 | --- | --- |
 | As investigações do AI SRE, e as novas verificações delas quando um novo alerta é aberto | As notas do projeto, e as das regras de IA que correspondem |
 | As correções que uma regra de IA inicia: os planos, comandos e servidores MCP delas | As notas do projeto, e as da regra |
+| As correções no código que uma regra de IA inicia, e o que decorre delas | As notas do projeto, e as das regras |
 | O Pergunte à IA, e a conversa sobre um incidente ou um alerta | As notas do projeto; em um incidente ou um alerta, também as das regras de IA que correspondem |
 | As respostas no Slack e no Microsoft Teams | As notas do projeto |
 | Os rascunhos de post-mortem, de incidentes e de episódios | As notas do projeto |
-| A triagem do AI Insights e a dos casos de segurança | As notas do projeto |
+| A triagem do AI Insights | As notas do projeto, e as das regras de IA que correspondem |
+| A triagem dos casos de segurança | As notas do projeto |
 | Explicar com IA, em um problema de segurança de dados | As notas do projeto |
+| O que uma regra de IA inicia em um problema de segurança de dados | As notas das regras de IA que correspondem, depois das do projeto |
 
 As chamadas que só reformulam ou julgam o que recebem não o leem: os rascunhos de notas e de notas públicas, os resumos de chamadas, o resumo, a confiança e a nota de uma investigação, e o título de uma conversa. Nem os prompts que as pessoas escrevem por conta própria, na etapa de IA de um workflow ou de um runbook.
 
@@ -84,7 +89,7 @@ A contagem de tokens é uma estimativa: o tamanho das notas em bytes UTF-8 divid
 
 ## O que uma execução leu
 
-Cada execução registra palavra por palavra as notas que leu. A atividade dela diz **Lido o contexto de IA do projeto**, ou de quantas regras de IA também leu as notas, com mais ou menos quantos tokens foram. **Ver** abre as notas como a execução as leu: primeiro as do projeto, depois as de cada regra sob o nome dela, mesmo depois que forem alteradas. Quando as notas de uma regra ficaram de fora pelo limite da execução, um aviso diz isso.
+Cada execução registra palavra por palavra as notas que leu. A atividade dela diz **Lido o contexto de IA do projeto**, ou de quantas regras de IA também leu as notas, com mais ou menos quantos tokens foram. **Ver** abre as notas como a execução as leu: primeiro as do projeto, depois as de cada regra sob o nome dela, mesmo depois que forem alteradas. Quando as notas de uma regra ficaram de fora pelo limite da execução, um aviso diz isso. O trabalho da OneUptime AI em um problema de segurança de dados não é uma execução própria: a linha do tempo do problema, do repositório de dados ou do caso de segurança diz quais notas ele leu.
 
 ## Quem pode alterá-lo
 

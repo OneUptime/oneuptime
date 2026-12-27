@@ -63,6 +63,7 @@ use ou_domain_platform::data_security::ai::owners::writes::{
 };
 use ou_domain_platform::data_security::ai::plan::{
     without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind, WorkDecision,
+    WorkRules,
 };
 use ou_domain_platform::data_security::ai::proposal_actions::{
     approve, dismiss, fingerprint_of, undo, ApproveAsk, Press, DISMISS_PERMISSION_MESSAGE,
@@ -851,7 +852,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
                 feature: Feature::DraftRecord,
                 user_id: None,
                 force: false,
-                llm_provider_id: "",
+                rules: &WorkRules::default(),
                 namer: None,
                 code_tasks: None,
                 now,
@@ -871,7 +872,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
                 feature: Feature::DraftRecord,
                 user_id: None,
                 force: false,
-                llm_provider_id: "",
+                rules: &WorkRules::default(),
                 namer: None,
                 code_tasks: None,
                 now,
@@ -892,7 +893,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
                 feature: Feature::DraftRecord,
                 user_id: None,
                 force: false,
-                llm_provider_id: "",
+                rules: &WorkRules::default(),
                 namer: None,
                 code_tasks: None,
                 now,
@@ -920,7 +921,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
             feature: Feature::DraftRecordOnRequest,
             user_id: Some(&u1.to_string()),
             force: false,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             namer: None,
             code_tasks: None,
             now,
@@ -940,7 +941,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
             feature: Feature::DraftRecord,
             user_id: None,
             force: false,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             namer: None,
             code_tasks: None,
             now,
@@ -972,7 +973,7 @@ async fn ai_proposals_proposal_actions_scan_tuning_and_record_drafts() -> TestRe
             feature: Feature::DraftRecordOnRequest,
             user_id: Some(&u1.to_string()),
             force: true,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             namer: None,
             code_tasks: None,
             now,
@@ -1777,7 +1778,7 @@ async fn evaluator_reconciler_owners_group_timelines_proof_dossier_and_input() -
         project_id,
         directory: &dir,
         namer: &namer,
-        llm_provider_id: "",
+        rules: &WorkRules::default(),
     };
     let mut co_cache = CodeOwnersFileCache::new();
     let planned_owners = planner

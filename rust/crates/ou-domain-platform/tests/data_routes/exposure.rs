@@ -982,6 +982,47 @@ async fn oneuptime_ai_writes_up_a_critical_exposure_on_its_own_as_the_project_s_
         Some(RunAiSkip::NoMatchingRule)
     );
     assert_eq!(model.calls().len(), 1);
+
+    // A rule that has the issue analyzed: written up after its notes, which the case's timeline
+    // names.
+    platform
+        .run(&[
+            r#"UPDATE "AutoRemediationRule" SET "dataSecurityChecks" = '["public-read"]',
+                   "dataSecurityAnalyze" = 'WithoutAsking', "aiContext" = 'Restricted: Example Bank.'
+               WHERE "projectId" = '{project}'"#,
+        ])
+        .await?;
+    let fifth = case(&platform, &["example-restricted"]).await?;
+    let fifth_issue = issue(&platform, restricted, fifth, "public-read", "Critical").await?;
+    let outcome = run(&desk, model.as_ref(), fifth, fifth_issue).await;
+    assert!(
+        matches!(outcome.drafted, Some(DraftOutcome::Drafted(_))),
+        "{outcome:?}"
+    );
+    let calls = model.calls();
+    assert_eq!(calls.len(), 2);
+    let notes_in = |call: &AiLogRequest| {
+        call.messages[0].content.contains(
+            "<project_ai_context source=\"ai_rule\" rule=\"Exposures\">\nRestricted: Example Bank.\n</project_ai_context>",
+        )
+    };
+    assert!(!notes_in(&calls[0]));
+    assert!(notes_in(&calls[1]), "{}", calls[1].messages[0].content);
+    let said = platform
+        .read(
+            r#"SELECT "securityCaseId", "feedInfoInMarkdown" AS "line" FROM "SecurityCaseFeed"
+               WHERE "projectId" = '{project}' AND "securityCaseFeedEventType" = 'AiContext'"#,
+        )
+        .await?;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["securityCaseId"], json!(fifth));
+    let line = said[0]["line"].as_str().unwrap_or_default();
+    assert!(
+        line.starts_with(
+            "**AI Data Security Exposure Assessment:** Read the AI context of AI rule \"Exposures\" (about "
+        ),
+        "{line}"
+    );
     Ok(())
 }
 

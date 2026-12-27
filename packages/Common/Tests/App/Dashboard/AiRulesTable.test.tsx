@@ -1337,7 +1337,7 @@ describe.each([
       expect(keys.indexOf("aiContext")).toBe(keys.indexOf("llmProviderId") + 1);
       expect(field.title).toBe("AI context");
       expect(field.description).toBe(
-        "Notes OneUptime AI reads after the project's AI context when it investigates or fixes what this rule matches. Leave secrets out.",
+        "Notes OneUptime AI reads after the project's AI context when it works on what this rule matches. Leave secrets out.",
       );
       expect(field.placeholder).toBe(
         "For example: checkout's logs are in Loki under app=checkout, and payments-db is its database.",

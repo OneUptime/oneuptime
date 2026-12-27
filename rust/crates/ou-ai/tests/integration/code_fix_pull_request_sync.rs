@@ -1437,7 +1437,14 @@ async fn the_sweep_repairs_failing_ci_on_the_hosts_whose_webhooks_say_nothing_of
         .execute(&h.pool)
         .await?;
     let (gitlab, _) = h.connected_repository("GitLab", &base).await?;
+    // An AI rule started the first fix, and none the second.
     let run = h.run("FixException", None).await?;
+    let started_by = json!({ "aiRuleIds": [Uuid::new_v4()] });
+    sqlx::query(r#"UPDATE "AIRun" SET "taskContext" = $2 WHERE "_id" = $1::uuid"#)
+        .bind(&run)
+        .bind(&started_by)
+        .execute(&h.pool)
+        .await?;
     let merge_request = h.opened(Uuid::new_v4(), &run, gitlab, "api", 8).await?;
     let (forgejo, _) = h.connected_repository("Forgejo", &base).await?;
     let run_on_forgejo = h.run("FixException", None).await?;
@@ -1481,8 +1488,11 @@ async fn the_sweep_repairs_failing_ci_on_the_hosts_whose_webhooks_say_nothing_of
         })
     );
     assert!(queued[0].get("github").is_none());
+    // The repair's agent reads the notes that the fix's read.
+    assert_eq!(queued[0]["aiRuleIds"], started_by["aiRuleIds"]);
     let queued = repairs(forgejo).await?;
     assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].get("aiRuleIds"), None);
     assert_eq!(
         queued[0]["ciFailureAutoRepair"]["failureSummary"],
         json!("### Status: CI check\nState: failure")

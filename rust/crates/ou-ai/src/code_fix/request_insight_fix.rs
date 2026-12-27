@@ -413,10 +413,7 @@ pub(crate) async fn start_on_its_own(
             ai_insight_id: Some(finding.id),
             holds_to: &[],
             base_branch: None,
-            links: TurnLinks {
-                llm_provider_id: work.llm_provider_id,
-                ..TurnLinks::default()
-            },
+            links: TurnLinks::of_rules(work.llm_provider_id, &work.fixing_rule_ids),
         },
     )
     .await?;

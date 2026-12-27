@@ -37,6 +37,7 @@ use crate::data_security::telemetry_scrub_coverage::{
 };
 use crate::data_security::telemetry_scrub_target::scrub_target;
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_fix::rule_notes::StartedByRules;
 use ou_ai::code_task::{CodeTaskApiState, ResolvableRepository};
 use ou_database_agent::js::is_js_uuid;
 use ou_db_ch::ClickHouseClient;
@@ -1342,14 +1343,15 @@ pub async fn plan_for_issue(
     Ok((json!({ "plan": plan_json }), Some(plan)))
 }
 
-/// Starts a telemetry leak fix Code task for `plan` (`TelemetryLeakFix.start`).
+/// Starts a telemetry leak fix Code task for `plan` (`TelemetryLeakFix.start`), for the AI `rules`
+/// that proposed it.
 pub async fn start_telemetry_leak_fix(
     deps: &TelemetryLeakFixDeps<'_>,
     project_id: Uuid,
     plan: &TelemetryLeakFixPlan,
     props: &InteractionProps,
     requested_repository_id: Option<&str>,
-    llm_provider_id: Option<Uuid>,
+    rules: &StartedByRules,
     triggered_by_security_case_id: Option<Uuid>,
 ) -> Result<(DataSecurityFixResult, bool), DbError> {
     let requested = requested_repository_id
@@ -1414,7 +1416,7 @@ pub async fn start_telemetry_leak_fix(
         &plan.service_name,
         plan.has_secrets,
         is_application,
-        llm_provider_id,
+        rules,
         triggered_by_security_case_id,
         move || async move {
             Ok(FixRequest {
@@ -1525,7 +1527,7 @@ pub async fn run_for_issue(
         &plan,
         props,
         picked.or(decided_repo_id),
-        None,
+        &StartedByRules::default(),
         None,
     )
     .await?;

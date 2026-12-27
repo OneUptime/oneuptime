@@ -28,6 +28,7 @@ use crate::code_fix::pull_request_opener::{
     REPOSITORY_NOT_IN_PROJECT_MESSAGE, TASK_NOT_FOUND_MESSAGE,
 };
 use crate::code_fix::pull_request_record::{self, ReportedPullRequest};
+use crate::code_fix::rule_notes;
 use crate::code_fix::runner_token::{
     github_token_scope, opens_pull_requests_through_server, read_supported_code_hosts,
     RunnerTokenDecision, RunnerTokenRequest, SUPPORTED_CODE_HOSTS_FIELD,
@@ -842,8 +843,10 @@ pub(super) async fn code_fix_llm_answer(
         .gate_ai_call(&project_id, AI_CODE_FIX_FEATURE, None, None)
         .await?;
     let started_at = Utc::now();
-    let messages = parse_runner_llm_messages(&body);
+    let mut messages = parse_runner_llm_messages(&body);
     let asked = new_messages(&messages);
+    let notes_tokens =
+        rule_notes::put_before_prompt(state.pipeline_store.as_ref(), &run, &mut messages).await;
     // A run whose time is up gets its answer, not more tools.
     let tools = if answer_only {
         None
@@ -919,7 +922,9 @@ pub(super) async fn code_fix_llm_answer(
             total_tokens,
         };
         call.keep(&state, &run, &hold).await;
-        let context_window_tokens = code_fix_context_window(&state, &answer.llm_log).await;
+        let context_window_tokens = code_fix_context_window(&state, &answer.llm_log)
+            .await
+            .map(|tokens| tokens.saturating_sub(notes_tokens));
         let mut reply =
             code_fix_completion_answer(answer.content, tool_calls, context_window_tokens);
         hold.tell(&mut reply, call_tokens, output_tokens);
@@ -998,7 +1003,8 @@ pub(super) async fn code_fix_llm_answer(
             .as_deref()
             .or(state.default_provider.model_name.as_deref()),
         None,
-    );
+    )
+    .map(|tokens| tokens.saturating_sub(notes_tokens));
     let mut reply = code_fix_completion_answer(resp.content, tool_calls, context_window_tokens);
     hold.tell(&mut reply, call_tokens, usage.completion_tokens);
     Ok(Json(reply))
@@ -1255,6 +1261,8 @@ pub(super) async fn code_fix_context_window(state: &AiState, log: &LlmLogRecord)
     )
 }
 
+/// The answer to a model call as a Runner reads it. `context_window_tokens` is what the model
+/// reads of the agent's own conversation: its window, but for the notes put before the prompt.
 pub(super) fn code_fix_completion_answer(
     content: String,
     tool_calls: Vec<LLMToolCall>,

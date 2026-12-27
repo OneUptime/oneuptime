@@ -387,6 +387,25 @@ async fn where_the_project_does_not_let_ai_open_fix_pull_requests_it_stays_propo
     Ok(())
 }
 
+/// The lasting pull request names the rule that lets it open, whose notes its agent reads.
+#[tokio::test]
+async fn a_lasting_pull_request_names_the_rule_that_lets_it_open() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let monitor = world.monitor_down().await?;
+    let (services, _) = connected(&world, &["shop-deploy", "web"]).await?;
+    let rule = world.ai_rule("Incident", "Fix checkout").await?;
+
+    let (cluster, fix_id) = scaled(&world, &services).await?;
+    put_back(&world, &services, &cluster, monitor).await?;
+
+    let tasks = tasks_of(&world, fix_id).await?;
+    let [(_, _, _, context)] = &tasks[..] else {
+        return Err(format!("one task was expected: {tasks:?}").into());
+    };
+    assert_eq!(context["aiRuleIds"], json!([rule]), "{context}");
+    Ok(())
+}
+
 /// The fix on the cluster is no single rule's: a repository that the rule which let it start keeps
 /// out is not proposed either (#20548).
 #[tokio::test]
