@@ -188,21 +188,12 @@ fn begins_anew(before: &PgRow, written: &PgRow) -> bool {
 /// Takes the last run off each of `schedules` that begins anew with the update: with none it
 /// does what a new schedule does, and its next run outside working hours stops what it picks.
 fn forget_last_runs(schedules: &[PgRow], update_by: &mut UpdateBy) {
-    let begin_anew: Vec<String> = schedules
+    let begin_anew: Vec<Uuid> = schedules
         .iter()
         .filter(|schedule| begins_anew(schedule, &update_by.data))
-        .filter_map(|schedule| relation_id::read(schedule.get("_id")?))
-        .filter_map(|id| Some(format!("'{}'", Uuid::parse_str(&id).ok()?)))
+        .filter_map(|schedule| Uuid::parse_str(&relation_id::read(schedule.get("_id")?)?).ok())
         .collect();
-    if !begin_anew.is_empty() {
-        let last_run = format!(
-            r#"CASE WHEN "_id" IN ({}) THEN NULL ELSE "lastRunAt" END"#,
-            begin_anew.join(", ")
-        );
-        update_by
-            .row_write_sql
-            .insert("lastRunAt".to_string(), last_run);
-    }
+    update_by.empty_in_rows("lastRunAt", &begin_anew);
 }
 
 /// The hooks of `CloudOffHoursSchedule`.

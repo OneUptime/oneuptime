@@ -43,7 +43,7 @@ flowchart TB
 
 OneUptime opretter grupperne i en visning efter tag eller efter ejer-team, når du gemmer den, og derefter hver time, efterhånden som nye tag-værdier og ejere dukker op. Du kan omdøbe disse grupper, knytte dem til et team eller dele dem. Deres regler forbliver OneUptimes. For at oprette de manglende grupper nu skal du åbne visningen og klikke på **Opret grupper nu**. Det opretter også dem, du har slettet, som OneUptime ikke opretter igen af sig selv.
 
-Hvis du vil sortere efter et andet tag, skal du ændre visningens **Tag-nøgle** eller skifte dens **Grupper** mellem et tag og ejer-teams. OneUptime sætter grupperne for det nye tag eller for teamene i stedet for dem, det oprettede før. Grupper, du selv har oprettet, beholder deres plads og deres regler. OneUptime fjerner ingen gruppe, der er ændret, siden den blev oprettet, eller som et budget, en post, en rapport, et dashboard eller en delt gruppes procenter nævner. Så længe visningen har sådan en gruppe, afvises ændringen: opret en ny visning i stedet.
+Hvis du vil sortere efter et andet tag, skal du ændre visningens **Tag-nøgle** eller skifte dens **Grupper** mellem et tag og ejer-teams. OneUptime sætter grupperne for det nye tag eller for teamene i stedet for dem, det oprettede før. Grupper, du selv har oprettet, beholder deres plads og deres regler. OneUptime fjerner ingen gruppe, der er ændret, siden den blev oprettet, eller som et budget, en post, en rapport, et dashboard eller en delt gruppes procenter nævner. Så længe visningen har sådan en gruppe, afvises ændringen: opret en ny visning i stedet. Hvis du ændrer **Grupper** til **Grupper, du selv skriver**, bliver de grupper, OneUptime har oprettet, og du kan ændre deres regler.
 
 ## Skriv en gruppes regler
 

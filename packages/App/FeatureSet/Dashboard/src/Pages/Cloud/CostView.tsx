@@ -10,6 +10,7 @@ import CloudCostAddToGroupModal, {
   CloudCostUnallocatedPick,
 } from "../../Components/Cloud/CostGroups/CloudCostAddToGroupModal";
 import {
+  areGroupsMadeByOneUptime,
   fetchCloudCostAllocation,
   makeCloudCostGroups,
   readGroupRules,
@@ -212,9 +213,7 @@ const CloudCostViewPage: FunctionComponent<
     return <PageSkeleton />;
   }
 
-  const isAutomatic: boolean =
-    view.grouping === CloudCostViewGrouping.TagValue ||
-    view.grouping === CloudCostViewGrouping.OwnerTeam;
+  const isAutomatic: boolean = areGroupsMadeByOneUptime(view);
   const resultOf: (
     group: CloudCostGroup,
   ) => CloudCostAllocationGroupResult | undefined = (
@@ -667,7 +666,7 @@ const CloudCostViewPage: FunctionComponent<
       />
       {pick ? (
         <CloudCostAddToGroupModal
-          viewId={viewId}
+          view={view}
           groups={groups}
           pick={pick}
           names={ruleContext.names}

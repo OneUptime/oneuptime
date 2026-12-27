@@ -134,6 +134,14 @@ function group(data: {
   return made;
 }
 
+function view(grouping: CloudCostViewGrouping): CloudCostView {
+  const made: CloudCostView = new CloudCostView();
+  made._id = VIEW;
+  made.grouping = grouping;
+
+  return made;
+}
+
 function groupResult(
   overrides: Partial<CloudCostAllocationGroupResult> & { id: string },
 ): CloudCostAllocationGroupResult {
@@ -673,7 +681,7 @@ describe("a rule started from what no rule matches", () => {
     await act(async () => {
       render(
         <CloudCostAddToGroupModal
-          viewId={new ObjectID(VIEW)}
+          view={view(CloudCostViewGrouping.TagValue)}
           groups={[
             group({ id: MADE, name: "made", automaticKey: "made" }),
             group({ id: PAYMENTS, name: "Payments", rules: [own] }),
@@ -688,7 +696,7 @@ describe("a rule started from what no rule matches", () => {
       );
     });
 
-    // A group OneUptime makes keeps its own rules: not offered.
+    // The rules of a group that OneUptime made are its own: not offered.
     expect(
       screen.getByTestId("cloud-cost-add-to-group").textContent,
     ).not.toContain("made");
@@ -719,6 +727,25 @@ describe("a rule started from what no rule matches", () => {
     expect(added).toBe(1);
   });
 
+  test("into a group that OneUptime made, in a view whose groups are the person's now", async () => {
+    await act(async () => {
+      render(
+        <CloudCostAddToGroupModal
+          view={view(CloudCostViewGrouping.Rules)}
+          groups={[group({ id: MADE, name: "made", automaticKey: "made" })]}
+          pick={{ field: CloudCostRuleField.Service, value: "Amazon S3" }}
+          names={names()}
+          onClose={() => {}}
+          onAdded={() => {}}
+        />,
+      );
+    });
+
+    expect(screen.getByTestId("cloud-cost-add-to-group").textContent).toContain(
+      "made",
+    );
+  });
+
   test("into a new group, named after what it takes", async () => {
     const create: jest.Spied<typeof ModelAPI.create> = jest
       .spyOn(ModelAPI, "create")
@@ -730,7 +757,7 @@ describe("a rule started from what no rule matches", () => {
     await act(async () => {
       render(
         <CloudCostAddToGroupModal
-          viewId={new ObjectID(VIEW)}
+          view={view(CloudCostViewGrouping.Rules)}
           groups={[]}
           pick={{ field: CloudCostRuleField.Tag, key: "team", value: "search" }}
           names={names()}
