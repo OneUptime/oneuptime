@@ -145,7 +145,7 @@ Ordningen upprätthålls när en tillståndsändring skrivs, inte bara när list
 
 - **Övergångar bakåt avvisas.** Att flytta en incident till ett tillstånd som står tidigare i ordningen än dess nuvarande misslyckas med ett fel som nämner båda tillstånden: "Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states." En episod är bunden av samma regel som incidenterna den grupperar, med ett eget felmeddelande ("Episode cannot transition to …"), så en löst episod flyttas inte tillbaka till ett tidigare tillstånd — och inte heller, genom den, dess incidenter. En uppdatering som skulle flytta en post bakåt avvisas innan något sparas.
 - **Att välja det aktuella tillståndet igen avvisas.** Att sätta en incident i det tillstånd den redan är i misslyckas med "Incident state cannot be same as previous state."
-- **En bakåtdaterad rad måste passa mellan sina grannar.** Att infoga en tidslinjerad avvisas också när raden efter den har samma tillstånd, eller ett som ligger tidigare i ordningen.
+- **En bakåtdaterad rad måste passa mellan sina grannar.** Att infoga en tidslinjerad avvisas också när raden efter den har samma tillstånd, eller ett som ligger tidigare i ordningen. Ett tillstånd som redan var över när du lägger till det hör bara till historiken: ägare och statussideprenumeranter meddelas inte om det, och flödet och kanalerna säger att det lades till i historiken, och från när till när det gällde.
 - **Rubrikens knappar följer de flaggade tillståndens plats i ordningen.** **Bekräfta** och **Lös** erbjuds utifrån var det aktuella tillståndet står i den sorterade listan. Ett eget tillstånd som är placerat *efter* det lösta tillståndet visar aldrig en knapp **Lös**, eftersom en incident i det redan räknas som löst. Rubrikens tillståndsmeny och formuläret för tillståndsändring i Slack och Microsoft Teams erbjuder bara tillstånden efter det aktuella; för en post i listans sista tillstånd säger Slack och Teams "There is no later state to move this incident to." i stället för att öppna ett tomt formulär.
 
 Så när du lägger till ett tillstånd, placera det där en incident verkligen skulle passera det. Att ordna det fel ser inte bara konstigt ut — det gör övergångar omöjliga. Att flytta ett tillstånd längre ner ändrar vad incidenterna som redan är i det räknas som, i samma ögonblick som du släpper det.
@@ -292,6 +292,7 @@ Avisering begärs per tidslinjerad med **Meddela statussideprenumeranter** (`sho
 **Raden i kön hoppas sedan över när något av detta gäller:**
 
 - **Det nya tillståndet är skapandetillståndet.** Prenumeranterna meddelades redan när incidenten deklarerades, så den första tidslinjeraden skickar medvetet inte ett andra meddelande.
+- **Tillståndet var redan över när det lades till.** En bakåtdaterad rad med en senare efter sig rättar bara historiken: incidenten är i ett annat tillstånd.
 - **Incidenten har inga monitorer kopplade.** Utan resurser finns ingen statussida att koppla incidenten till.
 - **Incidenten är inte synlig på statussidan** (`isVisibleOnStatusPage` är avstängd).
 - **Statussidan har stängt av incidenter** (`showIncidentsOnStatusPage` är avstängd). Det här gäller per statussida — andra sidor som visar samma monitor meddelas fortfarande.

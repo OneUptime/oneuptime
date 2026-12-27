@@ -337,7 +337,7 @@ Der betriebsbereite und der Offline-Status sind als **Vordefiniert** markiert: S
 
 ### Die Status-Zeitachse
 
-Jede Statusänderung wird in der **Status-Zeitachse** des Monitors festgehalten: wann sie begann, wie lange sie dauerte, und **Ursache anzeigen** für das Kriterium, das sie gesetzt hat. **Monitor-Statusereignis erstellen** fügt einen Status von Hand hinzu. Bei einem Monitor, den Sonden prüfen, setzt die nächste Prüfung, die ein Kriterium mit einem Status trifft, diesen Status wieder.
+Jede Statusänderung wird in der **Status-Zeitachse** des Monitors festgehalten: wann sie begann, wie lange sie dauerte, und **Ursache anzeigen** für das Kriterium, das sie gesetzt hat. **Monitor-Statusereignis erstellen** fügt einen Status von Hand hinzu. Ein Status, der dabei schon vorbei war, gehört nur zum Verlauf: Den Eigentümern des Monitors wird nicht gesagt, dass er diesen Status hat. Bei einem Monitor, den Sonden prüfen, setzt die nächste Prüfung, die ein Kriterium mit einem Status trifft, diesen Status wieder.
 
 Eine Änderung des Monitorstatus benachrichtigt seine Eigentümer nur, wenn sie **Überwachungsstatus geändert** in ihren Benachrichtigungseinstellungen eingeschaltet haben: Es ist zu Beginn aus. Siehe [Was für ein neues Mitglied eingeschaltet ist](/docs/notifications/notification-settings#was-für-ein-neues-mitglied-eingeschaltet-ist).
 

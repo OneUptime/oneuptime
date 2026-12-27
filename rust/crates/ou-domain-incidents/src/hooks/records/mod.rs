@@ -449,6 +449,8 @@ pub(super) const SUBSCRIBERS_SKIPPED_ON_EPISODE_CREATE_MESSAGE: &str =
 pub(super) const SUBSCRIBERS_SKIPPED_ON_INCIDENT_EPISODE_STATE_CHANGE_MESSAGE: &str =
     "Notifications skipped as subscribers are not to be notified for this incident episode state change.";
 pub(super) const SUBSCRIBERS_SKIPPED_ON_SCHEDULED_MAINTENANCE_STATE_CHANGE_MESSAGE: &str = "Notifications skipped as subscribers are not to be notified for this scheduled maintenance state change.";
+/// What a state says that was over already as it was added to the timeline.
+pub(super) const SUBSCRIBERS_SKIPPED_ON_PAST_STATE_MESSAGE: &str = "Notifications skipped as this state was over already when it was added to the timeline. Subscribers are told when the current state changes.";
 /// What a state change says whose public note is the message subscribers get about it
 /// (`StateChangeSubscriberNotification.sentByPublicNoteMessage`).
 pub(super) const SUBSCRIBERS_TOLD_BY_NOTE_MESSAGE: &str = "Subscribers are notified by the public note posted with this state change, so they get one message instead of two.";

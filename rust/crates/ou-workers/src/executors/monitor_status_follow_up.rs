@@ -17,6 +17,9 @@
 //! again, up to three times, with the later ones waiting behind it; after the last it is
 //! left out, with an error logged, so that one status change can never hold up the rest.
 //!
+//! A status that was over already when it was added is no news of the monitor
+//! ([`history_follow_up_job`]): its feed and its channels are told what was added to its history.
+//!
 //! The status changes one change made to many monitors - an incident declared on them, a
 //! maintenance event starting or ending - are followed up together, in one job
 //! ([`follow_up_together_job`]): each files its feed item, and each channel hears of them in
@@ -38,6 +41,7 @@ use ou_db_pg::workspace_messaging::{
 };
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_model_hooks::entry_words::state_added_to_history;
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
 use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
@@ -95,6 +99,9 @@ pub const JOB_ATTEMPTS: i32 = 3;
 /// were followed up.
 pub const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(2);
 
+/// Where the job of a status that was over as it was added says when that ended.
+const ENDED_AT: &str = "endedAt";
+
 /// The key a status change's follow-up job is queued under: one job per status change.
 pub fn queue_key(status_change_id: Uuid) -> String {
     format!("{QUEUE_KEY_PREFIX}{status_change_id}")
@@ -119,6 +126,20 @@ pub fn follow_up_job(project_id: Uuid, monitor_id: Uuid, status_change_id: Uuid)
     );
     job.idempotency_key = Some(queue_key(status_change_id));
     job.max_attempts = JOB_ATTEMPTS;
+    job
+}
+
+/// [`follow_up_job`] of a status that was over already, at `ended_at`, as it was added to the
+/// monitor's timeline. That is said as it is written: a status that ends before its job runs is
+/// still a change of the monitor's status.
+pub fn history_follow_up_job(
+    project_id: Uuid,
+    monitor_id: Uuid,
+    status_change_id: Uuid,
+    ended_at: DateTime<Utc>,
+) -> EnqueueJob {
+    let mut job = follow_up_job(project_id, monitor_id, status_change_id);
+    job.payload["data"][ENDED_AT] = json!(ended_at.to_rfc3339());
     job
 }
 
@@ -177,6 +198,8 @@ pub struct StatusChange {
     pub created_by_user_id: Option<Uuid>,
     /// When it starts: its place among the monitor's status changes.
     pub starts_at: DateTime<Utc>,
+    /// When it ended, where it was over already as it was added to the monitor's timeline.
+    pub was_over_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -192,7 +215,8 @@ pub struct StatusChangeFollowedUp {
     pub posts: usize,
 }
 
-/// Reads status change `id` as OneUptime (`isRoot`): none when it was deleted since.
+/// Reads status change `id` as OneUptime (`isRoot`): none when it was deleted since. Whether it was
+/// over as it was added, its job says.
 pub async fn read_status_change(
     pool: &PgPool,
     id: Uuid,
@@ -218,6 +242,7 @@ pub async fn read_status_change(
         root_cause: row.try_get("rootCause")?,
         created_by_user_id: row.try_get("createdByUserId")?,
         starts_at: row.try_get("startsAt")?,
+        was_over_at: None,
         created_at: row.try_get("createdAt")?,
     }))
 }
@@ -334,6 +359,22 @@ impl StatusChangeText {
         )
     }
 
+    /// A status that was over, `held` from the one moment to the other, before it was added to the
+    /// monitor's history.
+    fn of_history(&self, held: [DateTime<Utc>; 2]) -> String {
+        let link = FeedMarkdown::link(MarkdownArg::Text(&self.monitor_name), &self.monitor_link);
+        let monitor = FeedMarkdown::template(&["Monitor ", ""], &[MarkdownArg::Markdown(&link)]);
+        state_added_to_history(&monitor, &self.state_name, held).into_string()
+    }
+
+    /// What is said of `change`, in the monitor's feed and in its channels.
+    fn of(&self, change: &StatusChange) -> String {
+        match change.was_over_at {
+            Some(ended_at) => self.of_history([change.starts_at, ended_at]),
+            None => self.of_one(),
+        }
+    }
+
     /// What a message about several of the monitors one change put in this status opens with
     /// (`MonitorStatusChangeMessage.ofMany`): `🔴 Changed the State of **3 Monitors** to
     /// **Offline**:`, `{count}` where it counts them. A link to each follows
@@ -409,7 +450,7 @@ pub fn status_change_feed_item(change: &StatusChange, text: &StatusChangeText) -
         record_id: change.monitor_id.to_string(),
         project_id: change.project_id.to_string(),
         event_type: MONITOR_STATUS_CHANGED.to_string(),
-        feed_info_in_markdown: text.of_one(),
+        feed_info_in_markdown: text.of(change),
         more_information_in_markdown: Some(status_change_cause_markdown(
             change.root_cause.as_deref(),
         )),
@@ -432,7 +473,7 @@ fn status_change_message(change: &StatusChange, text: &StatusChangeText) -> Work
             WorkspaceEventType::Monitor,
             change.monitor_id.to_string(),
         ),
-        text.of_one(),
+        text.of(change),
     );
     message.author_user_id = change.created_by_user_id.map(|id| id.to_string());
     message
@@ -516,6 +557,8 @@ pub async fn follow_up_status_changes(
 ) -> Result<u64, HandlerError> {
     let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
     let read_id = |id: &Value| id.as_str().and_then(|id| Uuid::parse_str(id).ok());
+    let was_over_at = data.get(ENDED_AT).and_then(Value::as_str);
+    let was_over_at = was_over_at.and_then(|at| at.parse::<DateTime<Utc>>().ok());
     let (ids, own_key, subject) = match data
         .get("monitorStatusTimelineIds")
         .and_then(Value::as_array)
@@ -551,6 +594,10 @@ pub async fn follow_up_status_changes(
         let mut changes = Vec::with_capacity(ids.len());
         for id in &ids {
             if let Some(change) = read_status_change(&deps.pool, *id).await? {
+                let change = StatusChange {
+                    was_over_at,
+                    ..change
+                };
                 if is_behind_an_earlier_one(&deps.pool, &change, &own_key).await? {
                     return Ok(None);
                 }

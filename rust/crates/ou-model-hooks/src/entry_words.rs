@@ -3,10 +3,12 @@
 //! feed and, posted, in the record's Slack, Microsoft Teams, Mattermost and Matrix channels. A
 //! note's entries are in [`crate::note_entries`].
 
+use crate::created_entries::moment_text;
 use crate::feed::text_of;
 use crate::owner_feeds::{OwnerKind, OWNER_TEAM_EMOJI, OWNER_USER_EMOJI};
 use crate::record_entries::display_number;
 use crate::resource_rules::executed_line;
+use chrono::{DateTime, Utc};
 use ou_db_pg::PgRow;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::json;
@@ -59,6 +61,32 @@ pub fn state_changed(stage: StateStage, record: &MarkdownText, state: &str) -> M
             MarkdownArg::Text(stage.emoji()),
             MarkdownArg::Markdown(record),
             MarkdownArg::Text(state),
+        ],
+    )
+}
+
+/// A state that was over before it was added to a history, with when it began and when it ended. What
+/// it is the history of is in another state now, and is not said to be in this one: `📜 Added
+/// **Acknowledged** to the history of **[Incident INC-7](…)**: it was in this state from Dec 26, 2026,
+/// 10:05 AM UTC to Dec 26, 2026, 10:30 AM UTC.`
+pub fn state_added_to_history(
+    of: &MarkdownText,
+    state: &str,
+    [began, ended]: [DateTime<Utc>; 2],
+) -> MarkdownText {
+    FeedMarkdown::template(
+        &[
+            "📜 Added **",
+            "** to the history of **",
+            "**: it was in this state from ",
+            " to ",
+            ".",
+        ],
+        &[
+            MarkdownArg::Text(state),
+            MarkdownArg::Markdown(of),
+            MarkdownArg::Text(&moment_text(began)),
+            MarkdownArg::Text(&moment_text(ended)),
         ],
     )
 }
@@ -517,6 +545,19 @@ mod tests {
             archiving(&link(), false),
             "**[Incident INC-7](https://ou.test/i)** is resolved. Archiving channel."
         );
+    }
+
+    #[test]
+    fn a_state_added_to_a_history_says_from_when_to_when_it_held() {
+        let began = DateTime::UNIX_EPOCH + chrono::Duration::seconds(1_798_279_500);
+        let held = [began, began + chrono::Duration::minutes(25)];
+        assert_eq!(
+            state_added_to_history(&link(), "Acknowledged", held).as_str(),
+            "📜 Added **Acknowledged** to the history of **[Incident INC-7](https://ou.test/i)**: it was in this state from Dec 26, 2026, 10:05 AM UTC to Dec 26, 2026, 10:30 AM UTC."
+        );
+        let named_like_a_link = "[Pay](https://pay.example.com)";
+        let said = state_added_to_history(&link(), named_like_a_link, held);
+        assert!(!said.as_str().contains(named_like_a_link), "{said:?}");
     }
 
     #[test]

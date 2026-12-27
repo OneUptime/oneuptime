@@ -11,6 +11,12 @@
 //! corrected ([`begin_update_of_lines`]), and what a delete leaves has no gap
 //! ([`begin_delete_of_lines`]). All that goes with either is written in one transaction too.
 //!
+//! A line whose state is over already as it is written belongs to the history of its record, which is
+//! in another state. So nobody is told that the record is in this one: not its owners
+//! ([`place_line`]), nor the status page subscribers ([`decide_subscribers_of_line`]), and its feed
+//! and its channels say what was added to the history ([`over_as_written`]). That is decided as the
+//! line is written: a state that ends a moment later is news all the same.
+//!
 //! Whoever writes to the timeline of a record holds its lock from before it reads the lines.
 
 use super::*;
@@ -65,7 +71,7 @@ const CORRECT_ONE_START_AT_A_TIME_MESSAGE: &str =
 
 /// Finds where the line that `data` makes goes on the timeline of its record, which is locked until
 /// the record is in its state. The line ends where the one after it starts, and is refused where its
-/// state does not fit between the two either side.
+/// state does not fit between the two either side. Owners are told of one that moves the record.
 pub(super) async fn place_line(
     ctx: HookContext<'_>,
     spec: TimelineSpec,
@@ -85,21 +91,45 @@ pub(super) async fn place_line(
         before = lines.pop();
     }
     data.insert("startsAt".to_string(), starts_at);
-    if before.is_none() {
-        data.insert("isOwnerNotified".to_string(), json!(true));
-    }
     let either_side = [before.as_ref(), after.as_ref()];
     let state_id = spec.state_id_of(data);
     check_move(ctx, spec, &state_id, either_side, is_grouping_rule_reopen).await?;
     if let Some(ends_at) = after.as_ref().and_then(|line| line.get("startsAt")) {
         data.insert("endsAt".to_string(), ends_at.clone());
     }
+    if before.is_none() || is_set(data, "endsAt") {
+        data.insert("isOwnerNotified".to_string(), json!(true));
+    }
     Ok(TimelineCreate {
         before,
-        after,
         lock,
         side_effects,
     })
+}
+
+/// Decides whether subscribers are told of the line `data` ([`decide_subscribers`]). They are not
+/// where its state is over already, whatever its switch says: a public note posted with it is all
+/// they get.
+pub(super) fn decide_subscribers_of_line(data: &mut PgRow, skipped: &str, is_told_by_note: bool) {
+    const SWITCH: &str = "shouldStatusPageSubscribersBeNotified";
+    const STATUS: &str = "subscriberNotificationStatus";
+    decide_subscribers(data, SWITCH, STATUS, skipped, is_told_by_note);
+    // One that says nothing waits to be sent, too.
+    let is_pending = data.get(STATUS).is_none_or(|status| *status == "Pending");
+    if is_pending && is_set(data, "endsAt") {
+        let why = json!(SUBSCRIBERS_SKIPPED_ON_PAST_STATE_MESSAGE);
+        data.insert(STATUS.to_string(), json!("Skipped"));
+        data.insert("subscriberNotificationStatusMessage".to_string(), why);
+    }
+}
+
+/// From when to when the record was in the state of `line`, where that was over already as the line
+/// was written. A line that is gone on with moved its record then, whatever came after it.
+pub(super) fn over_as_written(on_create: &OnCreate, line: &PgRow) -> Option<[DateTime<Utc>; 2]> {
+    if on_create.resumed.is_some() {
+        return None;
+    }
+    Some([at(line, "startsAt")?, at(line, "endsAt")?])
 }
 
 /// Refuses the state `state_id` on a line between `before` and `after` where a record cannot move
@@ -177,7 +207,7 @@ pub(super) fn queue_steps_with_line(
 }
 
 /// Moves what `line`, which stands already, had not moved yet, under the lock of its record. `line`
-/// is as it is then; the answer holds the lines either side of it, or is none when it is gone.
+/// is as it is then; the answer holds the line before it, or is none when it is gone.
 pub(super) async fn go_on_with_line(
     ctx: HookContext<'_>,
     spec: TimelineSpec,
@@ -194,14 +224,12 @@ pub(super) async fn go_on_with_line(
     end_lines(ctx, spec, &mut lines).await?;
     let mut from_line = lines.split_off(place).into_iter();
     line.extend(from_line.next().unwrap_or_default());
-    let (before, after) = (lines.pop(), from_line.next());
     if !is_set(line, "endsAt") && !is_in_state_of(ctx, spec, line).await? {
         let (records, state) = state_of(ctx, spec, line, by).await?;
         ctx.service.update_by(records, state).await?;
     }
     Ok(Some(TimelineCreate {
-        before,
-        after,
+        before: lines.pop(),
         lock,
         side_effects: StateTransitionSideEffects::default(),
     }))

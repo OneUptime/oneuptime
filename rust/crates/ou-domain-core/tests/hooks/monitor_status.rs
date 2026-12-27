@@ -367,6 +367,62 @@ async fn a_status_event_in_the_past_fits_between_its_neighbours() -> Res<()> {
     Ok(())
 }
 
+/// A status that was over already when it was added is part of the monitor's history only: its
+/// owners are not told that the monitor is in it, and its follow-up job knows when it ended. One of
+/// an earlier time that the monitor is still in is told as any.
+#[tokio::test]
+async fn a_status_of_the_past_is_not_told_as_the_monitors_own() -> Res<()> {
+    let Some(seeded) = Seeded::start().await? else {
+        return Ok(());
+    };
+    let now = Utc::now().trunc_subsecs(3);
+    let hours_ago = |hours: i64| now - ChronoDuration::hours(hours);
+    let up = seeded.event(seeded.operational, hours_ago(5), None).await?;
+    let mut added = Vec::new();
+    for (status, hours) in [(seeded.offline, 1), (seeded.degraded, 3)] {
+        let at = Some(hours_ago(hours));
+        let (answered, event) = seeded.change_status(status, at).await?;
+        assert_eq!(answered, StatusCode::OK, "{event}");
+        added.push(id_of(&event));
+    }
+    let [offline, degraded] = added.as_slice() else {
+        return Err("two events were added".into());
+    };
+
+    let told: Vec<(String, bool)> = seeded
+        .events()
+        .await?
+        .into_iter()
+        .map(|event| (event.id.to_string(), event.is_owner_notified))
+        .collect();
+    let is_told = |event: &str, is_told: bool| (event.to_string(), is_told);
+    assert_eq!(
+        told,
+        [
+            is_told(&up.to_string(), true),
+            is_told(degraded, true),
+            is_told(offline, false),
+        ]
+    );
+    let jobs: Vec<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
+        r#"SELECT payload->'data'->>'monitorStatusTimelineId',
+                  (payload->'data'->>'endedAt')::timestamptz
+           FROM "ou_jobs"
+           WHERE payload->>'jobName' = 'MonitorStatusTimeline:FollowUpStatusChanges'
+           ORDER BY "id""#,
+    )
+    .fetch_all(&seeded.api.pool)
+    .await?;
+    assert_eq!(
+        jobs,
+        [
+            (offline.clone(), None),
+            (degraded.clone(), Some(hours_ago(1))),
+        ]
+    );
+    Ok(())
+}
+
 /// Monitoring turned off, and back on, is marked on the timeline with the status the monitor
 /// holds, so uptime leaves the time between out. No status changed: nothing is filed or
 /// posted, and nobody is told.

@@ -21,7 +21,7 @@ use ou_workers::execution::{
     NoopBootMigrationHooks,
 };
 use ou_workers::executors::monitor_status_follow_up::{
-    follow_up_job, follow_up_together_job, queue_key, LOOK_AGAIN_AFTER,
+    follow_up_job, follow_up_together_job, history_follow_up_job, queue_key, LOOK_AGAIN_AFTER,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
@@ -431,6 +431,51 @@ async fn a_status_change_gone_or_made_by_nobody_is_followed_up_as_node_does() ->
             .await?;
     assert_eq!(filed, 1);
     assert_eq!(channels.posted.lock().len(), 1);
+    Ok(())
+}
+
+/// A status that was over already when it was added to a monitor's timeline is filed and posted as
+/// part of its history, with the time the monitor was in it. One that merely ended before its job
+/// came to run is told as the change it was.
+#[tokio::test]
+async fn a_status_of_a_monitors_past_is_told_as_its_history() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let seeded = seed(&pool).await?;
+    let channels = Arc::new(Channels::default());
+    let deps = deps_posting_to(&pool, &channels);
+    let (project, monitor) = (seeded.project, seeded.monitor);
+    let began = DateTime::UNIX_EPOCH + ChronoDuration::seconds(1_772_442_000);
+    let ended = began + ChronoDuration::minutes(30);
+
+    let added = status_change(&pool, &seeded, Some(seeded.user), began).await?;
+    let added = history_follow_up_job(project, monitor, added, ended);
+    run(&deps, added.payload["data"].clone()).await?;
+    let quick = status_change(&pool, &seeded, Some(seeded.user), began).await?;
+    sqlx::query(r#"UPDATE "MonitorStatusTimeline" SET "endsAt" = $2 WHERE _id = $1"#)
+        .bind(quick)
+        .bind(ended)
+        .execute(&pool)
+        .await?;
+    let quick = follow_up_job(project, monitor, quick);
+    run(&deps, quick.payload["data"].clone()).await?;
+
+    let link =
+        format!("[API \\*prod\\*](https://app.example.com/dashboard/{project}/monitors/{monitor})");
+    let said = [
+        format!("📜 Added **Offline** to the history of **Monitor {link}**: it was in this state from Mar 2, 2026, 9:00 AM UTC to Mar 2, 2026, 9:30 AM UTC."),
+        format!("🔴 Changed Monitor **{link} State** to **Offline**"),
+    ];
+    let filed: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "MonitorFeed" WHERE "monitorId" = $1 ORDER BY "createdAt""#,
+    )
+    .bind(monitor)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(filed, said);
+    let posted = channels.posted.lock().clone();
+    let posted: Vec<String> = posted.into_iter().map(|post| post.markdown).collect();
+    assert_eq!(posted, said);
     Ok(())
 }
 

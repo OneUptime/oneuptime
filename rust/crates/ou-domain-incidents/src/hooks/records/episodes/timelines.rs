@@ -63,13 +63,8 @@ impl ModelHooks for EpisodeTimelineHooks {
         if self.episode == EpisodeRecord::Incident && !says_why {
             let is_told_by_note =
                 is_told_by_its_note(ctx, names.kind, &project_id, &placed.side_effects).await?;
-            decide_subscribers(
-                data,
-                "shouldStatusPageSubscribersBeNotified",
-                "subscriberNotificationStatus",
-                SUBSCRIBERS_SKIPPED_ON_INCIDENT_EPISODE_STATE_CHANGE_MESSAGE,
-                is_told_by_note,
-            );
+            let skipped = SUBSCRIBERS_SKIPPED_ON_INCIDENT_EPISODE_STATE_CHANGE_MESSAGE;
+            decide_subscribers_of_line(data, skipped, is_told_by_note);
         }
 
         Ok(OnCreate::with_carry_forward(
@@ -108,7 +103,6 @@ impl ModelHooks for EpisodeTimelineHooks {
         };
         let [state_column, _] = names.timeline_state_keys;
         let state_before = held.state_before(state_column);
-        let has_state_after = held.after.is_some();
         let had_before = held.before.is_some();
         let mut members = lifecycle::MembersAlong::default();
         let mut is_count_awaited = false;
@@ -184,7 +178,7 @@ impl ModelHooks for EpisodeTimelineHooks {
             record: self.episode.workspace(&project_id, &episode_id),
             state_id: &state_id,
             state_before_id: state_before.as_deref(),
-            has_state_after,
+            was_over: over_as_written(on_create, &created),
             is_current,
             root_cause: created.get("rootCause").and_then(Value::as_str),
             user_id: created.get("createdByUserId").and_then(Value::as_str),

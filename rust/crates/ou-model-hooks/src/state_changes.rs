@@ -2,9 +2,12 @@
 //! Mattermost and Matrix channels hear it (Node's `*StateTimelineService.onCreateSuccess`): the
 //! entry, posted as a state change or, where the record is resolved or opened again by it, as that;
 //! the record's Created card and its channels' topic drawn again; and its channels archived once it
-//! is over.
+//! is over. A state added to its history once that was over is said to be that: the record is in
+//! another one.
 
-use crate::entry_words::{archiving, cause, members_moved, state_changed, StateStage};
+use crate::entry_words::{
+    archiving, cause, members_moved, state_added_to_history, state_changed, StateStage,
+};
 use crate::feed::{color_of, columns, text_of};
 use crate::incident_feed::FeedApiKeyActor;
 use crate::record_entries::{RecordEntry, RecordFeeds};
@@ -227,7 +230,7 @@ impl RecordStates {
     }
 }
 
-/// A record that moved into a state.
+/// A record that moved into a state, or got one added to its history.
 #[derive(Debug, Clone)]
 pub struct StateChange<'a> {
     /// The record.
@@ -236,8 +239,9 @@ pub struct StateChange<'a> {
     pub state_id: &'a str,
     /// The state it was in before; none for the first one it is in.
     pub state_before_id: Option<&'a str>,
-    /// Whether its history goes on after this state: the change is a late one.
-    pub has_state_after: bool,
+    /// From when to when it was in it, where that was over already as the state was added to its
+    /// history.
+    pub was_over: Option<[DateTime<Utc>; 2]>,
     /// Whether it is in the state now, not only in its history.
     pub is_current: bool,
     /// Why, as its timeline says.
@@ -398,7 +402,7 @@ impl RecordFeeds {
             record: record.clone(),
             state_id,
             state_before_id: None,
-            has_state_after: false,
+            was_over: None,
             is_current: true,
             root_cause: None,
             user_id: None,
@@ -496,9 +500,10 @@ impl RecordFeeds {
             WorkspaceEventType::AlertEpisode => Some("alert"),
             _ => None,
         };
-        let markdown = match member {
+        let markdown = match (change.was_over, member) {
+            (Some(held), _) => state_added_to_history(&linked, &state.name, held).into_string(),
             // An episode is named, not linked, beside the records it took along.
-            Some(noun) => {
+            (None, Some(noun)) => {
                 let episode = format!("Episode {}", name.number);
                 let episode = FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(&episode)]);
                 let moved = members_moved(change.members_moved, noun, &state.name);
@@ -507,13 +512,15 @@ impl RecordFeeds {
                     state_changed(state.stage, &episode, &state.name)
                 )
             }
-            None => state_changed(state.stage, &linked, &state.name).into_string(),
+            (None, None) => state_changed(state.stage, &linked, &state.name).into_string(),
         };
         let was_complete = change
             .state_before_id
             .and_then(|before| states.get(before))
             .is_some_and(|state| state.is_complete);
-        let update_kind = if !is_maintenance && state.is_complete != was_complete {
+        let is_history = change.was_over.is_some();
+        let resolves_or_reopens = !is_history && state.is_complete != was_complete;
+        let update_kind = if !is_maintenance && resolves_or_reopens {
             WorkspaceUpdateKind::ResolvedAndReopened
         } else {
             WorkspaceUpdateKind::StateChanges
@@ -522,7 +529,7 @@ impl RecordFeeds {
         // others' in the last state of all.
         let is_over = match member {
             Some(_) => change.is_current && state.is_complete,
-            None => state.is_last,
+            None => !is_history && state.is_last,
         };
         let archive_message = is_over.then(|| {
             if is_maintenance {
@@ -543,7 +550,7 @@ impl RecordFeeds {
                 .map(str::to_string),
             api_key: FeedApiKeyActor::from_props(change.props),
             posted_at: Utc::now(),
-            is_posted: change.state_before_id.is_some() || change.has_state_after,
+            is_posted: is_history || change.state_before_id.is_some(),
             update_kinds: vec![update_kind],
             archive_message,
         }))
