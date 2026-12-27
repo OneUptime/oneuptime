@@ -228,8 +228,6 @@ pub use rehash_on_use::RehashOnUse;
 pub use related_columns::{is_read_through_a_relation, is_sorted_by_through_a_relation};
 pub use service::direct_writes::{make_update, OwnUpdate};
 pub use service::found_out::{write_found, FoundOut, FoundRow};
-#[cfg(any(test, feature = "testkit"))]
-pub use service::NoopPgHooks;
 pub use service::RecordChange;
 pub use service::{
     bind_sqlx_params, compile_list_lock, compile_list_write, compute_move_in_list,
@@ -238,11 +236,11 @@ pub use service::{
     CreateResult, DeleteExecRequest, DeleteExecResult, FindExecRequest, FindResult,
     InsertExecRequest, InsertExecResult, ListChange, ListChanges, ListPlace, LockListExecRequest,
     LockedList, M2mWrite, ModelEventEmitters, MoveInListResult, MovedRow, NamedSql, OneRowOfWrite,
-    PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig,
-    PostgresErrorTranslator, ReadCondition, RealtimeEvent, RealtimeEventEmitter,
-    RealtimeWriteDecision, SignInSettingsClearedAudit, Slug, SqlxPgExecutor, ToldChange,
-    UpdateExecRequest, WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent,
-    SLUG_SUFFIX_LENGTH, WORKFLOWS_OF_CHANGE_JOB,
+    PgDriverErrorInfo, PgExecutor, PgRow, PgService, PgServiceConfig, PostgresErrorTranslator,
+    ReadCondition, RealtimeEvent, RealtimeEventEmitter, RealtimeWriteDecision,
+    SignInSettingsClearedAudit, Slug, SqlxPgExecutor, ToldChange, UpdateExecRequest,
+    WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent, SLUG_SUFFIX_LENGTH,
+    WORKFLOWS_OF_CHANGE_JOB,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use service::{

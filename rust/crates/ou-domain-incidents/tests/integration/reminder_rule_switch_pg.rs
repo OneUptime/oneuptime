@@ -16,7 +16,6 @@ use ou_db_pg::{
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -105,7 +104,6 @@ impl Pages {
                 hooks: all_hooks(&pool)?,
                 ..PgServiceConfig::default()
             },
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });

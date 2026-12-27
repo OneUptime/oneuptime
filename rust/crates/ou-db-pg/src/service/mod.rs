@@ -1,12 +1,12 @@
 //! Generic `PgService`, `PgExecutor` (`SqlxPgExecutor` + `InMemoryPgExecutor`),
 //! write pipeline, `Slugify`, `ou-crypto` encrypt/decrypt/hash, `UserAttribution`,
 //! `PostgresErrorTranslator`, `MoveInList`, `ListChanges`, the read replica's routing
-//! (`read_replica`), async `PgHooks` (and the `ModelHooks` of `hooks`), and Audit / Workflow / Realtime emitters.
+//! (`read_replica`), and Audit / Workflow / Realtime emitters.
 
 use crate::access_changes::AccessChangeRelay;
 use crate::encrypted_json::{decrypt_json, encrypt_json, encrypted_fields, is_encrypted_json};
 use crate::file_references;
-use crate::hooks::{CreateBy, FindBy, ModelHooks, PgHookRegistry, PgHooksAsModelHooks};
+use crate::hooks::{CreateBy, FindBy, ModelHooks, PgHookRegistry};
 use crate::metadata::{
     find_column, find_relation, is_replaced_on_create, is_server_owned_on_create,
     join_table_columns, keeps_its_value_when_sent_empty, OwnerTableRegistry,
@@ -68,12 +68,10 @@ mod workflow_changes;
 mod write;
 
 pub use aggregate::{AggregateBy, NamedSql};
-#[cfg(any(test, feature = "testkit"))]
-pub use emitters::NoopPgHooks;
 pub use emitters::{
-    AuditEmitter, AuditEvent, AuditUpdate, ModelEventEmitters, PgHooks, RealtimeEvent,
-    RealtimeEventEmitter, RealtimeWriteDecision, SignInSettingsClearedAudit, ToldChange,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    AuditEmitter, AuditEvent, AuditUpdate, ModelEventEmitters, RealtimeEvent, RealtimeEventEmitter,
+    RealtimeWriteDecision, SignInSettingsClearedAudit, ToldChange, WorkflowTriggerEmitter,
+    WorkflowTriggerEvent,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use emitters::{RecordingAuditEmitter, RecordingRealtimeEmitter, RecordingWorkflowEmitter};
@@ -602,12 +600,6 @@ impl PgService {
             &self.config.encryption_secret,
             self.config.previous_encryption_secret.as_deref(),
         )
-    }
-
-    /// Registers `PgHooks` for `table_name`, over any hooks it had.
-    pub fn register_hooks(&mut self, table_name: &'static str, hooks: Arc<dyn PgHooks>) {
-        self.hooks
-            .set(table_name, Arc::new(PgHooksAsModelHooks(hooks)));
     }
 
     /// The hooks this service runs.

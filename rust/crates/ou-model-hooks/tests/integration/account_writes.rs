@@ -27,7 +27,6 @@ use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -153,7 +152,6 @@ async fn world() -> TestResult<Option<World>> {
         executor: executor.clone(),
         auth_resolver: Arc::new(resolver),
         service_config: service_config.clone(),
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

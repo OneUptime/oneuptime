@@ -23,7 +23,6 @@ use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStor
 use ou_testkit::TestPgDatabase;
 use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -204,7 +203,6 @@ impl Api {
                 hooks,
                 ..PgServiceConfig::default()
             },
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });

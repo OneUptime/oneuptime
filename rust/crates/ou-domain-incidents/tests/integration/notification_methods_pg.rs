@@ -58,7 +58,6 @@ use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool};
-use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
@@ -255,7 +254,6 @@ impl Server {
             executor,
             auth_resolver: resolver.clone(),
             service_config: config,
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });

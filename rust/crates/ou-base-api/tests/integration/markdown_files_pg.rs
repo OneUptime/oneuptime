@@ -98,7 +98,6 @@ impl Server {
             executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             auth_resolver: resolver.clone(),
             service_config: PgServiceConfig::default(),
-            hooks: HashMap::new(),
             markdown_files_resolver: Some(Arc::new(PgMarkdownFilesResolver::new(pool.clone()))),
             mount_prefix: "/api".to_string(),
         });

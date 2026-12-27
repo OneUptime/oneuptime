@@ -10,11 +10,11 @@ use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan
 use ou_db_pg::props::WorkflowRunAsAudit;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    AuditEmitter, AuditEvent, DbError, InteractionProps, PermissionScope, PgHooks, PgRow,
-    PgService, PgServiceConfig, PlanType, RbacEngine, RecordingAuditEmitter,
-    RecordingWorkflowEmitter, SqlxPgExecutor, UserPermission, UserType, WorkflowTriggerEmitter,
+    AuditEmitter, AuditEvent, DbError, HookContext, ModelHooks, OnUpdate, PermissionScope,
+    PgHookRegistry, PgService, PgServiceConfig, PlanType, RbacEngine, RecordingAuditEmitter,
+    RecordingWorkflowEmitter, SqlxPgExecutor, UpdateBy, UserPermission, UserType,
+    WorkflowTriggerEmitter,
 };
-use ou_schema_ir::PgTableDescriptor;
 use ou_testkit::TestPgDatabase;
 use ou_workflow::components::{BaseModelStore, CustomFieldMergeUpdate};
 use ou_workflow::principal::{RunAsAudit, RunAsGrant, RunAsKind, RunPrincipal, StepWrite};
@@ -1774,13 +1774,12 @@ struct IncidentHooks {
 }
 
 #[async_trait]
-impl PgHooks for IncidentHooks {
+impl ModelHooks for IncidentHooks {
     async fn on_before_update(
         &self,
-        _table: &'static PgTableDescriptor,
-        data: PgRow,
-        _props: &InteractionProps,
-    ) -> Result<PgRow, DbError> {
+        _ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
         self.before.fetch_add(1, Ordering::SeqCst);
         let left = self
             .other_writes
@@ -1793,17 +1792,16 @@ impl PgHooks for IncidentHooks {
                 .await
                 .map_err(|error| DbError::BadData(error.to_string()))?;
         }
-        Ok(data)
+        Ok(OnUpdate::new(update_by))
     }
 
     async fn on_update_success(
         &self,
-        _table: &'static PgTableDescriptor,
-        _id: Uuid,
-        _affected: u64,
-        _props: &InteractionProps,
+        _ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        self.after.fetch_add(1, Ordering::SeqCst);
+        self.after.fetch_add(updated_ids.len(), Ordering::SeqCst);
         Ok(())
     }
 }
@@ -1820,17 +1818,19 @@ fn observed_store(pool: &PgPool, other_write: &'static str, other_writes: usize)
     });
     let audit = Arc::new(RecordingAuditEmitter::default());
     let workflows = Arc::new(RecordingWorkflowEmitter::default());
-    let mut service = PgService::new(
+    let mut registry = PgHookRegistry::new();
+    assert_eq!(registry.register("Incident", hooks.clone()), Ok(()));
+    let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             encryption_secret: concat!("model-store", "-secret").to_string(),
             rbac: RbacEngine::new().with_billing_enabled(true),
             audit_emitter: Some(Arc::clone(&audit) as Arc<dyn AuditEmitter>),
             workflow_emitter: Some(Arc::clone(&workflows) as Arc<dyn WorkflowTriggerEmitter>),
+            hooks: registry,
             ..PgServiceConfig::default()
         },
     );
-    service.register_hooks("Incident", Arc::clone(&hooks) as Arc<dyn PgHooks>);
     Observed {
         store: PgBaseModelStore::new(pool.clone(), Arc::new(service)),
         hooks,

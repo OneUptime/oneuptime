@@ -30,7 +30,7 @@ use ou_db_pg::{
     PgService, ReadReplicaRouter, UpdateBy,
 };
 #[cfg(any(test, feature = "testkit"))]
-use ou_db_pg::{PgExecutor, PgHooks, PgServiceConfig};
+use ou_db_pg::{PgExecutor, PgServiceConfig};
 use ou_runtime::app_metrics::health::{self as fault_metrics, FaultClass, RecordedFault};
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use ou_security::LARGE_REQUEST_BODY_BYTES;
@@ -94,8 +94,6 @@ pub struct BaseApiConfig {
     pub auth_resolver: Arc<dyn AuthResolver>,
     /// Core `PgService` configuration (encryption keys, RBAC, emitters, replica router).
     pub service_config: PgServiceConfig,
-    /// Optional per-model `PgHooks` overrides keyed by exact Postgres table name.
-    pub hooks: HashMap<&'static str, Arc<dyn PgHooks>>,
     /// Reads the pictures records show in Markdown. Without it `/:id/markdown-files` is not served.
     pub markdown_files_resolver: Option<Arc<dyn MarkdownFilesResolver>>,
     /// Optional URL mount prefix (e.g. `""` or `"/api"`).
@@ -107,7 +105,7 @@ impl std::fmt::Debug for BaseApiConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BaseApiConfig")
             .field("mount_prefix", &self.mount_prefix)
-            .field("hook_count", &self.hooks.len())
+            .field("hook_count", &self.service_config.hooks.len())
             .field(
                 "has_markdown_resolver",
                 &self.markdown_files_resolver.is_some(),
@@ -280,10 +278,7 @@ impl BaseApiRouter {
     /// Builds the Axum `Router` and returns exact mounted route statistics.
     #[cfg(any(test, feature = "testkit"))]
     pub fn build_with_summary(config: BaseApiConfig) -> (Router, MountedRouteSummary) {
-        let mut service = PgService::new(config.executor, config.service_config);
-        for (table_name, hooks) in config.hooks {
-            service.register_hooks(table_name, hooks);
-        }
+        let service = PgService::new(config.executor, config.service_config);
         let mut state = BaseApiState::new(Arc::new(service), config.auth_resolver);
         state.markdown_resolver = config.markdown_files_resolver;
         Self::mount(state, &config.mount_prefix)

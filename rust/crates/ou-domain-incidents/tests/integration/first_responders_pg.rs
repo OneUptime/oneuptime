@@ -19,7 +19,6 @@ use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHoo
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -135,7 +134,6 @@ impl Server {
                 hooks,
                 ..PgServiceConfig::default()
             },
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });

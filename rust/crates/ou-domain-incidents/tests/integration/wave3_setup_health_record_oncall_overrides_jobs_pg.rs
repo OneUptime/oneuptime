@@ -1620,7 +1620,6 @@ async fn user_overrides_hooks_team_global_overlap_edit_feed_add_access_and_end_n
         executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         auth_resolver: Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
         service_config,
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

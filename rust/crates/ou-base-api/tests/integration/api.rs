@@ -7,7 +7,6 @@ use http_body_util::BodyExt as _;
 use ou_base_api::{BaseApiConfig, BaseApiRouter, InMemoryAuthResolver};
 use ou_db_pg::{PgExecutor, PgServiceConfig};
 use serde_json::Value;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -26,7 +25,6 @@ impl Api {
             executor,
             auth_resolver: Arc::new(resolver),
             service_config: PgServiceConfig::default(),
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         }))

@@ -205,7 +205,6 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         auth_resolver: auth,
         service_config,
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

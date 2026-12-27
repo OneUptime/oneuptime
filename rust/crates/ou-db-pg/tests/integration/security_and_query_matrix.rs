@@ -4,12 +4,12 @@ use async_trait::async_trait;
 use ou_db_pg::list_order::{from_end_of_list, in_list_order};
 use ou_db_pg::{
     compile_branches_where, compute_move_in_list, find_column, find_table, parse_list_changes,
-    ColumnWithholdingPlan, DatabaseRequestType, DbError, FindBy, HeldPermissions,
-    InMemoryPgExecutor, InteractionProps, NoopPgHooks, ParamBinder, PermissionScope,
-    PgDriverErrorInfo, PgHooks, PgRow, PgService, PgServiceConfig, PlanType,
-    PostgresErrorTranslator, RbacEngine, ReadReplicaRouter, ScopePredicate, ScopedQueryBranch,
-    Slug, SortDirection, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
-    UserType,
+    ColumnWithholdingPlan, DatabaseRequestType, DbError, DeleteBy, FailedStatement, FindBy,
+    HeldPermissions, HookContext, InMemoryPgExecutor, InteractionProps, ModelHooks, OnCreate,
+    OnDelete, OnFind, OnUpdate, ParamBinder, PermissionScope, PgDriverErrorInfo, PgHookRegistry,
+    PgService, PgServiceConfig, PlanType, PostgresErrorTranslator, RbacEngine, ReadReplicaRouter,
+    ScopePredicate, ScopedQueryBranch, Slug, SortDirection, UpdateBy, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission, UserType,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -438,52 +438,46 @@ struct FailingHooks {
 }
 
 #[async_trait]
-impl PgHooks for FailingHooks {
+impl ModelHooks for FailingHooks {
     async fn on_before_find(
         &self,
-        _t: &'static PgTableDescriptor,
-        _q: Map<String, Value>,
-        _p: &InteractionProps,
-    ) -> Result<Map<String, Value>, DbError> {
+        _ctx: HookContext<'_>,
+        _find_by: FindBy,
+    ) -> Result<OnFind, DbError> {
         Err(DbError::BadData("hook rejected find".into()))
     }
-    async fn on_find_error(
-        &self,
-        _t: &'static PgTableDescriptor,
-        _e: &DbError,
-        _p: &InteractionProps,
-    ) {
+    async fn on_find_error(&self, _ctx: HookContext<'_>, _error: &DbError) {
         self.find_err.fetch_add(1, Ordering::SeqCst);
     }
     async fn on_before_update(
         &self,
-        _t: &'static PgTableDescriptor,
-        _d: PgRow,
-        _p: &InteractionProps,
-    ) -> Result<PgRow, DbError> {
+        _ctx: HookContext<'_>,
+        _update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
         Err(DbError::BadData("hook rejected update".into()))
     }
     async fn on_update_error(
         &self,
-        _t: &'static PgTableDescriptor,
-        _e: &DbError,
-        _p: &InteractionProps,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        _on_update: Option<&mut OnUpdate>,
+        _statement: FailedStatement,
     ) {
         self.update_err.fetch_add(1, Ordering::SeqCst);
     }
     async fn on_before_delete(
         &self,
-        _t: &'static PgTableDescriptor,
-        _id: Uuid,
-        _p: &InteractionProps,
-    ) -> Result<(), DbError> {
+        _ctx: HookContext<'_>,
+        _delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
         Err(DbError::BadData("hook rejected delete".into()))
     }
     async fn on_delete_error(
         &self,
-        _t: &'static PgTableDescriptor,
-        _e: &DbError,
-        _p: &InteractionProps,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        _on_delete: Option<&mut OnDelete>,
+        _statement: FailedStatement,
     ) {
         self.delete_err.fetch_add(1, Ordering::SeqCst);
     }
@@ -555,13 +549,18 @@ async fn service_hooks_errors_replica_sticky_slug_utf8_and_unique_updates(
     // 7. FailingHooks trigger on_find_error, on_update_error, on_delete_error; ignore_hooks bypasses them!
     let exec = Arc::new(InMemoryPgExecutor::new());
     exec.add_unique_constraint("Monitor", vec!["projectId".into(), "name".into()]);
-    let mut service = PgService::new(exec.clone(), PgServiceConfig::default());
     let fh = Arc::new(FailingHooks {
         update_err: AtomicUsize::new(0),
         delete_err: AtomicUsize::new(0),
         find_err: AtomicUsize::new(0),
     });
-    service.register_hooks("Incident", fh.clone());
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Incident", fh.clone())?;
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let service = PgService::new(exec.clone(), config);
     let owner = tenant_user(U1, P1, vec![UserPermission::allow("ProjectOwner")]);
     let inc = service
         .create(
@@ -693,14 +692,6 @@ async fn service_hooks_errors_replica_sticky_slug_utf8_and_unique_updates(
             .await?,
         1
     );
-
-    // NoopPgHooks default error handlers
-    let noop = NoopPgHooks;
-    let err = DbError::BadData("x".into());
-    noop.on_create_error(incident, &err, &owner).await;
-    noop.on_find_error(incident, &err, &owner).await;
-    noop.on_update_error(incident, &err, &owner).await;
-    noop.on_delete_error(incident, &err, &owner).await;
 
     // Wildcard escaped literal `%` and `_` matching in-memory + boolean/null sort ordering
     let r_a = service
@@ -1801,47 +1792,44 @@ struct ConflictAndErrorHooks {
 }
 
 #[async_trait]
-impl PgHooks for ConflictAndErrorHooks {
+impl ModelHooks for ConflictAndErrorHooks {
     async fn on_create_error(
         &self,
-        _table: &'static PgTableDescriptor,
-        _err: &DbError,
-        _props: &InteractionProps,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        _on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
     ) {
         self.create_err.fetch_add(1, Ordering::SeqCst);
     }
-    async fn on_find_error(
-        &self,
-        _table: &'static PgTableDescriptor,
-        _err: &DbError,
-        _props: &InteractionProps,
-    ) {
+    async fn on_find_error(&self, _ctx: HookContext<'_>, _error: &DbError) {
         self.find_err.fetch_add(1, Ordering::SeqCst);
     }
     async fn on_before_update(
         &self,
-        _table: &'static PgTableDescriptor,
-        mut data: PgRow,
-        _props: &InteractionProps,
-    ) -> Result<PgRow, DbError> {
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
         if self.inject_label_conflict {
-            data.insert("labels".to_string(), json!([L1]));
+            update_by.data.insert("labels".to_string(), json!([L1]));
         }
-        Ok(data)
+        Ok(OnUpdate::new(update_by))
     }
     async fn on_update_error(
         &self,
-        _table: &'static PgTableDescriptor,
-        _err: &DbError,
-        _props: &InteractionProps,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        _on_update: Option<&mut OnUpdate>,
+        _statement: FailedStatement,
     ) {
         self.update_err.fetch_add(1, Ordering::SeqCst);
     }
     async fn on_delete_error(
         &self,
-        _table: &'static PgTableDescriptor,
-        _err: &DbError,
-        _props: &InteractionProps,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        _on_delete: Option<&mut OnDelete>,
+        _statement: FailedStatement,
     ) {
         self.delete_err.fetch_add(1, Ordering::SeqCst);
     }
@@ -1851,23 +1839,24 @@ impl PgHooks for ConflictAndErrorHooks {
 async fn service_error_hooks_m2m_errors_hashing_plaintext_decrypt_and_replica(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let executor = Arc::new(InMemoryPgExecutor::new());
+    let hooks = Arc::new(ConflictAndErrorHooks {
+        inject_label_conflict: true,
+        ..ConflictAndErrorHooks::default()
+    });
+    let mut registry = PgHookRegistry::new();
+    registry.register("Incident", hooks.clone())?;
     let cfg = PgServiceConfig {
         encryption_secret: "super-secret-key-32-bytes-long!!!".to_string(),
         replica_router: Arc::new(ReadReplicaRouter::new(true)),
+        hooks: registry,
         ..PgServiceConfig::default()
     };
-    let mut service = PgService::new(executor.clone(), cfg);
+    let service = PgService::new(executor.clone(), cfg);
     // The labels the incidents link to, the project's own: an incident names no other.
     for label in [L1, L2] {
         let row = json!({"_id": label, "projectId": P1, "name": label});
         executor.seed_row("Label", row.as_object().cloned().ok_or("o")?);
     }
-
-    let hooks = Arc::new(ConflictAndErrorHooks {
-        inject_label_conflict: true,
-        ..ConflictAndErrorHooks::default()
-    });
-    service.register_hooks("Incident", hooks.clone());
 
     let incident = find_table("Incident").ok_or("Incident")?;
     let status_page = find_table("StatusPage").ok_or("StatusPage")?;

@@ -13,9 +13,9 @@ use ou_base_api::{
     SsoCheckStatus, UserSessionClaims as ApiSessionClaims,
 };
 use ou_db_pg::{
-    find_table, AccessChange, DbError, InMemoryPgExecutor, InteractionProps, NoopPgHooks,
-    PgExecutor, PgRow, PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    find_table, AccessChange, DbError, InMemoryPgExecutor, InteractionProps, ModelHooks,
+    PgExecutor, PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, RbacEngine,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_realtime::*;
 use ou_testkit::TestPgDatabase;
@@ -1594,9 +1594,19 @@ async fn what_ends_the_right_to_write_a_postmortem_ends_it_at_once(world: &World
     Ok(())
 }
 
+/// Hooks that do nothing: a table that has them is a table with hooks.
+struct NoHooks;
+
+impl ModelHooks for NoHooks {}
+
 async fn a_table_with_hooks_is_read_a_batch_at_a_time(world: &World) -> TestResult {
-    let mut service = PgService::new(world.executor.clone(), PgServiceConfig::default());
-    service.register_hooks("Incident", Arc::new(NoopPgHooks));
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Incident", Arc::new(NoHooks))?;
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let service = PgService::new(world.executor.clone(), config);
     let sources = RealtimeAuthSources {
         service: Arc::new(service),
         ..world.sources.clone()

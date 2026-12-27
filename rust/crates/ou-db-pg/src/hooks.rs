@@ -14,10 +14,10 @@ use crate::job_with_record::JobWithRecord;
 use crate::metadata::find_table;
 use crate::project_references::ProjectReferenceWrite;
 use crate::props::{DbError, InteractionProps};
-use crate::query::{extract_uuid, ScopePredicate, SortDirection};
+use crate::query::{ScopePredicate, SortDirection};
 use crate::reads_with_delete::ReadsWithDelete;
 use crate::record_rows::RowWithRecord;
-use crate::service::{ListChanges, MovedRow, PgHooks, PgRow, PgService};
+use crate::service::{ListChanges, MovedRow, PgRow, PgService};
 use crate::writes_with_record::WritesWithRecord;
 use crate::written_rows::WrittenRowsListener;
 use async_trait::async_trait;
@@ -1188,12 +1188,6 @@ impl PgHookRegistry {
     pub fn is_empty(&self) -> bool {
         self.hooks.is_empty()
     }
-
-    /// Sets the own hooks of `table_name`, over any it had (`PgService::register_hooks`).
-    pub(crate) fn set(&mut self, table_name: &'static str, hooks: Arc<dyn ModelHooks>) {
-        self.own.insert(table_name, hooks);
-        self.compose(table_name);
-    }
 }
 
 /// What a write carries forward through a base class's hooks and a table's own
@@ -1668,177 +1662,6 @@ impl std::fmt::Debug for PgHookRegistry {
         f.debug_struct("PgHookRegistry")
             .field("tables", &self.table_names())
             .finish()
-    }
-}
-
-/// `PgHooks`, the hooks `PgService` ran before it ran Node's, as `ModelHooks`: each is run
-/// where it ran, with what it was handed. A delete's hooks are handed the row's id, so they run
-/// for a delete by id only; an error hook told of a failure before any other hook ran is handed
-/// no caller.
-pub(crate) struct PgHooksAsModelHooks(pub(crate) Arc<dyn PgHooks>);
-
-impl PgHooksAsModelHooks {
-    fn props_of<'a>(props: Option<&'a InteractionProps>) -> std::borrow::Cow<'a, InteractionProps> {
-        props.map_or_else(
-            || std::borrow::Cow::Owned(InteractionProps::default()),
-            std::borrow::Cow::Borrowed,
-        )
-    }
-}
-
-#[async_trait]
-impl ModelHooks for PgHooksAsModelHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let data = std::mem::take(&mut create_by.data);
-        create_by.data = self
-            .0
-            .on_before_create(ctx.table, data, &create_by.props)
-            .await?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_create_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-        created: PgRow,
-    ) -> Result<PgRow, DbError> {
-        self.0
-            .on_create_success(ctx.table, created, &on_create.create_by.props)
-            .await
-    }
-
-    async fn on_create_error(
-        &self,
-        ctx: HookContext<'_>,
-        error: &DbError,
-        on_create: Option<&mut OnCreate>,
-        _statement: FailedStatement,
-    ) {
-        let props = Self::props_of(on_create.map(|o| &o.create_by.props));
-        self.0.on_create_error(ctx.table, error, &props).await;
-    }
-
-    async fn on_before_find(
-        &self,
-        ctx: HookContext<'_>,
-        mut find_by: FindBy,
-    ) -> Result<OnFind, DbError> {
-        let query = std::mem::take(&mut find_by.query);
-        find_by.query = self
-            .0
-            .on_before_find(ctx.table, query, &find_by.props)
-            .await?;
-        Ok(OnFind::new(find_by))
-    }
-
-    async fn on_find_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_find: &mut OnFind,
-        rows: Vec<PgRow>,
-    ) -> Result<Vec<PgRow>, DbError> {
-        self.0
-            .on_find_success(ctx.table, rows, &on_find.find_by.props)
-            .await
-    }
-
-    async fn on_find_error(&self, ctx: HookContext<'_>, error: &DbError) {
-        let props = Self::props_of(None);
-        self.0.on_find_error(ctx.table, error, &props).await;
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        let data = std::mem::take(&mut update_by.data);
-        update_by.data = self
-            .0
-            .on_before_update(ctx.table, data, &update_by.props)
-            .await?;
-        Ok(OnUpdate::new(update_by))
-    }
-
-    async fn on_update_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        for id in updated_ids {
-            self.0
-                .on_update_success(ctx.table, *id, 1, &on_update.update_by.props)
-                .await?;
-        }
-        Ok(())
-    }
-
-    async fn on_update_error(
-        &self,
-        ctx: HookContext<'_>,
-        error: &DbError,
-        on_update: Option<&mut OnUpdate>,
-        _statement: FailedStatement,
-    ) {
-        let props = Self::props_of(on_update.map(|o| &o.update_by.props));
-        self.0.on_update_error(ctx.table, error, &props).await;
-    }
-
-    async fn on_before_delete(
-        &self,
-        ctx: HookContext<'_>,
-        delete_by: DeleteBy,
-    ) -> Result<OnDelete, DbError> {
-        let id = delete_by
-            .query
-            .get("_id")
-            .and_then(|id| extract_uuid(id).ok());
-        if let Some(id) = id {
-            self.0
-                .on_before_delete(ctx.table, id, &delete_by.props)
-                .await?;
-        }
-        Ok(OnDelete::new(delete_by))
-    }
-
-    async fn on_delete_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_delete: &mut OnDelete,
-        deleted_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        for id in deleted_ids {
-            self.0
-                .on_delete_success(ctx.table, *id, 1, &on_delete.delete_by.props)
-                .await?;
-        }
-        Ok(())
-    }
-
-    async fn on_hard_delete_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_delete: &mut OnDelete,
-        deleted_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        self.on_delete_success(ctx, on_delete, deleted_ids).await
-    }
-
-    async fn on_delete_error(
-        &self,
-        ctx: HookContext<'_>,
-        error: &DbError,
-        on_delete: Option<&mut OnDelete>,
-        _statement: FailedStatement,
-    ) {
-        let props = Self::props_of(on_delete.map(|o| &o.delete_by.props));
-        self.0.on_delete_error(ctx.table, error, &props).await;
     }
 }
 

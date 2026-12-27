@@ -16,7 +16,6 @@ use ou_db_pg::{
 };
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -107,7 +106,6 @@ async fn a_number_is_saved_after_another_customer_left_it_empty() -> TestResult 
         executor: Arc::new(SqlxPgExecutor::new(one_connection, None)),
         auth_resolver: Arc::new(resolver),
         service_config: PgServiceConfig::default(),
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

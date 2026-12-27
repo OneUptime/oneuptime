@@ -24,7 +24,6 @@ use ou_mcp::api_calls::suggestion_for_status;
 use ou_mcp::*;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -532,7 +531,6 @@ async fn a_list_tool_answers_every_role_that_reads_its_table() -> TestResult {
         executor,
         auth_resolver: Arc::clone(&resolver) as _,
         service_config: PgServiceConfig::default(),
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_owned(),
     });

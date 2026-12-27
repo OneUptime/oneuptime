@@ -29,7 +29,6 @@ use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
@@ -135,7 +134,6 @@ async fn shared() -> TestResult<Option<Shared>> {
         executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         auth_resolver: resolver.clone(),
         service_config,
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });
