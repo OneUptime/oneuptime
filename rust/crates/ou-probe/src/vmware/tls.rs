@@ -367,3 +367,90 @@ impl VSphereTransport for VSphereHttpTransport {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_pinned_error_covers_every_pinned_http_error_variant() {
+        let cert = PresentedCertificate {
+            fingerprint256: "AA:BB".to_string(),
+            subject: "CN=vcenter.local".to_string(),
+            issuer: "CN=ca.local".to_string(),
+            valid_from: None,
+            valid_to: None,
+            subject_alt_name: None,
+            is_self_signed: false,
+            verification_error: Some("UNABLE_TO_VERIFY_LEAF_SIGNATURE".to_string()),
+        };
+
+        assert!(matches!(
+            map_pinned_error(PinnedHttpError::CertificateRejected(
+                CertRejection::Untrusted {
+                    cert: Box::new(cert),
+                    reason: "untrusted".to_string(),
+                }
+            )),
+            VSphereTransportError::CertificateUntrusted { .. }
+        ));
+        assert!(matches!(
+            map_pinned_error(PinnedHttpError::ConnectionRefused {
+                host: "vc".to_string(),
+                port: 443,
+                detail: "refused".to_string(),
+            }),
+            VSphereTransportError::ConnectionRefused(msg) if msg.contains("vc:443")
+        ));
+        assert!(matches!(
+            map_pinned_error(PinnedHttpError::ConnectTimedOut {
+                host: "vc".to_string(),
+                port: 443,
+                timeout: Duration::from_secs(10),
+            }),
+            VSphereTransportError::ConnectionTimedOut(msg) if msg.contains("10 seconds")
+        ));
+        assert!(matches!(
+            map_pinned_error(PinnedHttpError::ConnectionFailed {
+                code: "EHOSTUNREACH",
+                host: "vc".to_string(),
+                port: 443,
+                detail: "no route".to_string(),
+            }),
+            VSphereTransportError::ConnectionFailed {
+                code: "EHOSTUNREACH",
+                ..
+            }
+        ));
+        assert!(matches!(
+            map_pinned_error(PinnedHttpError::TlsFailed {
+                host: "vc".to_string(),
+                port: 443,
+                detail: "handshake error".to_string(),
+            }),
+            VSphereTransportError::TlsFailed(msg) if msg.contains("handshake error")
+        ));
+        assert!(matches!(
+            map_pinned_error(PinnedHttpError::InvalidRequest("bad path".to_string())),
+            VSphereTransportError::ConnectionFailed { code: "EINVAL", .. }
+        ));
+        assert!(matches!(
+            map_pinned_error(PinnedHttpError::RequestTimedOut {
+                host: "vc".to_string(),
+                port: 443,
+                path: "/sdk".to_string(),
+                timeout: Duration::from_secs(30),
+            }),
+            VSphereTransportError::RequestTimedOut(msg) if msg.contains("/sdk")
+        ));
+        assert!(matches!(
+            map_pinned_error(PinnedHttpError::ResponseTooLarge {
+                host: "vc".to_string(),
+                port: 443,
+                path: "/sdk".to_string(),
+                max_bytes: 2 * 1024 * 1024,
+            }),
+            VSphereTransportError::ResponseTooLarge(msg) if msg.contains("2 MiB")
+        ));
+    }
+}

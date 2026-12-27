@@ -1024,3 +1024,28 @@ pub fn get_openstack_access_level(reads: &[OpenStackAccessRead]) -> &'static str
         "Other"
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_host_port_extracts_explicit_default_and_fallback_values() {
+        assert_eq!(
+            url_host_port("https://nova.cloud.local:8774/v2.1"),
+            ("nova.cloud.local".to_string(), 8774)
+        );
+        assert_eq!(
+            url_host_port("https://nova.cloud.local/v2.1"),
+            ("nova.cloud.local".to_string(), 443)
+        );
+        assert_eq!(
+            url_host_port("http://nova.cloud.local/v2.1"),
+            ("nova.cloud.local".to_string(), 80)
+        );
+        assert_eq!(
+            url_host_port("not-a-valid-url"),
+            ("not-a-valid-url".to_string(), 443)
+        );
+    }
+}

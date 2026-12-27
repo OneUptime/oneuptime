@@ -947,3 +947,54 @@ pub async fn test_hpe_wsapi(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+
+    #[derive(Debug)]
+    struct FixedStatusTransport(u16);
+
+    #[async_trait]
+    impl StorageArrayTransport for FixedStatusTransport {
+        async fn send(
+            &self,
+            _req: StorageArrayHttpRequest,
+        ) -> Result<StorageArrayHttpResponse, StorageArrayTransportError> {
+            Ok(StorageArrayHttpResponse {
+                status: self.0,
+                headers: BTreeMap::new(),
+                body: r#"{"code":1,"desc":"denied"}"#.to_string(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn read_system_required_maps_401_to_invalid_login_and_403_to_missing_role(
+    ) -> Result<(), String> {
+        let addr =
+            normalize_storage_array_address("https://3par.local:8080", HPE_WSAPI_ADDRESS_SHAPE)?;
+
+        let client_401 = HpeWsapiClient::new(Arc::new(FixedStatusTransport(401)), "18.8.0");
+        let err_401 = read_system_required(&client_401, &addr, "reader")
+            .await
+            .err()
+            .ok_or_else(|| "expected 401 error".to_string())?;
+        assert!(matches!(
+            err_401,
+            WsapiError::Collection(ref c) if c.code == StorageArrayCollectionErrorCode::InvalidLogin
+        ));
+
+        let client_403 = HpeWsapiClient::new(Arc::new(FixedStatusTransport(403)), "18.8.0");
+        let err_403 = read_system_required(&client_403, &addr, "reader")
+            .await
+            .err()
+            .ok_or_else(|| "expected 403 error".to_string())?;
+        assert!(matches!(
+            err_403,
+            WsapiError::Collection(ref c) if c.code == StorageArrayCollectionErrorCode::MissingRole
+        ));
+        Ok(())
+    }
+}

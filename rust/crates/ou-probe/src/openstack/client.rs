@@ -1825,4 +1825,109 @@ mod tests {
             Some(1.0)
         ));
     }
+
+    #[tokio::test]
+    async fn wait_for_pace_pauses_within_deadline_and_refuses_past_budget() -> Result<(), String> {
+        struct StepClock {
+            now: std::sync::atomic::AtomicI64,
+            slept: std::sync::atomic::AtomicI64,
+        }
+
+        #[async_trait]
+        impl OpenStackClock for StepClock {
+            fn now_ms(&self) -> i64 {
+                self.now.load(Ordering::SeqCst)
+            }
+            async fn sleep(&self, milliseconds: u64) {
+                self.slept.fetch_add(milliseconds as i64, Ordering::SeqCst);
+                self.now.fetch_add(milliseconds as i64, Ordering::SeqCst);
+            }
+            fn random(&self) -> f64 {
+                0.5
+            }
+        }
+
+        #[derive(Debug)]
+        struct NoopTransport;
+
+        #[async_trait]
+        impl OpenStackTransport for NoopTransport {
+            async fn send(
+                &self,
+                _request: OpenStackHttpRequest,
+            ) -> Result<OpenStackHttpResponse, OpenStackTransportError> {
+                Ok(OpenStackHttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: "{}".to_string(),
+                })
+            }
+        }
+
+        let clock = Arc::new(StepClock {
+            now: std::sync::atomic::AtomicI64::new(1_000),
+            slept: std::sync::atomic::AtomicI64::new(0),
+        });
+        let session = Arc::new(OpenStackKeystoneSession::new(
+            crate::openstack::OpenStackToken {
+                id: "tok".to_string(),
+                expires_at: Some(9_999_999),
+                project_id: Some("p1".to_string()),
+                project_name: Some("demo".to_string()),
+                role_names: vec!["reader".to_string()],
+                is_admin_project: false,
+                is_unrestricted: false,
+                has_access_rules: false,
+                catalog: Vec::new(),
+            },
+            true,
+            HashSet::new(),
+            Arc::new(|| {
+                Box::pin(async { Err(OpenStackTransportError::RequestTimedOut("no".to_string())) })
+            }),
+        ));
+        let client = OpenStackServiceClient::new(OpenStackServiceClientOptions {
+            service: OpenStackServiceType::Compute,
+            region_name: "RegionOne".to_string(),
+            base_url: "https://nova.local/v2.1".to_string(),
+            transport: Arc::new(NoopTransport),
+            clock: Arc::clone(&clock) as Arc<dyn OpenStackClock>,
+            deadline_at: 2_000,
+            session,
+            user_agent: "test".to_string(),
+            request_timeout_in_ms: Some(1_000),
+            headers: BTreeMap::new(),
+            page_size: None,
+            usual_answer_in_ms: None,
+        });
+
+        // Set a pace window that fits inside deadline_at = 2_000.
+        {
+            let mut s = client.state.lock();
+            s.pace_until = 1_300;
+            s.last_pace_in_ms = 300;
+            s.slowest_answer_in_ms = 450;
+        }
+        client
+            .wait_for_pace("servers")
+            .await
+            .map_err(|e| format!("unexpected wait_for_pace err: {e:?}"))?;
+        assert_eq!(clock.slept.load(Ordering::SeqCst), 300);
+        assert_eq!(client.paused_for_in_ms(), 300);
+        assert_eq!(client.slowest_answer_in_ms(), 450);
+
+        // Set a pace window exceeding deadline_at -> BudgetExceeded.
+        {
+            let mut s = client.state.lock();
+            s.pace_until = 2_500;
+            s.last_pace_in_ms = 1_200;
+        }
+        let err = client
+            .wait_for_pace("servers")
+            .await
+            .err()
+            .ok_or_else(|| "expected BudgetExceeded".to_string())?;
+        assert!(matches!(err, OpenStackTransportError::BudgetExceeded(_)));
+        Ok(())
+    }
 }

@@ -2062,4 +2062,27 @@ mod tests {
         let conn = metrics.iter().find(|m| m.name == "xcp_pool_connected");
         assert_eq!(conn.and_then(|m| m.label("pool_name")), Some("xcp-host-01"));
     }
+
+    #[test]
+    fn xapi_vdi_record_deserializes_string_or_number_and_defaults_managed_true(
+    ) -> Result<(), serde_json::Error> {
+        let from_str: XapiVdiRecord = serde_json::from_value(serde_json::json!({
+            "uuid": "vdi-1",
+            "virtual_size": "4096",
+            "physical_utilisation": 2048.5
+        }))?;
+        assert!((from_str.virtual_size - 4096.0).abs() < 1e-9);
+        assert!((from_str.physical_utilisation - 2048.5).abs() < 1e-9);
+        assert!(from_str.managed);
+
+        let from_invalid: XapiVdiRecord = serde_json::from_value(serde_json::json!({
+            "virtual_size": "not-a-number",
+            "physical_utilisation": null,
+            "managed": false
+        }))?;
+        assert!((from_invalid.virtual_size - 0.0).abs() < 1e-9);
+        assert!((from_invalid.physical_utilisation - 0.0).abs() < 1e-9);
+        assert!(!from_invalid.managed);
+        Ok(())
+    }
 }

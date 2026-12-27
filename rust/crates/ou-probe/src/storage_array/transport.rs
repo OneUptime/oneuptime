@@ -527,4 +527,16 @@ mod tests {
             assert!(!classified.message.is_empty());
         }
     }
+
+    #[tokio::test]
+    async fn resolve_storage_array_addresses_maps_forbidden_and_not_found() {
+        assert!(matches!(
+            resolve_storage_array_addresses("127.0.0.1", 8443).await,
+            Err(StorageArrayTransportError::AddressNotAllowed { .. })
+        ));
+        assert!(matches!(
+            resolve_storage_array_addresses("nonexistent.invalid.oneuptime.test", 8443).await,
+            Err(StorageArrayTransportError::AddressNotFound { .. })
+        ));
+    }
 }
