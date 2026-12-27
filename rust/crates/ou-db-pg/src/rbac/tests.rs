@@ -3585,6 +3585,31 @@ fn a_request_in_one_project_reads_that_project_whatever_project_its_query_names(
     Ok(())
 }
 
+/// A filter by owners is held to the read of the owner tables alone, so whoever reads one of them
+/// reads which record a row is about and who owns it.
+#[test]
+fn who_reads_an_owner_table_reads_whose_each_record_is() -> Result<(), Box<dyn std::error::Error>> {
+    let read = DatabaseRequestType::Read;
+    for entry in OwnerTableRegistry::ALL {
+        for (name, owner) in [
+            (entry.owner_user_table, "userId"),
+            (entry.owner_team_table, "teamId"),
+        ] {
+            let table = find_table(name).ok_or(name)?;
+            let readers: BTreeSet<&str> = table.read_permissions().iter().copied().collect();
+            for column in [entry.fk_column, owner] {
+                let column = find_column(table, column).ok_or(format!("{name}.{column}"))?;
+                let readers_of_it: BTreeSet<&str> =
+                    effective_column_permissions(table, column, read)
+                        .into_iter()
+                        .collect();
+                assert_eq!(readers_of_it, readers, "{name}.{}", column.name);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn engine_columns_write_covers_composite_filters_nested_selects_withholding_and_writes(
 ) -> Result<(), Box<dyn std::error::Error>> {

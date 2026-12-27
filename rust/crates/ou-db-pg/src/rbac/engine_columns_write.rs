@@ -269,10 +269,9 @@ impl RbacEngine {
     /// Node's `QueryPermission.checkOwnedByPermission`: a filter by owners reads the owner tables:
     /// the people's when it names people (by id or as `me`), the teams' when it names teams (by
     /// id or as `myTeams`, even for somebody in no team), and both when it asks whether a record
-    /// has owners at all. So it is held to what listing those tables by the same owners would be
-    /// held to: the table's read, no block on it, and the read of the two columns it compares, the
-    /// record's key and `userId` or `teamId`. The query compiler keeps it under `owners`, and to
-    /// kinds with owners.
+    /// has owners at all. So it is held to the read of those tables, whose readers all read the two
+    /// columns it compares, the record's key and `userId` or `teamId`. The query compiler keeps it
+    /// under `owners`, and to kinds with owners.
     pub(super) fn check_owned_by_filter(
         &self,
         table: &PgTableDescriptor,
@@ -296,36 +295,17 @@ impl RbacEngine {
         };
         let mut tables_read = Vec::new();
         if reads_every_owner || names("me", "userIds") {
-            tables_read.push((entry.owner_user_table, "userId"));
+            tables_read.push(entry.owner_user_table);
         }
         if reads_every_owner || names("myTeams", "teamIds") {
-            tables_read.push((entry.owner_team_table, "teamId"));
+            tables_read.push(entry.owner_team_table);
         }
-        for (owner_table, owner_column) in tables_read {
+        for owner_table in tables_read {
             // Every table the registry names is in the schema.
             let Some(owner_table) = find_table(owner_table) else {
                 continue;
             };
             self.check_table_permission(owner_table, props, DatabaseRequestType::Read, held)?;
-            for column in [entry.fk_column, owner_column] {
-                let Some(col) = find_column(owner_table, column) else {
-                    continue;
-                };
-                if !self.can_read_related_column(owner_table, col, held, props, false) {
-                    let why = self.none_read_reason_sentence(owner_table, held);
-                    let perms = Self::related_column_filter_permissions(owner_table, col);
-                    return Err(self.deny(
-                        props,
-                        relation_query_refusal(
-                            col.name,
-                            owner_table.singular_name,
-                            "owners",
-                            &perms,
-                            why.as_deref(),
-                        ),
-                    ));
-                }
-            }
         }
         Ok(())
     }
