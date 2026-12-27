@@ -1,6 +1,7 @@
-//! Rust ports of all 17 active pre-17.0.0 ClickHouse (and PG+ClickHouse) data
+//! Rust ports of all 18 active pre-17.0.0 ClickHouse (and PG+ClickHouse) data
 //! migrations:
 //!
+//! - `DropUnusedTelemetryTables`
 //! - `DropPreclusteredAnalyticsBackupTables` (`#87`)
 //! - `ConvertAnalyticsTablesToCluster` (`#90`)
 //! - `AddMetricEntityMinuteAggregateMaterializedViews` (`#91`)
@@ -37,6 +38,40 @@ use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// The telemetry tables of releases before 11.0. No release since then fills or reads them.
+pub(super) const TELEMETRY_TABLES_BEFORE_11: &[&str] = &[
+    "Logs",
+    "Log",
+    "Metric",
+    "Span",
+    "MetricGauge",
+    "MetricHistogram",
+    "MetricSum",
+    "LogTelemetry",
+    "MetricTelemetry",
+    "SpanTelemetry",
+    "ExceptionTelemetry",
+    "ExceptionInstanceTelemetry",
+    "MonitorMetricsByMinute",
+    "MonitorMetrics",
+    "TelemetryAttribute",
+    "LogItem",
+    "MetricItem",
+    "SpanItem",
+    "ExceptionItem",
+    "MonitorLog",
+    "LogItemV2",
+    "MetricItemV2",
+    "SpanItemV2",
+    "ExceptionItemV2",
+    "ProfileItemV2",
+    "ProfileSampleItemV2",
+    "MonitorLogV2",
+    "AuditLogV1",
+    "MetricItemAggMV1mByHost",
+    "TelemetryV3CopyProgress",
+];
 
 const MIXED_RETENTION_TABLES: &[&str] = &[
     "MetricItemV3Local",
@@ -126,7 +161,7 @@ const STRICT_METRIC_AGG_TARGETS: &[StrictMetricAggTarget] = &[
     },
 ];
 
-/// Runs one of the 17 active pre-17.0.0 ClickHouse (or PG+CH) data migrations,
+/// Runs one of the 18 active pre-17.0.0 ClickHouse (or PG+CH) data migrations,
 /// returning `None` if `name` is not handled here.
 pub(super) async fn run_pre17_clickhouse_migration(
     name: &str,
@@ -134,6 +169,7 @@ pub(super) async fn run_pre17_clickhouse_migration(
     ctx: ClickHouseMigrationContext<'_>,
 ) -> Option<Result<(), String>> {
     match name {
+        "DropUnusedTelemetryTables" => Some(drop_unused_telemetry_tables(ctx).await),
         "DropPreclusteredAnalyticsBackupTables" => {
             Some(drop_preclustered_analytics_backup_tables(ctx).await)
         }
@@ -241,6 +277,32 @@ async fn get_create_table_query(
         .and_then(|row| row.get("create_table_query"))
         .and_then(Value::as_str)
         .map(str::to_string))
+}
+
+/// Gives back the room that the telemetry tables of releases before 11.0 take. A table that was
+/// renamed before the upgrade, as the upgrade guide says for those who want its rows, stays.
+async fn drop_unused_telemetry_tables(ctx: ClickHouseMigrationContext<'_>) -> Result<(), String> {
+    let db = ctx.target.database();
+    let cluster = ctx.target.cluster();
+    // The view that filled one of them from another goes first.
+    let view = "VIEW IF EXISTS";
+    let table = "TABLE IF EXISTS";
+    let tables = TELEMETRY_TABLES_BEFORE_11.iter().map(|name| (table, *name));
+    for (what, name) in std::iter::once((view, "MetricItemAggMV1mByHost_mv")).chain(tables) {
+        let drop_sql = format!("DROP {what} {db}.{name} ON CLUSTER '{cluster}'");
+        if let Err(err) = ctx
+            .client
+            .execute_on_server_with_settings(&drop_sql, &[("max_table_size_to_drop", "0")])
+            .await
+        {
+            tracing::warn!(
+                table = name,
+                error = %err,
+                "DropUnusedTelemetryTables: could not drop a table of an older release; continuing"
+            );
+        }
+    }
+    Ok(())
 }
 
 // ============================================================================
