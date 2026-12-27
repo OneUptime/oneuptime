@@ -283,7 +283,7 @@ const FROZEN_PHONE_AND_SSN_PATTERNS: &[(&str, &str)] = &[
         "phoneNumber",
     ),
     (
-        "(?:(?<![A-Za-z0-9+])\\+[1-9][0-9 \u{00A0}().-]{6,22}[0-9](?![0-9]))|(?:(?<![A-Za-z0-9])(?:\\([2-9][0-9]{2}\\)[ ]?|[2-9][0-9]{2}[-.])[2-9][0-9]{2}[-.][0-9]{4}(?![0-9]))|(?:(?<![A-Za-z0-9+])07[0-9]{3}[ ]?[0-9]{3}[ ]?[0-9]{3}(?![0-9]))",
+        r"(?:(?<![A-Za-z0-9+])\+[1-9][0-9 \u00A0().-]{6,22}[0-9](?![0-9]))|(?:(?<![A-Za-z0-9])(?:\([2-9][0-9]{2}\)[ ]?|[2-9][0-9]{2}[-.])[2-9][0-9]{2}[-.][0-9]{4}(?![0-9]))|(?:(?<![A-Za-z0-9+])07[0-9]{3}[ ]?[0-9]{3}[ ]?[0-9]{3}(?![0-9]))",
         "phoneNumber",
     ),
     (
@@ -993,6 +993,42 @@ mod tests {
         );
         // Second run is a no-op.
         assert_eq!(pin_check_in_queries_to_android(&mut steps), 0);
+    }
+
+    /// Scrub It writes a pattern as the source of a regular expression: a letter it names by its
+    /// code stays the code. The patterns are those of `ou_telemetry::scrub_pattern_of_data_type`.
+    #[test]
+    fn a_phone_or_social_security_number_rule_as_scrub_it_writes_it_moves_to_its_pattern_type(
+    ) -> Result<(), String> {
+        let written: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../ou-telemetry/src/scrub_pattern_of_data_type/node_patterns.json"
+        ))
+        .map_err(|err| err.to_string())?;
+        for (id, pattern_type) in [("phone-number", "phoneNumber"), ("us-ssn", "ssn")] {
+            let pattern = written
+                .iter()
+                .find(|kind| kind["id"] == id)
+                .map(|kind| kind["pattern"].clone())
+                .ok_or(id)?;
+            let rule_with = |condition: &str, value: Value| {
+                json!([{
+                    "checkOn": "Attribute",
+                    "attributeKey": "customer",
+                    "conditionType": condition,
+                    "value": value,
+                }])
+            };
+            assert_eq!(
+                move_metric_filters_for_patterns(
+                    &rule_with("Matches Regex", pattern),
+                    Some("customer"),
+                    FROZEN_PHONE_AND_SSN_PATTERNS,
+                ),
+                Some(rule_with("Matches Pattern Type", json!(pattern_type))),
+                "{id}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

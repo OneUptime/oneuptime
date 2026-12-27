@@ -21,7 +21,10 @@ use ou_domain_platform::security_rule_library::{
     library_rule_by_id, recommended_library_rules, DetectionRuleLibraryEntry,
     ProjectDetectionRuleState,
 };
-use ou_telemetry_jobs::merge_back_splits::{sweep, DefaultMergeBackSplitsEnvironment};
+use ou_telemetry_jobs::merge_back_splits::{
+    sweep, DefaultMergeBackSplitsEnvironment, MERGE_BACK_SPLITS_JOB_NAME,
+    MERGE_BACK_SPLITS_MIGRATION_NAME,
+};
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
 use serde_json::json;
@@ -110,18 +113,23 @@ pub(super) async fn run_17x_domain_migration(
         "LeaveTimeOfMonitorsPausedForMaintenanceOutOfUptime" => {
             Some(leave_time_of_monitors_paused_for_maintenance_out_of_uptime(deps).await)
         }
-        "MergeBackExceptionsSplitByFailedLookups" => Some(
-            async {
-                let environment = DefaultMergeBackSplitsEnvironment::new(deps);
-                let deadline = JobDeadline::with_timeout(MERGE_BACK_MIGRATION_BUDGET);
-                sweep(&environment, &deadline, Some(MERGE_BACK_MIGRATION_BUDGET))
-                    .await
-                    .map(|_| ())
-                    .map_err(|err| err.to_string())
-            }
-            .await,
-        ),
+        "MergeBackExceptionsSplitByFailedLookups" => {
+            merge_back_exceptions_split_by_failed_lookups(deps).await;
+            Some(Ok(()))
+        }
         _ => None,
+    }
+}
+
+/// `MergeBackExceptionsSplitByFailedLookups` (`#11113`): as much of the sweep as its time holds.
+/// It never fails the upgrade: what it did not get to is the job's, from where this stopped.
+async fn merge_back_exceptions_split_by_failed_lookups(deps: &ExecutorDeps) {
+    let environment = DefaultMergeBackSplitsEnvironment::new(deps);
+    let deadline = JobDeadline::with_timeout(MERGE_BACK_MIGRATION_BUDGET);
+    if let Err(err) = sweep(&environment, &deadline, Some(MERGE_BACK_MIGRATION_BUDGET)).await {
+        tracing::error!(
+            "{MERGE_BACK_SPLITS_MIGRATION_NAME}: the sweep stopped, and {MERGE_BACK_SPLITS_JOB_NAME} goes on from where it did: {err}"
+        );
     }
 }
 

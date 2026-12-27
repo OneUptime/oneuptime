@@ -10,6 +10,7 @@ use ou_app::datastores::Datastores;
 use ou_config::EnvSource;
 use ou_domain_platform::security_rule_library::{library_rule_by_id, recommended_library_rules};
 use ou_setup::migrations_17x::DomainDataMigrationRunner;
+use ou_telemetry_jobs::merge_back_splits::{MERGE_BACK_SPLITS_MIGRATION_NAME, SWEPT_MARKER_NAME};
 use serde_json::json;
 use sqlx::Row;
 use uuid::Uuid;
@@ -926,6 +927,44 @@ async fn migrations_17x_refusal_and_error_paths_log_and_continue() -> TestResult
         .await?;
     allow_table_op(pool, "Monitor", "UPDATE").await?;
 
+    Ok(())
+}
+
+/// A job goes on merging duplicate exceptions after the upgrade. One that cannot be read at the
+/// upgrade is left to it, and does not keep the server from opening.
+#[tokio::test]
+async fn an_upgrade_goes_on_when_the_duplicate_exceptions_cannot_be_read() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let (runner, ds) = runner_for(&services, &[], false).await?;
+    let pool = &ds.postgres;
+    let times_said_to_be_done = || {
+        sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "DataMigrations" WHERE "name" = $1"#)
+            .bind(SWEPT_MARKER_NAME)
+            .fetch_one(pool)
+    };
+    sqlx::query(r#"DELETE FROM "DataMigrations" WHERE "name" = $1"#)
+        .bind(SWEPT_MARKER_NAME)
+        .execute(pool)
+        .await?;
+
+    sqlx::query(r#"ALTER TABLE "TelemetryException" RENAME COLUMN "stackTrace" TO "away""#)
+        .execute(pool)
+        .await?;
+    runner
+        .run_domain_migration(MERGE_BACK_SPLITS_MIGRATION_NAME)
+        .await?;
+    assert_eq!(times_said_to_be_done().await?, 0);
+
+    sqlx::query(r#"ALTER TABLE "TelemetryException" RENAME COLUMN "away" TO "stackTrace""#)
+        .execute(pool)
+        .await?;
+    runner
+        .run_domain_migration(MERGE_BACK_SPLITS_MIGRATION_NAME)
+        .await?;
+    assert_eq!(times_said_to_be_done().await?, 1);
     Ok(())
 }
 
