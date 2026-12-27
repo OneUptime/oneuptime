@@ -22,6 +22,7 @@ pub mod cron;
 pub mod driver;
 pub mod execution;
 pub mod external_calendars;
+pub mod instance_check_in;
 pub mod job_failures;
 mod job_metrics;
 mod job_wakeups;

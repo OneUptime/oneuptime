@@ -652,6 +652,13 @@ impl EnvSource {
         self.parse_exact_choice("HTTP_PROTOCOL", &["http", "https"], &mut Vec::new())
     }
 
+    /// This server's address (`HTTP_PROTOCOL` and `HOST`), without a slash at its end.
+    pub fn server_address(&self) -> String {
+        let host = self.get_non_empty("HOST");
+        let host = host.as_deref().unwrap_or("localhost");
+        format!("{}://{}", self.http_protocol(), host.trim_end_matches('/'))
+    }
+
     /// Whether this server orders the certificates of custom domains itself
     /// (`issuesFreeCustomDomainCertificates`). Where it does not, they are up to the
     /// installation's own proxy.
@@ -1369,11 +1376,13 @@ mod tests {
             (Some("HTTPS"), "http", true),
             (Some("https://"), "http", true),
         ] {
-            let mut env = EnvSource::from_pairs([("HOST", "oneuptime.example.com")]);
+            let mut env = EnvSource::from_pairs([("HOST", "oneuptime.example.com/")]);
             if let Some(setting) = setting {
                 env.set("HTTP_PROTOCOL", setting);
             }
             assert_eq!(env.http_protocol(), protocol, "{setting:?}");
+            let address = format!("{protocol}://oneuptime.example.com");
+            assert_eq!(env.server_address(), address, "{setting:?}");
             let config = AppConfig::from_env(&env, None, None)?;
             assert_eq!(config.http_protocol, protocol, "{setting:?}");
             let said = config
@@ -1382,6 +1391,7 @@ mod tests {
                 .any(|said| said.key == "HTTP_PROTOCOL");
             assert_eq!(said, is_said, "{setting:?}");
         }
+        assert_eq!(EnvSource::new().server_address(), "http://localhost");
         Ok(())
     }
 

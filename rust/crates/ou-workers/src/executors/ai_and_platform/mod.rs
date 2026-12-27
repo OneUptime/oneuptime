@@ -17,6 +17,7 @@ mod runbooks;
 #[cfg(test)]
 mod tests;
 
+use crate::instance_check_in::InstanceCheckIn;
 use presented_keys::*;
 use runbooks::*;
 
@@ -252,9 +253,10 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "InstanceUpdate:CheckForNewVersion" => {
                 crate::update_check::check_for_updates(&self.deps, &ctx.deadline).await?
             }
-            "InstanceCheckIn:CheckIn" => {
-                platform_jobs::instance_check_in(&self.deps, &ctx.deadline).await?
-            }
+            "InstanceCheckIn:CheckIn" => match InstanceCheckIn::of(&self.deps.env) {
+                Some(server) => u64::from(server.check_in().await),
+                None => 0,
+            },
             "ServerSending:CheckServerCredentials" => {
                 platform_jobs::check_server_sending_credentials(&self.deps, &ctx.deadline).await?
             }
