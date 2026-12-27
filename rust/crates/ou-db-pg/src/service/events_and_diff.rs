@@ -540,11 +540,16 @@ fn is_single_relation(relation: &PgRelationDescriptor) -> bool {
 /// Node's `fillIdColumnsFromRelations`, and TypeORM's write of what it leaves: a record a write
 /// names only by its relation - `statusPage: {"_id": ...}`, as the dashboard's forms send it, or
 /// the relation's id itself (`RelationIdUtil.read`) - is that id in the column the relation joins
-/// on, which TypeORM stores. A column the write sets already, a clear included, is left as it is.
-/// On an update, a relation cleared (`null`) clears its column, as TypeORM's UPDATE does; a create
-/// leaves a column it names nothing in unset. Done before the write's permissions are checked, so
-/// the column's create or update list, the tenant's pin, and every check and hook after them read
-/// the reference the row will hold.
+/// on, which TypeORM stores. On an update, a relation cleared (`null`) clears its column, as
+/// TypeORM's UPDATE does; a create leaves a column it names nothing in unset. Done before the
+/// write's permissions are checked, so the column's create or update list, the tenant's pin, and
+/// every check and hook after them read the reference the row will hold.
+///
+/// The two names are one column, so a write made in a project that names one record in the column
+/// and another by the relation, or a record and a clear, is refused before anything reads it
+/// (Node's `assertRelationNamesAgree`): a check that reads one name would weigh another record
+/// than the row gets. In OneUptime's own write a column that is set stays as it is. The tenant's
+/// relation is held to the request's project instead (`enforce_tenant_relation_matches_scalar`).
 ///
 /// A relation over a column only OneUptime writes (`createdByUser`) fills nothing, but on a write
 /// OneUptime makes itself, or a master admin's of a column that does not say who did something,
@@ -558,51 +563,53 @@ pub(super) fn fill_id_columns_from_relations(
     props: &InteractionProps,
     request: DatabaseRequestType,
     fields_left_out: &mut Vec<String>,
-) {
+) -> Result<(), DbError> {
     let writes_server_owned =
         |column: &str| props.is_root || (props.is_master_admin && !is_decided_by_server(column));
-    // Each single relation the write names: its name, the column it joins on, what was sent.
+    // Each single relation the write names, and the column it joins on.
     let named: Vec<_> = table
         .relations()
         .iter()
         .filter(|relation| is_single_relation(relation))
+        .filter(|relation| data.contains_key(relation.property_name))
         .filter_map(|relation| {
             let id_column = relation
                 .join_column
-                .filter(|name| *name != relation.property_name);
-            let (id_column, sent) = (id_column?, data.get(relation.property_name)?);
-            Some((
-                relation.property_name,
-                id_column,
-                find_column(table, id_column)?,
-                sent.clone(),
-            ))
+                .filter(|name| *name != relation.property_name)?;
+            Some((relation, find_column(table, id_column)?))
         })
         .collect();
-    for (relation, id_column, column, sent) in named {
+    for (relation, column) in named {
+        let (name, id_column) = (relation.property_name, column.name);
         let server_owned = match request {
             DatabaseRequestType::Create => is_server_owned_on_create(column),
             _ => is_server_owned_on_update(table, column),
         };
         if server_owned && !writes_server_owned(id_column) {
             if request == DatabaseRequestType::Create {
-                data.remove(relation);
-                if !fields_left_out.iter().any(|left_out| left_out == relation) {
-                    fields_left_out.push(relation.to_string());
+                data.remove(name);
+                if !fields_left_out.iter().any(|left_out| left_out == name) {
+                    fields_left_out.push(name.to_string());
                 }
             }
             continue;
         }
         if data.contains_key(id_column) {
+            if !props.is_oneuptimes_own_write() && table.tenant_column != Some(id_column) {
+                let title = relation.title.unwrap_or(name);
+                relation_id::read_consistent(data, &[id_column, name], title)?;
+            }
             continue;
         }
-        let id = match relation_id::read(&sent) {
+        let sent = data.get(name).unwrap_or(&Value::Null);
+        let id = match relation_id::read(sent) {
             Some(id) => Value::String(id),
             None if sent.is_null() && request == DatabaseRequestType::Update => Value::Null,
             None => continue,
         };
         data.insert(id_column.to_string(), id);
     }
+    Ok(())
 }
 
 pub(super) enum RowSnapshotState {
@@ -1181,7 +1188,8 @@ mod tests {
             &user_props,
             DatabaseRequestType::Create,
             &mut left_out,
-        );
+        )
+        .map_err(|e| e.to_string())?;
         assert!(left_out.contains(&"createdByUser".to_string()));
         assert_eq!(create_data.get("currentMonitorStatusId"), Some(&json!(P2)));
 
@@ -1192,7 +1200,8 @@ mod tests {
             &user_props,
             DatabaseRequestType::Update,
             &mut left_out,
-        );
+        )
+        .map_err(|e| e.to_string())?;
         assert_eq!(
             update_data.get("currentMonitorStatusId"),
             Some(&Value::Null)

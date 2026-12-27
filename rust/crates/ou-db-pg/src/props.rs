@@ -612,6 +612,14 @@ impl InteractionProps {
             .map(|_| self.user_team_ids.as_slice())
     }
 
+    /// Whether OneUptime makes the write itself: root, in no project - a job, or a service that
+    /// acts for someone it names in code. Root with a project on it, an engine that writes the
+    /// project's records, is held to what holds a request made there (Node's
+    /// `isWriteOneUptimeMakesItself`).
+    pub(crate) fn is_oneuptimes_own_write(&self) -> bool {
+        self.is_root && self.tenant_id.as_deref().is_none_or(str::is_empty)
+    }
+
     /// Returns the normalized (lowercase) tenant ID if present.
     pub fn normalized_tenant_id(&self) -> Option<String> {
         self.tenant_id

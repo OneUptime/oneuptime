@@ -2952,8 +2952,8 @@ fn a_relation_fills_the_column_it_joins_on_as_typeorm_writes_it(
 
     let fill = |data: &mut Map<String, Value>, props: &InteractionProps, request| {
         let mut left_out = Vec::new();
-        fill_id_columns_from_relations(products, data, props, request, &mut left_out);
-        left_out
+        fill_id_columns_from_relations(products, data, props, request, &mut left_out)
+            .map(|()| left_out)
     };
 
     // A record, an id as the wire writes one, an id alone: the column holds the id.
@@ -2962,25 +2962,33 @@ fn a_relation_fills_the_column_it_joins_on_as_typeorm_writes_it(
         "ownerUser": U1,
         "project": { "id": P1 },
     }));
-    assert!(fill(&mut data, &person, create).is_empty());
+    assert!(fill(&mut data, &person, create)?.is_empty());
     assert_eq!(data.get("ownerTeamId"), Some(&json!(P2)));
     assert_eq!(data.get("ownerUserId"), Some(&json!(U1)));
     assert_eq!(data.get("projectId"), Some(&json!(P1)));
 
-    // A column the write sets itself, a clear included, is left as it is.
-    let sent = written(json!({ "ownerTeamId": null, "ownerTeam": { "_id": P2 } }));
-    let mut data = sent.clone();
-    fill(&mut data, &person, update);
-    assert_eq!(data, sent);
+    // A column the write sets itself is left as it is: by a person, where both names are of the
+    // same record, and by OneUptime, a clear included.
+    let same = json!({ "ownerTeamId": P2.to_uppercase(), "ownerTeam": { "_id": P2 } });
+    let cleared = json!({ "ownerTeamId": null, "ownerTeam": { "_id": P2 } });
+    for (sent, props) in [
+        (same, person.clone()),
+        (cleared.clone(), InteractionProps::root()),
+    ] {
+        let mut data = written(sent.clone());
+        fill(&mut data, &props, update)?;
+        assert_eq!(data, written(sent));
+    }
+    assert!(fill(&mut written(cleared), &person, update).is_err());
 
     // A relation cleared clears its column on an update; on a create it leaves the column
     // unset, as does a relation that names no record on either.
     let mut data = written(json!({ "ownerUser": null, "ownerTeam": {} }));
-    fill(&mut data, &person, update);
+    fill(&mut data, &person, update)?;
     assert_eq!(data.get("ownerUserId"), Some(&Value::Null));
     assert!(!data.contains_key("ownerTeamId"));
     let mut data = written(json!({ "ownerUser": null }));
-    fill(&mut data, &person, create);
+    fill(&mut data, &person, create)?;
     assert!(!data.contains_key("ownerUserId"));
 
     // A column only OneUptime writes: a person's create takes the relation out and names
@@ -2988,19 +2996,19 @@ fn a_relation_fills_the_column_it_joins_on_as_typeorm_writes_it(
     let creator = || written(json!({ "createdByUser": { "_id": U1 } }));
     let mut data = creator();
     assert_eq!(
-        fill(&mut data, &person, create),
+        fill(&mut data, &person, create)?,
         vec!["createdByUser".to_string()]
     );
     assert!(data.is_empty());
     let mut data = creator();
     let mut left_out = vec!["createdByUser".to_string(), "ownerUser".to_string()];
-    fill_id_columns_from_relations(products, &mut data, &person, create, &mut left_out);
+    fill_id_columns_from_relations(products, &mut data, &person, create, &mut left_out)?;
     assert_eq!(left_out, ["createdByUser", "ownerUser"]);
     let mut data = creator();
-    assert!(fill(&mut data, &person, update).is_empty());
+    assert!(fill(&mut data, &person, update)?.is_empty());
     assert_eq!(data, creator());
     let mut data = creator();
-    fill(&mut data, &InteractionProps::root(), create);
+    fill(&mut data, &InteractionProps::root(), create)?;
     assert_eq!(data.get("createdByUserId"), Some(&json!(U1)));
     Ok(())
 }

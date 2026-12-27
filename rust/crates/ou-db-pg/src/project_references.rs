@@ -688,8 +688,7 @@ impl ReferenceCheck {
     /// Node's `isCheckedWrite`: every write, unless the service leaves OneUptime's own writes,
     /// made as root in no project, unchecked.
     fn checks(&self, props: &InteractionProps) -> bool {
-        let in_no_project = props.tenant_id.as_deref().is_none_or(str::is_empty);
-        self.table.checks_server_writes || !(props.is_root && in_no_project)
+        self.table.checks_server_writes || !props.is_oneuptimes_own_write()
     }
 
     /// The columns the check leaves to the table's hooks on `write`: those they say they check,

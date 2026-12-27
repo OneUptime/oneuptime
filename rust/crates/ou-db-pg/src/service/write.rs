@@ -317,7 +317,7 @@ impl PgService {
             &update_by.props,
             DatabaseRequestType::Update,
             &mut Vec::new(),
-        );
+        )?;
         // Lists changed by their entries are whole for every check and hook from here on; only
         // the row's write is by entry.
         let entry_writes = match update_by.list_changes.take() {
