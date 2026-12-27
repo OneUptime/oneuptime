@@ -591,7 +591,7 @@ impl ModelHooks for PageRuleHooks {
                 )
                 .await?;
             for rule in &rules {
-                self.check(&after(rule, &update_by, labels))?;
+                self.check(&after(rule, &update_by))?;
             }
         }
         Ok(OnUpdate::new(update_by))

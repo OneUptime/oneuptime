@@ -39,15 +39,6 @@ struct UpdatedMaintenanceSnapshot {
     owed: Arc<OwedLines>,
 }
 
-/// The columns an update writes, whole or entry by entry (`addToList`).
-fn columns_written(update_by: &UpdateBy) -> PgRow {
-    let mut written = update_by.data.clone();
-    for list in update_by.list_changes.iter().flat_map(|lists| lists.keys()) {
-        written.entry(list.clone()).or_insert(Value::Null);
-    }
-    written
-}
-
 /// What to read of an event, before an update and after it, of what its reminders follow: its
 /// labels, which its reminder rule is matched on, its switch and its start.
 fn select_for_reminders(written: &PgRow) -> Map<String, Value> {
@@ -290,19 +281,16 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             .await?;
         lifecycle::resolve_maintenance_subscriber_reminder_on_update(ctx, &mut update_by).await?;
 
-        let written = columns_written(&update_by);
-        let mut select = select_for_reminders(&written);
+        let kind = WorkspaceEventType::ScheduledMaintenance;
+        let mut select = select_for_reminders(&update_by.data);
         select.extend(columns(&["_id", "projectId"]));
-        select.extend(
-            select_to_tell(WorkspaceEventType::ScheduledMaintenance, &written).unwrap_or_default(),
-        );
+        select.extend(select_to_tell(kind, &update_by.data).unwrap_or_default());
         let rows = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
-        let kind = WorkspaceEventType::ScheduledMaintenance;
-        let owed =
-            OwedLines::of_edits(kind, &written, &rows, &update_by.props).queue_with(&mut update_by);
+        let owed = OwedLines::of_edits(kind, &update_by.data, &rows, &update_by.props)
+            .queue_with(&mut update_by);
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(UpdatedMaintenanceSnapshot { rows, owed }),
@@ -329,7 +317,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
             }
             return Ok(());
         };
-        let written = columns_written(&on_update.update_by);
+        let written = &on_update.update_by.data;
         let updated_set: HashSet<String> = updated_ids
             .iter()
             .map(|id| id.to_string().to_ascii_lowercase())
@@ -365,10 +353,10 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 id.as_str(),
             );
             snapshot.owed.tell(ctx.service, &self.feeds, &id).await;
-            topic_follows_edit(&self.feeds, &record, &written).await;
+            topic_follows_edit(&self.feeds, &record, written).await;
             if let (Ok(project), Ok(event)) = (Uuid::parse_str(&project_id), Uuid::parse_str(&id)) {
                 let event = (project, event);
-                if let Err(err) = self.reminders_follow(ctx, &written, &row, event).await {
+                if let Err(err) = self.reminders_follow(ctx, written, &row, event).await {
                     error!(event_id = id, project_id, error = %err, "Reminder schedule refresh failed on ScheduledMaintenance update");
                 }
             }

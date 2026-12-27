@@ -298,7 +298,6 @@ pub(super) async fn check_slo_rule_routing(
     project: Option<&str>,
     subject: &str,
     data: &PgRow,
-    added: &(dyn Fn(&str) -> Vec<String> + Sync),
     stored: Option<&HashMap<&'static str, HashSet<String>>>,
 ) -> Result<(), DbError> {
     let Some(project) = project else {
@@ -311,7 +310,7 @@ pub(super) async fn check_slo_rule_routing(
             "alertLabels" | "incidentLabels" => "Label",
             _ => "OnCallDutyPolicy",
         };
-        let ids = list_ids(data, column, &added(column));
+        let ids = list_ids(data, column);
         let stored = stored.and_then(|stored| stored.get(column));
         references.extend(
             introduced_ids(&ids, stored)
@@ -325,7 +324,7 @@ pub(super) async fn check_slo_rule_routing(
     }
     let mut users = Vec::new();
     for column in SLO_OWNER_USER_LISTS {
-        let ids = list_ids(data, column, &added(column));
+        let ids = list_ids(data, column);
         let stored = stored.and_then(|stored| stored.get(column));
         users.extend(introduced_ids(&ids, stored));
     }
@@ -398,8 +397,7 @@ pub(super) async fn check_slo_rule_create(
     check_slos(ctx.service, project.as_deref(), subject, &slo_values(data)).await?;
     let severities = slo_rule_severities(data)?;
     check_slo_rule_severities(ctx.service, project.as_deref(), subject, &severities).await?;
-    let none = |_: &str| Vec::new();
-    check_slo_rule_routing(ctx.service, project.as_deref(), subject, data, &none, None).await
+    check_slo_rule_routing(ctx.service, project.as_deref(), subject, data, None).await
 }
 
 pub(super) async fn check_slo_rule_update(
@@ -428,14 +426,12 @@ pub(super) async fn check_slo_rule_update(
                 .data
                 .get(*column)
                 .is_some_and(|value| !value.is_null())
-                || !added_to(update_by, column).is_empty()
         })
         .collect();
     if columns.is_empty() {
         return Ok(());
     }
     let rows = rows_of_update(ctx, update_by, &[], &columns).await?;
-    let added = |column: &str| added_to(update_by, column);
     for project in projects_of(&rows, &update_by.props) {
         let mut stored: HashMap<&'static str, HashSet<String>> = HashMap::new();
         for column in &columns {
@@ -456,7 +452,6 @@ pub(super) async fn check_slo_rule_update(
             Some(&project),
             subject,
             &update_by.data,
-            &added,
             Some(&stored),
         )
         .await?;

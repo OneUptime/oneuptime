@@ -3,7 +3,7 @@
 
 use super::slos::{slos_with_rules, SloMonitors};
 use super::status_pages::{MONITORS, MONITOR_GROUPS};
-use super::{after, bad, id_of, ids_of, select, writes_any};
+use super::{bad, id_of, ids_of, select, writes_any};
 use crate::feed::columns;
 use async_trait::async_trait;
 use ou_db_pg::{
@@ -290,14 +290,12 @@ impl SloHooks {
     ) -> Result<(), DbError> {
         let ids: Vec<String> = slos.iter().filter_map(|slo| id_of(slo, "_id")).collect();
         let ruled = slos_with_rules(service, &ids, true).await?;
+        let next: BTreeSet<String> = ids_of(update_by.data.get("monitors")).into_iter().collect();
         for slo in slos {
             if !id_of(slo, "_id").is_some_and(|id| ruled.contains(&id)) {
                 continue;
             }
             let has: BTreeSet<String> = ids_of(slo.get("monitors")).into_iter().collect();
-            let next: BTreeSet<String> = ids_of(after(slo, update_by, "monitors").get("monitors"))
-                .into_iter()
-                .collect();
             if !next.is_subset(&has) {
                 return Err(bad("This SLO's monitors are managed by its monitor rules. Disable the rules to add monitors by hand."));
             }
@@ -326,11 +324,11 @@ impl SloHooks {
         let labels_of = |slo: &PgRow| -> BTreeSet<String> {
             ids_of(slo.get("monitorLabels")).into_iter().collect()
         };
+        let written = labels_of(&update_by.data);
         for slo in slos {
             let (Some(id), Some(project)) = (id_of(slo, "_id"), id_of(slo, "projectId")) else {
                 continue;
             };
-            let written = labels_of(&after(slo, update_by, "monitorLabels"));
             let is_changed = written != labels_of(slo);
             if ruled.contains(&id) {
                 if is_changed {

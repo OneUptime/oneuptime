@@ -71,16 +71,8 @@ fn unread(error: DomainError) -> DbError {
 fn edit_of(update_by: &UpdateBy) -> MonitorEdit {
     let data = &update_by.data;
     MonitorEdit {
-        monitors: data.contains_key("monitors")
-            || update_by
-                .list_changes
-                .as_ref()
-                .is_some_and(|lists| lists.contains_key("monitors")),
-        network_sites: data.contains_key("networkSites")
-            || update_by
-                .list_changes
-                .as_ref()
-                .is_some_and(|lists| lists.contains_key("networkSites")),
+        monitors: data.contains_key("monitors"),
+        network_sites: data.contains_key("networkSites"),
         status: is_present(data, &MONITOR_STATUS_KEYS),
         pause: data.contains_key("pauseMonitoring"),
     }

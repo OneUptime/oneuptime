@@ -231,10 +231,11 @@ const COLUMNS_A_RESULT_DEPENDS_ON: [&str; 13] = [
 /// Whether an SLO's result may be another one after `update_by`, or is measured again after it:
 /// the numbers of an archived or disabled SLO stood still.
 fn asks_for_a_measurement(update_by: &UpdateBy) -> bool {
-    let (data, lists) = (&update_by.data, update_by.list_changes.as_ref());
-    COLUMNS_A_RESULT_DEPENDS_ON.iter().any(|column| {
-        data.contains_key(*column) || lists.is_some_and(|lists| lists.contains_key(*column))
-    }) || writes_boolean(data, "isArchived", false)
+    let data = &update_by.data;
+    COLUMNS_A_RESULT_DEPENDS_ON
+        .iter()
+        .any(|column| data.contains_key(*column))
+        || writes_boolean(data, "isArchived", false)
         || writes_boolean(data, "isEnabled", true)
 }
 

@@ -153,33 +153,17 @@ fn has_conditions(rule: &PgRow) -> bool {
         .is_some_and(|criteria| !criteria.is_null())
 }
 
-/// Whether `update_by` writes one of `columns`, or adds to or takes from the list one names.
+/// Whether `update_by` writes one of `columns`.
 fn writes_any(update_by: &UpdateBy, columns: &[&str]) -> bool {
-    columns.iter().any(|column| {
-        update_by.data.contains_key(*column)
-            || update_by
-                .list_changes
-                .as_ref()
-                .is_some_and(|changes| changes.contains_key(*column))
-    })
+    columns
+        .iter()
+        .any(|column| update_by.data.contains_key(*column))
 }
 
-/// `row` as `update_by` leaves it, with the list `list` as its changes make it.
-fn after(row: &PgRow, update_by: &UpdateBy, list: &str) -> PgRow {
+/// `row` as `update_by` leaves it.
+fn after(row: &PgRow, update_by: &UpdateBy) -> PgRow {
     let mut after = row.clone();
     after.extend(update_by.data.clone());
-    let change = update_by
-        .list_changes
-        .as_ref()
-        .and_then(|changes| changes.get(list));
-    if let Some(change) = change {
-        let mut ids = ids_of(after.get(list));
-        ids.extend(change.add.iter().map(ToString::to_string));
-        ids.retain(|id| !change.remove.iter().any(|gone| gone.to_string() == *id));
-        ids.sort();
-        ids.dedup();
-        after.insert(list.to_string(), records_of(ids));
-    }
     after
 }
 

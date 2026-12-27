@@ -16,7 +16,6 @@ use ou_db_pg::{
     PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
-use uuid::Uuid;
 
 /// A rule that checks what another of its team checks (`DUPLICATE_COMPLIANCE_RULE_MESSAGE`).
 pub const DUPLICATE_RULE: &str = "This team already has a compliance rule that checks exactly the same thing. Edit that rule instead of adding another.";
@@ -416,27 +415,9 @@ async fn refuse_identical(
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TeamComplianceSettingHooks;
 
-/// The severities of `kind` a row has once `update_by` is written: the list it sends, or the
-/// row's own, with what it adds to and takes from it.
-fn severities_after(update_by: &UpdateBy, rule: &PgRow, kind: Severities) -> Vec<String> {
-    let column = kind.column();
-    let mut ids = severity_ids(update_by.data.get(column).or_else(|| rule.get(column)));
-    if let Some(change) = update_by
-        .list_changes
-        .as_ref()
-        .and_then(|changes| changes.get(column))
-    {
-        ids.extend(change.add.iter().map(Uuid::to_string));
-        ids.retain(|id| !change.remove.iter().any(|gone| gone.to_string() == *id));
-        ids.sort();
-        ids.dedup();
-    }
-    ids
-}
-
 /// Whether an update changes what its rules check.
-fn changes_scope(update_by: &UpdateBy) -> bool {
-    let sends = [
+fn changes_scope(data: &PgRow) -> bool {
+    [
         "ruleType",
         "notificationChannels",
         "notificationChannel",
@@ -444,13 +425,7 @@ fn changes_scope(update_by: &UpdateBy) -> bool {
         "alertSeverities",
     ]
     .iter()
-    .any(|column| update_by.data.contains_key(*column));
-    let edits_a_list = update_by.list_changes.as_ref().is_some_and(|changes| {
-        Severities::ALL
-            .iter()
-            .any(|kind| changes.contains_key(kind.column()))
-    });
-    sends || edits_a_list
+    .any(|column| data.contains_key(*column))
 }
 
 #[async_trait]
@@ -484,7 +459,7 @@ impl ModelHooks for TeamComplianceSettingHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if !changes_scope(&update_by) {
+        if !changes_scope(&update_by.data) {
             if update_by.data.get("enabled") == Some(&Value::Bool(true)) {
                 let rules = ctx
                     .service
@@ -534,7 +509,8 @@ impl ModelHooks for TeamComplianceSettingHooks {
             };
             let severities = rule_type
                 .severities
-                .map(|kind| severities_after(&update_by, rule, kind))
+                .map(Severities::column)
+                .map(|column| severity_ids(update_by.data.get(column).or_else(|| rule.get(column))))
                 .unwrap_or_default();
             let scope = Scope::new(rule_type, channels, severities);
             refuse_identical(
@@ -628,7 +604,7 @@ mod tests {
         assert_eq!(clear_mark(&mut clean, &[row(json!({}))]), Ok(()));
         assert!(!clean.contains_key("options"));
 
-        // Exercise remaining Severities, RuleType, single notificationChannel, bad severities, and severities_after list_changes.
+        // Exercise remaining Severities, RuleType, single notificationChannel, and bad severities.
         assert_eq!(Severities::Incident.noun(), "incident");
         assert_eq!(Severities::Alert.noun(), "alert");
         assert!(sent_rule_type(None).is_err());
@@ -641,26 +617,6 @@ mod tests {
             normalise_severities(&mut row(json!({ "incidentSeverities": "not-list" }))).is_err()
         );
         assert!(normalise_severities(&mut row(json!({ "incidentSeverities": [7] }))).is_err());
-
-        let add_id = Uuid::new_v4();
-        let rem_id = Uuid::new_v4();
-        let mut list_changes = std::collections::BTreeMap::new();
-        list_changes.insert(
-            "incidentSeverities".to_string(),
-            ou_db_pg::ListChange {
-                add: vec![add_id],
-                remove: vec![rem_id],
-            },
-        );
-        let mut upd = UpdateBy::new(Map::new(), Map::new(), InteractionProps::root());
-        upd.list_changes = Some(list_changes);
-        assert!(changes_scope(&upd));
-        let after = severities_after(
-            &upd,
-            &row(json!({ "incidentSeverities": [rem_id.to_string()] })),
-            Severities::Incident,
-        );
-        assert_eq!(after, vec![add_id.to_string()]);
     }
 
     #[test]

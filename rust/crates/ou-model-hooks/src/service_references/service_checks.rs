@@ -55,7 +55,6 @@ pub(super) async fn check_sso_teams(
     service: &PgService,
     project: Option<&str>,
     value: Option<&Value>,
-    added: &[String],
 ) -> Result<(), DbError> {
     let entries: Vec<&Value> = match value {
         Some(Value::Array(entries)) => entries.iter().collect(),
@@ -69,7 +68,6 @@ pub(super) async fn check_sso_teams(
             .ok_or_else(|| DbError::BadData(SSO_TEAMS_NOT_REFERENCES_MESSAGE.to_string()))?;
         ids.push(id.to_lowercase());
     }
-    ids.extend(added.iter().map(|id| id.to_lowercase()));
     ids.sort_unstable();
     ids.dedup();
     if ids.is_empty() {
@@ -97,14 +95,13 @@ pub(super) async fn check_compliance_severities(
     service: &PgService,
     project: &str,
     data: &PgRow,
-    added: &(dyn Fn(&str) -> Vec<String> + Sync),
 ) -> Result<(), DbError> {
     let kinds = [
         ("incidentSeverities", "IncidentSeverity", "incident"),
         ("alertSeverities", "AlertSeverity", "alert"),
     ];
     for (list, target, kind) in kinds {
-        let mut ids = list_ids(data, list, &added(list));
+        let mut ids = list_ids(data, list);
         ids.sort_unstable();
         ids.dedup();
         if ids.is_empty() {
@@ -556,13 +553,11 @@ pub(crate) async fn check_create(
             .await
         }
         "TeamComplianceSetting" => match project {
-            Some(project) => {
-                check_compliance_severities(service, &project, data, &|_| Vec::new()).await
-            }
+            Some(project) => check_compliance_severities(service, &project, data).await,
             None => Ok(()),
         },
         "ProjectOIDC" | "ProjectSSO" => {
-            check_sso_teams(service, project.as_deref(), data.get("teams"), &[]).await
+            check_sso_teams(service, project.as_deref(), data.get("teams")).await
         }
         "PacketCapture" => check_packet_capture(ctx, data, project.as_deref()).await,
         "MonitorProbe" | "NetworkDevice" | "NetworkSite" => {
@@ -846,29 +841,25 @@ pub(crate) async fn check_update(
         "TeamComplianceSetting" => {
             let names = ["incidentSeverities", "alertSeverities"]
                 .iter()
-                .any(|list| {
-                    !list_ids(&update_by.data, list, &added_to(update_by, list)).is_empty()
-                });
+                .any(|list| !list_ids(&update_by.data, list).is_empty());
             if !names {
                 return Ok(());
             }
             let rows = rows_of_update(ctx, update_by, &[], &[]).await?;
-            let added = |list: &str| added_to(update_by, list);
             for project in distinct_projects(&rows) {
-                check_compliance_severities(service, &project, &update_by.data, &added).await?;
+                check_compliance_severities(service, &project, &update_by.data).await?;
             }
             Ok(())
         }
         "ProjectOIDC" | "ProjectSSO" => {
-            let added = added_to(update_by, "teams");
             let teams = update_by.data.get("teams").cloned();
-            if teams.as_ref().is_none_or(Value::is_null) && added.is_empty() {
+            if teams.as_ref().is_none_or(Value::is_null) {
                 return Ok(());
             }
             let rows = rows_of_update(ctx, update_by, &[], &[]).await?;
             for row in &rows {
                 let project = row_text(row, "projectId");
-                check_sso_teams(service, project, teams.as_ref(), &added).await?;
+                check_sso_teams(service, project, teams.as_ref()).await?;
             }
             Ok(())
         }
