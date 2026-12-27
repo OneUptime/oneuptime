@@ -32,9 +32,9 @@ C'est activé pour chaque serveur, nouveau ou mis à niveau. Un serveur mis à n
 
 ## Quand il se remplit
 
-OneUptime prévoit quand chaque disque ClickHouse sera plein à partir de ce que ClickHouse sait déjà : ce que prend sur le disque une journée de télémétrie, sur les sept derniers jours complets, et combien de temps une journée reste avant que sa rétention ne la supprime. Un disque qui se remplit encore jusqu'au volume que garde sa rétention n'est donc pas annoncé comme plein : une télémétrie conservée 15 jours cesse de faire grossir le disque dès que son premier jour est supprimé.
+OneUptime prévoit quand chaque disque ClickHouse sera plein à partir de ce que ClickHouse sait déjà : ce que prend sur le disque une journée de télémétrie, sur les sept derniers jours complets, et combien de temps une journée reste avant que sa rétention ne la supprime. Un disque qui se remplit encore jusqu'au volume que garde sa rétention n'est donc pas annoncé comme plein : une télémétrie conservée 15 jours cesse de faire grossir le disque dès que son premier jour est supprimé. La prévision ne couvre que la télémétrie. Ce qui grossit d'autre sur le disque, comme PostgreSQL, les images et les sauvegardes avec Docker Compose, compte dans son taux de remplissage, et donc dans les e-mails à 80 % et à 90 %.
 
-- **Santé OneUptime > Capacité** et **Santé OneUptime > ClickHouse** montrent les 30 derniers jours de chaque disque, et indiquent quand il sera plein, comme « À 40 GB par jour, il sera plein dans environ 5 jours », ou à quel niveau sa rétention le maintient, comme « Avec sa rétention, il se stabilise à environ 480 GB sur 500 GB ».
+- **Santé OneUptime > Capacité** et **Santé OneUptime > ClickHouse** montrent les 30 derniers jours de chaque disque, et indiquent quand il sera plein, comme « À 40 GB par jour, il sera plein dans environ 5 jours », ou à quel niveau sa télémétrie cesse de grossir, comme « La télémétrie cesse de grossir une fois sa rétention atteinte. Le disque contient alors environ 480 GB sur 500 GB, si rien d'autre n'y grossit ».
 - **Santé OneUptime > Capacité**, sous **Plan de capacité**, indique si le disque a la place pour une fois et demie le niveau auquel ses données se stabilisent, et la taille qui le permet : avec le `helm upgrade` qui la définit sur Kubernetes, ou comme la taille à laquelle agrandir le disque du serveur sur Docker Compose.
 - Un disque dont on prévoit qu'il sera plein d'ici 14 jours est proche de sa limite, quel que soit son remplissage : chaque administrateur principal reçoit l'e-mail, qui indique quand il sera plein, et Santé OneUptime montre un constat **Disque ClickHouse** avec la date. D'ici 3 jours, ils reçoivent le second e-mail, marqué critique, et le constat est un point à corriger. La notification de panne par push et SMS part toujours à 90 % utilisés.
 - Un nouveau serveur indique qu'il n'y a pas encore assez d'historique : la prévision a besoin de trois jours de télémétrie sur le disque.
@@ -71,6 +71,8 @@ Sélectionnez **Modifier la politique de capacité**. Désactivez **Avertir en c
 L'élagage automatique est désactivé sauf si vous l'activez, sur la page ClickHouse.
 
 Quand il est activé, OneUptime supprime définitivement les partitions de télémétrie les plus anciennes dans tout le cluster dès qu'un disque atteint le seuil de déclenchement de l'élagage (90 % sauf modification), jusqu'à ce que chaque disque soit revenu à la cible d'élagage (80 % sauf modification). La télémétrie supprimée ne peut pas être récupérée, sauf si vous avez une sauvegarde.
+
+Chaque passage figure dans **Santé OneUptime > Journal de santé**, avec la part de télémétrie dans l'espace utilisé du disque le plus plein. Quand l'essentiel était autre chose, comme avec Docker Compose, où PostgreSQL, les images et les sauvegardes sont sur le même disque, l'élagage peut ne jamais atteindre sa cible : [mettez les données de OneUptime sur leur propre disque](/docs/installation/docker-compose#mettre-les-données-de-oneuptime-sur-leur-propre-disque), ou supprimez les images des versions précédentes avec `npm run cleanup`.
 
 ## Les définir depuis votre configuration
 

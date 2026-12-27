@@ -9,7 +9,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_admin::instance_capacity::{
     clickhouse_disk_critical_percent, clickhouse_disk_healthy_below_percent, is_critical,
     queue_wait_limit, CapacityCheck, CapacityForecast, CapacityResult, CapacitySetting,
-    CapacityState, CapacityValkey, Growth, PgBouncerReading, QueueJobsRunBy,
+    CapacityState, CapacityValkey, ForecastBasis, Growth, PgBouncerReading, QueueJobsRunBy,
     CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS, CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
     CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT, PGBOUNCER_WAIT_CRITICAL_MS, PGBOUNCER_WAIT_NEAR_LIMIT_MS,
     POSTGRES_CONNECTIONS_CRITICAL_PERCENT, POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT,
@@ -451,21 +451,21 @@ fn capacity_forecast_sentence(
         } else {
             "It is at its limit."
         })),
-        Growth::NotGrowing => {
-            if is_disk {
-                if let (Some(Some(settles)), Some(total)) = (forecast.settles_at, total_bytes) {
-                    if settles > 0.0 && settles < total {
-                        let settles_s = format_bytes(settles, lang, for_person);
-                        let total_s = format_bytes(total, lang, for_person);
-                        return Some(translator.translate_template(
-                            "At its retention, it settles at about {{settles}} of {{total}}.",
-                            &[("settles", &settles_s), ("total", &total_s)],
-                        ));
-                    }
+        // What ClickHouse's partitions tell is telemetry's growth, not the disk's (#13066).
+        Growth::NotGrowing if forecast.basis == Some(ForecastBasis::Partitions) => {
+            if let (Some(Some(settles)), Some(total)) = (forecast.settles_at, total_bytes) {
+                if settles > 0.0 && settles < total {
+                    let settles_s = format_bytes(settles, lang, for_person);
+                    let total_s = format_bytes(total, lang, for_person);
+                    return Some(translator.translate_template(
+                        "Telemetry stops growing at its retention. The disk then holds about {{settles}} of {{total}}, if nothing else on it grows.",
+                        &[("settles", &settles_s), ("total", &total_s)],
+                    ));
                 }
             }
-            Some(translator.translate_text("It is not growing."))
+            Some(translator.translate_text("Telemetry on this disk is not growing."))
         }
+        Growth::NotGrowing => Some(translator.translate_text("It is not growing.")),
         Growth::NotEnoughHistory => {
             Some(translator.translate_text(
                 "There is not enough history yet to say when it reaches its limit.",

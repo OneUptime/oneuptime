@@ -382,28 +382,74 @@ describe("when it runs out, in words", () => {
     expect(diskWords(forecastIn(1.5))).toContain("in about 1 day,");
   });
 
-  test("a disk full, settling where its retention holds it, not growing, or too new", () => {
+  test("a disk full, or too new to say", () => {
     expect(diskWords({ state: "full", perDay: null, basis: null })).toBe(
       "It is full.",
     );
     expect(
+      diskWords({ state: "not-enough-history", perDay: null, basis: null }),
+    ).toBe("There is not enough history yet to say when it reaches its limit.");
+  });
+
+  /*
+   * What ClickHouse's partitions tell is how telemetry grows. PostgreSQL,
+   * images and backups may be on the same disk, so the sentence says no more
+   * than that (#13066). The disk's own samples see all that is on it.
+   */
+  test.each([
+    {
+      of: "telemetry that settles",
+      basis: InstanceCapacityForecastBasis.Partitions,
+      settlesAt: 60 * GB,
+      words:
+        "Telemetry stops growing at its retention. The disk then holds about 60\u00A0GB of 100\u00A0GB, if nothing else on it grows.",
+    },
+    {
+      of: "telemetry that settles just under the disk's size",
+      basis: InstanceCapacityForecastBasis.Partitions,
+      settlesAt: 99 * GB,
+      words:
+        "Telemetry stops growing at its retention. The disk then holds about 99\u00A0GB of 100\u00A0GB, if nothing else on it grows.",
+    },
+    {
+      of: "telemetry that settles at no figure to name",
+      basis: InstanceCapacityForecastBasis.Partitions,
+      settlesAt: 0,
+      words: "Telemetry on this disk is not growing.",
+    },
+    {
+      of: "telemetry that settles at the disk's size",
+      basis: InstanceCapacityForecastBasis.Partitions,
+      settlesAt: 100 * GB,
+      words: "Telemetry on this disk is not growing.",
+    },
+    {
+      of: "telemetry whose end is not known",
+      basis: InstanceCapacityForecastBasis.Partitions,
+      settlesAt: null,
+      words: "Telemetry on this disk is not growing.",
+    },
+    {
+      of: "a disk by its own samples",
+      basis: InstanceCapacityForecastBasis.Samples,
+      settlesAt: null,
+      words: "It is not growing.",
+    },
+    {
+      of: "a disk whose server did not say what it went by",
+      basis: null,
+      settlesAt: null,
+      words: "It is not growing.",
+    },
+  ])("not growing: $of", ({ basis, settlesAt, words }) => {
+    expect(
       diskWords({
         state: "not-growing",
         perDay: null,
-        basis: InstanceCapacityForecastBasis.Partitions,
-        settlesAt: 60 * GB,
+        basis: basis,
+        ...(settlesAt === null ? {} : { settlesAt: settlesAt }),
       }),
-    ).toBe("At its retention, it settles at about 60\u00A0GB of 100\u00A0GB.");
-    expect(
-      diskWords({
-        state: "not-growing",
-        perDay: 0,
-        basis: InstanceCapacityForecastBasis.Samples,
-      }),
-    ).toBe("It is not growing.");
-    expect(
-      diskWords({ state: "not-enough-history", perDay: null, basis: null }),
-    ).toBe("There is not enough history yet to say when it reaches its limit.");
+    ).toBe(words);
   });
 
   test("another limit: at its growth of the last two weeks", () => {
