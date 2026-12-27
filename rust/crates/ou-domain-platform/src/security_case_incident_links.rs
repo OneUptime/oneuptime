@@ -425,7 +425,10 @@ pub async fn declare_incident_for_case(
             ("projectId".to_string(), json!(req.project_id)),
             (
                 "title".to_string(),
-                json!(format!("{case_number}: {case_title}")),
+                json!(format!("{case_number}: {case_title}")
+                    .chars()
+                    .take(500)
+                    .collect::<String>()),
             ),
             (
                 "incidentSeverityId".to_string(),

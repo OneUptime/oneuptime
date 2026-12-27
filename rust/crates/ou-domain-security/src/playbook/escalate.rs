@@ -287,7 +287,9 @@ impl StepContext<'_> {
                 "title".to_string(),
                 json!(format!("Security case {}: {}", values.number, values.title)
                     .trim()
-                    .to_string()),
+                    .chars()
+                    .take(500)
+                    .collect::<String>()),
             ),
             ("alertSeverityId".to_string(), json!(severity)),
             ("description".to_string(), json!(description.as_str())),
