@@ -7,7 +7,6 @@
 //! second time. The workers' side is `ou_workers::owed_notices`.
 
 use crate::props::DbError;
-use crate::reads_with_delete::ReadsWithDelete;
 use crate::service::PgRow;
 use crate::writes_with_record::WritesWithRecord;
 use async_trait::async_trait;
@@ -65,11 +64,6 @@ impl OwedNotice {
     pub fn unless_owed(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());
         self
-    }
-
-    /// The notice's name.
-    pub fn name(&self) -> &str {
-        &self.name
     }
 
     /// What its job is queued with.
@@ -136,21 +130,6 @@ impl WritesWithRecord for OwedNotice {
         _before: &PgRow,
         _after: &PgRow,
     ) -> Result<(), DbError> {
-        self.write_on(connection)
-            .await
-            .map_err(|error| DbError::Database(error.to_string()))
-    }
-}
-
-/// Owed with a delete ([`crate::DeleteBy::reads`]), which may turn out to delete nothing: whoever
-/// tells it looks.
-#[async_trait]
-impl ReadsWithDelete for OwedNotice {
-    async fn before(&self, _connection: &mut PgConnection) -> Result<(), DbError> {
-        Ok(())
-    }
-
-    async fn after(&self, connection: &mut PgConnection) -> Result<(), DbError> {
         self.write_on(connection)
             .await
             .map_err(|error| DbError::Database(error.to_string()))

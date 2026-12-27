@@ -583,6 +583,52 @@ mod tests {
         Ok(())
     }
 
+    /// A row that cannot be read at first is read again a moment later, so the workflows that
+    /// wait for its change start all the same.
+    #[tokio::test]
+    async fn a_row_that_cannot_be_read_at_first_is_told_a_moment_later() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(crate::testing::fresh_pool().await?);
+        let run = |sql: String| {
+            let pool = pool.clone();
+            async move {
+                let sql = sqlx::AssertSqlSafe(sql);
+                sqlx::raw_sql(sql).execute(&pool).await.map(|_| ())
+            }
+        };
+        let label = Uuid::new_v4();
+        run(format!(
+            r##"INSERT INTO "Project" (_id, version, name, slug)
+                VALUES ('{PROJECT}', 1, 'Acme', 'acme');
+                INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+                VALUES ('{label}', 1, '{PROJECT}', 'Blue', 'blue', '#0000ff');
+                ALTER TABLE "Label" RENAME COLUMN "color" TO "colour""##
+        ))
+        .await?;
+        let workflows = Arc::new(RecordingWorkflowEmitter::default());
+        let config = PgServiceConfig {
+            workflow_emitter: Some(workflows.clone()),
+            ..PgServiceConfig::default()
+        };
+        let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+        let service = PgService::new(executor, config);
+        let ids = [label];
+        let told = service.announce_update("Label", &ids, &["color"]);
+        let put_back = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            run(r#"ALTER TABLE "Label" RENAME COLUMN "colour" TO "color""#.to_owned()).await
+        };
+        let ((), put_back) = tokio::join!(told, put_back);
+        put_back?;
+        let events = workflows.events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].record_id, label.to_string());
+        assert_eq!(
+            Value::Object(events[0].data.clone()),
+            json!({ "color": "#0000ff" })
+        );
+        Ok(())
+    }
+
     /// Nothing changed, a row that is gone, a table that starts no workflows on update, and a
     /// table there is not: nobody is told.
     #[tokio::test]

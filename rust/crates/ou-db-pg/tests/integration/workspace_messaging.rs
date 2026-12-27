@@ -7,11 +7,12 @@
 use async_trait::async_trait;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, NewRecordPost, OnCallRunEnding, OnCallRunMessage, OnCallRunReader,
-    PlaybookApproval, SloChanges, WaitingPosts, WorkspaceAccount, WorkspaceChannelNameSource,
-    WorkspaceChannelToSkip, WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason,
-    WorkspaceMention, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany,
-    WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage,
-    WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    PlaybookApproval, PlaybookApprovalEmailEvidence, PlaybookApprovalRendered, SloChanges,
+    WaitingPosts, WorkspaceAccount, WorkspaceChannelNameSource, WorkspaceChannelToSkip,
+    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention,
+    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessagesOfMany,
+    WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -231,8 +232,35 @@ impl WorkspaceMessaging for Recording {
         2
     }
 
+    async fn render_playbook_approval(
+        &self,
+        approval: &PlaybookApproval,
+        languages: &[&str],
+    ) -> Option<PlaybookApprovalRendered> {
+        self.ask(format!(
+            "draw approval {} in {languages:?}",
+            approval.run_id
+        ));
+        Some(drawn_approval())
+    }
+
     async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str) {
         self.ask(format!("approvals {project_id} {run_id}"));
+    }
+}
+
+/// What the engine draws for a step that waits for an approval.
+fn drawn_approval() -> PlaybookApprovalRendered {
+    PlaybookApprovalRendered {
+        email: PlaybookApprovalEmailEvidence {
+            action: "Block two addresses".to_string(),
+            targets: vec!["192.0.2.1".to_string(), "192.0.2.2".to_string()],
+            left_alone: Vec::new(),
+            evidence: Vec::new(),
+            undo: "Lift the blocks".to_string(),
+            approval_url: "https://oneuptime.example.com/approve".to_string(),
+        },
+        direct_messages: Vec::new(),
     }
 }
 
@@ -327,6 +355,12 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
         step_index: 3,
     };
     assert_eq!(relay.post_playbook_approval(&approval).await, 2);
+    assert_eq!(
+        relay
+            .render_playbook_approval(&approval, &["en", "de"])
+            .await,
+        Some(drawn_approval())
+    );
     relay.refresh_playbook_approvals(PROJECT, "run-1").await;
     let new = NewRecordPost {
         record: &record,
@@ -359,6 +393,7 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
             "card incident-7",
             "run run-1 of 11111111-1111-4111-8111-111111111111: false",
             "approval run-1 3",
+            "draw approval run-1 in [\"en\", \"de\"]",
             "approvals 11111111-1111-4111-8111-111111111111 run-1",
             "announce incident-7 true",
             "post Owed(\"a line\") true",

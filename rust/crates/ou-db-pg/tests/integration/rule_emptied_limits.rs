@@ -4,8 +4,10 @@
 //! PostgreSQL, through `PgService`, as every delete and update goes.
 
 use ou_db_pg::rule_emptied_limits::{
-    lists_holding, read_rule_emptied_limits, rule_limit_lists, RuleLimitListKind,
+    lists_holding, read_rule_emptied_limits, rule_limit_lists,
+    switch_off_rules_limited_only_to_deleted_records, RuleLimitListKind,
 };
+use ou_db_pg::testing::until_a_statement_waits;
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, RecordingAuditEmitter,
     SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
@@ -297,6 +299,112 @@ async fn the_last_label_a_rule_was_limited_to_switches_it_off_when_it_is_deleted
     assert_eq!(
         rule_state(&pool, "IncidentOnCallRule", ONLY_BLUE).await?,
         (true, Value::Null)
+    );
+    Ok(())
+}
+
+/// Two lists of one rule emptied at the same moment: the note of the first is there once the second
+/// writes its own, and both are kept.
+#[tokio::test]
+async fn a_note_written_at_the_same_moment_is_kept() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let service = service(&pool, &Arc::new(RecordingAuditEmitter::default()));
+    let owner = project_owner();
+    let monitors = json!({
+        "list": "monitors", "names": ["API"], "count": 1,
+        "deletedAt": "2026-01-02T03:04:05.000Z", "switchedOff": true,
+    });
+    let mut other = pool.begin().await?;
+    sqlx::query(
+        r#"UPDATE "IncidentOnCallRule" SET "isEnabled" = false, "emptiedLimits" = $2
+           WHERE _id = $1"#,
+    )
+    .bind(Uuid::parse_str(ONLY_BLUE)?)
+    .bind(json!([monitors]))
+    .execute(&mut *other)
+    .await?;
+
+    let delete = service.delete_one_by_id(table("Label")?, Uuid::parse_str(BLUE)?, false, &owner);
+    let let_go = async {
+        until_a_statement_waits(&pool).await?;
+        other.commit().await?;
+        TestResult::Ok(())
+    };
+    let (deleted, let_go) = tokio::join!(delete, let_go);
+    let_go?;
+    deleted?;
+
+    let (enabled, note) = rule_state(&pool, "IncidentOnCallRule", ONLY_BLUE).await?;
+    assert!(!enabled);
+    let lists: Vec<_> = read_rule_emptied_limits(&note)
+        .into_iter()
+        .map(|entry| (entry.list, entry.names, entry.switched_off))
+        .collect();
+    let of = |list: &str, name: &str| (list.to_string(), vec![name.to_string()], true);
+    assert_eq!(lists, [of("monitors", "API"), of("incidentLabels", "Blue")]);
+    Ok(())
+}
+
+/// A server that comes from before deletes switched such rules off does it for them as it moves
+/// over: a rule whose list holds deleted records alone is off, with the note a delete would have
+/// left. A rule that still names a record, or has conditions of its own, stays as it is, and so
+/// does everything when it is done again.
+#[tokio::test]
+async fn rules_that_name_only_records_deleted_before_are_switched_off_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let delete = |label: &str| {
+        [format!(
+            "UPDATE \"Label\" SET \"deletedAt\" = '2026-01-02T03:04:05Z' WHERE _id = '{label}'"
+        )]
+    };
+    let rules = [ONLY_BLUE, BLUE_OR_RED, BLUE_BY_CONDITIONS, OFF_ALREADY];
+    let states = || async {
+        let mut states = Vec::new();
+        for rule in rules {
+            let (is_on, note) = rule_state(&pool, "IncidentOnCallRule", rule).await?;
+            states.push((is_on, note));
+        }
+        Ok::<_, Box<dyn std::error::Error>>(states)
+    };
+    let note = |names: &[&str], switched_off: bool| {
+        json!([{
+            "list": "incidentLabels", "names": names, "count": names.len(),
+            "deletedAt": "2026-01-02T03:04:05.000Z", "switchedOff": switched_off,
+        }])
+    };
+    let untouched = || (true, Value::Null);
+    assert_eq!(
+        switch_off_rules_limited_only_to_deleted_records(&pool).await?,
+        0
+    );
+
+    run(&pool, &delete(BLUE)).await?;
+    let blue_is_gone = [
+        (false, note(&["Blue"], true)),
+        untouched(),
+        untouched(),
+        (false, note(&["Blue"], false)),
+    ];
+    for noted in [2, 0] {
+        assert_eq!(
+            switch_off_rules_limited_only_to_deleted_records(&pool).await?,
+            noted
+        );
+        assert_eq!(states().await?, blue_is_gone);
+    }
+
+    run(&pool, &delete(RED)).await?;
+    assert_eq!(
+        switch_off_rules_limited_only_to_deleted_records(&pool).await?,
+        1
+    );
+    let [only_blue, _, by_conditions, off_already] = blue_is_gone;
+    let both = (false, note(&["Blue", "Red"], true));
+    assert_eq!(
+        states().await?,
+        [only_blue, both, by_conditions, off_already]
     );
     Ok(())
 }

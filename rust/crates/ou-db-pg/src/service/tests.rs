@@ -2496,7 +2496,20 @@ async fn a_record_its_create_success_hook_fails_on_is_kept_and_heard_of(
         refused.err(),
         Some(DbError::BadData("refused once written".to_string()))
     );
-    assert_eq!(exec.all_rows("Monitor").len(), 1);
+    let rows = exec.all_rows("Monitor");
+    assert_eq!(rows.len(), 1);
+    assert!(wf.events().is_empty());
+    let message = tokio::time::timeout(Duration::from_secs(1), heard.recv()).await?;
+    assert!(message.is_some_and(|m| m.contains("create")));
+
+    // One that OneUptime wrote itself goes the same way.
+    let kept = extract_uuid(&rows[0]["_id"])?;
+    let create_by = CreateBy::new(rows[0].clone(), owner);
+    let refused = service.announce_create(monitor, kept, create_by).await;
+    assert_eq!(
+        refused.err(),
+        Some(DbError::BadData("refused once written".to_string()))
+    );
     assert!(wf.events().is_empty());
     let message = tokio::time::timeout(Duration::from_secs(1), heard.recv()).await?;
     assert!(message.is_some_and(|m| m.contains("create")));
@@ -4437,6 +4450,59 @@ fn many_entries_of_a_list_are_read_in_a_time_in_line_with_their_number(
         message.contains("is both added to labels and taken off it"),
         "{message}"
     );
+    Ok(())
+}
+
+/// Each kind of value a condition compares with reaches the database as what it is.
+#[tokio::test]
+async fn a_condition_brings_every_kind_of_value_into_a_statement(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(crate::testing::fresh_pool().await?);
+    let id = Uuid::parse_str(P1)?;
+    let at = chrono::DateTime::parse_from_rfc3339("2026-01-02T03:04:05Z")?.to_utc();
+    let texts = vec!["a".to_string(), "b".to_string()];
+    let kinds = [
+        ("$1 = 'it''s'", SqlParam::Text("it's".to_string())),
+        (
+            "$1 = '11111111-1111-4111-8111-111111111111'::uuid",
+            SqlParam::Uuid(id),
+        ),
+        ("NOT $1", SqlParam::Bool(false)),
+        (
+            "$1 = 9007199254740993",
+            SqlParam::I64(9_007_199_254_740_993),
+        ),
+        ("$1 = 1.5", SqlParam::F64(1.5)),
+        (
+            "$1 -> 'a' = '[1, null]'::jsonb",
+            SqlParam::Json(json!({ "a": [1, null] })),
+        ),
+        ("$1 = '\\x00ff'::bytea", SqlParam::Bytes(vec![0, 255])),
+        (
+            "$1 = '2026-01-02T03:04:05Z'::timestamptz",
+            SqlParam::Timestamp(at),
+        ),
+        ("$1 = ARRAY['a', 'b']", SqlParam::TextArray(texts)),
+        (
+            "$1 = ARRAY['11111111-1111-4111-8111-111111111111']::uuid[]",
+            SqlParam::UuidArray(vec![id]),
+        ),
+        ("$1::uuid IS NULL", SqlParam::Null),
+        (
+            "$1 IS NULL AND pg_typeof($1) = 'bigint'::regtype",
+            SqlParam::NullI64,
+        ),
+    ];
+    for (sql, param) in kinds {
+        let mut statement = sqlx::QueryBuilder::new("SELECT ");
+        let condition = CompiledSql {
+            sql: sql.to_string(),
+            params: vec![param],
+        };
+        push_compiled(&mut statement, &condition)?;
+        let is_met: bool = statement.build_query_scalar().fetch_one(&pool).await?;
+        assert!(is_met, "{condition:?}");
+    }
     Ok(())
 }
 
