@@ -3,7 +3,7 @@
 //! maintenance calendars are ([`ou_workers::external_calendars::fetch_calendar`]).
 
 use crate::schedule_math::HolidayDates;
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use ou_ical::{CalendarError, Limits};
 use ou_workers::external_calendars::calendar_window;
 use url::Url;
@@ -62,7 +62,8 @@ pub(crate) fn normalize_external_calendar_link(
 
 /// The holidays an iCalendar text gives from 90 days before `now` to a year after it
 /// (`ExternalCalendarExpansion` and `HolidayCalendarUtil.fromCalendarEvents`): its all-day events,
-/// each once, in order. An event at a time of day is a meeting, not a day off. Of more than 1,000,
+/// each once, in order. An event at a time of day is a meeting, not a day off, and one that lasts
+/// longer than a holiday can marks a span of time, such as a contract. Of more than 1,000 holidays,
 /// those not over yet are kept first, then the latest of the others.
 pub fn parse_ics_holidays_in_window(
     ics: &str,
@@ -74,8 +75,7 @@ pub fn parse_ics_holidays_in_window(
         max_title_length: 100,
         ..Limits::default()
     };
-    let window = calendar_window(now);
-    let read = ou_ical::read_events(ics, now, window, &limits)?;
+    let read = ou_ical::read_events(ics, now, calendar_window(now), &limits)?;
     let mut holidays: Vec<(NaiveDate, NaiveDate, String)> = read
         .events
         .into_iter()
@@ -83,13 +83,15 @@ pub fn parse_ics_holidays_in_window(
         .filter_map(|event| {
             let first = event.starts_at.date_naive();
             // It ends at the midnight after its last day.
-            let last = event.ends_at.date_naive().pred_opt().unwrap_or(first);
-            let last = last.min(first + Duration::days(HOLIDAY_MAX_LENGTH_IN_DAYS - 1));
+            let last = event.ends_at.date_naive().pred_opt()?;
+            if (last - first).num_days() >= HOLIDAY_MAX_LENGTH_IN_DAYS {
+                return None;
+            }
             let name = match event.title.as_str() {
                 "" => HOLIDAY_DEFAULT_NAME.to_string(),
                 _ => event.title,
             };
-            (last >= window.starts_at.date_naive()).then_some((first, last, name))
+            Some((first, last, name))
         })
         .collect();
     holidays.sort();
@@ -117,6 +119,7 @@ pub fn parse_ics_holidays_in_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -166,6 +169,7 @@ mod tests {
         Ok(parse_ics_holidays_in_window(ics, now)?)
     }
 
+    /// A meeting is none, and neither is what lasts more than 366 days.
     #[test]
     fn the_holidays_of_a_calendar_are_its_all_day_events() -> TestResult {
         let ics = "\
@@ -185,10 +189,16 @@ DTEND:20260706T100000Z\r\n\
 SUMMARY:Standup\r\n\
 END:VEVENT\r\n\
 BEGIN:VEVENT\r\n\
-UID:huge-span\r\n\
+UID:366-days\r\n\
 DTSTART;VALUE=DATE:20260620\r\n\
-DTEND;VALUE=DATE:20280901\r\n\
+DTEND;VALUE=DATE:20270621\r\n\
 SUMMARY:Long Holiday\r\n\
+END:VEVENT\r\n\
+BEGIN:VEVENT\r\n\
+UID:367-days\r\n\
+DTSTART;VALUE=DATE:20260620\r\n\
+DTEND;VALUE=DATE:20270622\r\n\
+SUMMARY:Contract\r\n\
 END:VEVENT\r\n\
 BEGIN:VEVENT\r\n\
 UID:far-past\r\n\
@@ -203,7 +213,6 @@ END:VCALENDAR\r\n";
         assert_eq!(
             read(ics)?,
             [
-                // Its first 366 days.
                 holiday("Long Holiday", "2026-06-20", "2027-06-20"),
                 holiday("Holiday", "2026-07-04", "2026-07-04"),
             ]
