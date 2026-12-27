@@ -192,13 +192,6 @@ impl<'a> OwnKeys<'a> {
         self.entry(key).is_some()
     }
 
-    /// Whether there was one.
-    pub fn del(&mut self, key: &str) -> bool {
-        let is_there = self.exists(key);
-        self.changed.insert(key.to_string(), None);
-        is_there
-    }
-
     pub fn expire(&mut self, key: &str, ttl: Duration) {
         if let Some(entry) = self.entry(key) {
             let expires_at = self.now + ttl;

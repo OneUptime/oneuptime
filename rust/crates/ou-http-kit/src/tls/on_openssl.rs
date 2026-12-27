@@ -6,18 +6,12 @@ use crate::proxy::ProxyConfig;
 use reqwest::ClientBuilder;
 use std::error::Error as StdError;
 
-/// What reqwest, sqlx and fred take.
-pub(super) type Connector = native_tls::TlsConnector;
-
 pub(super) const IS_NAMED_BY_THE_URL: bool = false;
 
-pub(super) fn connector(client: &Client) -> Connector {
-    client.clone().into()
-}
-
 pub(super) fn onto(client: &Client, builder: ClientBuilder) -> ClientBuilder {
+    let connector = native_tls::TlsConnector::from(client.clone());
     let proxies = ProxyConfig::of_process().all();
-    builder.use_preconfigured_tls(connector(client).through(&proxies))
+    builder.use_preconfigured_tls(connector.through(&proxies))
 }
 
 /// `builder`, trusting `only` these, or this process's roots, which `native-tls` trusts by

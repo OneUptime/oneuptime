@@ -113,12 +113,6 @@ impl DerefMut for Transaction<'_, Postgres> {
     }
 }
 
-impl AsMut<PgConnection> for Transaction<'_, Postgres> {
-    fn as_mut(&mut self) -> &mut PgConnection {
-        self
-    }
-}
-
 impl<DB> Drop for Transaction<'_, DB> {
     fn drop(&mut self) {
         if !self.is_open {

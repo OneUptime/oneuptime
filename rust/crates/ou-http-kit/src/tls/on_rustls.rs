@@ -4,20 +4,12 @@
 use super::library::{Connector as Client, Roots, TlsError};
 use super::{with_roots, CertificateCheck, TrustRoots};
 use reqwest::ClientBuilder;
-use rustls::ClientConfig;
 use std::error::Error as StdError;
-
-/// What reqwest takes.
-pub(super) type Connector = ClientConfig;
 
 pub(super) const IS_NAMED_BY_THE_URL: bool = true;
 
-pub(super) fn connector(client: &Client) -> Connector {
-    client.config()
-}
-
 pub(super) fn onto(client: &Client, builder: ClientBuilder) -> ClientBuilder {
-    builder.use_preconfigured_tls(connector(client))
+    builder.use_preconfigured_tls(client.config())
 }
 
 /// `builder`, trusting `only` these, or this process's roots, and checking as this process does.
