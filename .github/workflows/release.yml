@@ -2027,6 +2027,8 @@ jobs:
       - test-e2e-release-enterprise
       # The release before runs on the schema this release leaves (#12888).
       - test-previous-release-on-new-schema
+      # The release before updates to this one, and nobody notices (#13759).
+      - test-update-from-previous-release
     runs-on: ubuntu-latest
     # Moves the `release` tags, so it runs only for `release`, as every job
     # that publishes does: a workflow_dispatch from another branch used to
@@ -2892,6 +2894,111 @@ jobs:
             ./previous-release/packages/E2E/playwright-report
             ./previous-release/packages/E2E/test-results
             ./previous-release/packages/E2E/container-logs
+          retention-days: 7
+
+  # The update that everybody who runs OneUptime with Docker Compose makes to
+  # this release, with the commands they type (#13759).
+  #
+  # The release before is installed as its guide says, and two people make in
+  # it what people have there. Then this commit is released, on this runner
+  # alone (Scripts/GHA/release_here.sh), and `npm run upgrade` installs it,
+  # while somebody opens the public status page twice a second. The page may be
+  # away while the ingress is replaced, about two seconds, and no longer. Last
+  # comes everything people had: who was signed in, the passwords, the keys,
+  # each record, and an outage that still opens an incident and pages who is
+  # on call. Scripts/Release/UpdateCheck.js makes all of it and looks for it.
+  #
+  # push-release-tags waits for it. RELEASING.md says what to do when it fails.
+  test-update-from-previous-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # The builds of the images this release's stack boots, as for
+    # test-previous-release-on-new-schema.
+    needs: [app-docker-image-build, probe-docker-image-build, browser-runner-docker-image-build, runner-docker-image-build, nginx-docker-image-build, read-version]
+    # About 25 minutes, most of them for the images.
+    timeout-minutes: 75
+    steps:
+      # All of it: this commit is what the update checks out.
+      - uses: actions/checkout@v4
+      - name: Free disk space if the runner is short of it
+        uses: ./.github/actions/free-disk-space
+        with:
+          aggressive: true
+          tool-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      # As in test-previous-release-on-new-schema, with the tag of this
+      # release's amd64 images.
+      - name: Find the release before
+        id: previous
+        run: |
+          set -euo pipefail
+          VERSION="${{needs.read-version.outputs.major}}.${{needs.read-version.outputs.minor}}.${{needs.read-version.outputs.patch}}"
+          PREVIOUS="$(node ./Scripts/Release/PreviousRelease.js "${VERSION}")"
+          echo "The release before ${VERSION} is ${PREVIOUS}."
+          echo "version=${PREVIOUS}" >> "$GITHUB_OUTPUT"
+          THIS_RELEASE="${{needs.read-version.outputs.major_minor}}"
+          {
+            echo "PREVIOUS_RELEASE=${PREVIOUS}"
+            echo "THIS_RELEASE=${VERSION}"
+            echo "THIS_RELEASE_TAG=${THIS_RELEASE//+/-}-amd64"
+            echo "RELEASES_HERE=${RUNNER_TEMP}/releases"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.previous.outputs.version }}
+          path: previous-release
+      # What holds the ingress's ports before it starts, as in
+      # test-e2e-release-saas (#13514).
+      - name: Show what listens on ports 80, 443 and 8443
+        run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
+      - name: Release the release before, on this runner
+        run: bash ./Scripts/GHA/release_here.sh previous-release "${PREVIOUS_RELEASE}" "${PREVIOUS_RELEASE}"
+      # With the ingress's HTTPS on this runner's loopback address, as where
+      # another web server has port 443, and a probe that reads what is on a
+      # private network, as the website of the check is.
+      - name: Install it
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch release "file://${RELEASES_HERE}/oneuptime.git" "${RELEASES_HERE}/oneuptime"
+          cd "${RELEASES_HERE}/oneuptime"
+          cp config.example.env config.env
+          node ./Scripts/Install/ReplaceValueInConfig.js STATUS_PAGE_HTTPS_PORT 127.0.0.1:8443
+          node ./Scripts/Install/ReplaceValueInConfig.js PROBE_ALLOW_PRIVATE_NETWORK_MONITORS true
+          npm start
+      # Its first account needs the token of the sign-up link npm start printed.
+      - name: Make in it what people have
+        run: |
+          set -euo pipefail
+          SETUP="$(sed -n 's/^ONEUPTIME_SETUP_TOKEN=//p' "${RELEASES_HERE}/oneuptime/config.env")"
+          node ./Scripts/Release/UpdateCheck.js prepare --state "${RELEASES_HERE}/state.json" --setup "${SETUP}"
+      - name: Release this commit, on this runner
+        run: bash ./Scripts/GHA/release_here.sh . "${THIS_RELEASE}" "${THIS_RELEASE_TAG}"
+      # The doctor of a server without HTTPS finds something to do, which does
+      # not keep anybody from an update once they have read it.
+      - name: Update, while somebody opens the status page
+        run: |
+          set -euo pipefail
+          node ./Scripts/Release/UpdateCheck.js watch --state "${RELEASES_HERE}/state.json" --away 6 &
+          WATCH=$!
+          STATUS=0
+          (cd "${RELEASES_HERE}/oneuptime" && ONEUPTIME_UPGRADE_ACCEPT_FINDINGS=true npm run upgrade) || STATUS=$?
+          kill -TERM "${WATCH}"
+          wait "${WATCH}" || STATUS=$?
+          exit "${STATUS}"
+      - name: Look for what people had
+        run: node ./Scripts/Release/UpdateCheck.js compare --state "${RELEASES_HERE}/state.json"
+      - name: Dump the containers' logs
+        if: failure()
+        run: cd "${RELEASES_HERE}/oneuptime" && bash ./Tests/Scripts/dump-container-logs.sh docker-compose.yml "${GITHUB_WORKSPACE}/container-logs"
+      - name: Upload them
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: container-logs-${{ github.job }}-${{ github.run_attempt }}
+          path: ./container-logs
           retention-days: 7
 
   # The self-hosted ENTERPRISE stack, on the release pipeline. The job on main

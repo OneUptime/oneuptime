@@ -117,6 +117,8 @@ const EARLIER_RELEASE_CHECKOUTS = {
   [RELEASE]: {
     "test-previous-release-on-new-schema":
       "It runs the release before on the database this release migrated (#12888), with that release's compose files, config template and smoke specs.",
+    "test-update-from-previous-release":
+      "It installs the release before, as the people who run OneUptime did, and updates it to this one (#13759).",
   },
 };
 
