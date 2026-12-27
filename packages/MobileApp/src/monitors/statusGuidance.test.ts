@@ -80,6 +80,11 @@ describe("getMonitorStatusColor", () => {
       { isAllProbesDisconnectedFromThisMonitor: true },
       "statusError",
     ],
+    [
+      "No Probe Can Check",
+      { noProbeCanCheckReason: "It has no browser." },
+      "statusError",
+    ],
     ["Disabled", { disableActiveMonitoring: true }, "textTertiary"],
     ["Archived", { isArchived: true }, "textTertiary"],
   ] as Array<[string, Partial<MonitorHealthFields>, keyof typeof lightColors]>)(
@@ -302,6 +307,29 @@ describe("getMonitorStatusGuidance", () => {
         message: "No checks run until a probe reconnects.",
         testID: "monitor-probes-disconnected-banner",
       });
+      expect(
+        guidanceOf({
+          firstMeasuredAt,
+          monitorType: "Synthetic Monitor",
+          noProbeCanCheckReason: "It has no browser.",
+        }),
+      ).toEqual({
+        tone: "danger",
+        icon: "alert-circle",
+        title: "No probe can check this monitor",
+        message:
+          "A synthetic monitor runs in a browser, and none of its probes has one to run it in. The status shown is the last one recorded. The probe says: It has no browser.",
+        testID: "monitor-no-probe-can-check-banner",
+      });
+      expect(
+        guidanceOf({
+          firstMeasuredAt,
+          monitorType: "Ping",
+          noProbeCanCheckReason: "Pings are not allowed.",
+        })?.message,
+      ).toBe(
+        "None of its probes can send pings, and the host does not answer the connection they try instead. The status shown is the last one recorded. The probe says: Pings are not allowed.",
+      );
     }
   });
 

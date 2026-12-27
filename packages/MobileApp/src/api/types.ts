@@ -293,6 +293,8 @@ export interface MonitorItem {
   disableActiveMonitoringBecauseOfScheduledMaintenanceEvent?: boolean;
   isNoProbeEnabledOnThisMonitor?: boolean;
   isAllProbesDisconnectedFromThisMonitor?: boolean;
+  // Why none of its probes can check it; null while one can.
+  noProbeCanCheckReason?: string | null;
   // null while nothing has measured the monitor yet.
   firstMeasuredAt?: string | null;
   monitoringInterval?: string | null;
