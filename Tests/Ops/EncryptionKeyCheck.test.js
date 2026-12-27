@@ -15,10 +15,10 @@
  * and to its answers.
  */
 
-const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const { encrypt } = require("./Utils/StoredCredential");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = path.resolve(
@@ -51,30 +51,6 @@ const {
  * (packages/Common/Tests/Server/Utils/EncryptionStrictRead.test.ts).
  */
 const CRYPTO_JS_CIPHERTEXT = "U2FsdGVkX1/932khQ76vKEDlpBEyKKqv/2G5r1IB0oY=";
-
-// `text` encrypted as OpenSSL's salted AES-256-CBC, with the passphrase of `secret`.
-const encrypt = (text, secret) => {
-  const passphrase = passphraseOf(secret);
-  const salt = crypto.randomBytes(8);
-  const md5 = (data) => {
-    return crypto.createHash("md5").update(data).digest();
-  };
-  const first = md5(Buffer.concat([passphrase, salt]));
-  const second = md5(Buffer.concat([first, passphrase, salt]));
-  const third = md5(Buffer.concat([second, passphrase, salt]));
-  const cipher = crypto.createCipheriv(
-    "aes-256-cbc",
-    Buffer.concat([first, second]),
-    third,
-  );
-
-  return Buffer.concat([
-    Buffer.from("Salted__", "latin1"),
-    salt,
-    cipher.update(text, "utf8"),
-    cipher.final(),
-  ]).toString("base64");
-};
 
 // What pg_restore writes of a table's data: its COPY, rows of tab-separated fields, and \. .
 const tableData = (table, columns, rows) => {

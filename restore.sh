@@ -589,7 +589,7 @@ if command -v node >/dev/null 2>&1; then
         set +o pipefail
         docker run --rm \
             --volume="$RESTORE_FOLDER:/var/lib/postgresql/data" \
-            "$POSTGRES_IMAGE" /usr/bin/pg_restore --data-only \
+            "$POSTGRES_IMAGE" /usr/bin/pg_restore --data-only --file=- \
             --table=InstanceEncryptionKeyCheck \
             --table=EncryptionSecretPendingRehash \
             --table=GlobalConfig \
