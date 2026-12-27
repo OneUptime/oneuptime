@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "Sie haben nicht genügend Berechtigungen, um {{columnName}} für {{itemName}} zu bearbeiten. Sie benötigen eine der folgenden Berechtigungen: {{permissions}}.",
   "You don't have permission to create these. Ask a Project Admin for access.": "Sie haben keine Berechtigung, diese zu erstellen. Bitten Sie einen Projektadministrator um Zugriff.",
   "You don't have permission to read: {{types}}.": "Keine Leseberechtigung für: {{types}}.",
-  "You escalated it already, so you will not be paged again for it.": "Sie haben es bereits eskaliert, daher werden Sie dazu nicht mehr alarmiert.",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "Sie erhalten diesen Bericht, weil er in {{project}} an Sie oder an ein Team, in dem Sie sind, gesendet wird. Schalten Sie Cloud-Kostenberichte in Ihren Benachrichtigungseinstellungen aus.",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "Sie erhalten diesen Abschnitt, weil Ihrem Team die Kostengruppe {{name}} in {{project}} gehört. Schalten Sie Cloud-Kostenberichte in Ihren Benachrichtigungseinstellungen aus.",
   "You go off-call": "Ihr Bereitschaftsdienst endet",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "Sie haben dann keine verifizierte Benachrichtigungsmethode mehr, daher können Sie nicht alarmiert werden, bis Sie eine hinzufügen.",
   "You will have to verify your email again if you change it": "Sie müssen Ihre E-Mail-Adresse erneut verifizieren, wenn Sie sie ändern",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "Bei der Anmeldung mit Passwort wird kein zweiter Schritt mehr abgefragt. Ihre Authenticator-Apps und Sicherheitsschlüssel bleiben gespeichert.",
-  "You will not be paged again for this alert.": "Sie werden zu dieser Warnung nicht mehr alarmiert.",
-  "You will not be paged again for this episode.": "Sie werden zu dieser Episode nicht mehr alarmiert.",
-  "You will not be paged again for this incident.": "Sie werden zu diesem Vorfall nicht mehr alarmiert.",
   "You won't be asked again for {{count}} minutes.": "Sie werden {{count}} Minuten lang nicht erneut gefragt.",
   "You won't be asked again for {{count}} minutes._one": "Sie werden {{count}} Minute lang nicht erneut gefragt.",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "Sie erhalten ab sofort OneUptime-Benachrichtigungen in Telegram. Sie können die Schalter auf Ereignisebene unter Benutzereinstellungen → Benachrichtigungseinstellungen verwalten.",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "1 Abonnent hat den Bericht nicht erhalten: {{problem}}.",
   "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} Abonnenten haben den Bericht nicht erhalten: {{problem}}.",
   "It would have left {{count}} addresses alone past the hourly limit.": "Sie hätte {{count}} Adressen nach dem Stundenlimit unberührt gelassen.",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "Sie hätte {{count}} Adresse nach dem Stundenlimit unberührt gelassen."
+  "It would have left {{count}} addresses alone past the hourly limit._one": "Sie hätte {{count}} Adresse nach dem Stundenlimit unberührt gelassen.",
+  "This policy will not page you again for this alert.": "Diese Richtlinie alarmiert Sie zu dieser Warnung nicht erneut.",
+  "This policy will not page you again for this episode.": "Diese Richtlinie alarmiert Sie zu dieser Episode nicht erneut.",
+  "This policy will not page you again for this incident.": "Diese Richtlinie alarmiert Sie zu diesem Vorfall nicht erneut.",
+  "You escalated it already, so this policy will not page you again for it.": "Sie haben es bereits eskaliert, daher alarmiert diese Richtlinie Sie dazu nicht erneut."
 }

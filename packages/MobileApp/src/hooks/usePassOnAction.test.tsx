@@ -306,7 +306,7 @@ describe("pressing it", () => {
 
     expect(lastAlert().title).toBe("Escalate Incident?");
     expect(lastAlert().message).toBe(
-      `${PAGE.sentence}\n\nYou will not be paged again for this incident.`,
+      `${PAGE.sentence}\n\nThis policy will not page you again for this incident.`,
     );
     expect(
       lastAlert().buttons!.map((button: AlertButton) => {
@@ -350,7 +350,7 @@ describe("pressing it", () => {
       "incident-1",
     );
     expect(lastAlert().message).toBe(
-      `${PASSED.sentence}\n\nYou will not be paged again for this incident.`,
+      `${PASSED.sentence}\n\nThis policy will not page you again for this incident.`,
     );
     expect(mockSuccessFeedback).toHaveBeenCalledTimes(1);
 
@@ -476,19 +476,19 @@ describe("pressing it", () => {
       "alert",
       "Escalate Alert?",
       "Alert escalated",
-      "You will not be paged again for this alert.",
+      "This policy will not page you again for this alert.",
     ],
     [
       "incident-episode",
       "Escalate Episode?",
       "Episode escalated",
-      "You will not be paged again for this episode.",
+      "This policy will not page you again for this episode.",
     ],
     [
       "alert-episode",
       "Escalate Episode?",
       "Episode escalated",
-      "You will not be paged again for this episode.",
+      "This policy will not page you again for this episode.",
     ],
   ])(
     "%s: asks about its own kind of record, in its own words",

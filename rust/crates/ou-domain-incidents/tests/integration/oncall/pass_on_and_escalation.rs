@@ -174,7 +174,7 @@ async fn passing_on_is_refused_as_node_refuses_it() -> TestResult {
     assert_eq!(body["answers"][0]["refusal"], "AlreadyPassedOn");
     assert_eq!(
         body["answers"][0]["sentence"],
-        "You escalated it already, so you will not be paged again for it."
+        "You escalated it already, so this policy will not page you again for it."
     );
     let (_, body) = w
         .post(

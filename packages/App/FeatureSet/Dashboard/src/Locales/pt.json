@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "Você não tem permissões suficientes para editar {{columnName}} em {{itemName}}. Você precisa de uma das seguintes permissões: {{permissions}}.",
   "You don't have permission to create these. Ask a Project Admin for access.": "Você não tem permissão para criá-los. Peça acesso a um Administrador do projeto.",
   "You don't have permission to read: {{types}}.": "Você não tem permissão para ler: {{types}}.",
-  "You escalated it already, so you will not be paged again for it.": "Você já escalonou, então não será mais acionado sobre isso.",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "Você recebe este relatório porque ele é enviado a você, ou a uma equipe da qual você faz parte, em {{project}}. Desative os relatórios de custos de nuvem nas suas configurações de notificação.",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "Você recebe esta seção porque sua equipe é dona do grupo de custos {{name}} em {{project}}. Desative os relatórios de custos de nuvem nas suas configurações de notificação.",
   "You go off-call": "Você sai do plantão",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "Você ficará sem nenhum método de notificação verificado, então nada poderá acionar você até que adicione um.",
   "You will have to verify your email again if you change it": "Você terá que verificar seu e-mail novamente se alterá-lo",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "Você não precisará mais de uma segunda etapa ao entrar com senha. Seus apps autenticadores e chaves de segurança continuam salvos.",
-  "You will not be paged again for this alert.": "Você não será mais acionado sobre este alerta.",
-  "You will not be paged again for this episode.": "Você não será mais acionado sobre este episódio.",
-  "You will not be paged again for this incident.": "Você não será mais acionado sobre este incidente.",
   "You won't be asked again for {{count}} minutes.": "Isso não será pedido de novo por {{count}} minutos.",
   "You won't be asked again for {{count}} minutes._one": "Isso não será pedido de novo por {{count}} minuto.",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "Agora você receberá notificações do OneUptime no Telegram. Você pode gerenciar as opções de cada evento em Configurações do usuário → Configurações de notificação.",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "1 assinante não recebeu o relatório: {{problem}}.",
   "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} assinantes não receberam o relatório: {{problem}}.",
   "It would have left {{count}} addresses alone past the hourly limit.": "Teria deixado {{count}} endereços sem ação após o limite por hora.",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "Teria deixado {{count}} endereço sem ação após o limite por hora."
+  "It would have left {{count}} addresses alone past the hourly limit._one": "Teria deixado {{count}} endereço sem ação após o limite por hora.",
+  "This policy will not page you again for this alert.": "Esta política não acionará você novamente por este alerta.",
+  "This policy will not page you again for this episode.": "Esta política não acionará você novamente por este episódio.",
+  "This policy will not page you again for this incident.": "Esta política não acionará você novamente por este incidente.",
+  "You escalated it already, so this policy will not page you again for it.": "Você já escalonou, então esta política não acionará você novamente sobre isso."
 }

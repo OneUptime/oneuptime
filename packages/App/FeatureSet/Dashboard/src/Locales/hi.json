@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "आपके पास {{itemName}} पर {{columnName}} संपादित करने की पर्याप्त अनुमतियाँ नहीं हैं। आपको इनमें से एक अनुमति चाहिए: {{permissions}}।",
   "You don't have permission to create these. Ask a Project Admin for access.": "आपके पास इन्हें बनाने की अनुमति नहीं है। पहुंच के लिए किसी प्रोजेक्ट एडमिन से कहें।",
   "You don't have permission to read: {{types}}.": "आपको इन्हें पढ़ने की अनुमति नहीं है: {{types}}।",
-  "You escalated it already, so you will not be paged again for it.": "आप इसे पहले ही एस्केलेट कर चुके हैं, इसलिए आपको इसके बारे में फिर से सूचित नहीं किया जाएगा।",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "आपको यह रिपोर्ट इसलिए मिलती है क्योंकि {{project}} में यह आपको या आपकी किसी टीम को भेजी जाती है। अपनी सूचना सेटिंग्स में क्लाउड लागत रिपोर्टें बंद करें।",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "आपको यह हिस्सा इसलिए मिलता है क्योंकि {{project}} में {{name}} लागत समूह आपकी टीम का है। अपनी सूचना सेटिंग्स में क्लाउड लागत रिपोर्टें बंद करें।",
   "You go off-call": "आप ऑफ-कॉल हो रहे हैं",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "आपके पास कोई सत्यापित सूचना विधि नहीं बचेगी, इसलिए जब तक आप एक नहीं जोड़ते, आपको पेज नहीं किया जा सकेगा।",
   "You will have to verify your email again if you change it": "यदि आप इसे बदलते हैं तो आपको अपना ईमेल फिर से सत्यापित करना होगा",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "पासवर्ड से साइन इन करते समय अब दूसरा चरण नहीं माँगा जाएगा। आपके ऑथेंटिकेटर ऐप और सुरक्षा कुंजियाँ सहेजी रहेंगी।",
-  "You will not be paged again for this alert.": "आपको इस अलर्ट के लिए फिर से सूचित नहीं किया जाएगा।",
-  "You will not be paged again for this episode.": "आपको इस एपिसोड के लिए फिर से सूचित नहीं किया जाएगा।",
-  "You will not be paged again for this incident.": "आपको इस घटना के लिए फिर से सूचित नहीं किया जाएगा।",
   "You won't be asked again for {{count}} minutes.": "{{count}} मिनट तक आपसे फिर से नहीं पूछा जाएगा।",
   "You won't be asked again for {{count}} minutes._one": "{{count}} मिनट तक आपसे फिर से नहीं पूछा जाएगा।",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "अब आप Telegram में OneUptime सूचनाएं प्राप्त करेंगे। आप उपयोगकर्ता सेटिंग्स → सूचना सेटिंग्स के अंतर्गत घटना-स्तरीय टॉगल प्रबंधित कर सकते हैं।",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "1 सब्सक्राइबर को रिपोर्ट नहीं मिली: {{problem}}।",
   "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} सब्सक्राइबरों को रिपोर्ट नहीं मिली: {{problem}}।",
   "It would have left {{count}} addresses alone past the hourly limit.": "प्रति घंटे की सीमा के बाद यह {{count}} पतों पर कोई कार्रवाई नहीं करती।",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "प्रति घंटे की सीमा के बाद यह {{count}} पते पर कोई कार्रवाई नहीं करती।"
+  "It would have left {{count}} addresses alone past the hourly limit._one": "प्रति घंटे की सीमा के बाद यह {{count}} पते पर कोई कार्रवाई नहीं करती।",
+  "This policy will not page you again for this alert.": "यह नीति आपको इस अलर्ट के लिए फिर से सूचित नहीं करेगी।",
+  "This policy will not page you again for this episode.": "यह नीति आपको इस एपिसोड के लिए फिर से सूचित नहीं करेगी।",
+  "This policy will not page you again for this incident.": "यह नीति आपको इस घटना के लिए फिर से सूचित नहीं करेगी।",
+  "You escalated it already, so this policy will not page you again for it.": "आप इसे पहले ही एस्केलेट कर चुके हैं, इसलिए यह नीति आपको इसके बारे में फिर से सूचित नहीं करेगी।"
 }

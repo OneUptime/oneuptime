@@ -32,25 +32,25 @@ const RECORDS: Array<[OnCallPageRecordType, string, string, string]> = [
     "incident",
     "Escalate Incident?",
     "Incident escalated",
-    "You will not be paged again for this incident.",
+    "This policy will not page you again for this incident.",
   ],
   [
     "alert",
     "Escalate Alert?",
     "Alert escalated",
-    "You will not be paged again for this alert.",
+    "This policy will not page you again for this alert.",
   ],
   [
     "incident-episode",
     "Escalate Episode?",
     "Episode escalated",
-    "You will not be paged again for this episode.",
+    "This policy will not page you again for this episode.",
   ],
   [
     "alert-episode",
     "Escalate Episode?",
     "Episode escalated",
-    "You will not be paged again for this episode.",
+    "This policy will not page you again for this episode.",
   ],
 ];
 
@@ -102,7 +102,7 @@ describe("the question", () => {
       [
         `Payments: ${NEXT_LEVEL}`,
         "Database: Bob Smith is still being paged.",
-        "You will not be paged again for this incident.",
+        "This policy will not page you again for this incident.",
       ].join("\n\n"),
     );
   });
@@ -113,7 +113,7 @@ describe("the question", () => {
         [{ executionLogId: "run-1", policyName: "Payments", sentence: "" }],
         "alert",
       ).message,
-    ).toBe("You will not be paged again for this alert.");
+    ).toBe("This policy will not page you again for this alert.");
   });
 });
 
@@ -165,7 +165,7 @@ describe("the answer", () => {
         "It was already acknowledged by Ana Lopez, so there is nothing to escalate.",
       passedOn: false,
     });
-    expect(answer.message).not.toContain("You will not be paged again");
+    expect(answer.message).not.toContain("This policy will not page you again");
   });
 
   test("an empty answer says they are not being paged", () => {

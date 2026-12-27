@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "У вас недостаточно прав, чтобы изменить {{columnName}} для {{itemName}}. Требуется одно из следующих прав: {{permissions}}.",
   "You don't have permission to create these. Ask a Project Admin for access.": "У вас нет прав на их создание. Попросите доступ у Администратора проекта.",
   "You don't have permission to read: {{types}}.": "Нет прав на чтение: {{types}}.",
-  "You escalated it already, so you will not be paged again for it.": "Вы уже эскалировали это, поэтому вас больше не будут об этом оповещать.",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "Вы получаете этот отчет, потому что в {{project}} он отправляется вам или команде, в которой вы состоите. Отключите отчеты об облачных затратах в настройках уведомлений.",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "Вы получаете этот раздел, потому что ваша команда владеет группой затрат {{name}} в {{project}}. Отключите отчеты об облачных затратах в настройках уведомлений.",
   "You go off-call": "Вы выходите с дежурства",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "У вас не останется подтверждённых методов уведомлений, поэтому вызвать вас будет нельзя, пока вы не добавите новый.",
   "You will have to verify your email again if you change it": "Вам придётся снова подтвердить свой email, если вы его измените",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "При входе по паролю второй шаг больше не будет запрашиваться. Ваши приложения-аутентификаторы и ключи безопасности останутся сохранены.",
-  "You will not be paged again for this alert.": "По этому оповещению вы больше не получите уведомлений.",
-  "You will not be paged again for this episode.": "По этому эпизоду вы больше не получите уведомлений.",
-  "You will not be paged again for this incident.": "По этому инциденту вы больше не получите уведомлений.",
   "You won't be asked again for {{count}} minutes.": "В течение {{count}} мин. подтверждать снова не придётся.",
   "You won't be asked again for {{count}} minutes._one": "В течение {{count}} минуты подтверждать снова не придётся.",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "Теперь вы будете получать уведомления OneUptime в Telegram. Вы можете управлять переключателями на уровне событий в разделе «Настройки пользователя» → «Настройки уведомлений».",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "1 подписчик не получил отчёт: {{problem}}.",
   "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} подписчиков не получили отчёт: {{problem}}.",
   "It would have left {{count}} addresses alone past the hourly limit.": "После часового лимита она оставила бы без изменений адресов: {{count}}.",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "После часового лимита она оставила бы без изменений {{count}} адрес."
+  "It would have left {{count}} addresses alone past the hourly limit._one": "После часового лимита она оставила бы без изменений {{count}} адрес.",
+  "This policy will not page you again for this alert.": "Эта политика больше не будет оповещать вас по этому оповещению.",
+  "This policy will not page you again for this episode.": "Эта политика больше не будет оповещать вас по этому эпизоду.",
+  "This policy will not page you again for this incident.": "Эта политика больше не будет оповещать вас по этому инциденту.",
+  "You escalated it already, so this policy will not page you again for it.": "Вы уже эскалировали это, поэтому эта политика больше не будет оповещать вас об этом."
 }

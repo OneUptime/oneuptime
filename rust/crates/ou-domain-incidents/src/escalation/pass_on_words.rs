@@ -512,7 +512,7 @@ mod tests {
                 AlreadyPassedOn,
                 Some("Ana Lopez"),
                 Some("Incident INC-42"),
-                "You escalated it already, so you will not be paged again for it.",
+                "You escalated it already, so this policy will not page you again for it.",
             ),
             (
                 NotPaged,

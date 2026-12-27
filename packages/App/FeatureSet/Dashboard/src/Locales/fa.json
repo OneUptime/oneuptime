@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "مجوز کافی برای ویرایش {{columnName}} در {{itemName}} ندارید. به یکی از این مجوزها نیاز دارید: {{permissions}}.",
   "You don't have permission to create these. Ask a Project Admin for access.": "اجازه ایجاد این موارد را ندارید. از یک مدیر پروژه دسترسی بخواهید.",
   "You don't have permission to read: {{types}}.": "اجازهٔ خواندن این موارد را ندارید: {{types}}.",
-  "You escalated it already, so you will not be paged again for it.": "شما پیش‌تر آن را تشدید کرده‌اید، بنابراین دیگر درباره آن به شما خبر داده نمی‌شود.",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "این گزارش را دریافت می‌کنید چون در {{project}} برای شما یا تیمی که عضو آن هستید ارسال می‌شود. گزارش‌های هزینه ابری را در تنظیمات اعلان خود خاموش کنید.",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "این بخش را دریافت می‌کنید چون تیم شما مالک گروه هزینه {{name}} در {{project}} است. گزارش‌های هزینه ابری را در تنظیمات اعلان خود خاموش کنید.",
   "You go off-call": "از آنکال خارج می‌شوید",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "برای شما هیچ روش اعلان تأییدشده‌ای باقی نمی‌ماند، پس تا وقتی یکی اضافه نکنید هیچ چیز نمی‌تواند به شما خبر دهد.",
   "You will have to verify your email again if you change it": "اگر ایمیل خود را تغییر دهید باید دوباره آن را تأیید کنید",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "هنگام ورود با گذرواژه دیگر مرحله دوم از شما خواسته نمی‌شود. اپلیکیشن‌های احراز هویت و کلیدهای امنیتی شما ذخیره‌شده می‌مانند.",
-  "You will not be paged again for this alert.": "دیگر درباره این هشدار به شما خبر داده نمی‌شود.",
-  "You will not be paged again for this episode.": "دیگر درباره این اپیزود به شما خبر داده نمی‌شود.",
-  "You will not be paged again for this incident.": "دیگر درباره این حادثه به شما خبر داده نمی‌شود.",
   "You won't be asked again for {{count}} minutes.": "تا {{count}} دقیقه دوباره از شما پرسیده نمی‌شود.",
   "You won't be asked again for {{count}} minutes._one": "تا {{count}} دقیقه دوباره از شما پرسیده نمی‌شود.",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "اکنون اعلان‌های OneUptime را در Telegram دریافت می‌کنید. کلیدهای مربوط به هر رویداد را می‌توانید در تنظیمات کاربر ← تنظیمات اعلان مدیریت کنید.",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "۱ مشترک گزارش را دریافت نکرد: {{problem}}.",
   "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} مشترک گزارش را دریافت نکردند: {{problem}}.",
   "It would have left {{count}} addresses alone past the hourly limit.": "پس از سقف ساعتی {{count}} نشانی را بدون اقدام رها می‌کرد.",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "پس از سقف ساعتی {{count}} نشانی را بدون اقدام رها می‌کرد."
+  "It would have left {{count}} addresses alone past the hourly limit._one": "پس از سقف ساعتی {{count}} نشانی را بدون اقدام رها می‌کرد.",
+  "This policy will not page you again for this alert.": "این سیاست دیگر درباره این هشدار به شما خبر نمی‌دهد.",
+  "This policy will not page you again for this episode.": "این سیاست دیگر درباره این اپیزود به شما خبر نمی‌دهد.",
+  "This policy will not page you again for this incident.": "این سیاست دیگر درباره این حادثه به شما خبر نمی‌دهد.",
+  "You escalated it already, so this policy will not page you again for it.": "شما پیش‌تر آن را تشدید کرده‌اید، بنابراین این سیاست دیگر درباره آن به شما خبر نمی‌دهد."
 }

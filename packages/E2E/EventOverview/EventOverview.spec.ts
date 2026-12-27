@@ -14932,7 +14932,7 @@ const NEXT_LEVEL: string =
   "This will immediately page Platform leads (Level 2 of 3), without waiting.";
 
 const NOT_PAGED_AGAIN: string =
-  "You will not be paged again for this incident.";
+  "This policy will not page you again for this incident.";
 
 test.describe("Escalate", () => {
   test("somebody the policy is not paging sees no button, and the page asked", async ({
@@ -15309,19 +15309,19 @@ test.describe("Escalate", () => {
       eventPage: ALERT_PAGE,
       recordType: "alert",
       question: "Escalate Alert?",
-      notPagedAgain: "You will not be paged again for this alert.",
+      notPagedAgain: "This policy will not page you again for this alert.",
     },
     {
       eventPage: INCIDENT_EPISODE_PAGE,
       recordType: "incident-episode",
       question: "Escalate Episode?",
-      notPagedAgain: "You will not be paged again for this episode.",
+      notPagedAgain: "This policy will not page you again for this episode.",
     },
     {
       eventPage: ALERT_EPISODE_PAGE,
       recordType: "alert-episode",
       question: "Escalate Episode?",
-      notPagedAgain: "You will not be paged again for this episode.",
+      notPagedAgain: "This policy will not page you again for this episode.",
     },
   ]) {
     test(`the ${escalatePage.recordType} page has it too, asking about itself`, async ({

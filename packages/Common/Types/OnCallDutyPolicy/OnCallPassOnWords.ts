@@ -273,7 +273,7 @@ export function describeOnCallPassOnRefusalInLanguage(
           );
     case OnCallPassOnRefusal.AlreadyPassedOn:
       return translator.translateTemplate(
-        "You escalated it already, so you will not be paged again for it.",
+        "You escalated it already, so this policy will not page you again for it.",
       );
     case OnCallPassOnRefusal.PageOver:
       return translator.translateTemplate(

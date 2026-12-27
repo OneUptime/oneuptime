@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "ليس لديك أذونات كافية لتعديل {{columnName}} في {{itemName}}. تحتاج إلى أحد الأذونات التالية: {{permissions}}.",
   "You don't have permission to create these. Ask a Project Admin for access.": "ليس لديك إذن بإنشاء هذه العناصر. اطلب الوصول من مسؤول المشروع.",
   "You don't have permission to read: {{types}}.": "لا تملك إذن قراءة: {{types}}.",
-  "You escalated it already, so you will not be paged again for it.": "لقد صعّدته بالفعل، لذا لن تُستدعى مرة أخرى بشأنه.",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "يصلك هذا التقرير لأنه يُرسل إليك، أو إلى فريق أنت فيه، في {{project}}. أوقف تقارير تكاليف السحابة من إعدادات الإشعارات.",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "يصلك هذا القسم لأن فريقك يملك مجموعة التكاليف {{name}} في {{project}}. أوقف تقارير تكاليف السحابة من إعدادات الإشعارات.",
   "You go off-call": "تنتهي مناوبتك",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "لن تبقى لديك أي طريقة إشعار متحقق منها، لذا لن يتمكن أي شيء من استدعائك حتى تضيف واحدة.",
   "You will have to verify your email again if you change it": "سيتعين عليك التحقق من بريدك الإلكتروني مجددًا إذا غيّرته",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "لن يُطلب منك بعد الآن خطوة ثانية عند تسجيل الدخول بكلمة مرور. وتبقى تطبيقات المصادقة ومفاتيح الأمان لديك محفوظة.",
-  "You will not be paged again for this alert.": "لن تُستدعى مرة أخرى لهذا التنبيه.",
-  "You will not be paged again for this episode.": "لن تُستدعى مرة أخرى لهذه الحلقة.",
-  "You will not be paged again for this incident.": "لن تُستدعى مرة أخرى لهذه الحادثة.",
   "You won't be asked again for {{count}} minutes.": "لن يُطلب منك التأكيد مرة أخرى خلال {{count}} د.",
   "You won't be asked again for {{count}} minutes._one": "لن يُطلب منك التأكيد مرة أخرى خلال {{count}} دقيقة.",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "ستتلقى الآن إشعارات OneUptime في Telegram. يمكنك إدارة مفاتيح التبديل على مستوى الأحداث ضمن إعدادات المستخدم ← إعدادات الإشعارات.",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "لم يتلق مشترك واحد التقرير: {{problem}}.",
   "{{count}} subscribers did not receive the report: {{problem}}.": "لم يتلق {{count}} مشتركين التقرير: {{problem}}.",
   "It would have left {{count}} addresses alone past the hourly limit.": "كانت ستترك {{count}} من العناوين دون إجراء بعد الحد الساعي.",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "كانت ستترك عنوانًا واحدًا ({{count}}) دون إجراء بعد الحد الساعي."
+  "It would have left {{count}} addresses alone past the hourly limit._one": "كانت ستترك عنوانًا واحدًا ({{count}}) دون إجراء بعد الحد الساعي.",
+  "This policy will not page you again for this alert.": "لن تستدعيك هذه السياسة مرة أخرى لهذا التنبيه.",
+  "This policy will not page you again for this episode.": "لن تستدعيك هذه السياسة مرة أخرى لهذه الحلقة.",
+  "This policy will not page you again for this incident.": "لن تستدعيك هذه السياسة مرة أخرى لهذه الحادثة.",
+  "You escalated it already, so this policy will not page you again for it.": "لقد صعّدته بالفعل، لذا لن تستدعيك هذه السياسة مرة أخرى بشأنه."
 }

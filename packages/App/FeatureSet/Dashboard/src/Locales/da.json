@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "Du har ikke tilstrækkelige tilladelser til at redigere {{columnName}} for {{itemName}}. Du skal have en af følgende tilladelser: {{permissions}}.",
   "You don't have permission to create these. Ask a Project Admin for access.": "Du har ikke tilladelse til at oprette disse. Bed en Projektadministrator om adgang.",
   "You don't have permission to read: {{types}}.": "Du har ikke tilladelse til at læse: {{types}}.",
-  "You escalated it already, so you will not be paged again for it.": "Du har allerede eskaleret den, så du bliver ikke tilkaldt om den igen.",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "Du får denne rapport, fordi den sendes til dig eller til et team, du er med i, i {{project}}. Slå cloudomkostningsrapporter fra i dine notifikationsindstillinger.",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "Du får dette afsnit, fordi dit team ejer omkostningsgruppen {{name}} i {{project}}. Slå cloudomkostningsrapporter fra i dine notifikationsindstillinger.",
   "You go off-call": "Du går af vagt",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "Du har så ingen bekræftet notifikationsmetode tilbage, så intet kan tilkalde dig, før du tilføjer en.",
   "You will have to verify your email again if you change it": "Du skal bekræfte din e-mail igen, hvis du ændrer den",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "Du bliver ikke længere bedt om et ekstra trin, når du logger ind med adgangskode. Dine godkendelsesapps og sikkerhedsnøgler forbliver gemt.",
-  "You will not be paged again for this alert.": "Du bliver ikke tilkaldt igen om denne advarsel.",
-  "You will not be paged again for this episode.": "Du bliver ikke tilkaldt igen om denne episode.",
-  "You will not be paged again for this incident.": "Du bliver ikke tilkaldt igen om denne hændelse.",
   "You won't be asked again for {{count}} minutes.": "Du bliver ikke spurgt igen i {{count}} minutter.",
   "You won't be asked again for {{count}} minutes._one": "Du bliver ikke spurgt igen i {{count}} minut.",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "Du vil nu modtage OneUptime-notifikationer i Telegram. Du kan administrere kontakter på hændelsesniveau under Brugerindstillinger → Notifikationsindstillinger.",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "1 abonnent modtog ikke rapporten: {{problem}}.",
   "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} abonnenter modtog ikke rapporten: {{problem}}.",
   "It would have left {{count}} addresses alone past the hourly limit.": "Den ville have ladet {{count}} adresser være efter timegrænsen.",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "Den ville have ladet {{count}} adresse være efter timegrænsen."
+  "It would have left {{count}} addresses alone past the hourly limit._one": "Den ville have ladet {{count}} adresse være efter timegrænsen.",
+  "This policy will not page you again for this alert.": "Denne politik tilkalder dig ikke igen om denne advarsel.",
+  "This policy will not page you again for this episode.": "Denne politik tilkalder dig ikke igen om denne episode.",
+  "This policy will not page you again for this incident.": "Denne politik tilkalder dig ikke igen om denne hændelse.",
+  "You escalated it already, so this policy will not page you again for it.": "Du har allerede eskaleret den, så denne politik tilkalder dig ikke om den igen."
 }

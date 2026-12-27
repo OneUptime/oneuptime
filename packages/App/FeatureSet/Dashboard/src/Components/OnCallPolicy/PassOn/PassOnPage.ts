@@ -130,7 +130,7 @@ const EPISODE_TEXT: PassOnRecordText = {
   question: translationKey("Escalate Episode?"),
   doneTitle: translationKey("Episode escalated"),
   notPagedAgain: translationKey(
-    "You will not be paged again for this episode.",
+    "This policy will not page you again for this episode.",
   ),
 };
 
@@ -142,14 +142,14 @@ export const PASS_ON_RECORD_TEXT: Record<
     question: translationKey("Escalate Incident?"),
     doneTitle: translationKey("Incident escalated"),
     notPagedAgain: translationKey(
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ),
   },
   [OnCallPageRecordType.Alert]: {
     question: translationKey("Escalate Alert?"),
     doneTitle: translationKey("Alert escalated"),
     notPagedAgain: translationKey(
-      "You will not be paged again for this alert.",
+      "This policy will not page you again for this alert.",
     ),
   },
   [OnCallPageRecordType.IncidentEpisode]: EPISODE_TEXT,

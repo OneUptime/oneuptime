@@ -115,9 +115,9 @@ const ESCALATE_KEYS: Array<string> = [
   "Nothing to escalate",
   "Could not escalate. Please try again.",
   "Escalated",
-  "You will not be paged again for this incident.",
-  "You will not be paged again for this alert.",
-  "You will not be paged again for this episode.",
+  "This policy will not page you again for this incident.",
+  "This policy will not page you again for this alert.",
+  "This policy will not page you again for this episode.",
   "{{name}} (Level {{order}} of {{count}})",
   "Level {{order}} of {{count}}",
   "This will immediately page {{level}}, without waiting.",
@@ -138,7 +138,7 @@ const ESCALATE_KEYS: Array<string> = [
   "Nobody else is left to page: paging stops, and somebody needs to take it.",
   "Somebody acknowledged it already, so there is nothing to escalate.",
   "{{name}} acknowledged it already, so there is nothing to escalate.",
-  "You escalated it already, so you will not be paged again for it.",
+  "You escalated it already, so this policy will not page you again for it.",
   "This page is over: the on-call policy has stopped paging.",
   "You are not being paged about this right now.",
   "{{names}} are still being paged.",
@@ -168,6 +168,10 @@ const RETIRED_KEYS: Array<string> = [
   "Escalation rule {{order}} of {{count}} ({{name}}) is paged right away, without waiting.",
   "Escalation rule {{order}} of {{count}} ({{name}}) is paging {{names}} now.",
   "You passed this page on already.",
+  "You will not be paged again for this incident.",
+  "You will not be paged again for this alert.",
+  "You will not be paged again for this episode.",
+  "You escalated it already, so you will not be paged again for it.",
 ];
 
 const RECORD_ID: ObjectID = new ObjectID(
@@ -431,7 +435,7 @@ describe("in German", () => {
       );
       expect(lines("pass-on-preview")).toEqual([
         "Damit wird sofort Plattform-Leads (Stufe 2 von 3) alarmiert, ohne zu warten.",
-        "Sie werden zu diesem Vorfall nicht mehr alarmiert.",
+        "Diese Richtlinie alarmiert Sie zu diesem Vorfall nicht erneut.",
       ]);
       expect(
         screen.getByTestId("modal-footer-submit-button"),
@@ -448,7 +452,7 @@ describe("in German", () => {
       );
       expect(lines("pass-on-answer")).toEqual([
         "Die Richtlinie alarmiert jetzt Plattform-Leads (Stufe 2 von 3): Carl Diaz.",
-        "Sie werden zu diesem Vorfall nicht mehr alarmiert.",
+        "Diese Richtlinie alarmiert Sie zu diesem Vorfall nicht erneut.",
       ]);
       expect(
         screen.getByTestId("modal-footer-submit-button"),
@@ -460,12 +464,12 @@ describe("in German", () => {
         [
           OnCallPageRecordType.Alert,
           "Warnung eskalieren?",
-          "Sie werden zu dieser Warnung nicht mehr alarmiert.",
+          "Diese Richtlinie alarmiert Sie zu dieser Warnung nicht erneut.",
         ],
         [
           OnCallPageRecordType.AlertEpisode,
           "Episode eskalieren?",
-          "Sie werden zu dieser Episode nicht mehr alarmiert.",
+          "Diese Richtlinie alarmiert Sie zu dieser Episode nicht erneut.",
         ],
       ] as Array<[OnCallPageRecordType, string, string]>) {
         getAnswers.push({
@@ -554,7 +558,7 @@ describe("in German", () => {
         "Es ist niemand mehr übrig, der alarmiert werden kann: Die Alarmierung endet, und jemand muss sich darum kümmern.",
       );
       expect(lines("pass-on-preview")).toEqual([
-        "Sie werden zu diesem Vorfall nicht mehr alarmiert.",
+        "Diese Richtlinie alarmiert Sie zu diesem Vorfall nicht erneut.",
       ]);
     });
   });

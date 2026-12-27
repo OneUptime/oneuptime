@@ -763,7 +763,10 @@ fn pass_on_wording(
     words: &PassOnWords<'_>,
 ) -> (String, Option<String>) {
     let sentence = words.sentence(result);
-    let not_paged_again = format!("You will not be paged again for this {}.", ctx.noun_lower());
+    let not_paged_again = format!(
+        "This policy will not page you again for this {}.",
+        ctx.noun_lower()
+    );
     if result.outcome == PassOnOutcomeKind::PagingStopped {
         return (not_paged_again, Some(sentence));
     }

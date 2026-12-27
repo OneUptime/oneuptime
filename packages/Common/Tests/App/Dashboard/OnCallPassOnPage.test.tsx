@@ -164,25 +164,25 @@ const RECORDS: Array<RecordWords> = [
     recordType: OnCallPageRecordType.Incident,
     question: "Escalate Incident?",
     doneTitle: "Incident escalated",
-    notPagedAgain: "You will not be paged again for this incident.",
+    notPagedAgain: "This policy will not page you again for this incident.",
   },
   {
     recordType: OnCallPageRecordType.Alert,
     question: "Escalate Alert?",
     doneTitle: "Alert escalated",
-    notPagedAgain: "You will not be paged again for this alert.",
+    notPagedAgain: "This policy will not page you again for this alert.",
   },
   {
     recordType: OnCallPageRecordType.IncidentEpisode,
     question: "Escalate Episode?",
     doneTitle: "Episode escalated",
-    notPagedAgain: "You will not be paged again for this episode.",
+    notPagedAgain: "This policy will not page you again for this episode.",
   },
   {
     recordType: OnCallPageRecordType.AlertEpisode,
     question: "Escalate Episode?",
     doneTitle: "Episode escalated",
-    notPagedAgain: "You will not be paged again for this episode.",
+    notPagedAgain: "This policy will not page you again for this episode.",
   },
 ];
 
@@ -647,7 +647,9 @@ describe("why a page could not be escalated", () => {
         refused(OnCallPassOnRefusal.AlreadyPassedOn),
         ENGLISH,
       ),
-    ).toBe("You escalated it already, so you will not be paged again for it.");
+    ).toBe(
+      "You escalated it already, so this policy will not page you again for it.",
+    );
     expect(
       describePassOnRefusal(refused(OnCallPassOnRefusal.PageOver), ENGLISH),
     ).toBe("This page is over: the on-call policy has stopped paging.");
@@ -769,7 +771,7 @@ describe("the dialog's lines, in the maintainer's order", () => {
     ).toEqual([
       { text: STOPS, isWarning: true, executionLogId: RUN },
       {
-        text: "You will not be paged again for this incident.",
+        text: "This policy will not page you again for this incident.",
         isWarning: false,
       },
     ]);
@@ -795,7 +797,10 @@ describe("the dialog's lines, in the maintainer's order", () => {
         isWarning: false,
         executionLogId: RUN,
       },
-      { text: "You will not be paged again for this alert.", isWarning: false },
+      {
+        text: "This policy will not page you again for this alert.",
+        isWarning: false,
+      },
     ]);
   });
 
@@ -844,7 +849,7 @@ describe("the dialog's lines, in the maintainer's order", () => {
         isWarning: true,
       },
       {
-        text: "You will not be paged again for this incident.",
+        text: "This policy will not page you again for this incident.",
         isWarning: false,
       },
     ]);
@@ -1341,7 +1346,7 @@ describe("in a record's header", () => {
     );
     expect(dialogLines()).toEqual([
       "This will immediately page second (Level 2 of 3), without waiting.",
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
     expect(screen.getByTestId("modal-footer-submit-button")).toHaveTextContent(
       "Escalate",
@@ -1427,7 +1432,7 @@ describe("in a record's header", () => {
     );
     expect(dialogLines()).toEqual([
       "The policy is now paging Platform leads (Level 2 of 3): Carl Diaz.",
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
     expect(onPassedOn).toHaveBeenCalledTimes(1);
 
@@ -1466,7 +1471,7 @@ describe("in a record's header", () => {
 
     expect(dialogLines()).toEqual([
       "There is no level after yours, so this will immediately page First responders (Level 1 of 3) again, without waiting.",
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
     expect(screen.queryByTestId("pass-on-warning")).toBeNull();
 
@@ -1475,7 +1480,7 @@ describe("in a record's header", () => {
 
     expect(dialogLines()).toEqual([
       "There was no level after yours, so the policy started over and is paging First responders (Level 1 of 3) again.",
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
   });
 
@@ -1504,7 +1509,7 @@ describe("in a record's header", () => {
       `Bob Smith is still being paged. If nobody acknowledges by ${getOnCallPassOnTimeOfDay(
         { at: at },
       )}, the policy pages Managers (Level 3 of 3) next.`,
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
     expect(screen.queryByTestId("pass-on-warning")).toBeNull();
   });
@@ -1533,11 +1538,13 @@ describe("in a record's header", () => {
     // The warning comes before the line about the reader.
     expect(
       asked.compareDocumentPosition(
-        screen.getByText("You will not be paged again for this incident."),
+        screen.getByText(
+          "This policy will not page you again for this incident.",
+        ),
       ) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(dialogLines()).toEqual([
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
 
     fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
@@ -1550,7 +1557,7 @@ describe("in a record's header", () => {
       "Nobody else is left to page, so paging stopped. Somebody needs to take it.",
     );
     expect(dialogLines()).toEqual([
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
   });
 
@@ -1722,7 +1729,7 @@ describe("in a record's header", () => {
       "Already escalated",
     );
     expect(dialogLines()).toEqual([
-      "You escalated it already, so you will not be paged again for it.",
+      "You escalated it already, so this policy will not page you again for it.",
     ]);
   });
 
