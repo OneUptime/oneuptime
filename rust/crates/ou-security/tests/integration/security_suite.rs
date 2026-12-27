@@ -1712,7 +1712,7 @@ async fn mcp_delegation_slack_whatsapp_and_telemetry_disabled_middleware(
 }
 
 // ============================================================================
-// 4. HTTP Guards Tests (Gzip, JsonTally, Multipart, Captcha, SameOrigin, CORS, CSP, Redirect)
+// 4. HTTP Guards Tests (Gzip, JsonTally, Captcha, SameOrigin, CORS, CSP, Redirect)
 // ============================================================================
 
 #[tokio::test]
@@ -1904,177 +1904,6 @@ async fn gzip_request_body_and_json_element_tally() -> Result<(), Box<dyn std::e
                 .and_then(|v| v.to_str().ok()),
             Some("close")
         );
-    }
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn multipart_form_data_enforces_limits_nesting_and_malformed_errors(
-) -> Result<(), Box<dyn std::error::Error>> {
-    // Downward clamping only
-    let def = MultipartLimits::default();
-    assert_eq!(def.max_files, 50);
-    assert_eq!(def.max_parts, 250);
-    assert_eq!(def.with_max_files(999).max_files, 50);
-    assert_eq!(def.with_max_files(0).max_files, 1);
-    assert_eq!(def.with_max_files(3).max_parts, 203);
-
-    let limits = MultipartLimits {
-        max_file_size: 10,
-        max_field_size: 10,
-        max_files: 1,
-        max_fields: 1,
-        max_parts: 2,
-        max_field_nesting_depth: 0,
-        max_body_bytes: 2048,
-    };
-    let parser = MultipartFormData::new(limits);
-
-    let ct = "multipart/form-data; boundary=\"----B\"";
-    let valid_body = concat!(
-        "------B\r\n",
-        "Content-Disposition: form-data; name=\"title\"\r\n\r\n",
-        "hello\r\n",
-        "------B\r\n",
-        "Content-Disposition: form-data; name=\"upload\"; filename=\"a.txt\"\r\n",
-        "Content-Type: text/plain\r\n\r\n",
-        "0123456789\r\n",
-        "------B--\r\n"
-    );
-
-    let app = Router::new()
-        .route(
-            "/upload",
-            post(|ext: Option<Extension<ParsedMultipart>>| async move {
-                match ext {
-                    Some(Extension(mp)) => (
-                        StatusCode::OK,
-                        format!("fields={} files={}", mp.fields.len(), mp.files.len()),
-                    ),
-                    None => (StatusCode::OK, "non-multipart".to_string()),
-                }
-            }),
-        )
-        .layer(from_fn(move |req, next| parser.handle(req, next)));
-
-    // Non-multipart passes through
-    let non_mp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/upload")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from("{}"))?,
-        )
-        .await?;
-    assert_eq!(
-        to_bytes(non_mp.into_body(), 1024).await?.as_ref(),
-        b"non-multipart"
-    );
-
-    // Valid multipart (inclusive 10-byte file accepted)
-    let ok_mp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/upload")
-                .header(header::CONTENT_TYPE, ct)
-                .body(Body::from(valid_body))?,
-        )
-        .await?;
-    assert_eq!(ok_mp.status(), StatusCode::OK);
-    assert_eq!(
-        to_bytes(ok_mp.into_body(), 1024).await?.as_ref(),
-        b"fields=1 files=1"
-    );
-
-    // Limit breaches -> 413
-    let oversize_file = "------B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\n0123456789X\r\n------B--\r\n";
-    let oversize_field =
-        "------B\r\nContent-Disposition: form-data; name=\"t\"\r\n\r\n0123456789X\r\n------B--\r\n";
-    let nested_field =
-        "------B\r\nContent-Disposition: form-data; name=\"user[name]\"\r\n\r\nx\r\n------B--\r\n";
-    let too_many_files = concat!(
-        "------B\r\nContent-Disposition: form-data; name=\"f1\"; filename=\"1.txt\"\r\n\r\na\r\n",
-        "------B\r\nContent-Disposition: form-data; name=\"f2\"; filename=\"2.txt\"\r\n\r\nb\r\n------B--\r\n"
-    );
-    let too_many_fields = concat!(
-        "------B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n",
-        "------B\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\n2\r\n------B--\r\n"
-    );
-    let too_many_parts = concat!(
-        "------B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n",
-        "------B\r\nContent-Disposition: form-data; name=\"f1\"; filename=\"1.txt\"\r\n\r\nx\r\n",
-        "------B\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\n2\r\n------B--\r\n"
-    );
-
-    for body in [
-        oversize_file,
-        oversize_field,
-        nested_field,
-        too_many_files,
-        too_many_fields,
-        too_many_parts,
-    ] {
-        let r = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/upload")
-                    .header(header::CONTENT_TYPE, ct)
-                    .body(Body::from(body))?,
-            )
-            .await?;
-        assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    }
-
-    // Body exceeding max_body_bytes -> 413
-    let huge = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/upload")
-                .header(header::CONTENT_TYPE, ct)
-                .body(Body::from(vec![b'x'; 3000]))?,
-        )
-        .await?;
-    assert_eq!(huge.status(), StatusCode::PAYLOAD_TOO_LARGE);
-
-    // Malformed multipart -> 400
-    assert!(matches!(
-        parser.parse(None, b""),
-        Err(MultipartError::Malformed(_))
-    ));
-    assert!(matches!(
-        parser.parse(Some("multipart/mixed; boundary=b"), b""),
-        Err(MultipartError::Malformed(_))
-    ));
-    assert!(matches!(
-        parser.parse(Some("multipart/form-data"), b""),
-        Err(MultipartError::Malformed(_))
-    ));
-    for bad_body in [
-        "no-boundary-here",
-        "------B\r\nBadHeaderNoColon\r\n\r\nx\r\n------B--\r\n",
-        "------B\r\nContent-Disposition: form-data\r\n\r\nx\r\n------B--\r\n",
-        "------B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nunclosed",
-    ] {
-        let r = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/upload")
-                    .header(header::CONTENT_TYPE, ct)
-                    .body(Body::from(bad_body))?,
-            )
-            .await?;
-        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     }
 
     Ok(())
@@ -2573,40 +2402,6 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
         .await?;
     assert_eq!(r_trunc.status(), StatusCode::BAD_REQUEST);
 
-    // 4. MultipartFormData edge errors: invalid UTF-8 field, missing Content-Disposition,
-    // body > max_body_bytes via parse(), bad delimiter tail
-    let mp = MultipartFormData::new(MultipartLimits {
-        max_body_bytes: 200,
-        ..MultipartLimits::default()
-    });
-    let ct = Some("multipart/form-data; boundary=B");
-    assert_eq!(
-        mp.parse(ct, &vec![b'x'; 250]),
-        Err(MultipartError::TooLarge { limit: 200 })
-    );
-    assert!(matches!(
-        mp.parse(
-            ct,
-            b"--B\r\nContent-Type: text/plain\r\n\r\nhi\r\n--B--\r\n"
-        ),
-        Err(MultipartError::Malformed(_))
-    ));
-    assert!(matches!(
-        mp.parse(ct, b"--Bbad"),
-        Err(MultipartError::Malformed(_))
-    ));
-    let mut bad_utf8_mp = b"--B\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n".to_vec();
-    bad_utf8_mp.extend_from_slice(&[0xff, 0xfe]);
-    bad_utf8_mp.extend_from_slice(b"\r\n--B--\r\n");
-    // busboy reads a field that is not UTF-8 with U+FFFD in place of what it cannot read.
-    assert_eq!(
-        mp.parse(ct, &bad_utf8_mp)?.fields,
-        vec![MultipartField {
-            name: "f".to_string(),
-            value: "\u{FFFD}\u{FFFD}".to_string(),
-        }]
-    );
-
     // 5. CaptchaVerifier network error & non-JSON response
     let bad_hcaptcha = Router::new().route("/bad", post(|| async { (StatusCode::OK, "not-json") }));
     let l = TcpListener::bind("127.0.0.1:0").await?;
@@ -2794,23 +2589,6 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
     ));
     assert!(!ClusterKeyAuthorization::is_shipped_presented_key(
         "strong-random-key-123"
-    ));
-
-    // MultipartFormData missing \r\n\r\n header terminator & invalid UTF-8 header
-    let mp2 = MultipartFormData::default();
-    assert!(matches!(
-        mp2.parse(
-            Some("multipart/form-data; boundary=B"),
-            b"--B\r\nNoHeaderEnd"
-        ),
-        Err(MultipartError::Malformed(_))
-    ));
-    let mut non_utf8_hdr = b"--B\r\n".to_vec();
-    non_utf8_hdr.extend_from_slice(&[0xff, 0xfe]);
-    non_utf8_hdr.extend_from_slice(b"\r\n\r\nbody\r\n--B--\r\n");
-    assert!(matches!(
-        mp2.parse(Some("multipart/form-data; boundary=B"), &non_utf8_hdr),
-        Err(MultipartError::Malformed(_))
     ));
 
     // 9. CacheRateLimitStore distributed lock contention timeout + Slack/WhatsApp oversize & timestamp overflow

@@ -8,6 +8,7 @@ use host_collector::opamp::{
     report_full_state_response, DesiredConfig, HostCollectorAgentState, INSTANCE_UID_MESSAGE,
     NO_HOST_NAME_MESSAGE,
 };
+use ou_config::limits::MAX_FORM_FILES;
 use ou_telemetry::decode_share::in_this_share;
 use ou_telemetry::otlp_http::SERVICE_UNRESOLVED_MESSAGE;
 use ou_telemetry::unpacked::{texts_bytes, Unpacked, UnpackedTooLarge};
@@ -178,7 +179,7 @@ pub(super) async fn pyroscope_ingest(
             .to_ascii_lowercase()
             .contains("multipart/form-data")
         {
-            let mut files = parse_multipart_form(content_type, &decoded, 4)
+            let mut files = parse_multipart_form(content_type, &decoded, MAX_FORM_FILES)
                 .map_err(map_wire_codec_error)?
                 .files;
             // An SDK may send other files beside the profile; one that names none sends only it.

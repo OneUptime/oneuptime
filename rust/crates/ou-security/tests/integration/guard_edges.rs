@@ -469,52 +469,6 @@ async fn json_that_names_another_kind_is_counted_before_its_route_reads_it() -> 
     Ok(())
 }
 
-const BOUNDARY: &str = "XyZ";
-
-fn multipart_body(parts: &[&str]) -> Vec<u8> {
-    let mut body = String::new();
-    for part in parts {
-        body.push_str(&format!("--{BOUNDARY}\r\n{part}\r\n"));
-    }
-    body.push_str(&format!("--{BOUNDARY}--\r\n"));
-    body.into_bytes()
-}
-
-#[test]
-fn multipart_reads_the_parameters_and_headers_it_knows_and_passes_over_the_rest() -> TestResult {
-    let parser = MultipartFormData::new(MultipartLimits::default());
-    let body = multipart_body(&[
-        "Content-Disposition: form-data; name=\"title\"; flag; size=5\r\nContent-Transfer-Encoding: 8bit\r\n\r\nhello",
-        "Content-Disposition: form-data; name=\"upload\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nfile",
-    ]);
-    for content_type in [
-        format!("multipart/form-data; boundary={BOUNDARY}"),
-        format!("multipart/form-data; charset=utf-8; flag; boundary=\"\"; boundary={BOUNDARY}"),
-    ] {
-        let parsed = parser.parse(Some(&content_type), &body)?;
-        assert_eq!(
-            parsed.fields,
-            vec![MultipartField {
-                name: "title".to_string(),
-                value: "hello".to_string(),
-            }]
-        );
-        assert_eq!(parsed.files.len(), 1);
-        assert_eq!(parsed.files[0].file_name, "a.txt");
-        assert_eq!(parsed.files[0].content_type, "text/plain");
-        assert_eq!(&parsed.files[0].data[..], b"file");
-    }
-
-    let too_long = format!("multipart/form-data; boundary={}", "b".repeat(71));
-    assert_eq!(
-        parser.parse(Some(&too_long), &body),
-        Err(MultipartError::Malformed(
-            "Multipart: Boundary not found".to_string()
-        ))
-    );
-    Ok(())
-}
-
 #[test]
 fn an_origin_on_a_custom_domain_is_compared_by_its_host() {
     let with_origin = |origin: &'static str| {

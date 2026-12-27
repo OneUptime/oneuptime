@@ -1393,6 +1393,42 @@ async fn source_map_uploads_are_refused_and_answered_as_node_does() -> TestResul
     Ok(())
 }
 
+/// #20733.
+#[tokio::test]
+async fn a_source_map_is_kept_for_the_bundle_that_its_whole_name_says() -> TestResult {
+    let keys = Arc::new(InMemoryTelemetryKeyStore::new());
+    keys.upsert_key(TelemetryKeyPolicy::server("k-sm", "proj-sm", "sm-key"));
+    let mut state = SourceMapState::new(keys);
+    state.max_files_per_request = 2;
+    state.max_maps_per_release = 9;
+    let app = source_maps::router(state);
+    let map: &[u8] = br#"{"version":3,"sources":["a.js"],"names":[],"mappings":"AAAA"}"#;
+    let service = [("serviceName", "web"), ("serviceVersion", "1")];
+
+    let files = [("page;1.js.map", map), (r#"\"b\".js.map"#, map)];
+    let (status, answer) = upload(&app, source_map_upload(&service, &files)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let maps = answer["sourceMaps"].as_array().ok_or("no maps")?;
+    let bundles: Vec<&Value> = maps.iter().map(|map| &map["bundlePath"]).collect();
+    assert_eq!(bundles, ["page;1.js", r#""b".js"#]);
+
+    // Past what one request may hold.
+    let too_many = [("a.js.map", map), ("b.js.map", map), ("c.js.map", map)];
+    let (status, answer) = upload(&app, source_map_upload(&service, &too_many)).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        answer["error"],
+        "At most 2 source maps can be uploaded in one request. Split the upload across requests — up to 9 maps are kept per release."
+    );
+    let (status, answer) = upload(&app, source_map_upload(&[("note", ""); 201], &files)).await?;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        answer["error"],
+        "A form can hold at most 200 text fields of at most 25 MB each."
+    );
+    Ok(())
+}
+
 #[test]
 fn source_paths_are_normalized_and_cleaned_as_node_does() {
     // (path, SourceMapResolver.normalizePath, SourceMapResolver.cleanSourcePath),
