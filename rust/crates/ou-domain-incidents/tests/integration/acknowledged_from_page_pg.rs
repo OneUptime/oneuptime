@@ -3,22 +3,28 @@
 //! them acknowledges the record as the Dashboard's Acknowledge does, so all that follows an
 //! acknowledgement follows (#16915).
 
+use crate::failed_starts_pg::open;
 use crate::on_call_world::{
-    signed_in, without_links, Kind, OnCallWorld, Page, Severity, State, TestResult, ADA, BOB, CAT,
-    DAN, FAY, PROJECT, SECRET, TEAM,
+    run_sql, signed_in, without_links, Kind, OnCallWorld, Page, Severity, State, TestResult, ADA,
+    BOB, CAT, DAN, FAY, PROJECT, SECRET, TEAM,
 };
+use crate::teams_government_pages_pg::worker_sends_what_is_due;
 use axum::body::{to_bytes, Body};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::call_keypad::{DomainKeypadAnswers, NOTIFICATION_ACKNOWLEDGED_MESSAGE};
 use ou_domain_incidents::custom_channel_actions::CustomChannelActionResult;
 use ou_domain_incidents::domain_jobs::check_sla_breaches;
 use ou_domain_incidents::link_pages::handle_acknowledge_post;
-use ou_domain_incidents::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
+use ou_domain_incidents::on_their_way;
+use ou_domain_incidents::page_links::{
+    is_valid_page_link_token, sign_page_link_token, PAGE_LINK_TOKEN_PARAM,
+};
 use ou_notifications::chat_members::{ChatMember, ChatRefusal};
 use ou_notifications::chat_record_moves::{RecordMove, RecordMoves};
 use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
@@ -711,6 +717,50 @@ async fn a_press_answers_no_page_while_its_product_is_switched_off() -> TestResu
         assert_eq!(pages, [("Ada".to_string(), None)]);
         let acknowledged = w.moved_by(Kind::Incident, record, State::Acknowledged);
         assert_eq!(acknowledged.await?, Vec::from_iter(quicker.map(Some)));
+    }
+    Ok(())
+}
+
+/// The link of a page is signed with the key the server checks it with: its `ENCRYPTION_SECRET`,
+/// or, while that is one OneUptime ships, the key that the installation made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_link_of_a_page_is_signed_with_the_key_it_is_checked_with() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    run_sql(
+        &w.pool,
+        format!(r#"DELETE FROM "UserNotificationRule" WHERE "userId" = '{ADA}'"#),
+    )
+    .await?;
+    w.notify(ADA, 5).await?;
+    let (shipped, own) = ("please-change-this-to-random-value", "the operator's own");
+    for secret in [shipped, own] {
+        let policy = w.policy(secret, &[(&[ADA], 30)]).await?;
+        let incident = open(&w, Kind::Incident, policy).await?;
+        let five_minutes_on = format!(
+            r#"UPDATE "UserOnCallLog" SET "createdAt" = now() - interval '5 minutes'
+               WHERE "triggeredByIncidentId" = '{incident}'"#
+        );
+        run_sql(&w.pool, five_minutes_on).await?;
+        let settings = EnvSource::from_pairs([("ENCRYPTION_SECRET", secret)]);
+        worker_sends_what_is_due(&w.workers().with_env(settings)).await?;
+        on_their_way::finish().await;
+
+        let notification = w.notification_of(Kind::Incident, incident, ADA).await?;
+        let notification = notification.to_string();
+        let page = format!("/acknowledge-page/{notification}?{PAGE_LINK_TOKEN_PARAM}&#x3D;");
+        let letters = w.letters_to("ada");
+        let link = letters.iter().find_map(|letter| letter.split_once(&page));
+        let (_, token) = link.ok_or("no letter has the link")?;
+        let (token, _) = token.split_once('"').ok_or("the link has no end")?;
+        let made: String =
+            sqlx::query_scalar(r#"SELECT "signingKey" FROM "InstanceTokenSigningKey""#)
+                .fetch_one(&w.pool)
+                .await?;
+        let key = if secret == shipped { &made } else { secret };
+        assert!(
+            is_valid_page_link_token(Some(token), &notification, Some(key), Utc::now()),
+            "{secret}"
+        );
     }
     Ok(())
 }

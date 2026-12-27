@@ -20,6 +20,7 @@ use ou_notifications::teams::MicrosoftTeamsClient;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::executors::support::ExecutorDeps;
 use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -50,11 +51,10 @@ pub(crate) async fn reached_in_teams(
     Ok(())
 }
 
-/// Runs the job that sends what is due of people's later rules, as the worker has it.
-async fn worker_sends_what_is_due(world: &OnCallWorld) -> TestResult {
-    let deps = world.workers().with_env(EnvSource::from_process_env()?);
+/// Runs the job that sends what is due of people's later rules, as the `worker` has it.
+pub(crate) async fn worker_sends_what_is_due(worker: &ExecutorDeps) -> TestResult {
     let mut registry = DomainExecutorRegistry::ported_only();
-    ou_domain_incidents::register_executors(&mut registry, &deps);
+    ou_domain_incidents::register_executors(&mut registry, worker);
     let job = USER_ON_CALL_EXECUTE_PENDING;
     let spec = find_job_spec(job, false).ok_or("the catalog has the job")?;
     let context = WorkerJobContext::new(job, spec.queue, json!({}), JobDeadline::none());
@@ -128,7 +128,8 @@ async fn everybody_is_paged() -> TestResult {
            WHERE "triggeredByIncidentId" = '{incident}'"#
     );
     run_sql(&world.pool, five_minutes_on).await?;
-    worker_sends_what_is_due(&world).await?;
+    let worker = world.workers().with_env(EnvSource::from_process_env()?);
+    worker_sends_what_is_due(&worker).await?;
     page(&world, ADA).await?;
     test_page(&world, ADA).await?;
     let said = said_to(&world, [ADA, CAT]).await?;

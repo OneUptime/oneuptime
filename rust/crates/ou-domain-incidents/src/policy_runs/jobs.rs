@@ -192,8 +192,6 @@ fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
     .with_paging_feed(paging_feed_of(deps))
     .with_enterprise_features(Arc::clone(&deps.enterprise_features))
     .with_workspace_messaging(Arc::clone(&deps.workspace_messaging));
-    // Signing key is resolved by LiveNotificationDispatcher from PostgreSQL
-    // `InstanceTokenSigningKey` or `ENCRYPTION_SECRET` (never a separate env var).
     if let Some(token) = deps.env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
             EXPO_PUSH_SEND_URL,

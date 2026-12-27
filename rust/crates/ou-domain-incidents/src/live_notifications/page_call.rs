@@ -82,17 +82,15 @@ impl AnsweredBy<'_> {
             no_input_message: call.no_key.clone(),
             timeout_in_seconds: SECONDS_FOR_A_KEY,
         };
-        let token = (!self.signing_key.is_empty()).then(|| {
-            sign_keypad_token(
-                self.signing_key,
-                Some(self.notification),
-                &answers,
-                Some(&prompt),
-                voice,
-                self.now,
-            )
-        });
-        let token = token.flatten().unwrap_or_default();
+        let token = sign_keypad_token(
+            self.signing_key,
+            Some(self.notification),
+            &answers,
+            Some(&prompt),
+            voice,
+            self.now,
+        );
+        let token = token.unwrap_or_default();
         let said = CallSentence::in_one_text(&call.sentences);
         let steps = vec![
             TwimlStep::SayAndAsk {

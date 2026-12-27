@@ -16,6 +16,9 @@ use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgE
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::model_hooks::register_model_hooks;
 use ou_notifications::slack::SlackClient;
+use ou_notifications::workspace_bot_posts::{
+    verify_mattermost_action_press, BotPost, PostBlock, PostButton, WorkspaceBotPosts,
+};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -84,6 +87,14 @@ async fn add(service: &PgService, table: &str, data: Value) -> TestResult {
         )
         .await?;
     Ok(())
+}
+
+/// Lets the workspaces of a test be on this machine.
+fn on_this_machine() -> SsrfPolicy {
+    SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    }
 }
 
 /// A button of the row the message carries.
@@ -178,10 +189,7 @@ async fn a_messages_buttons_are_sent_to_the_workspaces_that_draw_them() -> TestR
     let messaging =
         LiveWorkspaceMessaging::new(pool.clone(), Arc::clone(&service), "https://oneuptime.test")
             .with_slack_client(SlackClient::new(format!("{url}/api"), false))
-            .with_ssrf_policy(SsrfPolicy {
-                allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
-                ..SsrfPolicy::default()
-            });
+            .with_ssrf_policy(on_this_machine());
 
     // A page to open in both, a press Slack answers, and one only Teams draws.
     let both = [WorkspaceType::Slack, WorkspaceType::MicrosoftTeams];
@@ -343,5 +351,93 @@ async fn a_messages_buttons_are_sent_to_the_workspaces_that_draw_them() -> TestR
             && !updated_text.contains("DismissRemediation"),
         "action buttons removed on settle: {updated}"
     );
+    Ok(())
+}
+
+/// A press of a button in Mattermost is checked with the key the server signs with. That is its
+/// `ENCRYPTION_SECRET`, also when it was given one of its own only later, or else the key that the
+/// installation made, which the database keeps.
+#[tokio::test]
+async fn a_button_in_mattermost_is_signed_with_the_key_its_press_is_checked_with() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (url, requests) = start_workspaces().await?;
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', 'acme')"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let connection =
+        json!({ "serverUrl": url, "accessToken": "mm-token", "teamId": MATTERMOST_TEAM });
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken" ("version", "projectId", "workspaceType",
+               "workspaceProjectId", "authToken", "miscData")
+           VALUES (1, $1, 'Mattermost', 'T_ACME', $2, '{}')"#,
+    )
+    .bind(project)
+    .bind(connection.to_string())
+    .execute(&pool)
+    .await?;
+
+    let acknowledge = PostButton {
+        title: "Acknowledge".to_owned(),
+        action_id: "AcknowledgeIncident".to_owned(),
+        value: "incident-1".to_owned(),
+        url: None,
+        is_primary: true,
+    };
+    let message = [
+        PostBlock::Markdown("Checkout is down".to_owned()),
+        PostBlock::Buttons(vec![acknowledge]),
+    ];
+    let channels = ["on-call".to_owned()];
+    let post = async |secret: &str| {
+        let config = PgServiceConfig {
+            encryption_secret: secret.to_owned(),
+            ..PgServiceConfig::default()
+        };
+        let executor = SqlxPgExecutor::new(pool.clone(), None);
+        let service = Arc::new(PgService::new(Arc::new(executor), config));
+        let posts = WorkspaceBotPosts::new(pool.clone(), service);
+        let post = BotPost {
+            channel_names: &channels,
+            ..BotPost::new(WorkspaceType::Mattermost, &message)
+        };
+        let posted = posts
+            .with_ssrf_policy(on_this_machine())
+            .post(project, &post)
+            .await;
+        assert!(posted.errors.is_empty(), "{:?}", posted.errors);
+        requests.lock().last().map(|(_, sent)| sent.clone())
+    };
+    let (shipped, own) = ("please-change-this-to-random-value", "the operator's own");
+    for secret in [own, shipped, own] {
+        let sent = post(secret).await.ok_or("nothing was sent")?;
+        let context = sent.pointer("/props/attachments/0/actions/0/integration/context");
+        let made: Option<String> =
+            sqlx::query_scalar(r#"SELECT "signingKey" FROM "InstanceTokenSigningKey""#)
+                .fetch_optional(&pool)
+                .await?;
+        let key = made.filter(|_| secret == shipped);
+        let key = key.unwrap_or_else(|| secret.to_owned());
+        let press = verify_mattermost_action_press(&key, context, Some(MATTERMOST_TEAM), None);
+        let press = press.map(|press| (press.action_id, press.value));
+        let asks_for = ("AcknowledgeIncident".to_owned(), "incident-1".to_owned());
+        assert_eq!(press, Some(asks_for), "{secret}: {sent}");
+    }
+
+    // While the key cannot be read, a message goes out without buttons that would do nothing.
+    sqlx::query(r#"ALTER TABLE "InstanceTokenSigningKey" RENAME TO "away""#)
+        .execute(&pool)
+        .await?;
+    let log = ou_testkit::CapturedLog::default();
+    let _listening = log.listen();
+    let sent = post(shipped).await.ok_or("nothing was sent")?;
+    assert_eq!(sent["message"], "Checkout is down");
+    assert_eq!(sent["props"], Value::Null, "{sent}");
+    let mut told = log.lines();
+    told.retain(|line| line.starts_with("ERROR ") && line.contains("without their buttons"));
+    assert_eq!(told.len(), 1, "{told:?}");
     Ok(())
 }

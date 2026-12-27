@@ -1223,8 +1223,7 @@ async fn cloud_p1_03_outbound_call_passes_configured_call_voice_pg() -> TestResu
     )
     .with_env(env)
     .with_twilio_base_url(twilio_base)
-    .with_public_base_url("https://oneuptime.test")
-    .with_signing_key(SECRET);
+    .with_public_base_url("https://oneuptime.test");
 
     let sent = dispatcher
         .dispatch_page(

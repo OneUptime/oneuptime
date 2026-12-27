@@ -53,6 +53,7 @@ use delivery::paged_record;
 use delivery::NotificationToSend;
 use first_tries::FirstTries;
 use loading::PagingSwitches;
+use ou_base_api::signing_key::token_signing_key;
 use ou_cache::CacheBackend;
 use ou_config::escape::escape_html;
 use ou_config::EnvSource;
@@ -173,7 +174,6 @@ pub struct LiveNotificationDispatcher {
     calendar_ssrf_policy: Option<SsrfPolicy>,
     billing_enabled: bool,
     public_base_url: String,
-    signing_key: String,
     env: Option<EnvSource>,
     cache: Option<Arc<dyn CacheBackend>>,
     paging_feed: Option<PagingFeed>,
@@ -243,13 +243,11 @@ impl LiveNotificationDispatcher {
         encryption_secret: impl Into<String>,
         previous_encryption_secret: Option<String>,
     ) -> Self {
-        let enc = encryption_secret.into();
-        let signing_key = enc.clone();
         let default_expo_client = build_expo_push_client(None, None);
         Self {
             pool,
             mail_service,
-            encryption_secret: enc,
+            encryption_secret: encryption_secret.into(),
             previous_encryption_secret: previous_encryption_secret.filter(|s| !s.is_empty()),
             expo_push_client: default_expo_client,
             expo_push_client_overridden: false,
@@ -263,7 +261,6 @@ impl LiveNotificationDispatcher {
             calendar_ssrf_policy: None,
             billing_enabled: false,
             public_base_url: "http://localhost".to_string(),
-            signing_key,
             env: None,
             cache: None,
             paging_feed: None,
@@ -333,12 +330,6 @@ impl LiveNotificationDispatcher {
         self
     }
 
-    /// Configures the token signing key used for `pageToken` and call `keypadToken`.
-    pub fn with_signing_key(mut self, key: impl Into<String>) -> Self {
-        self.signing_key = key.into();
-        self
-    }
-
     fn build_channel_dispatcher(&self) -> ChannelDispatcher {
         let mut env = self.server_env();
         if !self.encryption_secret.is_empty() {
@@ -395,25 +386,12 @@ impl LiveNotificationDispatcher {
         self
     }
 
-    /// Resolves the effective token signing key matching `ou-app/src/keys.rs`: uses
-    /// `self.signing_key` when it is non-empty and not a shipped insecure placeholder; otherwise
-    /// reads the persisted installation signing key from `"InstanceTokenSigningKey"` (`#14415`).
-    async fn resolve_signing_key(&self) -> Result<String, sqlx::Error> {
-        if !self.signing_key.is_empty()
-            && !ou_crypto::is_encryption_secret_insecure(Some(&self.signing_key))
-        {
-            return Ok(self.signing_key.clone());
-        }
-        let stored: Option<String> = sqlx::query_scalar(
-            r#"SELECT "signingKey" FROM "InstanceTokenSigningKey"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(GLOBAL_CONFIG_ID)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(stored
-            .filter(|key| !key.trim().is_empty())
-            .unwrap_or_else(|| self.signing_key.clone()))
+    /// The key the links of a page and the keys pressed on its call are signed with, which
+    /// they are checked with.
+    async fn signing_key(&self) -> Result<String, sqlx::Error> {
+        token_signing_key(&self.pool, Some(&self.encryption_secret))
+            .await
+            .map_err(|error| sqlx::Error::Configuration(error.into()))
     }
 
     /// Creates a `ShortLink` row pointing to `target_url` and returns `{base}/l/{shortId}`,

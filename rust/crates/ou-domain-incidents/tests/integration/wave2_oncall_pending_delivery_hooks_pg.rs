@@ -491,8 +491,7 @@ async fn user_on_call_pending_all_lifecycle_merge_claim_fallback_and_stuck_paths
     )
     .with_webhook_ssrf_policy(loopback_ssrf())
     .with_cache(cache.clone())
-    .with_public_base_url("https://oneuptime.test")
-    .with_signing_key(SECRET);
+    .with_public_base_url("https://oneuptime.test");
 
     let now = Utc::now();
 
@@ -1203,8 +1202,7 @@ async fn live_notifications_all_channels_and_record_kinds_delivery_pg() -> TestR
         false,
     ))
     .with_twilio_base_url(format!("{mock_base}/twilio"))
-    .with_public_base_url("https://oneuptime.test")
-    .with_signing_key(SECRET);
+    .with_public_base_url("https://oneuptime.test");
     assert!(format!("{dispatcher:?}").contains("LiveNotificationDispatcher"));
 
     // Seed verified contact methods across ALL channels for seed.user_id
@@ -1538,8 +1536,7 @@ async fn a_persons_own_webhook_receives_the_documented_page_pg() -> TestResult {
         None,
     )
     .with_webhook_ssrf_policy(loopback_ssrf())
-    .with_public_base_url("https://oneuptime.test")
-    .with_signing_key(SECRET);
+    .with_public_base_url("https://oneuptime.test");
 
     let record = |id: Uuid, title: &str, description: &str, number: &str, told: [Value; 2]| {
         let [plain, prefixed] = told;
