@@ -702,7 +702,7 @@ impl PrivacyRules {
     /// The rules that match `subject`, and those that may, as their patterns gave no answer.
     fn part(&self, subject: &RuleSubject) -> (Vec<&PrivacyRule>, Vec<&PrivacyRule>) {
         RuleEvaluation::of(self.rule_table, Some(self.project_id))
-            .part(&self.rules, |rule| ask_rule(&rule.filter, subject))
+            .part(&self.rules, |rule| ask_rule(&rule.filter, &subject.into()))
     }
 
     /// Those that make `subject` private.

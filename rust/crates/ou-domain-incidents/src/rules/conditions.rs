@@ -15,10 +15,12 @@ use uuid::Uuid;
 pub(crate) const OWNERS_FIELD: &str = "alertOwners";
 
 /// What a condition asks of a monitor, asked of one monitor at a time.
-const OF_ONE_MONITOR: [&str; 3] = [
+const OF_ONE_MONITOR: [&str; 5] = [
+    "monitors",
     "monitorLabels",
     "monitorNamePattern",
     "monitorDescriptionPattern",
+    "monitorType",
 ];
 
 /// The operators that say what is not so, of all of a record's monitors.
@@ -108,8 +110,16 @@ pub(crate) fn conditions_hold(criteria: &Value, record: &AskedRecord<'_>) -> Opt
 
 fn is_of_one_monitor(condition: &Value) -> bool {
     let part = |name: &str| condition.get(name).and_then(Value::as_str);
-    part("field").is_some_and(|field| OF_ONE_MONITOR.contains(&field))
-        && part("operator").is_some_and(|operator| !NEGATED.contains(&operator))
+    let (Some(field), Some(operator)) = (part("field"), part("operator")) else {
+        return false;
+    };
+    // That a record has several monitors is said of the record: no monitor is several.
+    let names_several = || {
+        let named = condition.get("value").and_then(Value::as_array);
+        named.is_some_and(|named| named.len() > 1)
+    };
+    let is_of_the_record = field == "monitors" && operator == HAS_ALL_OF && names_several();
+    OF_ONE_MONITOR.contains(&field) && !NEGATED.contains(&operator) && !is_of_the_record
 }
 
 /// Whether one condition holds of a record, asked of all the monitors it is given with.
@@ -233,11 +243,23 @@ mod tests {
     #[test]
     fn what_is_asked_of_a_monitor_is_asked_of_one_at_a_time() {
         let none = HashSet::new();
+        let api = |name: &str, label_ids: &[Uuid]| MonitorRuleInfo {
+            monitor_type: "API".to_string(),
+            ..monitor(name, label_ids)
+        };
         let apart = [
-            monitor("api-staging", &[PAYMENTS]),
+            api("api-staging", &[PAYMENTS]),
             monitor("web", &[PRODUCTION]),
         ];
-        let together = [monitor("web", &[]), monitor("api", &[PRODUCTION, PAYMENTS])];
+        let together = [monitor("web", &[]), api("api", &[PRODUCTION, PAYMENTS])];
+        let named = |operator: &str, monitors: &[&MonitorRuleInfo]| {
+            let ids: Vec<Uuid> = monitors.iter().map(|monitor| monitor.id).collect();
+            asks("monitors", operator, json!(ids))
+        };
+        let is_named = named("HasAnyOf", &[&apart[0], &together[1]]);
+        let is_the_first = named("HasAllOf", &[&apart[0]]);
+        let has_both = named("HasAllOf", &[&apart[0], &apart[1]]);
+        let is_of_type = asks("monitorType", "Equals", json!("API"));
         let is_api = asks("monitorNamePattern", "Contains", json!("api"));
         let in_production = asks("monitorLabels", "HasAnyOf", json!([PRODUCTION]));
         let in_both = asks("monitorLabels", "HasAllOf", json!([PRODUCTION, PAYMENTS]));
@@ -251,6 +273,13 @@ mod tests {
             ("All", vec![&is_api, &in_production], false, true),
             ("All", vec![&in_both], false, true),
             ("Any", vec![&in_both], false, true),
+            // Which monitor it is, and of which type, is asked of the same one.
+            ("All", vec![&is_named, &in_production], false, true),
+            ("All", vec![&is_of_type, &in_production], false, true),
+            ("All", vec![&is_the_first, &is_api], true, false),
+            ("All", vec![&is_the_first, &in_production], false, false),
+            // That it has several monitors is asked of the record.
+            ("All", vec![&has_both, &in_production], true, false),
             ("Any", vec![&is_api, &in_production], true, true),
             ("All", vec![&is_api, &from_there], true, true),
             // What is not so is not so of any of its monitors.

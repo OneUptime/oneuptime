@@ -398,8 +398,9 @@ async fn a_stopped_pattern() -> TestResult {
 }
 
 /// A rule for an API in production is for a record of one monitor that is both, not for one of an
-/// API and of something else in production (#17648): each kind of rule that reads a record's monitors
-/// is asked here, and none did anything for the wrong one.
+/// API and of something else in production (#17648), and so is one that names the monitor (#20723):
+/// each kind of rule that reads a record's monitors is asked here in both forms, and none did
+/// anything for the wrong one.
 #[test]
 fn what_a_rule_asks_of_a_monitor_is_asked_of_one_monitor_pg() -> TestResult {
     on_a_deep_stack(rules_about_one_monitor)
@@ -409,53 +410,65 @@ async fn rules_about_one_monitor() -> TestResult {
     let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     seed(&pool).await?;
     let service = service(&pool, &Arc::default(), &Arc::default())?;
-    let project = a_project(&pool).await?;
-    let of_project = project.get("Project");
-    let color = json!({ "color": "#00ff00" });
-    let production = row(&pool, "Label", of_project, color.clone()).await?;
-    let payments = row(&pool, "Label", of_project, color).await?;
-    let mut monitors = Vec::new();
-    for (name, labels) in [
-        ("api-staging", vec![payments]),
-        ("web", vec![production]),
-        ("api", vec![production, payments]),
-    ] {
-        let monitor = json!({ "name": name, "monitorType": "Website",
-            "currentMonitorStatusId": project["MonitorStatus"] });
-        let monitor = row(&pool, "Monitor", of_project, monitor).await?;
-        for label in labels {
-            execute(
-                &pool,
-                &format!(
-                    r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ('{monitor}', '{label}')"#
-                ),
-            )
-            .await?;
+    for form in ["says what it is", "names it", "names it by its settings"] {
+        let project = a_project(&pool).await?;
+        let of_project = project.get("Project");
+        let color = json!({ "color": "#00ff00" });
+        let production = row(&pool, "Label", of_project, color.clone()).await?;
+        let payments = row(&pool, "Label", of_project, color).await?;
+        let mut monitors = Vec::new();
+        for (name, labels) in [
+            ("api-staging", vec![payments]),
+            ("web", vec![production]),
+            ("api", vec![production, payments]),
+        ] {
+            let monitor = json!({ "name": name, "monitorType": "Website",
+                "currentMonitorStatusId": project["MonitorStatus"] });
+            let monitor = row(&pool, "Monitor", of_project, monitor).await?;
+            for label in labels {
+                execute(
+                    &pool,
+                    &format!(
+                        r#"INSERT INTO "MonitorLabel" ("monitorId", "labelId") VALUES ('{monitor}', '{label}')"#
+                    ),
+                )
+                .await?;
+            }
+            monitors.push(monitor);
         }
-        monitors.push(monitor);
-    }
+        let named = json!([monitors[0], monitors[2]]);
 
-    for (kind, _, rules) in [KINDS[0], KINDS[4]] {
-        for rule in rules {
-            let asks = match *rule {
-                // An SLA rule asks nothing of a monitor but its labels.
-                "Sla" => all_of(&[("monitorLabels", "HasAllOf", json!([production, payments]))]),
-                _ => all_of(&[
-                    ("monitorNamePattern", "Contains", json!("api")),
-                    ("monitorLabels", "HasAnyOf", json!([production])),
-                ]),
-            };
-            add_rule(&service, &project, (kind, rule), asks, "Checkout").await?;
-        }
-        for (of, applies) in [(&monitors[..2], false), (&monitors[1..], true)] {
-            let more = json!({ "monitors": of });
-            let record = add_record(&service, &project, kind, ("Down", "Down"), more).await?;
-            let expected = if applies { rules } else { &[] };
-            assert_eq!(
-                did(&pool, (kind, rules), &record).await?,
-                expected,
-                "{kind}"
-            );
+        for (kind, _, rules) in [KINDS[0], KINDS[4]] {
+            for rule in rules {
+                let in_production = ("monitorLabels", "HasAnyOf", json!([production]));
+                let asks = match (form, *rule) {
+                    ("names it", _) => {
+                        all_of(&[("monitors", "HasAnyOf", named.clone()), in_production])
+                    }
+                    ("names it by its settings", _) => {
+                        json!({ "monitors": named, "monitorLabels": [production] })
+                    }
+                    // An SLA rule asks nothing of a monitor but its labels.
+                    (_, "Sla") => {
+                        all_of(&[("monitorLabels", "HasAllOf", json!([production, payments]))])
+                    }
+                    _ => all_of(&[
+                        ("monitorNamePattern", "Contains", json!("api")),
+                        in_production,
+                    ]),
+                };
+                add_rule(&service, &project, (kind, rule), asks, "Checkout").await?;
+            }
+            for (of, applies) in [(&monitors[..2], false), (&monitors[1..], true)] {
+                let more = json!({ "monitors": of });
+                let record = add_record(&service, &project, kind, ("Down", "Down"), more).await?;
+                let expected = if applies { rules } else { &[] };
+                assert_eq!(
+                    did(&pool, (kind, rules), &record).await?,
+                    expected,
+                    "{kind}, a rule that {form}"
+                );
+            }
         }
     }
     Ok(())

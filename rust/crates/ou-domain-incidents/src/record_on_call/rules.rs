@@ -1,7 +1,7 @@
 //! Record snapshot loading, rule criteria evaluation, and responder policy attachment.
 
 use super::*;
-use crate::rules::{columns_match, conditions_hold, hydrate_monitor_infos, OWNERS_FIELD};
+use crate::rules::{ask_rule, hydrate_monitor_infos, OWNERS_FIELD};
 
 pub(super) async fn load_record_snapshot(
     pool: &PgPool,
@@ -275,23 +275,23 @@ pub(super) async fn load_enabled_on_call_rules(
             .unwrap_or_else(|| "Right Away".to_string());
         let ai_hold_time_in_minutes: Option<i32> =
             row.try_get("aiHoldTimeInMinutes").ok().flatten();
-        let criteria: Option<Value> = row.try_get("criteria").map_err(pg_err("record_on_call"))?;
-        let title_pattern: Option<String> = row
-            .try_get::<Option<String>, _>("titlePattern")
-            .map_err(pg_err("record_on_call"))?
-            .filter(|s| !s.trim().is_empty());
-        let description_pattern: Option<String> = row
-            .try_get::<Option<String>, _>("descPattern")
-            .map_err(pg_err("record_on_call"))?
-            .filter(|s| !s.trim().is_empty());
-        let monitor_name_pattern: Option<String> = row
-            .try_get::<Option<String>, _>("monitorNamePattern")
-            .map_err(pg_err("record_on_call"))?
-            .filter(|s| !s.trim().is_empty());
-        let monitor_description_pattern: Option<String> = row
-            .try_get::<Option<String>, _>("monitorDescriptionPattern")
-            .map_err(pg_err("record_on_call"))?
-            .filter(|s| !s.trim().is_empty());
+        let pattern = |column: &str| -> Result<Option<String>, DomainError> {
+            row.try_get(column).map_err(pg_err("record_on_call"))
+        };
+        let named =
+            |by_rule: &HashMap<Uuid, HashSet<Uuid>>| by_rule.get(&id).cloned().unwrap_or_default();
+        let filter = LegacyRuleFilter {
+            criteria: row.try_get("criteria").map_err(pg_err("record_on_call"))?,
+            severity_ids: named(&severities_by_rule),
+            label_ids: named(&labels_by_rule),
+            monitor_ids: named(&monitors_by_rule),
+            monitor_label_ids: named(&monitor_labels_by_rule),
+            title_pattern: pattern("titlePattern")?,
+            description_pattern: pattern("descPattern")?,
+            monitor_name_pattern: pattern("monitorNamePattern")?,
+            monitor_description_pattern: pattern("monitorDescriptionPattern")?,
+            ..LegacyRuleFilter::default()
+        };
 
         out.push(LoadedOnCallRule {
             id,
@@ -299,16 +299,8 @@ pub(super) async fn load_enabled_on_call_rules(
             page_as_observers,
             when_to_page,
             ai_hold_time_in_minutes,
-            criteria,
-            title_pattern,
-            description_pattern,
-            monitor_name_pattern,
-            monitor_description_pattern,
             policy_ids: policies_by_rule.get(&id).cloned().unwrap_or_default(),
-            severity_ids: severities_by_rule.get(&id).cloned().unwrap_or_default(),
-            label_ids: labels_by_rule.get(&id).cloned().unwrap_or_default(),
-            monitor_ids: monitors_by_rule.get(&id).cloned().unwrap_or_default(),
-            monitor_label_ids: monitor_labels_by_rule.get(&id).cloned().unwrap_or_default(),
+            filter,
         });
     }
     Ok(out)
@@ -375,7 +367,8 @@ async fn load_rule_uuid_join_set(
 impl LoadedOnCallRule {
     /// Whether a condition of it asks who owns the alert (`hasOwnerCondition`).
     pub(super) fn asks_who_owns_it(&self) -> bool {
-        let filters = self.criteria.as_ref().and_then(|set| set.get("filters"));
+        let criteria = self.filter.criteria.as_ref();
+        let filters = criteria.and_then(|set| set.get("filters"));
         filters
             .and_then(Value::as_array)
             .into_iter()
@@ -385,79 +378,7 @@ impl LoadedOnCallRule {
 }
 
 pub(super) fn rule_matches_record(rule: &LoadedOnCallRule, snapshot: &RecordSnapshot) -> bool {
-    if let Some(criteria) = rule.criteria.as_ref().filter(|v| !v.is_null()) {
-        return conditions_hold(criteria, &snapshot.asked()) == Some(true);
-    }
-    rule_matches_legacy(rule, snapshot)
-}
-
-fn rule_matches_legacy(rule: &LoadedOnCallRule, snapshot: &RecordSnapshot) -> bool {
-    if !rule.monitor_ids.is_empty()
-        && !snapshot
-            .monitors
-            .iter()
-            .any(|m| rule.monitor_ids.contains(&m.id))
-    {
-        return false;
-    }
-
-    if !rule.severity_ids.is_empty() {
-        let Some(sev) = snapshot.severity_id else {
-            return false;
-        };
-        if !rule.severity_ids.contains(&sev) {
-            return false;
-        }
-    }
-
-    if !rule.label_ids.is_empty()
-        && !snapshot
-            .label_ids
-            .iter()
-            .any(|l| rule.label_ids.contains(l))
-    {
-        return false;
-    }
-
-    let has_monitor_criteria = !rule.monitor_label_ids.is_empty()
-        || rule.monitor_name_pattern.is_some()
-        || rule.monitor_description_pattern.is_some();
-    if has_monitor_criteria {
-        if snapshot.monitors.is_empty() {
-            return false;
-        }
-        let mut any_monitor_matched = false;
-        for monitor in &snapshot.monitors {
-            if !rule.monitor_label_ids.is_empty()
-                && !monitor
-                    .label_ids
-                    .iter()
-                    .any(|l| rule.monitor_label_ids.contains(l))
-            {
-                continue;
-            }
-            if columns_match([
-                (&monitor.name, rule.monitor_name_pattern.as_deref()),
-                (
-                    &monitor.description,
-                    rule.monitor_description_pattern.as_deref(),
-                ),
-            ]) != Some(true)
-            {
-                continue;
-            }
-            any_monitor_matched = true;
-            break;
-        }
-        if !any_monitor_matched {
-            return false;
-        }
-    }
-
-    columns_match([
-        (&snapshot.title, rule.title_pattern.as_deref()),
-        (&snapshot.description, rule.description_pattern.as_deref()),
-    ]) == Some(true)
+    ask_rule(&rule.filter, &snapshot.asked()) == Some(true)
 }
 
 /// Puts the policies on the record, and answers which of them were not on it already. One that
