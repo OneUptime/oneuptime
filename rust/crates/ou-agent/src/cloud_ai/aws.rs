@@ -1388,5 +1388,24 @@ mod tests {
             read_aws_error(&json),
             (Some("AccessDeniedException".to_string()), "m".to_string())
         );
+
+        let ok_obj = CloudHttpResponse {
+            status: 200,
+            body: r#"{"ok":true}"#.to_string(),
+            ..CloudHttpResponse::default()
+        };
+        assert!(read_json_object(&ok_obj, "ecs:DescribeServices").is_ok());
+
+        let html = CloudHttpResponse {
+            status: 200,
+            headers: BTreeMap::from([("content-type".to_string(), "text/html".to_string())]),
+            body: "<html>proxy</html>".to_string(),
+            truncated: false,
+        };
+        let err = read_json_object(&html, "ecs:DescribeServices").err();
+        assert!(err.is_some_and(|e| {
+            let msg = e.to_string();
+            msg.contains("ecs:DescribeServices") && msg.contains("text/html")
+        }));
     }
 }

@@ -191,4 +191,40 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+
+    #[test]
+    fn sha256_file_hashes_empty_and_multichunk_files() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!(
+            "ou-ner-sha256-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir)?;
+
+        let empty = dir.join("empty.bin");
+        std::fs::write(&empty, b"")?;
+        assert_eq!(
+            sha256_file(&empty)?,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+
+        let large = dir.join("large.bin");
+        let payload = vec![b'a'; 70 * 1024];
+        std::fs::write(&large, &payload)?;
+        let expected_hash = {
+            let digest = Sha256::digest(&payload);
+            let mut hex = String::with_capacity(64);
+            for byte in digest {
+                let _ = write!(&mut hex, "{byte:02x}");
+            }
+            hex
+        };
+        assert_eq!(sha256_file(&large)?, expected_hash);
+        assert!(sha256_file(&dir.join("missing.bin")).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

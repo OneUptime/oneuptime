@@ -557,4 +557,72 @@ mod tests {
         assert!(!is_header_safe(""));
         assert!(is_header_safe("Bearer abc"));
     }
+
+    #[tokio::test]
+    async fn send_with_classifies_mid_body_reset_and_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let reset_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let reset_port = reset_listener.local_addr()?.port();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = reset_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort")
+                    .await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let stall_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let stall_port = stall_listener.local_addr()?.port();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = stall_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart")
+                    .await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+
+        let reset_err = send_with(
+            &client,
+            CloudHttpRequest {
+                method: CloudHttpMethod::Get,
+                url: format!("http://127.0.0.1:{reset_port}/truncated"),
+                headers: Vec::new(),
+                body: None,
+                timeout: Duration::from_secs(5),
+                max_response_bytes: 1_024,
+            },
+        )
+        .await
+        .err()
+        .ok_or("expected mid-body reset")?;
+        assert_eq!(reset_err.kind, CloudTransportFailureKind::Reset);
+
+        let timeout_err = send_with(
+            &client,
+            CloudHttpRequest {
+                method: CloudHttpMethod::Get,
+                url: format!("http://127.0.0.1:{stall_port}/stalled"),
+                headers: Vec::new(),
+                body: None,
+                timeout: Duration::from_millis(80),
+                max_response_bytes: 1_024,
+            },
+        )
+        .await
+        .err()
+        .ok_or("expected mid-body timeout")?;
+        assert_eq!(timeout_err.kind, CloudTransportFailureKind::Timeout);
+        Ok(())
+    }
 }

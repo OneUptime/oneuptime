@@ -1046,6 +1046,31 @@ mod tests {
     }
 
     #[test]
+    fn parse_interval_ms_applies_default_minimum_and_valid_overrides() {
+        let env = EnvSource::from_pairs([
+            ("TOO_SMALL", "250"),
+            ("VALID", "4500"),
+            ("BAD", "not-a-number"),
+        ]);
+        assert_eq!(
+            parse_interval_ms(&env, "MISSING", 3000, 1000),
+            Duration::from_millis(3000)
+        );
+        assert_eq!(
+            parse_interval_ms(&env, "TOO_SMALL", 3000, 1000),
+            Duration::from_millis(1000)
+        );
+        assert_eq!(
+            parse_interval_ms(&env, "VALID", 3000, 1000),
+            Duration::from_millis(4500)
+        );
+        assert_eq!(
+            parse_interval_ms(&env, "BAD", 3000, 1000),
+            Duration::from_millis(3000)
+        );
+    }
+
+    #[test]
     fn output_truncation_never_splits_a_multibyte_character() {
         // stderr keeps its last STDERR_MAX_BYTES, nudged forward onto a char boundary.
         let stderr = format!("{}a", "\u{e9}".repeat(STDERR_MAX_BYTES / 2 + 50));
