@@ -196,25 +196,11 @@ impl RealtimeConnectionsKeys {
     }
 }
 
-#[derive(Debug, Default)]
-struct Pending {
-    refused: BTreeMap<RealtimeConnectionErrorKind, i64>,
-    connected: BTreeMap<RealtimeTransport, i64>,
-}
-
-impl Pending {
-    fn is_empty(&self) -> bool {
-        self.refused.is_empty() && self.connected.is_empty()
-    }
-
-    fn add(&mut self, other: Pending) {
-        for (kind, count) in other.refused {
-            *self.refused.entry(kind).or_insert(0) += count;
-        }
-        for (transport, count) in other.connected {
-            *self.connected.entry(transport).or_insert(0) += count;
-        }
-    }
+/// What is counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Counted {
+    Refused(RealtimeConnectionErrorKind),
+    Taken(RealtimeTransport),
 }
 
 /// What this App server's realtime server refused and took, counted in
@@ -223,7 +209,8 @@ impl Pending {
 pub struct RealtimeConnectionCounts {
     cache: Arc<dyn CacheBackend>,
     keys: RealtimeConnectionsKeys,
-    pending: Mutex<Pending>,
+    /// What is not in the cache yet.
+    pending: Mutex<BTreeMap<Counted, i64>>,
     is_flush_due: AtomicBool,
     flush_every: Duration,
 }
@@ -251,7 +238,7 @@ impl RealtimeConnectionCounts {
         Self {
             cache: Arc::new(cache),
             keys: RealtimeConnectionsKeys::default(),
-            pending: Mutex::new(Pending::default()),
+            pending: Mutex::new(BTreeMap::new()),
             is_flush_due: AtomicBool::new(false),
             flush_every: FLUSH_EVERY,
         }
@@ -277,20 +264,23 @@ impl RealtimeConnectionCounts {
 
     /// One connection refused, for `kind`. Never fails.
     pub fn record_refusal(self: &Arc<Self>, kind: RealtimeConnectionErrorKind) {
-        *self.pending.lock().refused.entry(kind).or_insert(0) += 1;
+        self.count(Counted::Refused(kind), 1);
         self.schedule_flush();
     }
 
     /// One connection taken on `transport`, or its upgrade. Never fails.
     pub fn record_connection(self: &Arc<Self>, transport: RealtimeTransport) {
-        *self.pending.lock().connected.entry(transport).or_insert(0) += 1;
+        self.count(Counted::Taken(transport), 1);
         self.schedule_flush();
+    }
+
+    fn count(&self, counted: Counted, more: i64) {
+        *self.pending.lock().entry(counted).or_insert(0) += more;
     }
 
     /// How many are counted here and not yet in the cache.
     pub fn pending_count(&self) -> i64 {
-        let pending = self.pending.lock();
-        pending.refused.values().sum::<i64>() + pending.connected.values().sum::<i64>()
+        self.pending.lock().values().sum()
     }
 
     fn schedule_flush(self: &Arc<Self>) {
@@ -311,50 +301,49 @@ impl RealtimeConnectionCounts {
     }
 
     /// Adds this server's counts to their window and hour in the cache, and
-    /// keeps when counting began. Never fails: counts that could not be
-    /// written stay, for the next write.
+    /// keeps when counting began. Never fails: a count that could not be
+    /// written stays, for the next write.
     pub async fn flush(self: &Arc<Self>) {
-        let counts = std::mem::take(&mut *self.pending.lock());
-        if counts.is_empty() {
-            return;
-        }
         let now = Utc::now();
-        let at = now.timestamp_millis();
-        let written: Result<(), CacheError> = async {
-            let window = self.keys.errors_window(at);
-            for (kind, count) in &counts.refused {
-                self.cache
-                    .hash_increment_with_expiry(&window, kind.as_str(), *count, ERRORS_KEY_TTL)
-                    .await?;
+        let counts = std::mem::take(&mut *self.pending.lock());
+        let mut is_cache_failing = false;
+        for (counted, count) in counts {
+            if !is_cache_failing {
+                let Err(error) = self.write(counted, count, now).await else {
+                    continue;
+                };
+                tracing::debug!(%error, "Could not count the live updates connections.");
+                is_cache_failing = true;
             }
-            if !counts.connected.is_empty() {
-                let hour = self.keys.transports_window(at);
-                for (transport, count) in &counts.connected {
-                    self.cache
-                        .hash_increment_with_expiry(
-                            &hour,
-                            transport.as_str(),
-                            *count,
-                            TRANSPORTS_KEY_TTL,
-                        )
-                        .await?;
-                }
-                self.cache
-                    .keep_first_with_expiry(
-                        &self.keys.since,
-                        &now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                        SINCE_TTL,
-                    )
-                    .await?;
-            }
-            Ok(())
+            self.count(counted, count);
         }
-        .await;
-        if let Err(err) = written {
-            self.pending.lock().add(counts);
-            tracing::debug!(error = %err, "Could not count the live updates connections.");
+        if is_cache_failing {
             self.schedule_flush();
         }
+    }
+
+    async fn write(
+        &self,
+        counted: Counted,
+        count: i64,
+        now: DateTime<Utc>,
+    ) -> Result<(), CacheError> {
+        let at = now.timestamp_millis();
+        let (window, field, kept_for) = match counted {
+            Counted::Refused(kind) => (self.keys.errors_window(at), kind.as_str(), ERRORS_KEY_TTL),
+            Counted::Taken(transport) => {
+                let began = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                self.cache
+                    .keep_first_with_expiry(&self.keys.since, &began, SINCE_TTL)
+                    .await?;
+                let hour = self.keys.transports_window(at);
+                (hour, transport.as_str(), TRANSPORTS_KEY_TTL)
+            }
+        };
+        self.cache
+            .hash_increment_with_expiry(&window, field, count, kept_for)
+            .await?;
+        Ok(())
     }
 }
 
