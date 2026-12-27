@@ -23,6 +23,7 @@ use fred::interfaces::KeysInterface;
 use fred::types::Expiration;
 use ou_cache::ValkeyCacheBackend;
 use ou_config::EnvSource;
+use ou_notifications::email_templates::SafeHtml;
 use ou_workers::executors::instance_capacity::{
     insert_health_log, load_master_admins, read_latest_health_log, LatestHealthLog,
 };
@@ -1144,6 +1145,17 @@ impl<'a> HealthNotifier<'a> {
         }
     }
 
+    fn health_page_link(&self, notification: &HealthNotification) -> Option<String> {
+        (!self.host.is_empty()).then(|| {
+            format!(
+                "{}://{}/admin{}",
+                self.protocol,
+                self.host.trim_end_matches('/'),
+                notification.health_route
+            )
+        })
+    }
+
     fn email_vars(
         &self,
         notification: &HealthNotification,
@@ -1154,11 +1166,7 @@ impl<'a> HealthNotifier<'a> {
         } else {
             format!("{}://{}", self.protocol, self.host.trim_end_matches('/'))
         };
-        let link = if base.is_empty() {
-            String::new()
-        } else {
-            format!("{base}/admin{}", notification.health_route)
-        };
+        let link = self.health_page_link(notification).unwrap_or_default();
         let mut vars = Map::new();
         vars.insert("subject".to_string(), json!(check.subject));
         vars.insert(
@@ -1183,6 +1191,31 @@ impl<'a> HealthNotifier<'a> {
             vars.insert(format!("detail{}Text", index + 1), json!(text));
         }
         vars
+    }
+
+    fn resolved_subject(&self, notification: &HealthNotification) -> String {
+        let datastore = if notification.health_route == "/health/redis" {
+            "Valkey"
+        } else {
+            "PostgreSQL"
+        };
+        with_host(
+            &format!("RESOLVED: {datastore} health warning cleared"),
+            &self.host,
+        )
+    }
+
+    fn resolved_body(&self, notification: &HealthNotification, check: &HealthCheck) -> SafeHtml {
+        let mut body = SafeHtml::new().text(&check.resolved_message);
+        if let Some(link) = self.health_page_link(notification) {
+            body = body
+                .lit("<br/><br/><a href=\"")
+                .text(&link)
+                .lit("\">")
+                .text(notification.button_text)
+                .lit("</a>");
+        }
+        body
     }
 
     /// Node's `sendInstanceHealthNotificationToMasterAdmins`: `(attempted, succeeded, failed)`.
@@ -1219,6 +1252,42 @@ impl<'a> HealthNotifier<'a> {
         }
         (attempted, succeeded, failed)
     }
+
+    /// Emails every active master admin that a previously emailed health warning cleared.
+    async fn tell_master_admins_resolved(
+        &self,
+        notification: &HealthNotification,
+        check: &HealthCheck,
+    ) -> (u64, u64, u64) {
+        let subject = self.resolved_subject(notification);
+        let body = self.resolved_body(notification, check);
+        let (mut attempted, mut succeeded, mut failed) = (0, 0, 0);
+        for (_, email, _) in load_master_admins(self.pool).await {
+            attempted += 1;
+            let sent = match self.mailer {
+                Some(mailer) => {
+                    mailer
+                        .send_simple_message(&email, &subject, &body, None)
+                        .await
+                }
+                None => Err("no mailer is configured".to_string()),
+            };
+            match sent {
+                Ok(()) => succeeded += 1,
+                Err(err) => {
+                    failed += 1;
+                    tracing::error!("InstanceHealth: failed to email a resolved notice: {err}");
+                }
+            }
+        }
+        (attempted, succeeded, failed)
+    }
+}
+
+fn notified_as_critical(log: &LatestHealthLog) -> Option<bool> {
+    log.metadata
+        .get("notifiedAsCritical")
+        .and_then(Value::as_bool)
 }
 
 fn merged(metadata: &Value, additions: Value) -> Value {
@@ -1245,11 +1314,12 @@ async fn is_told_elsewhere(pool: &PgPool, partner: Option<&str>) -> bool {
 const DISABLED_MESSAGE: &str =
     "This instance-health notification state was resolved because the notification was disabled.";
 
-/// Node's `evaluateInstanceHealthNotification` for a check that sends no
-/// resolved email and never escalates: resolve an open notification when the
-/// check is switched off; hold when the check could not tell; hold a failed
-/// or pending delivery through its cooldown; open (and email) a breach;
-/// resolve a cleared one.
+/// Evaluates an Enterprise instance-health notification: resolves an open
+/// notification when switched off; holds when the check could not tell; holds
+/// a failed or pending delivery through its cooldown; opens and emails a
+/// breach; re-emails master admins when an active warning escalates to
+/// critical; and resolves a cleared breach, emailing master admins when it
+/// was previously emailed here.
 pub async fn evaluate_notification(
     notifier: &HealthNotifier<'_>,
     notification: &HealthNotification,
@@ -1326,17 +1396,31 @@ pub async fn evaluate_notification(
         .await?;
         return Ok(NotificationOutcome::ToldElsewhere);
     }
-    if check.is_breaching && !is_active {
+    let is_escalation = is_active
+        && check.is_breaching
+        && check.is_critical
+        && latest
+            .as_ref()
+            .is_some_and(|log| !log.told_elsewhere() && notified_as_critical(log) == Some(false));
+    if check.is_breaching && (!is_active || is_escalation) {
         // What the email says: an outage notification says what it did not (`told_by_email`).
         let metadata = merged(
             &check.metadata,
             json!({ "notifiedAsCritical": check.is_critical }),
         );
+        let pending_message = if is_escalation {
+            format!(
+                "{} It is critical now, so the master admins are told again. Notification delivery is pending.",
+                check.breach_message
+            )
+        } else {
+            format!("{} Notification delivery is pending.", check.breach_message)
+        };
         let id = insert_health_log(
             pool,
             notification.event_type,
             "Running",
-            &format!("{} Notification delivery is pending.", check.breach_message),
+            &pending_message,
             None,
             Some(now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES)),
             check.observed_percent,
@@ -1378,7 +1462,11 @@ pub async fn evaluate_notification(
         return Ok(NotificationOutcome::Notified { succeeded, failed });
     }
     if !check.is_breaching && is_open {
-        insert_health_log(
+        let mut metadata = merged(
+            &check.metadata,
+            json!({ "resolutionReason": "ConditionCleared" }),
+        );
+        let resolved_id = insert_health_log(
             pool,
             notification.event_type,
             "Resolved",
@@ -1388,12 +1476,34 @@ pub async fn evaluate_notification(
             None,
             check.observed_percent,
             check.threshold_percent,
-            merged(
-                &check.metadata,
-                json!({ "resolutionReason": "ConditionCleared" }),
-            ),
+            metadata.clone(),
         )
         .await?;
+        if is_active && latest.as_ref().is_some_and(|log| !log.told_elsewhere()) {
+            let (attempted, succeeded, failed) = notifier
+                .tell_master_admins_resolved(notification, check)
+                .await;
+            metadata = merged(
+                &metadata,
+                json!({
+                    "resolvedEmailDelivery": {
+                        "attempted": attempted,
+                        "succeeded": succeeded,
+                        "failed": failed
+                    },
+                    "resolvedEmailDelivered": succeeded > 0
+                }),
+            );
+            sqlx::query(
+                r#"UPDATE "InstanceHealthLog"
+                   SET "metadata" = $2, "updatedAt" = NOW()
+                   WHERE "_id" = $1"#,
+            )
+            .bind(resolved_id)
+            .bind(&metadata)
+            .execute(pool)
+            .await?;
+        }
         return Ok(NotificationOutcome::Resolved);
     }
     Ok(NotificationOutcome::Unchanged)
