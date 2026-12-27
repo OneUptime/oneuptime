@@ -3,7 +3,12 @@ set -euo pipefail
 
 # This script sets up a lightweight Kubernetes cluster (KinD) on GitHub Actions,
 # installs a default storage class, deploys the OneUptime Helm chart, and waits
-# for all pods to become Ready.
+# for all pods to become Ready. It installs twice, first behind an ingress
+# controller and then behind a Gateway, each time with the values configure.sh
+# writes for it, and uses OneUptime through them (lib/way-in.sh).
+
+# shellcheck source=lib/way-in.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/way-in.sh"
 
 # Always collect diagnostics (pod descriptions and logs for all containers)
 # at the end of the run, regardless of success or failure.
@@ -60,10 +65,10 @@ if ! command -v kubectl >/dev/null 2>&1; then
     rm -f kubectl
 fi
 
-# Install kind
+# Install kind. Envoy Gateway's resources need the Kubernetes of a recent one
 if ! command -v kind >/dev/null 2>&1; then
     echo "Installing kind..."
-    curl -sSL -o kind https://kind.sigs.k8s.io/dl/v0.23.0/kind-linux-amd64
+    curl -sSL -o kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
     sudo install -m 0755 kind /usr/local/bin/kind
     rm -f kind
 fi
@@ -91,16 +96,24 @@ kubectl annotate storageclass standard storageclass.kubernetes.io/is-default-cla
 echo "Cluster Nodes:"
 kubectl get nodes -o wide
 
+echo "Installing an ingress controller and a Gateway"
+install_ingress_nginx
+install_envoy_gateway
+make_certificate
+
 echo "Installing OneUptime via Helm"
 kubectl get pods -A || true
 
-# Install OneUptime. Override storageClass to local-path for KinD
+# install_oneuptime <ingress|gateway>: with configure.sh's values for that way
+# in. Override storageClass to local-path for KinD
 install_oneuptime() {
+    write_values "$1"
     helm install oneuptime ../../HelmChart/Public/oneuptime \
         -f ../../HelmChart/Public/oneuptime/values.yaml \
-        -f ./ci-values.yaml
+        -f ./ci-values.yaml \
+        -f "${WORK}/${1}.yaml" -f "${WORK}/${1}-grpc.yaml"
 }
-install_oneuptime
+install_oneuptime ingress
 
 
 # Lists workload pods in the default namespace that are not ready yet, one pod
@@ -288,6 +301,10 @@ if [ -n "$best_effort_pods" ]; then
 fi
 echo "No pod is BestEffort."
 
+open_way_in ingress
+sign_up
+check_way_in
+
 # Uninstall, and install again under the same name (#12852).
 #
 # helm uninstall keeps the chart's Secrets and the databases' volumes, and
@@ -299,45 +316,6 @@ echo "No pod is BestEffort."
 # an account made before the uninstall has to sign in after it, on a
 # OneUptime that is Ready again on its kept data.
 # suites/secrets-lifecycle.sh checks the same install keeps every value.
-REINSTALL_PORT=18080
-REINSTALL_EMAIL="reinstall-check@example.com"
-REINSTALL_PASSWORD="Reinstall-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
-REINSTALL_ACCOUNT="\"email\":{\"_type\":\"Email\",\"value\":\"${REINSTALL_EMAIL}\"},\"password\":{\"_type\":\"HashedString\",\"value\":\"${REINSTALL_PASSWORD}\"}"
-
-# POSTs JSON to OneUptime through its nginx Service and prints the HTTP status.
-oneuptime_post() {
-    # oneuptime_post <path> <json body>
-    local forward status
-    kubectl port-forward service/oneuptime-nginx "${REINSTALL_PORT}:80" >/dev/null 2>&1 &
-    forward=$!
-    # Until the forward listens. The request itself is sent once.
-    curl --silent --output /dev/null --max-time 10 --retry 30 --retry-delay 2 --retry-connrefused \
-        "http://localhost:${REINSTALL_PORT}/" || true
-    status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 60 \
-        --header 'Content-Type: application/json' --data "$2" \
-        "http://localhost:${REINSTALL_PORT}$1" || true)
-    kill "$forward" 2>/dev/null || true
-    wait "$forward" 2>/dev/null || true
-    echo "$status"
-}
-
-# A new install's first account becomes its admin, and only a sign-up that
-# carries the server's setup token creates it (#12837): the token the chart
-# keeps in its Secret, which helm install's notes say how to read.
-SETUP_TOKEN=$(kubectl get secret oneuptime-secrets -o jsonpath='{.data.setup-token}' | base64 -d)
-if [ -z "$SETUP_TOKEN" ]; then
-    echo "The chart's Secret oneuptime-secrets holds no setup-token."
-    exit 1
-fi
-
-echo "Signing up an account before the uninstall..."
-signup_status=$(oneuptime_post /api/identity/signup \
-    "{\"data\":{${REINSTALL_ACCOUNT},\"name\":{\"_type\":\"Name\",\"value\":\"Reinstall Check\"},\"companyName\":\"Reinstall Check\",\"companyPhoneNumber\":{\"_type\":\"Phone\",\"value\":\"+15551234567\"}},\"miscDataProps\":{\"setupToken\":\"${SETUP_TOKEN}\"}}")
-if [ "$signup_status" != "200" ]; then
-    echo "Signing up answered ${signup_status}, not 200."
-    exit 1
-fi
-
 echo "Uninstalling OneUptime, keeping its Secrets and volumes..."
 helm uninstall oneuptime
 attempt=1
@@ -354,7 +332,7 @@ kubectl get secrets
 kubectl get pvc
 
 echo "Installing OneUptime again under the same name..."
-reinstall_output=$(install_oneuptime)
+reinstall_output=$(install_oneuptime gateway)
 echo "$reinstall_output"
 if ! grep -qF "Reused the keys and database passwords kept from an earlier install of oneuptime" <<<"$reinstall_output"; then
     echo "The install notes do not say that the kept keys were reused."
@@ -363,10 +341,6 @@ fi
 
 wait_for_pods_ready 40 || exit 1
 
-echo "Signing in with the account made before the uninstall..."
-login_status=$(oneuptime_post /api/identity/login "{\"data\":{${REINSTALL_ACCOUNT}}}")
-if [ "$login_status" != "200" ]; then
-    echo "Signing in after installing again answered ${login_status}, not 200: the install did not keep its keys."
-    exit 1
-fi
-echo "The account made before the uninstall signs in: the install kept its keys and its data."
+echo "Signing in with the account made before the uninstall, which the install lets in when it kept its keys..."
+open_way_in gateway
+check_way_in

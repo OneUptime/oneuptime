@@ -550,7 +550,6 @@ rust/crates/ou-app/src/core_domain.rs
 
 rust/crates/ou-app/src/database/mod.rs
   AppDatabase::new - leftover
-  AppDatabase::with_enterprise - leftover
   register_model_hooks - leftover
 
 rust/crates/ou-app/src/datastores.rs
@@ -1896,8 +1895,6 @@ rust/crates/ou-frontend-host/src/dns01/route53.rs
 
 rust/crates/ou-frontend-host/src/docs.rs
   DocsEngine::with_analytics_sink - leftover
-  match_docs_language_tag - leftover
-  negotiate_docs_language - leftover
 
 rust/crates/ou-frontend-host/src/docs/ai_index.rs
   DocsAiLanguageIndex::body_count - leftover
@@ -1930,11 +1927,9 @@ rust/crates/ou-frontend-host/src/docs/search_words.rs
   DocsVocabulary::term_at - leftover
 
 rust/crates/ou-frontend-host/src/feeds.rs
-  escape_xml - leftover
   unfold_ical - leftover
 
 rust/crates/ou-frontend-host/src/ingress.rs
-  EdgeRateLimiter::applies_to_path - leftover
   apply_static_asset_headers - leftover
   static_asset_cache_key - leftover
 

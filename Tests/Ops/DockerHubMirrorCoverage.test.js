@@ -103,8 +103,9 @@ const MIRRORED_JOBS = {
   "rust.yml: image-ingress-certificates":
     "docker build -f packages/Nginx/Dockerfile.tpl",
   // kind's node image, by its digest, is all its daemon pulls: the KinD
-  // cluster pulls OneUptime's images from ghcr.io and the datastores' from
-  // mirror.gcr.io itself (HelmChart/Tests/ci-values.yaml, held below).
+  // cluster pulls OneUptime's images from ghcr.io, and the datastores'
+  // (HelmChart/Tests/ci-values.yaml, held below) and Envoy Gateway's from
+  // mirror.gcr.io itself.
   "test-release.yaml: test-helm-chart": "index.sh",
   // kind's node image, by its digest, and the OpenTelemetry collector the
   // Kubernetes agent's image is built FROM (suites/cost-engine-metrics.sh).
