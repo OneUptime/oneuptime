@@ -392,7 +392,7 @@ async fn copy(pool: &PgPool, source: &Source, rows: &[PgRow]) -> Result<u64, sql
            )
            SELECT 1, n."projectId", $1, n."entityKey", n."name",
                   jsonb_build_object('oneuptime.resource.id', n."id"::text), n."attributes",
-                  'inventory', $2, n."id", $3, $3, $4, 'System'
+                  'inventory', $2::text, n."id", $3, $3, $4, 'System'
            FROM UNNEST($5::uuid[], $6::uuid[], $7::text[], $8::text[], $9::jsonb[])
                 AS n("id", "projectId", "entityKey", "name", "attributes")
                 LEFT JOIN "InventoryItem" AS i

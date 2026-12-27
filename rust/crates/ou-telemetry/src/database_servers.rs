@@ -707,7 +707,7 @@ impl DatabaseServerWrites<'_> {
                     "databaseIdentifier", "dbSystem", "serverAddress", "serverPort",
                     "discoverySource", "lastSeenAt", "isArchived", "otelCollectorStatus",
                     "collectorLastSeenAt", "agentVersion", "dbVersion", "createdByActorType")
-               VALUES ($1, $2, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $2, false,
+               VALUES ($1, $2::timestamptz, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $2, false,
                        CASE WHEN $11 THEN 'connected' END, CASE WHEN $11 THEN $2 END,
                        $12, $13, 'System')
                ON CONFLICT ("projectId", "databaseIdentifier") DO NOTHING"#,

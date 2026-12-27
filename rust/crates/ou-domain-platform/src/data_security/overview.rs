@@ -363,7 +363,7 @@ pub async fn overview(
     let resolved: Vec<(Option<String>, i64)> = sqlx::query_as(
         r#"SELECT "resolution", COUNT(*) FROM "DataSecurityIssue"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "status" = 'Resolved'
-             AND ("resolvedAt" AT TIME ZONE $2)::date > (now() AT TIME ZONE $2)::date - $3
+             AND ("resolvedAt" AT TIME ZONE $2)::date > (now() AT TIME ZONE $2)::date - $3::int4
              AND ($4 OR "_id" = ANY($5))
            GROUP BY 1"#,
     )

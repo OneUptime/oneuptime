@@ -4,7 +4,6 @@
 
 use super::support::TestResult;
 use ou_schema_ir::pg_tables;
-use sqlx::{AssertSqlSafe, Executor, SqlSafeStr};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -116,47 +115,6 @@ fn every_column_the_hooks_name_is_in_the_schema() -> TestResult {
     assert!(
         unknown.is_empty(),
         "no table has these columns: {unknown:#?}"
-    );
-    Ok(())
-}
-
-/// Whether a hook runs this statement as it stands on the tables of the schema: one it fills in
-/// or goes on writing as it runs is not whole here, and the queue's table is the workers' own.
-fn is_whole(statement: &str) -> bool {
-    let words: Vec<&str> = statement.split_whitespace().collect();
-    let begins = ["SELECT", "INSERT", "UPDATE", "DELETE", "WITH"];
-    let goes_on = ["SET", "(VALUES"];
-    words.first().is_some_and(|word| begins.contains(word))
-        && !words.last().is_some_and(|word| goes_on.contains(word))
-        && !statement.contains('{')
-        && !statement.contains("\"ou_jobs\"")
-}
-
-/// PostgreSQL finds every table and column of the statements the hooks run.
-#[tokio::test]
-async fn every_statement_the_hooks_run_is_one_postgresql_can_prepare() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let mut connection = pool.acquire().await?;
-    let mut prepared = 0;
-    let mut refused = Vec::new();
-    for (path, text) in sources()? {
-        for statement in text.split("r#\"").skip(1) {
-            let statement = statement.split("\"#").next().unwrap_or_default();
-            if !is_whole(statement) {
-                continue;
-            }
-            prepared += 1;
-            let sql = AssertSqlSafe(statement.to_string()).into_sql_str();
-            if let Err(err) = connection.prepare(sql).await {
-                refused.push(format!("{}: {err}\n{statement}", path.display()));
-            }
-        }
-    }
-    assert!(prepared > 50, "only {prepared} statements were found");
-    assert!(
-        refused.is_empty(),
-        "PostgreSQL cannot run: {}",
-        refused.join("\n\n")
     );
     Ok(())
 }

@@ -546,7 +546,7 @@ pub async fn record_receiving_heartbeat_at(
         r#"WITH "fresh" AS (
              SELECT "_id" FROM "InstanceReceivingPeriod"
              WHERE "deletedAt" IS NULL
-               AND "lastReceivingAt" >= $1 - make_interval(secs => $2)
+               AND "lastReceivingAt" >= $1::timestamptz - make_interval(secs => $2)
                AND "lastReceivingAt" <= $1
              ORDER BY "lastReceivingAt" DESC
              LIMIT 1
@@ -665,8 +665,8 @@ pub async fn record_ingest_loss_period(
         r#"WITH "adjacent" AS (
              SELECT "_id" FROM "InstanceIngestLossPeriod"
              WHERE "deletedAt" IS NULL
-               AND "lastLostAt" >= $1 - make_interval(secs => $3)
-               AND "startedAt" <= $2 + make_interval(secs => $3)
+               AND "lastLostAt" >= $1::timestamptz - make_interval(secs => $3)
+               AND "startedAt" <= $2::timestamptz + make_interval(secs => $3)
              ORDER BY "lastLostAt" DESC
              LIMIT 1
            ), "extended" AS (

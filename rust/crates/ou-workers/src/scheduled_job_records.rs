@@ -80,7 +80,7 @@ impl PgRegisteredJobRecords {
                       "failures_in_a_row", "skips_in_a_row"
                FROM "ou_scheduled_job_runs"
                WHERE "job_name" = ANY($1::text[])
-                 AND "updated_at" >= $2 - make_interval(secs => $3)"#,
+                 AND "updated_at" >= $2::timestamptz - make_interval(secs => $3)"#,
         )
         .bind(&names)
         .bind(now)

@@ -73,7 +73,7 @@ pub(crate) async fn next_due_at(
 /// it can while the run is on its way here, a run of it may be over too: only
 /// then every job the table keeps is looked through for one.
 const ENQUEUE_DUE_RUN_SQL: &str = r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "available_at")
-   SELECT $1, $2, 0, $3, $4, $5::timestamptz
+   SELECT $1::text, $2, 0, $3, $4::text, $5::timestamptz
    WHERE CASE WHEN $5::timestamptz > NOW() THEN TRUE
               ELSE NOT EXISTS (SELECT 1 FROM "ou_jobs" WHERE "queue" = $1 AND "idempotency_key" = $4)
          END
@@ -263,7 +263,7 @@ async fn reclaim_stalled_per_row(
                        UPDATE "ou_jobs" j
                        SET "status" = 'dead_letter',
                            "payload" = CASE WHEN jsonb_typeof(j."payload") = 'object'
-                                            THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2))
+                                            THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2::int4))
                                             ELSE j."payload" END,
                            "last_error" = $3,
                            "locked_by" = NULL,
@@ -301,7 +301,7 @@ async fn reclaim_stalled_per_row(
                    SET "status" = 'queued',
                        "attempts" = GREATEST(j."attempts" - 1, 0),
                        "payload" = CASE WHEN jsonb_typeof(j."payload") = 'object'
-                                        THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2))
+                                        THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2::int4))
                                         ELSE j."payload" END,
                        "available_at" = NOW(),
                        "locked_by" = NULL,
@@ -329,7 +329,7 @@ async fn reclaim_stalled_per_row(
                SET "status" = 'queued',
                    "attempts" = GREATEST(j."attempts" - 1, 0),
                    "payload" = CASE WHEN jsonb_typeof(j."payload") = 'object'
-                                    THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2))
+                                    THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2::int4))
                                     ELSE j."payload" END,
                    "available_at" = NOW(),
                    "locked_by" = NULL,
@@ -363,7 +363,7 @@ async fn reclaim_stalled_per_row(
                     r#"UPDATE "ou_jobs" j
                        SET "status" = 'completed',
                            "payload" = CASE WHEN jsonb_typeof(j."payload") = 'object'
-                                            THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2))
+                                            THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2::int4))
                                             ELSE j."payload" END,
                            "locked_by" = NULL,
                            "lease_expires_at" = NULL,

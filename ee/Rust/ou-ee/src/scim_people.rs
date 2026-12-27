@@ -535,7 +535,7 @@ impl PgScimStore {
                        (_id, version, name, email, slug, password, "passwordSalt",
                         "isPasswordGenerated", "isEmailVerified", "companyPhoneNumber",
                         "isCompanyPhoneNumberAddedByAdmin", "createdByActorType")
-                       VALUES ($1, 1, $2, $3, $4, $5, $6, true, true, $7, $7 IS NOT NULL,
+                       VALUES ($1, 1, $2, $3, $4, $5, $6, true, true, $7::text, $7 IS NOT NULL,
                                'System')"#,
                 )
                 .bind(id)
@@ -835,7 +835,7 @@ impl PgScimStore {
         let renamed: Vec<Uuid> = sqlx::query_scalar(
             r#"UPDATE "TeamMember" SET "inviteeName" = $3, "updatedAt" = now()
                WHERE "projectId" = $1 AND "userId" = $2 AND "hasAcceptedInvitation" = false
-                 AND "deletedAt" IS NULL AND $3 IS NOT NULL
+                 AND "deletedAt" IS NULL AND $3::text IS NOT NULL
                  AND "inviteeName" IS DISTINCT FROM $3
                RETURNING _id"#,
         )

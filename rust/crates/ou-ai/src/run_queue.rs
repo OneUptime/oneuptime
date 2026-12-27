@@ -482,7 +482,8 @@ impl SilentRun {
     ) -> Result<bool, sqlx::Error> {
         let moved = sqlx::query(
             r#"UPDATE "AIRun"
-                  SET "status" = $4, "errorMessage" = $5, "codeFixRecommendation" = 'NotRecommended',
+                  SET "status" = $4::text, "errorMessage" = $5,
+                      "codeFixRecommendation" = 'NotRecommended',
                       "retryAt" = CASE WHEN $4 = 'Queued' THEN now() ELSE "retryAt" END,
                       "completedAt" = CASE WHEN $4 = 'Queued' THEN NULL ELSE now() END,
                       "updatedAt" = now(), "version" = "version" + 1
