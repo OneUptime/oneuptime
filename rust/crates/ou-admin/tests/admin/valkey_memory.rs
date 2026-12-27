@@ -156,7 +156,7 @@ async fn how_full_valkey_is_moves_the_capacity_page_and_the_plan() -> TestResult
             shown.valkey.as_ref().and_then(|valkey| valkey.percent),
             Some(used as f64)
         );
-        let plan = read_capacity_plan(&sources, &settings.plan_install).await;
+        let plan = read_capacity_plan(&sources, None, &settings.plan_install).await;
         let row = plan
             .fits
             .iter()

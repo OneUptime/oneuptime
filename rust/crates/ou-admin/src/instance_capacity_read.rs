@@ -87,7 +87,7 @@ type SampleRow = (String, String, f64, Option<f64>, DateTime<Utc>);
 pub const ACTIVE_SUBSCRIPTION_STATES: [&str; 3] = ["active", "trialing", "past_due"];
 
 /// Runs `read` within [`READ_TIMEOUT`], saying what could not be read.
-async fn within<T, E: std::fmt::Display>(
+pub(crate) async fn within<T, E: std::fmt::Display>(
     what: &str,
     read: impl Future<Output = Result<T, E>>,
 ) -> Option<T> {

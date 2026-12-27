@@ -1403,7 +1403,7 @@ DATABASE_PORT=6432
 
 要让该覆盖配置及其配置档在 `npm start` 和 `npm run update` 中保持开启，请在 `config.env` 中设置它们：`COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`，以及列出你运行的配置档的 `COMPOSE_PROFILES`，例如 `worker,pgbouncer`。`config.example.env` 列出了该覆盖配置读取的每项设置。
 
-要了解服务器是否需要该覆盖配置，请打开 **Admin Dashboard → OneUptime 健康状况 → 容量**。在 **容量规划** 下，它把服务器过去 30 天接收的遥测数据与[起步档位](/docs/installation/sizing#起步档位)进行对照，并输出运行 `medium` 配置档各层的 `config.env` 行（已与 `config.env` 中已指定的文件和配置档合并），以及随后要运行的 `npm start`。
+要了解服务器是否需要该覆盖配置，请打开 **Admin Dashboard → OneUptime 健康状况 → 容量**。**容量规划** 会说明服务器上是否有资源不足：某个限制即将达到，或遥测数据被拒绝。一旦有，它会输出运行 `medium` 配置档各层的 `config.env` 行（已与 `config.env` 中已指定的文件和配置档合并），以及随后要运行的 `npm start`。
 
 ## 把 OneUptime 的数据放到单独的磁盘上
 

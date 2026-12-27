@@ -5,14 +5,21 @@
 
 use std::sync::Arc;
 
+use ou_admin::capacity_plan::{
+    read_capacity_plan, CapacityPlanFit, CapacityPlanReason, ScaleProfileName,
+};
 use ou_admin::health_findings::PgInstallationHealthFindings;
+use ou_admin::instance_capacity_read::CapacitySources;
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_admin::telemetry_refusals::{
     TelemetryIngestRefusalsFleet, TelemetryIngestRefusalsWrite,
     TelemetryIngestWalRefusedProjectSnapshot, TelemetryRefusalsKeys, TELEMETRY_REFUSALS_CHECK,
     TELEMETRY_REFUSED_ALL, TELEMETRY_REFUSED_BUFFER, TELEMETRY_REFUSED_BUFFER_PROJECT,
 };
+use ou_admin::HealthSettings;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -299,6 +306,97 @@ async fn the_refusals_for_a_buffer_on_disk_are_said_beside_the_node_releases() -
         "{:?}",
         ids(&report)
     );
+    valkey.delete(&keys.index).await?;
+    Ok(())
+}
+
+/// Telemetry that a process refuses for its buffer on disk moves the capacity
+/// plan of a server on `small` up, everyone's or one project's, for as long as
+/// it is refused and ClickHouse answers. What is refused for Valkey's memory is
+/// Valkey's own row.
+#[tokio::test]
+async fn telemetry_refused_for_a_buffer_moves_the_capacity_plan_up() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (Some(url), Some(server)) = (
+        ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)?,
+        ou_testkit::ClickHouseServer::from_env()?,
+    ) else {
+        return Ok(());
+    };
+    let mut config = ClickHouseConfig::new(server.base_url.as_str());
+    config.username = server.username;
+    config.password = server.password;
+    let clickhouse = ClickHouseClient::new(config)?;
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let keys = TelemetryRefusalsKeys::prefixed(&format!("ou-admin-test:{}:", Uuid::new_v4()));
+    let refusals = TelemetryIngestRefusalsFleet::new(Arc::clone(&valkey))
+        .with_keys(keys.clone())
+        .with_process_name("app-0:1");
+    let env = EnvSource::from_pairs([
+        ("KUBERNETES_SERVICE_HOST", "10.0.0.1"),
+        ("ONEUPTIME_SCALE", "small"),
+        ("ONEUPTIME_SCALE_PROFILE", "small"),
+    ]);
+    let settings = HealthSettings::from_env(&env, false);
+    let payments = insert_project(&pool, "Payments").await?;
+    let nothing = refusing(&[]);
+    let everyones = TelemetryIngestRefusalsWrite {
+        is_refusing_all_for_wal: true,
+        ..nothing.clone()
+    };
+    let for_valkey = TelemetryIngestRefusalsWrite {
+        is_refusing_all: true,
+        ..nothing.clone()
+    };
+    for (what, refused, clickhouse, is_short) in [
+        ("nothing", &nothing, Some(&clickhouse), false),
+        (
+            "the one project's",
+            &refusing(&[(&payments, 100)]),
+            Some(&clickhouse),
+            true,
+        ),
+        ("everyone's", &everyones, Some(&clickhouse), true),
+        ("everyone's, with ClickHouse away", &everyones, None, false),
+        (
+            "everyone's for Valkey's memory",
+            &for_valkey,
+            Some(&clickhouse),
+            false,
+        ),
+        ("nothing any more", &nothing, Some(&clickhouse), false),
+    ] {
+        refusals.publish(refused).await;
+        let sources = CapacitySources {
+            pool: Some(&pool),
+            valkey: None,
+            clickhouse,
+            settings: &settings,
+        };
+        let plan = read_capacity_plan(&sources, Some(&refusals), &settings.plan_install).await;
+        assert_eq!(plan.current, Some(ScaleProfileName::Small), "{what}");
+        assert_eq!(plan.measured.is_telemetry_refused, is_short, "{what}");
+        let (recommended, reason, fit) = if is_short {
+            (
+                ScaleProfileName::Medium,
+                CapacityPlanReason::Limits,
+                CapacityPlanFit::Over,
+            )
+        } else {
+            (
+                ScaleProfileName::Small,
+                CapacityPlanReason::Fits,
+                CapacityPlanFit::Ok,
+            )
+        };
+        assert_eq!(
+            (plan.recommended, plan.reason, plan.fits[0].fit),
+            (Some(recommended), reason, fit),
+            "{what}"
+        );
+    }
     valkey.delete(&keys.index).await?;
     Ok(())
 }

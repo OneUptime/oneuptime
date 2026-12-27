@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
+use ou_admin::capacity_plan::{read_capacity_plan, SteadyStateBasis};
 use ou_admin::clickhouse_growth::forget_clickhouse_disk_partitions;
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
 use ou_admin::instance_capacity::{
@@ -289,7 +290,14 @@ async fn partitions_with_retention_say_the_disk_settles_even_when_samples_are_st
         "expected settlesAt bytes: {forecast:?}"
     );
 
-    // 2. OneUptime Health's `clickhouse-disk-forecast` also reads the partition forecast
+    // 2. The capacity plan sizes ClickHouse's volume by the same.
+    let plan = read_capacity_plan(&sources, None, &settings.plan_install).await;
+    assert_eq!(
+        plan.disk.map(|disk| disk.basis),
+        Some(SteadyStateBasis::Partitions)
+    );
+
+    // 3. OneUptime Health's `clickhouse-disk-forecast` also reads the partition forecast
     //    and raises NO false alarm even though hourly samples looked steep.
     let report = PgInstallationHealthFindings::new(pool.clone())
         .with_install_kind(InstallKind::Kubernetes)

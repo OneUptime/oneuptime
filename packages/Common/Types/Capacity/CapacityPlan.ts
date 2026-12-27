@@ -1,26 +1,3 @@
-import { DAY_IN_MS } from "./GrowthForecast";
-import {
-  CLICKHOUSE_VOLUME_SETTING,
-  COMPOSE_START_COMMAND,
-  ComposeInstallFacts,
-  STOCK_COMPOSE_INSTALL,
-  getComposeLines,
-  getHelmUpgradeCommand,
-  getVolumeSizeFor,
-  hasHelmPlaceholder,
-  readQuantityBytes,
-} from "./CapacityPlanChange";
-import {
-  SCALE_PROFILE_NAMES,
-  ScaleProfile,
-  ScaleProfileName,
-  TELEMETRY_STORAGE,
-  getNextScaleProfile,
-  getScaleProfile,
-  getScaleProfileForTelemetry,
-  getScaleProfileRank,
-  readScaleProfileName,
-} from "./ScaleProfiles";
 import {
   INSTALLATION_HEALTH_BEHIND_BY,
   INSTALLATION_HEALTH_PROBES,
@@ -30,63 +7,48 @@ import { readServerInstallKind } from "../InstallationHealth/InstallKindWords";
 import InstanceCapacityUtil, {
   INSTANCE_CAPACITY_TITLES,
   InstanceCapacityCheck,
-  InstanceCapacityClickhouseDiskReading,
   InstanceCapacityResult,
-  InstanceCapacityState,
 } from "../InstanceCapacity/InstanceCapacity";
-import { InstanceCapacityForecastBasis } from "../InstanceCapacity/InstanceCapacityForecast";
 import { JSONObject } from "../JSON";
 import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 import { translationKey, Translator } from "../Translator";
 
 /*
- * ONEUPTIME HEALTH > CAPACITY > PLAN: WHICH SCALE PROFILE FITS WHAT THIS
- * SERVER MEASURED, AND THE CHANGE THAT GETS IT THERE (#12915).
+ * ONEUPTIME HEALTH > CAPACITY > PLAN: THE SERVER'S PLAN, READ AND WORDED
+ * (#12915).
  *
- * Capacity's Limits say which limit is close now, each with its own
- * setting; none said which profile fits, and the telemetry a day, which the
- * sizing pages' starting tiers are given in, was not among them. So
- * operators guessed. The plan reads what every edition already measures:
+ * The server works the plan out, and says there by which rules
+ * (rust/crates/ou-admin/src/capacity_plan.rs): whether the scale profile it
+ * runs still fits what it measured, how each resource fits, what
+ * ClickHouse's disk settles at, and the change to make, ready to copy. This
+ * reads the answer strictly and words it in the reader's language.
  *
- *   - the telemetry of the last 30 complete UTC days, all projects together
- *     (TelemetryUsage), with how long each project's resources keep it;
- *   - what ClickHouse's disk settles at, from its partitions
- *     (ClickhouseGrowth, #12799), or by the sizing pages' formula until they
- *     hold three days;
- *   - the capacity checks' results, and how many monitors and probes there are;
- *   - how the server was installed, and the profile it runs: the Helm chart
- *     tells its app (templates/_capacity-plan.tpl), and Docker Compose
- *     tells its app the files and profiles npm start gave it and whether
- *     the scale overlay is among them (docker-compose.base.yml).
+ * A part the server could not read is Unknown, never OK.
  *
- * And it says how each resource fits what runs now - OK, tight or over -
- * the profile to move to, by the starting tiers (ScaleProfiles), and the
- * change ready to copy (CapacityPlanChange): a helm upgrade, or config.env
- * lines and npm start.
- *
- * ClickHouse's volume is to hold half again what its disk settles at: a
- * disk that holds less is tight, and one that holds less than the sizing
- * pages' own headroom (1.3 times) over - too small - and the plan prints
- * the size that holds half again as much.
- *
- * A part the server could not read is Unknown, never OK: a plan that
- * cannot read the telemetry says so, and names no profile.
- *
- * Pure, with no Node or browser APIs: the server works the plan out
- * (CapacityPlanReader), the page words it in the reader's language.
+ * Tests hold the names and figures here to the answers the server's own
+ * tests write (tests/fixtures/capacity_plans.json of that crate).
  */
 
-// The days of telemetry the plan reads: complete UTC days, today left out.
-export const CAPACITY_PLAN_WINDOW_DAYS: number = 30;
-
-// ClickHouse's volume holds half again what its disk settles at.
-export const CAPACITY_PLAN_DISK_ROOM: number = 1.5;
+// The Helm chart's scale profiles, smallest first.
+export enum ScaleProfileName {
+  Small = "small",
+  Medium = "medium",
+  Large = "large",
+  Petabyte = "petabyte",
+}
 
 /*
- * Telemetry is tight from four fifths of what the profile is the starting
- * tier for, or once its busiest day was past it.
+ * The telemetry a day, before compression, in GB, that each is the starting
+ * tier for, as both sizing pages' tables say.
  */
-export const CAPACITY_PLAN_TELEMETRY_TIGHT_SHARE: number = 0.8;
+export const SCALE_PROFILE_UP_TO_GB_PER_DAY: Readonly<
+  Record<ScaleProfileName, number>
+> = {
+  [ScaleProfileName.Small]: 7,
+  [ScaleProfileName.Medium]: 30,
+  [ScaleProfileName.Large]: 100,
+  [ScaleProfileName.Petabyte]: 400,
+};
 
 export enum CapacityPlanFit {
   Ok = "ok",
@@ -113,15 +75,15 @@ export enum CapacityPlanSteadyStateBasis {
 
 // Why the plan names the profile it names.
 export enum CapacityPlanReason {
-  // The telemetry a day is past what the profile running is the starting tier for.
-  Telemetry = "telemetry",
-  // A capacity check is near or past its limit.
+  // A capacity check is near or past its limit, or telemetry is refused.
   Limits = "limits",
+  // The same, on the largest profile: there is none to move to.
+  LargestShort = "largest-short",
   // The Helm chart runs no profile: its stock defaults, not sized for production.
   StockDefaults = "stock-defaults",
   // The profile running fits.
   Fits = "fits",
-  // Which profile runs could not be told: the one that fits is named.
+  // Which profile runs could not be told: the starting tier is named.
   CurrentUnknown = "current-unknown",
   // The telemetry could not be read, so no profile is named.
   Unknown = "unknown",
@@ -140,56 +102,14 @@ export enum CapacityPlanChangeKind {
   Quickstart = "quickstart",
 }
 
-// What the Helm chart told its app (templates/_capacity-plan.tpl).
-export interface CapacityPlanHelmInstall {
-  // The scale value as set: "" for none, auto, or a profile.
-  scale: string;
-  // The profile it runs: the one set, or the one auto chose; null for none.
-  profile: ScaleProfileName | null;
-  release: string | null;
-  namespace: string | null;
-  chartVersion: string | null;
-  // The value that sizes ClickHouse's volume, and its size; null where the chart runs no ClickHouse.
-  clickhouseVolumeSetting: string | null;
-  clickhouseVolumeSize: string | null;
-  clickhouseShards: number;
-}
-
 export interface CapacityPlanInstall {
   kind: ServerInstallKind;
-  // On Kubernetes, what the chart told it; null when it told nothing.
-  helm: CapacityPlanHelmInstall | null;
-  // On Docker Compose, how npm start ran it.
-  compose: ComposeInstallFacts | null;
-}
-
-// The telemetry the server counted, as the reader hands it over.
-export interface CapacityPlanTelemetryFacts {
-  // The UTC days read (YYYY-MM-DD), first and last, and how many.
-  startDay: string;
-  endDay: string;
-  days: number;
-  // Each day's GB before compression, all projects together; a day with none may be left out.
-  dailyGb: Array<{ day: string; gb: number }>;
   /*
-   * The GB each project's resource sent of each signal, times the days it
-   * is kept plus one, added up: what stays on disk, in GB days.
+   * On Kubernetes, what the chart told its app: the scale value as set ("" for
+   * none, auto, or a profile), and the profile it runs, null for none. Null
+   * when it told nothing.
    */
-  gbDaysOnDisk: number;
-}
-
-export interface CapacityPlanFacts {
-  now: Date;
-  // Null when the usage counts could not be read.
-  telemetry: CapacityPlanTelemetryFacts | null;
-  // ClickHouse's disks with their forecasts; null when they could not be read.
-  clickhouseDisks: Array<InstanceCapacityClickhouseDiskReading> | null;
-  // The capacity checks' results.
-  limits: Array<InstanceCapacityResult>;
-  // Monitors with active monitoring on; null when they could not be counted.
-  monitors: number | null;
-  probes: { total: number; connected: number } | null;
-  install: CapacityPlanInstall;
+  helm: { scale: string; profile: ScaleProfileName | null } | null;
 }
 
 export interface CapacityPlanTelemetry {
@@ -205,6 +125,8 @@ export interface CapacityPlanTelemetry {
 
 export interface CapacityPlanMeasured {
   telemetry: CapacityPlanTelemetry | null;
+  // Telemetry is refused now: it comes in faster than ClickHouse stores it.
+  isTelemetryRefused: boolean;
   monitors: number | null;
   probes: { total: number; connected: number } | null;
 }
@@ -247,7 +169,6 @@ export interface CapacityPlan {
   install: CapacityPlanInstall;
   // The profile the server runs: null for none, or when the chart did not say.
   current: ScaleProfileName | null;
-  isCurrentKnown: boolean;
   /*
    * The profile the telemetry row measures against: the one that runs,
    * small for none, and the one that fits when which runs is not known.
@@ -354,6 +275,8 @@ export const CAPACITY_PLAN_MEASURED: {
 // How each resource fits.
 export const CAPACITY_PLAN_FIT_WORDS: {
   telemetry: string;
+  telemetryRefused: string;
+  telemetryNothingShort: string;
   telemetryUnknown: string;
   diskOk: string;
   diskTight: string;
@@ -363,6 +286,12 @@ export const CAPACITY_PLAN_FIT_WORDS: {
 } = {
   telemetry: translationKey(
     "{{perDay}} a day on average, {{busiest}} on the busiest day: {{profile}} is the starting tier for up to {{upTo}}.",
+  ),
+  telemetryRefused: translationKey(
+    "OneUptime refuses telemetry now: it comes in faster than ClickHouse stores it.",
+  ),
+  telemetryNothingShort: translationKey(
+    "Nothing measured on this server is short, so it need not move yet.",
   ),
   telemetryUnknown: translationKey("The daily usage counts could not be read."),
   diskOk: translationKey(
@@ -382,7 +311,6 @@ export const CAPACITY_PLAN_FIT_WORDS: {
 
 // The profile to move to, or that none is needed.
 export const CAPACITY_PLAN_NEXT: {
-  byTelemetry: string;
   byLimits: string;
   fromStockDefaults: string;
   fits: string;
@@ -393,9 +321,6 @@ export const CAPACITY_PLAN_NEXT: {
   pastLargest: string;
   kubernetesOnly: string;
 } = {
-  byTelemetry: translationKey(
-    "Move to {{profile}}: it is the starting tier for up to {{upTo}} of telemetry a day, and this server took {{perDay}}.",
-  ),
   byLimits: translationKey(
     "Move to {{profile}}: the resources below that are tight or over need the room it gives.",
   ),
@@ -487,12 +412,10 @@ export interface CapacityPlanWords {
 }
 
 /*
- * The usage counts' GB are 1024^3 bytes (DiskSize.byteSizeToGB). A size of
- * telemetry is written with the number they hold, as the usage pages and
- * the starting tiers write it: formatGb hands formatBytes that number of
- * 1000^3 bytes, so the page says "7 GB" for 7 of them.
+ * A size of telemetry is written with the number of GB the usage pages and
+ * the starting tiers write: formatGb hands formatBytes that number of 1000^3
+ * bytes, so the page says "7 GB" for 7 of them.
  */
-const USAGE_GB_IN_BYTES: number = 1024 * 1024 * 1024;
 const GIGABYTE: number = 1000 * 1000 * 1000;
 
 const isFiniteNumber: (value: unknown) => value is number = (
@@ -529,480 +452,18 @@ const isOneOf: <T extends string>(
   return (Object.values(values) as Array<unknown>).includes(value);
 };
 
+// A profile's name, in any case; null for anything else.
+const readScaleProfileName: (value: unknown) => ScaleProfileName | null = (
+  value: unknown,
+): ScaleProfileName | null => {
+  const name: string = (readText(value) || "").trim().toLowerCase();
+
+  return isOneOf(ScaleProfileName, name) ? name : null;
+};
+
 const DAY_FORMAT: RegExp = /^\d{4}-\d{2}-\d{2}$/;
 
 export default class CapacityPlanUtil {
-  // What the telemetry counted comes to: per day, its busiest day, and how long it stays.
-  public static getTelemetry(
-    facts: CapacityPlanTelemetryFacts,
-  ): CapacityPlanTelemetry {
-    const days: number = Math.max(1, Math.floor(facts.days));
-    let totalGb: number = 0;
-    let busiestDayGb: number = 0;
-
-    for (const day of facts.dailyGb) {
-      const gb: number = isFiniteNumber(day.gb) && day.gb > 0 ? day.gb : 0;
-
-      totalGb += gb;
-      busiestDayGb = Math.max(busiestDayGb, gb);
-    }
-
-    return {
-      startDay: facts.startDay,
-      endDay: facts.endDay,
-      days: days,
-      totalGb: totalGb,
-      perDayGb: totalGb / days,
-      busiestDayGb: busiestDayGb,
-      retentionDays:
-        totalGb > 0 && facts.gbDaysOnDisk > totalGb
-          ? Math.max(0, facts.gbDaysOnDisk / totalGb - 1)
-          : null,
-    };
-  }
-
-  /*
-   * ClickHouse's disk: what its fullest disk settles at and what it holds.
-   * From the partitions where they say (each disk's settling, the one
-   * nearest its size); else by the sizing pages' formula, spread over the
-   * shards; null when neither can be told.
-   */
-  public static getDisk(data: {
-    telemetry: CapacityPlanTelemetryFacts | null;
-    disks: Array<InstanceCapacityClickhouseDiskReading> | null;
-    helm: CapacityPlanHelmInstall | null;
-  }): CapacityPlanDisk | null {
-    const disks: Array<InstanceCapacityClickhouseDiskReading> = (
-      data.disks || []
-    ).filter((disk: InstanceCapacityClickhouseDiskReading): boolean => {
-      return isFiniteNumber(disk.totalBytes) && disk.totalBytes > 0;
-    });
-    const configuredBytes: number | null = readQuantityBytes(
-      data.helm?.clickhouseVolumeSize,
-    );
-    let steadyStateBytes: number | null = null;
-    let totalBytes: number | null = null;
-    let basis: CapacityPlanSteadyStateBasis =
-      CapacityPlanSteadyStateBasis.Partitions;
-
-    // The disk whose settling comes nearest its size.
-    for (const disk of disks) {
-      const settlesAt: number | null | undefined = disk.forecast?.settlesAt;
-
-      if (
-        disk.forecast?.basis !== InstanceCapacityForecastBasis.Partitions ||
-        !isFiniteNumber(settlesAt)
-      ) {
-        continue;
-      }
-
-      if (
-        steadyStateBytes === null ||
-        totalBytes === null ||
-        settlesAt / disk.totalBytes > steadyStateBytes / totalBytes
-      ) {
-        steadyStateBytes = settlesAt;
-        totalBytes = disk.totalBytes;
-      }
-    }
-
-    if (steadyStateBytes === null && data.telemetry) {
-      const telemetry: CapacityPlanTelemetry = CapacityPlanUtil.getTelemetry(
-        data.telemetry,
-      );
-      const shards: number = Math.max(1, data.helm?.clickhouseShards || 1);
-
-      basis = CapacityPlanSteadyStateBasis.Formula;
-      steadyStateBytes =
-        ((Math.max(0, data.telemetry.gbDaysOnDisk) / telemetry.days) *
-          USAGE_GB_IN_BYTES) /
-        TELEMETRY_STORAGE.compression /
-        shards;
-      totalBytes =
-        disks.length > 0
-          ? Math.min(
-              ...disks.map(
-                (disk: InstanceCapacityClickhouseDiskReading): number => {
-                  return disk.totalBytes;
-                },
-              ),
-            )
-          : configuredBytes;
-    }
-
-    if (steadyStateBytes === null) {
-      return null;
-    }
-
-    const neededBytes: number = steadyStateBytes * CAPACITY_PLAN_DISK_ROOM;
-    const fit: CapacityPlanFit = CapacityPlanUtil.getDiskFit({
-      steadyStateBytes: steadyStateBytes,
-      totalBytes: totalBytes,
-    });
-
-    return {
-      steadyStateBytes: steadyStateBytes,
-      basis: basis,
-      totalBytes: totalBytes,
-      neededBytes: neededBytes,
-      setTo:
-        fit === CapacityPlanFit.Tight || fit === CapacityPlanFit.Over
-          ? getVolumeSizeFor({
-              bytes: neededBytes,
-              aboveBytes: totalBytes,
-            })
-          : null,
-    };
-  }
-
-  /*
-   * A disk holding half again what it settles at is OK; one holding less
-   * is tight; one holding less than the sizing pages' headroom (1.3 times)
-   * is over: too small.
-   */
-  public static getDiskFit(data: {
-    steadyStateBytes: number;
-    totalBytes: number | null;
-  }): CapacityPlanFit {
-    if (data.totalBytes === null) {
-      return CapacityPlanFit.Unknown;
-    }
-
-    if (data.totalBytes >= data.steadyStateBytes * CAPACITY_PLAN_DISK_ROOM) {
-      return CapacityPlanFit.Ok;
-    }
-
-    return data.totalBytes >= data.steadyStateBytes * TELEMETRY_STORAGE.headroom
-      ? CapacityPlanFit.Tight
-      : CapacityPlanFit.Over;
-  }
-
-  /*
-   * The telemetry a day against what a profile is the starting tier for:
-   * over past it, tight from four fifths of it or once its busiest day was
-   * past it.
-   */
-  public static getTelemetryFit(data: {
-    telemetry: CapacityPlanTelemetry;
-    profile: ScaleProfileName;
-  }): CapacityPlanFit {
-    const upTo: number = getScaleProfile(data.profile).telemetryUpToGbPerDay;
-
-    if (data.telemetry.perDayGb > upTo) {
-      return CapacityPlanFit.Over;
-    }
-
-    return data.telemetry.perDayGb >
-      upTo * CAPACITY_PLAN_TELEMETRY_TIGHT_SHARE ||
-      data.telemetry.busiestDayGb > upTo
-      ? CapacityPlanFit.Tight
-      : CapacityPlanFit.Ok;
-  }
-
-  // A capacity check's result as a fit: near its limit is tight, at its critical point over.
-  public static getLimitFit(result: InstanceCapacityResult): CapacityPlanFit {
-    switch (result.state) {
-      case InstanceCapacityState.Healthy:
-        return CapacityPlanFit.Ok;
-      case InstanceCapacityState.NearLimit:
-        return InstanceCapacityUtil.isCritical(result)
-          ? CapacityPlanFit.Over
-          : CapacityPlanFit.Tight;
-      default:
-        return CapacityPlanFit.Unknown;
-    }
-  }
-
-  // The plan, from what the server read.
-  public static plan(facts: CapacityPlanFacts): CapacityPlan {
-    const install: CapacityPlanInstall = facts.install;
-    const helm: CapacityPlanHelmInstall | null =
-      install.kind === ServerInstallKind.Kubernetes ? install.helm : null;
-    const compose: ComposeInstallFacts | null =
-      install.kind === ServerInstallKind.DockerCompose
-        ? install.compose || STOCK_COMPOSE_INSTALL
-        : null;
-    const telemetry: CapacityPlanTelemetry | null = facts.telemetry
-      ? CapacityPlanUtil.getTelemetry(facts.telemetry)
-      : null;
-
-    // What runs now: the chart's profile, or the tiers Compose runs.
-    let current: ScaleProfileName | null = null;
-    let isCurrentKnown: boolean = true;
-
-    if (install.kind === ServerInstallKind.Kubernetes) {
-      current = helm ? helm.profile : null;
-      isCurrentKnown = Boolean(helm);
-    } else if (compose) {
-      current = CapacityPlanUtil.getComposeProfile(compose);
-    } else if (install.kind === ServerInstallKind.DockerComposeQuickstart) {
-      current = ScaleProfileName.Small;
-    } else {
-      isCurrentKnown = false;
-    }
-
-    const disk: CapacityPlanDisk | null = CapacityPlanUtil.getDisk({
-      telemetry: facts.telemetry,
-      disks: facts.clickhouseDisks,
-      helm: helm,
-    });
-
-    // The starting tier for the telemetry a day; petabyte past the largest.
-    const byTelemetry: ScaleProfileName | null = telemetry
-      ? getScaleProfileForTelemetry(telemetry.perDayGb) ||
-        ScaleProfileName.Petabyte
-      : null;
-    /*
-     * What the telemetry row measures against: the profile that runs, small
-     * for the chart's stock defaults, and the starting tier when which runs
-     * is not known - not small, which a server running medium is past.
-     */
-    const telemetryProfile: ScaleProfileName = isCurrentKnown
-      ? current || ScaleProfileName.Small
-      : byTelemetry || ScaleProfileName.Small;
-
-    // The rows: the telemetry, ClickHouse's disk, then each capacity check that applies.
-    const fits: Array<CapacityPlanFitRow> = [];
-
-    fits.push({
-      resource: CAPACITY_PLAN_TELEMETRY,
-      fit: telemetry
-        ? CapacityPlanUtil.getTelemetryFit({
-            telemetry: telemetry,
-            profile: telemetryProfile,
-          })
-        : CapacityPlanFit.Unknown,
-    });
-
-    const diskCheck: InstanceCapacityResult | undefined = facts.limits.find(
-      (result: InstanceCapacityResult): boolean => {
-        return result.check === InstanceCapacityCheck.ClickhouseDisk;
-      },
-    );
-
-    fits.push({
-      resource: InstanceCapacityCheck.ClickhouseDisk,
-      fit: disk
-        ? CapacityPlanUtil.getDiskFit(disk)
-        : diskCheck && !diskCheck.isNotApplicable
-          ? CapacityPlanUtil.getLimitFit(diskCheck)
-          : CapacityPlanFit.Unknown,
-      ...(!disk && diskCheck ? { limit: diskCheck } : {}),
-    });
-
-    for (const result of facts.limits) {
-      if (
-        result.check === InstanceCapacityCheck.ClickhouseDisk ||
-        result.isNotApplicable
-      ) {
-        continue;
-      }
-
-      fits.push({
-        resource: result.check,
-        fit: CapacityPlanUtil.getLimitFit(result),
-        limit: result,
-      });
-    }
-
-    // The profile that fits: the telemetry's tier, and one up from what runs while a limit is short.
-    const isLimitShort: boolean = CapacityPlanUtil.isLimitShort({ fits: fits });
-    const byLimits: ScaleProfileName | null = isLimitShort
-      ? getNextScaleProfile(current) || ScaleProfileName.Petabyte
-      : null;
-    const currentRank: number = isCurrentKnown
-      ? getScaleProfileRank(current)
-      : -1;
-    let recommended: ScaleProfileName | null = null;
-    let reason: CapacityPlanReason = CapacityPlanReason.Unknown;
-
-    if (byTelemetry) {
-      const rank: number = Math.max(
-        currentRank,
-        getScaleProfileRank(byTelemetry),
-        getScaleProfileRank(byLimits),
-      );
-
-      recommended = SCALE_PROFILE_NAMES[rank] || null;
-
-      if (!isCurrentKnown) {
-        reason = CapacityPlanReason.CurrentUnknown;
-      } else if (getScaleProfileRank(recommended) <= currentRank) {
-        reason = CapacityPlanReason.Fits;
-      } else if (!current) {
-        reason = CapacityPlanReason.StockDefaults;
-      } else if (getScaleProfileRank(byTelemetry) > currentRank) {
-        reason = CapacityPlanReason.Telemetry;
-      } else {
-        reason = CapacityPlanReason.Limits;
-      }
-    }
-
-    const isProfileChange: boolean =
-      recommended !== null &&
-      (!isCurrentKnown || getScaleProfileRank(recommended) > currentRank);
-
-    return {
-      checkedAt: facts.now.toISOString(),
-      install: install,
-      current: current,
-      isCurrentKnown: isCurrentKnown,
-      telemetryProfile: telemetryProfile,
-      measured: {
-        telemetry: telemetry,
-        monitors: facts.monitors,
-        probes: facts.probes,
-      },
-      disk: disk,
-      fits: fits,
-      recommended: recommended,
-      reason: reason,
-      isPastLargest: Boolean(
-        telemetry &&
-          telemetry.perDayGb >
-            getScaleProfile(ScaleProfileName.Petabyte).telemetryUpToGbPerDay,
-      ),
-      changes: CapacityPlanUtil.getChanges({
-        install: install,
-        profile: isProfileChange ? recommended : null,
-        disk: disk,
-      }),
-    };
-  }
-
-  /*
-   * Whether a capacity check is tight or over: one more profile gives it
-   * room. Neither disk is among them, ClickHouse's or PostgreSQL's (#12766):
-   * a profile sizes a new volume only, so the volume grows instead.
-   */
-  public static isLimitShort(plan: {
-    fits: Array<CapacityPlanFitRow>;
-  }): boolean {
-    return plan.fits.some((row: CapacityPlanFitRow): boolean => {
-      return (
-        row.resource !== CAPACITY_PLAN_TELEMETRY &&
-        row.resource !== InstanceCapacityCheck.ClickhouseDisk &&
-        row.resource !== InstanceCapacityCheck.PostgresDisk &&
-        (row.fit === CapacityPlanFit.Tight || row.fit === CapacityPlanFit.Over)
-      );
-    });
-  }
-
-  /*
-   * The profile a Docker Compose server runs: medium with the scale overlay
-   * and the tiers that set it apart - the workers, the critical workers and
-   * the telemetry writers - handed their work; small otherwise.
-   */
-  public static getComposeProfile(
-    compose: ComposeInstallFacts,
-  ): ScaleProfileName {
-    const medium: ScaleProfile = getScaleProfile(ScaleProfileName.Medium);
-    const isMedium: boolean =
-      compose.hasScaleOverlay &&
-      (medium.composeTiers || [])
-        .filter((tier: { service: string }): boolean => {
-          return tier.service !== "pgbouncer";
-        })
-        .every((tier: { service: string }): boolean => {
-          return compose.tiersHandedWork.includes(tier.service);
-        });
-
-    return isMedium ? ScaleProfileName.Medium : ScaleProfileName.Small;
-  }
-
-  /*
-   * The changes, ready to copy: a profile to move to, and ClickHouse's
-   * volume where it should grow. Empty when nothing changes.
-   */
-  public static getChanges(data: {
-    install: CapacityPlanInstall;
-    profile: ScaleProfileName | null;
-    disk: CapacityPlanDisk | null;
-  }): Array<CapacityPlanChange> {
-    const changes: Array<CapacityPlanChange> = [];
-    const size: string | null = data.disk ? data.disk.setTo : null;
-
-    if (!data.profile && !size) {
-      return changes;
-    }
-
-    const kind: ServerInstallKind = data.install.kind;
-
-    if (kind === ServerInstallKind.DockerComposeQuickstart) {
-      changes.push({ kind: CapacityPlanChangeKind.Quickstart, code: null });
-      return changes;
-    }
-
-    const isEither: boolean = kind === ServerInstallKind.Unknown;
-
-    if (kind === ServerInstallKind.Kubernetes || isEither) {
-      const helm: CapacityPlanHelmInstall | null = data.install.helm;
-      const setting: string | null = helm
-        ? helm.clickhouseVolumeSetting
-        : CLICKHOUSE_VOLUME_SETTING;
-      const command: string | null = getHelmUpgradeCommand({
-        release: helm?.release || null,
-        namespace: helm?.namespace || null,
-        chartVersion: helm?.chartVersion || null,
-        scale: data.profile,
-        clickhouseVolume:
-          size && setting ? { setting: setting, size: size } : null,
-      });
-
-      if (command) {
-        changes.push({
-          kind: CapacityPlanChangeKind.HelmUpgrade,
-          code: command,
-          ...(isEither ? { isForEitherInstall: true } : {}),
-        });
-      }
-
-      // A ClickHouse the chart does not run: its disk grows where it runs.
-      if (size && !setting) {
-        changes.push({
-          kind: CapacityPlanChangeKind.GrowDisk,
-          code: null,
-          size: size,
-          isExternalClickhouse: true,
-        });
-      }
-    }
-
-    if (kind === ServerInstallKind.DockerCompose || isEither) {
-      const compose: ComposeInstallFacts = isEither
-        ? STOCK_COMPOSE_INSTALL
-        : data.install.compose || STOCK_COMPOSE_INSTALL;
-      const lines: Array<string> | null = data.profile
-        ? getComposeLines({ compose: compose, profile: data.profile })
-        : [];
-
-      if (lines === null) {
-        changes.push({
-          kind: CapacityPlanChangeKind.KubernetesOnly,
-          code: null,
-          ...(isEither ? { isForEitherInstall: true } : {}),
-        });
-      } else if (lines.length > 0) {
-        changes.push({
-          kind: CapacityPlanChangeKind.ConfigEnv,
-          code: lines.join("\n"),
-          then: COMPOSE_START_COMMAND,
-          ...(isEither ? { isForEitherInstall: true } : {}),
-        });
-      }
-
-      if (size && !isEither) {
-        changes.push({
-          kind: CapacityPlanChangeKind.GrowDisk,
-          code: null,
-          size: size,
-        });
-      }
-    }
-
-    return changes;
-  }
-
   // The plan as the API wrote it, read strictly: null when it is not one.
   public static parse(value: unknown): CapacityPlan | null {
     if (!isObject(value) || !isObject(value["measured"])) {
@@ -1021,13 +482,7 @@ export default class CapacityPlanUtil {
     const fits: Array<CapacityPlanFitRow> = [];
 
     for (const item of value["fits"] as Array<unknown>) {
-      if (
-        !isObject(item) ||
-        !isOneOf(
-          CapacityPlanFit as unknown as Record<string, CapacityPlanFit>,
-          item["fit"],
-        )
-      ) {
+      if (!isObject(item) || !isOneOf(CapacityPlanFit, item["fit"])) {
         continue;
       }
 
@@ -1038,13 +493,7 @@ export default class CapacityPlanUtil {
 
       if (
         resource !== CAPACITY_PLAN_TELEMETRY &&
-        !isOneOf(
-          InstanceCapacityCheck as unknown as Record<
-            string,
-            InstanceCapacityCheck
-          >,
-          resource,
-        )
+        !isOneOf(InstanceCapacityCheck, resource)
       ) {
         continue;
       }
@@ -1061,16 +510,7 @@ export default class CapacityPlanUtil {
     for (const item of Array.isArray(value["changes"])
       ? (value["changes"] as Array<unknown>)
       : []) {
-      if (
-        !isObject(item) ||
-        !isOneOf(
-          CapacityPlanChangeKind as unknown as Record<
-            string,
-            CapacityPlanChangeKind
-          >,
-          item["kind"],
-        )
-      ) {
+      if (!isObject(item) || !isOneOf(CapacityPlanChangeKind, item["kind"])) {
         continue;
       }
 
@@ -1097,12 +537,12 @@ export default class CapacityPlanUtil {
       checkedAt: readText(value["checkedAt"]) || "",
       install: install,
       current: readScaleProfileName(value["current"]),
-      isCurrentKnown: value["isCurrentKnown"] === true,
       telemetryProfile:
         readScaleProfileName(value["telemetryProfile"]) ||
         ScaleProfileName.Small,
       measured: {
         telemetry: CapacityPlanUtil.parseTelemetry(measured["telemetry"]),
+        isTelemetryRefused: measured["isTelemetryRefused"] === true,
         monitors: readCount(measured["monitors"]),
         probes:
           isObject(probes) &&
@@ -1117,10 +557,7 @@ export default class CapacityPlanUtil {
       disk: CapacityPlanUtil.parseDisk(value["disk"]),
       fits: fits,
       recommended: readScaleProfileName(value["recommended"]),
-      reason: isOneOf(
-        CapacityPlanReason as unknown as Record<string, CapacityPlanReason>,
-        value["reason"],
-      )
+      reason: isOneOf(CapacityPlanReason, value["reason"])
         ? (value["reason"] as CapacityPlanReason)
         : CapacityPlanReason.Unknown,
       isPastLargest: value["isPastLargest"] === true,
@@ -1134,7 +571,6 @@ export default class CapacityPlanUtil {
     }
 
     const helm: unknown = value["helm"];
-    const compose: unknown = value["compose"];
 
     return {
       kind: readServerInstallKind(value["kind"]) || ServerInstallKind.Unknown,
@@ -1142,27 +578,6 @@ export default class CapacityPlanUtil {
         ? {
             scale: readText(helm["scale"]) || "",
             profile: readScaleProfileName(helm["profile"]),
-            release: readText(helm["release"]),
-            namespace: readText(helm["namespace"]),
-            chartVersion: readText(helm["chartVersion"]),
-            clickhouseVolumeSetting: readText(helm["clickhouseVolumeSetting"]),
-            clickhouseVolumeSize: readText(helm["clickhouseVolumeSize"]),
-            clickhouseShards: readCount(helm["clickhouseShards"]) || 1,
-          }
-        : null,
-      compose: isObject(compose)
-        ? {
-            composeFile: readText(compose["composeFile"]),
-            composeProfiles: readText(compose["composeProfiles"]),
-            pathSeparator: readText(compose["pathSeparator"]),
-            hasScaleOverlay: compose["hasScaleOverlay"] === true,
-            tiersHandedWork: Array.isArray(compose["tiersHandedWork"])
-              ? (compose["tiersHandedWork"] as Array<unknown>).filter(
-                  (tier: unknown): tier is string => {
-                    return typeof tier === "string";
-                  },
-                )
-              : [],
           }
         : null,
     };
@@ -1197,13 +612,7 @@ export default class CapacityPlanUtil {
       !isObject(value) ||
       readCount(value["steadyStateBytes"]) === null ||
       readCount(value["neededBytes"]) === null ||
-      !isOneOf(
-        CapacityPlanSteadyStateBasis as unknown as Record<
-          string,
-          CapacityPlanSteadyStateBasis
-        >,
-        value["basis"],
-      )
+      !isOneOf(CapacityPlanSteadyStateBasis, value["basis"])
     ) {
       return null;
     }
@@ -1297,16 +706,16 @@ export default class CapacityPlanUtil {
     const telemetry: CapacityPlanTelemetry | null = plan.measured.telemetry;
     const recommended: ScaleProfileName | null = plan.recommended;
 
-    if (!recommended || !telemetry) {
+    if (!recommended) {
       return translator.translateTemplate(CAPACITY_PLAN_NEXT.unknown);
     }
 
     const upTo: string = CapacityPlanUtil.formatGb(
-      getScaleProfile(recommended).telemetryUpToGbPerDay,
+      SCALE_PROFILE_UP_TO_GB_PER_DAY[recommended],
       translator,
     );
     const perDay: string = CapacityPlanUtil.formatGb(
-      telemetry.perDayGb,
+      telemetry ? telemetry.perDayGb : 0,
       translator,
     );
     const sentences: Array<string> = [];
@@ -1315,13 +724,18 @@ export default class CapacityPlanUtil {
       case CapacityPlanReason.Fits:
         sentences.push(
           translator.translateTemplate(
-            CapacityPlanUtil.isLimitShort(plan)
-              ? CAPACITY_PLAN_NEXT.largestLimitsShort
-              : plan.disk && plan.disk.setTo
-                ? CAPACITY_PLAN_NEXT.fitsDiskGrows
-                : CAPACITY_PLAN_NEXT.fits,
+            plan.disk && plan.disk.setTo
+              ? CAPACITY_PLAN_NEXT.fitsDiskGrows
+              : CAPACITY_PLAN_NEXT.fits,
             { profile: recommended },
           ),
+        );
+        break;
+      case CapacityPlanReason.LargestShort:
+        sentences.push(
+          translator.translateTemplate(CAPACITY_PLAN_NEXT.largestLimitsShort, {
+            profile: recommended,
+          }),
         );
         break;
       case CapacityPlanReason.CurrentUnknown:
@@ -1330,13 +744,6 @@ export default class CapacityPlanUtil {
             profile: recommended,
             upTo: upTo,
             perDay: perDay,
-          }),
-        );
-        break;
-      case CapacityPlanReason.Limits:
-        sentences.push(
-          translator.translateTemplate(CAPACITY_PLAN_NEXT.byLimits, {
-            profile: recommended,
           }),
         );
         break;
@@ -1349,11 +756,13 @@ export default class CapacityPlanUtil {
         );
         break;
       default:
+        /*
+         * Limits; and a reason this page does not know, of a server not on
+         * this version yet: what it names a profile for is a row that is over.
+         */
         sentences.push(
-          translator.translateTemplate(CAPACITY_PLAN_NEXT.byTelemetry, {
+          translator.translateTemplate(CAPACITY_PLAN_NEXT.byLimits, {
             profile: recommended,
-            upTo: upTo,
-            perDay: perDay,
           }),
         );
     }
@@ -1363,7 +772,7 @@ export default class CapacityPlanUtil {
         translator.translateTemplate(CAPACITY_PLAN_NEXT.pastLargest, {
           perDay: perDay,
           upTo: CapacityPlanUtil.formatGb(
-            getScaleProfile(ScaleProfileName.Petabyte).telemetryUpToGbPerDay,
+            SCALE_PROFILE_UP_TO_GB_PER_DAY[ScaleProfileName.Petabyte],
             translator,
           ),
         }),
@@ -1406,7 +815,8 @@ export default class CapacityPlanUtil {
     switch (change.kind) {
       case CapacityPlanChangeKind.HelmUpgrade:
         lead = translator.translateTemplate(
-          change.code && hasHelmPlaceholder(change.code)
+          // What the server could not tell stands there as <release>.
+          change.code && change.code.includes("<")
             ? CAPACITY_PLAN_CHANGE_WORDS.helmPlaceholders
             : CAPACITY_PLAN_CHANGE_WORDS.helmUpgrade,
         );
@@ -1450,25 +860,7 @@ export default class CapacityPlanUtil {
     translator: Translator,
   ): string {
     if (row.resource === CAPACITY_PLAN_TELEMETRY) {
-      const telemetry: CapacityPlanTelemetry | null = plan.measured.telemetry;
-
-      if (!telemetry) {
-        return translator.translateTemplate(
-          CAPACITY_PLAN_FIT_WORDS.telemetryUnknown,
-        );
-      }
-
-      const profile: ScaleProfileName = plan.telemetryProfile;
-
-      return translator.translateTemplate(CAPACITY_PLAN_FIT_WORDS.telemetry, {
-        perDay: CapacityPlanUtil.formatGb(telemetry.perDayGb, translator),
-        busiest: CapacityPlanUtil.formatGb(telemetry.busiestDayGb, translator),
-        profile: profile,
-        upTo: CapacityPlanUtil.formatGb(
-          getScaleProfile(profile).telemetryUpToGbPerDay,
-          translator,
-        ),
-      });
+      return CapacityPlanUtil.getTelemetrySentence(plan, row, translator);
     }
 
     if (row.resource === InstanceCapacityCheck.ClickhouseDisk && plan.disk) {
@@ -1514,6 +906,57 @@ export default class CapacityPlanUtil {
     }
 
     return translator.translateTemplate(CAPACITY_PLAN_FIT_WORDS.diskUnknown);
+  }
+
+  // The telemetry a day against the tier it is measured against, and what follows from it.
+  private static getTelemetrySentence(
+    plan: CapacityPlan,
+    row: CapacityPlanFitRow,
+    translator: Translator,
+  ): string {
+    const telemetry: CapacityPlanTelemetry | null = plan.measured.telemetry;
+    const sentences: Array<string> = [
+      telemetry
+        ? translator.translateTemplate(CAPACITY_PLAN_FIT_WORDS.telemetry, {
+            perDay: CapacityPlanUtil.formatGb(telemetry.perDayGb, translator),
+            busiest: CapacityPlanUtil.formatGb(
+              telemetry.busiestDayGb,
+              translator,
+            ),
+            profile: plan.telemetryProfile,
+            upTo: CapacityPlanUtil.formatGb(
+              SCALE_PROFILE_UP_TO_GB_PER_DAY[plan.telemetryProfile],
+              translator,
+            ),
+          })
+        : translator.translateTemplate(
+            CAPACITY_PLAN_FIT_WORDS.telemetryUnknown,
+          ),
+    ];
+
+    if (plan.measured.isTelemetryRefused) {
+      sentences.push(
+        translator.translateTemplate(CAPACITY_PLAN_FIT_WORDS.telemetryRefused),
+      );
+    } else if (
+      plan.reason === CapacityPlanReason.Fits &&
+      row.fit === CapacityPlanFit.Tight &&
+      plan.fits.every((other: CapacityPlanFitRow): boolean => {
+        return (
+          other === row ||
+          other.fit === CapacityPlanFit.Ok ||
+          other.fit === CapacityPlanFit.Unknown
+        );
+      })
+    ) {
+      sentences.push(
+        translator.translateTemplate(
+          CAPACITY_PLAN_FIT_WORDS.telemetryNothingShort,
+        ),
+      );
+    }
+
+    return sentences.join(" ");
   }
 
   private static getMeasuredWords(
@@ -1620,7 +1063,7 @@ export default class CapacityPlanUtil {
   ): string {
     switch (plan.install.kind) {
       case ServerInstallKind.Kubernetes: {
-        const helm: CapacityPlanHelmInstall | null = plan.install.helm;
+        const helm: CapacityPlanInstall["helm"] = plan.install.helm;
 
         if (!helm) {
           return translator.translateTemplate(
@@ -1653,32 +1096,4 @@ export default class CapacityPlanUtil {
         );
     }
   }
-}
-
-// The days a plan reads: UTC midnight of the first, and of today; [start, end).
-export interface CapacityPlanWindow {
-  start: Date;
-  end: Date;
-}
-
-/*
- * The last CAPACITY_PLAN_WINDOW_DAYS complete UTC days before `now`: today
- * is still being sent, so it is never counted yet.
- */
-export function getCapacityPlanWindow(now: Date): CapacityPlanWindow {
-  const end: number = Date.UTC(
-    now.getUTCFullYear(),
-    now.getUTCMonth(),
-    now.getUTCDate(),
-  );
-
-  return {
-    start: new Date(end - CAPACITY_PLAN_WINDOW_DAYS * DAY_IN_MS),
-    end: new Date(end),
-  };
-}
-
-// A UTC day as YYYY-MM-DD.
-export function toCapacityPlanDay(date: Date): string {
-  return date.toISOString().slice(0, 10);
 }

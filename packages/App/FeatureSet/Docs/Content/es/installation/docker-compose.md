@@ -1403,7 +1403,7 @@ Con el perfil `pgbouncer`, PostgreSQL solo ve las conexiones que abre el pool de
 
 Para mantener activados la superposición y sus perfiles a través de `npm start` y `npm run update`, defínelos en `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, y `COMPOSE_PROFILES` con los perfiles que ejecutas, como `worker,pgbouncer`. `config.example.env` lista todos los ajustes que lee la superposición.
 
-Para saber si un servidor necesita la superposición, abre **Admin Dashboard → Estado de OneUptime → Capacidad**. En **Plan de capacidad**, compara la telemetría que recibió el servidor en los últimos 30 días con los [niveles iniciales](/docs/installation/sizing#niveles-iniciales), e imprime las líneas de `config.env` que ejecutan los niveles del perfil `medium`, combinadas con los archivos y perfiles que `config.env` ya nombra, y después `npm start`.
+Para saber si un servidor necesita la superposición, abre **Admin Dashboard → Estado de OneUptime → Capacidad**. El **Plan de capacidad** dice si algo va justo en el servidor: un límite casi alcanzado, o telemetría rechazada. Cuando es así, imprime las líneas de `config.env` que ejecutan los niveles del perfil `medium`, combinadas con los archivos y perfiles que `config.env` ya nombra, y después `npm start`.
 
 ## Poner los datos de OneUptime en su propio disco
 

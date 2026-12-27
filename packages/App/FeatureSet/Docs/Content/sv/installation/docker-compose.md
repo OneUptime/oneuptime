@@ -1403,7 +1403,7 @@ Med profilen `pgbouncer` ser PostgreSQL bara de anslutningar som PgBouncers pool
 
 För att behålla överlägget och dess profiler genom `npm start` och `npm run update` anger du dem i `config.env`: `COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`, och `COMPOSE_PROFILES` med de profiler du kör, till exempel `worker,pgbouncer`. `config.example.env` listar varje inställning som överlägget läser.
 
-För att ta reda på om en server behöver överlägget öppnar du **Admin Dashboard → OneUptime-hälsa → Kapacitet**. Under **Kapacitetsplan** jämför den telemetrin som servern tog emot de senaste 30 dagarna med [startnivåerna](/docs/installation/sizing#startnivåer), och skriver ut de `config.env`-rader som kör skikten i profilen `medium`, sammanslagna med de filer och profiler som `config.env` redan anger, och sedan `npm start`.
+För att ta reda på om en server behöver överlägget öppnar du **Admin Dashboard → OneUptime-hälsa → Kapacitet**. **Kapacitetsplan** säger om något på servern är knappt: en gräns är nästan nådd, eller telemetri avvisas. När något är det skriver den ut de `config.env`-rader som kör skikten i profilen `medium`, sammanslagna med de filer och profiler som `config.env` redan anger, och sedan `npm start`.
 
 ## Lägg OneUptimes data på en egen disk
 

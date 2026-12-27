@@ -176,7 +176,15 @@ impl TelemetryIngestRefusalsWrite {
     /// Whether it refuses anything: one that refuses nothing is not written
     /// (`isRefusingAnything`).
     pub fn is_refusing_anything(&self) -> bool {
-        self.is_refusing_all || self.is_refusing_all_for_wal || !self.wal_projects.is_empty()
+        self.is_refusing_all || self.is_refusing_for_wal()
+    }
+
+    /// Whether it refuses any for its buffer on disk, which fills while
+    /// ClickHouse stores less than comes in: everyone's once it is nearly full,
+    /// and before that a project's that holds most of it, as the only project
+    /// of a server does.
+    pub(crate) fn is_refusing_for_wal(&self) -> bool {
+        self.is_refusing_all_for_wal || !self.wal_projects.is_empty()
     }
 }
 

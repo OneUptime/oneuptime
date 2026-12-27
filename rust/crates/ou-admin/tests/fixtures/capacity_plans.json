@@ -1,0 +1,1618 @@
+{
+  "composeLines": [
+    {
+      "compose": {
+        "composeFile": null,
+        "composeProfiles": null,
+        "hasScaleOverlay": false,
+        "pathSeparator": null,
+        "tiersHandedWork": []
+      },
+      "lines": [
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
+        "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
+        "DISABLE_QUEUE_WORKERS=true",
+        "WORKER_REPLICAS=2",
+        "WORKER_QUEUES=-critical",
+        "CRITICAL_WORKER_REPLICAS=2",
+        "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
+        "TELEMETRY_WRITER_REPLICAS=2",
+        "DATABASE_HOST=pgbouncer",
+        "DATABASE_PORT=6432"
+      ]
+    },
+    {
+      "compose": {
+        "composeFile": null,
+        "composeProfiles": "clamav",
+        "hasScaleOverlay": false,
+        "pathSeparator": null,
+        "tiersHandedWork": []
+      },
+      "lines": [
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
+        "COMPOSE_PROFILES=clamav,worker,critical-worker,telemetry-writer,pgbouncer",
+        "DISABLE_QUEUE_WORKERS=true",
+        "WORKER_REPLICAS=2",
+        "WORKER_QUEUES=-critical",
+        "CRITICAL_WORKER_REPLICAS=2",
+        "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
+        "TELEMETRY_WRITER_REPLICAS=2",
+        "DATABASE_HOST=pgbouncer",
+        "DATABASE_PORT=6432"
+      ]
+    },
+    {
+      "compose": {
+        "composeFile": "docker-compose.yml:docker-compose.ports.yml",
+        "composeProfiles": null,
+        "hasScaleOverlay": false,
+        "pathSeparator": null,
+        "tiersHandedWork": []
+      },
+      "lines": [
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml:docker-compose.ports.yml",
+        "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
+        "DISABLE_QUEUE_WORKERS=true",
+        "WORKER_REPLICAS=2",
+        "WORKER_QUEUES=-critical",
+        "CRITICAL_WORKER_REPLICAS=2",
+        "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
+        "TELEMETRY_WRITER_REPLICAS=2",
+        "DATABASE_HOST=pgbouncer",
+        "DATABASE_PORT=6432"
+      ]
+    },
+    {
+      "compose": {
+        "composeFile": "docker-compose.yml:docker-compose.ports.yml:docker-compose.override.yml",
+        "composeProfiles": null,
+        "hasScaleOverlay": false,
+        "pathSeparator": null,
+        "tiersHandedWork": []
+      },
+      "lines": [
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml:docker-compose.ports.yml",
+        "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
+        "DISABLE_QUEUE_WORKERS=true",
+        "WORKER_REPLICAS=2",
+        "WORKER_QUEUES=-critical",
+        "CRITICAL_WORKER_REPLICAS=2",
+        "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
+        "TELEMETRY_WRITER_REPLICAS=2",
+        "DATABASE_HOST=pgbouncer",
+        "DATABASE_PORT=6432"
+      ]
+    },
+    {
+      "compose": {
+        "composeFile": "docker-compose.yml;docker-compose.ports.yml",
+        "composeProfiles": null,
+        "hasScaleOverlay": false,
+        "pathSeparator": ";",
+        "tiersHandedWork": []
+      },
+      "lines": [
+        "COMPOSE_FILE=docker-compose.yml;docker-compose.scale.yml;docker-compose.ports.yml",
+        "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
+        "DISABLE_QUEUE_WORKERS=true",
+        "WORKER_REPLICAS=2",
+        "WORKER_QUEUES=-critical",
+        "CRITICAL_WORKER_REPLICAS=2",
+        "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
+        "TELEMETRY_WRITER_REPLICAS=2",
+        "DATABASE_HOST=pgbouncer",
+        "DATABASE_PORT=6432"
+      ]
+    },
+    {
+      "compose": {
+        "composeFile": "docker-compose.yml:docker-compose.scale.yml",
+        "composeProfiles": "worker",
+        "hasScaleOverlay": true,
+        "pathSeparator": null,
+        "tiersHandedWork": [
+          "worker"
+        ]
+      },
+      "lines": [
+        "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
+        "WORKER_QUEUES=-critical",
+        "CRITICAL_WORKER_REPLICAS=2",
+        "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
+        "TELEMETRY_WRITER_REPLICAS=2",
+        "DATABASE_HOST=pgbouncer",
+        "DATABASE_PORT=6432"
+      ]
+    },
+    {
+      "compose": {
+        "composeFile": "docker-compose.yml:docker-compose.low-ram.yml",
+        "composeProfiles": null,
+        "hasScaleOverlay": false,
+        "pathSeparator": null,
+        "tiersHandedWork": []
+      },
+      "lines": [
+        "ONEUPTIME_COMPOSE_OVERLAY=none",
+        "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml",
+        "COMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer",
+        "DISABLE_QUEUE_WORKERS=true",
+        "WORKER_REPLICAS=2",
+        "WORKER_QUEUES=-critical",
+        "CRITICAL_WORKER_REPLICAS=2",
+        "TELEMETRY_WRITER_URL=http://telemetry-writer:3002",
+        "TELEMETRY_WRITER_REPLICAS=2",
+        "DATABASE_HOST=pgbouncer",
+        "DATABASE_PORT=6432"
+      ]
+    },
+    {
+      "compose": {
+        "composeFile": "docker-compose.yml:docker-compose.scale.yml",
+        "composeProfiles": "worker,critical-worker,telemetry-writer,pgbouncer",
+        "hasScaleOverlay": true,
+        "pathSeparator": null,
+        "tiersHandedWork": [
+          "worker",
+          "critical-worker",
+          "telemetry-writer",
+          "pgbouncer"
+        ]
+      },
+      "lines": []
+    },
+    {
+      "compose": {
+        "composeFile": "docker-compose.yml:docker-compose.scale.yml",
+        "composeProfiles": "clamav,worker,critical-worker,telemetry-writer,pgbouncer",
+        "hasScaleOverlay": true,
+        "pathSeparator": null,
+        "tiersHandedWork": [
+          "worker",
+          "critical-worker",
+          "telemetry-writer",
+          "pgbouncer"
+        ]
+      },
+      "lines": []
+    }
+  ],
+  "plans": {
+    "auto": {
+      "changes": [],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "medium",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 171798691840.0,
+        "setTo": null,
+        "steadyStateBytes": 114532461226.66667,
+        "totalBytes": 214748364800.0
+      },
+      "fits": [
+        {
+          "fit": "ok",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "ok",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 1,
+          "clickhouseVolumeSetting": "clickhouse.persistence.size",
+          "clickhouseVolumeSize": "200Gi",
+          "namespace": "oneuptime",
+          "profile": "medium",
+          "release": "oneuptime",
+          "scale": "auto"
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 20.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 20.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 600.0
+        }
+      },
+      "reason": "fits",
+      "recommended": "medium",
+      "telemetryProfile": "medium"
+    },
+    "chart-untold": {
+      "changes": [
+        {
+          "code": "helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --version <chart-version> \\\n  --reset-then-reuse-values \\\n  --set scale=medium",
+          "kind": "helm-upgrade"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": null,
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 171798691840.0,
+        "setTo": null,
+        "steadyStateBytes": 114532461226.66667,
+        "totalBytes": null
+      },
+      "fits": [
+        {
+          "fit": "ok",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "unknown",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": null,
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": false,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 20.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 20.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 600.0
+        }
+      },
+      "reason": "current-unknown",
+      "recommended": "medium",
+      "telemetryProfile": "medium"
+    },
+    "clickhouse-of-its-own": {
+      "changes": [
+        {
+          "code": null,
+          "isExternalClickhouse": true,
+          "kind": "grow-disk",
+          "size": "170Gi"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "small",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 171798691840.0,
+        "setTo": "170Gi",
+        "steadyStateBytes": 114532461226.66667,
+        "totalBytes": 53687091200.0
+      },
+      "fits": [
+        {
+          "fit": "tight",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "over",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 1,
+          "clickhouseVolumeSetting": null,
+          "clickhouseVolumeSize": null,
+          "namespace": "oneuptime",
+          "profile": "small",
+          "release": "oneuptime",
+          "scale": "small"
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 20.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 20.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 600.0
+        }
+      },
+      "reason": "fits",
+      "recommended": "small",
+      "telemetryProfile": "small"
+    },
+    "compose-disk-too-small": {
+      "changes": [
+        {
+          "code": null,
+          "kind": "grow-disk",
+          "size": "30Gi"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "small",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 25769803776.0,
+        "setTo": "30Gi",
+        "steadyStateBytes": 17179869184.0,
+        "totalBytes": 21474836480.0
+      },
+      "fits": [
+        {
+          "fit": "ok",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "over",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": {
+          "composeFile": null,
+          "composeProfiles": null,
+          "hasScaleOverlay": false,
+          "pathSeparator": null,
+          "tiersHandedWork": []
+        },
+        "helm": null,
+        "kind": "docker-compose"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 3.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 3.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 90.0
+        }
+      },
+      "reason": "fits",
+      "recommended": "small",
+      "telemetryProfile": "small"
+    },
+    "compose-medium-short": {
+      "changes": [
+        {
+          "code": null,
+          "kind": "kubernetes-only"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "medium",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 171798691840.0,
+        "setTo": null,
+        "steadyStateBytes": 114532461226.66667,
+        "totalBytes": null
+      },
+      "fits": [
+        {
+          "fit": "ok",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "unknown",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "over",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 95.0,
+              "max": 100.0,
+              "percent": 95.0
+            },
+            "setting": "pgbouncer",
+            "state": "near-limit"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": {
+          "composeFile": "docker-compose.yml:docker-compose.scale.yml",
+          "composeProfiles": "worker,critical-worker,telemetry-writer,pgbouncer",
+          "hasScaleOverlay": true,
+          "pathSeparator": null,
+          "tiersHandedWork": [
+            "worker",
+            "critical-worker",
+            "telemetry-writer",
+            "pgbouncer"
+          ]
+        },
+        "helm": null,
+        "kind": "docker-compose"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 20.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 20.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 600.0
+        }
+      },
+      "reason": "limits",
+      "recommended": "large",
+      "telemetryProfile": "medium"
+    },
+    "compose-short": {
+      "changes": [
+        {
+          "code": "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\nCOMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer\nDISABLE_QUEUE_WORKERS=true\nWORKER_REPLICAS=2\nWORKER_QUEUES=-critical\nCRITICAL_WORKER_REPLICAS=2\nTELEMETRY_WRITER_URL=http://telemetry-writer:3002\nTELEMETRY_WRITER_REPLICAS=2\nDATABASE_HOST=pgbouncer\nDATABASE_PORT=6432",
+          "kind": "config-env",
+          "then": "npm start"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "small",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 25769803776.0,
+        "setTo": null,
+        "steadyStateBytes": 17179869184.0,
+        "totalBytes": null
+      },
+      "fits": [
+        {
+          "fit": "ok",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "unknown",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "over",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 95.0,
+              "max": 100.0,
+              "percent": 95.0
+            },
+            "setting": "pgbouncer",
+            "state": "near-limit"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": {
+          "composeFile": null,
+          "composeProfiles": null,
+          "hasScaleOverlay": false,
+          "pathSeparator": null,
+          "tiersHandedWork": []
+        },
+        "helm": null,
+        "kind": "docker-compose"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 3.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 3.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 90.0
+        }
+      },
+      "reason": "limits",
+      "recommended": "medium",
+      "telemetryProfile": "small"
+    },
+    "disk-by-its-partitions": {
+      "changes": [
+        {
+          "code": "helm upgrade oneuptime oneuptime/oneuptime --namespace oneuptime --version 9.1.0 \\\n  --reset-then-reuse-values \\\n  --set clickhouse.persistence.size=110Gi",
+          "kind": "helm-upgrade"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "small",
+      "disk": {
+        "basis": "partitions",
+        "neededBytes": 105000000000.0,
+        "setTo": "110Gi",
+        "steadyStateBytes": 70000000000.0,
+        "totalBytes": 100000000000.0
+      },
+      "fits": [
+        {
+          "fit": "ok",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "tight",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 1,
+          "clickhouseVolumeSetting": "clickhouse.persistence.size",
+          "clickhouseVolumeSize": "50Gi",
+          "namespace": "oneuptime",
+          "profile": "small",
+          "release": "oneuptime",
+          "scale": "small"
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 3.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 3.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 90.0
+        }
+      },
+      "reason": "fits",
+      "recommended": "small",
+      "telemetryProfile": "small"
+    },
+    "disk-too-small": {
+      "changes": [
+        {
+          "code": "helm upgrade oneuptime oneuptime/oneuptime --namespace oneuptime --version 9.1.0 \\\n  --reset-then-reuse-values \\\n  --set clickhouse.persistence.size=170Gi",
+          "kind": "helm-upgrade"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "small",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 171798691840.0,
+        "setTo": "170Gi",
+        "steadyStateBytes": 114532461226.66667,
+        "totalBytes": 53687091200.0
+      },
+      "fits": [
+        {
+          "fit": "tight",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "over",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 1,
+          "clickhouseVolumeSetting": "clickhouse.persistence.size",
+          "clickhouseVolumeSize": "50Gi",
+          "namespace": "oneuptime",
+          "profile": "small",
+          "release": "oneuptime",
+          "scale": "small"
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 20.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 20.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 600.0
+        }
+      },
+      "reason": "fits",
+      "recommended": "small",
+      "telemetryProfile": "small"
+    },
+    "fits": {
+      "changes": [],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "small",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 25769803776.0,
+        "setTo": null,
+        "steadyStateBytes": 17179869184.0,
+        "totalBytes": 53687091200.0
+      },
+      "fits": [
+        {
+          "fit": "ok",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "ok",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 1,
+          "clickhouseVolumeSetting": "clickhouse.persistence.size",
+          "clickhouseVolumeSize": "50Gi",
+          "namespace": "oneuptime",
+          "profile": "small",
+          "release": "oneuptime",
+          "scale": "small"
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 3.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 3.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 90.0
+        }
+      },
+      "reason": "fits",
+      "recommended": "small",
+      "telemetryProfile": "small"
+    },
+    "install-unknown": {
+      "changes": [
+        {
+          "code": "helm upgrade <release> oneuptime/oneuptime --namespace <namespace> --version <chart-version> \\\n  --reset-then-reuse-values \\\n  --set scale=medium",
+          "isForEitherInstall": true,
+          "kind": "helm-upgrade"
+        },
+        {
+          "code": "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\nCOMPOSE_PROFILES=worker,critical-worker,telemetry-writer,pgbouncer\nDISABLE_QUEUE_WORKERS=true\nWORKER_REPLICAS=2\nWORKER_QUEUES=-critical\nCRITICAL_WORKER_REPLICAS=2\nTELEMETRY_WRITER_URL=http://telemetry-writer:3002\nTELEMETRY_WRITER_REPLICAS=2\nDATABASE_HOST=pgbouncer\nDATABASE_PORT=6432",
+          "isForEitherInstall": true,
+          "kind": "config-env",
+          "then": "npm start"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": null,
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 171798691840.0,
+        "setTo": null,
+        "steadyStateBytes": 114532461226.66667,
+        "totalBytes": null
+      },
+      "fits": [
+        {
+          "fit": "ok",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "unknown",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": null,
+        "kind": "unknown"
+      },
+      "isCurrentKnown": false,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 20.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 20.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 600.0
+        }
+      },
+      "reason": "current-unknown",
+      "recommended": "medium",
+      "telemetryProfile": "medium"
+    },
+    "large-short-on-altinity": {
+      "changes": [
+        {
+          "code": "helm upgrade oneuptime oneuptime/oneuptime --namespace oneuptime --version 9.1.0 \\\n  --reset-then-reuse-values \\\n  --set scale=petabyte \\\n  --set clickhouseOperator.altinity.persistence.size=4700Gi",
+          "kind": "helm-upgrade"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "large",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 4885525299200.0,
+        "setTo": "4700Gi",
+        "steadyStateBytes": 3257016866133.3335,
+        "totalBytes": 1099511627776.0
+      },
+      "fits": [
+        {
+          "fit": "tight",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "over",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "over",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 95.0,
+              "max": 100.0,
+              "percent": 95.0
+            },
+            "setting": "pgbouncer",
+            "state": "near-limit"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 2,
+          "clickhouseVolumeSetting": "clickhouseOperator.altinity.persistence.size",
+          "clickhouseVolumeSize": "1Ti",
+          "namespace": "oneuptime",
+          "profile": "large",
+          "release": "oneuptime",
+          "scale": "large"
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 200.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 200.0,
+          "retentionDays": 90.0,
+          "startDay": "2026-11-06",
+          "totalGb": 6000.0
+        }
+      },
+      "reason": "limits",
+      "recommended": "petabyte",
+      "telemetryProfile": "large"
+    },
+    "largest-short": {
+      "changes": [],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "petabyte",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 429496729600.0,
+        "setTo": null,
+        "steadyStateBytes": 286331153066.6667,
+        "totalBytes": 4398046511104.0
+      },
+      "fits": [
+        {
+          "fit": "ok",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "ok",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "over",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 95.0,
+              "max": 100.0,
+              "percent": 95.0
+            },
+            "setting": "pgbouncer",
+            "state": "near-limit"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 4,
+          "clickhouseVolumeSetting": "clickhouseOperator.altinity.persistence.size",
+          "clickhouseVolumeSize": "4Ti",
+          "namespace": "oneuptime",
+          "profile": "petabyte",
+          "release": "oneuptime",
+          "scale": "petabyte"
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 200.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 200.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 6000.0
+        }
+      },
+      "reason": "largest-short",
+      "recommended": "petabyte",
+      "telemetryProfile": "petabyte"
+    },
+    "nothing-read": {
+      "changes": [],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "small",
+      "disk": null,
+      "fits": [
+        {
+          "fit": "unknown",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "unknown",
+          "resource": "clickhouse-disk"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 1,
+          "clickhouseVolumeSetting": "clickhouse.persistence.size",
+          "clickhouseVolumeSize": "50Gi",
+          "namespace": "oneuptime",
+          "profile": "small",
+          "release": "oneuptime",
+          "scale": "small"
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": null,
+        "probes": null,
+        "telemetry": null
+      },
+      "reason": "unknown",
+      "recommended": null,
+      "telemetryProfile": "small"
+    },
+    "past-its-tier": {
+      "changes": [],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "small",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 171798691840.0,
+        "setTo": null,
+        "steadyStateBytes": 114532461226.66667,
+        "totalBytes": 214748364800.0
+      },
+      "fits": [
+        {
+          "fit": "tight",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "ok",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 1,
+          "clickhouseVolumeSetting": "clickhouse.persistence.size",
+          "clickhouseVolumeSize": "200Gi",
+          "namespace": "oneuptime",
+          "profile": "small",
+          "release": "oneuptime",
+          "scale": "small"
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 20.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 20.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 600.0
+        }
+      },
+      "reason": "fits",
+      "recommended": "small",
+      "telemetryProfile": "small"
+    },
+    "quickstart-short": {
+      "changes": [
+        {
+          "code": null,
+          "kind": "quickstart"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "small",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 25769803776.0,
+        "setTo": null,
+        "steadyStateBytes": 17179869184.0,
+        "totalBytes": null
+      },
+      "fits": [
+        {
+          "fit": "ok",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "unknown",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "over",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 95.0,
+              "max": 100.0,
+              "percent": 95.0
+            },
+            "setting": "pgbouncer",
+            "state": "near-limit"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": null,
+        "kind": "docker-compose-quickstart"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 3.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 3.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 90.0
+        }
+      },
+      "reason": "limits",
+      "recommended": "medium",
+      "telemetryProfile": "small"
+    },
+    "short-of-connections": {
+      "changes": [
+        {
+          "code": "helm upgrade oneuptime oneuptime/oneuptime --namespace oneuptime --version 9.1.0 \\\n  --reset-then-reuse-values \\\n  --set scale=medium \\\n  --set clickhouse.persistence.size=170Gi",
+          "kind": "helm-upgrade"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "small",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 171798691840.0,
+        "setTo": "170Gi",
+        "steadyStateBytes": 114532461226.66667,
+        "totalBytes": 53687091200.0
+      },
+      "fits": [
+        {
+          "fit": "tight",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "over",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "over",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 95.0,
+              "max": 100.0,
+              "percent": 95.0
+            },
+            "setting": "pgbouncer",
+            "state": "near-limit"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 1,
+          "clickhouseVolumeSetting": "clickhouse.persistence.size",
+          "clickhouseVolumeSize": "50Gi",
+          "namespace": "oneuptime",
+          "profile": "small",
+          "release": "oneuptime",
+          "scale": "small"
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 20.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 20.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 600.0
+        }
+      },
+      "reason": "limits",
+      "recommended": "medium",
+      "telemetryProfile": "small"
+    },
+    "stock-defaults": {
+      "changes": [
+        {
+          "code": "helm upgrade oneuptime oneuptime/oneuptime --namespace oneuptime --version 9.1.0 \\\n  --reset-then-reuse-values \\\n  --set scale=small",
+          "kind": "helm-upgrade"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": null,
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 8589934592.0,
+        "setTo": null,
+        "steadyStateBytes": 5726623061.333333,
+        "totalBytes": 26843545600.0
+      },
+      "fits": [
+        {
+          "fit": "ok",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "ok",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 1,
+          "clickhouseVolumeSetting": "clickhouse.persistence.size",
+          "clickhouseVolumeSize": "25Gi",
+          "namespace": "oneuptime",
+          "profile": null,
+          "release": "oneuptime",
+          "scale": ""
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 1.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 1.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 30.0
+        }
+      },
+      "reason": "stock-defaults",
+      "recommended": "small",
+      "telemetryProfile": "small"
+    },
+    "stock-defaults-past-every-tier": {
+      "changes": [
+        {
+          "code": "helm upgrade oneuptime oneuptime/oneuptime --namespace oneuptime --version 9.1.0 \\\n  --reset-then-reuse-values \\\n  --set scale=petabyte",
+          "kind": "helm-upgrade"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": null,
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 4294967296000.0,
+        "setTo": null,
+        "steadyStateBytes": 2863311530666.6665,
+        "totalBytes": 4398046511104.0
+      },
+      "fits": [
+        {
+          "fit": "tight",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "ok",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 1,
+          "clickhouseVolumeSetting": "clickhouse.persistence.size",
+          "clickhouseVolumeSize": "4Ti",
+          "namespace": "oneuptime",
+          "profile": null,
+          "release": "oneuptime",
+          "scale": ""
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": true,
+      "measured": {
+        "isTelemetryRefused": false,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 500.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 500.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 15000.0
+        }
+      },
+      "reason": "stock-defaults",
+      "recommended": "petabyte",
+      "telemetryProfile": "small"
+    },
+    "telemetry-refused": {
+      "changes": [
+        {
+          "code": "helm upgrade oneuptime oneuptime/oneuptime --namespace oneuptime --version 9.1.0 \\\n  --reset-then-reuse-values \\\n  --set scale=medium",
+          "kind": "helm-upgrade"
+        }
+      ],
+      "checkedAt": "2026-12-06T09:30:00.000Z",
+      "current": "small",
+      "disk": {
+        "basis": "formula",
+        "neededBytes": 171798691840.0,
+        "setTo": null,
+        "steadyStateBytes": 114532461226.66667,
+        "totalBytes": 214748364800.0
+      },
+      "fits": [
+        {
+          "fit": "over",
+          "resource": "telemetry"
+        },
+        {
+          "fit": "ok",
+          "resource": "clickhouse-disk"
+        },
+        {
+          "fit": "ok",
+          "limit": {
+            "check": "postgres-connections",
+            "postgres": {
+              "inUse": 20.0,
+              "max": 100.0,
+              "percent": 20.0
+            },
+            "setting": "pgbouncer",
+            "state": "healthy"
+          },
+          "resource": "postgres-connections"
+        }
+      ],
+      "install": {
+        "compose": null,
+        "helm": {
+          "chartVersion": "9.1.0",
+          "clickhouseShards": 1,
+          "clickhouseVolumeSetting": "clickhouse.persistence.size",
+          "clickhouseVolumeSize": "200Gi",
+          "namespace": "oneuptime",
+          "profile": "small",
+          "release": "oneuptime",
+          "scale": "small"
+        },
+        "kind": "kubernetes"
+      },
+      "isCurrentKnown": true,
+      "isPastLargest": false,
+      "measured": {
+        "isTelemetryRefused": true,
+        "monitors": 120,
+        "probes": {
+          "connected": 2,
+          "total": 2
+        },
+        "telemetry": {
+          "busiestDayGb": 20.0,
+          "days": 30,
+          "endDay": "2026-12-05",
+          "perDayGb": 20.0,
+          "retentionDays": 15.0,
+          "startDay": "2026-11-06",
+          "totalGb": 600.0
+        }
+      },
+      "reason": "limits",
+      "recommended": "medium",
+      "telemetryProfile": "small"
+    }
+  },
+  "profiles": [
+    {
+      "composeTiers": [],
+      "name": "small",
+      "telemetryUpToGbPerDay": 7.0
+    },
+    {
+      "composeTiers": [
+        {
+          "replicas": 2,
+          "replicasSetting": "WORKER_REPLICAS",
+          "service": "worker"
+        },
+        {
+          "replicas": 2,
+          "replicasSetting": "CRITICAL_WORKER_REPLICAS",
+          "service": "critical-worker"
+        },
+        {
+          "replicas": 2,
+          "replicasSetting": "TELEMETRY_WRITER_REPLICAS",
+          "service": "telemetry-writer"
+        },
+        {
+          "replicas": null,
+          "replicasSetting": null,
+          "service": "pgbouncer"
+        }
+      ],
+      "name": "medium",
+      "telemetryUpToGbPerDay": 30.0
+    },
+    {
+      "composeTiers": null,
+      "name": "large",
+      "telemetryUpToGbPerDay": 100.0
+    },
+    {
+      "composeTiers": null,
+      "name": "petabyte",
+      "telemetryUpToGbPerDay": 400.0
+    }
+  ],
+  "storage": {
+    "compression": 3.0,
+    "headroom": 1.3,
+    "retentionDays": 15.0
+  }
+}

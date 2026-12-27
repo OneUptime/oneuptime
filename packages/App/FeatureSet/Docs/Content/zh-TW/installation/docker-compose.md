@@ -1403,7 +1403,7 @@ DATABASE_PORT=6432
 
 若要讓覆寫設定及其設定檔在 `npm start` 和 `npm run update` 之後持續生效，請在 `config.env` 中設定它們：`COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml`，以及列出你執行之設定檔的 `COMPOSE_PROFILES`，例如 `worker,pgbouncer`。`config.example.env` 列出覆寫設定讀取的每項設定。
 
-若要知道伺服器是否需要擴展覆寫設定，請開啟 **Admin Dashboard → OneUptime 健康狀態 → 容量**。在 **容量規劃** 下，它會把伺服器過去 30 天接收的遙測資料與 [起步級別](/docs/installation/sizing#起步級別) 對照，並輸出執行 `medium` 設定檔各級別所需的 `config.env` 行（已與 `config.env` 已指定的檔案和設定檔合併），以及接著要執行的 `npm start`。
+若要知道伺服器是否需要擴展覆寫設定，請開啟 **Admin Dashboard → OneUptime 健康狀態 → 容量**。**容量規劃** 會說明伺服器上是否有資源不足：某個限制即將達到，或遙測資料遭到拒絕。一旦有，它會輸出執行 `medium` 設定檔各級別所需的 `config.env` 行（已與 `config.env` 已指定的檔案和設定檔合併），以及接著要執行的 `npm start`。
 
 ## 將 OneUptime 的資料放在專屬磁碟上
 
