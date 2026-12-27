@@ -1371,6 +1371,22 @@ const SETTINGS = {
  * (fallback above), as Docker Compose reads them.
  */
 const OTHER_SETTINGS = {
+  /*
+   * Set by npm start (17 on a new install) and npm run upgrade-postgres, and
+   * kept commented out in config.example.env so npm run update does not change
+   * an older install's PostgreSQL 15 volume (#12893, #13257). Carrying
+   * POSTGRES_VERSION to postgresql.image.tag gives the chart the same major
+   * version so pg_restore can read the dump a PostgreSQL 17 server wrote.
+   */
+  POSTGRES_VERSION: {
+    store: "postgres",
+    bundled: { path: "postgresql.image.tag" },
+    external: { reason: POSTGRES_SERVER },
+  },
+  POSTGRES_VOLUME: {
+    reason:
+      "Docker Compose's name for this server's PostgreSQL volume: on Kubernetes, postgresql.primary.persistence keeps the chart's own",
+  },
   ENCRYPTION_SECRET_PREVIOUS: {
     reason:
       "a change of ENCRYPTION_SECRET is not finished: finish it first (npm run rotate-encryption-secret -- --apply), then export again",

@@ -1,6 +1,6 @@
 # OneUptime को स्थानांतरित करें
 
-सेल्फ़-होस्टेड OneUptime को, उसके उपयोगकर्ताओं, मॉनिटर, घटनाओं, सहेजे गए क्रेडेंशियल और प्रोब के साथ, किसी नए Docker Compose सर्वर पर, Docker Compose से Kubernetes पर, किसी नए Kubernetes क्लस्टर पर, या साथ आने वाले PostgreSQL से ऐसे PostgreSQL पर ले जाएँ जिसे आपका क्लाउड प्रदाता चलाता है। कमांड OneUptime 18.4, उसकी स्क्रिप्ट और उसके Helm चार्ट के हैं।
+सेल्फ़-होस्टेड OneUptime को, उसके उपयोगकर्ताओं, मॉनिटर, घटनाओं, सहेजे गए क्रेडेंशियल और प्रोब के साथ, किसी नए Docker Compose सर्वर पर, Docker Compose से Kubernetes पर, किसी नए Kubernetes क्लस्टर पर, या साथ आने वाले PostgreSQL से ऐसे PostgreSQL पर ले जाएँ जिसे आपका क्लाउड प्रदाता चलाता है। Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
 
 :::cards
 - [स्थानांतरित करने से पहले](#स्थानांतरित-करने-से-पहले): वह क्रम जिसका हर स्थानांतरण पालन करता है, और क्यों।
@@ -104,7 +104,7 @@ ClickHouse का बैकअप उसके वॉल्यूम में �
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
 sh Scripts/Install/WithConfig.sh docker compose cp move-clickhouse clickhouse:/var/lib/clickhouse/backups/move
-sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
@@ -165,7 +165,7 @@ npm run export-helm-values
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.4.0           # the version it answered
+VERSION=18.8.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -219,7 +219,7 @@ ClickHouse का बैकअप उसके पॉड में कॉपी 
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- mkdir -p /var/lib/clickhouse/backups
 kubectl cp -c clickhouse ./move-clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move
-kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- \
   sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
@@ -281,10 +281,10 @@ done
 
 ### नए क्लस्टर पर वही संस्करण इंस्टॉल करें
 
-पुराने क्लस्टर पर `helm list -n $NAMESPACE` दिखाता है कि रिलीज़ कौन-सा चार्ट चलाती है, जैसे `oneuptime-18.4.0`। वह संस्करण नए क्लस्टर पर इंस्टॉल करें, अभी OneUptime के अपने पॉड बंद रखकर:
+पुराने क्लस्टर पर `helm list -n $NAMESPACE` दिखाता है कि रिलीज़ कौन-सा चार्ट चलाती है, जैसे `oneuptime-18.8.0`। वह संस्करण नए क्लस्टर पर इंस्टॉल करें, अभी OneUptime के अपने पॉड बंद रखकर:
 
 ```bash
-VERSION=18.4.0
+VERSION=18.8.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true
@@ -452,6 +452,7 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, or `externalPostgres.password` |
+| `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |

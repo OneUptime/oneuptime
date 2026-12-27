@@ -246,16 +246,10 @@ tests:
       - equal:
           path: metadata.name
           value: oneuptime-test-app
-      - equal:
+      # Not a `helm.sh/hook: test` hook (#13257): `helm test --logs` fetches
+      # pod logs for every `test` hook and fails on a Service.
+      - notExists:
           path: metadata.annotations["helm.sh/hook"]
-          value: test
-      # Created before the Pod, which asks through it.
-      - equal:
-          path: metadata.annotations["helm.sh/hook-weight"]
-          value: "-5"
-      - equal:
-          path: metadata.annotations["helm.sh/hook-delete-policy"]
-          value: before-hook-creation,hook-succeeded
       - equal:
           path: spec.publishNotReadyAddresses
           value: true

@@ -1,6 +1,6 @@
 # Trasferire OneUptime
 
-Trasferisci un OneUptime self-hosted, con i suoi utenti, monitor, incidenti, credenziali memorizzate e sonde, su un nuovo server Docker Compose, da Docker Compose a Kubernetes, su un nuovo cluster Kubernetes, oppure dal PostgreSQL incluso a uno gestito dal tuo provider cloud. I comandi sono quelli di OneUptime 18.4, dei suoi script e del suo chart Helm.
+Trasferisci un OneUptime self-hosted, con i suoi utenti, monitor, incidenti, credenziali memorizzate e sonde, su un nuovo server Docker Compose, da Docker Compose a Kubernetes, su un nuovo cluster Kubernetes, oppure dal PostgreSQL incluso a uno gestito dal tuo provider cloud. Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
 
 :::cards
 - [Prima del trasferimento](#prima-del-trasferimento): L'ordine che ogni trasferimento rispetta, e perché.
@@ -104,7 +104,7 @@ Copia il backup di ClickHouse nel suo volume, assegnalo a ClickHouse e ripristin
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
 sh Scripts/Install/WithConfig.sh docker compose cp move-clickhouse clickhouse:/var/lib/clickhouse/backups/move
-sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
@@ -165,7 +165,7 @@ Trova la versione eseguita dal server Docker Compose, poi installa il chart di q
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.4.0           # the version it answered
+VERSION=18.8.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -219,7 +219,7 @@ Copia il backup di ClickHouse nel suo pod, assegnalo a ClickHouse, ripristinalo,
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- mkdir -p /var/lib/clickhouse/backups
 kubectl cp -c clickhouse ./move-clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move
-kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- \
   sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
@@ -281,10 +281,10 @@ Le chiavi che tieni in tuoi Secret, indicati dai valori `existingSecret` o `exte
 
 ### Installare la stessa versione sul nuovo cluster
 
-`helm list -n $NAMESPACE` sul vecchio cluster mostra il chart eseguito dalla release, come `oneuptime-18.4.0`. Installa quella versione sul nuovo cluster, con i pod di OneUptime per ora disattivati:
+`helm list -n $NAMESPACE` sul vecchio cluster mostra il chart eseguito dalla release, come `oneuptime-18.8.0`. Installa quella versione sul nuovo cluster, con i pod di OneUptime per ora disattivati:
 
 ```bash
-VERSION=18.4.0
+VERSION=18.8.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true
@@ -452,6 +452,7 @@ Accedi, trova i tuoi monitor e apri **Integrità di OneUptime** nell'Admin Dashb
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, o `externalPostgres.password` |
+| `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |

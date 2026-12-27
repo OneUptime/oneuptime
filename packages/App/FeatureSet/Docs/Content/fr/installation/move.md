@@ -1,6 +1,6 @@
 # Déplacer OneUptime
 
-Déplacez un OneUptime auto-hébergé, avec ses utilisateurs, ses moniteurs, ses incidents, les identifiants qu'il stocke et ses sondes, vers un nouveau serveur Docker Compose, de Docker Compose vers Kubernetes, vers un nouveau cluster Kubernetes, ou du PostgreSQL intégré vers un PostgreSQL que gère votre fournisseur cloud. Les commandes sont celles de OneUptime 18.4, de ses scripts et de son chart Helm.
+Déplacez un OneUptime auto-hébergé, avec ses utilisateurs, ses moniteurs, ses incidents, les identifiants qu'il stocke et ses sondes, vers un nouveau serveur Docker Compose, de Docker Compose vers Kubernetes, vers un nouveau cluster Kubernetes, ou du PostgreSQL intégré vers un PostgreSQL que gère votre fournisseur cloud. Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
 
 :::cards
 - [Avant le déplacement](#avant-le-déplacement): L'ordre que suit chaque déplacement, et pourquoi.
@@ -104,7 +104,7 @@ Copiez la sauvegarde de ClickHouse dans son volume, rendez ClickHouse propriéta
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
 sh Scripts/Install/WithConfig.sh docker compose cp move-clickhouse clickhouse:/var/lib/clickhouse/backups/move
-sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
@@ -165,7 +165,7 @@ Trouvez la version que fait tourner le serveur Docker Compose, puis installez le
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.4.0           # the version it answered
+VERSION=18.8.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -219,7 +219,7 @@ Copiez la sauvegarde de ClickHouse dans son pod, rendez ClickHouse propriétaire
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- mkdir -p /var/lib/clickhouse/backups
 kubectl cp -c clickhouse ./move-clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move
-kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- \
   sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
@@ -281,10 +281,10 @@ Les clés que vous gardez dans vos propres Secrets, nommés par les valeurs `exi
 
 ### Installer la même version sur le nouveau cluster
 
-Sur l'ancien cluster, `helm list -n $NAMESPACE` montre le chart que fait tourner la release, comme `oneuptime-18.4.0`. Installez cette version sur le nouveau cluster, avec les pods de OneUptime lui-même désactivés pour l'instant :
+Sur l'ancien cluster, `helm list -n $NAMESPACE` montre le chart que fait tourner la release, comme `oneuptime-18.8.0`. Installez cette version sur le nouveau cluster, avec les pods de OneUptime lui-même désactivés pour l'instant :
 
 ```bash
-VERSION=18.4.0
+VERSION=18.8.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true
@@ -452,6 +452,7 @@ Connectez-vous, retrouvez vos moniteurs, et ouvrez **Santé OneUptime** dans l'A
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, or `externalPostgres.password` |
+| `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |

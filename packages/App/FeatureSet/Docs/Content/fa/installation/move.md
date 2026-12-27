@@ -1,6 +1,6 @@
 # انتقال OneUptime
 
-یک OneUptime خودمیزبان را، با کاربران، مانیتورها، حوادث، اطلاعات ورود ذخیره‌شده و پراب‌هایش، به یک سرور Docker Compose جدید، از Docker Compose به Kubernetes، به یک خوشهٔ Kubernetes جدید، یا از PostgreSQL همراه OneUptime به PostgreSQL ارائه‌دهندهٔ ابری خود منتقل کنید. فرمان‌های این صفحه فرمان‌های OneUptime 18.4، اسکریپت‌ها و چارت Helm آن هستند.
+یک OneUptime خودمیزبان را، با کاربران، مانیتورها، حوادث، اطلاعات ورود ذخیره‌شده و پراب‌هایش، به یک سرور Docker Compose جدید، از Docker Compose به Kubernetes، به یک خوشهٔ Kubernetes جدید، یا از PostgreSQL همراه OneUptime به PostgreSQL ارائه‌دهندهٔ ابری خود منتقل کنید. Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
 
 :::cards
 - [پیش از انتقال](#پیش-از-انتقال): ترتیبی که هر انتقال نگه می‌دارد، و چرا.
@@ -104,7 +104,7 @@ sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
 sh Scripts/Install/WithConfig.sh docker compose cp move-clickhouse clickhouse:/var/lib/clickhouse/backups/move
-sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
@@ -165,7 +165,7 @@ PostgreSQL، ClickHouse یا Valkey خودتان، که `DATABASE_HOST`، `CLICK
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.4.0           # the version it answered
+VERSION=18.8.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -219,7 +219,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DU
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- mkdir -p /var/lib/clickhouse/backups
 kubectl cp -c clickhouse ./move-clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move
-kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- \
   sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
@@ -281,10 +281,10 @@ done
 
 ### همان نسخه را روی خوشهٔ جدید نصب کنید
 
-`helm list -n $NAMESPACE` روی خوشهٔ قدیمی چارتی را که release اجرا می‌کند نشان می‌دهد، مانند `oneuptime-18.4.0`. همان نسخه را روی خوشهٔ جدید نصب کنید، در حالی که پادهای خود OneUptime فعلاً خاموش‌اند:
+`helm list -n $NAMESPACE` روی خوشهٔ قدیمی چارتی را که release اجرا می‌کند نشان می‌دهد، مانند `oneuptime-18.8.0`. همان نسخه را روی خوشهٔ جدید نصب کنید، در حالی که پادهای خود OneUptime فعلاً خاموش‌اند:
 
 ```bash
-VERSION=18.4.0
+VERSION=18.8.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true
@@ -452,6 +452,7 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, or `externalPostgres.password` |
+| `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |
