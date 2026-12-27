@@ -1,22 +1,26 @@
-//! Passive UDP + TCP (RFC 6587) Syslog receiver with RFC 5424 and RFC 3164 parsers,
-//! facility/severity extraction, the probe's limit a minute, bounded memory buffer,
-//! and batched forwarder to `POST /probe/syslog`. What OneUptime does not take now waits
+//! Passive UDP + TCP (RFC 6587) Syslog receiver, with the probe's limit a minute, bounded memory
+//! buffer, and batched forwarder to `POST /probe/syslog`. A line is read as OneUptime reads it
+//! ([`ou_network_events::syslog::message`]). What OneUptime does not take now waits
 //! ([`super::waiting`]).
 
 mod stream_framer;
 
 use super::take_one;
 use crate::client::ProbeApiClient;
+use crate::receivers::receive_times::ReceiveTimes;
 use crate::receivers::waiting::{Forwarder, Forwards, Sent, Waiting};
 use crate::receivers::{
     accept_any, forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any,
     DroppedInAWindow, ForwardFailure, RateLimiter,
 };
 use crate::wire::SyslogMessage;
-use chrono::{DateTime, NaiveTime, Utc};
-use ou_network_events::syslog::message::time_without_a_year;
+use chrono::{DateTime, Utc};
+use ou_network_events::syslog::message::{
+    parse_syslog_message_received_at, ParsedSyslogMessage, MAX_SYSLOG_RAW_LENGTH,
+};
 use ou_network_events::syslog::normalizer::normalize as normalize_syslog;
 use ou_network_events::syslog::vendor::SyslogParseInput;
+use ou_network_events::text::js_prefix;
 use ou_runtime::ShutdownSignal;
 use parking_lot::Mutex;
 use socket2::{SockRef, TcpKeepalive};
@@ -30,8 +34,6 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::Instant;
 
-/// Maximum `raw` line length preserved on `SyslogMessage` (`65536`).
-pub const MAX_SYSLOG_RAW_LENGTH: usize = 65_536;
 /// Default RFC 5424 facility when `<PRI>` is absent (`1` = user-level).
 pub const DEFAULT_SYSLOG_FACILITY: u8 = 1;
 /// Default RFC 5424 severity when `<PRI>` is absent (`5` = notice).
@@ -55,224 +57,30 @@ pub const SYSLOG_TCP_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(1);
 /// How many times a peer that does not answer is asked (see [`SYSLOG_TCP_KEEP_ALIVE_INTERVAL`]).
 pub const SYSLOG_TCP_KEEP_ALIVE_RETRIES: u32 = 10;
 
-/// Parses a single RFC 5424, RFC 3164, or PRI-less syslog line into `SyslogMessage`.
-pub fn parse_syslog_line(
-    raw_line: &str,
-    source_ip: &str,
+/// Reads a line, without the NULs and the white space that some senders put around it.
+fn read_line(line: &str, received_at: DateTime<Utc>) -> Option<ParsedSyslogMessage> {
+    let line = line.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    parse_syslog_message_received_at(js_prefix(line, MAX_SYSLOG_RAW_LENGTH), received_at)
+}
+
+/// What OneUptime is told of a line. One without a priority is a notice of a user's process, as
+/// RFC 3164 has a relay take it, and one without a time has the time it came in.
+fn message_of(
+    read: ParsedSyslogMessage,
+    source_ip_address: String,
     received_at: DateTime<Utc>,
-) -> Option<SyslogMessage> {
-    let trimmed = raw_line.trim_matches(|c| c == '\r' || c == '\n' || c == '\0');
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let raw_capped: String = trimmed.chars().take(MAX_SYSLOG_RAW_LENGTH).collect();
-    let (facility, severity, rest) = parse_pri_prefix(trimmed);
-
-    // Try RFC 5424: VERSION SP TIMESTAMP SP HOSTNAME SP APP-NAME SP PROCID SP MSGID SP SD [SP MSG]
-    if let Some(msg) = parse_rfc5424(
-        rest,
-        facility,
-        severity,
-        source_ip,
+) -> SyslogMessage {
+    let code = |read: Option<u16>| read.and_then(|code| u8::try_from(code).ok());
+    SyslogMessage {
+        source_ip_address,
+        facility: code(read.facility).unwrap_or(DEFAULT_SYSLOG_FACILITY),
+        severity: code(read.severity).unwrap_or(DEFAULT_SYSLOG_SEVERITY),
+        timestamp: read.timestamp.unwrap_or(received_at),
+        hostname: read.hostname,
+        app_name: read.app_name,
+        message: read.message,
         received_at,
-        &raw_capped,
-    ) {
-        return Some(msg);
-    }
-
-    // Try RFC 3164: Mmm dd hh:mm:ss HOSTNAME TAG: MSG
-    if let Some(msg) = parse_rfc3164(
-        rest,
-        facility,
-        severity,
-        source_ip,
-        received_at,
-        &raw_capped,
-    ) {
-        return Some(msg);
-    }
-
-    // Fallback: keep raw text as message body with extracted or default facility/severity
-    Some(SyslogMessage {
-        source_ip_address: source_ip.to_string(),
-        facility,
-        severity,
-        timestamp: received_at,
-        hostname: None,
-        app_name: None,
-        message: rest.trim().to_string(),
-        received_at,
-        raw: Some(raw_capped),
-    })
-}
-
-fn parse_pri_prefix(line: &str) -> (u8, u8, &str) {
-    if let Some(after_lt) = line.strip_prefix('<') {
-        if let Some(close) = after_lt.find('>') {
-            if (1..=3).contains(&close) {
-                if let Ok(pri) = after_lt[..close].parse::<u16>() {
-                    if pri <= 191 {
-                        return ((pri / 8) as u8, (pri % 8) as u8, &after_lt[close + 1..]);
-                    }
-                }
-            }
-        }
-    }
-    (DEFAULT_SYSLOG_FACILITY, DEFAULT_SYSLOG_SEVERITY, line)
-}
-
-fn parse_rfc5424(
-    rest: &str,
-    facility: u8,
-    severity: u8,
-    source_ip: &str,
-    received_at: DateTime<Utc>,
-    raw_capped: &str,
-) -> Option<SyslogMessage> {
-    let mut parts = rest.splitn(7, ' ');
-    let version = parts.next()?;
-    if version != "1" {
-        return None;
-    }
-    let ts_str = parts.next()?;
-    let host_str = parts.next()?;
-    let app_str = parts.next()?;
-    let _procid = parts.next()?;
-    let _msgid = parts.next()?;
-    let tail = parts.next().unwrap_or("");
-
-    let timestamp = if ts_str == "-" {
-        received_at
-    } else {
-        DateTime::parse_from_rfc3339(ts_str)
-            .ok()?
-            .with_timezone(&Utc)
-    };
-    let hostname = (host_str != "-").then(|| host_str.to_string());
-    let app_name = (app_str != "-").then(|| app_str.to_string());
-
-    // Skip STRUCTURED-DATA (`-` or `[...][...]`)
-    let msg_body = strip_rfc5424_structured_data(tail).trim().to_string();
-
-    Some(SyslogMessage {
-        source_ip_address: source_ip.to_string(),
-        facility,
-        severity,
-        timestamp,
-        hostname,
-        app_name,
-        message: msg_body,
-        received_at,
-        raw: Some(raw_capped.to_string()),
-    })
-}
-
-fn strip_rfc5424_structured_data(tail: &str) -> &str {
-    if let Some(after_nil) = tail.strip_prefix('-') {
-        return after_nil.strip_prefix(' ').unwrap_or(after_nil);
-    }
-    if tail.starts_with('[') {
-        let mut in_bracket = false;
-        let mut escaped = false;
-        for (idx, ch) in tail.char_indices() {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if ch == '\\' && in_bracket {
-                escaped = true;
-                continue;
-            }
-            if ch == '[' && !in_bracket {
-                in_bracket = true;
-            } else if ch == ']' && in_bracket {
-                in_bracket = false;
-                let end_idx = idx + 1;
-                if !tail[end_idx..].starts_with('[') {
-                    return tail[end_idx..].trim_start();
-                }
-            }
-        }
-    }
-    tail
-}
-
-fn parse_rfc3164(
-    rest: &str,
-    facility: u8,
-    severity: u8,
-    source_ip: &str,
-    received_at: DateTime<Utc>,
-    raw_capped: &str,
-) -> Option<SyslogMessage> {
-    if rest.len() < 16 {
-        return None;
-    }
-    // `get` (not indexing): a non-ASCII line must fall through to the plain-text
-    // fallback instead of panicking on a byte offset inside a multi-byte character.
-    let month = parse_bsd_month(rest.get(0..3)?)?;
-    if rest.get(3..4)? != " " {
-        return None;
-    }
-    let day: u32 = rest.get(4..6)?.trim().parse().ok()?;
-    if rest.get(6..7)? != " " {
-        return None;
-    }
-    let time = NaiveTime::parse_from_str(rest.get(7..15)?, "%H:%M:%S").ok()?;
-    let timestamp = time_without_a_year(month, day, time, received_at)?;
-
-    let after_ts = rest.get(15..)?.trim_start();
-    let (hostname, after_host) = match after_ts.split_once(' ') {
-        Some((h, r)) => (Some(h.to_string()), r.trim_start()),
-        None => (None, after_ts),
-    };
-
-    let (app_name, message) = if let Some((tag_part, body)) = after_host.split_once(':') {
-        let app = tag_part
-            .split('[')
-            .next()
-            .unwrap_or(tag_part)
-            .trim()
-            .to_string();
-        let app_opt = (!app.is_empty() && !app.contains(' ')).then_some(app);
-        if app_opt.is_some() {
-            (app_opt, body.trim().to_string())
-        } else {
-            (None, after_host.to_string())
-        }
-    } else {
-        (None, after_host.to_string())
-    };
-
-    Some(SyslogMessage {
-        source_ip_address: source_ip.to_string(),
-        facility,
-        severity,
-        timestamp,
-        hostname,
-        app_name,
-        message,
-        received_at,
-        raw: Some(raw_capped.to_string()),
-    })
-}
-
-fn parse_bsd_month(m: &str) -> Option<u32> {
-    match m {
-        "Jan" => Some(1),
-        "Feb" => Some(2),
-        "Mar" => Some(3),
-        "Apr" => Some(4),
-        "May" => Some(5),
-        "Jun" => Some(6),
-        "Jul" => Some(7),
-        "Aug" => Some(8),
-        "Sep" => Some(9),
-        "Oct" => Some(10),
-        "Nov" => Some(11),
-        "Dec" => Some(12),
-        _ => None,
+        raw: Some(read.raw),
     }
 }
 
@@ -288,18 +96,14 @@ fn dropped_warning(before: &DroppedInAWindow, limit_per_minute: u32) -> String {
     )
 }
 
-/// Whether a vendor parser reads the line as something that happened (`isNetworkEvent`). The
-/// parser split "tag: text" into the app name and the message; a vendor whose format starts at
-/// the tag reads them together again.
-fn is_network_event(msg: &SyslogMessage) -> bool {
-    let app_name = msg.app_name.as_deref().filter(|name| !name.is_empty());
-    let content = app_name.map(|name| format!("{name}: {}", msg.message));
+/// Whether a vendor parser reads the line as something that happened (`isNetworkEvent`).
+fn is_network_event(read: &ParsedSyslogMessage) -> bool {
     normalize_syslog(
         &SyslogParseInput {
-            message: &msg.message,
-            content: content.as_deref(),
-            hostname: msg.hostname.as_deref(),
-            app_name,
+            message: &read.message,
+            content: read.content.as_deref(),
+            hostname: read.hostname.as_deref(),
+            app_name: read.app_name.as_deref(),
         },
         None,
     )
@@ -316,6 +120,7 @@ fn bytes_of(msg: &SyslogMessage) -> usize {
 pub struct SyslogReceiver {
     client: ProbeApiClient,
     limiter: Arc<RateLimiter>,
+    times: Arc<ReceiveTimes>,
     waiting: Arc<Mutex<Waiting<SyslogMessage>>>,
     batch_is_full: Arc<Notify>,
     forwarder: Arc<Forwarder<SyslogMessage>>,
@@ -335,6 +140,7 @@ impl SyslogReceiver {
         Self {
             client,
             limiter: Arc::new(RateLimiter::per_minute(rate_limit_per_minute)),
+            times: Arc::default(),
             waiting: Arc::new(Mutex::new(Waiting::new(
                 MAX_BUFFERED_SYSLOG_MESSAGES,
                 bytes_of,
@@ -372,14 +178,15 @@ impl SyslogReceiver {
     /// next minute says how many were. A full buffer drops its oldest, and says so.
     pub fn ingest_line(&self, line: &str, peer: SocketAddr) -> bool {
         let src = normalize_source_ip(peer.ip());
-        let Some(msg) = parse_syslog_line(line, &src, Utc::now()) else {
+        let now = Utc::now();
+        let Some(read) = read_line(line, now) else {
             tracing::debug!("Syslog receiver skipped malformed message from {src}");
             return false;
         };
         // Past the limit the probe still forwards what it reads as a network event, on an
         // allowance of the same size: the link that just went down is not shed as readily as
         // the thousand connection lines a firewall logs beside it.
-        let admission = self.limiter.take_for(peer.ip(), || is_network_event(&msg));
+        let admission = self.limiter.take_for(peer.ip(), || is_network_event(&read));
         if let Some(before) = &admission.dropped_before {
             tracing::warn!("{}", dropped_warning(before, self.limiter.limit()));
         }
@@ -388,7 +195,7 @@ impl SyslogReceiver {
         }
         let (waiting, drops) = {
             let mut waiting = self.waiting.lock();
-            waiting.push(msg);
+            waiting.push(message_of(read, src, self.times.next(now)));
             (waiting.len(), waiting.drops_to_say("messages"))
         };
         if waiting >= SYSLOG_FLUSH_BATCH_SIZE {
@@ -542,60 +349,86 @@ async fn handle_tcp_syslog_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ProbeConfig;
     use crate::receivers::{bind_tcp, bind_udp, ListenAddresses};
     use crate::test_support::{
         capture_logs, failing_socket, joined, probe_client, spawn_changing_collector,
         spawn_ingest_collector, wait_until, Collected,
     };
     use axum::http::StatusCode;
-    use ou_config::EnvSource;
     use ou_runtime::ShutdownController;
     use ou_testkit::FailingListener;
     use tokio::io::AsyncWriteExt;
 
     const SYSLOG_ROUTE: &str = "/probe-ingest/probe/syslog";
 
+    /// What OneUptime is told of a line that `10.0.0.1` sent.
+    fn told(line: &str, received_at: DateTime<Utc>) -> Option<SyslogMessage> {
+        let read = read_line(line, received_at)?;
+        Some(message_of(read, "10.0.0.1".to_string(), received_at))
+    }
+
     #[test]
-    fn parses_rfc5424_rfc3164_and_priless_lines() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_line_is_told_with_what_its_header_says() -> Result<(), Box<dyn std::error::Error>> {
         let now = Utc::now();
-
-        // RFC 5424 with structured data
-        let m5424 = parse_syslog_line(
-            r#"<165>1 2026-12-11T22:14:15.003Z myrouter.example.com evntslog 1234 ID47 [exampleSDID@32473 iut="3"] Interface Gi0/1 down"#,
-            "10.0.0.1",
-            now,
-        )
-        .ok_or("rfc5424")?;
-        assert_eq!(m5424.facility, 20); // 165 / 8 = 20 (local4)
-        assert_eq!(m5424.severity, 5); // 165 % 8 = 5 (notice)
-        assert_eq!(m5424.hostname.as_deref(), Some("myrouter.example.com"));
-        assert_eq!(m5424.app_name.as_deref(), Some("evntslog"));
-        assert_eq!(m5424.message, "Interface Gi0/1 down");
-
-        // RFC 3164 BSD
-        let m3164 = parse_syslog_line(
-            "<34>Oct 11 22:14:15 core-sw su[421]: 'su root' failed for lonvick",
-            "10.0.0.2",
-            now,
-        )
-        .ok_or("rfc3164")?;
-        assert_eq!(m3164.facility, 4); // auth
-        assert_eq!(m3164.severity, 2); // crit
-        assert_eq!(m3164.hostname.as_deref(), Some("core-sw"));
-        assert_eq!(m3164.app_name.as_deref(), Some("su"));
-        assert_eq!(m3164.message, "'su root' failed for lonvick");
-
-        // PRI-less fallback
-        let plain =
-            parse_syslog_line("just a plain syslog message", "10.0.0.3", now).ok_or("plain")?;
-        assert_eq!(plain.facility, DEFAULT_SYSLOG_FACILITY);
-        assert_eq!(plain.severity, DEFAULT_SYSLOG_SEVERITY);
-        assert_eq!(plain.message, "just a plain syslog message");
-
-        // Empty returns None
-        assert!(parse_syslog_line("\r\n", "10.0.0.3", now).is_none());
+        for (line, facility, severity, host, app, text) in [
+            (
+                r#"<165>1 2026-12-11T22:14:15.003Z router.example.com evntslog 1234 ID47 [a@32473 iut="3"] Gi0/1 down"#,
+                20,
+                5,
+                Some("router.example.com"),
+                Some("evntslog"),
+                "Gi0/1 down",
+            ),
+            (
+                "<34>Oct 11 22:14:15 core-sw su[421]: 'su root' failed for lonvick",
+                4,
+                2,
+                Some("core-sw"),
+                Some("su"),
+                "'su root' failed for lonvick",
+            ),
+            ("<14>éééééééééééééééé", 1, 6, None, None, "éééééééééééééééé"),
+            // Without a priority, or with something else in its place, it is a notice.
+            ("a plain message", 1, 5, None, None, "a plain message"),
+            ("<ab>hello", 1, 5, None, None, "<ab>hello"),
+            ("<>hello", 1, 5, None, None, "<>hello"),
+            ("<1234>hello", 1, 5, None, None, "<1234>hello"),
+            ("<13 hello", 1, 5, None, None, "<13 hello"),
+        ] {
+            let told = told(line, now).ok_or(line)?;
+            assert_eq!(
+                (told.facility, told.severity),
+                (facility, severity),
+                "{line}"
+            );
+            assert_eq!(told.hostname.as_deref(), host, "{line}");
+            assert_eq!(told.app_name.as_deref(), app, "{line}");
+            assert_eq!(told.message, text);
+            assert_eq!(told.raw.as_deref(), Some(line));
+        }
+        let timed = told("<14>1 2026-12-11T22:14:15.003Z - - - - - text", now).ok_or("timed")?;
+        assert_eq!(
+            timed.timestamp.to_rfc3339(),
+            "2026-12-11T22:14:15.003+00:00"
+        );
+        let untimed = told("<14>text", now).ok_or("untimed")?;
+        assert_eq!((untimed.timestamp, untimed.received_at), (now, now));
         Ok(())
+    }
+
+    #[test]
+    fn what_senders_put_around_a_line_is_no_part_of_it() {
+        let now = Utc::now();
+        let raw = |line: &str| told(line, now).and_then(|told| told.raw);
+        assert_eq!(raw(" \t<14>text\r\n\0\0").as_deref(), Some("<14>text"));
+        for nothing in ["", "\r\n", "\0\0", " \t "] {
+            assert_eq!(raw(nothing), None, "{nothing:?}");
+        }
+        let longer = "x".repeat(MAX_SYSLOG_RAW_LENGTH + 10);
+        assert_eq!(
+            raw(&longer).map(|raw| raw.len()),
+            Some(MAX_SYSLOG_RAW_LENGTH)
+        );
     }
 
     #[tokio::test]
@@ -655,59 +488,17 @@ mod tests {
             ("Feb 29 23:59:59", "2028-03-01T00:00:01Z", 2028),
         ] {
             let line = format!("<14>{written} fw-1 app: text");
-            let read =
-                parse_syslog_line(&line, "10.0.0.1", received_at.parse()?).ok_or("not read")?;
-            let time = read.timestamp.format("%Y %b %e %H:%M:%S").to_string();
+            let told = told(&line, received_at.parse()?).ok_or("not read")?;
+            let time = told.timestamp.format("%Y %b %e %H:%M:%S").to_string();
             assert_eq!(time, format!("{year} {written}"), "{received_at}");
         }
         Ok(())
     }
 
     #[test]
-    fn syslog_covers_all_months_escaped_sd_and_the_limit_a_minute(
+    fn past_the_limit_a_minute_lines_are_dropped_and_what_waits_is_not_shown(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let now = Utc::now();
-        // All 12 BSD months + invalid month + short/malformed RFC 3164 lines
-        for m in [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ] {
-            let line = format!("<14>{m}  5 10:20:30 host1 msg without colon");
-            let parsed = parse_syslog_line(&line, "10.0.0.1", now).ok_or("month")?;
-            assert_eq!(parsed.hostname.as_deref(), Some("host1"));
-            assert!(parsed.app_name.is_none());
-        }
-        assert!(parse_bsd_month("Xyz").is_none());
-
-        // RFC 5424 with escaped bracket in SD + multiple SD blocks + nil fields + bad PRI > 191
-        let esc = parse_syslog_line(
-            r#"<134>1 - - - - - [sd1 k="a\]b"][sd2 x="1"] body after sd"#,
-            "10.0.0.2",
-            now,
-        )
-        .ok_or("esc")?;
-        assert_eq!(esc.message, "body after sd");
-        assert!(esc.hostname.is_none());
-        let bad_pri =
-            parse_syslog_line("<999>fallback message", "10.0.0.2", now).ok_or("bad_pri")?;
-        assert_eq!(bad_pri.facility, DEFAULT_SYSLOG_FACILITY);
-
-        // RFC 3164 with spaced tag before colon (ignored as app_name) and single token host
-        let sp_tag = parse_syslog_line("<14>Oct 11 10:20:30 h1 two words: body", "10.0.0.2", now)
-            .ok_or("sp_tag")?;
-        assert!(sp_tag.app_name.is_none());
-        let only_host =
-            parse_syslog_line("<14>Oct 11 10:20:30 onlytoken", "10.0.0.2", now).ok_or("oh")?;
-        assert!(only_host.hostname.is_none());
-
-        // SyslogReceiver rate-limiting + empty line rejection + Debug formatting
-        let env = EnvSource::from_pairs([
-            ("ONEUPTIME_URL", "http://127.0.0.1:3002"),
-            ("PROBE_ID", "probe-sys-dbg"),
-            ("PROBE_KEY", "a-strong-random-key-for-syslog-dbg"),
-        ]);
-        let cfg = ProbeConfig::from_env(&env, None)?;
-        let client = ProbeApiClient::new(&cfg)?;
-        let recv = SyslogReceiver::new(client, 2); // the probe's two a minute
+        let recv = SyslogReceiver::new(probe_client("http://127.0.0.1:9")?, 2);
         let peer: SocketAddr = "127.0.0.1:5000".parse()?;
         assert!(recv.ingest_line("<14>first ok", peer));
         assert!(recv.ingest_line("<14>second ok, from the same sender", peer));
@@ -717,64 +508,6 @@ mod tests {
         let shown = format!("{recv:?}");
         assert!(shown.contains("Waiting { len: 2, "), "{shown}");
         assert!(!shown.contains("first ok"), "{shown}");
-        Ok(())
-    }
-
-    #[test]
-    fn malformed_pri_prefixes_are_kept_as_part_of_the_message() {
-        let now = Utc::now();
-        // Not a number, empty, longer than three digits, and never closed.
-        for line in ["<ab>hello", "<>hello", "<1234>hello", "<13 hello"] {
-            let msg = parse_syslog_line(line, "10.0.0.1", now);
-            let msg = msg.as_ref();
-            assert_eq!(
-                msg.map(|m| m.facility),
-                Some(DEFAULT_SYSLOG_FACILITY),
-                "{line}"
-            );
-            assert_eq!(
-                msg.map(|m| m.severity),
-                Some(DEFAULT_SYSLOG_SEVERITY),
-                "{line}"
-            );
-            assert_eq!(msg.map(|m| m.message.as_str()), Some(line), "{line}");
-        }
-    }
-
-    #[test]
-    fn rfc5424_without_a_well_formed_structured_data_block_keeps_the_whole_tail(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let now = Utc::now();
-        let unterminated =
-            parse_syslog_line(r#"<14>1 - host app - - [sd k="v" body"#, "10.0.0.1", now)
-                .ok_or("unterminated SD")?;
-        assert_eq!(unterminated.message, r#"[sd k="v" body"#);
-        let missing = parse_syslog_line("<14>1 - host app - - plain body", "10.0.0.1", now)
-            .ok_or("missing SD")?;
-        assert_eq!(missing.message, "plain body");
-        assert_eq!(missing.app_name.as_deref(), Some("app"));
-        Ok(())
-    }
-
-    #[test]
-    fn rfc3164_lines_with_misplaced_separators_fall_back_to_plain_text(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let now = Utc::now();
-        for line in ["Octo 11 10:20:30 host1 m", "Oct 11_10:20:30 host1 m"] {
-            let msg = parse_syslog_line(line, "10.0.0.1", now).ok_or("fallback")?;
-            assert!(msg.hostname.is_none(), "{line}");
-            assert_eq!(msg.message, line);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn non_ascii_lines_do_not_panic_the_rfc3164_parser() -> Result<(), Box<dyn std::error::Error>> {
-        // Regression: byte-offset slicing panicked inside the two-byte `é`.
-        let line = "<14>éééééééééééééééé";
-        let msg = parse_syslog_line(line, "10.0.0.1", Utc::now()).ok_or("fallback")?;
-        assert_eq!(msg.message, "éééééééééééééééé");
-        assert_eq!(msg.severity, 6);
         Ok(())
     }
 
@@ -1062,6 +795,36 @@ mod tests {
                 "Interface Gi0/2, changed state to down",
             ]
         );
+        Ok(())
+    }
+
+    /// OneUptime is told the time in milliseconds, and orders a device's messages by it.
+    #[tokio::test]
+    async fn each_message_of_a_burst_has_a_later_time_than_the_one_before(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, received) =
+            spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::OK).await?;
+        let receiver = SyslogReceiver::new(probe_client(&base_url)?, 100);
+        let peer: SocketAddr = "10.0.0.1:514".parse()?;
+        for number in 0..50 {
+            assert!(receiver.ingest_line(&format!("<14>message {number}"), peer));
+        }
+        assert_eq!(receiver.flush().await?, 50);
+
+        let received = received.lock().clone();
+        let times: Vec<&str> = received
+            .iter()
+            .filter_map(|message| message["receivedAt"].as_str())
+            .collect();
+        assert_eq!(times.len(), 50);
+        assert!(
+            times.is_sorted_by(|before, after| before < after),
+            "{times:?}"
+        );
+        // A message without a time of its own has the time it came in.
+        assert!(received
+            .iter()
+            .all(|message| message["timestamp"] == message["receivedAt"]));
         Ok(())
     }
 
