@@ -4,18 +4,23 @@
 //! policy chosen - and resolves it at once.
 
 use chrono::Utc;
+use ou_admin::status_health::InstallationHealthLevel;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
-use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    testing::fresh_pool, CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_testkit::or_skip;
 use ou_workers::executors::server_alert_destinations::{
-    read_destinations, DestinationLinks, ServerAlertDestination, ServerAlertDestinationSender,
+    read_destinations, DestinationDelivery, DestinationEvent, DestinationEventType,
+    DestinationLinks, DestinationOpens, ServerAlertDestination, ServerAlertDestinationSender,
 };
 use ou_workers::ExecutorDeps;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -216,5 +221,174 @@ async fn a_project_on_this_server_opens_the_test_as_an_alert_and_resolves_it() -
         refused.to_json(),
         json!({"took": false, "said": "The project has no alert severity to open the alert at."})
     );
+    Ok(())
+}
+
+/// The project's alerts, the oldest first: each one's ID, and its state's name.
+async fn alerts(pool: &PgPool, project: &Project) -> TestResult<Vec<(Uuid, String)>> {
+    let alerts = sqlx::query_as(
+        r#"SELECT a."_id", s."name" FROM "Alert" a
+           JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
+           WHERE a."projectId" = $1 ORDER BY a."alertNumber""#,
+    )
+    .bind(project.id)
+    .fetch_all(pool)
+    .await?;
+    Ok(alerts)
+}
+
+async fn move_by_hand(
+    deps: &ExecutorDeps,
+    project: &Project,
+    alert: Uuid,
+    state: Uuid,
+) -> TestResult {
+    let moved = json!({
+        "projectId": project.id.to_string(), "alertId": alert.to_string(), "alertStateId": state.to_string(),
+    });
+    let Value::Object(moved) = moved else {
+        return Err("a move".into());
+    };
+    let table = ou_schema_ir::find_pg_table("AlertStateTimeline").ok_or("its table")?;
+    deps.service
+        .create_with(table, CreateBy::new(moved, InteractionProps::root()))
+        .await?;
+    Ok(())
+}
+
+/// Tells the project what happened to the server's backups, and keeps what it has open then.
+async fn tell(
+    sender: &ServerAlertDestinationSender,
+    destination: &ServerAlertDestination,
+    event: DestinationEventType,
+    open: &mut DestinationOpens,
+) -> TestResult {
+    let now = Utc::now();
+    let event = DestinationEvent {
+        event,
+        finding_key: "backups-late".to_string(),
+        level: InstallationHealthLevel::Fix,
+        title: "Backups are late".to_string(),
+        words: "The last backup is three days old.".to_string(),
+        fix: String::new(),
+        admin_url: "https://status.example.com/admin/health".to_string(),
+        guide_url: None,
+        server: "status.example.com".to_string(),
+        at: now.to_rfc3339(),
+        opened_at: None,
+    };
+    let outcome = sender
+        .send(DestinationDelivery {
+            destination,
+            events: &[event],
+            title: "Backups are late",
+            health_url: "https://status.example.com/admin/health",
+            open,
+            now,
+        })
+        .await;
+    assert!(outcome.took && outcome.said.is_none(), "{outcome:?}");
+    *open = outcome.open;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_project_on_this_server_has_a_new_alert_once_somebody_resolved_the_one_it_had(
+) -> TestResult {
+    use DestinationEventType::{Cleared, Opened, Reminder};
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let deps = deps_for(&pool).await?;
+    let project = seed_project(&pool).await?;
+    // A state of the project's own, after its resolved one.
+    let closed: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order")
+           VALUES (gen_random_uuid(), 1, $1, 'Closed', '#64748b', 4) RETURNING "_id""#,
+    )
+    .bind(project.id)
+    .fetch_one(&pool)
+    .await?;
+    let destination = on_this_server(&project)?;
+    let sender = ServerAlertDestinationSender::new(&deps);
+    let mut open = DestinationOpens::new();
+    let names = |alerts: Vec<(Uuid, String)>| Vec::from_iter(alerts.into_iter().map(|one| one.1));
+
+    tell(&sender, &destination, Opened, &mut open).await?;
+    tell(&sender, &destination, Reminder, &mut open).await?;
+    let first = alerts(&pool, &project).await?;
+    assert_eq!(names(first.clone()), ["Triggered"]);
+
+    // Resolved by hand, then over: the next time it opens an alert again.
+    move_by_hand(&deps, &project, first[0].0, project.resolved_state).await?;
+    tell(&sender, &destination, Cleared, &mut open).await?;
+    assert_eq!(open, DestinationOpens::new());
+    tell(&sender, &destination, Opened, &mut open).await?;
+    let second = alerts(&pool, &project).await?;
+    assert_eq!(names(second.clone()), ["Resolved", "Triggered"]);
+
+    // Moved past Resolved while it goes on: the reminder opens another.
+    move_by_hand(&deps, &project, second[1].0, closed).await?;
+    tell(&sender, &destination, Reminder, &mut open).await?;
+    let third = alerts(&pool, &project).await?;
+    assert_eq!(names(third), ["Resolved", "Closed", "Triggered"]);
+    tell(&sender, &destination, Cleared, &mut open).await?;
+    let third = alerts(&pool, &project).await?;
+    assert_eq!(names(third), ["Resolved", "Closed", "Resolved"]);
+
+    // Deleted, then over.
+    tell(&sender, &destination, Opened, &mut open).await?;
+    sqlx::query(r#"DELETE FROM "Alert" WHERE "projectId" = $1"#)
+        .bind(project.id)
+        .execute(&pool)
+        .await?;
+    tell(&sender, &destination, Cleared, &mut open).await?;
+    assert_eq!(open, DestinationOpens::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_is_archived_in_a_project_on_this_server_is_not_used_and_what_is_missing_is_said(
+) -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let deps = deps_for(&pool).await?;
+    let project = seed_project(&pool).await?;
+    let destination = on_this_server(&project)?;
+    let sender = ServerAlertDestinationSender::new(&deps);
+    let test = || async {
+        sender
+            .send_test(&destination, "status.example.com", &links(), Utc::now())
+            .await
+            .to_json()
+    };
+    let archive = |table: &'static str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{table}" SET "isArchived" = TRUE
+               WHERE "projectId" = $1 AND "name" IN ('Critical', 'oneuptime-server', 'Ops on call')"#
+        )))
+        .bind(project.id)
+        .execute(&pool)
+    };
+
+    archive("AlertSeverity").await?;
+    assert_eq!(test().await, json!({"took": true, "said": null}));
+    archive("Label").await?;
+    let no_label = "The alert was opened without the label oneuptime-server: An archived label is already called \"oneuptime-server\". Unarchive it in Project Settings > Labels, or choose another name.";
+    assert_eq!(test().await, json!({"took": true, "said": no_label}));
+    archive("OnCallDutyPolicy").await?;
+    let no_policy = "The alert was opened without its on-call policy, which is archived or no longer in the project.";
+    let neither = format!("{no_label} {no_policy}");
+    assert_eq!(test().await, json!({"took": true, "said": neither}));
+
+    let opened: Vec<(String, i64, i64)> = sqlx::query_as(
+        r#"SELECT s."name",
+                  (SELECT COUNT(*) FROM "AlertLabel" l WHERE l."alertId" = a."_id"),
+                  (SELECT COUNT(*) FROM "AlertOnCallDutyPolicy" p WHERE p."alertId" = a."_id")
+           FROM "Alert" a JOIN "AlertSeverity" s ON s."_id" = a."alertSeverityId"
+           WHERE a."projectId" = $1 ORDER BY a."alertNumber""#,
+    )
+    .bind(project.id)
+    .fetch_all(&pool)
+    .await?;
+    let low = |labels: i64, policies: i64| ("Low".to_string(), labels, policies);
+    assert_eq!(opened, [low(1, 1), low(0, 1), low(0, 0)]);
     Ok(())
 }

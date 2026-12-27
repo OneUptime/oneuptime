@@ -166,6 +166,19 @@ async fn a_labels_name_is_held_unique_in_its_project_in_its_own_words() -> TestR
         other => return Err(format!("not refused: {other:?}").into()),
     }
 
+    // An archived label's name, asked for by a person or by OneUptime itself: where to unarchive it.
+    for props in [owner(), InteractionProps::root()] {
+        let again = json!({ "projectId": PROJECT, "name": "old west", "color": "#445566" });
+        let taken = service.create(labels, row(again), &props, vec![]).await;
+        match taken {
+            Err(DbError::NameTaken { message, .. }) => assert_eq!(
+                message,
+                "An archived label is already called \"old west\". Unarchive it in Project Settings > Labels, or choose another name."
+            ),
+            other => return Err(format!("not refused: {other:?}").into()),
+        }
+    }
+
     // A rename onto another label's name is refused in the label's words, naming the label
     // that has it (#15074).
     let onto_taken = rename(&service, labels, staging, json!({ "name": "PRODUCTION" })).await;

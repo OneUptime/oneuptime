@@ -147,7 +147,7 @@ pub async fn open_alert(
     .map_err(|err| DbError::Database(err.to_string()))
 }
 
-/// `getSeverityId`: the severity asked for, or the project's last one in order.
+/// The severity asked for, or the project's last one in order that is not archived.
 pub async fn severity_id(
     pool: &PgPool,
     project_id: Uuid,
@@ -158,7 +158,7 @@ pub async fn severity_id(
     }
     sqlx::query_scalar(
         r#"SELECT "_id" FROM "AlertSeverity"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isArchived" IS NOT TRUE
            ORDER BY "order" DESC NULLS LAST, "createdAt" DESC
            LIMIT 1"#,
     )
@@ -726,11 +726,14 @@ mod coverage_push_tests {
         .bind(pid)
         .execute(&pool)
         .await?;
+        let archived = Uuid::new_v4();
         sqlx::query(
-            r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, 'Warning', 'warn', '#ffaa00', 2, NOW(), NOW(), 1)"#,
+            r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "isArchived", "createdAt", "updatedAt", "version")
+               VALUES ($1, $3, 'Warning', 'warn', '#ffaa00', 2, FALSE, NOW(), NOW(), 1),
+                      ($2, $3, 'Info', 'info', '#00aaff', 3, TRUE, NOW(), NOW(), 1)"#,
         )
         .bind(sev)
+        .bind(archived)
         .bind(pid)
         .execute(&pool)
         .await?;
@@ -739,7 +742,12 @@ mod coverage_push_tests {
         assert_eq!(states.resolved, Some(st_res));
         assert!(states.unresolved.contains(&st_open));
         assert_eq!(severity_id(&pool, pid, Some(sev)).await?, Some(sev));
+        // One that is archived is picked only where it was asked for.
         assert_eq!(severity_id(&pool, pid, None).await?, Some(sev));
+        assert_eq!(
+            severity_id(&pool, pid, Some(archived)).await?,
+            Some(archived)
+        );
         assert!(open_alert(&pool, pid, "fp-1").await?.is_none());
 
         // Create an Alert directly with currentAlertStateId = st_open and test open_alert
