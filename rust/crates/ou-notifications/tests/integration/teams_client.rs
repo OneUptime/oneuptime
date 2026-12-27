@@ -299,49 +299,26 @@ async fn the_bot_signs_in_where_its_app_is_registered() -> TestResult {
     Ok(())
 }
 
+/// Microsoft's government clouds have a Bot Framework of their own. A token that does not say how
+/// long it is good for is kept for an hour.
 #[tokio::test]
-async fn graph_token_is_requested_for_the_clouds_graph_and_kept_apart() -> TestResult {
+async fn a_bot_token_is_requested_for_its_clouds_bot_framework() -> TestResult {
     let (fake, base) = FakeTeams::start().await?;
     let path = "/tenant-1/oauth2/v2.0/token";
-    fake.reply_json(path, StatusCode::OK, json!({ "access_token": "graph-tok" }));
     fake.reply_json(path, StatusCode::OK, json!({ "access_token": "bot-tok" }));
     let client = client_for(&base, MicrosoftTeamsCloud::GccHigh);
-
-    assert_eq!(
-        client
-            .get_graph_access_token("tenant-1", "app-1", "s")
-            .await?,
-        "graph-tok"
-    );
-    assert_eq!(
-        client.get_bot_access_token(&app_of("tenant-1")).await?,
-        "bot-tok"
-    );
-    // Without expires_in a token is kept for an hour.
-    assert_eq!(
-        client
-            .get_graph_access_token("tenant-1", "app-1", "s")
-            .await?,
-        "graph-tok"
-    );
-
-    let scopes: Vec<String> = fake
-        .seen(path)
-        .iter()
-        .filter_map(|s| {
-            s.form()
-                .into_iter()
-                .find(|(k, _)| k == "scope")
-                .map(|(_, v)| v)
-        })
-        .collect();
-    assert_eq!(
-        scopes,
-        vec![
-            "https://graph.microsoft.us/.default".to_owned(),
-            "https://api.botframework.us/.default".to_owned()
-        ]
-    );
+    for _ in 0..2 {
+        assert_eq!(
+            client.get_bot_access_token(&app_of("tenant-1")).await?,
+            "bot-tok"
+        );
+    }
+    let sent = fake.seen(path);
+    assert_eq!(sent.len(), 1);
+    let scope = "https://api.botframework.us/.default";
+    assert!(sent[0]
+        .form()
+        .contains(&("scope".to_owned(), scope.to_owned())));
     Ok(())
 }
 

@@ -507,7 +507,7 @@ async fn seed_chat_project(
         (
             "MicrosoftTeams",
             teams_tenant_id.as_str(),
-            "teams-graph-token",
+            "teams.graph.token",
             json!({ "tenantId": teams_tenant_id }),
         ),
     ] {

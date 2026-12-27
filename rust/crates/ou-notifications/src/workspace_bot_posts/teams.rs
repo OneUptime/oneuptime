@@ -117,19 +117,17 @@ impl WorkspaceBotPosts {
         Ok(response)
     }
 
-    /// A Microsoft Graph token for the project's tenant (`getValidAccessToken`).
-    pub(crate) async fn graph_token(
+    /// The project's Microsoft Graph token, or why there is none, in words for its members.
+    pub async fn graph_token(
         &self,
         project_id: Uuid,
         auth: &ProjectAuth,
     ) -> Result<String, String> {
-        self.teams
-            .check_cloud()
-            .map_err(|no_cloud| no_cloud.to_string())?;
-        self.teams_tags()
-            .access_token(&auth.teams_connection(&project_id.to_string()))
-            .await
-            .map_err(|_| "Could not obtain valid access token for Microsoft Teams".to_string())
+        let connection = auth.teams_connection(&project_id.to_string());
+        let token = self
+            .teams
+            .graph_token(&self.teams_app, &self.service, &connection);
+        token.await.map_err(|none| none.to_string())
     }
 
     pub(super) fn teams_tags(&self) -> MicrosoftTeamsTags {

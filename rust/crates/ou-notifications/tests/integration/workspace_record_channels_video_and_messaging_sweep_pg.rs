@@ -28,8 +28,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::ValkeyCacheBackend;
 use ou_db_pg::workspace_messaging::{
     PlaybookApproval, WorkspaceChannelNameSource, WorkspaceEventType, WorkspaceMessage,
-    WorkspaceMessageBlocks, WorkspaceMessaging, WorkspaceRecord, WorkspaceType,
-    WorkspaceUpdateKind,
+    WorkspaceMessageBlocks, WorkspaceMessaging, WorkspaceRecord, WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -43,7 +42,7 @@ use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::video_calls::{
     UnifiedVideoCallTokenStore, VideoCallProviderEndpoints, VideoCallTokenError,
 };
-use ou_notifications::workspace_messaging::{DecryptedWorkspaceAuth, LiveWorkspaceMessaging};
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_notifications::workspace_user_groups::engine::{
     groups_following_schedules, request_sync_for_groups,
 };
@@ -1069,16 +1068,6 @@ async fn playbook_approval_and_workspace_messaging_sweep_pg() -> TestResult {
         )
         .await;
     assert_eq!(msgs.len(), 1);
-    let dummy_auth = DecryptedWorkspaceAuth {
-        workspace_type: WorkspaceType::MicrosoftTeams,
-        workspace_project_id: "tenant-x".to_owned(),
-        auth_token: "fallback-bot-tok".to_owned(),
-        misc_data: json!({ "serviceUrl": "https://smba.trafficmanager.net/teams/" }),
-    };
-    assert_eq!(
-        dummy_auth.teams_service_url().as_deref(),
-        Some("https://smba.trafficmanager.net/teams/")
-    );
     Ok(())
 }
 

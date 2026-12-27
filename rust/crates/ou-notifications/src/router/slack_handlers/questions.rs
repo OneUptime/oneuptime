@@ -29,7 +29,7 @@ use crate::chat_answers::ChatAnswer;
 use crate::chat_members::{member_in_project, ChatMember, ChatWorkspace};
 use crate::chat_project::NoMember;
 use crate::router::workspace_common::{
-    bot_token_of, database_of, slack_client_for_state, CHAT_AI_NOT_AVAILABLE,
+    database_of, slack_bot_token_of, slack_client_for_state, CHAT_AI_NOT_AVAILABLE,
 };
 use crate::router::NotificationRouterState;
 use crate::slack::{markdown_to_slack_mrkdwn, SlackClient};
@@ -187,7 +187,7 @@ pub(super) async fn answer_message(
         Ok(member) => member,
         Err(nobody) => return refuse(state, asked, chosen, nobody).await,
     };
-    let Some(bot_token) = bot_token_of(state, member.project_id, "Slack").await else {
+    let Some(bot_token) = slack_bot_token_of(state, member.project_id).await else {
         return;
     };
     let slack = slack_client_for_state(state);

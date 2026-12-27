@@ -142,6 +142,7 @@ mod teams_bot_tokens;
 mod teams_cards;
 mod teams_chats_pg;
 mod teams_client;
+mod teams_graph_token_pg;
 mod teams_hosts;
 mod teams_installed_teams_and_slack_org_pg;
 mod teams_messages_to_the_bot_pg;

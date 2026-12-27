@@ -1,67 +1,21 @@
+use super::sign_in::BotToken;
 use super::*;
 use crate::no_answer::{message_not_reached, not_reached};
-use crate::tries::{Failure, Tries, WayOut};
+use crate::tries::{Tries, WayOut};
 use crate::workspace_user_groups::teams::TeamsAppCredentials;
 use reqwest::{RequestBuilder, Response};
-
-/// Maximum cached Entra ID OAuth tokens kept per [`MicrosoftTeamsClient`] instance.
-const MAX_TOKEN_CACHE_ENTRIES: usize = 2_048;
-/// Maximum per-tenant refresh mutexes kept per [`MicrosoftTeamsClient`] instance.
-const MAX_REFRESH_LOCK_ENTRIES: usize = 2_048;
 
 /// The most pages of a conversation's members read, 500 on each: more than Teams lets into one.
 const MOST_PAGES_OF_MEMBERS: usize = 100;
 
-#[derive(Debug, Clone)]
-pub(super) struct CachedToken {
-    pub(super) access_token: String,
-    pub(super) expires_at: Instant,
-}
-
-fn encode_uri_segment(segment: &str) -> String {
+pub(super) fn encode_uri_segment(segment: &str) -> String {
     utf8_percent_encode(segment.trim(), URI_COMPONENT).to_string()
 }
 
 /// A text of an answer; none when it is blank.
-fn text_field(answer: &Value, name: &str) -> Option<String> {
+pub(super) fn text_field(answer: &Value, name: &str) -> Option<String> {
     let text = answer.get(name)?.as_str()?.trim();
     (!text.is_empty()).then(|| text.to_owned())
-}
-
-fn prune_token_cache_map(cache: &mut HashMap<String, CachedToken>, now: Instant) {
-    let cutoff = now + Duration::from_secs(TOKEN_REFRESH_BUFFER_SECS);
-    cache.retain(|_, entry| entry.expires_at > cutoff);
-    while cache.len() >= MAX_TOKEN_CACHE_ENTRIES {
-        let Some(oldest_key) = cache
-            .iter()
-            .min_by_key(|(_, entry)| entry.expires_at)
-            .map(|(k, _)| k.clone())
-        else {
-            break;
-        };
-        cache.remove(&oldest_key);
-    }
-}
-
-fn prune_refresh_locks_map(
-    locks: &mut HashMap<String, Arc<tokio::sync::Mutex<()>>>,
-    active_tokens: &HashMap<String, CachedToken>,
-) {
-    locks.retain(|key, lock| {
-        active_tokens.contains_key(key) || Arc::strong_count(lock) > 1 || lock.try_lock().is_err()
-    });
-    if locks.len() >= MAX_REFRESH_LOCK_ENTRIES {
-        let excess = locks.len() - MAX_REFRESH_LOCK_ENTRIES + 1;
-        let removable: Vec<String> = locks
-            .iter()
-            .filter(|(_, lock)| Arc::strong_count(lock) == 1 && lock.try_lock().is_ok())
-            .take(excess)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in removable {
-            locks.remove(&key);
-        }
-    }
 }
 
 /// Outcome of posting a proactive Adaptive Card activity to Microsoft Teams.
@@ -259,8 +213,7 @@ pub struct MicrosoftTeamsClient {
     /// Upper bound on any single retry delay.
     pub retry_max_delay: Duration,
     pub(super) client: Client,
-    pub(super) token_cache: Arc<Mutex<HashMap<String, CachedToken>>>,
-    pub(super) token_refresh_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    pub(super) bot_token: Arc<tokio::sync::Mutex<Option<BotToken>>>,
 }
 
 impl MicrosoftTeamsClient {
@@ -282,8 +235,7 @@ impl MicrosoftTeamsClient {
             retry_base_delay: tries.first_wait,
             retry_max_delay: tries.longest_wait,
             client,
-            token_cache: Arc::new(Mutex::new(HashMap::new())),
-            token_refresh_locks: Arc::new(Mutex::new(HashMap::new())),
+            bot_token: Arc::default(),
         }
     }
 
@@ -332,7 +284,7 @@ impl MicrosoftTeamsClient {
     }
 
     /// When a request that goes out this `way` is sent again.
-    fn tries(&self, way: WayOut) -> Tries {
+    pub(super) fn tries(&self, way: WayOut) -> Tries {
         Tries {
             most: u32::try_from(self.retry_max_attempts)
                 .unwrap_or(u32::MAX)
@@ -367,215 +319,6 @@ impl MicrosoftTeamsClient {
     /// a Teams host is refused; while no cloud is named, every one is.
     pub fn service_url_of(&self, stored_url: Option<&str>) -> Result<String, TeamsError> {
         self.resolve_service_url(stored_url)
-    }
-
-    pub(super) fn cached_valid_token(&self, cache_key: &str) -> Option<String> {
-        let now = Instant::now();
-        let cutoff = now + Duration::from_secs(TOKEN_REFRESH_BUFFER_SECS);
-        let mut guard = self.token_cache.lock();
-        if let Some(entry) = guard.get(cache_key) {
-            if entry.expires_at > cutoff {
-                return Some(entry.access_token.clone());
-            }
-            guard.remove(cache_key);
-        }
-        None
-    }
-
-    pub(super) fn single_flight_lock(&self, cache_key: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.token_refresh_locks.lock();
-        if !locks.contains_key(cache_key) && locks.len() >= MAX_REFRESH_LOCK_ENTRIES {
-            let tokens = self.token_cache.lock();
-            prune_refresh_locks_map(&mut locks, &tokens);
-        }
-        Arc::clone(
-            locks
-                .entry(cache_key.to_owned())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-        )
-    }
-
-    pub(super) fn store_cached_token(
-        &self,
-        cache_key: String,
-        access_token: String,
-        expires_at: Instant,
-    ) {
-        let now = Instant::now();
-        let cache_len = {
-            let mut cache = self.token_cache.lock();
-            prune_token_cache_map(&mut cache, now);
-            cache.insert(
-                cache_key,
-                CachedToken {
-                    access_token,
-                    expires_at,
-                },
-            );
-            cache.len()
-        };
-        // Strict lock order: always `token_refresh_locks` before `token_cache`.
-        let mut locks = self.token_refresh_locks.lock();
-        if locks.len() > cache_len && locks.len() >= MAX_REFRESH_LOCK_ENTRIES / 2 {
-            let cache = self.token_cache.lock();
-            prune_refresh_locks_map(&mut locks, &cache);
-        }
-    }
-
-    /// A token for `scope` with these credentials: one kept from an earlier
-    /// request while it is valid, else asked of Entra ID. With `tells_sign_in`,
-    /// how a request that was made went is told to OneUptime Health
-    /// (`WorkspaceAppOutcomes.microsoftTeamsSignedIn` and `SignInFailed`,
-    /// #12944): a token Entra gave, or what it refused it with. A token kept
-    /// from an earlier request says nothing, and is not told.
-    pub(super) async fn exchange_oauth_token(
-        &self,
-        tenant_id: &str,
-        client_id: &str,
-        client_secret: &str,
-        scope: &str,
-        tells_sign_in: bool,
-    ) -> Result<String, TeamsError> {
-        self.check_cloud()?;
-        let tell = |outcome: MicrosoftTeamsSignInOutcome| {
-            if tells_sign_in {
-                let _ = workspace_app_outcomes::microsoft_teams_sign_in(outcome);
-            }
-        };
-        let cache_key = format!("{tenant_id}:{client_id}:{scope}");
-        if let Some(token) = self.cached_valid_token(&cache_key) {
-            return Ok(token);
-        }
-
-        // Single-flight refresh lock per (tenant, client, scope): concurrent
-        // callers wait for the in-flight refresh instead of issuing duplicate
-        // token requests to Entra ID.
-        let lock = self.single_flight_lock(&cache_key);
-        let _refresh_guard = lock.lock().await;
-        if let Some(token) = self.cached_valid_token(&cache_key) {
-            return Ok(token);
-        }
-
-        let origin = self
-            .sign_in_origin_override
-            .as_deref()
-            .unwrap_or(self.cloud.hosts().sign_in_origin);
-        // The tenant is one path segment, escaped as Node's `encodeURIComponent`
-        // escapes it, so no tenant value can point the request elsewhere.
-        let url = format!(
-            "{}/{}/oauth2/v2.0/token",
-            origin.trim_end_matches('/'),
-            utf8_percent_encode(tenant_id.trim(), URI_COMPONENT)
-        );
-        let form = [
-            ("grant_type", "client_credentials"),
-            ("client_id", client_id),
-            ("client_secret", client_secret),
-            ("scope", scope),
-        ];
-        let resp = self
-            .tries(WayOut::ChatRequest)
-            .response(|| self.client.post(&url).form(&form))
-            .await
-            .map_err(|err| {
-                let why = not_reached("Microsoft Entra ID", err);
-                tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
-                    entra_not_answered(&why),
-                ));
-                TeamsError::SignInNotReached(why)
-            })?;
-        let status = resp.status();
-        if !status.is_success() {
-            // A refusal is its status and Entra ID's reason, when the body
-            // carries one (a proxy's HTML error page does not).
-            let text = resp.text().await.unwrap_or_default();
-            tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
-                read_entra_token_answer(status.as_u16(), status.canonical_reason(), &text),
-            ));
-            let body: Value = serde_json::from_str(&text).unwrap_or_default();
-            let why = format!(
-                "HTTP {}: {}",
-                status.as_u16(),
-                body.get("error_description")
-                    .or_else(|| body.get("error"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("token request rejected")
-            );
-            return Err(if Failure::of_status(status.as_u16()).is_some() {
-                TeamsError::SignInNotAnswered(why)
-            } else {
-                TeamsError::TokenExchange(why)
-            });
-        }
-        let body: Value = match resp.json().await {
-            Ok(body) => body,
-            Err(e) => {
-                tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
-                    entra_not_answered("Microsoft Entra ID answered without a token."),
-                ));
-                return Err(TeamsError::SignInNotAnswered(format!(
-                    "invalid token JSON: {e}"
-                )));
-            }
-        };
-        let Some(token) = body
-            .get("access_token")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-        else {
-            tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
-                entra_not_answered("Microsoft Entra ID answered without a token."),
-            ));
-            return Err(TeamsError::SignInNotAnswered(
-                "missing access_token".to_owned(),
-            ));
-        };
-        tell(MicrosoftTeamsSignInOutcome::SignedIn);
-        let expires_in = body
-            .get("expires_in")
-            .and_then(Value::as_u64)
-            .unwrap_or(3_600);
-        self.store_cached_token(
-            cache_key,
-            token.clone(),
-            Instant::now() + Duration::from_secs(expires_in),
-        );
-        Ok(token)
-    }
-
-    /// The token `app`'s bot writes with, whichever organization it writes to: asked of Entra ID
-    /// again five minutes before it runs out.
-    ///
-    /// The bot signs in where its app is registered, not at the tenant of who reads the message:
-    /// Microsoft gives a single-tenant bot its token there alone
-    /// (<https://learn.microsoft.com/azure/bot-service/rest-api/bot-framework-rest-connector-authentication>).
-    pub async fn get_bot_access_token(
-        &self,
-        app: &TeamsAppCredentials,
-    ) -> Result<String, TeamsError> {
-        self.check_cloud()?;
-        let (client_id, client_secret) = app.client().ok_or(TeamsError::NoApp)?;
-        self.exchange_oauth_token(
-            app.bot_tenant(),
-            client_id,
-            client_secret,
-            self.cloud.hosts().bot_oauth_scope,
-            true,
-        )
-        .await
-    }
-
-    /// Exchanges a per-project Microsoft Graph access token (`<= 300s` expiry refresh buffer).
-    pub async fn get_graph_access_token(
-        &self,
-        tenant_id: &str,
-        client_id: &str,
-        client_secret: &str,
-    ) -> Result<String, TeamsError> {
-        let scope = format!("{}/.default", self.cloud.hosts().graph_origin);
-        self.exchange_oauth_token(tenant_id, client_id, client_secret, &scope, false)
-            .await
     }
 
     /// Posts an Adaptive Card built elsewhere as the bot's message in a channel or a chat, with
@@ -1509,63 +1252,12 @@ impl MicrosoftTeamsClient {
 }
 
 #[cfg(test)]
-mod cache_and_encoding_tests {
+mod tests {
     use super::*;
     use axum::extract::Request;
     use axum::routing::any;
     use axum::Router;
     use tokio::net::TcpListener;
-
-    #[test]
-    fn token_cache_and_refresh_locks_evict_expired_and_stay_bounded() {
-        let client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
-        let now = Instant::now();
-
-        // Insert expired entries and verify lookup removes them.
-        client.token_cache.lock().insert(
-            "expired-tenant".to_owned(),
-            CachedToken {
-                access_token: "stale".to_owned(),
-                expires_at: now + Duration::from_secs(10), // within 300s refresh buffer
-            },
-        );
-        assert_eq!(client.cached_valid_token("expired-tenant"), None);
-        assert!(
-            !client.token_cache.lock().contains_key("expired-tenant"),
-            "expired entry should be evicted on lookup"
-        );
-
-        // Exceed MAX_TOKEN_CACHE_ENTRIES and MAX_REFRESH_LOCK_ENTRIES.
-        for i in 0..(MAX_TOKEN_CACHE_ENTRIES + 50) {
-            let key = format!("tenant-{i}:client:scope");
-            let _lock = client.single_flight_lock(&key);
-            drop(_lock);
-            client.store_cached_token(
-                key,
-                format!("tok-{i}"),
-                now + Duration::from_secs(3_600 + i as u64),
-            );
-        }
-
-        assert!(
-            client.token_cache.lock().len() <= MAX_TOKEN_CACHE_ENTRIES,
-            "token_cache exceeded cap: {}",
-            client.token_cache.lock().len()
-        );
-        assert!(
-            client.token_refresh_locks.lock().len() <= MAX_REFRESH_LOCK_ENTRIES,
-            "token_refresh_locks exceeded cap: {}",
-            client.token_refresh_locks.lock().len()
-        );
-        // Earliest entries should have been evicted while newest remain cached.
-        assert_eq!(
-            client.cached_valid_token(&format!(
-                "tenant-{}:client:scope",
-                MAX_TOKEN_CACHE_ENTRIES + 49
-            )),
-            Some(format!("tok-{}", MAX_TOKEN_CACHE_ENTRIES + 49))
-        );
-    }
 
     #[tokio::test]
     async fn activity_endpoints_percent_encode_special_conversation_and_activity_ids(

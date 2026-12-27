@@ -40,7 +40,7 @@ use uuid::Uuid;
 use crate::no_answer::not_reached;
 use crate::slack::{slack_sections, SlackClient};
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsServiceUrl, TeamsCardButton, TeamsError};
-use crate::workspace_messaging::{DecryptedWorkspaceAuth, LiveWorkspaceMessaging};
+use crate::workspace_connection::{read_project_auth, ProjectAuth};
 use crate::workspace_user_groups::organization;
 use crate::workspace_user_groups::teams::TeamsAppCredentials;
 use ou_http_kit::trusting_process_roots;
@@ -475,19 +475,6 @@ impl WorkspaceAskToConnect {
         self
     }
 
-    /// The project's connection to the workspace, decrypted.
-    async fn project_auth(
-        &self,
-        project_id: Uuid,
-        workspace: AskWorkspace,
-    ) -> Option<DecryptedWorkspaceAuth> {
-        LiveWorkspaceMessaging::new(self.pool.clone(), Arc::clone(&self.service), "")
-            .load_project_workspace_auths(&project_id.to_string())
-            .await
-            .into_iter()
-            .find(|auth| auth.workspace_type.as_str() == workspace.as_str())
-    }
-
     /// Asks every member who has not connected and was not asked lately, and
     /// answers at once with who it set out to ask (`WorkspaceAskToConnect.start`).
     /// The messages go on being sent after the answer: the handle is the run.
@@ -497,7 +484,10 @@ impl WorkspaceAskToConnect {
         workspace: AskWorkspace,
         asked_by_user_id: Uuid,
     ) -> Result<(AskStatus, Option<JoinHandle<()>>), AskError> {
-        let Some(auth) = self.project_auth(project_id, workspace).await else {
+        let project = project_id.to_string();
+        let auth = read_project_auth(&self.service, &project, workspace.as_str()).await;
+        let auth = auth.map_err(failed)?;
+        let Some(auth) = auth.filter(|auth| !auth.auth_token.trim().is_empty()) else {
             return Err(AskError::Refused(format!(
                 "{} is not connected to this project. Connect it first.",
                 workspace.display_name()
@@ -602,7 +592,7 @@ impl WorkspaceAskToConnect {
         &self,
         project_id: Uuid,
         workspace: AskWorkspace,
-        auth: DecryptedWorkspaceAuth,
+        auth: ProjectAuth,
         people: Vec<AskPerson>,
         mut run: AskRun,
         holder: String,
@@ -762,7 +752,7 @@ impl WorkspaceAskToConnect {
         &self,
         project_id: Uuid,
         workspace: AskWorkspace,
-        auth: &DecryptedWorkspaceAuth,
+        auth: &ProjectAuth,
         people: &[AskPerson],
         key: &str,
     ) -> Result<HashMap<String, String>, String> {
@@ -801,7 +791,7 @@ impl WorkspaceAskToConnect {
     /// says it is busy (`whenSlackAnswers`).
     async fn when_slack_answers(
         &self,
-        auth: &DecryptedWorkspaceAuth,
+        auth: &ProjectAuth,
         key: &str,
         method: &str,
         form: &[(&str, String)],
@@ -835,7 +825,7 @@ impl WorkspaceAskToConnect {
     /// is provided, since `users.list` requires `team_id` on an org token).
     async fn find_slack_accounts(
         &self,
-        auth: &DecryptedWorkspaceAuth,
+        auth: &ProjectAuth,
         wanted: &HashMap<String, String>,
         key: &str,
         team_ids: Option<&[String]>,
@@ -955,7 +945,7 @@ impl WorkspaceAskToConnect {
     /// rosters of the teams the app is installed in (`findMicrosoftTeamsAccounts`).
     async fn find_teams_accounts(
         &self,
-        auth: &DecryptedWorkspaceAuth,
+        auth: &ProjectAuth,
         wanted: &HashMap<String, String>,
     ) -> HashMap<String, String> {
         let mut found: HashMap<String, String> = HashMap::new();
@@ -1091,7 +1081,7 @@ impl WorkspaceAskToConnect {
     async fn send_message(
         &self,
         workspace: AskWorkspace,
-        auth: &DecryptedWorkspaceAuth,
+        auth: &ProjectAuth,
         workspace_user_id: &str,
         message: &AskMessage,
     ) -> Result<(), String> {
@@ -1157,7 +1147,7 @@ impl WorkspaceAskToConnect {
     /// in a personal chat the bot already has with the member, or one it opens.
     async fn send_teams_message(
         &self,
-        auth: &DecryptedWorkspaceAuth,
+        auth: &ProjectAuth,
         aad_object_id: &str,
         message: &AskMessage,
     ) -> Result<(), String> {

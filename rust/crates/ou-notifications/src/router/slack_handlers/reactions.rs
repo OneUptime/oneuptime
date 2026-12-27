@@ -16,7 +16,7 @@ use crate::connect_requests::{
     ConnectPress, WorkspacePendingAction, WorkspacePendingActionKind, WorkspacePendingMessage,
 };
 use crate::router::workspace_common::{
-    base_url_of, bot_token_of, database_of, product_name_of, slack_client_for_state,
+    base_url_of, database_of, product_name_of, slack_bot_token_of, slack_client_for_state,
 };
 use crate::router::NotificationRouterState;
 use crate::slack::message::thread_ts;
@@ -68,7 +68,7 @@ async fn save(
     if record.kind.note_table(reaction.kind).is_none() {
         return Ok(());
     }
-    let bot_token = bot_token_of(state, record.project_id, "Slack").await;
+    let bot_token = slack_bot_token_of(state, record.project_id).await;
     let bot_token = bot_token.unwrap_or_default();
     let saver = SlackReactionNotes {
         pool,
@@ -132,7 +132,7 @@ async fn thread_root_of(
     message: MessagePlace<'_>,
 ) -> Option<String> {
     for project_id in projects {
-        let Some(token) = bot_token_of(state, *project_id, "Slack").await else {
+        let Some(token) = slack_bot_token_of(state, *project_id).await else {
             continue;
         };
         let read = slack.message_at(&token, message.channel_id, message.message_id);

@@ -23,10 +23,10 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
     WorkspaceType, WorkspaceUpdateKind,
 };
-use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use ou_db_pg::PgService;
 use ou_http_kit::SsrfPolicy;
 use ou_runtime::again::until_it_works;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -45,7 +45,6 @@ use crate::record_channels::RecordChannels;
 use crate::slack::SlackClient;
 use crate::teams::MicrosoftTeamsClient;
 use crate::workspace_bot_posts::{slack_blocks_of, teams_card_of, WorkspaceBotPosts};
-use crate::workspace_connection::{matrix_credentials, mattermost_credentials};
 use crate::workspace_people;
 use crate::workspace_user_groups::teams::TeamsAppCredentials;
 
@@ -63,38 +62,6 @@ pub struct ChannelMessage {
     pub username: Option<String>,
     /// When it was posted.
     pub timestamp: DateTime<Utc>,
-}
-
-/// Decrypted workspace project authentication row loaded from `WorkspaceProjectAuthToken`.
-#[derive(Debug, Clone)]
-pub struct DecryptedWorkspaceAuth {
-    pub workspace_type: WorkspaceType,
-    pub workspace_project_id: String,
-    pub auth_token: String,
-    pub misc_data: Value,
-}
-
-impl DecryptedWorkspaceAuth {
-    /// Service URL for Microsoft Teams Bot Framework proactive posts.
-    pub fn teams_service_url(&self) -> Option<String> {
-        self.misc_data
-            .get("serviceUrl")
-            .or_else(|| self.misc_data.get("service_url"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    }
-
-    /// Mattermost server URL & bot token parsed from `authToken` JSON or `miscData`.
-    pub fn mattermost_credentials(&self) -> Option<(String, String, Option<String>)> {
-        mattermost_credentials(&self.auth_token, &self.misc_data)
-    }
-
-    /// Matrix homeserver URL & access token parsed from `authToken` / `miscData`.
-    pub fn matrix_credentials(&self) -> Option<(String, String)> {
-        matrix_credentials(&self.auth_token, &self.misc_data)
-    }
 }
 
 /// Live PostgreSQL-backed implementation of [`WorkspaceMessaging`].
@@ -470,45 +437,16 @@ impl LiveWorkspaceMessaging {
         self
     }
 
-    /// Loads all active `WorkspaceProjectAuthToken` rows for `project_id` with decrypted tokens.
-    pub async fn load_project_workspace_auths(
-        &self,
-        project_id: &str,
-    ) -> Vec<DecryptedWorkspaceAuth> {
-        let Some(table) = find_table("WorkspaceProjectAuthToken") else {
-            return Vec::new();
-        };
-        let mut query = Map::new();
-        query.insert("projectId".to_owned(), Value::String(project_id.to_owned()));
-        let found = self
-            .records
-            .service
-            .find_by(
-                table,
-                query,
-                None,
-                None,
-                0,
-                50,
-                &InteractionProps::root(),
-                false,
-            )
-            .await;
-        let Ok(found) = found else {
-            return Vec::new();
-        };
-        found
-            .rows
-            .iter()
-            .filter_map(|row| {
-                Some(DecryptedWorkspaceAuth {
-                    workspace_type: WorkspaceType::from_value(&row_str(row, "workspaceType")?)?,
-                    workspace_project_id: row_str(row, "workspaceProjectId").unwrap_or_default(),
-                    auth_token: row_str(row, "authToken")?,
-                    misc_data: row.get("miscData").cloned().unwrap_or(Value::Null),
-                })
-            })
-            .collect()
+    /// The project's connections. None when they cannot be read, which is logged.
+    async fn connections(&self, project_id: &str) -> Vec<Connection> {
+        let connections = self.records.connections(project_id).await;
+        connections.unwrap_or_else(|unread| {
+            tracing::error!(
+                project_id,
+                "A project's chats are taken as not connected: {unread}"
+            );
+            Vec::new()
+        })
     }
 
     /// What was said in a record's channels since `oldest`, oldest first, at most `limit`
@@ -522,34 +460,33 @@ impl LiveWorkspaceMessaging {
         oldest: Option<DateTime<Utc>>,
     ) -> Vec<ChannelMessage> {
         let channels = channels_of(Some(channels)).unwrap_or_default();
-        if channels.is_empty() {
+        let (false, Ok(id)) = (channels.is_empty(), Uuid::try_parse(project_id)) else {
             return Vec::new();
-        }
-        let auths = self.load_project_workspace_auths(project_id).await;
+        };
+        let connections = self.connections(project_id).await;
+        let posts = &self.records.posts;
         let mut messages = Vec::new();
         for channel in &channels {
-            let Some(auth) = auths
-                .iter()
-                .find(|auth| auth.workspace_type == channel.workspace_type)
-            else {
+            let of_channel =
+                |connection: &&Connection| connection.workspace_type == channel.workspace_type;
+            let Some(Connection { auth, .. }) = connections.iter().find(of_channel) else {
                 continue;
             };
             let read = match (channel.workspace_type, channel.team_id.as_deref()) {
-                (WorkspaceType::Slack, _) => self
-                    .records
-                    .posts
+                (WorkspaceType::Slack, _) => posts
                     .slack_client()
                     .channel_messages(&auth.auth_token, &channel.id, limit, oldest)
                     .await
                     .map_err(|error| error.to_string()),
                 (WorkspaceType::MicrosoftTeams, Some(team_id)) => {
-                    let token = self.teams_graph_token(auth).await;
-                    self.records
-                        .posts
-                        .teams_client()
-                        .channel_messages(&token, team_id, &channel.id, limit, oldest)
-                        .await
-                        .map_err(|error| error.to_string())
+                    match posts.graph_token(id, auth).await {
+                        Ok(token) => posts
+                            .teams_client()
+                            .channel_messages(&token, team_id, &channel.id, limit, oldest)
+                            .await
+                            .map_err(|error| error.to_string()),
+                        Err(why) => Err(why),
+                    }
                 }
                 _ => continue,
             };
@@ -563,37 +500,6 @@ impl LiveWorkspaceMessaging {
         messages.sort_by_key(|message| message.timestamp);
         messages
     }
-
-    /// The token Microsoft Graph is read with for a project's Microsoft Teams: one for its
-    /// tenant with the app's credentials, else the connection's own (`getValidAccessToken`).
-    async fn teams_graph_token(&self, auth: &DecryptedWorkspaceAuth) -> String {
-        let set = |name: &str| std::env::var(name).ok().filter(|s| !s.trim().is_empty());
-        let tenant_id = auth.workspace_project_id.trim();
-        if let (Some(client_id), Some(client_secret), false) = (
-            set("MICROSOFT_TEAMS_APP_CLIENT_ID"),
-            set("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
-            tenant_id.is_empty(),
-        ) {
-            if let Ok(token) = self
-                .records
-                .posts
-                .teams_client()
-                .get_graph_access_token(tenant_id, &client_id, &client_secret)
-                .await
-            {
-                return token;
-            }
-        }
-        auth.auth_token.clone()
-    }
-}
-
-fn row_str(row: &PgRow, key: &str) -> Option<String> {
-    row.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
 }
 
 /// The ids that read as one.
@@ -679,13 +585,10 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
     }
 
     async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
-        let mut workspaces = Vec::new();
-        for auth in self.load_project_workspace_auths(project_id).await {
-            if !workspaces.contains(&auth.workspace_type) {
-                workspaces.push(auth.workspace_type);
-            }
-        }
-        workspaces
+        let connections = self.connections(project_id).await.into_iter();
+        connections
+            .map(|connection| connection.workspace_type)
+            .collect()
     }
 
     async fn account_in_workspace(
@@ -696,10 +599,11 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
     ) -> Option<WorkspaceAccount> {
         // Only Slack is asked what it calls somebody, with the project's token.
         let auth_token = if workspace_type == WorkspaceType::Slack {
-            self.load_project_workspace_auths(project_id)
+            self.connections(project_id)
                 .await
                 .into_iter()
-                .find(|auth| auth.workspace_type == workspace_type)?
+                .find(|connection| connection.workspace_type == workspace_type)?
+                .auth
                 .auth_token
         } else {
             String::new()
@@ -1047,14 +951,10 @@ fn member_name(name: Option<&str>, email: Option<&str>) -> String {
 mod workspace_messaging_unit_tests {
     use super::*;
     use crate::playbook_approval::{ApprovalEvidence, ApprovalRound};
-    use axum::http::StatusCode;
-    use axum::routing::any;
-    use axum::{Json, Router};
     use ou_db_pg::workspace_messaging::WorkspaceMessaging;
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_security::log_parsers::request_outcome::SecurityEventRequestOutcome;
     use serde_json::json;
-    use tokio::net::TcpListener;
 
     #[derive(Debug)]
     struct StubEvidenceReader;
@@ -1081,7 +981,7 @@ mod workspace_messaging_unit_tests {
     }
 
     #[tokio::test]
-    async fn member_name_approval_headlines_targets_source_evidence_and_teams_tokens(
+    async fn member_name_approval_headlines_targets_source_and_evidence(
     ) -> Result<(), Box<dyn std::error::Error>> {
         // member_name across all branches: name, email with quotes, email with @ in local, no @, empty
         assert_eq!(member_name(Some("Alice"), Some("a@b.com")), "Alice");
@@ -1099,33 +999,11 @@ mod workspace_messaging_unit_tests {
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
-        let app = Router::new().fallback(any(|| async {
-            (
-                StatusCode::OK,
-                Json(json!({ "access_token": "tok-123", "expires_in": 3600 })),
-            )
-        }));
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let base = format!("http://{}", listener.local_addr()?);
-        let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
         let svc = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig::default(),
         ));
-        let mut teams =
-            MicrosoftTeamsClient::new(crate::teams::MicrosoftTeamsCloud::Commercial, false);
-        teams.sign_in_origin_override = Some(base.clone());
-        teams.graph_origin_override = Some(base.clone());
-        let posts = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&svc))
-            .with_teams_client(teams)
-            .with_teams_app(TeamsAppCredentials {
-                client_id: Some("cid".to_owned()),
-                client_secret: Some("csec".to_owned()),
-                tenant_id: Some("tenant-1".to_owned()),
-            });
+        let posts = WorkspaceBotPosts::new(pool.clone(), Arc::clone(&svc));
         let live = LiveWorkspaceMessaging {
             records: RecordChannels::new(pool.clone(), svc, posts, "https://app.test"),
             approval_signing_key: ApprovalSigningKey::default(),
@@ -1337,14 +1215,7 @@ mod workspace_messaging_unit_tests {
             ]
         );
 
-        // Graph token acquisition helper + invite_teams trait method
-        let teams_auth = DecryptedWorkspaceAuth {
-            workspace_type: WorkspaceType::MicrosoftTeams,
-            workspace_project_id: "tenant-1".to_owned(),
-            auth_token: "fallback-tok".to_owned(),
-            misc_data: json!({ "tenantId": "tenant-1" }),
-        };
-        assert_eq!(live.teams_graph_token(&teams_auth).await, "fallback-tok");
+        // invite_teams trait method
         WorkspaceMessaging::invite_teams(
             &live,
             &WorkspaceRecord::new(
@@ -1355,8 +1226,6 @@ mod workspace_messaging_unit_tests {
             &[Uuid::new_v4().to_string()],
         )
         .await;
-
-        srv.abort();
         Ok(())
     }
 }

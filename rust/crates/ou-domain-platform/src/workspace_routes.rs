@@ -1314,6 +1314,8 @@ async fn read_tested_record<'a>(
 pub(crate) fn bot_posts(state: &PlatformDomainState, pool: &PgPool) -> WorkspaceBotPosts {
     state.workspace_bot_posts.clone().unwrap_or_else(|| {
         WorkspaceBotPosts::new(pool.clone(), Arc::new(dashboard_pg_service(pool, state)))
+            .with_teams_client(state.teams_connect.client())
+            .with_teams_app(state.teams_connect.credentials.clone())
     })
 }
 
