@@ -92,6 +92,11 @@ impl AnalyticsRealtimeAccessAdapter {
     pub fn on_postgres(pool: sqlx::PgPool) -> Self {
         Self(ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool))))
     }
+
+    /// Enables or disables billing plan and unpaid-subscription enforcement (`BILLING_ENABLED`).
+    pub fn with_billing_enabled(self, enabled: bool) -> Self {
+        Self(self.0.with_billing_enabled(enabled))
+    }
 }
 
 #[async_trait]
@@ -156,7 +161,10 @@ pub async fn router_with_session_lengths(
         resolver: auth.clone(),
         service: composition.database.service(),
     })
-    .with_analytics_access(Arc::new(AnalyticsRealtimeAccessAdapter::on_postgres(pool)));
+    .with_analytics_access(Arc::new(
+        AnalyticsRealtimeAccessAdapter::on_postgres(pool)
+            .with_billing_enabled(crate::billing_enabled(&composition.env)),
+    ));
     if let Some(lengths) = session_lengths {
         provider = provider.with_session_lengths(Arc::new(AuthSessionLengthsAdapter(lengths)));
     }
