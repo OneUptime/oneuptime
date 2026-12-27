@@ -135,7 +135,10 @@ pub struct PageResult {
     /// Everybody paged directly, once each.
     pub paged: Vec<PagedPerson>,
     pub started_policies: Vec<StartedPolicy>,
-    /// Who was not paged and why, each as a sentence.
+    /// Who or what is gone, and which policies could not be started, each as a sentence. No run
+    /// knows of them.
+    pub left_out: Vec<String>,
+    /// Whom the run did not page and why, each as a sentence. Its message says so too.
     pub not_paged: Vec<String>,
     /// The run of the people, teams and schedules it paged.
     pub run_id: Option<Uuid>,

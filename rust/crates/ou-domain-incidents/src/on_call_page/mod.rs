@@ -99,7 +99,7 @@ impl OnCallPager {
             PageAbout::NewAlert { .. } => None,
         };
 
-        let mut not_paged = targets.not_found.clone();
+        let mut left_out = targets.not_found.clone();
         let mut started = Vec::new();
         // A new alert names the policies itself, and has started them.
         let started_already = if record.is_new && !targets.policies.is_empty() {
@@ -128,7 +128,7 @@ impl OnCallPager {
                         "A page could not start an on-call policy"
                     );
                     let why = words_of(&error).unwrap_or("an error occurred".to_string());
-                    not_paged.push(format!(
+                    left_out.push(format!(
                         "On-call policy {} could not be started: {}",
                         policy.name,
                         as_sentence(&why)
@@ -167,20 +167,20 @@ impl OnCallPager {
             let outcome = self.name_outcome(&run.outcome, &targets).await?;
             (Uuid::parse_str(&run.execution_log_id).ok(), outcome)
         };
-        not_paged.extend(outcome.not_paged);
 
         Ok(PageResult {
             summary: summary_of(
                 &record.label,
                 &outcome.described,
                 &started,
-                &not_paged,
+                &[left_out.as_slice(), &outcome.not_paged].concat(),
                 request.as_observers,
             ),
             record: record.named(),
             paged: outcome.paged,
             started_policies: started,
-            not_paged,
+            left_out,
+            not_paged: outcome.not_paged,
             run_id,
             is_observer_page: request.as_observers,
         })
