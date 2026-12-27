@@ -1200,22 +1200,7 @@ pub(super) async fn pg_create_incident(
     }
 
     // Atomically take next incident number (fallback when no hooked PgService is wired).
-    let counter_row: Option<(i32, Option<String>)> = sqlx::query_as(
-        r#"UPDATE "Project"
-           SET "incidentCounter" = CASE
-               WHEN COALESCE("incidentCounter", 0) = 0
-                 AND "incidentNumbersStartAt" IS NOT NULL
-                 AND "incidentNumbersStartAt" > 0
-                   THEN "incidentNumbersStartAt"
-               ELSE COALESCE("incidentCounter", 0) + 1
-           END
-           WHERE "_id" = $1 AND "deletedAt" IS NULL
-           RETURNING "incidentCounter", "incidentNumberPrefix""#,
-    )
-    .bind(project_uuid)
-    .fetch_optional(pool)
-    .await
-    .map_err(failed)?;
+    let counter_row = take_next_form_number(pool, project_uuid, FormCounterKind::Incident).await?;
     let (incident_number, prefix) = counter_row.unwrap_or((1, None));
     let number_with_prefix = format_number_with_prefix(prefix.as_deref(), incident_number);
 
@@ -1371,22 +1356,8 @@ pub(super) async fn pg_create_scheduled_maintenance(
         .await;
     }
 
-    let counter_row: Option<(i32, Option<String>)> = sqlx::query_as(
-        r#"UPDATE "Project"
-           SET "scheduledMaintenanceCounter" = CASE
-               WHEN COALESCE("scheduledMaintenanceCounter", 0) = 0
-                 AND "scheduledMaintenanceNumbersStartAt" IS NOT NULL
-                 AND "scheduledMaintenanceNumbersStartAt" > 0
-                   THEN "scheduledMaintenanceNumbersStartAt"
-               ELSE COALESCE("scheduledMaintenanceCounter", 0) + 1
-           END
-           WHERE "_id" = $1 AND "deletedAt" IS NULL
-           RETURNING "scheduledMaintenanceCounter", "scheduledMaintenanceNumberPrefix""#,
-    )
-    .bind(project_uuid)
-    .fetch_optional(pool)
-    .await
-    .map_err(failed)?;
+    let counter_row =
+        take_next_form_number(pool, project_uuid, FormCounterKind::ScheduledMaintenance).await?;
     let (sm_number, prefix) = counter_row.unwrap_or((1, None));
     let number_with_prefix = format_number_with_prefix(prefix.as_deref(), sm_number);
 
@@ -1661,22 +1632,7 @@ pub(super) async fn pg_create_alert(
         .await;
     }
 
-    let counter_row: Option<(i32, Option<String>)> = sqlx::query_as(
-        r#"UPDATE "Project"
-           SET "alertCounter" = CASE
-               WHEN COALESCE("alertCounter", 0) = 0
-                 AND "alertNumbersStartAt" IS NOT NULL
-                 AND "alertNumbersStartAt" > 0
-                   THEN "alertNumbersStartAt"
-               ELSE COALESCE("alertCounter", 0) + 1
-           END
-           WHERE "_id" = $1 AND "deletedAt" IS NULL
-           RETURNING "alertCounter", "alertNumberPrefix""#,
-    )
-    .bind(project_uuid)
-    .fetch_optional(pool)
-    .await
-    .map_err(failed)?;
+    let counter_row = take_next_form_number(pool, project_uuid, FormCounterKind::Alert).await?;
     let (alert_number, prefix) = counter_row.unwrap_or((1, None));
     let number_with_prefix = format_number_with_prefix(prefix.as_deref(), alert_number);
 
@@ -1838,4 +1794,96 @@ pub(super) async fn pg_create_alert(
     }
 
     Ok((alert_uuid, Some(number_with_prefix), title))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FormCounterKind {
+    Incident,
+    ScheduledMaintenance,
+    Alert,
+}
+
+/// Atomically takes a project's next record number for a public-form fallback write, moving the
+/// counter to `GREATEST(COALESCE(counter, 0) + 1, COALESCE(startAt, 0))` (`ProjectService.takeNextNumber`).
+async fn take_next_form_number(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    kind: FormCounterKind,
+) -> Result<Option<(i32, Option<String>)>, PlatformError> {
+    let sql = match kind {
+        FormCounterKind::Incident => {
+            r#"UPDATE "Project"
+               SET "incidentCounter" = GREATEST(
+                   COALESCE("incidentCounter", 0) + 1,
+                   COALESCE("incidentNumbersStartAt", 0)
+               )
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+               RETURNING "incidentCounter", "incidentNumberPrefix""#
+        }
+        FormCounterKind::ScheduledMaintenance => {
+            r#"UPDATE "Project"
+               SET "scheduledMaintenanceCounter" = GREATEST(
+                   COALESCE("scheduledMaintenanceCounter", 0) + 1,
+                   COALESCE("scheduledMaintenanceNumbersStartAt", 0)
+               )
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+               RETURNING "scheduledMaintenanceCounter", "scheduledMaintenanceNumberPrefix""#
+        }
+        FormCounterKind::Alert => {
+            r#"UPDATE "Project"
+               SET "alertCounter" = GREATEST(
+                   COALESCE("alertCounter", 0) + 1,
+                   COALESCE("alertNumbersStartAt", 0)
+               )
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+               RETURNING "alertCounter", "alertNumberPrefix""#
+        }
+    };
+    sqlx::query_as(sql)
+        .bind(project_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)
+}
+
+#[cfg(test)]
+mod counter_tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn public_form_fallback_counters_respect_raised_start_at() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" (
+                   "_id", "version", "name", "slug",
+                   "incidentCounter", "incidentNumbersStartAt", "incidentNumberPrefix",
+                   "scheduledMaintenanceCounter", "scheduledMaintenanceNumbersStartAt", "scheduledMaintenanceNumberPrefix",
+                   "alertCounter", "alertNumbersStartAt", "alertNumberPrefix"
+               ) VALUES ($1, 1, 'Acme', 'acme-form-num', 5, 1000, 'INC-', 3, 2000, 'SM-', 7, 3000, 'ALT-')"#,
+        )
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        assert_eq!(
+            take_next_form_number(&pool, project_id, FormCounterKind::Incident).await?,
+            Some((1000, Some("INC-".to_string())))
+        );
+        assert_eq!(
+            take_next_form_number(&pool, project_id, FormCounterKind::Incident).await?,
+            Some((1001, Some("INC-".to_string())))
+        );
+        assert_eq!(
+            take_next_form_number(&pool, project_id, FormCounterKind::ScheduledMaintenance).await?,
+            Some((2000, Some("SM-".to_string())))
+        );
+        assert_eq!(
+            take_next_form_number(&pool, project_id, FormCounterKind::Alert).await?,
+            Some((3000, Some("ALT-".to_string())))
+        );
+        Ok(())
+    }
 }

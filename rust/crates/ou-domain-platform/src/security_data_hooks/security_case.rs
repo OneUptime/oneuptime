@@ -929,7 +929,8 @@ impl SecurityCaseHooks {
         Self { deps }
     }
 
-    /// Atomically increments `Project.securityCaseCounter` and formats `caseNumberWithPrefix`.
+    /// Atomically increments `Project.securityCaseCounter` (never below
+    /// `Project.securityCaseNumbersStartAt`) and formats `caseNumberWithPrefix`.
     async fn allocate_case_number(&self, project_id: &str) -> Result<(i64, String), DbError> {
         let Some(pool) = self.deps.postgres.as_ref() else {
             return Ok((1, "#1".to_string()));
@@ -938,7 +939,10 @@ impl SecurityCaseHooks {
             .map_err(|_| DbError::BadData("Invalid projectId.".to_string()))?;
         let row: Option<(Option<i64>, Option<String>)> = sqlx::query_as(
             r#"UPDATE "Project"
-               SET "securityCaseCounter" = COALESCE("securityCaseCounter", 0) + 1
+               SET "securityCaseCounter" = GREATEST(
+                   COALESCE("securityCaseCounter", 0) + 1,
+                   COALESCE("securityCaseNumbersStartAt", 0)
+               )
                WHERE "_id" = $1 AND "deletedAt" IS NULL
                RETURNING "securityCaseCounter"::bigint, "securityCaseNumberPrefix""#,
         )
@@ -953,7 +957,9 @@ impl SecurityCaseHooks {
                 let formatted = format_case_number_with_prefix(prefix.as_deref(), c);
                 Ok((c, formatted))
             }
-            None => Ok((1, "#1".to_string())),
+            None => Err(DbError::BadData(format!(
+                "OneUptime could not read the next number (securityCaseCounter) of project {project_id}, so none was taken. Try again."
+            ))),
         }
     }
 
@@ -1650,6 +1656,74 @@ impl ModelHooks for SecurityCaseHooks {
             )
             .await;
         }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn security_case_number_respects_start_at_and_refuses_missing_project() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" (
+                   "_id", "version", "name", "slug",
+                   "securityCaseCounter", "securityCaseNumbersStartAt", "securityCaseNumberPrefix"
+               ) VALUES ($1, 1, 'Acme', 'acme-sec-case', 0, 1000, 'SEC-')"#,
+        )
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        let hooks = SecurityCaseHooks::new(SecurityDataHookDeps {
+            postgres: Some(pool.clone()),
+            ..SecurityDataHookDeps::default()
+        });
+        let pid = project_id.to_string();
+
+        assert_eq!(
+            hooks.allocate_case_number(&pid).await?,
+            (1000, "SEC-1000".to_string())
+        );
+        assert_eq!(
+            hooks.allocate_case_number(&pid).await?,
+            (1001, "SEC-1001".to_string())
+        );
+
+        // Raising securityCaseNumbersStartAt jumps to the new floor.
+        sqlx::query(r#"UPDATE "Project" SET "securityCaseNumbersStartAt" = 5000 WHERE "_id" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            hooks.allocate_case_number(&pid).await?,
+            (5000, "SEC-5000".to_string())
+        );
+        assert_eq!(
+            hooks.allocate_case_number(&pid).await?,
+            (5001, "SEC-5001".to_string())
+        );
+
+        // Soft-deleted or missing project is refused instead of returning #1.
+        let missing = Uuid::new_v4().to_string();
+        assert!(matches!(
+            hooks.allocate_case_number(&missing).await,
+            Err(DbError::BadData(_))
+        ));
+        sqlx::query(r#"UPDATE "Project" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+            .bind(project_id)
+            .execute(&pool)
+            .await?;
+        assert!(matches!(
+            hooks.allocate_case_number(&pid).await,
+            Err(DbError::BadData(_))
+        ));
 
         Ok(())
     }
