@@ -70,6 +70,27 @@ app:
 - **セッション。** [セッションの長さ](/docs/self-hosted/session-length) (Enterprise Edition) で、サインインが続く時間と、使われないまま置いておける時間を制限します。
 - **最小権限。** 各ユーザー、チーム、API キーには必要な権限だけを与え、各 API キーには有効期限を設定します。[権限](/docs/permissions/index) を参照してください。
 
+### マスター管理者が再び入れるようにする
+
+二つ目のステップやパスワードを失ったマスター管理者は、別のマスター管理者にリセットを依頼します。マスター管理者が一人しかいない場合は、OneUptime が動いている場所で次のコマンドを実行すると、再び入れるようになります:
+
+:::tabs
+@tab Docker Compose
+OneUptime をインストールしたフォルダーで:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+このコマンドは、そのアカウントの認証アプリ、パスキー、セキュリティキー、バックアップコードを削除し、セッションを終了して、新しいパスワードを選ぶためのリンクを表示します。リンクは一日以内に一度だけ、それを持っている人なら誰でも使えます。以前から二つ目のステップが求められていた場合は、これからも求められ、次回のサインイン時に新しく設定します。コマンドが使えるのはマスター管理者に対してだけで、そのプロジェクトの [監査ログ](/docs/configuration/audit-logs) (Enterprise Edition) に記録されます。
+
+スタンドアロン・クイックスタートでは、`docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com` を実行します。
+
 ## 起きたことを記録する
 
 - すべてのプロジェクトで [監査ログ](/docs/configuration/audit-logs) (Enterprise Edition) をオンにします。各エントリは、誰が操作したか、どのリソースに何をしたか、そしてその変更を記録します。エントリは誰も編集や削除ができず、7 日から 180 日間保持されます。

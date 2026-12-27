@@ -232,7 +232,7 @@ OneUptime sendet eine E-Mail an die bisherige Adresse Ihres Kontos, sobald sich 
 :::
 
 :::details Ich habe meine Authenticator-App verloren
-Wählen Sie beim zweiten Schritt der Anmeldung **Keinen Zugriff mehr auf Ihre Authenticator-App?** und geben Sie einen Ihrer Backup-Codes ein. Öffnen Sie dann **Sicherheit → Zwei-Faktor-Authentifizierung** und fügen Sie Ihre neue App hinzu. Ohne Backup-Codes bitten Sie einen Administrator Ihrer OneUptime-Installation, die Zwei-Faktor-Authentifizierung Ihres Kontos zurückzusetzen.
+Wählen Sie beim zweiten Schritt der Anmeldung **Keinen Zugriff mehr auf Ihre Authenticator-App?** und geben Sie einen Ihrer Backup-Codes ein. Öffnen Sie dann **Sicherheit → Zwei-Faktor-Authentifizierung** und fügen Sie Ihre neue App hinzu. Ohne Backup-Codes bitten Sie einen Administrator Ihrer OneUptime-Installation, die Zwei-Faktor-Authentifizierung Ihres Kontos zurückzusetzen. Sind Sie der einzige, siehe [Einen Master-Admin wieder hereinlassen](/docs/self-hosted/hardening#einen-master-admin-wieder-hereinlassen).
 :::
 
 :::details Die Anmeldung lässt mich warten, bevor ich einen weiteren Code eingeben kann

@@ -70,6 +70,27 @@ En statussida får flest besökare medan något ligger nere, när appen har som 
 - **Sessioner.** Begränsa hur länge en inloggning varar, och hur länge den får vara oanvänd, med [Sessionslängd](/docs/self-hosted/session-length) (Enterprise Edition).
 - **Minsta behörighet.** Ge varje person, team och API-nyckel bara de behörigheter som behövs, och varje API-nyckel ett utgångsdatum. Se [Behörigheter](/docs/permissions/index).
 
+### Släpp in en huvudadministratör igen
+
+En huvudadministratör som har förlorat sitt andra steg eller sitt lösenord ber en annan huvudadministratör att återställa det. Den enda släpps in igen därifrån OneUptime körs, med ett kommando:
+
+:::tabs
+@tab Docker Compose
+Från mappen som OneUptime installerades i:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+Kommandot tar bort kontots autentiseringsappar, passnycklar, säkerhetsnycklar och reservkoder, avslutar dess sessioner och skriver ut en länk för att välja ett nytt lösenord. Länken fungerar en gång, inom ett dygn, för den som har den. Om ett andra steg krävdes tidigare krävs det fortfarande: kontot konfigurerar ett nytt vid nästa inloggning. Kommandot fungerar bara för huvudadministratörer och registreras i [granskningsloggen](/docs/configuration/audit-logs) (Enterprise Edition) för deras projekt.
+
+På den fristående snabbstarten kör du `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`.
+
 ## Registrera vad som händer
 
 - Slå på [Granskningsloggar](/docs/configuration/audit-logs) (Enterprise Edition) i varje projekt. Varje post registrerar vem som agerade, vad de gjorde med vilken resurs och ändringen; ingen kan redigera eller ta bort en post, och den sparas i 7 till 180 dagar.

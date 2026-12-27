@@ -70,6 +70,27 @@ Een statuspagina trekt de meeste bezoekers terwijl er iets plat ligt, wanneer de
 - **Sessies.** Beperk hoe lang een aanmelding duurt, en hoe lang die ongebruikt mag blijven, met [Sessieduur](/docs/self-hosted/session-length) (Enterprise Edition).
 - **Minimale rechten.** Geef elke persoon, elk team en elke API-sleutel alleen de machtigingen die nodig zijn, en elke API-sleutel een vervaldatum. Zie [Gebruikers, teams en machtigingen](/docs/permissions/index).
 
+### Een hoofdbeheerder weer binnenlaten
+
+Een hoofdbeheerder die de tweede stap of het wachtwoord kwijt is, vraagt een andere hoofdbeheerder om die te resetten. De enige komt weer binnen met één opdracht, uitgevoerd waar OneUptime draait:
+
+:::tabs
+@tab Docker Compose
+Vanuit de map waarin OneUptime is geïnstalleerd:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+De opdracht verwijdert de authenticator-apps, passkeys, beveiligingssleutels en back-upcodes van het account, beëindigt de sessies ervan en toont een link om een nieuw wachtwoord mee te kiezen. De link werkt één keer, binnen een dag, voor wie hem heeft. Werd er eerder om een tweede stap gevraagd, dan blijft dat zo: het account stelt bij de volgende aanmelding een nieuwe in. De opdracht werkt alleen voor hoofdbeheerders en wordt vastgelegd in het [auditlogboek](/docs/configuration/audit-logs) (Enterprise Edition) van hun projecten.
+
+Bij de zelfstandige snelstart voert u `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com` uit.
+
 ## Vastleggen wat er gebeurt
 
 - Zet [Auditlogboeken](/docs/configuration/audit-logs) (Enterprise Edition) aan in elk project. Elke vermelding legt vast wie handelde, wat die met welke resource deed, en de wijziging; niemand kan een vermelding bewerken of verwijderen, en ze wordt 7 tot 180 dagen bewaard.

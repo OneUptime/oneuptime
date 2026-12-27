@@ -232,7 +232,7 @@ OneUptime sender en e-mail til den adresse, din konto havde, hver gang adressen 
 :::
 
 :::details Jeg har mistet min godkendelsesapp
-Ved det andet trin af login vælger du **Mistet adgangen til din godkendelsesapp?** og indtaster en af dine backupkoder. Åbn derefter **Sikkerhed → Tofaktorgodkendelse**, og tilføj din nye app. Uden backupkoder beder du en administrator af din OneUptime-installation om at nulstille tofaktorgodkendelsen på din konto.
+Ved det andet trin af login vælger du **Mistet adgangen til din godkendelsesapp?** og indtaster en af dine backupkoder. Åbn derefter **Sikkerhed → Tofaktorgodkendelse**, og tilføj din nye app. Uden backupkoder beder du en administrator af din OneUptime-installation om at nulstille tofaktorgodkendelsen på din konto. Er du den eneste, så se [Luk en masteradministrator ind igen](/docs/self-hosted/hardening#luk-en-masteradministrator-ind-igen).
 :::
 
 :::details Login beder mig vente, før jeg prøver en ny kode

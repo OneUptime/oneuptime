@@ -232,7 +232,7 @@ OneUptime emails the address your account had whenever its address changes: when
 :::
 
 :::details I lost my authenticator app
-At the second step of signing in, choose **Lost access to your authenticator?** and enter one of your backup codes. Then open **Security → Two-factor authentication** and add your new app. Without backup codes, ask an administrator of your OneUptime installation to reset two-factor authentication on your account.
+At the second step of signing in, choose **Lost access to your authenticator?** and enter one of your backup codes. Then open **Security → Two-factor authentication** and add your new app. Without backup codes, ask an administrator of your OneUptime installation to reset two-factor authentication on your account. If you are the only one, see [Let a master admin back in](/docs/self-hosted/hardening#let-a-master-admin-back-in).
 :::
 
 :::details Signing in asks me to wait before I try another code

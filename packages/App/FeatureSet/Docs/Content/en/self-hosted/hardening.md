@@ -70,6 +70,27 @@ A status page draws its biggest crowd while something is down, when the app is b
 - **Sessions.** Limit how long a sign-in lasts, and how long it may sit unused, with [Session Length](/docs/self-hosted/session-length) (Enterprise Edition).
 - **Least privilege.** Give each person, team and API key only the permissions it needs, and an expiry date to each API key. See [Permissions](/docs/permissions/index).
 
+### Let a master admin back in
+
+A master admin who lost their second step or their password asks another master admin to reset it. The only one is let back in from where OneUptime runs, with one command:
+
+:::tabs
+@tab Docker Compose
+From the folder OneUptime was installed in:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+The command removes the account's authenticator apps, passkeys, security keys and backup codes, ends its sessions, and prints a link to choose a new password with. The link works once, within a day, for whoever has it. Where a second step was asked for before, it still is: the account sets up a new one at its next sign-in. The command works for master admins alone, and is recorded in the [audit log](/docs/configuration/audit-logs) (Enterprise Edition) of their projects.
+
+On the standalone quickstart, run `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`.
+
 ## Record what happens
 
 - Turn on [Audit Logs](/docs/configuration/audit-logs) (Enterprise Edition) in every project. Each entry records who acted, what they did to which resource, and the change; nobody can edit or delete an entry, and it is kept for 7 to 180 days.

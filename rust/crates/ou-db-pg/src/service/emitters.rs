@@ -255,8 +255,9 @@ impl AuditEvent {
 pub struct SignInSettingsClearedAudit {
     /// Whose settings were cleared.
     pub user_id: Uuid,
-    /// Who cleared them: a master admin, or an owner of every project of theirs.
-    pub cleared_by_user_id: Uuid,
+    /// Who cleared them: a master admin, or an owner of every project of theirs. None where the
+    /// server's operator let them back in, with nobody signed in.
+    pub cleared_by_user_id: Option<Uuid>,
     /// What was removed, as an entry's `changes`: each with its `field`, `oldValue` and
     /// `newValue`, never a secret.
     pub changes: Vec<Value>,

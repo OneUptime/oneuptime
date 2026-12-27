@@ -70,6 +70,27 @@ Eine Statusseite zieht den größten Ansturm an, während etwas ausgefallen ist,
 - **Sitzungen.** Begrenzen Sie mit [Sitzungsdauer](/docs/self-hosted/session-length) (Enterprise Edition), wie lange eine Anmeldung gilt und wie lange sie ungenutzt bleiben darf.
 - **Geringste Rechte.** Geben Sie jeder Person, jedem Team und jedem API-Schlüssel nur die Berechtigungen, die nötig sind, und jedem API-Schlüssel ein Ablaufdatum. Siehe [Berechtigungen](/docs/permissions/index).
 
+### Einen Master-Admin wieder hereinlassen
+
+Ein Master-Admin, der seinen zweiten Schritt oder sein Passwort verloren hat, bittet einen anderen Master-Admin, beides zurückzusetzen. Den einzigen lässt ein Befehl wieder herein, der dort ausgeführt wird, wo OneUptime läuft:
+
+:::tabs
+@tab Docker Compose
+Im Ordner, in dem OneUptime installiert wurde:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+Der Befehl entfernt die Authenticator-Apps, Passkeys, Sicherheitsschlüssel und Backup-Codes des Kontos, beendet seine Sitzungen und gibt einen Link aus, über den ein neues Passwort gewählt wird. Der Link funktioniert einmal, innerhalb eines Tages, für jeden, der ihn hat. Wurde vorher ein zweiter Schritt verlangt, bleibt es dabei: Das Konto richtet bei der nächsten Anmeldung einen neuen ein. Der Befehl funktioniert nur für Master-Admins und wird im [Audit-Protokoll](/docs/configuration/audit-logs) (Enterprise Edition) ihrer Projekte festgehalten.
+
+Beim eigenständigen Schnellstart führen Sie `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com` aus.
+
 ## Festhalten, was geschieht
 
 - Schalten Sie [Audit-Protokolle](/docs/configuration/audit-logs) (Enterprise Edition) in jedem Projekt ein. Jeder Eintrag hält fest, wer gehandelt hat, was diese Person mit welcher Ressource getan hat, und die Änderung; niemand kann einen Eintrag bearbeiten oder löschen, und er wird 7 bis 180 Tage aufbewahrt.

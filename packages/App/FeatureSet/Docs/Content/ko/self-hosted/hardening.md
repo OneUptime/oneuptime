@@ -70,6 +70,27 @@ app:
 - **세션.** [세션 길이](/docs/self-hosted/session-length)(Enterprise Edition)로 로그인이 지속되는 시간과 사용하지 않은 채 유지될 수 있는 시간을 제한하세요.
 - **최소 권한.** 각 사람, 팀, API 키에 필요한 권한만 부여하고, 각 API 키에는 만료일을 지정하세요. [권한](/docs/permissions/index)을 참조하세요.
 
+### 마스터 관리자가 다시 들어오게 하기
+
+두 번째 단계나 비밀번호를 잃은 마스터 관리자는 다른 마스터 관리자에게 재설정을 요청합니다. 마스터 관리자가 한 명뿐이라면, OneUptime이 실행되는 곳에서 명령 하나로 다시 들어올 수 있습니다:
+
+:::tabs
+@tab Docker Compose
+OneUptime을 설치한 폴더에서:
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+이 명령은 계정의 인증 앱, 패스키, 보안 키, 백업 코드를 제거하고, 세션을 끝내고, 새 비밀번호를 정할 링크를 출력합니다. 링크는 하루 안에 한 번, 링크를 가진 사람 누구에게나 작동합니다. 전에 두 번째 단계를 요구했다면 계속 요구합니다. 계정은 다음 로그인 때 새로 설정합니다. 이 명령은 마스터 관리자에게만 작동하며, 해당 프로젝트의 [감사 로그](/docs/configuration/audit-logs)(Enterprise Edition)에 기록됩니다.
+
+독립 실행 빠른 시작에서는 `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com` 명령을 실행하세요.
+
 ## 일어난 일 기록하기
 
 - 모든 프로젝트에서 [감사 로그](/docs/configuration/audit-logs)(Enterprise Edition)를 켜세요. 각 항목은 누가 작업했는지, 어떤 리소스에 무엇을 했는지, 그리고 변경 내용을 기록합니다. 누구도 항목을 편집하거나 삭제할 수 없으며, 항목은 7일에서 180일까지 보관됩니다.

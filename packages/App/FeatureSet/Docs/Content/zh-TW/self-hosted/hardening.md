@@ -70,6 +70,27 @@ app:
 - **工作階段。** 使用[工作階段長度](/docs/self-hosted/session-length)（Enterprise Edition）限制一次登入能持續多久，以及它可以閒置多久。
 - **最小權限。** 只給每個人、團隊和 API 金鑰它所需要的權限，並為每個 API 金鑰設定到期日。請參閱[權限](/docs/permissions/index)。
 
+### 讓主管理員重新登入
+
+遺失第二步或密碼的主管理員，可以請另一位主管理員為其重設。如果只有一位主管理員，在 OneUptime 執行的地方執行一個命令，就能讓其重新登入：
+
+:::tabs
+@tab Docker Compose
+在安裝 OneUptime 的資料夾中：
+
+```bash
+sh Scripts/Install/WithConfig.sh docker compose exec -T app oneuptime recover-admin you@example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@example.com
+```
+:::
+
+該命令會移除該帳戶的驗證器應用程式、通行密鑰、安全金鑰和備用代碼，結束其工作階段，並輸出一個用來選擇新密碼的連結。連結在一天內有效，只能使用一次，任何拿到它的人都能使用。如果之前需要第二步，之後仍然需要：該帳戶會在下次登入時設定新的第二步。該命令只對主管理員有效，並會記錄在其專案的 [稽核日誌](/docs/configuration/audit-logs)（Enterprise Edition）中。
+
+在獨立快速開始上，執行 `docker compose -f compose.quickstart.yml exec -T app oneuptime recover-admin you@example.com`。
+
 ## 記錄發生的事
 
 - 在每個專案中開啟[稽核日誌](/docs/configuration/audit-logs)（Enterprise Edition）。每個項目都會記錄誰執行了動作、對哪個資源做了什麼，以及所做的變更；沒有人能編輯或刪除項目，項目會保留 7 到 180 天。

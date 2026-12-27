@@ -685,7 +685,7 @@ async fn an_owner_clears_only_their_organization_s_people_and_each_is_emailed_on
     let entry = |person: &str, changes: Value| -> Res<SignInSettingsClearedAudit> {
         Ok(SignInSettingsClearedAudit {
             user_id: id(person)?,
-            cleared_by_user_id: id(OWNER)?,
+            cleared_by_user_id: Some(id(OWNER)?),
             changes: changes.as_array().cloned().unwrap_or_default(),
         })
     };

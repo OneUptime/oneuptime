@@ -1457,9 +1457,9 @@ pub(super) enum PasswordLink {
 }
 
 /// A password link just made.
-struct MintedLink {
+pub(super) struct MintedLink {
     /// What its holder opens. Only they have the token in it.
-    url: String,
+    pub(super) url: String,
     /// The hash of that token.
     token_hash: String,
     /// When it stops working, epoch ms.
@@ -1468,7 +1468,7 @@ struct MintedLink {
 
 impl MintedLink {
     /// What the account keeps of it, as the accounts' reset page reads it.
-    fn as_kept(&self) -> AccountChange<'_> {
+    pub(super) fn as_kept(&self) -> AccountChange<'_> {
         AccountChange::PasswordLink {
             token_hash: &self.token_hash,
             expires_at_ms: self.expires_at_ms,
@@ -1479,7 +1479,7 @@ impl MintedLink {
 /// Mints the link a password link carries (Node's
 /// `UserService.mintPasswordLink`): a fresh random token, on this server's
 /// own address, its configured protocol and host.
-fn mint_password_link(state: &CoreDomainState, kind: PasswordLink) -> MintedLink {
+pub(super) fn mint_password_link(state: &CoreDomainState, kind: PasswordLink) -> MintedLink {
     let token = generate_random_secret_uuid();
     let (route, days) = match kind {
         PasswordLink::SetFirstPassword => ("set-password", SET_PASSWORD_LINK_EXPIRY_DAYS),

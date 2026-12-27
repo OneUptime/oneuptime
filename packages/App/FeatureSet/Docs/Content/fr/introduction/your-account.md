@@ -232,7 +232,7 @@ OneUptime écrit à l'adresse qu'avait votre compte chaque fois que cette adress
 :::
 
 :::details J'ai perdu mon application d'authentification
-À la deuxième étape de la connexion, choisissez **Vous avez perdu l'accès à votre application d'authentification ?** et saisissez l'un de vos codes de secours. Ouvrez ensuite **Sécurité → Authentification à deux facteurs** et ajoutez votre nouvelle application. Sans codes de secours, demandez à un administrateur de votre installation OneUptime de réinitialiser l'authentification à deux facteurs de votre compte.
+À la deuxième étape de la connexion, choisissez **Vous avez perdu l'accès à votre application d'authentification ?** et saisissez l'un de vos codes de secours. Ouvrez ensuite **Sécurité → Authentification à deux facteurs** et ajoutez votre nouvelle application. Sans codes de secours, demandez à un administrateur de votre installation OneUptime de réinitialiser l'authentification à deux facteurs de votre compte. Si vous êtes le seul, consultez [Laisser rentrer un administrateur principal](/docs/self-hosted/hardening#laisser-rentrer-un-administrateur-principal).
 :::
 
 :::details La connexion me demande d'attendre avant d'essayer un autre code

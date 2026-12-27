@@ -912,7 +912,7 @@ impl PgAuditLogRecorder {
         events: &[SignInSettingsClearedAudit],
         now: DateTime<Utc>,
     ) -> Result<u64, String> {
-        let mut actors: HashMap<Uuid, (Option<String>, Option<String>)> = HashMap::new();
+        let mut actors = HashMap::new();
         let mut rows = Vec::new();
         for event in events.iter().filter(|event| !event.changes.is_empty()) {
             let projects = self.recording_projects_of(event.user_id, now).await?;
@@ -922,14 +922,11 @@ impl PgAuditLogRecorder {
             let (name, email) = self.lookup_user(event.user_id).await;
             let resource_name = name.filter(|name| !name.is_empty()).or(email);
             // Whoever cleared them, looked up once.
-            let (actor_name, actor_email) = match actors.get(&event.cleared_by_user_id) {
-                Some(actor) => actor.clone(),
-                None => {
-                    let actor = self.lookup_user(event.cleared_by_user_id).await;
-                    actors.insert(event.cleared_by_user_id, actor.clone());
-                    actor
-                }
-            };
+            let actor = event.cleared_by_user_id;
+            if let Some(id) = actor.filter(|_| !actors.contains_key(&actor)) {
+                actors.insert(actor, self.lookup_user(id).await);
+            }
+            let (actor_name, actor_email) = actors.get(&actor).cloned().unwrap_or_default();
             let changes = Value::Array(event.changes.clone()).to_string();
             for (project_id, retention_days) in projects {
                 let retention = now + ChronoDuration::days(retention_days);
@@ -942,10 +939,10 @@ impl PgAuditLogRecorder {
                     "rootResourceType": "User",
                     "rootResourceId": event.user_id.to_string(),
                     "action": "Update",
-                    "userId": event.cleared_by_user_id.to_string(),
+                    "userId": actor.map(|id| id.to_string()),
                     "userName": actor_name,
                     "userEmail": actor_email,
-                    "userType": "User",
+                    "userType": if actor.is_some() { "User" } else { "System" },
                     "changes": changes,
                     "retentionDate": format_ch_datetime(retention),
                 }));
