@@ -611,7 +611,7 @@ to three quarters of the memory limit, 256 to 8096 MB).
     same all-in-one app), probe 4Gi, and its browser runner 4Gi of its own
     (two synthetic checks of up to 1.5 GiB at a time, #12132). nginx gets
     2Gi, not the profile's 1Gi: without a CPU limit it starts a worker per
-    core of its node (304 MiB measured on 4 cores, about 510 MiB on 32), so
+    core of its node (43 MiB measured at rest on 4 cores, 243 MiB on 32), so
     1Gi would hold a node of about 100 cores, and 2Gi one of about 240.
   - PostgreSQL and ClickHouse get requests only. A memory limit new to a
     running database is an outage when it is too low: a killed Postgres

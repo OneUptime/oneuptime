@@ -973,11 +973,12 @@ visits load them from the gateway, also while the app restarts. They have a
 | `deployment.replicaCount`                       | Number of replicas.                                                                            | `1`     |
 | `keda.enabled`                                  | Render the chart's KEDA `ScaledObject`s, so the opted-in tiers scale on queue backlog instead of a plain HorizontalPodAutoscaler. Opt a tier in with `<service>.keda.enabled`. | `false` |
 | `keda.install`                                  | Install the bundled KEDA operator. Unset by default, which makes it follow `keda.enabled`; set it to `false` to use a KEDA your platform team already runs. See [KEDA Ops](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). | unset |
-| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization against its pods' requests, which each OneUptime service has by default (see [Resources](#resources)). When you set a service's `resources`, include the requests it scales on: after install and upgrade, the chart warns about any that are missing. | `false` |
+| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization (the gateway's: CPU alone) against its pods' requests, which each OneUptime service has by default (see [Resources](#resources)). When you set a service's `resources`, include the requests it scales on: after install and upgrade, the chart warns about any that are missing. | `false` |
 | `autoscaling.minReplicas`                       | Minimum number of replicas.                                                                    | `1`     |
 | `autoscaling.maxReplicas`                       | Maximum number of replicas.                                                                    | `100`   |
-| `autoscaling.targetCPUUtilizationPercentage`    | Target CPU utilization percentage.                                                            | `80`    |
-| `autoscaling.targetMemoryUtilizationPercentage` | Target memory utilization percentage.                                                        | `80`    |
+| `autoscaling.targetCPUUtilizationPercentage`    | Target CPU utilization, as a percentage of what the pods request. May be over 100.             | `80`    |
+| `autoscaling.targetMemoryUtilizationPercentage` | Target memory utilization, as a percentage of what the pods request. May be over 100; `0` scales on CPU alone. Not for the gateway: see [Scaling the gateway on memory](#scaling-the-gateway-on-memory). | `80`    |
+| `<service>.autoscaling`                         | Per-service override of the global block. Omitted keys inherit the global value. `<service>` = app/worker/criticalWorker/nginx/home/ingest/probes.&lt;key&gt;. | `{}` (inherit) |
 | `podDisruptionBudget.enabled`                   | Create a PodDisruptionBudget for each stateless deployment (app, worker, nginx, home, probes, pgbouncer) to cap voluntary disruptions during node drains / upgrades. | `false` |
 | `podDisruptionBudget.minAvailable`              | Minimum pods that must stay available. Integer or percentage (e.g. `"50%"`). Takes precedence over `maxUnavailable`. Leave empty to use `maxUnavailable`. | `""` |
 | `podDisruptionBudget.maxUnavailable`            | Maximum pods that may be unavailable during a voluntary disruption. Integer or percentage.    | `1`     |
@@ -985,6 +986,27 @@ visits load them from the gateway, also while the app restarts. They have a
 | `deployment.spreadReplicasAcrossNodes`          | Give each stateless service a soft rule that puts its replicas on different nodes, so one node drain or node failure cannot take every replica down. Never blocks scheduling. Any `topologySpreadConstraints` you set replace it. See [Spreading replicas across nodes](#spreading-replicas-across-nodes). | `true` |
 | `deployment.terminationGracePeriodSeconds`      | Seconds Kubernetes gives a stateless pod to stop. Each pod that runs OneUptime's code is told this time, less its preStop sleep and 5 seconds, in `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`: its queue workers use it to finish their jobs, and it stops before Kubernetes kills it. If it gives up on a job, its last log line, `GracefulShutdown: shutdown in ...`, names the job. Set it per service with `<service>.terminationGracePeriodSeconds`; the worker, critical worker, telemetry writer, probes and global runner use `90`. An `extraEnv` entry named `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` wins. | `60` |
 | `deployment.preStopSleepSeconds`                | Seconds a pod waits before it stops, so load balancers stop sending it requests first. Set it per service with `<service>.preStopSleepSeconds`; `0` turns the wait off. The worker, the critical worker and the probes do not wait. | `10` |
+
+### Scaling the gateway on memory
+
+The gateway (`nginx`) scales on CPU alone. nginx starts a worker per core of
+its node, about 7 MiB each, so what a pod holds depends on its node more than
+on its visitors: 128 MiB at rest on 16 cores, which is all it requests, and
+243 MiB on 32 cores. More pods do not change that.
+
+To scale it at an amount of memory too, set the percentage of the request that
+this is: a target may be over 100. The gateway requests 128Mi, so 256Mi is 200:
+
+```yaml
+nginx:
+  autoscaling:
+    targetCPUUtilizationPercentage: 85
+    targetMemoryUtilizationPercentage: 200
+```
+
+Choose an amount well above what the gateway holds at rest on your largest
+node. A `scale` profile from `medium` up requests more for it, and the
+percentage is then of that.
 
 ## Resources
 
@@ -1023,7 +1045,7 @@ heap to three quarters of the memory limit
 about five times what the Node.js app it replaced was measured to use with
 100 monitors. A probe's synthetic monitors run in its browser runner, a
 container beside the probe whose 4Gi holds two checks at once. nginx starts a
-worker per core of its node, about 510 MiB in all on 32 cores, so its 2Gi
+worker per core of its node, 243 MiB in all at rest on 32 cores, so its 2Gi
 holds a node of about 240 cores.
 
 ClamAV keeps its signatures in memory: 952 MiB measured with
