@@ -151,7 +151,7 @@ impl Call {
 
     /// Makes what goes with a record, or brings it in step, as the caller: what saving the record
     /// does too. The columns of the record that say what it is now.
-    async fn set_up(&self, kind: RecordKind, id: Uuid) -> Result<Value, DbError> {
+    pub(super) async fn set_up(&self, kind: RecordKind, id: Uuid) -> Result<Value, DbError> {
         SettingUp::new(
             (*self.service).clone(),
             self.pool.clone(),

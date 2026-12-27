@@ -7,8 +7,8 @@ import { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 /*
- * A CHECK, A RECONCILIATION OR A DATA PRODUCT WITHOUT ITS MONITOR SAYS SO
- * (#18808).
+ * A CHECK, A RECONCILIATION, A DATA PRODUCT OR A POWER BI TOOL WITHOUT ITS
+ * MONITOR SAYS SO (#18808, #20560).
  *
  * Saving one makes its monitor, for everybody and with their permissions.
  * One whose saver may not make monitors, or that was saved before a save
@@ -45,13 +45,16 @@ jest.mock("react-i18next", () => {
 import DataObservabilityApi from "../../../../App/FeatureSet/Dashboard/src/Components/DataObservability/DataObservabilityApi";
 import DataCheckTable from "../../../../App/FeatureSet/Dashboard/src/Components/DataObservability/DataCheckTable";
 import DbtTestTable from "../../../../App/FeatureSet/Dashboard/src/Components/DataObservability/DbtTestTable";
+import BiDashboardsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/DataObservability/BiDashboards";
 import DataProductsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/DataObservability/DataProducts";
 import ReconciliationsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/DataObservability/Reconciliations";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
+import DataBiConnection from "../../../Models/DatabaseModels/DataBiConnection";
 import DataCheck from "../../../Models/DatabaseModels/DataCheck";
 import DataProduct from "../../../Models/DatabaseModels/DataProduct";
 import DataReconciliation from "../../../Models/DatabaseModels/DataReconciliation";
 import Route from "../../../Types/API/Route";
+import DataBiTool from "../../../Types/DataObservability/DataBiTool";
 import {
   DataCheckAlertCondition,
   DataCheckType,
@@ -126,12 +129,32 @@ function product(fields: Partial<DataProduct>): DataProduct {
   });
 }
 
-async function open(list: ReactElement): Promise<Record<string, unknown>> {
-  await act(async () => {
-    render(<MemoryRouter>{list}</MemoryRouter>);
+function biTool(fields: Partial<DataBiConnection>): DataBiConnection {
+  return Object.assign(new DataBiConnection(), {
+    _id: RECORD,
+    name: "Finance",
+    tool: DataBiTool.PowerBI,
+    isEnabled: true,
+    alertOnFailedRefreshes: true,
+    ...fields,
   });
-  expect(mockCapturedTableProps.length).toBeGreaterThan(0);
-  return mockCapturedTableProps[mockCapturedTableProps.length - 1]!;
+}
+
+// The page's list, or the one of its lists that `id` names.
+async function open(
+  page: ReactElement,
+  id?: string,
+): Promise<Record<string, unknown>> {
+  await act(async () => {
+    render(<MemoryRouter>{page}</MemoryRouter>);
+  });
+  const lists: Array<Record<string, unknown>> = mockCapturedTableProps.filter(
+    (props: Record<string, unknown>): boolean => {
+      return !id || props["id"] === id;
+    },
+  );
+  expect(lists.length).toBeGreaterThan(0);
+  return lists[lists.length - 1]!;
 }
 
 // What the column `title` draws of a record, as text.
@@ -257,6 +280,54 @@ describe("a check that should alert", () => {
       );
       expect(alert.isVisible!(item)).toBe(isOffered);
     }
+  });
+});
+
+describe("a Power BI tool that alerts on failed refreshes", () => {
+  test("without its monitor: the list says that nobody is told, and sets it up", async () => {
+    const list: Record<string, unknown> = await open(
+      <BiDashboardsPage {...pageProps} />,
+      "data-observability-bi-tools",
+    );
+    const setUp: CapturedAction = action(list, "Set Up Alert");
+    // The list reads what it says this by.
+    expect(list["selectMoreFields"]).toMatchObject({
+      alertOnFailedRefreshes: true,
+      refreshMonitorId: true,
+    });
+
+    for (const [fields, isMissing] of [
+      [{}, true],
+      [{ refreshMonitorId: MADE }, false],
+      [{ alertOnFailedRefreshes: false }, false],
+      [{ isEnabled: false }, false],
+      [{ tool: DataBiTool.Metabase }, false],
+    ] as Array<[Partial<DataBiConnection>, boolean]>) {
+      const item: DataBiConnection = biTool(fields);
+      expect(drawn(list, "Tool", item)).toBe(
+        `${item.tool}${isMissing ? NO_ALERT_YET : ""}`,
+      );
+      expect(setUp.isVisible!(item)).toBe(isMissing);
+    }
+
+    const sync: jest.SpyInstance = jest.spyOn(
+      DataObservabilityApi,
+      "syncBiRefreshAlert",
+    );
+    sync.mockResolvedValue({ monitorId: MADE.toString() });
+    expect(await press(setUp, biTool({}))).toEqual({
+      isDone: true,
+      isRefreshed: true,
+      error: null,
+    });
+    expect(sync.mock.calls[0]![0].toString()).toBe(RECORD);
+
+    sync.mockRejectedValue(new Error("You may not create monitors."));
+    expect(await press(setUp, biTool({}))).toEqual({
+      isDone: false,
+      isRefreshed: false,
+      error: "You may not create monitors.",
+    });
   });
 });
 
