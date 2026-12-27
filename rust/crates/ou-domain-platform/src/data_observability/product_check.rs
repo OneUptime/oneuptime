@@ -41,9 +41,6 @@ pub const CHECK_DATA_PRODUCTS: &str = "DataObservability:CheckDataProducts";
 /// The products read at a time (`PRODUCTS_PER_PAGE`).
 pub const PRODUCTS_PER_PAGE: i64 = 200;
 
-/// The most products checked in one run (`MAX_PRODUCTS_PER_RUN`).
-pub const MAX_PRODUCTS_PER_RUN: i64 = 20_000;
-
 /// How often a product's row is written when nothing changed but the time it
 /// was checked: an hour (`CHECKED_AT_PRECISION_IN_MS`).
 pub const CHECKED_AT_PRECISION_IN_MS: i64 = 60 * 60 * 1000;
@@ -210,24 +207,22 @@ fn read_product_row(row: &PgRow) -> Result<DataProductRow, sqlx::Error> {
     })
 }
 
-/// The products after `skip`, [`PRODUCTS_PER_PAGE`] of them, oldest first,
-/// each with its tables that are not deleted, as Node's read joins them. A
-/// product's tables come in the order of their ids: Node's join asks for no
-/// order.
+/// The next [`PRODUCTS_PER_PAGE`] products after the one with the id `after`, each with its
+/// tables that are not deleted, in the order of their ids.
 pub async fn find_products_page(
     pool: &PgPool,
-    skip: i64,
+    after: Option<Uuid>,
 ) -> Result<Vec<DataProductRow>, sqlx::Error> {
     let rows = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "freshByTimeOfDay", "maxDataAgeInMinutes", "status",
                   "lateTableCount", "lateDataAssetIds", "dataAsOf", "statusCheckedAt"
            FROM "DataProduct"
-           WHERE "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC
-           LIMIT $1 OFFSET $2"#,
+           WHERE "deletedAt" IS NULL AND ($2::uuid IS NULL OR "_id" > $2)
+           ORDER BY "_id"
+           LIMIT $1"#,
     )
     .bind(PRODUCTS_PER_PAGE)
-    .bind(skip)
+    .bind(after)
     .fetch_all(pool)
     .await?;
     let mut products = rows
@@ -363,9 +358,9 @@ pub async fn check_all_products(
     let retention_days = retention.retention_days(pool, Utc::now()).await;
     let mut rows_by_project = RowsByProject::default();
     let mut checked = 0;
-    let mut skip = 0;
-    while skip < MAX_PRODUCTS_PER_RUN {
-        let products = find_products_page(pool, skip).await?;
+    let mut after = None;
+    loop {
+        let products = find_products_page(pool, after).await?;
         for product in &products {
             match check_product(pool, product, now, retention_days).await {
                 Ok(rows) => {
@@ -385,7 +380,7 @@ pub async fn check_all_products(
         if (products.len() as i64) < PRODUCTS_PER_PAGE {
             break;
         }
-        skip += PRODUCTS_PER_PAGE;
+        after = products.last().map(|product| product.id);
     }
     for (project_id, rows) in rows_by_project.into_projects() {
         write_metric_rows(

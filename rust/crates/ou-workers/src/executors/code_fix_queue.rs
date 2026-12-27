@@ -20,7 +20,7 @@ use uuid::Uuid;
 /// How long a queued fix waits for a Runner before the sweep asks why none took it.
 pub const ORPHANED_QUEUED_TIMEOUT_MINUTES: i64 = 30;
 
-/// The most queued fixes one sweep looks at (Node's `SWEEP_BATCH_SIZE`).
+/// How many queued fixes a sweep reads at a time.
 const SWEEP_BATCH_SIZE: i64 = 100;
 
 /// The most stale fixes one pass settles.
@@ -725,80 +725,79 @@ pub async fn fail_orphaned_queued_runs(
         .iter()
         .map(ToString::to_string)
         .collect();
-    let waiting = sqlx::query(
-        r#"SELECT "_id", "projectId", "codeRepositoryId", "nextAttemptAt"
-           FROM "AIRun"
-           WHERE "deletedAt" IS NULL
-             AND "runType" = 'CodeFix'
-             AND "status" = 'Queued'
-             AND "createdAt" < $1
-             AND ("codeFixTaskType" IS NULL OR NOT ("codeFixTaskType" = ANY($2)))
-           ORDER BY "createdAt" ASC
-           LIMIT $3"#,
-    )
-    .bind(threshold)
-    .bind(&server_run_task_types)
-    .bind(SWEEP_BATCH_SIZE)
-    .fetch_all(pool)
-    .await
-    .map_err(failed)?;
-
     let keeps_off = keeps_connection_tokens_off_global_runners(deps);
     let mut why_nothing_takes: HashMap<String, Option<String>> = HashMap::new();
     let mut failed_runs: u64 = 0;
-    for row in &waiting {
-        if deadline.has_passed() {
-            break;
-        }
-        let run_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let repository_id: Option<Uuid> = row.try_get("codeRepositoryId").map_err(failed)?;
-        let next_attempt_at: Option<DateTime<Utc>> =
-            row.try_get("nextAttemptAt").map_err(failed)?;
-        // Waiting for its next attempt: its 30 minutes run from that.
-        if next_attempt_at.is_some_and(|at| at > threshold) {
-            continue;
-        }
-        let key = repository_id.map_or_else(
-            || format!("project:{project_id}"),
-            |id| format!("repository:{id}"),
-        );
-        let why = match why_nothing_takes.get(&key) {
-            Some(why) => why.clone(),
-            None => {
-                let why = why_nothing_takes_run(pool, project_id, repository_id, keeps_off, now)
-                    .await
-                    .map_err(failed)?;
-                why_nothing_takes.insert(key, why.clone());
-                why
-            }
-        };
-        let Some(why) = why else {
-            continue;
-        };
-        let res = sqlx::query(
-            r#"UPDATE "AIRun"
-               SET "status" = 'Error',
-                   "completedAt" = $2,
-                   "errorMessage" = $3,
-                   "updatedAt" = $2
-               WHERE "_id" = $1
+    let mut after: Option<Uuid> = None;
+    while !deadline.has_passed() {
+        // One that waits for its next attempt has its 30 minutes from then.
+        let waiting: Vec<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT "_id", "projectId", "codeRepositoryId"
+               FROM "AIRun"
+               WHERE "deletedAt" IS NULL
+                 AND "runType" = 'CodeFix'
                  AND "status" = 'Queued'
-                 AND "deletedAt" IS NULL"#,
+                 AND "createdAt" < $1
+                 AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= $1)
+                 AND ("codeFixTaskType" IS NULL OR NOT ("codeFixTaskType" = ANY($2)))
+                 AND ($3::uuid IS NULL OR "_id" > $3)
+               ORDER BY "_id"
+               LIMIT $4"#,
         )
-        .bind(run_id)
-        .bind(now)
-        .bind(cut(&orphaned_run_message(&why), MAX_ERROR_MESSAGE_LENGTH))
-        .execute(pool)
+        .bind(threshold)
+        .bind(&server_run_task_types)
+        .bind(after)
+        .bind(SWEEP_BATCH_SIZE)
+        .fetch_all(pool)
         .await
         .map_err(failed)?;
-        failed_runs = failed_runs.saturating_add(res.rows_affected());
-        if res.rows_affected() > 0 {
-            tracing::info!(
-                run_id = %run_id,
-                project_id = %project_id,
-                "failed an orphaned queued code-fix run: nothing online can take it"
+        let Some((last, ..)) = waiting.last() else {
+            break;
+        };
+        after = Some(*last);
+        for (run_id, project_id, repository_id) in waiting {
+            let key = repository_id.map_or_else(
+                || format!("project:{project_id}"),
+                |id| format!("repository:{id}"),
             );
+            let why = match why_nothing_takes.get(&key) {
+                Some(why) => why.clone(),
+                None => {
+                    let why =
+                        why_nothing_takes_run(pool, project_id, repository_id, keeps_off, now)
+                            .await
+                            .map_err(failed)?;
+                    why_nothing_takes.insert(key, why.clone());
+                    why
+                }
+            };
+            let Some(why) = why else {
+                continue;
+            };
+            let res = sqlx::query(
+                r#"UPDATE "AIRun"
+                   SET "status" = 'Error',
+                       "completedAt" = $2,
+                       "errorMessage" = $3,
+                       "updatedAt" = $2
+                   WHERE "_id" = $1
+                     AND "status" = 'Queued'
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(run_id)
+            .bind(now)
+            .bind(cut(&orphaned_run_message(&why), MAX_ERROR_MESSAGE_LENGTH))
+            .execute(pool)
+            .await
+            .map_err(failed)?;
+            failed_runs = failed_runs.saturating_add(res.rows_affected());
+            if res.rows_affected() > 0 {
+                tracing::info!(
+                    run_id = %run_id,
+                    project_id = %project_id,
+                    "failed an orphaned queued code-fix run: nothing online can take it"
+                );
+            }
         }
     }
     Ok(failed_runs)
@@ -1166,9 +1165,13 @@ mod tests {
         let dead_repository = insert_repository(&pool, project_id, Some(offline)).await?;
         let global_repository = insert_repository(&pool, project_id, None).await?;
 
-        // Waiting behind a busy Runner that is online: it keeps waiting.
+        // Waiting behind a busy Runner that is online: it keeps waiting, and however many do,
+        // each of the others is looked at.
         let behind_busy =
             insert_fix(&pool, project_id, Some(busy_repository), "Queued", 45).await?;
+        for _ in 0..SWEEP_BATCH_SIZE {
+            insert_fix(&pool, project_id, Some(busy_repository), "Queued", 50).await?;
+        }
         // Its repository's Runner is offline: it fails, naming the Runner.
         let orphaned = insert_fix(&pool, project_id, Some(dead_repository), "Queued", 45).await?;
         // Queued a moment ago: not yet.

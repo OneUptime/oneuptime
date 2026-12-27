@@ -42,9 +42,6 @@ pub const COMPARE_RECONCILIATIONS: &str = "DataObservability:CompareReconciliati
 /// The reconciliations read at a time (`RECONCILIATIONS_PER_PAGE`).
 pub const RECONCILIATIONS_PER_PAGE: i64 = 200;
 
-/// The most reconciliations compared in one run (`MAX_RECONCILIATIONS_PER_RUN`).
-pub const MAX_RECONCILIATIONS_PER_RUN: i64 = 20_000;
-
 /// How often a check runs when its reconciliation says nothing
 /// (`DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES`).
 pub const DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES: i64 = 60;
@@ -187,23 +184,22 @@ pub fn reconciliation_metric_row(
     })
 }
 
-/// The reconciliations after `skip`, [`RECONCILIATIONS_PER_PAGE`] of them,
-/// oldest first.
+/// The next [`RECONCILIATIONS_PER_PAGE`] reconciliations after the one with the id `after`.
 pub async fn find_reconciliations_page(
     pool: &PgPool,
-    skip: i64,
+    after: Option<Uuid>,
 ) -> Result<Vec<ReconciliationRow>, sqlx::Error> {
     let rows = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "intervalInMinutes", "toleranceType",
                   "tolerance"::text AS "tolerance", "sourceDataCheckId", "targetDataCheckId",
                   "status", "statusMessage", "comparedAt"
            FROM "DataReconciliation"
-           WHERE "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC
-           LIMIT $1 OFFSET $2"#,
+           WHERE "deletedAt" IS NULL AND ($2::uuid IS NULL OR "_id" > $2)
+           ORDER BY "_id"
+           LIMIT $1"#,
     )
     .bind(RECONCILIATIONS_PER_PAGE)
-    .bind(skip)
+    .bind(after)
     .fetch_all(pool)
     .await?;
     rows.iter().map(reconciliation_row).collect()
@@ -617,14 +613,16 @@ pub async fn compare_all_reconciliations(
     now: DateTime<Utc>,
 ) -> Result<u64, CheckError> {
     let mut compared = 0;
-    let mut skip = 0;
-    while skip < MAX_RECONCILIATIONS_PER_RUN {
-        let reconciliations = find_reconciliations_page(pool, skip).await?;
+    let mut after = None;
+    loop {
+        let reconciliations = find_reconciliations_page(pool, after).await?;
         compared += compare_many(pool, writer, retention, &reconciliations, now).await?;
         if (reconciliations.len() as i64) < RECONCILIATIONS_PER_PAGE {
             break;
         }
-        skip += RECONCILIATIONS_PER_PAGE;
+        after = reconciliations
+            .last()
+            .map(|reconciliation| reconciliation.id);
     }
     Ok(compared)
 }

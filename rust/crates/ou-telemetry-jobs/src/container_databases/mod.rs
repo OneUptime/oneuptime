@@ -73,12 +73,6 @@ pub const CURSOR_CACHE_KEY: &str = "database-server-discovery-discover-container
 /// `CURSOR_TTL_SECONDS`.
 pub(super) const CURSOR_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// `PARENT_PAGE_SIZE`.
-pub const PARENT_PAGE_SIZE: i64 = 1000;
-
-/// `MAX_PARENTS_PER_PLATFORM`.
-pub const MAX_PARENTS_PER_PLATFORM: i64 = 50_000;
-
 /// `MAX_DISTINCT_IMAGES_PER_CLUSTER`.
 pub const MAX_DISTINCT_IMAGES_PER_CLUSTER: i64 = 20_000;
 
@@ -91,11 +85,8 @@ pub const MAX_STATEFULSETS_PER_CLUSTER: i64 = 2000;
 /// `MAX_CONTAINER_ROWS_PER_CLUSTER`.
 pub const MAX_CONTAINER_ROWS_PER_CLUSTER: i64 = 10_000;
 
-/// `CONTAINER_PAGE_SIZE`.
-pub const CONTAINER_PAGE_SIZE: i64 = 1000;
-
 /// `MAX_CONTAINERS_PER_HOST`.
-pub const MAX_CONTAINERS_PER_HOST: i64 = 10_000;
+pub const MAX_CONTAINERS_PER_HOST: usize = 10_000;
 
 /// `MAX_DATABASES_PER_PARENT`.
 pub const MAX_DATABASES_PER_PARENT: usize = 200;
@@ -493,53 +484,34 @@ pub struct DiscoveryStats {
     pub scaled_to_zero: u64,
 }
 
-/// `listConnectedParents`: every connected parent of one platform, across all projects, paged by
-/// id; one without an identifier has nothing to key its databases by.
+/// `listConnectedParents`: every connected parent of one platform, across all projects; one
+/// without an identifier has nothing to key its databases by.
 pub(super) async fn list_connected_parents(
     deps: &ExecutorDeps,
     platform: DiscoveryPlatform,
 ) -> Result<Vec<DiscoveryParent>, sqlx::Error> {
     let (table, identifier_column) = platform.parent_table();
-    let sql = format!(
+    let connected: Vec<ParentRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"SELECT _id, "projectId", "{identifier_column}" AS identifier, "lastSeenAt"
            FROM "{table}"
            WHERE "otelCollectorStatus" = 'connected' AND "deletedAt" IS NULL
-           ORDER BY _id ASC
-           OFFSET $1 LIMIT $2"#
-    );
-    let mut parents = Vec::new();
-    let mut skip: i64 = 0;
-    loop {
-        let page: Vec<ParentRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql.clone()))
-            .bind(skip)
-            .bind(PARENT_PAGE_SIZE)
-            .fetch_all(&deps.pool)
-            .await?;
-        let count = i64::try_from(page.len()).unwrap_or(i64::MAX);
-        for (id, project_id, identifier, last_seen_at) in page {
-            let identifier = js_trim(identifier.as_deref().unwrap_or("")).to_string();
-            if identifier.is_empty() {
-                continue;
-            }
-            parents.push(DiscoveryParent {
-                platform,
-                id,
-                project_id,
-                identifier,
-                last_seen_at: millis(last_seen_at),
-            });
+           ORDER BY _id ASC"#
+    )))
+    .fetch_all(&deps.pool)
+    .await?;
+    let mut parents = Vec::with_capacity(connected.len());
+    for (id, project_id, identifier, last_seen_at) in connected {
+        let identifier = js_trim(identifier.as_deref().unwrap_or("")).to_string();
+        if identifier.is_empty() {
+            continue;
         }
-        if count < PARENT_PAGE_SIZE {
-            break;
-        }
-        if skip + PARENT_PAGE_SIZE >= MAX_PARENTS_PER_PLATFORM {
-            tracing::warn!(
-                "{JOB_NAME}: at least {MAX_PARENTS_PER_PLATFORM} connected {}; the ones beyond them were not listed this run",
-                platform.kind_label()
-            );
-            break;
-        }
-        skip += PARENT_PAGE_SIZE;
+        parents.push(DiscoveryParent {
+            platform,
+            id,
+            project_id,
+            identifier,
+            last_seen_at: millis(last_seen_at),
+        });
     }
     Ok(parents)
 }
