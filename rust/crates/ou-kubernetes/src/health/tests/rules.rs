@@ -6,6 +6,18 @@
 //! their workloads and Jobs into their CronJobs.
 
 use super::*;
+use crate::health::findings_and_summary::newest_jobs_map;
+
+/// `getNewestKubernetesJobs`: the newest Job of each CronJob, by when it was created
+/// (Kubernetes names them by their scheduled time, so a tie falls back to the
+/// name), keyed by the CronJob's [`object_key`], in the order Node's `Map` holds
+/// them.
+fn newest_jobs<'a>(rows: impl IntoIterator<Item = &'a HealthRow>) -> Vec<(String, &'a HealthRow)> {
+    newest_jobs_map(rows)
+        .iter()
+        .map(|(key, row)| (key.to_string(), *row))
+        .collect()
+}
 
 // --- the time the rules measure against ---
 
@@ -983,101 +995,6 @@ fn a_cron_job_on_its_own_reads_scheduled_running_or_suspended() {
 }
 
 #[test]
-fn a_cron_job_whose_newest_run_failed_reads_last_run_failed() {
-    let assessment = assess_cron_job_with_runs(
-        &cron_job(false),
-        &[
-            job(
-                "invoice-run-28844160",
-                JobFields {
-                    complete: true,
-                    cron_job: Some("invoice-run"),
-                    created_minutes_ago: Some(60 * 24),
-                    ..JobFields::default()
-                },
-            ),
-            job(
-                "invoice-run-28845600",
-                JobFields {
-                    failed: true,
-                    cron_job: Some("invoice-run"),
-                    created_minutes_ago: Some(60),
-                    ..JobFields::default()
-                },
-            ),
-        ],
-    );
-    assert_eq!(assessment.severity, Some(Severity::Warning));
-    assert_eq!(words(&assessment.status), "Last run failed");
-    assert_eq!(assessment.tone, Tone::Warning);
-    assert_eq!(
-        reason_words(&assessment.reasons),
-        ["Last run failed", "BackoffLimitExceeded"]
-    );
-}
-
-#[test]
-fn a_failed_run_that_a_newer_run_followed_is_history() {
-    let assessment = assess_cron_job_with_runs(
-        &cron_job(false),
-        &[
-            job(
-                "invoice-run-28844160",
-                JobFields {
-                    failed: true,
-                    cron_job: Some("invoice-run"),
-                    created_minutes_ago: Some(60 * 24),
-                    ..JobFields::default()
-                },
-            ),
-            job(
-                "invoice-run-28845600",
-                JobFields {
-                    complete: true,
-                    cron_job: Some("invoice-run"),
-                    created_minutes_ago: Some(60),
-                    ..JobFields::default()
-                },
-            ),
-        ],
-    );
-    assert_eq!(assessment.severity, None);
-    assert_eq!(words(&assessment.status), "Scheduled");
-}
-
-#[test]
-fn a_suspended_cron_job_reads_suspended_whatever_its_last_run_did() {
-    let assessment = assess_cron_job_with_runs(
-        &cron_job(true),
-        &[job(
-            "invoice-run-1",
-            JobFields {
-                failed: true,
-                cron_job: Some("invoice-run"),
-                ..JobFields::default()
-            },
-        )],
-    );
-    assert_eq!(words(&assessment.status), "Suspended");
-}
-
-#[test]
-fn another_cron_jobs_runs_are_not_this_ones() {
-    let assessment = assess_cron_job_with_runs(
-        &cron_job(false),
-        &[job(
-            "other-1",
-            JobFields {
-                failed: true,
-                cron_job: Some("other"),
-                ..JobFields::default()
-            },
-        )],
-    );
-    assert_eq!(assessment.severity, None);
-}
-
-#[test]
 fn the_newest_run_is_the_one_created_last_then_the_later_name() {
     let run = |name: &str, minutes: i64| {
         job(
@@ -1785,34 +1702,4 @@ fn sorting_keeps_the_kind_order_the_card_lists() {
     ];
     sort_attention_findings(&mut findings);
     assert_eq!(keys(&findings), ["Node:z", "Pod:a/x", "Unlisted:y"]);
-}
-
-// --- the cluster's health ---
-
-#[test]
-fn the_cluster_is_unhealthy_with_anything_critical_degraded_with_warnings_healthy_otherwise() {
-    assert_eq!(cluster_health([]), ClusterHealth::Healthy);
-    assert_eq!(cluster_health([Severity::Warning]), ClusterHealth::Degraded);
-    assert_eq!(
-        cluster_health([Severity::Warning, Severity::Critical]),
-        ClusterHealth::Unhealthy
-    );
-    assert_eq!(ClusterHealth::Unhealthy.as_str(), "Unhealthy");
-}
-
-#[test]
-fn the_cluster_is_unhealthy_for_a_crash_looping_deployment_whose_pods_all_run_the_pill_that_said_healthy(
-) {
-    let findings = attention_findings(
-        &[
-            deployment(2, 0).row(),
-            crash_looping("checkout-7d9f8b6c5-aaaaa"),
-        ],
-        seen(),
-        true,
-    );
-    assert_eq!(
-        cluster_health(findings.iter().map(|finding| finding.severity)),
-        ClusterHealth::Unhealthy
-    );
 }

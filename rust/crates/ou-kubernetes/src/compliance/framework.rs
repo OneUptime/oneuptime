@@ -53,11 +53,6 @@ pub const ALL_KUBERNETES_COMPLIANCE_FRAMEWORKS: [KubernetesComplianceFramework; 
     KubernetesComplianceFramework::NsaCisaHardening,
 ];
 
-/// `isKubernetesComplianceFramework`.
-pub fn is_kubernetes_compliance_framework(value: &str) -> bool {
-    KubernetesComplianceFramework::parse(value).is_some()
-}
-
 /// `isKubernetesNamespaceName`: a namespace's name as Kubernetes allows one (an RFC
 /// 1123 label, `/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/`, at most 63 characters).
 pub fn is_kubernetes_namespace_name(value: &str) -> bool {
@@ -137,21 +132,6 @@ pub fn is_kubernetes_acceptance_in_force(
     now: DateTime<Utc>,
 ) -> bool {
     expires_at.is_none_or(|expires_at| expires_at > now)
-}
-
-/// `isKubernetesAcceptanceInForce` of an expiry written as text (an answer's
-/// `expiresAt`): a text that is no time (`new Date(text)` is NaN) never expires, as in
-/// Node; an empty one is none.
-pub fn is_kubernetes_acceptance_text_in_force(
-    expires_at: Option<&str>,
-    now: DateTime<Utc>,
-) -> bool {
-    match expires_at.filter(|text| !text.is_empty()) {
-        None => true,
-        Some(text) => {
-            crate::js_builtins::date_parse(text).is_none_or(|time| time > now.timestamp_millis())
-        }
-    }
 }
 
 #[cfg(test)]

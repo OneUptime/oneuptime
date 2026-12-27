@@ -29,20 +29,18 @@ mod findings_and_summary;
 
 use assess::*;
 pub use assess::{
-    assess_autoscaler, assess_container, assess_cron_job, assess_daemon_set, assess_deployment,
+    assess_autoscaler, assess_cron_job, assess_daemon_set, assess_deployment,
     assess_deployment_config, assess_job, assess_namespace, assess_node, assess_pod,
     assess_resource, assess_stateful_set, assess_volume, assess_volume_claim, health_severity,
     last_restart_reason,
 };
 pub use findings_and_summary::{
-    assess_cron_job_with_runs, attention_findings, cluster_health, newest_jobs, object_key,
-    pod_status_bucket, sort_attention_findings, AttentionFinding, ClusterHealth, PodStatusBucket,
-    PodStatusBucketOf, KUBERNETES_ATTENTION_KIND_ORDER,
+    attention_findings, object_key, sort_attention_findings, AttentionFinding,
+    KUBERNETES_ATTENTION_KIND_ORDER,
 };
 
 use crate::js_builtins::{
-    locale_compare, number_to_string, serialize_number, serialize_optional_number, trim,
-    value_to_number, value_to_time,
+    locale_compare, number_to_string, serialize_number, trim, value_to_number, value_to_time,
 };
 use crate::storage_health::{
     assess_kubernetes_node_storage, assess_kubernetes_volume_claim_storage, StorageVerdict,
@@ -243,56 +241,6 @@ pub struct HealthAssessment {
     pub container: Option<String>,
 }
 
-/// How a container's previous run ended, and when (kubectl describe's Last State).
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LastTermination {
-    /// `reason`.
-    pub reason: String,
-    /// `exitCode`.
-    #[serde(serialize_with = "serialize_optional_number")]
-    pub exit_code: Option<f64>,
-    /// `at` (epoch milliseconds).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub at: Option<i64>,
-}
-
-/// `KubernetesContainerAssessment`: one container of a pod, for its own page.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContainerAssessment {
-    /// `container`: its name.
-    pub container: String,
-    /// `isInit`: it runs before the others.
-    pub is_init: bool,
-    /// `restarts`.
-    #[serde(serialize_with = "serialize_number")]
-    pub restarts: f64,
-    /// `ready`.
-    pub ready: bool,
-    /// `state`: running, waiting or terminated, as the kubelet reports it.
-    pub state: String,
-    /// `exitCode`: the current state's, while it is terminated.
-    #[serde(serialize_with = "serialize_optional_number")]
-    pub exit_code: Option<f64>,
-    /// `lastTermination`.
-    pub last_termination: Option<LastTermination>,
-    /// `severity`.
-    pub severity: Option<Severity>,
-    /// `status`.
-    pub status: HealthText,
-    /// `tone`.
-    pub tone: Tone,
-    /// `reasons`.
-    pub reasons: Vec<HealthText>,
-    /// `message`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    /// `since`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub since: Option<i64>,
-}
-
 /// `KubernetesStorageRow`: a claim's and a node's disk columns, as the metrics last
 /// reported them.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -387,7 +335,6 @@ const STATUS_LOST: &str = "Lost";
 const STATUS_RELEASED: &str = "Released";
 const STATUS_AT_MAXIMUM: &str = "At maximum";
 const STATUS_CANNOT_SCALE: &str = "Can't scale";
-const STATUS_LAST_RUN_FAILED: &str = "Last run failed";
 const STATUS_NO_DATA: &str = "No data yet";
 const STATUS_NO_NODES: &str = "No nodes to run on";
 // A rollout OpenShift could not start or finish, for a reason of its own.
@@ -609,7 +556,6 @@ struct ContainerStatus<'a> {
     last_termination_reason: &'a str,
     last_termination_exit_code: Option<f64>,
     last_terminated_at: Option<i64>,
-    restart_count: f64,
 }
 
 fn read_container_statuses<'a>(status: Option<&'a Object>, key: &str) -> Vec<ContainerStatus<'a>> {
@@ -617,7 +563,6 @@ fn read_container_statuses<'a>(status: Option<&'a Object>, key: &str) -> Vec<Con
         .into_iter()
         .map(|container| {
             let container = container.as_object();
-            let restart_count = read_number(container, "restartCount").unwrap_or(0.0);
             ContainerStatus {
                 name: read_string(container, "name"),
                 ready: read_boolean(container, "ready"),
@@ -628,12 +573,6 @@ fn read_container_statuses<'a>(status: Option<&'a Object>, key: &str) -> Vec<Con
                 last_termination_reason: read_string(container, "lastTerminationReason"),
                 last_termination_exit_code: read_number(container, "lastTerminationExitCode"),
                 last_terminated_at: value_to_time(field(container, "lastTerminatedAt")),
-                // Math.max(0, ...): never below nothing, and -0 is 0.
-                restart_count: if restart_count > 0.0 {
-                    restart_count
-                } else {
-                    0.0
-                },
             }
         })
         .collect()

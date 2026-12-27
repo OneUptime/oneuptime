@@ -360,7 +360,6 @@ fn says_when_it_will_be_full_when_it_is_filling() {
 #[test]
 fn a_fill_needs_a_baseline_at_least_half_an_hour_before_the_reading() {
     assert_eq!(KUBERNETES_VOLUME_FILL_MIN_WINDOW_MS, 30 * MINUTE);
-    assert_eq!(KUBERNETES_VOLUME_FILL_MAX_WINDOW_MS, 6 * HOUR);
     assert_eq!(kubernetes_volume_fill(PVC, &claim(85.0)), None);
     let row = StorageRow {
         latest_volume_used_baseline_bytes: Some(80.0 * GIB),
@@ -714,10 +713,10 @@ fn one_scrape_reads_the_same_filesystem_the_same() {
     // As a KinD node's kubelet reported its root and image filesystems.
     assert_eq!(
         is_separate_kubernetes_image_fs(
-            Some(2_129_040_207_872.0),
-            Some(308_024_541_184.0),
-            Some(2_129_040_207_872.0),
-            Some(308_024_541_184.0),
+            2_129_040_207_872.0,
+            308_024_541_184.0,
+            2_129_040_207_872.0,
+            308_024_541_184.0,
         ),
         Some(false)
     );
@@ -726,12 +725,7 @@ fn one_scrape_reads_the_same_filesystem_the_same() {
 #[test]
 fn a_different_size_is_a_disk_of_its_own() {
     assert_eq!(
-        is_separate_kubernetes_image_fs(
-            Some(100.0 * GIB),
-            Some(50.0 * GIB),
-            Some(TB),
-            Some(50.0 * GIB)
-        ),
+        is_separate_kubernetes_image_fs(100.0 * GIB, 50.0 * GIB, TB, 50.0 * GIB),
         Some(true)
     );
 }
@@ -740,38 +734,19 @@ fn a_different_size_is_a_disk_of_its_own() {
 fn the_same_size_but_other_room_left_past_a_sliver_is_a_disk_of_its_own() {
     assert_eq!(KUBERNETES_IMAGE_FS_DIFFERENCE_SHARE, 0.01);
     assert_eq!(
-        is_separate_kubernetes_image_fs(
-            Some(100.0 * GIB),
-            Some(50.0 * GIB),
-            Some(100.0 * GIB),
-            Some(48.0 * GIB)
-        ),
+        is_separate_kubernetes_image_fs(100.0 * GIB, 50.0 * GIB, 100.0 * GIB, 48.0 * GIB),
         Some(true)
     );
     assert_eq!(
-        is_separate_kubernetes_image_fs(
-            Some(100.0 * GIB),
-            Some(50.0 * GIB),
-            Some(100.0 * GIB),
-            Some(49.5 * GIB)
-        ),
+        is_separate_kubernetes_image_fs(100.0 * GIB, 50.0 * GIB, 100.0 * GIB, 49.5 * GIB),
         Some(false)
     );
 }
 
 #[test]
-fn a_reading_missing_says_nothing() {
+fn a_filesystem_of_no_size_says_nothing() {
     assert_eq!(
-        is_separate_kubernetes_image_fs(
-            Some(100.0 * GIB),
-            None,
-            Some(100.0 * GIB),
-            Some(50.0 * GIB)
-        ),
-        None
-    );
-    assert_eq!(
-        is_separate_kubernetes_image_fs(Some(0.0), Some(0.0), Some(100.0 * GIB), Some(50.0 * GIB)),
+        is_separate_kubernetes_image_fs(0.0, 0.0, 100.0 * GIB, 50.0 * GIB),
         None
     );
 }

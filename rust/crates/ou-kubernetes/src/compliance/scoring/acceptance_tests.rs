@@ -7,8 +7,8 @@
 
 use super::*;
 use crate::compliance::framework::{
-    is_kubernetes_acceptance_in_force, is_kubernetes_acceptance_text_in_force,
-    is_kubernetes_compliance_object_kind, is_kubernetes_object_name,
+    is_kubernetes_acceptance_in_force, is_kubernetes_compliance_object_kind,
+    is_kubernetes_object_name,
 };
 use crate::compliance::rbac::{KubernetesComplianceBinding, KubernetesComplianceRole};
 use crate::compliance::snapshot::KubernetesComplianceNamespace;
@@ -673,19 +673,9 @@ mod the_objects_a_finding_names_and_an_acceptances_expiry {
 
         // `null` and `undefined`: no expiry.
         assert!(is_kubernetes_acceptance_in_force(None, now));
-        assert!(is_kubernetes_acceptance_text_in_force(None, now));
         // A `Date`.
         assert!(is_kubernetes_acceptance_in_force(
             Some(time("2026-11-19T12:00:01.000Z")?),
-            now
-        ));
-        // A string.
-        assert!(!is_kubernetes_acceptance_text_in_force(
-            Some("2026-11-19T12:00:00.000Z"),
-            now
-        ));
-        assert!(!is_kubernetes_acceptance_text_in_force(
-            Some("2026-01-01T00:00:00.000Z"),
             now
         ));
         Ok(())

@@ -90,22 +90,5 @@ pub fn get_kubernetes_cluster_provider(
     label_for(&KUBERNETES_CLOUD_PLATFORM_PROVIDERS, &cloud_platform).map(str::to_string)
 }
 
-/// `isOpenShiftClusterProvider`: whether a cluster's stored Provider says it is
-/// OpenShift, whichever cloud it runs on, case aside.
-pub fn is_openshift_cluster_provider(provider: Option<&str>) -> bool {
-    trim(provider.unwrap_or("")).to_lowercase() == OPENSHIFT_KUBERNETES_PROVIDER.to_lowercase()
-}
-
-/// `getKubernetesClusterProviderLabel`: what a cluster's Provider shows for the stored
-/// value - nothing when no telemetry has named the platform yet (the column's default
-/// is "unknown").
-pub fn get_kubernetes_cluster_provider_label(provider: Option<&str>) -> Option<String> {
-    let trimmed = trim(provider.unwrap_or(""));
-    if trimmed.is_empty() || trimmed.to_lowercase() == "unknown" {
-        return None;
-    }
-    Some(trimmed.to_string())
-}
-
 #[cfg(test)]
 mod tests;

@@ -22,17 +22,6 @@ use chrono::{DateTime, Duration, Utc};
 /// next.
 pub const MAX_SUMMARIES_PER_RUN: usize = 100;
 
-/// `COMPLIANCE_SUMMARY_CHANGE_MARK_SQL`: a scoring's change mark - when the cluster is
-/// due and when its inventory last changed, to the microsecond, in UTC whatever the
-/// session's time zone. Read before a scoring and asked again by the statement that
-/// writes its summary: still the same, nothing that marks the cluster due landed while
-/// it scored, and its next scoring is due when the answer says; not the same, the
-/// cluster stays due within the refresh interval. A change is never lost to a scoring
-/// that ran beside it.
-pub const COMPLIANCE_SUMMARY_CHANGE_MARK_SQL: &str = r#"concat_ws('|',
-  to_char("complianceSummaryDueAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
-  COALESCE(to_char("inventoryChangedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), '-'))"#;
-
 /// `readChangeMark`'s statement: the cluster's change mark now, `$1` its `_id`; no row,
 /// or a null mark, for a cluster that is gone.
 pub const READ_CHANGE_MARK_SQL: &str = concat!(
@@ -64,9 +53,6 @@ pub const STORE_COMPLIANCE_SUMMARY_SQL: &str = concat!(
         WHERE "_id" = $1"#
 );
 
-/// `SCORED_CLUSTERS_SQL`: the clusters the job looks after; no list shows an archived one.
-pub const SCORED_CLUSTERS_SQL: &str = r#""isArchived" = false AND "deletedAt" IS NULL"#;
-
 /// `findDueClusters`' statement: `$1` now, `$2` the run's limit - the clusters due, the
 /// one due longest first, read by the index on (isArchived, complianceSummaryDueAt).
 pub const FIND_DUE_CLUSTERS_SQL: &str = r#"SELECT "_id", "projectId", "name", "clusterIdentifier", "provider"
@@ -79,22 +65,6 @@ pub const FIND_DUE_CLUSTERS_SQL: &str = r#"SELECT "_id", "projectId", "name", "c
 pub const COUNT_DUE_CLUSTERS_SQL: &str = r#"SELECT count(*) AS "dueCount"
            FROM "KubernetesCluster"
           WHERE "isArchived" = false AND "deletedAt" IS NULL AND "complianceSummaryDueAt" <= $1"#;
-
-/// The change mark [`COMPLIANCE_SUMMARY_CHANGE_MARK_SQL`] gives a row: its due time and
-/// its inventory's change, each as `YYYY-MM-DDTHH:MM:SS.ffffff` in UTC, joined by `|`;
-/// `-` for an inventory that never changed, and no due time (nor its `|`) when it has
-/// none, as `concat_ws` skips a null.
-pub fn compliance_summary_change_mark(
-    due_at: Option<DateTime<Utc>>,
-    inventory_changed_at: Option<DateTime<Utc>>,
-) -> String {
-    let format = |time: DateTime<Utc>| time.format("%Y-%m-%dT%H:%M:%S%.6f").to_string();
-    let changed = inventory_changed_at.map_or_else(|| "-".to_string(), format);
-    match due_at {
-        Some(due_at) => format!("{}|{changed}", format(due_at)),
-        None => changed,
-    }
-}
 
 /// What `store` writes on the cluster's record (the parameters of
 /// [`STORE_COMPLIANCE_SUMMARY_SQL`]): the summary of the answer, when it was worked out,

@@ -12,11 +12,6 @@ use crate::compliance::framework::KubernetesComplianceFramework;
 use crate::compliance::scoring::KubernetesComplianceFrameworkResult;
 use serde::{Deserialize, Serialize};
 
-/// `getKubernetesComplianceRoute`: POST, with the cluster's id.
-pub fn get_kubernetes_compliance_route(cluster_id: &str) -> String {
-    format!("/kubernetes-resource/compliance/{cluster_id}")
-}
-
 /// `ComplianceRequirementStatus` (Node's `DataSecurity/ComplianceRequirementCatalog`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ComplianceRequirementStatus {
@@ -100,10 +95,6 @@ pub struct KubernetesComplianceTurnedOff {
     /// `turnedOffBy`: who, by name or email; `null` for an API key, or when not known.
     pub turned_off_by: Option<String>,
 }
-
-/// `MAX_COMPLIANCE_TURNED_OFF` (Node's `DataSecurityApiTypes`): the most of a framework's
-/// turned-off settings an answer lists, the latest first.
-pub const MAX_COMPLIANCE_TURNED_OFF: usize = 200;
 
 /// `KubernetesComplianceAcceptanceEntry`: a finding accepted for one object (#9874),
 /// listed whether or not the object fails anything now.
@@ -243,10 +234,6 @@ mod tests {
 
     #[test]
     fn route_and_requirement_status_strings_match_node() {
-        assert_eq!(
-            get_kubernetes_compliance_route("cluster-123"),
-            "/kubernetes-resource/compliance/cluster-123"
-        );
         assert_eq!(ComplianceRequirementStatus::Passing.as_str(), "Passing");
         assert_eq!(ComplianceRequirementStatus::Failing.as_str(), "Failing");
         assert_eq!(

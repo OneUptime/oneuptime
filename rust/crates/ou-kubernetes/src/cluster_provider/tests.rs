@@ -352,7 +352,7 @@ fn the_label_tables_give_short_labels_that_fit_a_table_column() {
     }
 }
 
-// --- isOpenShiftClusterProvider ---
+// --- OpenShift, whichever cloud it runs on ---
 
 #[test]
 fn is_openshift_of_what_ingest_stores_for_an_openshift_cluster_every_way_it_gets_there() {
@@ -364,85 +364,5 @@ fn is_openshift_of_what_ingest_stores_for_an_openshift_cluster_every_way_it_gets
         provider(None, Some("ibm_cloud_openshift")),
     ] {
         assert_eq!(stored.as_deref(), Some("OpenShift"));
-        assert!(is_openshift_cluster_provider(stored.as_deref()));
-    }
-}
-
-#[test]
-fn is_openshift_whatever_its_case() {
-    for stored in ["OpenShift", "openshift", "OPENSHIFT", " OpenShift "] {
-        assert!(is_openshift_cluster_provider(Some(stored)), "{stored:?}");
-    }
-}
-
-#[test]
-fn is_not_openshift_of_any_other_label() {
-    let others = KUBERNETES_CLOUD_PLATFORM_PROVIDERS
-        .iter()
-        .map(|(_, label)| *label)
-        .filter(|label| *label != "OpenShift")
-        .chain(["unknown", "", "OpenShift on AWS", "not-openshift"]);
-    for stored in others {
-        assert!(!is_openshift_cluster_provider(Some(stored)), "{stored:?}");
-    }
-}
-
-#[test]
-fn is_not_openshift_with_no_provider_at_all() {
-    assert!(!is_openshift_cluster_provider(None));
-}
-
-// --- getKubernetesClusterProviderLabel ---
-
-#[test]
-fn shows_a_stored_platform_as_it_is() {
-    for stored in ["OpenShift", "EKS", "GKE", "AKS", "self-managed"] {
-        assert_eq!(
-            get_kubernetes_cluster_provider_label(Some(stored)).as_deref(),
-            Some(stored)
-        );
-    }
-}
-
-#[test]
-fn trims_what_it_shows() {
-    assert_eq!(
-        get_kubernetes_cluster_provider_label(Some("  OpenShift ")).as_deref(),
-        Some("OpenShift")
-    );
-}
-
-#[test]
-fn shows_nothing_for_the_columns_default() {
-    for stored in ["unknown", "Unknown", "UNKNOWN", " unknown "] {
-        assert_eq!(
-            get_kubernetes_cluster_provider_label(Some(stored)),
-            None,
-            "{stored:?}"
-        );
-    }
-}
-
-#[test]
-fn shows_nothing_when_nothing_is_stored() {
-    for stored in [None, Some(""), Some("   ")] {
-        assert_eq!(
-            get_kubernetes_cluster_provider_label(stored),
-            None,
-            "{stored:?}"
-        );
-    }
-}
-
-#[test]
-fn shows_every_label_get_kubernetes_cluster_provider_can_store() {
-    for (_, label) in KUBERNETES_DISTRIBUTION_PROVIDERS
-        .iter()
-        .chain(KUBERNETES_CLOUD_PLATFORM_PROVIDERS.iter())
-    {
-        assert_eq!(
-            get_kubernetes_cluster_provider_label(Some(label)).as_deref(),
-            Some(*label)
-        );
     }
 }

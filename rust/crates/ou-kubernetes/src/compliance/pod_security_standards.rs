@@ -932,6 +932,7 @@ pub fn check_pod_security_control(
 }
 
 /// `PodSecurityViolation`: a control a pod fails, and by what.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PodSecurityViolation {
     /// `control`.
@@ -942,6 +943,7 @@ pub struct PodSecurityViolation {
 
 /// `evaluatePodSecurity`: every control of the level the pod fails, in the standard's
 /// order.
+#[cfg(test)]
 pub fn evaluate_pod_security(
     pod: &PodSecurity,
     options: &PodSecurityOptions,
@@ -953,11 +955,6 @@ pub fn evaluate_pod_security(
             (!details.is_empty()).then_some(PodSecurityViolation { control, details })
         })
         .collect()
-}
-
-/// `meetsPodSecurityLevel`.
-pub fn meets_pod_security_level(pod: &PodSecurity, options: &PodSecurityOptions) -> bool {
-    evaluate_pod_security(pod, options).is_empty()
 }
 
 #[cfg(test)]

@@ -86,30 +86,6 @@ pub fn get_one_uptime_agent_component(
     })
 }
 
-/// `OneUptimeAgentComponentWords`: what the page says of one of the agent's workloads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OneUptimeAgentComponentWords {
-    /// `why`: whose it is and why it needs what the controls fail.
-    pub why: &'static str,
-    /// `turnOff`: the value that removes it, in a sentence with `{{setting}}` drawn as
-    /// code.
-    pub turn_off: &'static str,
-    /// `setting`.
-    pub setting: &'static str,
-    /// `secondTurnOff`: a second value, for the node collector's host metrics.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub second_turn_off: Option<&'static str>,
-    /// `secondSetting`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub second_setting: Option<&'static str>,
-}
-
-/// `ONEUPTIME_AGENT_OWN_WORKLOAD`: said of any workload of the agent's, before what it
-/// needs.
-pub const ONEUPTIME_AGENT_OWN_WORKLOAD: &str =
-    "This workload is the OneUptime Kubernetes agent's own.";
-
 /// `OneUptimeAgentNodeRead`: what the node collector reads from its node (#12522), by
 /// the hostPath volumes its pods mount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -174,96 +150,6 @@ pub fn get_node_collector_reads<'a>(
         reads.push(OneUptimeAgentNodeRead::HostMetrics);
     }
     reads
-}
-
-/// The node collector reading pod logs alone: a default install since #12452.
-const NODE_COLLECTOR_POD_LOGS_WORDS: OneUptimeAgentComponentWords = OneUptimeAgentComponentWords {
-    why: "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods through a read-only hostPath mount, which takes root where those node files belong to root.",
-    turn_off: "{{setting}} reads pod logs through the Kubernetes API instead.",
-    setting: "--set logs.mode=api",
-    second_turn_off: None,
-    second_setting: None,
-};
-
-/// The node collector reading host metrics alone: logs.mode=api with
-/// hostMetrics.enabled.
-const NODE_COLLECTOR_HOST_METRICS_WORDS: OneUptimeAgentComponentWords = OneUptimeAgentComponentWords {
-    why: "The OneUptime Kubernetes agent's node collector reads host metrics from each node's /proc and /sys through read-only hostPath mounts, which takes root where those node files belong to root.",
-    turn_off: "{{setting}} leaves out /proc and /sys.",
-    setting: "--set hostMetrics.enabled=false",
-    second_turn_off: None,
-    second_setting: None,
-};
-
-/// `ONEUPTIME_AGENT_COMPONENT_WORDS`: the words of each component the page says why of;
-/// none for `Other`.
-pub fn one_uptime_agent_component_words(
-    component: OneUptimeAgentComponent,
-) -> Option<OneUptimeAgentComponentWords> {
-    match component {
-        // The node collector reading both, as getOneUptimeAgentWords picks it.
-        OneUptimeAgentComponent::NodeCollector => Some(OneUptimeAgentComponentWords {
-            why: "The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods, and host metrics from its /proc and /sys, through read-only hostPath mounts, which takes root where those node files belong to root.",
-            turn_off: NODE_COLLECTOR_POD_LOGS_WORDS.turn_off,
-            setting: NODE_COLLECTOR_POD_LOGS_WORDS.setting,
-            second_turn_off: Some(NODE_COLLECTOR_HOST_METRICS_WORDS.turn_off),
-            second_setting: Some(NODE_COLLECTOR_HOST_METRICS_WORDS.setting),
-        }),
-        OneUptimeAgentComponent::Ebpf => Some(OneUptimeAgentComponentWords {
-            why: "The OneUptime Kubernetes agent's eBPF instrumentation loads eBPF programs into each node's kernel to trace your services' requests without code changes, which takes a privileged container in the node's process namespace.",
-            turn_off: "{{setting}} removes it.",
-            setting: "--set ebpf.enabled=false",
-            second_turn_off: None,
-            second_setting: None,
-        }),
-        OneUptimeAgentComponent::Profiler => Some(OneUptimeAgentComponentWords {
-            why: "The OneUptime Kubernetes agent's profiler samples the stacks of every process on each node with eBPF, which takes a privileged container in the node's process namespace.",
-            turn_off: "{{setting}} removes it.",
-            setting: "--set profiling.enabled=false",
-            second_turn_off: None,
-            second_setting: None,
-        }),
-        OneUptimeAgentComponent::NodeBenchmark => Some(OneUptimeAgentComponentWords {
-            why: "The OneUptime Kubernetes agent's kube-bench reads each node's Kubernetes files and its processes' flags for the CIS benchmark's node controls, which takes root in the node's process namespace and read-only hostPath mounts.",
-            turn_off: "{{setting}} removes it.",
-            setting: "--set compliance.nodeBenchmark.enabled=false",
-            second_turn_off: None,
-            second_setting: None,
-        }),
-        OneUptimeAgentComponent::Other => None,
-    }
-}
-
-/// `hasOneUptimeAgentReason`: whether the page can say why a component needs what the
-/// controls fail.
-pub fn has_one_uptime_agent_reason(component: Option<OneUptimeAgentComponent>) -> bool {
-    component
-        .and_then(one_uptime_agent_component_words)
-        .is_some()
-}
-
-/// `getOneUptimeAgentWords`: what the page says of one of the agent's workloads - its
-/// component's words, and for the node collector the words of what its pods read from
-/// the node (#12522). With no word of that, from a server before it, the node collector
-/// says both. One that reads neither says only that it is the agent's own (`None`).
-pub fn get_one_uptime_agent_words(
-    component: Option<OneUptimeAgentComponent>,
-    node_reads: Option<&[OneUptimeAgentNodeRead]>,
-) -> Option<OneUptimeAgentComponentWords> {
-    let component = component?;
-    let Some(node_reads) =
-        node_reads.filter(|_| component == OneUptimeAgentComponent::NodeCollector)
-    else {
-        return one_uptime_agent_component_words(component);
-    };
-    let reads_pod_logs = node_reads.contains(&OneUptimeAgentNodeRead::PodLogs);
-    let reads_host_metrics = node_reads.contains(&OneUptimeAgentNodeRead::HostMetrics);
-    match (reads_pod_logs, reads_host_metrics) {
-        (true, true) => one_uptime_agent_component_words(component),
-        (true, false) => Some(NODE_COLLECTOR_POD_LOGS_WORDS),
-        (false, true) => Some(NODE_COLLECTOR_HOST_METRICS_WORDS),
-        (false, false) => None,
-    }
 }
 
 #[cfg(test)]

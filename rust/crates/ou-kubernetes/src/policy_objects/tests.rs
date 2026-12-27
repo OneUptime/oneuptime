@@ -8,6 +8,29 @@ use super::*;
 use crate::inventory::extract_inventory_resource;
 use chrono::{DateTime, Utc};
 
+impl KubernetesPolicyRule {
+    /// `readPolicyRule`, typed.
+    fn read(value: &Value) -> Self {
+        serde_json::from_value(read_policy_rule(&Plain::from_json(value))).unwrap_or_default()
+    }
+}
+
+impl KubernetesSubject {
+    /// `readSubject`, typed: `None` without a kind or a name.
+    fn read(value: &Value) -> Option<Self> {
+        read_subject(&Plain::from_json(value))
+            .and_then(|subject| serde_json::from_value(subject).ok())
+    }
+}
+
+impl KubernetesNetworkPolicySpec {
+    /// `readNetworkPolicySpec`, typed: a NetworkPolicy's spec as Kubernetes writes it.
+    fn read(value: &Value) -> Self {
+        serde_json::from_value(read_network_policy_spec(&Plain::from_json(value)))
+            .unwrap_or_default()
+    }
+}
+
 // --- the OTLP encoding, as the agent's k8sobjects pull sends an object ---
 
 fn kv(entries: Vec<(&str, Value)>) -> Value {
@@ -391,7 +414,6 @@ fn a_namespaced_object_keeps_its_namespace() -> Result<(), String> {
 
 #[test]
 fn an_object_with_no_metadata_is_not_kept() {
-    assert_eq!(policy_resource_types().count(), 6);
     let rule = KubernetesPolicyRule::read(&json!({
         "apiGroups": [""],
         "resources": ["pods"],

@@ -22,14 +22,6 @@ fn chart_labels(component: &str) -> KubernetesLabels {
     .collect()
 }
 
-const ALL_COMPONENTS: [OneUptimeAgentComponent; 5] = [
-    OneUptimeAgentComponent::NodeCollector,
-    OneUptimeAgentComponent::Ebpf,
-    OneUptimeAgentComponent::Profiler,
-    OneUptimeAgentComponent::NodeBenchmark,
-    OneUptimeAgentComponent::Other,
-];
-
 // --- telling the agent's own workloads ---
 
 #[test]
@@ -94,105 +86,11 @@ fn a_workload_another_chart_made_is_not_the_agents_whatever_it_calls_its_compone
     assert_eq!(get_one_uptime_agent_component("DaemonSet", None), None);
 }
 
-#[test]
-fn says_why_of_the_components_that_need_what_a_control_fails_and_of_no_other() {
-    let with_reason: Vec<OneUptimeAgentComponent> = ALL_COMPONENTS
-        .into_iter()
-        .filter(|component| has_one_uptime_agent_reason(Some(*component)))
-        .collect();
-    assert_eq!(
-        with_reason,
-        [
-            OneUptimeAgentComponent::NodeCollector,
-            OneUptimeAgentComponent::Ebpf,
-            OneUptimeAgentComponent::Profiler,
-            OneUptimeAgentComponent::NodeBenchmark,
-        ]
-    );
-    assert!(!has_one_uptime_agent_reason(None));
-    for words in ALL_COMPONENTS
-        .into_iter()
-        .filter_map(one_uptime_agent_component_words)
-    {
-        // `/^The OneUptime Kubernetes agent's .*\.$/`
-        assert!(
-            words.why.starts_with("The OneUptime Kubernetes agent's ") && words.why.ends_with('.')
-        );
-        assert!(words.turn_off.contains("{{setting}}"));
-        // `/^--set [a-zA-Z.]+=[a-z]+$/`
-        let (key, value) = words
-            .setting
-            .strip_prefix("--set ")
-            .and_then(|setting| setting.split_once('='))
-            .unwrap_or(("", ""));
-        assert!(
-            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphabetic() || c == '.'),
-            "{}",
-            words.setting
-        );
-        assert!(
-            !value.is_empty() && value.chars().all(|c| c.is_ascii_lowercase()),
-            "{}",
-            words.setting
-        );
-    }
-}
-
-#[test]
-fn each_says_the_value_that_removes_it_as_the_chart_reads_it() {
-    let settings: Vec<(OneUptimeAgentComponent, Vec<&str>)> = ALL_COMPONENTS
-        .into_iter()
-        .filter_map(|component| {
-            one_uptime_agent_component_words(component).map(|words| {
-                (
-                    component,
-                    [Some(words.setting), words.second_setting]
-                        .into_iter()
-                        .flatten()
-                        .collect(),
-                )
-            })
-        })
-        .collect();
-    assert_eq!(
-        settings,
-        [
-            (
-                OneUptimeAgentComponent::NodeCollector,
-                vec!["--set logs.mode=api", "--set hostMetrics.enabled=false"],
-            ),
-            (
-                OneUptimeAgentComponent::Ebpf,
-                vec!["--set ebpf.enabled=false"]
-            ),
-            (
-                OneUptimeAgentComponent::Profiler,
-                vec!["--set profiling.enabled=false"]
-            ),
-            (
-                OneUptimeAgentComponent::NodeBenchmark,
-                vec!["--set compliance.nodeBenchmark.enabled=false"],
-            ),
-        ]
-    );
-}
-
 // --- the node collector says what its pods read from the node (#12522) ---
 
 const POD_LOGS: OneUptimeAgentNodeRead = OneUptimeAgentNodeRead::PodLogs;
 const HOST_METRICS: OneUptimeAgentNodeRead = OneUptimeAgentNodeRead::HostMetrics;
 const NODE_COLLECTOR: OneUptimeAgentComponent = OneUptimeAgentComponent::NodeCollector;
-
-fn settings_of(words: Option<OneUptimeAgentComponentWords>) -> Vec<&'static str> {
-    words
-        .map(|words| {
-            [Some(words.setting), words.second_setting]
-                .into_iter()
-                .flatten()
-                .collect()
-        })
-        .unwrap_or_default()
-}
 
 fn reads(paths: &[Option<&str>]) -> Vec<OneUptimeAgentNodeRead> {
     get_node_collector_reads(paths.iter().copied())
@@ -230,84 +128,7 @@ fn by_the_paths_its_pods_mount_from_the_node() {
 }
 
 #[test]
-fn a_node_collector_mounting_only_var_log_pods_names_pod_logs_alone_and_offers_only_logs_mode_api()
-{
-    let words = get_one_uptime_agent_words(Some(NODE_COLLECTOR), Some(&[POD_LOGS]));
-    assert_eq!(
-        words.map(|words| words.why),
-        Some("The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods through a read-only hostPath mount, which takes root where those node files belong to root.")
-    );
-    assert!(words.is_some_and(|words| !words.why.contains("/proc")
-        && !words.why.contains("/sys")
-        && !words.why.contains("host metrics")));
-    assert_eq!(settings_of(words), ["--set logs.mode=api"]);
-    assert_eq!(
-        words.map(|words| words.turn_off),
-        Some("{{setting}} reads pod logs through the Kubernetes API instead.")
-    );
-}
-
-#[test]
-fn one_with_the_host_root_host_proc_and_host_sys_mounts_reads_as_it_did() {
-    let both = one_uptime_agent_component_words(NODE_COLLECTOR);
-    assert_eq!(
-        get_one_uptime_agent_words(Some(NODE_COLLECTOR), Some(&[POD_LOGS, HOST_METRICS])),
-        both
-    );
-    assert_eq!(
-        both.map(|words| words.why),
-        Some("The OneUptime Kubernetes agent's node collector reads pod logs from each node's /var/log/pods, and host metrics from its /proc and /sys, through read-only hostPath mounts, which takes root where those node files belong to root.")
-    );
-    assert_eq!(
-        settings_of(both),
-        ["--set logs.mode=api", "--set hostMetrics.enabled=false"]
-    );
-    // So does one from a server before #12522, which says nothing of what it reads.
-    assert_eq!(get_one_uptime_agent_words(Some(NODE_COLLECTOR), None), both);
-}
-
-#[test]
-fn one_reading_host_metrics_alone_names_them_alone_and_offers_only_host_metrics_enabled_false() {
-    let words = get_one_uptime_agent_words(Some(NODE_COLLECTOR), Some(&[HOST_METRICS]));
-    assert_eq!(
-        words.map(|words| words.why),
-        Some("The OneUptime Kubernetes agent's node collector reads host metrics from each node's /proc and /sys through read-only hostPath mounts, which takes root where those node files belong to root.")
-    );
-    assert_eq!(settings_of(words), ["--set hostMetrics.enabled=false"]);
-    assert_eq!(
-        words.map(|words| words.turn_off),
-        Some("{{setting}} leaves out /proc and /sys.")
-    );
-}
-
-#[test]
-fn one_reading_neither_needs_nothing_a_control_fails_for_it_and_says_only_that_it_is_the_agents_own(
-) {
-    assert_eq!(
-        get_one_uptime_agent_words(Some(NODE_COLLECTOR), Some(&[])),
-        None
-    );
-    assert_eq!(
-        ONEUPTIME_AGENT_OWN_WORKLOAD,
-        "This workload is the OneUptime Kubernetes agent's own."
-    );
-}
-
-#[test]
 fn the_other_components_words_do_not_depend_on_it() {
-    for component in [
-        OneUptimeAgentComponent::Ebpf,
-        OneUptimeAgentComponent::Profiler,
-        OneUptimeAgentComponent::NodeBenchmark,
-        OneUptimeAgentComponent::Other,
-    ] {
-        assert_eq!(
-            get_one_uptime_agent_words(Some(component), Some(&[])),
-            one_uptime_agent_component_words(component),
-            "{component:?}"
-        );
-    }
-    assert_eq!(get_one_uptime_agent_words(None, None), None);
     for component in [
         OneUptimeAgentComponent::NodeCollector,
         OneUptimeAgentComponent::Ebpf,
@@ -625,7 +446,6 @@ mod scored {
             .as_ref()
             .and_then(|agent| agent.component);
         assert_eq!(component, Some(OneUptimeAgentComponent::Other));
-        assert!(!has_one_uptime_agent_reason(component));
         Ok(())
     }
 
@@ -783,14 +603,6 @@ mod scored {
                 PodSecurityControl::RunningAsNonRoot.as_str(),
             ]
         );
-        // Its reason explains both hostPath mounts and running as root (`/hostPath.*root/`).
-        let why = one_uptime_agent_component_words(OneUptimeAgentComponent::NodeCollector)
-            .ok_or("no words")?
-            .why;
-        let host_path_at = why.find("hostPath").ok_or("no hostPath")?;
-        assert!(why
-            .get(host_path_at..)
-            .is_some_and(|rest| rest.contains("root")));
         // Neither collector fails NSA/CISA's read-only root filesystem control.
         let nsa = score(KubernetesComplianceFramework::NsaCisaHardening, &snapshot);
         assert!(findings_of(&nsa, "Immutable container file systems").is_empty());

@@ -17,6 +17,23 @@ use crate::js::utf16_len;
 use crate::js_builtins::{sort_code_units, trim};
 use serde_json::json;
 
+/// `NODE_BENCHMARK_FIX_TEMPLATES`: every translated word of a fix, in `FIX`'s order, for
+/// the guards that read the catalog.
+const NODE_BENCHMARK_FIX_TEMPLATES: &[&str] = &[
+    FIX.api_server_set,
+    FIX.api_server_remove,
+    FIX.api_server_add,
+    FIX.api_server_leave_out,
+    FIX.controller_manager_set,
+    FIX.controller_manager_leave_out,
+    FIX.scheduler_set,
+    FIX.etcd_set,
+    FIX.kubelet_set,
+    FIX.kube_proxy_set,
+    FIX.control_plane_file,
+    FIX.node_file,
+];
+
 /// `Object.values(NodeBenchmarkFamily)`.
 const FAMILIES: [NodeBenchmarkFamily; 4] = [
     NodeBenchmarkFamily::Cis,

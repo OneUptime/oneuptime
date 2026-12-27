@@ -52,10 +52,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-/// `CIS_KUBERNETES_BENCHMARK_VERSION`: the benchmark version the controls' numbers are
-/// from.
-pub const CIS_KUBERNETES_BENCHMARK_VERSION: &str = "2.0";
-
 /// `CisEvaluation`: how each scored control reads the cluster - from its pods, its RBAC
 /// and service accounts (and network policies), or its namespaces' labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -123,11 +119,6 @@ pub fn cis_scored_control(id: &str) -> Option<CisEvaluation> {
         .iter()
         .find(|(each, _)| *each == id)
         .map(|(_, evaluation)| *evaluation)
-}
-
-/// `isCisPodControl`.
-pub fn is_cis_pod_control(id: &str) -> bool {
-    cis_scored_control(id) == Some(CisEvaluation::Pods)
 }
 
 // ---------------------------------------------------------------------------

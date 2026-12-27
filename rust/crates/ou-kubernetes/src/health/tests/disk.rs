@@ -598,20 +598,6 @@ fn each_is_a_finding_of_its_own_with_why_the_most_urgent_first() -> Result<(), S
 }
 
 #[test]
-fn a_claim_nearly_full_makes_the_cluster_degraded_almost_full_unhealthy() {
-    let health = |used_percent: f64| {
-        let findings = attention_findings(
-            &[claim().used_percent(used_percent).row()],
-            disk_seen(),
-            true,
-        );
-        cluster_health(findings.iter().map(|finding| finding.severity))
-    };
-    assert_eq!(health(85.0), ClusterHealth::Degraded);
-    assert_eq!(health(95.0), ClusterHealth::Unhealthy);
-}
-
-#[test]
 fn a_generic_ephemeral_volumes_claim_is_listed_as_any_other_claim() {
     let findings = attention_findings(
         &[claim()
