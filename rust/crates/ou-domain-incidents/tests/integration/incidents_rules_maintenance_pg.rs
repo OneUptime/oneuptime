@@ -2884,7 +2884,7 @@ async fn recurring_scheduled_maintenance_reminders_and_monitor_pause() -> TestRe
     .await?;
 
     let now = Utc::now();
-    let first_sched = now - Duration::minutes(1);
+    let first_sched = now + Duration::minutes(5);
     let first_start = now + Duration::hours(2);
     let first_end = now + Duration::hours(3);
 
@@ -2925,14 +2925,18 @@ async fn recurring_scheduled_maintenance_reminders_and_monitor_pause() -> TestRe
     .bind(tpl_id)
     .fetch_one(pool)
     .await?;
-    assert!(sched_next.is_some());
+    assert!(
+        sched_next.is_some_and(|at| (at - first_sched).num_seconds() == 0),
+        "a new template waits for its first event, not for {sched_next:?}"
+    );
 
-    // Force due right now (`first_sched`) and run recurring job!
+    // Its first event is due as the recurring job runs.
     sqlx::query(
-        r#"UPDATE "ScheduledMaintenanceTemplate" SET "scheduleNextEventAt" = $2 WHERE "_id" = $1"#,
+        r#"UPDATE "ScheduledMaintenanceTemplate"
+           SET "firstEventScheduledAt" = $2, "scheduleNextEventAt" = $2 WHERE "_id" = $1"#,
     )
     .bind(tpl_id)
-    .bind(first_sched)
+    .bind(now - Duration::minutes(1))
     .execute(pool)
     .await?;
 

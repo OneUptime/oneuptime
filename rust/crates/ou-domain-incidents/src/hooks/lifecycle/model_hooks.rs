@@ -465,10 +465,33 @@ fn written_timezone(written: Option<&Value>) -> Result<Option<String>, DbError> 
     Ok(timezone)
 }
 
+fn recurs(template: &PgRow) -> bool {
+    template.get("isRecurringEvent") == Some(&Value::Bool(true))
+}
+
+/// Refuses a new template that recurs where a time of its first event has passed at `now`
+/// (`ScheduledMaintenanceTemplateService.validateEventTemplate`). Its schedule goes on with the
+/// first event after now: this one would never be created, and nobody would hear of that. A
+/// template that is changed is not asked: it goes on with its schedule.
+fn check_first_event_is_ahead(template: &PgRow, now: DateTime<Utc>) -> Result<(), DbError> {
+    let times = [
+        ("firstEventStartsAt", "Start date"),
+        ("firstEventEndsAt", "End date"),
+        ("firstEventScheduledAt", "Scheduled time"),
+    ];
+    let has_passed = |column: &str| {
+        let at = template.get(column).and_then(moment_of);
+        at.is_some_and(|at| at <= now)
+    };
+    match times.into_iter().find(|(column, _)| has_passed(column)) {
+        Some((_, time)) if recurs(template) => refuse(format!("{time} should be in the future.")),
+        _ => Ok(()),
+    }
+}
+
 /// The schedule of a template that recurs, or why it is none.
 fn template_schedule(data: &PgRow) -> Result<Option<MaintenanceTemplateSchedule>, DbError> {
-    let is_recurring = data.get("isRecurringEvent") == Some(&Value::Bool(true));
-    if !is_recurring {
+    if !recurs(data) {
         return Ok(None);
     }
     let Some(first_starts) = data.get("firstEventStartsAt").and_then(moment_of) else {
@@ -554,11 +577,12 @@ impl ModelHooks for ScheduledMaintenanceTemplateHooks {
             .data
             .insert("timezone".to_string(), json!(timezone));
 
-        let next_at = template_schedule(&create_by.data)?
-            .and_then(|schedule| schedule.next_event_at(Utc::now()));
+        check_first_event_is_ahead(&create_by.data, Utc::now())?;
+        let first_at =
+            template_schedule(&create_by.data)?.map(|schedule| schedule.first_event_scheduled_at);
         create_by.data.insert(
             NEXT_EVENT_AT.to_string(),
-            next_at.map_or(Value::Null, |at| json!(at.to_rfc3339())),
+            first_at.map_or(Value::Null, |at| json!(at.to_rfc3339())),
         );
 
         Ok(OnCreate::new(create_by))
