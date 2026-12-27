@@ -31,6 +31,7 @@
 //! found so, where its type can be.
 
 use ou_data_classifier::custom_data_type_detector::is_custom_data_type_id;
+use ou_db_ch::attribute_keys;
 use ou_sandbox::js::regexp::JsRegExp;
 use ou_telemetry::pipelines::{
     compared_scrub_rule_key, is_sensitive_attribute_key, ScrubRuleKeyMatcher,
@@ -718,8 +719,8 @@ fn metric_drop_filters(data_type_id: &str) -> Option<Vec<MetricFilter>> {
 }
 
 /// `metricRuleCovers`: it redacts or removes the finding's key, for its service or every
-/// service, on every row - or only on the rows "Scrub it" would pick. A filter a person wrote
-/// never counts.
+/// service, on every row - or only on the rows "Scrub it" would pick, which are found by that very
+/// key. A filter a person wrote never counts.
 fn metric_rule_covers(
     rule: &CoveringScrubRule,
     target: &ScrubTarget,
@@ -728,7 +729,8 @@ fn metric_rule_covers(
     let Some(key) = target.key.as_deref().filter(|key| !key.is_empty()) else {
         return false;
     };
-    if rule.attribute_key.as_deref() != Some(key) || !is_rule_of_service(rule, finding) {
+    let is_named = |named: &str| attribute_keys(named).iter().any(|hidden| hidden == key);
+    if !rule.attribute_key.as_deref().is_some_and(is_named) || !is_rule_of_service(rule, finding) {
         return false;
     }
     if rule.filters.is_empty() {

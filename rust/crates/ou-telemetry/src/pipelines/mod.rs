@@ -67,6 +67,7 @@ pub(super) use ou_data_classifier::plus_as_space_text::PlusAsSpaceText;
 pub(super) use ou_data_classifier::text_readings::{merge_ranges, ReadingNeeds, TextReadings};
 pub(super) use ou_data_classifier::text_scanner::{find_sensitive_values_with, TextScanOptions};
 pub(super) use ou_data_classifier::{classify_field, FieldValue, Scanner};
+use ou_db_ch::{attribute_keys, resource_attribute_key};
 pub(super) use ou_model_hooks::linear_pattern::{linear_regexp, JsRegExp};
 use ou_runtime::faults::caught;
 use ou_security::log_parsers::matches_security_log_prefilter;
@@ -474,23 +475,27 @@ pub trait RowFieldLookup {
     fn get_field(&self, field: &str) -> String;
 }
 
-pub(super) fn lookup_attr_with_resource_fallback(
-    attrs: &BTreeMap<String, String>,
+/// The attribute that a person names `key`, as `attributes` holds it: the record's own, or where it
+/// has none, its resource's.
+fn attribute_named<'a>(
+    attributes: &'a BTreeMap<String, String>,
     key: &str,
-) -> String {
-    if let Some(v) = attrs.get(key) {
-        return v.clone();
-    }
-    if let Some(v) = attrs.get(&format!("resource.{key}")) {
-        return v.clone();
-    }
-    String::new()
+) -> Option<(&'a String, &'a String)> {
+    let of_resource = || attributes.get_key_value(&resource_attribute_key(key)?);
+    attributes.get_key_value(key).or_else(of_resource)
+}
+
+/// The text of the attribute that a person names `key` ([`attribute_named`]); empty where there is
+/// none.
+fn text_of_attribute(attributes: &BTreeMap<String, String>, key: &str) -> String {
+    let named = attribute_named(attributes, key);
+    named.map_or_else(String::new, |(_, text)| text.clone())
 }
 
 impl RowFieldLookup for LogItemV3 {
     fn get_field(&self, field: &str) -> String {
         if let Some(attr_key) = field.strip_prefix("attributes.") {
-            return lookup_attr_with_resource_fallback(&self.attributes, attr_key);
+            return text_of_attribute(&self.attributes, attr_key);
         }
         let top_level = match field {
             "_id" => Some(self.id.clone()),
@@ -522,7 +527,7 @@ impl RowFieldLookup for LogItemV3 {
         };
         match top_level {
             Some(v) => v,
-            None => lookup_attr_with_resource_fallback(&self.attributes, field),
+            None => text_of_attribute(&self.attributes, field),
         }
     }
 }
@@ -530,7 +535,7 @@ impl RowFieldLookup for LogItemV3 {
 impl RowFieldLookup for SpanItemV3 {
     fn get_field(&self, field: &str) -> String {
         if let Some(attr_key) = field.strip_prefix("attributes.") {
-            return lookup_attr_with_resource_fallback(&self.attributes, attr_key);
+            return text_of_attribute(&self.attributes, attr_key);
         }
         let top_level = match field {
             "_id" => Some(self.id.clone()),
@@ -586,7 +591,7 @@ impl RowFieldLookup for SpanItemV3 {
         };
         match top_level {
             Some(v) => v,
-            None => lookup_attr_with_resource_fallback(&self.attributes, field),
+            None => text_of_attribute(&self.attributes, field),
         }
     }
 }

@@ -185,7 +185,7 @@ Reinicie o collector. Cada serviço cujos traces passam por ele passa então a e
 
 ## O que acontece com as métricas quando chegam
 
-**Métricas → Configurações → Regras de pipeline** altera as métricas quando chegam, antes de serem armazenadas. As regras são executadas na ordem da lista, que você muda arrastando; uma regra para um serviço é executada antes das regras para todos os serviços.
+**Métricas → Configurações → Regras de pipeline** altera as métricas quando chegam, antes de serem armazenadas. As regras são executadas na ordem da lista, que você muda arrastando; uma regra para um serviço é executada antes das regras para todos os serviços. Indique um atributo tal como é enviado, mesmo um que o recurso envia, como `deployment.environment`. Com `resource.` à frente, como em `resource.deployment.environment`, refere-se apenas ao do recurso.
 
 | Tipo de regra | O que faz |
 | --- | --- |

@@ -185,7 +185,7 @@ Genstart collectoren. Hver tjeneste, hvis traces går gennem den, sender derefte
 
 ## Hvad der sker med metrikker, når de ankommer
 
-**Metrikker → Indstillinger → Pipelineregler** ændrer metrikker, når de ankommer, før de gemmes. Reglerne kører i listens rækkefølge, som du ændrer ved at trække; en regel for én tjeneste kører før reglerne for alle tjenester.
+**Metrikker → Indstillinger → Pipelineregler** ændrer metrikker, når de ankommer, før de gemmes. Reglerne kører i listens rækkefølge, som du ændrer ved at trække; en regel for én tjeneste kører før reglerne for alle tjenester. Angiv en attribut, som den sendes, også en, som ressourcen sender, såsom `deployment.environment`. Med `resource.` foran, som i `resource.deployment.environment`, menes kun ressourcens.
 
 | Regeltype | Hvad den gør |
 | --- | --- |

@@ -185,7 +185,7 @@ Redémarrez le collecteur. Chaque service dont les traces le traversent envoie a
 
 ## Ce qui arrive aux métriques à leur arrivée
 
-**Métriques → Paramètres → Règles de pipeline** modifie les métriques à leur arrivée, avant leur stockage. Les règles s'exécutent dans l'ordre de la liste, que vous changez en les faisant glisser ; une règle propre à un service passe avant les règles valables pour tous les services.
+**Métriques → Paramètres → Règles de pipeline** modifie les métriques à leur arrivée, avant leur stockage. Les règles s'exécutent dans l'ordre de la liste, que vous changez en les faisant glisser ; une règle propre à un service passe avant les règles valables pour tous les services. Nommez un attribut tel qu'il est envoyé, y compris un attribut qu'envoie la ressource, comme `deployment.environment`. Précédé de `resource.`, comme dans `resource.deployment.environment`, il désigne seulement celui de la ressource.
 
 | Type de règle | Ce qu'il fait |
 | --- | --- |

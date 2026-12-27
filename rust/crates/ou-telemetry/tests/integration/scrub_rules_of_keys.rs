@@ -311,8 +311,8 @@ async fn a_named_attributes_rule_hides_numbers_and_switches_and_keeps_the_shape_
         flag("open", true),
     ]);
     for action in [ScrubActionType::Redact, ScrubActionType::Hash] {
-        let keys = ["patient", "resource.patient"];
-        let rule = rule(ScrubPatternType::NamedKeys, action, &keys);
+        // What the resource sent is named as it was sent.
+        let rule = rule(ScrubPatternType::NamedKeys, action, &["patient"]);
         assert_left(&rule, &attributes, |project| {
             let hidden = |value: &str| match action {
                 ScrubActionType::Hash => scrub_hash_token("test-secret", project, value),
@@ -337,6 +337,97 @@ async fn a_named_attributes_rule_hides_numbers_and_switches_and_keeps_the_shape_
             ]
         })
         .await?;
+    }
+    Ok(())
+}
+
+/// An attribute that a rule names is hidden where the resource sent it, by its key or the dotted
+/// start of it, in a log, a span and the exceptions made of both. With `resource.` in front the
+/// resource's is meant alone.
+#[tokio::test]
+async fn a_rule_that_names_an_attribute_hides_the_one_the_resource_sent() -> TestResult {
+    let named = "deployment.environment";
+    let of_resource = format!("resource.{named}");
+    let resource = json!({ "attributes": [text(named, "prod-eu"), text("region", "prod-eu")] });
+    let sent = json!([
+        text("exception.type", "Refused"),
+        text("exception.message", "no card")
+    ]);
+    let own = json!([text(named, "prod-us"), sent[0], sent[1]]);
+    let bodies = [
+        (
+            "/otlp/v1/logs",
+            json!({ "resourceLogs": [{ "resource": resource, "scopeLogs": [{ "logRecords": [{
+                "timeUnixNano": "1798034576000000000", "severityNumber": 17,
+                "body": { "stringValue": "refused" }, "attributes": own
+            }] }] }] }),
+        ),
+        (
+            "/otlp/v1/traces",
+            json!({ "resourceSpans": [{ "resource": resource, "scopeSpans": [{ "spans": [{
+                "traceId": "aa".repeat(16), "spanId": "11".repeat(8), "name": "POST /pay",
+                "startTimeUnixNano": "1798034576000000000",
+                "endTimeUnixNano": "1798034577000000000",
+                "attributes": [text(named, "prod-us")],
+                "events": [{
+                    "timeUnixNano": "1798034576200000000", "name": "exception", "attributes": sent
+                }]
+            }] }] }] }),
+        ),
+    ];
+    let h = TestHarness::new()?;
+    let hidden = SCRUB_REDACTED_TEXT;
+    let named_rule = |key: &str| rule(ScrubPatternType::NamedKeys, ScrubActionType::Redact, &[key]);
+    let pattern = |key: &str| custom_rule("prod", &[key]);
+    let part = "[REDACTED]-eu";
+    for (project, rule, own_left, left) in [
+        ("exactly", named_rule(named), hidden, hidden),
+        ("by-its-start", named_rule("Deployment"), hidden, hidden),
+        (
+            "of-the-resource",
+            named_rule(&of_resource),
+            "prod-us",
+            hidden,
+        ),
+        ("another", named_rule("environment"), "prod-us", "prod-eu"),
+        ("only-in", pattern(named), "[REDACTED]-us", part),
+        (
+            "only-in-the-resource",
+            pattern(&of_resource),
+            "prod-us",
+            part,
+        ),
+    ] {
+        pin(&h, project, TelemetryIngestionKeyType::Server, "shop");
+        h.scrub_store.set_log_rules(project, vec![rule.clone()]);
+        h.scrub_store.set_trace_rules(project, vec![rule]);
+        for (path, body) in &bodies {
+            post(
+                &h,
+                project,
+                path,
+                "application/json",
+                serde_json::to_vec(body)?,
+            )
+            .await?;
+        }
+        let stored = rows(&h, project).await?;
+        for table in ["LogItemV3", "SpanItemV3"] {
+            let row = stored.iter().find(|(of, _)| of == table);
+            let (_, row) = row.ok_or(format!("{project}: no row of {table}"))?;
+            let attributes = &row["attributes"];
+            assert_eq!(attributes[named], own_left, "{project}, {table}");
+            assert_eq!(attributes[&of_resource], left, "{project}, {table}");
+            assert_eq!(
+                attributes["resource.region"], "prod-eu",
+                "{project}, {table}"
+            );
+        }
+        let of = |(table, row): &(String, Value)| {
+            (table == "ExceptionItemV3").then(|| row["environment"].clone())
+        };
+        let environments: Vec<Value> = stored.iter().filter_map(of).collect();
+        assert_eq!(environments, [json!(left), json!(left)], "{project}");
     }
     Ok(())
 }
@@ -457,7 +548,7 @@ async fn a_rule_that_reads_values_keeps_decimals_and_switches() -> TestResult {
             ],
         ),
         (
-            custom_rule(r"\d{4}", &["sample", "resource.sample"]),
+            custom_rule(r"\d{4}", &["sample"]),
             json!([
                 decimal("sample.ratio", 0.1234),
                 whole("customer.number", "1234")

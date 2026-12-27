@@ -20,13 +20,17 @@ import LogScrubPatternType from "../Log/LogScrubPatternType";
  * Sensitive Attribute Keys rule matches, and with their numbered parts
  * folded as Data Security names a place (gen_ai.prompt[].content is
  * gen_ai.prompt.0.content, gen_ai.prompt.1.content ...), so the key of a
- * finding's location names the attribute it was found in. Only an
- * attribute map's own keys are read, never a key inside a value: a list's,
- * a map's or a JSON text's whole value is hidden under a key that matches.
+ * finding's location names the attribute it was found in. An attribute that
+ * the resource sends is stored with resource. in front, and named without
+ * it: host.name names the record's own and its resource's, and
+ * resource.host.name the resource's alone. Only an attribute map's own keys
+ * are read, never a key inside a value: a list's, a map's or a JSON text's
+ * whole value is hidden under a key that matches.
  *
- * Pure, and the same in ingest (Server/Utils/Telemetry/LogScrubEngine,
- * TraceScrubEngine), Data Security's coverage and proof, the readers
- * lookup and the rule form.
+ * What a rule's keys name is decided in ingest, Data Security's coverage
+ * and the readers lookup by one matcher
+ * (rust/crates/ou-telemetry/src/pipelines/scrub_rules.rs); the form reads
+ * and compares the keys here.
  */
 
 export const SCRUB_RULE_NAMED_KEYS_PATTERN_TYPE: string =
@@ -190,71 +194,6 @@ export function checkScrubRuleKeys(data: {
   }
 
   return null;
-}
-
-/*
- * Whether one of a rule's keys names an attribute: the attribute's key,
- * folded and in lower case, is the rule's key, or starts with it and a dot
- * or a folded number (user names user.email and user[].email).
- */
-export function doesScrubRuleKeyName(
-  ruleKey: string,
-  attributeKey: string,
-): boolean {
-  const named: string = toComparedScrubRuleKey(ruleKey);
-  const key: string = toComparedScrubRuleKey(attributeKey);
-
-  if (!named || !key) {
-    return false;
-  }
-
-  return (
-    key === named || key.startsWith(named + ".") || key.startsWith(named + "[")
-  );
-}
-
-/*
- * A rule's keys, compiled once for every attribute a record holds: the
- * exact keys in a set, the rest read as prefixes.
- */
-export class ScrubRuleKeyMatcher {
-  private readonly keys: ReadonlyArray<string>;
-  private readonly exact: Set<string>;
-
-  public constructor(keys: ReadonlyArray<string>) {
-    this.keys = keys
-      .map((key: string): string => {
-        return toComparedScrubRuleKey(key);
-      })
-      .filter((key: string): boolean => {
-        return key.length > 0;
-      });
-    this.exact = new Set<string>(this.keys);
-  }
-
-  public get isEmpty(): boolean {
-    return this.keys.length === 0;
-  }
-
-  public matches(attributeKey: string): boolean {
-    if (this.keys.length === 0 || typeof attributeKey !== "string") {
-      return false;
-    }
-
-    const key: string = toComparedScrubRuleKey(attributeKey);
-
-    if (this.exact.has(key)) {
-      return true;
-    }
-
-    for (const named of this.keys) {
-      if (key.startsWith(named + ".") || key.startsWith(named + "[")) {
-        return true;
-      }
-    }
-
-    return false;
-  }
 }
 
 // Whether a rule's pattern type reads keys rather than values: Sensitive Attribute Keys or Named Attributes.

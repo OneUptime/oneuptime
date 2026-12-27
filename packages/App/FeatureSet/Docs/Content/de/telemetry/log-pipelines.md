@@ -32,6 +32,7 @@ flowchart TB
 - **Auch Prozessoren laufen der Reihe nach**, und jeder sieht, was der vorige erzeugt hat; ein Parser muss also vor einem Prozessor stehen, der die von ihm extrahierten Felder liest. Auch der Filter einer späteren Pipeline sieht, was frühere Pipelines geändert haben.
 - **Die Verarbeitung geschieht bei der Aufnahme.** Eine Änderung an einer Pipeline wirkt auf Protokolle, die danach eintreffen, innerhalb weniger Sekunden; bereits gespeicherte Protokolle werden nicht erneut verarbeitet.
 - **Ein Prozessor verwirft oder leert nie ein Protokoll.** Eine Zeile, die ein Parser nicht lesen kann, läuft unverändert durch. Um Protokolle zu verwerfen, verwenden Sie **Protokolle → Einstellungen → Drop-Filter**.
+- **Nennen Sie ein Attribut so, wie es gesendet wird**, auch eines, das die Ressource sendet, etwa `deployment.environment`. Mit `resource.` davor, wie in `resource.deployment.environment`, ist nur das der Ressource gemeint.
 - **Nur aktivierte Pipelines und Prozessoren laufen.** Schalten Sie einen auf seiner Seite aus, um ihn zu pausieren, ohne seine Einrichtung zu verlieren.
 
 ## Prozessortypen

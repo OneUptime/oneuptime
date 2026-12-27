@@ -267,11 +267,12 @@ impl MetricPipelineRuleService {
                     entered(rule.rename_from_key.as_deref()),
                     entered(rule.rename_to_key.as_deref()),
                 ) {
-                    // Written under the new key, then the old one let go: a rule
-                    // that renames a key to itself removes it, as Node's does.
-                    if let Some(val) = row.attributes.get(from).cloned() {
-                        row.attributes.insert(to.to_string(), val);
-                        row.attributes.remove(from);
+                    let named = attribute_named(&row.attributes, from);
+                    let held = named.map(|(held, _)| held.clone());
+                    // One that is renamed to its own key stays.
+                    let held = held.filter(|held| held != to);
+                    if let Some(value) = held.and_then(|held| row.attributes.remove(&held)) {
+                        row.attributes.insert(to.to_string(), value);
                         *dirty_keys = true;
                     }
                 }
@@ -286,21 +287,21 @@ impl MetricPipelineRuleService {
                 Some(row)
             }
             MetricPipelineRuleType::RemoveAttribute => {
-                if let Some(key) = entered(rule.add_attribute_key.as_deref()) {
-                    if row.attributes.remove(key).is_some() {
-                        *dirty_keys = true;
-                    }
+                let named = entered(rule.add_attribute_key.as_deref());
+                for key in named.into_iter().flat_map(attribute_keys) {
+                    *dirty_keys |= row.attributes.remove(&key).is_some();
                 }
                 Some(row)
             }
             MetricPipelineRuleType::RedactAttribute => {
-                if let Some(key) = entered(rule.add_attribute_key.as_deref()) {
-                    if let Some(slot) = row.attributes.get_mut(key) {
-                        *slot = rule
-                            .redact_replacement
-                            .clone()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| SCRUB_REDACTED_TEXT.to_string());
+                let replacement = rule.redact_replacement.as_deref();
+                let replacement = replacement
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or(SCRUB_REDACTED_TEXT);
+                let named = entered(rule.add_attribute_key.as_deref());
+                for key in named.into_iter().flat_map(attribute_keys) {
+                    if let Some(value) = row.attributes.get_mut(&key) {
+                        *value = replacement.to_string();
                     }
                 }
                 Some(row)
@@ -335,15 +336,10 @@ impl MetricPipelineRuleService {
         let (val, key) = match filter.check_on {
             MetricFilterCheckOn::MetricName => (row.name.as_str(), None),
             MetricFilterCheckOn::Attribute => {
-                let Some(key) = filter
-                    .attribute_key
-                    .as_deref()
-                    .map(trim_js)
-                    .filter(|s| !s.is_empty())
-                else {
+                let Some(key) = entered(filter.attribute_key.as_deref()) else {
                     return false;
                 };
-                let value = row.attributes.get(key);
+                let value = attribute_named(&row.attributes, key).map(|(_, value)| value);
                 match filter.condition_type {
                     Condition::IsPresent => return value.is_some(),
                     Condition::IsNotPresent => return value.is_none(),

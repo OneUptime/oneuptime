@@ -32,6 +32,7 @@ flowchart TB
 - **Ook processors draaien op volgorde**, en elke processor ziet wat de vorige heeft gemaakt; een parser moet dus vóór een processor staan die de velden leest die de parser eruit haalt. Ook het filter van een latere pipeline ziet wat eerdere pipelines hebben veranderd.
 - **De verwerking gebeurt bij de opname.** Een wijziging aan een pipeline geldt voor logboeken die daarna binnenkomen, binnen enkele seconden; al opgeslagen logboeken worden niet opnieuw verwerkt.
 - **Een processor gooit nooit een logboek weg en maakt het nooit leeg.** Een regel die een parser niet kan lezen, gaat ongewijzigd door. Gebruik **Logboeken → Instellingen → Drop-filters** om logboeken weg te gooien.
+- **Noem een attribuut zoals het wordt verzonden**, ook een attribuut dat de resource verzendt, zoals `deployment.environment`. Met `resource.` ervoor, zoals in `resource.deployment.environment`, wordt alleen dat van de resource bedoeld.
 - **Alleen ingeschakelde pipelines en processors draaien.** Schakel er een uit op zijn pagina om hem te pauzeren zonder zijn instellingen te verliezen.
 
 ## Processortypen
