@@ -43,6 +43,7 @@ mod probe_and_monitor_ingest;
 mod probe_api_on_postgres;
 mod probe_data_observability_work;
 mod probe_heartbeat_live;
+mod probe_next_work_due;
 mod probe_scheduling_over_http;
 mod probe_syslog_filed_and_read;
 mod probe_telemetry_switched_off;

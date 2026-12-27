@@ -16,8 +16,9 @@ use crate::probe_syslog_budgets::HeldBatch;
 use crate::probe_work::{
     is_canonical_uuid, parse_uuid_list, DevicePollCapabilities, DiagnosticCapabilities,
     PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT, GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE,
-    MAX_EXCLUDED_SCAN_IDS, MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
-    PACKET_CAPTURE_PROBE_CONCURRENCY,
+    HOSTS, MAX_EXCLUDED_SCAN_IDS, MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM,
+    MAX_RUNNING_PACKET_CAPTURE_IDS, OPENSTACK_CLOUDS, PACKET_CAPTURE_PROBE_CONCURRENCY,
+    STORAGE_ARRAYS, VCENTERS, XCP_NG,
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::secondary_decoders::build_network_flow_rows;
@@ -1281,16 +1282,19 @@ pub fn router(state: ProbeIngestState) -> Router {
             )),
         )
         // 11-15. All 5 collection routers: host, vmware, xcp-ng, storage-array, openstack
-        .route("/probe/host/work", post(host_work))
+        .route("/probe/host/work", collection_work(&HOSTS))
         .route("/probe/host/collection", post(host_collection_ingest))
         .route("/probe/host/test", post(host_collection_test))
-        .route("/probe/vmware/work", post(vmware_work))
+        .route("/probe/vmware/work", collection_work(&VCENTERS))
         .route("/probe/vmware/collection", post(vmware_collection_ingest))
         .route("/probe/vmware/test", post(vmware_collection_test))
-        .route("/probe/xcp-ng/work", post(xcp_ng_work))
+        .route("/probe/xcp-ng/work", collection_work(&XCP_NG))
         .route("/probe/xcp-ng/collection", post(xcpng_collection_ingest))
         .route("/probe/xcp-ng/test", post(xcpng_collection_test))
-        .route("/probe/storage-array/work", post(storage_array_work))
+        .route(
+            "/probe/storage-array/work",
+            collection_work(&STORAGE_ARRAYS),
+        )
         .route(
             "/probe/storage-array/collection",
             post(storage_array_collection_ingest),
@@ -1299,7 +1303,7 @@ pub fn router(state: ProbeIngestState) -> Router {
             "/probe/storage-array/test",
             post(storage_array_collection_test),
         )
-        .route("/probe/openstack/work", post(openstack_work))
+        .route("/probe/openstack/work", collection_work(&OPENSTACK_CLOUDS))
         .route(
             "/probe/openstack/collection",
             post(openstack_collection_ingest),

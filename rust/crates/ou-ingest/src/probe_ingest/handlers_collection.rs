@@ -1,5 +1,9 @@
 use super::*;
-use crate::probe_work::{replica_id, TrapReceiverReport, INVALID_TRAP_RECEIVER_REPORT_MESSAGE};
+use crate::probe_work::{
+    replica_id, CollectionKind, TrapReceiverReport, INVALID_TRAP_RECEIVER_REPORT_MESSAGE,
+};
+use axum::routing::MethodRouter;
+use ou_domain_core::infra_hooks::openstack_checks::CheckKind;
 use ou_runtime::turns::Turns;
 
 pub(super) async fn packet_capture_capability(
@@ -764,52 +768,25 @@ pub(super) async fn write_scrub_value_counts(state: &ProbeIngestState, sidecars:
     }
 }
 
-pub(super) async fn host_work(
-    State(state): State<ProbeIngestState>,
-    ClientPeer(peer): ClientPeer,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
-    let empty = json!({ "collections": [], "tests": [] });
-    let _slot = scheduling_slot(
-        &state,
-        ProbeSchedulingLane::Work,
-        &probe.id,
-        &data,
-        "RetryAllWorkWhenBusy",
-        empty.clone(),
+/// The most ids that are read of what a probe says it is running.
+const MAX_RUNNING_IDS: usize = 200;
+
+/// Answers a probe that asks what it has to collect of a kind, and which connections of that kind
+/// somebody waits for it to test.
+pub(super) fn collection_work(kind: &'static CollectionKind) -> MethodRouter<ProbeIngestState> {
+    post(
+        move |State(state): State<ProbeIngestState>,
+              ClientPeer(peer): ClientPeer,
+              headers: HeaderMap,
+              body: Bytes| hand_out_collections(kind, state, headers, peer, body),
     )
-    .await?;
-    let Some(work) = &state.work_store else {
-        return Ok((StatusCode::OK, Json(empty)).into_response());
-    };
-    let running = parse_uuid_list(data.get("runningHostIds"), 200);
-    let poll_started_at = Utc::now();
-    let (collections, tests) = work
-        .claim_host_work(&probe.id, &running, poll_started_at)
-        .await
-        .map_err(|err| work_store_failure(&err))?;
-    record_pending_work_hint(
-        &state,
-        &probe.id,
-        pending_work_feature::HOST_COLLECTION,
-        !collections.is_empty() || !tests.is_empty(),
-        poll_started_at,
-        None,
-    )
-    .await;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "collections": collections, "tests": tests })),
-    )
-        .into_response())
 }
 
-pub(super) async fn vmware_work(
-    State(state): State<ProbeIngestState>,
-    ClientPeer(peer): ClientPeer,
+async fn hand_out_collections(
+    kind: &'static CollectionKind,
+    state: ProbeIngestState,
     headers: HeaderMap,
+    peer: Option<IpAddr>,
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
@@ -823,155 +800,40 @@ pub(super) async fn vmware_work(
         empty.clone(),
     )
     .await?;
-    let Some(work) = &state.work_store else {
+    let (Some(work), Ok(probe_id)) = (&state.work_store, Uuid::parse_str(&probe.id)) else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
-    let running = parse_uuid_list(data.get("runningVMwareVCenterIds"), 100);
-    let poll_started_at = Utc::now();
-    let (collections, tests) = work
-        .claim_vmware_work(&probe.id, &running, poll_started_at)
-        .await
-        .map_err(|err| work_store_failure(&err))?;
-    record_pending_work_hint(
-        &state,
-        &probe.id,
-        pending_work_feature::VMWARE,
-        !collections.is_empty() || !tests.is_empty(),
-        poll_started_at,
-        None,
-    )
-    .await;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "collections": collections, "tests": tests })),
-    )
-        .into_response())
-}
-
-pub(super) async fn xcp_ng_work(
-    State(state): State<ProbeIngestState>,
-    ClientPeer(peer): ClientPeer,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
-    let empty = json!({ "collections": [], "tests": [] });
-    let _slot = scheduling_slot(
-        &state,
-        ProbeSchedulingLane::Work,
-        &probe.id,
-        &data,
-        "RetryAllWorkWhenBusy",
-        empty.clone(),
-    )
-    .await?;
-    let Some(work) = &state.work_store else {
-        return Ok((StatusCode::OK, Json(empty)).into_response());
-    };
-    let running = parse_uuid_list(data.get("runningXcpNgConnectionIds"), 100);
-    let poll_started_at = Utc::now();
-    let (collections, tests) = if state.ingestion_switch.is_disabled() {
-        let tests = work
-            .claim_xcp_ng_tests_only(&probe.id, poll_started_at)
-            .await
-            .map_err(|err| work_store_failure(&err))?;
-        (Vec::new(), tests)
-    } else {
-        work.claim_xcp_ng_work(&probe.id, &running, poll_started_at)
+    let running = parse_uuid_list(data.get(kind.running_ids), MAX_RUNNING_IDS);
+    let asked_at = Utc::now();
+    // While telemetry is switched off nothing of a collection would be kept, so none is due.
+    let collects = !state.ingestion_switch.is_disabled();
+    let collections = if collects {
+        work.claim_collections(kind, probe_id, &running, asked_at)
             .await
             .map_err(|err| work_store_failure(&err))?
+    } else {
+        Vec::new()
     };
-    record_pending_work_hint(
-        &state,
-        &probe.id,
-        pending_work_feature::XCP_NG,
-        !collections.is_empty() || !tests.is_empty(),
-        poll_started_at,
-        None,
-    )
-    .await;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "collections": collections, "tests": tests })),
-    )
-        .into_response())
-}
-
-pub(super) async fn storage_array_work(
-    State(state): State<ProbeIngestState>,
-    ClientPeer(peer): ClientPeer,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
-    let empty = json!({ "collections": [], "tests": [] });
-    let _slot = scheduling_slot(
-        &state,
-        ProbeSchedulingLane::Work,
-        &probe.id,
-        &data,
-        "RetryAllWorkWhenBusy",
-        empty.clone(),
-    )
-    .await?;
-    let Some(work) = &state.work_store else {
-        return Ok((StatusCode::OK, Json(empty)).into_response());
-    };
-    let running = parse_uuid_list(data.get("runningStorageArrayConnectionIds"), 100);
-    let poll_started_at = Utc::now();
-    let (collections, tests) = work
-        .claim_storage_array_work(&probe.id, &running, poll_started_at)
+    let tests = work
+        .claim_connection_tests(kind, probe_id)
         .await
         .map_err(|err| work_store_failure(&err))?;
-    record_pending_work_hint(
-        &state,
-        &probe.id,
-        pending_work_feature::STORAGE_ARRAY,
-        !collections.is_empty() || !tests.is_empty(),
-        poll_started_at,
-        None,
-    )
-    .await;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "collections": collections, "tests": tests })),
-    )
-        .into_response())
-}
-
-pub(super) async fn openstack_work(
-    State(state): State<ProbeIngestState>,
-    ClientPeer(peer): ClientPeer,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
-    let empty = json!({ "collections": [], "tests": [] });
-    let _slot = scheduling_slot(
-        &state,
-        ProbeSchedulingLane::Work,
-        &probe.id,
-        &data,
-        "RetryAllWorkWhenBusy",
-        empty.clone(),
-    )
-    .await?;
-    let Some(work) = &state.work_store else {
-        return Ok((StatusCode::OK, Json(empty)).into_response());
+    let next_due_at = async {
+        if collects {
+            work.next_collection_at(kind, probe_id, &running, asked_at)
+                .await
+        } else {
+            Ok(None)
+        }
     };
-    let running = parse_uuid_list(data.get("runningOpenStackCloudIds"), 100);
-    let poll_started_at = Utc::now();
-    let (collections, tests) = work
-        .claim_openstack_work(&probe.id, &running, poll_started_at)
-        .await
-        .map_err(|err| work_store_failure(&err))?;
-    record_pending_work_hint(
+    let has_work = !collections.is_empty() || !tests.is_empty();
+    tell_what_was_found(
         &state,
         &probe.id,
-        pending_work_feature::OPENSTACK_WORK,
-        !collections.is_empty() || !tests.is_empty(),
-        poll_started_at,
-        None,
+        kind.feature,
+        has_work,
+        asked_at,
+        next_due_at,
     )
     .await;
     Ok((
@@ -1119,23 +981,45 @@ pub(super) async fn openstack_checks_work(
         empty.clone(),
     )
     .await?;
-    let Some(work) = &state.work_store else {
+    let (Some(work), Ok(probe_id)) = (&state.work_store, Uuid::parse_str(&probe.id)) else {
         return Ok((StatusCode::OK, Json(empty)).into_response());
     };
-    let running_api = parse_uuid_list(data.get("runningApiCheckIds"), 100);
-    let running_lc = parse_uuid_list(data.get("runningLifecycleCheckIds"), 100);
-    let poll_started_at = Utc::now();
-    let (api_checks, lifecycle_checks) = work
-        .claim_openstack_checks_work(&probe.id, &running_api, &running_lc, poll_started_at)
-        .await
-        .map_err(|err| work_store_failure(&err))?;
-    record_pending_work_hint(
+    let running_api = parse_uuid_list(data.get("runningApiCheckIds"), MAX_RUNNING_IDS);
+    let running_lifecycle = parse_uuid_list(data.get("runningLifecycleCheckIds"), MAX_RUNNING_IDS);
+    let asked_at = Utc::now();
+    let (mut api_checks, mut lifecycle_checks) = (Vec::new(), Vec::new());
+    // While telemetry is switched off nothing that a check reads would be kept, so none is due.
+    let checks = !state.ingestion_switch.is_disabled();
+    if checks {
+        api_checks = work
+            .claim_openstack_checks(CheckKind::Api, probe_id, &running_api, asked_at)
+            .await
+            .map_err(|err| work_store_failure(&err))?;
+        lifecycle_checks = work
+            .claim_openstack_checks(CheckKind::Lifecycle, probe_id, &running_lifecycle, asked_at)
+            .await
+            .map_err(|err| work_store_failure(&err))?;
+    }
+    let next_due_at = async {
+        if !checks {
+            return Ok(None);
+        }
+        let api = work
+            .next_openstack_check_at(CheckKind::Api, probe_id, &running_api, asked_at)
+            .await?;
+        let lifecycle = work
+            .next_openstack_check_at(CheckKind::Lifecycle, probe_id, &running_lifecycle, asked_at)
+            .await?;
+        Ok::<_, sqlx::Error>(api.into_iter().chain(lifecycle).min())
+    };
+    let has_work = !api_checks.is_empty() || !lifecycle_checks.is_empty();
+    tell_what_was_found(
         &state,
         &probe.id,
         pending_work_feature::OPENSTACK_CHECKS,
-        !api_checks.is_empty() || !lifecycle_checks.is_empty(),
-        poll_started_at,
-        None,
+        has_work,
+        asked_at,
+        next_due_at,
     )
     .await;
     Ok((
@@ -1205,21 +1089,13 @@ pub(super) async fn data_security_work(
         .claim_data_security_work(&probe.id, poll_started_at, reads_search_clusters)
         .await
         .map_err(|err| work_store_failure(&err))?;
-    let next_due_at = if stores.is_empty() {
-        work.next_data_security_due_at(&probe.id, poll_started_at, reads_search_clusters)
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-    record_pending_work_hint(
+    tell_what_was_found(
         &state,
         &probe.id,
         pending_work_feature::DATA_SECURITY,
         !stores.is_empty(),
         poll_started_at,
-        next_due_at,
+        work.next_data_security_due_at(&probe.id, poll_started_at, reads_search_clusters),
     )
     .await;
     Ok((StatusCode::OK, Json(json!({ "stores": stores }))).into_response())
