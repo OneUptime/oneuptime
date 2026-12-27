@@ -344,6 +344,16 @@ kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowV
 ```
 
 Helm 값에서 크기를 늘리고 `helm upgrade`를 실행하세요. StorageClass가 볼륨 확장을 허용하면 볼륨이 그 자리에서 커집니다. 직접 운영하는 PostgreSQL은 실행되는 곳에서 디스크를 늘린 다음 `externalPostgres.volumeSize`를 새 크기로 설정하세요.
+
+k3s가 쓰는 `local-path`, `hostPath`, NFS 같은 스토리지는 볼륨을 그 크기로 제한하지 않습니다. 그러면 위의 `df`는 볼륨 아래에 있는 디스크를 보여 주며, 발견 사항이 계산한 것보다 공간이 더 많습니다. Helm 값의 `extraEnv`로 OneUptime에 그 디스크의 크기를 알려 주고 `helm upgrade`를 실행하세요. 디스크를 늘리면 다시 설정하세요:
+
+```yaml title="values.yaml"
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
+```
+
+ClickHouse도 그 디스크에 데이터를 보관한다면 **ClickHouse 디스크** 발견 사항이 디스크 전체를 감시합니다.
 :::
 
 ### PostgreSQL 복제 슬롯

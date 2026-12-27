@@ -440,6 +440,17 @@ volume expansion.
 kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion
 ```
 
+Storage such as `local-path`, which k3s uses, `hostPath` or NFS does not hold a
+volume to its size: the disk under it then has more room than OneUptime counts.
+Tell OneUptime the size of that disk with `extraEnv`, and set it again when you
+grow the disk. The chart then leaves its own size out:
+
+```yaml
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
+```
+
 A replication slot that nothing uses - a standby that was removed, a backup
 or change-data-capture tool that stopped - keeps every WAL segment since it
 was last used. OneUptime Health names one that keeps more than 1 GB, with the

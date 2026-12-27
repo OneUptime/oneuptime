@@ -1498,8 +1498,9 @@ each of them rather than chart-wide. The chart's own test,
 
 `extraEnv` entries are appended after the variables the chart sets itself, so
 Kubernetes — which applies the last entry for a repeated name — uses yours. Of
-`LOG_LEVEL`, `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, `HTTPS_PROXY`, `HTTP_PROXY`
-and `NO_PROXY`, the chart then writes no entry of its own, so the pod has one.
+`LOG_LEVEL`, `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS`, `HTTPS_PROXY`,
+`HTTP_PROXY`, `NO_PROXY` and `POSTGRES_VOLUME_SIZE_BYTES`, the chart then writes
+no entry of its own, so the pod has one.
 A `LOG_LEVEL` there, the way to give one service its own level before
 `<service>.logLevel`, still wins over `logLevel` and the service's own; the
 notes and **OneUptime Health** name the pods where it does, and moving the level

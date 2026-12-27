@@ -344,6 +344,16 @@ kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowV
 ```
 
 Aumenta el tamaño en tus valores de Helm y ejecuta `helm upgrade`: el volumen se amplía in situ cuando su StorageClass permite ampliar volúmenes. Amplía el disco de tu propio PostgreSQL allí donde se ejecuta, y luego define `externalPostgres.volumeSize` con su nuevo tamaño.
+
+Un almacenamiento como `local-path`, que usa k3s, `hostPath` o NFS no limita un volumen a su tamaño: el `df` de arriba muestra entonces el disco que hay debajo, con más espacio del que cuenta el hallazgo. Indica a OneUptime el tamaño de ese disco con `extraEnv` en tus valores de Helm, ejecuta `helm upgrade` y vuelve a definirlo cuando amplíes el disco:
+
+```yaml title="values.yaml"
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
+```
+
+Cuando ClickHouse también guarda sus datos en ese disco, el hallazgo **Disco de ClickHouse** vigila el disco entero.
 :::
 
 ### Slot de replicación de PostgreSQL

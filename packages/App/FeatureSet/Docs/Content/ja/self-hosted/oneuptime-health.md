@@ -344,6 +344,16 @@ kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowV
 ```
 
 Helm の values でサイズを引き上げて `helm upgrade` を実行します: StorageClass がボリュームの拡張を許可していれば、ボリュームはその場で拡張されます。独自の PostgreSQL のディスクは、それが動いている場所で拡張してから、`externalPostgres.volumeSize` を新しいサイズに設定します。
+
+k3s が使う `local-path` や、`hostPath`、NFS などのストレージは、ボリュームをそのサイズに制限しません。その場合、上の `df` はその下にあるディスクを示し、検出結果の計算よりも多くの空きがあります。Helm の values の `extraEnv` でそのディスクのサイズを OneUptime に伝えて `helm upgrade` を実行し、ディスクを拡張したらもう一度設定してください:
+
+```yaml title="values.yaml"
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
+```
+
+ClickHouse もそのディスクにデータを保持している場合は、**ClickHouseディスク** の検出結果がディスク全体を見ています。
 :::
 
 ### PostgreSQL のレプリケーションスロット

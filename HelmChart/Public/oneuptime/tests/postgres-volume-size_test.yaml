@@ -15,13 +15,13 @@
 # Neither is set where the size is not known: OneUptime Health then says
 # nothing of PostgreSQL's disk.
 suite: the size of PostgreSQL's volume, told to the app
-templates:
-  - templates/app.yaml
 release:
   name: ou
   namespace: oneuptime
 tests:
   - it: tells the app the chart's own PostgreSQL volume, 25Gi by default, and the value that sets it
+    templates:
+      - templates/app.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -38,6 +38,8 @@ tests:
             value: postgresql.primary.persistence.size
 
   - it: tells the size the values ask for on a new install
+    templates:
+      - templates/app.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -51,6 +53,8 @@ tests:
             value: "107374182400"
 
   - it: tells CloudNativePG's volume when OneUptime connects to it
+    templates:
+      - templates/app.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -74,6 +78,8 @@ tests:
             value: postgresOperator.cnpg.persistence.size
 
   - it: tells an external PostgreSQL's disk when externalPostgres.volumeSize is set
+    templates:
+      - templates/app.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -94,6 +100,8 @@ tests:
             value: externalPostgres.volumeSize
 
   - it: tells nothing for an external PostgreSQL whose disk is not set, rather than a guess
+    templates:
+      - templates/app.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -113,6 +121,8 @@ tests:
           any: true
 
   - it: tells the live claim's capacity on an upgrade, when it was grown past the size the StatefulSet was made with
+    templates:
+      - templates/app.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -165,3 +175,137 @@ tests:
           content:
             name: POSTGRES_VOLUME_SIZE_BYTES
             value: "42949672960"
+
+  # Storage such as local-path, hostPath or NFS does not hold a volume to its
+  # size: under a claim of 25Gi can be a disk of 2 TiB, which OneUptime called
+  # full at 25Gi (#18508). extraEnv tells the size of that disk, and the chart
+  # leaves its own out, so the container has one entry.
+  - it: leaves the size to extraEnv where that tells it, in every service
+    templates:
+      - templates/app.yaml
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+      - templates/telemetry-writer.yaml
+      - templates/ingest.yaml
+      - templates/nginx.yaml
+      - templates/home.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+      matchMany: true
+    set: &everyService
+      worker.enabled: true
+      criticalWorker.enabled: true
+      telemetryWriter.enabled: true
+      ingest.enabled: true
+      home.enabled: true
+      extraEnv:
+        - name: POSTGRES_VOLUME_SIZE_BYTES
+          value: 2Ti
+    asserts: &theOperatorsAlone
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_BYTES
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_BYTES
+            value: 2Ti
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_SETTING
+          any: true
+
+  - it: leaves it to extraEnv in the migrate Job
+    templates:
+      - templates/migrate-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set: *everyService
+    asserts: *theOperatorsAlone
+
+  - it: leaves it to extraEnv in the Job that changes the encryption secret
+    templates:
+      - templates/rotate-encryption-secret-job.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      encryptionSecretRotation.runJob: true
+      encryptionSecretRotation.previousSecret.existingSecret.name: oneuptime-encryption-secret-previous
+      extraEnv:
+        - name: POSTGRES_VOLUME_SIZE_BYTES
+          value: 2Ti
+    asserts: *theOperatorsAlone
+
+  - it: leaves it to extraEnv for CloudNativePG's volume
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      extraEnv:
+        - name: POSTGRES_VOLUME_SIZE_BYTES
+          value: 2Ti
+    asserts: *theOperatorsAlone
+
+  - it: leaves it to a service's own extraEnv for that service, and tells the others the claim's
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set: &workerAlone
+      worker.enabled: true
+      worker.extraEnv:
+        - name: POSTGRES_VOLUME_SIZE_BYTES
+          value: 2Ti
+    asserts: *theOperatorsAlone
+
+  - it: tells the app the claim's size while the worker's own extraEnv tells another
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set: *workerAlone
+    asserts: &theClaims
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_BYTES
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_BYTES
+            value: "26843545600"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTGRES_VOLUME_SIZE_SETTING
+            value: postgresql.primary.persistence.size
+
+  - it: tells the claim's size beside extraEnv's other names
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      extraEnv:
+        - name: POSTGRES_VOLUME
+          value: 2Ti
+    asserts: *theClaims

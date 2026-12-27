@@ -344,6 +344,16 @@ kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowV
 ```
 
 اندازه را در مقادیر Helm خود بالا ببرید و `helm upgrade` را اجرا کنید: اگر StorageClass ولوم اجازهٔ بزرگ کردن ولوم را بدهد، ولوم درجا بزرگ‌تر می‌شود. دیسک PostgreSQL خودتان را همان‌جا که اجرا می‌شود بزرگ‌تر کنید، سپس `externalPostgres.volumeSize` را روی اندازهٔ تازه‌اش تنظیم کنید.
+
+فضای ذخیره‌سازی‌ای مثل `local-path` که k3s به کار می‌برد، `hostPath` یا NFS، ولوم را به اندازه‌اش محدود نمی‌کند: در این حالت `df` در بالا دیسک زیر آن را نشان می‌دهد، با جایی بیش از آنچه یافته حساب می‌کند. اندازهٔ آن دیسک را با `extraEnv` در مقادیر Helm خود به OneUptime بگویید، `helm upgrade` را اجرا کنید، و هر وقت دیسک را بزرگ‌تر کردید، دوباره آن را تنظیم کنید:
+
+```yaml title="values.yaml"
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
+```
+
+وقتی ClickHouse هم داده‌هایش را روی همان دیسک نگه می‌دارد، یافتهٔ **دیسک ClickHouse** کل دیسک را زیر نظر دارد.
 :::
 
 ### اسلات تکثیر PostgreSQL

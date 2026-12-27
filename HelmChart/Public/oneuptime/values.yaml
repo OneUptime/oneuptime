@@ -1004,6 +1004,10 @@ postgresql:
       failureThreshold: 60
     persistence:
       enabled: true
+      # OneUptime Health says how full PostgreSQL's volume is by this size. On
+      # storage that does not hold a volume to its size (local-path, hostPath,
+      # NFS), tell it the size of the disk under it: an extraEnv entry
+      # POSTGRES_VOLUME_SIZE_BYTES, such as 2Ti, which wins over this one.
       size: 25Gi
       storageClass: ""
     shmVolume:
