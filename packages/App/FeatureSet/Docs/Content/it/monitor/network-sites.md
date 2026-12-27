@@ -156,6 +156,7 @@ Le due policy qui concordano, e conta più di quanto sembri:
 
 - I dispositivi archiviati non votano mai. Sono dismessi: mantengono il loro sito ma vengono esclusi.
 - I dispositivi che non hanno mai riferito nulla non votano mai. Un dispositivo in attesa del suo primo polling non è la prova di un disservizio, quindi viene escluso da entrambi i lati della quota, e una regione a metà dell'onboarding viene valutata sulla metà che ha risposto.
+- Un dispositivo che nessuno interroga, perché il suo polling è disattivato o non ha una sonda, non vota nemmeno lui: ciò che ha visto il suo ultimo polling non dice nulla del presente. Torna a votare dopo il suo primo polling, non appena qualcosa lo interroga di nuovo.
 - Un dispositivo interrogato dalla sonda, il tipo normale, vota con l'esito del suo ultimo polling: raggiungibile via ping o SNMP, non quanto tempo fa è riuscito l'ultima volta. Un dispositivo che risponde al ping mentre il suo walk SNMP fallisce è raggiungibile e vota così; il sito dice che è attivo, e la riga del dispositivo riporta **SNMP failing** perché qualcuno sistemi le credenziali.
 - Un dispositivo basato su un monitor, passato all'override con monitor associato nella sua pagina Impostazioni, vota con lo stato del monitor associato, perché nulla lo interroga. Senza nulla di associato non ha mai riferito, quindi non vota affatto.
 - Un dispositivo basato su un monitor il cui monitor non viene controllato, perché il suo monitoraggio è disattivato o è archiviato, non vota nemmeno lui: lo stato di quel monitor è solo ciò che ha visto il suo ultimo controllo. Il dispositivo risulta **In sospeso**, con **Monitoraggio disattivato** o **Monitor archiviato** accanto, finché il monitoraggio del monitor non viene riattivato o il monitor non viene ripristinato dall'archivio.
@@ -232,7 +233,7 @@ La scheda **Alerting** nella pagina **Impostazioni** di un sito ha **Alert When 
 
 Genera avvisi solo sul cambiamento: attivarlo su un sito che è già non in salute arma il cambiamento successivo invece di avvisare sul passato. Degraded non è operativo, quindi un sito con la policy a percentuale genera un avviso appena uno dei suoi dispositivi che riferiscono diventa inattivo, come fa un sito con la policy dello stato peggiore; l'avviso resta aperto, senza un secondo, mentre il sito passa tra Degraded e Offline, e il suo titolo indica lo stato raggiunto per primo dal sito.
 
-Quando nulla in un sito riferisce più uno stato, perché i monitor dietro i suoi dispositivi hanno il monitoraggio disattivato, sono archiviati o sono stati eliminati, il sito torna a nessuno stato invece di mantenere l'ultimo, e il suo avviso aperto si risolve con questo motivo come causa. Un dispositivo che riferisce di nuovo un problema apre un nuovo avviso. Eliminando un sito si risolve anche il suo avviso aperto.
+Quando nulla in un sito riferisce più uno stato, perché il polling dei suoi dispositivi è disattivato, non hanno una sonda, o i monitor dietro di loro hanno il monitoraggio disattivato, sono archiviati o sono stati eliminati, il sito torna a nessuno stato invece di mantenere l'ultimo, e il suo avviso aperto si risolve con questo motivo come causa. Un dispositivo che riferisce di nuovo un problema apre un nuovo avviso. Eliminando un sito si risolve anche il suo avviso aperto.
 
 ## Risoluzione dei problemi
 
@@ -245,15 +246,15 @@ Per il sito non è mai stato eseguito un riepilogo, quindi non ha righe nella cr
 :::
 
 :::details Un dispositivo non conta per il suo sito
-I dispositivi archiviati, e i dispositivi che non hanno ancora riferito, non votano mai. Anche un dispositivo basato su un monitor senza alcun monitor associato non ha mai riferito. Controlla lo stato del dispositivo: un dispositivo **In sospeso** inizia a votare dopo il suo primo polling. Uno con **Monitoraggio disattivato** o **Monitor archiviato** accanto torna a votare non appena il monitoraggio del suo monitor viene riattivato o il monitor viene ripristinato dall'archivio.
+I dispositivi archiviati, e i dispositivi che non hanno ancora riferito, non votano mai. Anche un dispositivo basato su un monitor senza alcun monitor associato non ha mai riferito. Controlla lo stato del dispositivo: un dispositivo **In sospeso** inizia a votare dopo il suo primo polling. Uno con **Monitoraggio disattivato** o **Monitor archiviato** accanto torna a votare non appena il monitoraggio del suo monitor viene riattivato o il monitor viene ripristinato dall'archivio. Uno con **Polling disattivato** o **Nessuna sonda** accanto torna a votare dopo il suo primo polling, non appena il suo polling viene riattivato o ha una sonda.
 :::
 
 :::details Un sito non ha più uno stato
-Nulla nel sito riferisce uno stato: i monitor dietro i suoi dispositivi hanno il monitoraggio disattivato, sono archiviati o sono stati eliminati, quindi l'ultimo stato del sito è stato tolto e il suo avviso risolto. Riattiva il monitoraggio di quei monitor, o ripristinali dall'archivio, e lo stato del sito torna a essere calcolato dai suoi dispositivi.
+Nulla nel sito riferisce uno stato: i suoi dispositivi hanno il polling disattivato o nessuna sonda, o i monitor dietro di loro hanno il monitoraggio disattivato, sono archiviati o sono stati eliminati, quindi l'ultimo stato del sito è stato tolto e il suo avviso risolto. Riattiva il polling di quei dispositivi, assegna loro una sonda, oppure riattiva il monitoraggio di quei monitor o ripristinali dall'archivio, e lo stato del sito torna a essere calcolato dai suoi dispositivi.
 :::
 
 :::details L'avviso di un sito non è scattato
-**Alert When Unhealthy** scatta su un passaggio da uno stato operativo a qualsiasi altro, quindi un sito che era già non in salute quando lo hai attivato genera un avviso al suo cambiamento successivo, dopo essersi ripreso. Controlla anche che i suoi dispositivi votino: i dispositivi archiviati e quelli in attesa del primo polling non lo fanno mai, e i dispositivi di un sito in manutenzione non votano nei riepiloghi superiori.
+**Alert When Unhealthy** scatta su un passaggio da uno stato operativo a qualsiasi altro, quindi un sito che era già non in salute quando lo hai attivato genera un avviso al suo cambiamento successivo, dopo essersi ripreso. Controlla anche che i suoi dispositivi votino: i dispositivi archiviati, quelli in attesa del primo polling e quelli che nessuno interroga non lo fanno mai, e i dispositivi di un sito in manutenzione non votano nei riepiloghi superiori.
 :::
 
 ## Passaggi successivi

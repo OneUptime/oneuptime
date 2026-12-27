@@ -13,10 +13,12 @@
 //! - `on_delete_success` / `on_hard_delete_success`: revokes `probe-auth-key-hash-<probeId>`
 //!   and bumps `snmp-trap-receiver-users-generation` so deleted probes stop authenticating
 //!   immediately. The monitors that a deleted probe checked say again whether one checks them,
-//!   and their owners hear when none does.
+//!   and their owners hear when none does. The network devices that it polled, which nobody polls
+//!   now, are neither up nor down any more.
 
 use super::*;
 use crate::monitor_probe::refresh_probe_flags;
+use crate::network_device_status::forget_polls_nobody_renews;
 use crate::probe_flags::{refresh_monitors_of_probe, tell_owners_of_given_monitors};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -380,6 +382,11 @@ impl ModelHooks for ProbeHooks {
         self.bump_snmp_trap_users_for_probes(deleted_ids).await;
         if let Some(MonitorsOfProbes(monitors)) = on_delete.carry_forward.take() {
             refresh_probe_flags(ctx.service, &monitors).await;
+        }
+        if let Some(pool) = ctx.service.primary_pool() {
+            if let Err(err) = forget_polls_nobody_renews(pool, None).await {
+                tracing::error!("The network devices of deleted probes {deleted_ids:?} still show what their last polls found: {err}");
+            }
         }
         Ok(())
     }

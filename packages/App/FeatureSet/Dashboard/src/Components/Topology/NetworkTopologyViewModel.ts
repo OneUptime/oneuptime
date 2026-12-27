@@ -33,7 +33,7 @@ import {
   nodeMatchesSearch,
 } from "./NetworkTopologyMeta";
 import {
-  MonitorNotCheckedQualifier,
+  NotCheckedQualifier,
   getMonitorNotCheckedQualifier,
 } from "../NetworkDevice/DeviceStatusUtil";
 import {
@@ -316,8 +316,9 @@ export const statusNoteForNode: (
     return undefined;
   }
 
-  const qualifier: MonitorNotCheckedQualifier | null =
-    getMonitorNotCheckedQualifier(notChecked.reason);
+  const qualifier: NotCheckedQualifier | null = getMonitorNotCheckedQualifier(
+    notChecked.reason,
+  );
 
   return qualifier ? qualifier.pendingTooltip : undefined;
 };

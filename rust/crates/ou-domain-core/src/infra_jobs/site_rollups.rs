@@ -9,10 +9,11 @@
 //!   is rolled up by the job that it queues after itself, and a site whose rollup failed by the
 //!   job's next attempt. A job of its name that says what a site owes its alert
 //!   (`crate::network_site_rollup::alerts`) does that, and comes again until it is done.
-//! - `NetworkSite:RecomputeStaleRollups` is the five-minute backstop: the sites never rolled
-//!   up, then the longest due - a device on the freshness fallback that went stale with no
-//!   event to say so, a safety net come round, a rollup that failed - at most
-//!   [`MAX_SITES_PER_RUN`] a run, each rolled up by itself.
+//! - `NetworkSite:RecomputeStaleRollups` is the five-minute backstop. Devices that nobody polls
+//!   and that still show what their last poll found stop doing so, which their save or their
+//!   probe's delete had done but for a failure. Then come the sites never rolled up and those the
+//!   longest due - a safety net come round, a rollup that failed - at most [`MAX_SITES_PER_RUN`]
+//!   a run, each rolled up by itself.
 //!
 //! One rollup of a project's sites runs at a time ([`SharedLock`]): two rollups of one site at
 //! once could both write its transition, and leave two open timeline rows or a second alert. A
@@ -29,7 +30,8 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::DbError;
 use ou_jobs::lock::SharedLock;
 use ou_model_hooks::network_device_status::{
-    queue_site_rollup_job, request_site_rollups, NETWORK_SITE_ROLLUP_JOB,
+    forget_polls_nobody_renews, queue_site_rollup_job, request_site_rollups,
+    NETWORK_SITE_ROLLUP_JOB,
 };
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -98,8 +100,8 @@ pub struct StaleRollupSweep {
     pub left: u64,
 }
 
-/// One sweep, started at `started` (`NetworkSite:RecomputeStaleRollups`): the due sites, each
-/// rolled up by itself, a project at a time.
+/// One sweep (`NetworkSite:RecomputeStaleRollups`): the due sites, each rolled up by itself, a
+/// project at a time, those of devices that nobody polls any more among them.
 pub async fn sweep_stale_rollups(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -117,6 +119,11 @@ pub async fn sweep_stale_rollups(
             None
         }
     };
+    if let Err(err) = forget_polls_nobody_renews(&deps.pool, None).await {
+        tracing::error!(
+            "Network devices that nobody polls still show what their last polls found: {err}"
+        );
+    }
     let sites = find_sites_due_for_rollup(&deps.pool, MAX_SITES_PER_RUN, started).await?;
     let mut sweep = StaleRollupSweep {
         due: sites.len() as u64,

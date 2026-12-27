@@ -175,7 +175,8 @@ INSERT INTO "NetworkDevice" ("_id", version, "projectId", name, slug, hostname, 
     NULL, NULL, NULL, NULL, 5,
     NULL, NULL, NULL, NULL, NULL,
     NULL, NULL, NULL, NULL, false, false, false, NULL, NULL, NULL),
-  -- Silent for longer than three polls, with no verdict of its own.
+  -- Its polling was turned off: when it was last polled and seen is kept, what that poll found
+  -- is not.
   (id('50', 6), 1, id('10', 1), 'ap-silent', 'ap-silent', '10.0.0.6', ago(995),
     id('40', 3), 'Probe', NULL, NULL, NULL,
     NULL, ago(90), ago(95), NULL, 5,
@@ -217,6 +218,7 @@ INSERT INTO "NetworkDevice" ("_id", version, "projectId", name, slug, hostname, 
     true, ago(1), ago(1), ago(1), 5,
     1, 0, 'Cisco', NULL, NULL,
     NULL, NULL, NULL, NULL, true, true, false, NULL, NULL, NULL);
+UPDATE "NetworkDevice" SET "isPollingEnabled" = false WHERE "_id" = id('50', 6);
 INSERT INTO "NetworkDeviceLabel" ("networkDeviceId", "labelId") VALUES
   (id('50', 1), id('70', 1)),
   (id('50', 4), id('70', 3)),

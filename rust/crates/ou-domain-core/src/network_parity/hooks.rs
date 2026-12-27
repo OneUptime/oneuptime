@@ -106,11 +106,19 @@ fn poll_now(update_by: &mut UpdateBy) {
 
 /// What a device's site is rolled up from besides the status of the device, so that no change of
 /// status tells of a write of it (`ROLLUP_INPUT_KEYS`).
-const ROLLUP_INPUT_COLUMNS: [&str; 3] =
-    ["isArchived", "monitoringMethod", "pollingIntervalInMinutes"];
+const ROLLUP_INPUT_COLUMNS: [&str; 2] = ["isArchived", "monitoringMethod"];
+
+/// Whether a probe polls a device at all, once that is not for a monitor to say.
+const IS_POLLED_COLUMNS: [&str; 2] = ["isPollingEnabled", "probeId"];
+
+/// Written when the polling of a device is turned on: how long no poll of it came is counted from
+/// then, not from the last one before it was turned off, and a poll received while it was off is
+/// not taken in any more. A device whose polling was on already keeps what it has.
+const POLLS_COUNT_FROM_NOW_SQL: &str =
+    r#"CASE WHEN "isPollingEnabled" THEN "lastPollReceivedAt" ELSE now() END"#;
 
 /// The columns that say how a probe polls a device: one that changes is tried at once.
-const POLL_CONFIG_COLUMNS: [&str; 17] = [
+const POLL_CONFIG_COLUMNS: [&str; 20] = [
     "hostname",
     "probeId",
     "snmpVersion",
@@ -122,10 +130,13 @@ const POLL_CONFIG_COLUMNS: [&str; 17] = [
     "snmpV3AuthKey",
     "snmpV3PrivProtocol",
     "snmpV3PrivKey",
+    "snmpV3ContextName",
     "snmpCredentialProfileId",
     "snmpOids",
     "snmpTables",
     "oidTemplateId",
+    "walkInterfaces",
+    "collectEndpoints",
     "isPollingEnabled",
     "pollingIntervalInMinutes",
 ];
@@ -139,19 +150,29 @@ const FORGET_POLLS_SQL: &str = r#"
     UPDATE "NetworkDevice"
     SET "lastSeenAt" = NULL, "lastPolledAt" = NULL, "isReachable" = NULL,
         "isSnmpReachable" = NULL, "lastSnmpSeenAt" = NULL,
-        "interfacesUp" = NULL, "interfacesDown" = NULL,
+        "interfacesTotal" = NULL, "interfacesUp" = NULL, "interfacesDown" = NULL,
         "updatedAt" = now(), "version" = "version" + 1
     WHERE "_id" = ANY($1)"#;
 
 /// What its monitor said says nothing of a device that its probe polls from now on: it is
-/// Pending until its first poll, which is due at once.
+/// Pending until its first poll, which is due at once, and its polls are missed from now on only.
 const FORGET_MONITOR_SQL: &str = r#"
     UPDATE "NetworkDevice"
     SET "currentMonitorStatusId" = NULL, "isReachable" = NULL,
         "isSnmpReachable" = NULL, "lastSnmpSeenAt" = NULL,
-        "isPollingEnabled" = $2, "nextPollAt" = now(),
+        "isPollingEnabled" = $2, "nextPollAt" = now(), "lastPollReceivedAt" = now(),
         "updatedAt" = now(), "version" = "version" + 1
     WHERE "_id" = ANY($1)"#;
+
+/// Has those of `devices` that nobody polls any more forget what their last poll found. Never
+/// fails: the devices are saved, and the sweep of the sites' rollups does it again.
+async fn forget_last_polls(pool: &PgPool, devices: &[Uuid]) {
+    if let Err(err) = forget_polls_nobody_renews(pool, Some(devices)).await {
+        tracing::error!(
+            "Those of the network devices {devices:?} that nobody polls still show what their last polls found: {err}"
+        );
+    }
+}
 
 /// Has those of `devices` that take their status from a monitor show what that monitor has now.
 /// Never fails: the devices are saved.
@@ -204,7 +225,7 @@ fn sites_to_roll_up(update_by: &UpdateBy, before: &[DeviceBefore]) -> Vec<(Uuid,
             .flat_map(|device| [device.site_id, joined].map(|site| (device.project_id, site)))
             .collect();
     }
-    let reaches_all = writes(update_by, &["isArchived", "pollingIntervalInMinutes"]);
+    let reaches_all = writes(update_by, &["isArchived"]);
     let writes_method = writes(update_by, &["monitoringMethod"]);
     let is_to_monitor = has_monitor_method(&update_by.data);
     before
@@ -455,6 +476,12 @@ impl ModelHooks for NetworkDeviceHooks {
         if writes(&update_by, &POLL_CONFIG_COLUMNS) {
             poll_now(&mut update_by);
         }
+        if turns_polling_on {
+            update_by.row_write_sql.insert(
+                "lastPollReceivedAt".to_string(),
+                POLLS_COUNT_FROM_NOW_SQL.to_string(),
+            );
+        }
 
         let moves = writes(&update_by, &["siteId"]);
         let links = json_uuid_field(&update_by.data, "oidTemplateId").is_some();
@@ -564,6 +591,9 @@ impl ModelHooks for NetworkDeviceHooks {
         // Its status before its site, which is rolled up from it.
         if writes(update_by, &["monitoringMethod", "monitorId"]) {
             follow_method(pool, &update_by.data, &before, updated_ids).await;
+        }
+        if writes(update_by, &IS_POLLED_COLUMNS) {
+            forget_last_polls(pool, updated_ids).await;
         }
         let sites = sites_to_roll_up(update_by, &before);
         roll_up_sites(pool, sites).await;

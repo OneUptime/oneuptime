@@ -47,17 +47,11 @@ export interface TopologyDeviceInput {
   hostname?: string | undefined;
   sysName?: string | undefined;
   /*
-   * Reachability inputs, all three of them. `isReachable` is the outcome of
-   * the last poll and is what actually decides up/down; `lastPolledAt` and
-   * `pollingIntervalInMinutes` only size the "we have stopped polling
-   * entirely" backstop. Passing lastSeenAt alone still works (that is the
-   * legacy path for rows written before the columns existed) but re-creates
-   * the bug where a fleet the probe cannot keep up with draws all-red.
+   * The outcome of the last poll, which decides up/down on its own: when
+   * that poll was does not. Absent on a device that has not been polled yet
+   * or that nobody polls.
    */
   isReachable?: boolean | undefined;
-  lastPolledAt?: Date | undefined;
-  lastSeenAt?: Date | undefined;
-  pollingIntervalInMinutes?: number | undefined;
   /*
    * How this device's health is established. NULL, empty and anything
    * unrecognised read as Probe — see NetworkDeviceMonitoringMethodUtil.parse,
@@ -67,10 +61,7 @@ export interface TopologyDeviceInput {
    * Read only when `monitorStatus` below is absent, and load-bearing there:
    * a monitor-backed device (monitoringMethod "Monitor") with nothing
    * stamped yet is drawn "unknown", which is what the device list says
-   * about it too. Without this the poll columns above would decide — and on
-   * a device switched over from SNMP they hold the last thing a probe found
-   * before it stopped asking, so a months-old lastSeenAt would draw the node
-   * red while its row in the device list reads Pending.
+   * about it too.
    */
   monitoringMethod?: string | null | undefined;
   interfacesUp?: number | undefined;
@@ -107,9 +98,8 @@ export interface TopologyDeviceInput {
   /*
    * Health as reported by a Monitor watching this device, already reduced to
    * the map's three states by the caller. Load-bearing for monitor-backed
-   * devices (monitoringMethod "Monitor"): nothing ever polls them, so their
-   * lastSeenAt is permanently absent and freshness alone would draw every
-   * one of them as "unknown" forever.
+   * devices (monitoringMethod "Monitor"): nothing ever polls them, so
+   * without it every one of them would be drawn "unknown" forever.
    */
   monitorStatus?: NetworkTopologyNodeStatus | undefined;
   /*
@@ -649,7 +639,7 @@ export default class NetworkTopologyUtil {
         isManaged: true,
         kind: "device",
         role: deviceRole,
-        status: NetworkTopologyUtil.deviceStatus(device, now),
+        status: NetworkTopologyUtil.deviceStatus(device),
         interfacesUp: device.interfacesUp,
         interfacesDown: device.interfacesDown,
         sysName: device.sysName,
@@ -2788,19 +2778,17 @@ export default class NetworkTopologyUtil {
   }
 
   /*
-   * A stamped monitor status beats SNMP freshness, and freshness is the
-   * fallback — the same precedence SiteStatusRollupUtil already applies when
-   * it rolls devices up into a site, so a device cannot read "up" on the map
-   * and "down" on the site card above it.
+   * What a device's monitor stamped comes before its last poll, as the
+   * server reads them when it rolls devices up into a site, so a device
+   * cannot read "up" on the map and "down" on the site card above it.
    */
   private static deviceStatus(
     device: TopologyDeviceInput,
-    now: Date,
   ): NetworkTopologyNodeStatus {
     if (device.monitorStatus) {
       return device.monitorStatus;
     }
-    return NetworkTopologyUtil.statusFromPoll(device, now);
+    return NetworkTopologyUtil.statusFromPoll(device);
   }
 
   /*
@@ -2833,28 +2821,22 @@ export default class NetworkTopologyUtil {
 
   /*
    * The shared reachability rule (DeviceReachabilityUtil), mapped onto the
-   * graph's three node states. "Pending" — never polled, or monitor-backed
-   * with nothing reported yet — is the graph's "unknown", which is what
-   * keeps a device nothing walks from being drawn as a failure.
+   * graph's three node states. "Pending" — polled by nobody, not yet
+   * polled, or monitor-backed with nothing reported yet — is the graph's
+   * "unknown", which is what keeps a device nothing walks from being drawn
+   * as a failure.
    *
    * Only reached with no stamped status (deviceStatus took every stamped
    * one), so the monitoring method is the one fact left that tells the rule
-   * whether the poll columns are evidence or leftovers.
+   * whether the last poll's outcome is evidence or a leftover.
    */
   private static statusFromPoll(
     device: TopologyDeviceInput,
-    now: Date,
   ): NetworkTopologyNodeStatus {
-    const status: NetworkDeviceReachability = DeviceReachabilityUtil.getStatus(
-      {
-        isReachable: device.isReachable,
-        lastPolledAt: device.lastPolledAt,
-        lastSeenAt: device.lastSeenAt,
-        pollingIntervalInMinutes: device.pollingIntervalInMinutes,
-        monitoringMethod: device.monitoringMethod,
-      },
-      now,
-    );
+    const status: NetworkDeviceReachability = DeviceReachabilityUtil.getStatus({
+      isReachable: device.isReachable,
+      monitoringMethod: device.monitoringMethod,
+    });
 
     if (status === NetworkDeviceReachability.Pending) {
       return "unknown";

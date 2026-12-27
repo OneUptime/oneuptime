@@ -18,9 +18,8 @@ import DeviceReachabilityUtil, {
  * not make — "the device did not answer" versus "we have not asked". Every
  * case below states which of the two it is about.
  *
- * `now` is passed explicitly rather than faked, because that is how every
- * production caller uses it (the topology builder and the site rollup both
- * thread one shared `now` through a whole graph).
+ * `now` is passed explicitly rather than faked. Only how old a verdict is
+ * depends on it: the verdict itself reads no time.
  */
 
 const NOW: Date = new Date("2026-08-18T12:00:00.000Z");
@@ -32,7 +31,7 @@ function minutesAgo(minutes: number, extraMs: number = 0): Date {
 }
 
 function statusOf(device: DeviceReachabilityInput): NetworkDeviceReachability {
-  return DeviceReachabilityUtil.getStatus(device, NOW);
+  return DeviceReachabilityUtil.getStatus(device);
 }
 
 function reachabilityOf(
@@ -380,7 +379,12 @@ describe("the polling pipeline stopped → still Up, but flagged stale", () => {
   });
 });
 
-describe("never polled → Pending", () => {
+/*
+ * Nothing has polled it yet, or nobody polls it any more: its polling is off,
+ * or it has no probe, and the server took the last outcome away (issue
+ * #20642). When a poll last ran says nothing about how the device is now.
+ */
+describe("no outcome of a poll → Pending", () => {
   test("a device with no poll history at all is Pending", () => {
     expect(statusOf({})).toBe(NetworkDeviceReachability.Pending);
   });
@@ -409,48 +413,28 @@ describe("never polled → Pending", () => {
     expect(result.lastContactAt).toBeNull();
   });
 
-  /*
-   * Polled repeatedly and never once answered. That is a device that is
-   * down, not a device waiting to be set up — calling it Pending would hide
-   * it from every "what is broken" view on the product.
-   */
-  test("polled but never answered is Down, not Pending", () => {
-    expect(
-      statusOf({
-        lastPolledAt: minutesAgo(2),
-        lastSeenAt: undefined,
-      }),
-    ).toBe(NetworkDeviceReachability.Down);
-  });
-});
+  // Polled and seen just now, hours ago, or polled and never seen.
+  test.each([
+    [1, 1],
+    [600, 600],
+    [2, undefined],
+    [600, undefined],
+  ])(
+    "last polled %p and seen %p minutes ago, it is Pending and not stale",
+    (polled: number, seen: number | undefined) => {
+      for (const isPollingEnabled of [true, false]) {
+        const result: DeviceReachabilityResult = reachabilityOf({
+          isReachable: null,
+          lastPolledAt: minutesAgo(polled),
+          lastSeenAt: seen === undefined ? undefined : minutesAgo(seen),
+          isPollingEnabled: isPollingEnabled,
+        });
 
-/*
- * Rows written before the isReachable column existed carry only lastSeenAt
- * until their first walk after the upgrade rewrites them. The upgrade
- * migration backfills them, so this is a narrow window — but a device must
- * not read Pending (and vanish from the Down list) during it.
- */
-describe("rows with no recorded outcome fall back to freshness", () => {
-  test("a legacy row seen recently is Up", () => {
-    expect(statusOf({ lastSeenAt: minutesAgo(5) })).toBe(
-      NetworkDeviceReachability.Up,
-    );
-  });
-
-  test("a legacy row is judged against the shared stale window", () => {
-    expect(statusOf({ lastSeenAt: minutesAgo(14) })).toBe(
-      NetworkDeviceReachability.Up,
-    );
-    expect(statusOf({ lastSeenAt: minutesAgo(16) })).toBe(
-      NetworkDeviceReachability.Down,
-    );
-  });
-
-  test("a legacy row's interval still sizes its window", () => {
-    expect(
-      statusOf({ lastSeenAt: minutesAgo(80), pollingIntervalInMinutes: 30 }),
-    ).toBe(NetworkDeviceReachability.Up);
-  });
+        expect(result.status).toBe(NetworkDeviceReachability.Pending);
+        expect(result.isStale).toBe(false);
+      }
+    },
+  );
 });
 
 describe("date parsing", () => {
@@ -496,7 +480,7 @@ describe("lastContactAt is the newer of the two timestamps", () => {
     ).toBe(minutesAgo(1).getTime());
   });
 
-  test("a legacy row with only lastSeenAt uses it", () => {
+  test("a row with only lastSeenAt uses it", () => {
     expect(
       reachabilityOf({ lastSeenAt: minutesAgo(7) }).lastContactAt?.getTime(),
     ).toBe(minutesAgo(7).getTime());
@@ -872,8 +856,8 @@ describe("which rows count as monitor-backed", () => {
  * every ping-only device forever. `probeId` and `isPollingEnabled` say
  * whether the device can be polled at all.
  *
- * All four ride on this input so a surface can hand its whole row over once
- * and put a second, explanatory pill ("SNMP failing", "No probe") beside the
+ * They ride on this input so a surface can hand its whole row over once and
+ * put a second, explanatory pill ("SNMP failing", "No probe") beside the
  * verdict. NONE of them moves the verdict, and that is load-bearing rather
  * than incidental: the pill, the summary tiles and the Status filter are all
  * SQL over `isReachable` alone, so a verdict that consulted a fifth column
@@ -974,12 +958,11 @@ describe("the qualifier columns ride along without moving the verdict", () => {
   });
 
   /*
-   * A device with no probe, or with polling switched off, cannot be polled —
-   * but neither fact is a verdict about the device. Whatever its last poll
-   * said still stands until something contradicts it, and a device with no
-   * poll on record stays Pending. Turning either into Down would paint a
-   * whole fleet red the moment somebody paused polling for a maintenance
-   * window.
+   * A device with no probe, or with polling switched off, is not polled —
+   * but neither fact is a verdict about the device. The server takes the
+   * last poll's outcome away for one (issue #20642), so the pill, the tiles
+   * and the Status filter all read Pending from the one column; a row that
+   * still has an outcome is read by it.
    */
   test("no probe and polling switched off qualify the verdict, they do not set it", () => {
     for (const probeId of [null, undefined, "probe-1"]) {

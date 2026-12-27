@@ -60,12 +60,11 @@ export type { DeviceReachabilityInput, DeviceReachabilityResult };
 /*
  * The columns every caller of this util has to select. Exported so a page
  * cannot add a status pill and forget one of them — a missing `isReachable`
- * silently falls back to the legacy freshness rule and reintroduces the bug,
- * a missing `monitoringMethod` / `currentMonitorStatus` leaves every
- * monitor-backed device on "Pending" whatever its monitor says
+ * leaves every polled device on "Pending", a missing `monitoringMethod` /
+ * `currentMonitorStatus` every monitor-backed one, whatever its monitor says
  * (OneUptime/oneuptime#3392), and a missing `isSnmpReachable` / `probeId` /
- * `isPollingEnabled` silently drops the qualifier pills that say WHY a
- * device reads the way it does.
+ * `isPollingEnabled` / `walkInterfaces` silently drops the words that say
+ * WHY a device reads the way it does.
  */
 export const DEVICE_STATUS_SELECT: {
   isReachable: boolean;
@@ -77,6 +76,7 @@ export const DEVICE_STATUS_SELECT: {
   lastSnmpSeenAt: boolean;
   probeId: boolean;
   isPollingEnabled: boolean;
+  walkInterfaces: boolean;
   currentMonitorStatus: {
     name: boolean;
     color: boolean;
@@ -95,12 +95,13 @@ export const DEVICE_STATUS_SELECT: {
   isSnmpReachable: true,
   lastSnmpSeenAt: true,
   /*
-   * Whether anything CAN poll the device, for the "No probe" qualifier: a
-   * probe-polled device with no probe, or with polling switched off, is
-   * Pending for as long as that stays true.
+   * Whether anything polls the device, for the "Polling off" and "No probe"
+   * qualifiers: Pending for as long as that stays true.
    */
   probeId: true,
   isPollingEnabled: true,
+  // Whether its walks read its ports, for what stands in place of the counts.
+  walkInterfaces: true,
   /*
    * `name` and `color` so a surface can render the operator's own status
    * word ("Operational", "Degraded") instead of flattening it to Up/Down;
@@ -391,14 +392,17 @@ export function getStaleQualifierTooltip(
  * fourth word would make "Status is Pending" return rows whose pill says
  * something else. Each is a second pill beside the verdict, the same shape
  * as the amber "Stale" pill: it qualifies the answer and says what to do
- * about it. There are three, one per way a verdict can be right and still
- * not be the whole story:
+ * about it. There is one per way a verdict can be right and still not be
+ * the whole story:
  *
  *   "No monitor"   — monitor-backed, nothing bound. Pending, and it will
  *                    stay Pending until somebody binds a monitor.
- *   "No probe"     — probe-polled, but no probe is assigned (or polling is
- *                    switched off). Pending, and it will stay Pending until
- *                    a probe that can reach it is assigned.
+ *   "Polling off" / "No probe"
+ *                  — probe-polled, and nobody polls it: its polling is
+ *                    turned off, or no probe is assigned. Pending: the
+ *                    server takes its last verdict away, so its site rolls
+ *                    up without it (issue #20642), until a probe polls it
+ *                    again.
  *   "SNMP failing" — probe-polled and Up, because ping answers, but the
  *                    SNMP walk is failing. The device is reachable; its
  *                    interfaces, inventory and health OIDs are not being
@@ -423,7 +427,7 @@ export interface DeviceBindingRow {
   monitorId?: ObjectID | string | null | undefined;
 }
 
-/** The three columns the "No probe" qualifier is decided from. */
+/** The three columns the "Polling off" and "No probe" qualifiers are decided from. */
 export interface DevicePollingRow {
   monitoringMethod?: string | null | undefined;
   probeId?: ObjectID | string | null | undefined;
@@ -436,10 +440,32 @@ export const NO_MONITOR_QUALIFIER: { text: string; tooltip: string } = {
     "Nothing reports this device's health: it is monitor-backed and no monitor is bound to it. Open the device and use Create Ping Monitor, or bind an existing monitor under its Settings.",
 };
 
-export const NO_PROBE_QUALIFIER: { text: string; tooltip: string } = {
+// What every surface draws for a device that nothing checks.
+export interface NotCheckedQualifier {
+  // The gray pill's words.
+  text: string;
+  // The pill's tooltip: why, and what to do about it.
+  tooltip: string;
+  // The Pending verdict's tooltip, and the Network Map node's tooltip line.
+  pendingTooltip: string;
+}
+
+export const POLLING_OFF_QUALIFIER: NotCheckedQualifier = {
+  text: "Polling off",
+  tooltip:
+    "Polling is turned off for this device, so nothing checks it: the device has no status, and its site leaves it out. Turn on Polling Enabled under its Settings to have it checked again.",
+  pendingTooltip: translationKey(
+    "Nothing checks this device — its polling is turned off.",
+  ),
+};
+
+export const NO_PROBE_QUALIFIER: NotCheckedQualifier = {
   text: "No probe",
   tooltip:
     "Assign a probe that can reach this device to have it pinged. Nothing polls it until then.",
+  pendingTooltip: translationKey(
+    "Nothing checks this device — no probe is assigned to it.",
+  ),
 };
 
 export const SNMP_FAILING_QUALIFIER: { text: string; tooltip: string } = {
@@ -478,11 +504,7 @@ export interface DeviceBoundMonitorRow extends DeviceBindingRow {
     | undefined;
 }
 
-export const MONITORING_OFF_QUALIFIER: {
-  text: string;
-  tooltip: string;
-  pendingTooltip: string;
-} = {
+export const MONITORING_OFF_QUALIFIER: NotCheckedQualifier = {
   text: "Monitoring off",
   tooltip:
     "Monitoring is turned off for the monitor bound to this device, so nothing checks it: the device has no status, and its site leaves it out. Turn monitoring back on for the monitor to have it report again.",
@@ -491,11 +513,7 @@ export const MONITORING_OFF_QUALIFIER: {
   ),
 };
 
-export const MONITOR_ARCHIVED_QUALIFIER: {
-  text: string;
-  tooltip: string;
-  pendingTooltip: string;
-} = {
+export const MONITOR_ARCHIVED_QUALIFIER: NotCheckedQualifier = {
   text: "Monitor archived",
   tooltip:
     "The monitor bound to this device is archived, so nothing checks it: the device has no status, and its site leaves it out. Unarchive the monitor, or bind another one under the device's Settings.",
@@ -503,16 +521,6 @@ export const MONITOR_ARCHIVED_QUALIFIER: {
     "Nothing checks this device — the monitor bound to it is archived.",
   ),
 };
-
-// What every surface draws for a bound monitor nothing checks.
-export interface MonitorNotCheckedQualifier {
-  // The gray pill's words.
-  text: string;
-  // The pill's tooltip: why, and what to do about it.
-  tooltip: string;
-  // The Pending verdict's tooltip, and the Network Map node's tooltip line.
-  pendingTooltip: string;
-}
 
 /**
  * The qualifier for a reason nothing checks a bound monitor (archived, or
@@ -523,7 +531,7 @@ export interface MonitorNotCheckedQualifier {
  */
 export function getMonitorNotCheckedQualifier(
   reason: MonitorNotCheckedReason | string | null | undefined,
-): MonitorNotCheckedQualifier | null {
+): NotCheckedQualifier | null {
   if (reason === MonitorNotCheckedReason.MonitorArchived) {
     return MONITOR_ARCHIVED_QUALIFIER;
   }
@@ -550,20 +558,47 @@ export function getMonitorNotCheckedQualifier(
  */
 export function getBoundMonitorNotCheckedQualifier(
   device: DeviceBoundMonitorRow,
-): MonitorNotCheckedQualifier | null {
+): NotCheckedQualifier | null {
   return getMonitorNotCheckedQualifier(getBoundMonitorNotCheckedReason(device));
 }
 
 /*
- * The Interfaces column's "not collected" states. Interface counts are
- * written by a successful SNMP walk and by nothing else, so a device that is
- * pinged and never walked has no counts to show — "0 / 0" would claim it has
- * no working ports, which is a different and wrong claim (#3447).
+ * What stands in place of the interface counts of a device that has none.
+ * They are written by a successful SNMP walk that reads the ports and by
+ * nothing else, so "0 / 0" would claim that the device has no working ports,
+ * which is a different and wrong claim (#3447).
  */
-export const NO_SNMP_INTERFACES_LABEL: { text: string; tooltip: string } = {
+export interface InterfacesNotCounted {
+  // The words, or null for the empty value ("—").
+  text: string | null;
+  // Why there are none, and what to do about it.
+  tooltip: string;
+}
+
+export const NO_SNMP_INTERFACES: InterfacesNotCounted = {
   text: "No SNMP",
   tooltip:
     "Add SNMP credentials for interfaces and inventory. This device is pinged only.",
+};
+
+export const INTERFACES_NOT_READ: InterfacesNotCounted = {
+  text: "Not read",
+  tooltip:
+    "Walk Interfaces is turned off for this device, so nothing reads its ports. Turn it on under its Settings to have them counted.",
+};
+
+export const MONITOR_BACKED_INTERFACES: InterfacesNotCounted = {
+  text: null,
+  tooltip: translationKey(
+    "Interface inventory comes from an SNMP walk, which does not run on a monitor-backed device.",
+  ),
+};
+
+export const INTERFACES_NOT_COUNTED_YET: InterfacesNotCounted = {
+  text: null,
+  tooltip: translationKey(
+    "The next successful SNMP walk counts this device's interfaces.",
+  ),
 };
 
 /*
@@ -595,23 +630,30 @@ export function isUnboundMonitorBackedDevice(
 }
 
 /**
- * True for a probe-polled device nothing can poll: no probe assigned, or
- * polling switched off. Never true for a monitor-backed device, which has
- * no probe BY DESIGN and is qualified by its binding instead.
+ * Why nobody polls a probe-polled device: its polling is turned off, or no
+ * probe is assigned to it. Null when a probe polls it, and for a
+ * monitor-backed device, which has no probe BY DESIGN and is qualified by
+ * its binding instead.
  *
  * Only an explicit `false` reads as "polling off": the column is
  * non-nullable with a default of true, so anything else is a row the page
  * did not select the column for, and a missing column must not turn into a
- * "No probe" pill on every row.
+ * pill on every row.
  */
-export function isUnpolledProbeDevice(device: DevicePollingRow): boolean {
+export function getNotPolledQualifier(
+  device: DevicePollingRow,
+): NotCheckedQualifier | null {
   if (
     NetworkDeviceMonitoringMethodUtil.isMonitorBacked(device.monitoringMethod)
   ) {
-    return false;
+    return null;
   }
 
-  return !device.probeId || device.isPollingEnabled === false;
+  if (device.isPollingEnabled === false) {
+    return POLLING_OFF_QUALIFIER;
+  }
+
+  return device.probeId ? null : NO_PROBE_QUALIFIER;
 }
 
 /**
@@ -637,26 +679,46 @@ export function isSnmpFailing(device: DeviceStatusRow): boolean {
   return DeviceStatusUtil.getStatus(device) === NetworkDeviceReachability.Up;
 }
 
+/** The columns the interface counts are decided from. */
+export interface DeviceInterfaceCountsRow extends DeviceStatusRow {
+  interfacesUp?: number | null | undefined;
+}
+
 /**
- * True for a probe-polled device that has been polled and never had an SNMP
- * walk attempted — i.e. it is pinged only, because it has no usable
- * credentials. The Interfaces column prints "No SNMP" for it rather than a
- * pair of zeroes.
- *
- * A device that has never been polled at all is left out: NULL means "no
- * walk attempted" in both cases, but before the first poll nothing is known
- * either way and the column prints "—".
+ * What stands in place of a device's interface counts, or null when it has
+ * them. A walk that failed keeps the counts of the last one that did not.
  */
-export function hasNoSnmpInventory(device: DeviceStatusRow): boolean {
+export function getInterfacesNotCounted(
+  device: DeviceInterfaceCountsRow,
+): InterfacesNotCounted | null {
   if (
     NetworkDeviceMonitoringMethodUtil.isMonitorBacked(device.monitoringMethod)
   ) {
-    return false;
+    return MONITOR_BACKED_INTERFACES;
   }
 
-  if (device.isSnmpReachable !== null && device.isSnmpReachable !== undefined) {
-    return false;
+  const notPolled: NotCheckedQualifier | null = getNotPolledQualifier(device);
+
+  if (notPolled) {
+    return { text: null, tooltip: notPolled.pendingTooltip };
   }
 
-  return Boolean(device.lastPolledAt);
+  // No poll has reported it, so nothing says yet whether it is ever walked.
+  if (typeof device.isReachable !== "boolean") {
+    return INTERFACES_NOT_COUNTED_YET;
+  }
+
+  // Polled without a walk: it has no usable credentials.
+  if (typeof device.isSnmpReachable !== "boolean") {
+    return NO_SNMP_INTERFACES;
+  }
+
+  if (device.walkInterfaces === false) {
+    return INTERFACES_NOT_READ;
+  }
+
+  // No walk has succeeded yet, or none since they are read again.
+  return device.lastSnmpSeenAt && typeof device.interfacesUp === "number"
+    ? null
+    : INTERFACES_NOT_COUNTED_YET;
 }

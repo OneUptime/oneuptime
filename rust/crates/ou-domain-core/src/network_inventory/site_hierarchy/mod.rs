@@ -451,9 +451,9 @@ async fn level(
             std::iter::once(site.to_string()).chain(below).collect()
         })
         .filter(|sites: &Vec<String>| sites.len() <= MAX_SITES_NAMED);
-    for bucket in devices_by_site(reads, in_view.as_deref(), now).await? {
+    for bucket in devices_by_site(reads, in_view.as_deref()).await? {
         let Some(at) = &bucket.site_id else { continue };
-        let health = bucket.health(&statuses, now);
+        let health = bucket.health(&statuses);
         if site == Some(at) {
             own_device_stats.add(health);
         }

@@ -200,18 +200,19 @@ Chaque endroit qui montre un équipement — la liste des appareils, la page App
 | --- | --- |
 | **En service** | La dernière interrogation (ping ou SNMP), ou le moniteur lié, a joint l'équipement. |
 | **Hors service** | La dernière interrogation (ping ou SNMP), ou le moniteur lié, n'a pas pu joindre l'équipement. |
-| **En attente** | Pas encore de verdict : jamais interrogé, aucune sonde assignée, aucun moniteur lié, ou le moniteur lié est désactivé ou archivé. |
+| **En attente** | Pas de verdict : jamais interrogé, interrogation désactivée, aucune sonde assignée, aucun moniteur lié, ou le moniteur lié est désactivé ou archivé. |
 
 | Qualificatif | Affiché quand | Que faire |
 | --- | --- | --- |
 | **Obsolète** | Aucune interrogation n'a été tentée depuis bien plus que l'intervalle de l'équipement. | Vérifiez que la sonde de l'équipement est en ligne et suit le rythme de sa flotte. Tant que sa sonde est en retard, les moniteurs de l'équipement gardent leur statut jusqu'à ce que son interrogation arrive. |
-| **Aucune sonde** | L'équipement est interrogé par sonde mais n'en a pas, ou son interrogation est désactivée. | Assignez une sonde qui peut le joindre ; rien ne l'interroge d'ici là. |
+| **Interrogation désactivée** | L'interrogation de l'équipement est désactivée, donc rien ne le vérifie : il n'a pas de statut, et son site ne le prend pas en compte. | Réactivez **Polling Enabled** ; l'équipement a de nouveau un statut après sa prochaine interrogation. |
+| **Aucune sonde** | L'équipement est interrogé par sonde mais n'en a pas. | Assignez une sonde qui peut le joindre ; rien ne l'interroge d'ici là. |
 | **Aucun moniteur** | L'équipement utilise le [remplacement par un moniteur lié](#le-remplacement-par-un-moniteur-lié) et rien n'est lié. | Liez un moniteur, ou repassez-le en interrogation par sonde. |
 | **SNMP failing** | Joignable par ping, mais le dernier parcours SNMP a échoué. | Vérifiez les identifiants, l'agent SNMP ou une ACL. |
 | **Surveillance désactivée** | La surveillance du moniteur lié est désactivée, donc l'équipement affiche **En attente** plutôt que le statut où le moniteur a été laissé. | Réactivez la surveillance du moniteur, ou liez un autre moniteur. |
 | **Moniteur archivé** | Le moniteur lié est archivé, donc l'équipement affiche **En attente** plutôt que le statut où le moniteur a été laissé. | Désarchivez le moniteur, ou liez un autre moniteur. |
 
-La liste **Appareils** a un filtre **SNMP** à trois valeurs : **OK** (le dernier parcours a réussi), **En échec** (le dernier parcours a échoué) et **Non configuré** (seulement pingué, pas d'identifiants, ou jamais interrogé). « Quels équipements ont des identifiants qui ne marchent plus » est donc à un clic. La colonne **Interfaces (actives / hors service)** de la liste indique **Pas de SNMP** au lieu de `0 / 0` pour un équipement pingué et jamais interrogé : zéro port fonctionnel serait une autre affirmation, et une fausse.
+La liste **Appareils** a un filtre **SNMP** à trois valeurs : **OK** (le dernier parcours a réussi), **En échec** (le dernier parcours a échoué) et **Non configuré** (seulement pingué, pas d'identifiants, ou jamais interrogé). « Quels équipements ont des identifiants qui ne marchent plus » est donc à un clic. La colonne **Interfaces (actives / hors service)** de la liste indique **Pas de SNMP** au lieu de `0 / 0` pour un équipement pingué et jamais interrogé : zéro port fonctionnel serait une autre affirmation, et une fausse. Elle indique **Non lu** quand **Walk Interfaces** est désactivé, et un tiret quand personne n'interroge l'équipement.
 
 ## Identifiants SNMP et profils d'identifiants
 
@@ -292,9 +293,9 @@ L'interrogation se règle sur la page **Paramètres** de l'équipement, dans la 
 | Paramètre | Description | Par défaut |
 | --- | --- | --- |
 | Sonde | La sonde qui interroge l'équipement. | Fixée à l'ajout de l'équipement |
-| Polling Enabled | La sonde interroge l'équipement selon le calendrier ci-dessous. Désactivez-la pour suspendre l'interrogation sans supprimer l'équipement. | Activée |
+| Polling Enabled | La sonde interroge l'équipement selon le calendrier ci-dessous. Désactivez-la pour suspendre l'interrogation sans supprimer l'équipement. Tant qu'elle est désactivée, l'équipement n'a pas de statut et son site ne le prend pas en compte. | Activée |
 | Polling Interval (Minutes) | La fréquence à laquelle la sonde interroge l'équipement. Au moins 1 minute. | 5 |
-| Walk Interfaces | Parcourir les tables d'interfaces (IF-MIB) à chaque interrogation : statut, bande passante, utilisation et erreurs de chaque port, plus les voisins LLDP et CDP pour la carte. | Activé |
+| Walk Interfaces | Parcourir les tables d'interfaces (IF-MIB) à chaque interrogation : statut, bande passante, utilisation et erreurs de chaque port, plus les voisins LLDP et CDP pour la carte. Tant qu'il est désactivé, l'équipement n'a pas de nombre d'interfaces. | Activé |
 | Collecter les points de terminaison connectés | Parcourir aussi les tables ARP et de pontage pour trouver ce qui est branché sur l'équipement : terminaux de paiement, imprimantes, téléphones, portables. Depuis une table ARP, remplit aussi l'adresse MAC des équipements enregistrés à ces adresses. Coûte des parcours supplémentaires à chaque interrogation. | Désactivé |
 | Modèle de collecte d'OID | Une liste d'OID partagée et nommée que l'équipement collecte. Modifier le modèle change chaque équipement lié à sa prochaine interrogation. | Aucun |
 | OID de santé propres à l'équipement | Des OID supplémentaires que seul cet équipement collecte, en plus de ceux de son modèle. | Aucun |
@@ -1240,7 +1241,8 @@ L'aperçu de l'équipement a une carte **Connecté à** qui nomme le commutateur
 :::details Un équipement reste En attente
 Un équipement affiche **En attente** tant que rien n'a encore rendu compte de lui. Lisez le qualificatif à côté du statut :
 
-- **Aucune sonde** : assignez une sonde, ou réactivez **Polling Enabled**. Rien n'interroge l'équipement d'ici là.
+- **Interrogation désactivée** : réactivez **Polling Enabled**. Rien n'interroge l'équipement d'ici là.
+- **Aucune sonde** : assignez une sonde. Rien n'interroge l'équipement d'ici là.
 - **Aucun moniteur** : l'équipement est en [remplacement par un moniteur lié](#le-remplacement-par-un-moniteur-lié) sans moniteur lié. Liez un moniteur, ou utilisez **Switch to Probe Polling** pour que sa sonde le pingue.
 - Aucun qualificatif : l'équipement a une sonde et attend sa première interrogation. Sur une grande flotte, une sonde distribue un nombre limité d'équipements par cycle, la première interrogation peut donc prendre plus que l'intervalle de l'équipement.
 

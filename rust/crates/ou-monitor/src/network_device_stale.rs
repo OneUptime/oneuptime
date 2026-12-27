@@ -4,6 +4,8 @@
 //! - 10-minute staleness floor: `max(3 * pollingIntervalInMinutes, 10)`
 //! - A poll that came and said nothing of the device, as its probe cannot ping it, came
 //!   (`lastPollReceivedAt`, #17751): such a device is not taken for a silent one
+//! - Passes over devices whose polling is off. Once it is on again, their silence is counted from
+//!   then (`lastPollReceivedAt` too), not from their last poll before
 //! - [`ReceivingCoverage::get_silence_cutoff`] so OneUptime outages never blame devices
 //! - Skips `monitoringMethod == 'Monitor'`
 //! - Handles never-polled devices (`lastPolledAt IS NULL`, measured from `max(device.createdAt, monitor.createdAt)`)
@@ -53,6 +55,8 @@ pub struct StalePollDevice {
     pub probe_id: Option<Uuid>,
     pub polling_interval_in_minutes: Option<i32>,
     pub last_polled_at: Option<DateTime<Utc>>,
+    /// When a poll of it last came, whatever it said, or its polling was turned on again.
+    pub last_poll_received_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -72,6 +76,11 @@ impl StalePollDevice {
     fn has_address(&self) -> bool {
         let address = self.hostname.as_deref().unwrap_or_default();
         !address.trim().is_empty()
+    }
+
+    /// Since when no poll of it came, unless none ever did.
+    fn silent_since(&self) -> Option<DateTime<Utc>> {
+        self.last_polled_at.max(self.last_poll_received_at)
     }
 }
 
@@ -161,12 +170,12 @@ pub fn probe_backlog_in_minutes(probe: &StalePollProbe) -> Option<i64> {
     Some((behind_ms + 59_999) / 60_000 + PROBE_BACKLOG_ALLOWANCE_IN_MINUTES)
 }
 
-/// Returns the deduplication spell token for a device (`"gone"`, `"never"`, or `lastPolledAt` as
-/// Node wrote it, so a silence that it told of is not told again).
+/// Returns the deduplication spell token for a device (`"gone"`, `"never"`, or since when it is
+/// silent as Node wrote it, so a silence that it told of is not told again).
 pub fn spell_of(device: Option<&StalePollDevice>) -> String {
     match device {
         None => "gone".to_string(),
-        Some(d) => match d.last_polled_at {
+        Some(d) => match d.silent_since() {
             None => "never".to_string(),
             Some(ts) => iso_time(ts),
         },
@@ -268,7 +277,7 @@ pub fn classify_stale_poll(
 ) -> StalePollClassification {
     let base_window = stale_after_in_minutes(device.polling_interval_in_minutes);
     let reference_time = device
-        .last_polled_at
+        .silent_since()
         .unwrap_or_else(|| device.created_at.max(monitor_created_at));
 
     if reference_time > receiving_cutoff {
@@ -296,14 +305,14 @@ pub fn classify_stale_poll(
     }
 
     let minutes = (now - reference_time).num_minutes();
-    let what = match device.last_polled_at {
-        Some(at) => {
-            let at = iso_time(at);
-            format!("No poll of this device has arrived for {minutes} minutes (the last one ran at {at}).")
-        }
-        None => {
-            format!("This device has not been polled in the {minutes} minutes since it was set up.")
-        }
+    let what = if device.silent_since().is_none() {
+        format!("This device has not been polled in the {minutes} minutes since it was set up.")
+    } else {
+        let last = device.last_polled_at.filter(|at| *at == reference_time);
+        let last = last.map_or_else(String::new, |at| {
+            format!(" (the last one ran at {})", iso_time(at))
+        });
+        format!("No poll of this device has arrived for {minutes} minutes{last}.")
     };
     let why = why_no_poll_came(device, probe);
     StalePollClassification {
@@ -409,8 +418,7 @@ impl Sweep<'_> {
     ) -> Result<(), EvaluationError> {
         let sql = format!(
             r#"SELECT d."_id", d."projectId", d."name", d."hostname", d."probeId",
-                      d."pollingIntervalInMinutes",
-                      GREATEST(d."lastPolledAt", d."lastPollReceivedAt") AS "lastPolledAt",
+                      d."pollingIntervalInMinutes", d."lastPolledAt", d."lastPollReceivedAt",
                       d."createdAt"
                FROM "NetworkDevice" d
                INNER JOIN "Project" p ON p."_id" = d."projectId"
@@ -459,6 +467,7 @@ impl Sweep<'_> {
                     probe_id,
                     polling_interval_in_minutes: row.try_get("pollingIntervalInMinutes")?,
                     last_polled_at: row.try_get("lastPolledAt")?,
+                    last_poll_received_at: row.try_get("lastPollReceivedAt")?,
                     created_at: row.try_get("createdAt")?,
                 });
             }
@@ -747,6 +756,7 @@ mod tests {
                     device["pollingIntervalInMinutes"].clone(),
                 )?,
                 last_polled_at: time(&device["lastPolledAt"]),
+                last_poll_received_at: None,
                 created_at: time(&device["createdAt"]).ok_or("no creation")?,
             };
             let probe = probe.is_object().then(|| StalePollProbe {
@@ -776,5 +786,33 @@ mod tests {
             assert_eq!(json!(said.reason), silence["reason"], "{about}");
         }
         Ok(())
+    }
+
+    /// Its polling was off for a week. Nobody asked how it is meanwhile, so none of that is a
+    /// silence of the device.
+    #[test]
+    fn a_device_is_silent_from_when_its_polling_was_turned_on() {
+        let now = DateTime::<Utc>::UNIX_EPOCH + Duration::days(20_000);
+        let ago = |minutes| now - Duration::minutes(minutes);
+        let judged = |turned_on: i64| {
+            let device = StalePollDevice {
+                id: Uuid::nil(),
+                project_id: Uuid::nil(),
+                name: String::new(),
+                hostname: Some("192.0.2.1".to_string()),
+                probe_id: None,
+                polling_interval_in_minutes: Some(5),
+                last_polled_at: Some(ago(7 * 24 * 60)),
+                last_poll_received_at: Some(ago(turned_on)),
+                created_at: ago(30 * 24 * 60),
+            };
+            classify_stale_poll(&device, None, ago(60), ago(15), None, now)
+        };
+        assert_eq!(judged(14).state, StalePollState::OnTime);
+        let silent = judged(16);
+        assert_eq!(silent.state, StalePollState::Stale);
+        let said =
+            "No poll of this device has arrived for 16 minutes. No probe is assigned to poll it.";
+        assert_eq!(silent.reason.as_deref(), Some(said));
     }
 }
