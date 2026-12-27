@@ -11,10 +11,11 @@ use ou_cache::{CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_config::js_json::{self, JsValue};
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_pg::testing::fresh_pool;
+use ou_model_hooks::latest_incoming_request::readers_copy_for;
 use ou_monitor::criteria::{judge_incoming_request_filter, judge_step, JudgedMonitor};
 use ou_monitor::incoming_request::{
-    object_id_json, queued_body, readers_copy, redact_monitor_secret, to_storable_json,
-    IncomingMonitorRequest, IncomingRequestJobData, INCOMING_REQUEST, INVALID_SECRET_KEY_MESSAGE,
+    object_id_json, queued_body, redact_monitor_secret, to_storable_json, IncomingMonitorRequest,
+    IncomingRequestJobData, INCOMING_REQUEST, INVALID_SECRET_KEY_MESSAGE,
 };
 use ou_monitor::incoming_secrets::{
     bearer_token, decide, hash_secret, take_presented_secrets, without_secret_in_authorization,
@@ -284,7 +285,8 @@ fn keeps_a_request_as_node_keeps_it() -> TestResult {
                 to_storable_json(&stored_request(name)?.to_json())
             }
         };
-        assert_eq!(readers_copy(&stored), case["stored"], "{}", case["name"]);
+        let seen = readers_copy_for(&stored, false);
+        assert_eq!(seen, case["stored"], "{}", case["name"]);
     }
     Ok(())
 }

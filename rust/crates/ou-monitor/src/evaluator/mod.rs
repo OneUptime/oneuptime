@@ -43,9 +43,7 @@ use crate::heartbeat_state::{
 use crate::history::{
     ClickHouseMonitorSeriesReader, CriteriaInEffect, MonitorSeriesReader, WithThisCheck,
 };
-use crate::incoming_request::{
-    readers_copy_for, to_millisecond, to_storable_json, INCOMING_REQUEST,
-};
+use crate::incoming_request::{to_millisecond, to_storable_json, INCOMING_REQUEST};
 use crate::json::truthy;
 use crate::lock_renewal::{
     DistributedLockRenewer, EvaluationLockGuard, LockLeaseRenewer, EVALUATION_LOCK_REFRESH_INTERVAL,
