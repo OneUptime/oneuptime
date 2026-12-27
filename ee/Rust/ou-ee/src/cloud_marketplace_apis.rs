@@ -8,6 +8,7 @@
 use crate::marketplace_api::{
     is_retryable_status, is_success, parse_json_object, read_aws_error_type, send_aws_json_request,
     send_marketplace_request, summarize, AwsSigningKey, MarketplaceApiError,
+    MarketplaceHttpResponse,
 };
 use crate::marketplace_clients::AZURE_MARKETPLACE_API_RESOURCE_ID;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -664,6 +665,34 @@ impl AzureSaasApi {
         url: &str,
         body: Option<&Value>,
     ) -> Result<Map<String, Value>, MarketplaceApiError> {
+        let response = self.call_once(method.clone(), url, body).await?;
+        let response = if response.status == 401 {
+            *self.token.lock() = None;
+            self.call_once(method.clone(), url, body).await?
+        } else {
+            response
+        };
+        if !is_success(response.status) {
+            return Err(MarketplaceApiError::new(
+                format!(
+                    "Microsoft Marketplace API request failed ({method} {url}, HTTP {}): {}",
+                    response.status,
+                    summarize(&response.body)
+                ),
+                Some(response.status),
+                is_retryable_status(response.status),
+            )
+            .with_body(response.body));
+        }
+        Ok(parse_json_object(&response.body).unwrap_or_default())
+    }
+
+    async fn call_once(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<MarketplaceHttpResponse, MarketplaceApiError> {
         let access_token = self.access_token().await?;
         let separator = if url.contains('?') { '&' } else { '?' };
         let mut request = self
@@ -679,26 +708,13 @@ impl AzureSaasApi {
         if let Some(body) = body {
             request = request.body(body.to_string());
         }
-        let response = send_marketplace_request(request).await.map_err(|reason| {
+        send_marketplace_request(request).await.map_err(|reason| {
             MarketplaceApiError::new(
                 format!("Microsoft Marketplace API request failed ({method} {url}): {reason}"),
                 None,
                 true,
             )
-        })?;
-        if !is_success(response.status) {
-            return Err(MarketplaceApiError::new(
-                format!(
-                    "Microsoft Marketplace API request failed ({method} {url}, HTTP {}): {}",
-                    response.status,
-                    summarize(&response.body)
-                ),
-                Some(response.status),
-                is_retryable_status(response.status),
-            )
-            .with_body(response.body));
-        }
-        Ok(parse_json_object(&response.body).unwrap_or_default())
+        })
     }
 
     async fn access_token(&self) -> Result<String, MarketplaceApiError> {

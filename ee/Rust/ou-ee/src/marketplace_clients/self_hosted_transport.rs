@@ -1,6 +1,9 @@
 //! Self-hosted Kubernetes Marketplace usage reporting transport (`HttpSelfHostedUsageTransport`).
 
 use super::*;
+use crate::marketplace_api::{
+    GOOGLE_CLOUD_RETRYABLE_CHECK_CODES, GOOGLE_CLOUD_RETRYABLE_STATUS_CODES,
+};
 
 // ============================================================================
 // Self-Hosted Kubernetes Marketplace Reporters (`ee/Server/Marketplace/Reporters`)
@@ -25,7 +28,6 @@ pub const AWS_SETUP_ERROR_CODES: &[&str] = &[
     "AccessDeniedException",
     "UnrecognizedClientException",
     "InvalidSignatureException",
-    "ExpiredTokenException",
 ];
 
 /// Microsoft's statuses that mean the resource cannot be billed: not, or no longer,
@@ -50,22 +52,6 @@ pub const GOOGLE_CLOUD_NOT_ENTITLED_CODES: &[&str] = &[
     "PROJECT_DELETED",
     "PROJECT_INVALID",
     "CONSUMER_INVALID",
-];
-
-/// Service Control report errors (gRPC codes) worth sending the same report again for.
-const GOOGLE_CLOUD_RETRYABLE_STATUS_CODES: &[&str] = &[
-    "2",
-    "4",
-    "8",
-    "10",
-    "13",
-    "14",
-    "UNKNOWN",
-    "DEADLINE_EXCEEDED",
-    "RESOURCE_EXHAUSTED",
-    "ABORTED",
-    "INTERNAL",
-    "UNAVAILABLE",
 ];
 
 /// The longest `ClientToken` AWS takes.
@@ -607,6 +593,11 @@ impl HttpSelfHostedUsageTransport {
                 .any(|error| GOOGLE_CLOUD_NOT_ENTITLED_CODES.contains(&error.code.as_str()))
             {
                 SelfHostedUsageOutcome::NotEntitled { detail }
+            } else if check_errors
+                .iter()
+                .all(|error| GOOGLE_CLOUD_RETRYABLE_CHECK_CODES.contains(&error.code.as_str()))
+            {
+                SelfHostedUsageOutcome::Retry { detail }
             } else {
                 SelfHostedUsageOutcome::Setup { detail }
             };
