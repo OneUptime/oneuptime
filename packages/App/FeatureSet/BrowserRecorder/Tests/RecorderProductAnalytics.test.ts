@@ -174,51 +174,76 @@ describe("Recorder product analytics", (): void => {
   });
 
   /*
-   * A project on a plan without Session Replay (issue #20436): the server
-   * lets the recorder run for the events alone and says why. Nothing is
-   * recorded, whatever the page asks for, and the reason is the server's,
-   * not a sample somebody could raise.
+   * The server lets the recorder run for the events alone and says why: the
+   * project's plan has no Session Replay (issue #20436), or a budget of its
+   * recordings is spent (issue #20653). Nothing is recorded, whatever the
+   * page asks for, and the reason is the server's, not a sample somebody
+   * could raise.
    */
-  it("says which switch keeps a session from being recorded, and sends its events", async (): Promise<void> => {
-    const index: typeof import("../src/Index") = await importIndex();
-    /* The records outlive a page's recorder, and so the test before. */
-    const before: number = index.getDiagnostics().records.length;
-
-    index.bootstrap(INIT_OPTIONS, {
-      ...baseConfig(),
-      sessionReplayDisabledDetail: "plan-not-included",
-    });
-
-    const outcomes: Array<DebugRecord> = index
-      .getDiagnostics()
-      .records.slice(before)
-      .filter((record: DebugRecord): boolean => {
-        return ["config-disabled", "not-sampled"].includes(record.code);
-      });
-
-    expect(outcomes).toHaveLength(1);
-    expect(outcomes[0]).toMatchObject({
-      code: "config-disabled",
-      level: "warn",
-      detail: {
+  const unrecorded: Array<
+    [Partial<SessionReplayConfigResponse>, Record<string, string>]
+  > = [
+    [
+      { sessionReplayDisabledDetail: "plan-not-included" },
+      {
         disabledReason: "not-enabled-for-application",
         disabledDetail: "plan-not-included",
+        budgetResetsAt: "not-reported",
       },
-    });
+    ],
+    [
+      {
+        sessionReplayDisabledDetail: "app-monthly-budget-exhausted",
+        budgetResetsAt: "2026-10-01T00:00:00.000Z",
+      },
+      {
+        disabledReason: "budget-exhausted",
+        disabledDetail: "app-monthly-budget-exhausted",
+        budgetResetsAt: "2026-10-01T00:00:00.000Z",
+      },
+    ],
+  ];
 
-    index.captureSession("support ticket");
-    index.track("Signed up");
-    await flushInterval();
+  it.each(unrecorded)(
+    "records no session, says why, and sends its events: %j",
+    async (
+      said: Partial<SessionReplayConfigResponse>,
+      printed: Record<string, string>,
+    ): Promise<void> => {
+      const index: typeof import("../src/Index") = await importIndex();
+      /* The records outlive a page's recorder, and so the test before. */
+      const before: number = index.getDiagnostics().records.length;
 
-    expect(replayPosts()).toHaveLength(0);
-    expect(
-      analyticsEvents().map((event: ProductAnalyticsWireEvent): string => {
-        return `${event.kind}:${event.name}`;
-      }),
-    ).toEqual(["session:", "page:/checkout", "custom:Signed up"]);
+      index.bootstrap(INIT_OPTIONS, { ...baseConfig(), ...said });
 
-    index.stop();
-  });
+      const outcomes: Array<DebugRecord> = index
+        .getDiagnostics()
+        .records.slice(before)
+        .filter((record: DebugRecord): boolean => {
+          return ["config-disabled", "not-sampled"].includes(record.code);
+        });
+
+      expect(outcomes).toHaveLength(1);
+      expect(outcomes[0]).toMatchObject({
+        code: "config-disabled",
+        level: "warn",
+        detail: printed,
+      });
+
+      index.captureSession("support ticket");
+      index.track("Signed up");
+      await flushInterval();
+
+      expect(replayPosts()).toHaveLength(0);
+      expect(
+        analyticsEvents().map((event: ProductAnalyticsWireEvent): string => {
+          return `${event.kind}:${event.name}`;
+        }),
+      ).toEqual(["session:", "page:/checkout", "custom:Signed up"]);
+
+      index.stop();
+    },
+  );
 
   /*
    * A web app's own version (issue #6625): the appVersion option reaches

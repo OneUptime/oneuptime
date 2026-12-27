@@ -312,10 +312,11 @@ describe("RecorderDiagnosticsExplainer refusals of the key", () => {
 
 /*
  * A project whose plan does not include session replay is not recorded
- * (#20436). No switch changes that, so the copy names the plan and not the
- * switches: when the page asked, and when the plan changed while it recorded.
+ * (#20436), nor is one whose budget is spent (#20653). No switch changes
+ * that, so the copy names the plan or the budget and not the switches: when
+ * the page asked, and when it was told while it recorded.
  */
-describe("RecorderDiagnosticsExplainer on a plan without session replay", () => {
+describe("RecorderDiagnosticsExplainer on a project the server takes no recording of", () => {
   type Detail = Record<string, string>;
 
   const explain: (
@@ -359,6 +360,49 @@ describe("RecorderDiagnosticsExplainer on a plan without session replay", () => 
       expect(explained.records[0]?.action).toContain(
         "Session replay needs the Growth plan.",
       );
+    },
+  );
+
+  const daily: string =
+    "This project used its daily budget for session replay. Uploads resume tomorrow.";
+  const monthly: string =
+    "This application used its monthly budget. Uploads resume next month, or as soon as the budget is raised.";
+  const budgets: Array<[string, Detail, string]> = [
+    [
+      "config-disabled",
+      {
+        disabledReason: "budget-exhausted",
+        disabledDetail: "project-daily-budget-exhausted",
+        budgetResetsAt: "2026-10-01T00:00:00.000Z",
+      },
+      daily,
+    ],
+    [
+      "config-disabled",
+      {
+        disabledReason: "budget-exhausted",
+        disabledDetail: "app-monthly-budget-exhausted",
+        budgetResetsAt: "2026-10-01T00:00:00.000Z",
+      },
+      monthly,
+    ],
+    ["recorder-stopped-by-server", { reason: "budget-exhausted" }, daily],
+    [
+      "recorder-stopped-by-server",
+      { reason: "app-monthly-budget-exhausted" },
+      monthly,
+    ],
+  ];
+
+  test.each(budgets)(
+    "%s names the budget that is spent, and sends nobody to the switches: %j",
+    (code: string, detail: Detail, sentence: string) => {
+      const explained: RecorderDiagnosticsExplanation = explain(code, detail);
+
+      expect(explained.headline).toBe(sentence);
+      expect(explained.records[0]?.explanation).toBe(sentence);
+      expect(explained.records[0]?.action).toBeNull();
+      expect(explained.records[0]?.detail).toEqual(detail);
     },
   );
 

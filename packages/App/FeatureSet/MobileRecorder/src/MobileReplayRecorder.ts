@@ -378,17 +378,13 @@ function isRetryablePolicyFailure(config: ResolvedReplayConfig): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
-/*
- * Why a chunk is answered with a stop when the project's plan does not
- * include Session Replay (issue #20436).
- */
-const PLAN_NOT_INCLUDED: string = "plan-not-included";
-
 /* Why nothing is recorded, as the diagnostics say it. */
 interface DisabledDetails extends Record<string, unknown> {
   reason: string;
-  /* Which switch it is, when the server says so. */
+  /* Which switch, plan or budget it is, when the server says so. */
   detail?: string;
+  /* When a spent budget clears. */
+  budgetResetsAt?: string;
   /* The server's own sentence, when it refused the request. */
   message?: string;
 }
@@ -396,13 +392,18 @@ interface DisabledDetails extends Record<string, unknown> {
 function disabledDetails(config: ResolvedReplayConfig): DisabledDetails {
   const eventsOnly: string | undefined = config.sessionReplayDisabledDetail;
   const detail: string | undefined = config.disabledDetail ?? eventsOnly;
-  const details: DisabledDetails = {
-    reason:
-      config.disabledReason ??
-      (eventsOnly ? "not-enabled-for-application" : "not-reported"),
-  };
+  let reason: string = "not-reported";
+  if (eventsOnly) {
+    reason = config.budgetResetsAt
+      ? "budget-exhausted"
+      : "not-enabled-for-application";
+  }
+  const details: DisabledDetails = { reason: config.disabledReason ?? reason };
   if (detail) {
     details.detail = detail;
+  }
+  if (config.budgetResetsAt) {
+    details.budgetResetsAt = config.budgetResetsAt;
   }
   if (config.disabledMessage) {
     details.message = config.disabledMessage;
@@ -2851,10 +2852,12 @@ export default class MobileReplayRecorder {
   ): void {
     this.diagnostic("server-directive", { directive, reason });
     if (directive === "stop") {
-      if (reason === PLAN_NOT_INCLUDED) {
-        /* The plan lets nothing be recorded, but takes the app's events. */
-        this.analyticsOnly = this.analytics !== null;
-      }
+      /*
+       * Only the recording ends. The server may go on taking the app's
+       * events (a spent budget, a session at its chunk cap, a plan without
+       * Session Replay), and tells their own channel when it does not.
+       */
+      this.analyticsOnly = this.analytics !== null;
       this.disable("server-stopped", { reason });
       this.haltCapture();
       this.chunkBuffer.clear();

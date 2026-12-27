@@ -46,6 +46,7 @@ const DEFAULTS: ExtendedReplayConfig = {
   // No property readable under Mask all text: every value masked (#7501).
   readableEventPropertyKeys: [],
   sessionReplayDisabledDetail: null,
+  budgetResetsAt: null,
 };
 
 function configWithRaw(raw: unknown): LoaderConfig {
@@ -64,7 +65,8 @@ describe("readExtendedConfig", (): void => {
           slowRequestBudgetMs: 5000,
           captureWebVitals: false,
           isTargeted: true,
-          sessionReplayDisabledDetail: "plan-not-included",
+          sessionReplayDisabledDetail: "app-monthly-budget-exhausted",
+          budgetResetsAt: "2026-10-01T00:00:00.000Z",
         }),
       ),
     ).toEqual({
@@ -78,7 +80,8 @@ describe("readExtendedConfig", (): void => {
       frustrationSignals: BUILT_IN_FRUSTRATION,
       pageRules: { recordOnly: [], neverRecord: [] },
       readableEventPropertyKeys: [],
-      sessionReplayDisabledDetail: "plan-not-included",
+      sessionReplayDisabledDetail: "app-monthly-budget-exhausted",
+      budgetResetsAt: "2026-10-01T00:00:00.000Z",
     });
   });
 

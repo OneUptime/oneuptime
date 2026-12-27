@@ -896,7 +896,9 @@ export enum SessionReplayDisabledReason {
    * is already spent, so the recorder is told at config time not to
    * record at all. Without this every new page load would record,
    * compress and upload a chunk only to be refused. `disabledDetail`
-   * says which budget and `budgetResetsAt` when it clears.
+   * says which budget and `budgetResetsAt` when it clears. With product
+   * analytics on the recorder runs all the same, for the events alone
+   * (`sessionReplayDisabledDetail`).
    */
   BudgetExhausted = "budget-exhausted",
 }
@@ -1076,17 +1078,18 @@ export interface SessionReplayConfigResponse {
   /*
    * Set only alongside enabled:true, in disabledDetail's words: why no
    * session is recorded while the recorder runs for the application's
-   * product analytics events alone (plan-not-included). The captureTrigger
-   * and samplePercentage sent beside it record nothing by themselves, so a
-   * recorder from before this field does the same, and only says that the
-   * sample left the session out.
+   * product analytics events alone (plan-not-included, or a spent budget).
+   * The captureTrigger and samplePercentage sent beside it record nothing
+   * by themselves, so a recorder from before this field does the same, and
+   * only says that the sample left the session out.
    */
   sessionReplayDisabledDetail?: string;
 
   /*
-   * ISO timestamp of when a spent budget clears, set only alongside
-   * BudgetExhausted, so the recorder's diagnostics can say "resets at
-   * 00:00 UTC" instead of "disabled".
+   * ISO timestamp of when a spent budget clears, so the recorder's
+   * diagnostics can say "resets at 00:00 UTC" instead of "disabled". Set
+   * only when disabledDetail or sessionReplayDisabledDetail names a budget:
+   * a recorder that runs for the events alone knows BudgetExhausted by it.
    */
   budgetResetsAt?: string;
 
