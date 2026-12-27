@@ -19,7 +19,7 @@ use crate::state::{
     SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
     TeamUnsubscribeNotice,
 };
-use crate::RequestHeaders;
+use crate::{PlatformError, RequestHeaders};
 use async_trait::async_trait;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -1670,11 +1670,14 @@ async fn subscriber_validation_urls_limits_and_rate_limit_behaviors() {
         assert!(e2.is_err());
 
         // Failing rate-limit store: SMS fails closed (503), Email fails open (Ok).
-        let mut fail_cfg = PlatformConfig::default();
-        fail_cfg.subscriber_message_limits.text_messages_per_ip = 1;
-        fail_cfg.subscriber_message_limits.sign_ups = (10, 1);
+        let make_fail_cfg = || {
+            let mut cfg = PlatformConfig::default();
+            cfg.subscriber_message_limits.text_messages_per_ip = 1;
+            cfg.subscriber_message_limits.sign_ups = (10, 1);
+            cfg
+        };
         let failing_state = PlatformDomainState::with_components(
-            fail_cfg,
+            make_fail_cfg(),
             state.store.clone(),
             state.data_source_executor.clone(),
             state.oauth_provider.clone(),
@@ -1693,6 +1696,100 @@ async fn subscriber_validation_urls_limits_and_rate_limit_behaviors() {
             &failing_state,
             SubscriberMessageKind::ManageLink,
             Some("198.51.100.4"),
+            &ec,
+        )
+        .await
+        .is_ok());
+
+        // Store that succeeds on per-client counters (`:c:`) and fails on per-contact counters:
+        // SMS still fails closed (503) and email fails open (Ok).
+        #[derive(Debug)]
+        struct FailOnContactRateLimitStore;
+
+        #[async_trait]
+        impl RateLimitStore for FailOnContactRateLimitStore {
+            fn now_ms(&self) -> u64 {
+                1_700_000_000_000
+            }
+
+            async fn get_count(&self, key: &str) -> Result<u64, RateLimitStoreError> {
+                if key.contains(":c:") {
+                    Ok(0)
+                } else {
+                    Err(RateLimitStoreError::Unavailable(
+                        "contact store down".into(),
+                    ))
+                }
+            }
+
+            async fn increment_by(
+                &self,
+                key: &str,
+                delta: u64,
+                _ttl_seconds: u64,
+            ) -> Result<u64, RateLimitStoreError> {
+                if key.contains(":c:") {
+                    Ok(delta)
+                } else {
+                    Err(RateLimitStoreError::Unavailable(
+                        "contact store down".into(),
+                    ))
+                }
+            }
+
+            async fn decrement_by(
+                &self,
+                _key: &str,
+                _amount: u64,
+                _ttl_secs: u64,
+            ) -> Result<u64, RateLimitStoreError> {
+                Ok(0)
+            }
+
+            async fn check_and_add_distinct(
+                &self,
+                _address_key: &str,
+                _network_key: Option<&str>,
+                _value: Option<&str>,
+                _address_limit: u64,
+                _network_limit: u64,
+                _ttl_seconds: u64,
+            ) -> Result<DistinctRefusal, RateLimitStoreError> {
+                Ok(DistinctRefusal::Allowed)
+            }
+
+            async fn claim_once(
+                &self,
+                _key: &str,
+                _value: &str,
+                _ttl_seconds: u64,
+            ) -> Result<bool, RateLimitStoreError> {
+                Ok(true)
+            }
+        }
+
+        let contact_fail_state = PlatformDomainState::with_components(
+            make_fail_cfg(),
+            state.store.clone(),
+            state.data_source_executor.clone(),
+            state.oauth_provider.clone(),
+            state.health_probe.clone(),
+        )
+        .with_rate_limits(Arc::new(FailOnContactRateLimitStore), &EnvSource::default());
+        assert!(matches!(
+            enforce_subscriber_rate_limit(
+                &contact_fail_state,
+                SubscriberMessageKind::ManageLink,
+                Some("198.51.100.5"),
+                &sms_contact,
+            )
+            .await,
+            Err(PlatformError::ServiceUnavailable { .. })
+        ));
+        assert!(enforce_subscriber_rate_limit(
+            &contact_fail_state,
+            SubscriberMessageKind::ManageLink,
+            Some("198.51.100.5"),
             &ec,
         )
         .await

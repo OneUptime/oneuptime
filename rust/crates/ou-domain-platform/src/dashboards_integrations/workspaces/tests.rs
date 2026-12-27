@@ -1444,6 +1444,66 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     assert!(mm_dm["message"]
         .as_str()
         .is_some_and(|s| s.contains("/api/mattermost/auth/user?state=")));
+    // Sign-in link by @username exercises username lookup; empty payload exercises caller email
+    // lookup; clearing stored botUserId exercises the `/api/v4/users/me` fallback when opening
+    // the DM channel (total 4 calls stay within `SIGN_IN_LINKS_PER_WINDOW = 5`).
+    let posts_before = mattermost_posts.lock().len();
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/mattermost/sign-in-link",
+        &owner_hdrs,
+        Some(json!({"username": "@alice"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert!(j.get("signInUrl").is_none(), "{j}");
+    assert_eq!(j["username"], json!("alice"));
+    assert_eq!(mattermost_posts.lock().len(), posts_before + 1);
+
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/mattermost/sign-in-link",
+        &owner_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert!(j.get("signInUrl").is_none(), "{j}");
+    assert_eq!(j["username"], json!("alice"));
+    assert_eq!(mattermost_posts.lock().len(), posts_before + 2);
+
+    let no_bot_id_token = encrypt_secret(
+        &json!({
+            "serverUrl": mock_base,
+            "accessToken": "good-mm",
+            "teamId": "mmteam00000000000000000001",
+        })
+        .to_string(),
+        &pg_state.config.encryption_secret,
+    );
+    sqlx::query(
+        r#"UPDATE "WorkspaceProjectAuthToken"
+           SET "authToken" = $1, "miscData" = "miscData" - 'botUserId'
+           WHERE "projectId" = $2 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL"#,
+    )
+    .bind(&no_bot_id_token)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let (st, _, j) = call_route(
+        &app,
+        Method::POST,
+        "/api/mattermost/sign-in-link",
+        &owner_hdrs,
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{j}");
+    assert!(j.get("signInUrl").is_none(), "{j}");
+    assert_eq!(j["username"], json!("alice"));
+    assert_eq!(mattermost_posts.lock().len(), posts_before + 3);
     // Link Mattermost user `abcdefghijklmnopqrstuvwxyz` to Alice in PostgreSQL for interactive/dialog tests.
     sqlx::query(
         r#"INSERT INTO "WorkspaceUserAuthToken"
