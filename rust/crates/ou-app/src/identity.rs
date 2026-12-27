@@ -47,7 +47,7 @@ use crate::database::subscription_plans_from_env;
 use crate::enterprise::{self, EnterpriseContext, EnterpriseModule};
 use crate::features::{Context, WiringParts};
 use crate::keys::encryption_secret;
-use crate::licensing::{EnterpriseLicensing, LicensingRelay};
+use crate::licensing::LicensingRelay;
 use crate::new_accounts::NewAccounts;
 
 /// What the installation's own setup token is derived for (Node's
@@ -180,7 +180,6 @@ where
     let resolver = Arc::clone(context.auth);
     let enterprise_ctx = EnterpriseContext::of(context);
     let session_lengths = enterprise::session_lengths(context.edition.module(), &enterprise_ctx);
-    let licensing = enterprise::licensing(context.edition.module(), &enterprise_ctx);
     let mut store = identity_store(WiringParts::of(context), &auth);
     // Who records sign-ins and failed ones: the Enterprise Edition's audit log, where there is
     // one. Failed attempts are counted in the cache every server shares (issue #6788).
@@ -213,15 +212,15 @@ where
     .with_message_limits(message_limits)
     .with_wrong_codes(wrong_codes)
     .with_captcha(CaptchaVerifier::from_env(env))
+    .with_seat_limit_checker(Arc::new(LicensingRelaySeatLimitChecker(
+        context.database.licensing(),
+    )))
     .with_permission_refresher(resolver);
     if let Some(source) = session_lengths {
         state = state.with_session_lengths(source);
     }
     if let Some(failed_sign_ins) = failed_sign_ins {
         state = state.with_failed_sign_ins(failed_sign_ins);
-    }
-    if let Some(licensing) = licensing {
-        state = state.with_seat_limit_checker(Arc::new(EnterpriseSeatLimitAdapter(licensing)));
     }
     if let Some(module) = context.edition.module() {
         state =
@@ -280,11 +279,6 @@ where
     )
 }
 
-/// Bridges [`EnterpriseLicensing`] into `ou-auth`'s [`SeatLimitChecker`] so
-/// Enterprise seat caps are enforced on new account sign-ups (`#13938`).
-#[derive(Debug, Clone)]
-pub struct EnterpriseSeatLimitAdapter(pub Arc<dyn EnterpriseLicensing>);
-
 /// Forwards committed sign-ups to [`SaasAnalytics::on_user_created`] (`#15568`).
 struct SaasAccountCreatedObserver {
     pool: PgPool,
@@ -320,30 +314,10 @@ fn map_seat_limit_error(err: DbError) -> AuthError {
     }
 }
 
-#[async_trait]
-impl SeatLimitChecker for EnterpriseSeatLimitAdapter {
-    async fn assert_seat_available_for_new_user(&self) -> Result<(), AuthError> {
-        self.0
-            .assert_seat_available_for_new_user()
-            .await
-            .map_err(map_seat_limit_error)
-    }
-}
-
-#[async_trait]
-impl UserSeatLimitChecker for EnterpriseSeatLimitAdapter {
-    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
-        self.0.assert_seat_available_for_new_user().await
-    }
-}
-
-/// Bridges the late-bound [`LicensingRelay`] into both `ou-model-hooks`'s [`UserSeatLimitChecker`]
-/// and `ou-auth`'s [`SeatLimitChecker`] (`#16133`).
+/// Asks the server's license for a seat before anybody gets an account: a sign-up, a sign-in
+/// that makes one, an invitation, and every `User` that is created (#13938, #16133).
 ///
-/// On Community Edition (or before an Enterprise licensing provider is installed), the relay is
-/// empty and seat checks are a no-op; once `AppDatabase::set_licensing` fills the relay during
-/// Enterprise boot, every `User` creation through `PgService` and `CoreDomainState` checks seat
-/// availability against the live license.
+/// The Community Edition has no license, and so no limit.
 #[derive(Debug, Clone)]
 pub struct LicensingRelaySeatLimitChecker(pub LicensingRelay);
 

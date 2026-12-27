@@ -5,9 +5,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ou_app::identity::{
     auth_config, first_account_setup_token, setup_token, setup_token_from_env,
-    EnterpriseSeatLimitAdapter, SETUP_TOKEN_LABEL,
+    LicensingRelaySeatLimitChecker, SETUP_TOKEN_LABEL,
 };
-use ou_app::licensing::{EnterpriseLicenseSnapshot, EnterpriseLicensing, SeatUsage};
+use ou_app::licensing::{
+    EnterpriseLicenseSnapshot, EnterpriseLicensing, LicensingRelay, SeatUsage,
+};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_auth::{AuthError, HttpProtocol};
@@ -162,23 +164,24 @@ impl EnterpriseLicensing for FakeLicensing {
 }
 
 #[tokio::test]
-async fn enterprise_seat_limit_adapter_maps_licensing_errors() {
-    let ok = EnterpriseSeatLimitAdapter(Arc::new(FakeLicensing { outcome: || Ok(()) }));
-    assert!(ok.assert_seat_available_for_new_user().await.is_ok());
+async fn a_new_account_is_told_what_the_license_says_of_its_seat() {
+    let seats_of = |outcome: fn() -> Result<(), DbError>| {
+        let license = LicensingRelay::new();
+        license.set(Arc::new(FakeLicensing { outcome }));
+        LicensingRelaySeatLimitChecker(license)
+    };
+    let free = seats_of(|| Ok(()));
+    assert!(free.assert_seat_available_for_new_user().await.is_ok());
 
-    let capped = EnterpriseSeatLimitAdapter(Arc::new(FakeLicensing {
-        outcome: || Err(DbError::BadData("Seat limit reached.".to_string())),
-    }));
+    let full = seats_of(|| Err(DbError::BadData("Seat limit reached.".to_string())));
     assert!(matches!(
-        capped.assert_seat_available_for_new_user().await,
-        Err(AuthError::BadData(msg)) if msg == "Seat limit reached."
+        full.assert_seat_available_for_new_user().await,
+        Err(AuthError::BadData(said)) if said == "Seat limit reached."
     ));
 
-    let denied = EnterpriseSeatLimitAdapter(Arc::new(FakeLicensing {
-        outcome: || Err(DbError::NotAuthorized("Not licensed.".to_string())),
-    }));
+    let denied = seats_of(|| Err(DbError::NotAuthorized("Not licensed.".to_string())));
     assert!(matches!(
         denied.assert_seat_available_for_new_user().await,
-        Err(AuthError::NotAuthorized(msg)) if msg == "Not licensed."
+        Err(AuthError::NotAuthorized(said)) if said == "Not licensed."
     ));
 }
