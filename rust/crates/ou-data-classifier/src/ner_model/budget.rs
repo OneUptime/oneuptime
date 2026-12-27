@@ -89,6 +89,7 @@ impl ModelStoreBudget {
     }
 
     /// Model time charged to this store so far.
+    #[cfg(test)]
     pub fn spent_ms(&self) -> f64 {
         self.inner
             .state
@@ -276,11 +277,13 @@ impl ModelBudget {
     }
 
     /// Total scan model time limit in milliseconds.
+    #[cfg(test)]
     pub fn limit_ms(&self) -> f64 {
         self.inner.limit_ms
     }
 
     /// Per-store model time limit in milliseconds.
+    #[cfg(test)]
     pub fn store_limit_ms(&self) -> f64 {
         self.inner.store_limit_ms
     }
@@ -291,6 +294,7 @@ impl ModelBudget {
     }
 
     /// Total scan model time spent in milliseconds.
+    #[cfg(test)]
     pub fn spent_ms(&self) -> f64 {
         *self
             .inner

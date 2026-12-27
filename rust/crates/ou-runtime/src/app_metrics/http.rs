@@ -93,6 +93,7 @@ pub static CLIENT_REQUEST_DURATION: Metric = histogram(
 );
 
 /// Every HTTP metric the Monitor OneUptime page lists, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 7] = [
     &SERVER_REQUEST_COUNT,
     &SERVER_REQUEST_DURATION,
@@ -102,9 +103,6 @@ pub static ALL: [&Metric; 7] = [
     &CLIENT_REQUEST_COUNT,
     &CLIENT_REQUEST_DURATION,
 ];
-
-/// Those this release does not record yet: none.
-pub static NOT_RECORDED: [&Metric; 0] = [];
 
 /// A status code's class, as the metrics say it: `2xx` to `5xx`, or `unknown` for none.
 pub fn status_class(status_code: u16) -> String {

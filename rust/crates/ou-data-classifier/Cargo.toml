@@ -11,6 +11,10 @@ description = "What sensitive data a field or a text holds: Data Security's dete
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 ou-config.workspace = true
 flate2.workspace = true
@@ -23,4 +27,5 @@ tracing.workspace = true
 unicode-normalization.workspace = true
 
 [dev-dependencies]
+ou-data-classifier = { path = ".", features = ["testkit"] }
 sha2.workspace = true

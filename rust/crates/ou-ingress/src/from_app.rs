@@ -373,6 +373,7 @@ impl FromApp {
     }
 
     /// The settings it copies with.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn settings(&self) -> &AppSettings {
         &self.settings
     }

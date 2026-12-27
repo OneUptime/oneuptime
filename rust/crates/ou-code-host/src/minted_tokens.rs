@@ -459,6 +459,7 @@ impl MintedTokens {
     /// that ended on their own. A token the host did not revoke is asked about again
     /// [`MINTED_TOKEN_REVOCATION_RETRY_IN_MINUTES`] later. The number revoked or found
     /// ended; never fails.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn revoke_ended(&self, now: DateTime<Utc>) -> usize {
         match self.try_revoke_ended(now).await {
             Ok(revoked) => revoked,

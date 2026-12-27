@@ -304,19 +304,4 @@ impl ObjectType {
             _ => None,
         }
     }
-
-    /// Returns `true` for the exact 49 variants registered in Node's
-    /// `SerializableObjectDictionary` (including the 4 joined monitor types).
-    pub const fn is_in_serializable_dictionary(self) -> bool {
-        !matches!(
-            self,
-            Self::Buffer
-                | Self::Decimal
-                | Self::RestrictionTimes
-                | Self::PositiveNumber
-                | Self::Permission
-                | Self::DashboardComponent
-                | Self::DashboardViewConfig
-        )
-    }
 }

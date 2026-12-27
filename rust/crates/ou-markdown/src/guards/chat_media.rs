@@ -562,8 +562,6 @@ impl ChatInlineImages {
 
 /// Minimum permitted `#width=<px>` value.
 pub const MIN_MARKDOWN_IMAGE_WIDTH_PX: u32 = 24;
-/// Minimum interactive resize handle width.
-pub const MIN_INTERACTIVE_IMAGE_WIDTH_PX: u32 = 48;
 /// Maximum permitted `#width=<px>` value.
 pub const MAX_MARKDOWN_IMAGE_WIDTH_PX: u32 = 4096;
 
@@ -667,6 +665,7 @@ pub fn parse_markdown_image_size(raw_url: &str) -> ParsedMarkdownImageSize {
 }
 
 /// Sets or removes `#width=<px>` on `raw_url` while keeping unrelated fragments.
+#[cfg(any(test, feature = "testkit"))]
 pub fn with_markdown_image_size(raw_url: &str, width: Option<u32>) -> String {
     if raw_url.is_empty() {
         return String::new();
@@ -787,11 +786,13 @@ pub fn parse_markdown_video_url(raw_url: &str) -> ParsedMarkdownVideoUrl {
 }
 
 /// Convenience predicate for video URLs.
+#[cfg(any(test, feature = "testkit"))]
 pub fn is_markdown_video_url(raw_url: &str) -> bool {
     parse_markdown_video_url(raw_url).is_video
 }
 
 /// Appends `#video` if not already present, preserving unrelated fragments.
+#[cfg(any(test, feature = "testkit"))]
 pub fn with_markdown_video_fragment(raw_url: &str) -> String {
     if raw_url.is_empty() || parse_markdown_video_url(raw_url).has_video_fragment {
         return raw_url.to_owned();

@@ -64,6 +64,7 @@ hmac.workspace = true
 # The integration tests use the fixtures, which only the feature builds.
 ou-http-kit = { workspace = true, features = ["testing"] }
 # Servers of every kind of TLS.
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-tls = { workspace = true, features = ["testing"] }
 # Certificates for the TLS tests are made when they run: no key is committed.
 rcgen.workspace = true

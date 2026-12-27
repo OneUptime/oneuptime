@@ -594,6 +594,7 @@ pub fn create_ydoc_from_markdown(markdown: &str) -> Doc {
 
 /// Applies `markdown` to an existing Yjs `Doc`, returning whether anything changed
 /// (`applyMarkdownToYDoc`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn apply_markdown_to_ydoc(doc: &Doc, markdown: &str) -> bool {
     apply_document_to_y_fragment(doc, &markdown_to_document(markdown))
 }

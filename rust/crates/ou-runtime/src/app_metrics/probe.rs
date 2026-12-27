@@ -204,6 +204,7 @@ pub static DISPATCH_LAG: Metric = histogram("probe.dispatch.lag", "ms", NONE, PR
 pub static MONITOR_TEST_WAIT: Metric = histogram("probe.monitor_test.wait", "ms", NONE, PROBE_LATENESS_BUCKETS_IN_MS, "How long each Test Monitor run waited, from the moment someone asked for it to the moment a probe was handed it.");
 
 /// Every probe metric the Monitor OneUptime page lists, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 36] = [
     &MONITOR_CHECK_COUNT,
     &MONITOR_CHECK_DURATION,
@@ -242,6 +243,3 @@ pub static ALL: [&Metric; 36] = [
     &DISPATCH_LAG,
     &MONITOR_TEST_WAIT,
 ];
-
-/// Those this release does not record: none. Each probe metric the page lists is recorded.
-pub static NOT_RECORDED: [&Metric; 0] = [];

@@ -41,6 +41,7 @@ uuid.workspace = true
 ou-cache = { workspace = true, features = ["testing"] }
 # The child processes of the tests of what TLS trusts without VALKEY_TLS_CA.
 ou-http-kit = { workspace = true, features = ["testing"] }
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-tls = { workspace = true, features = ["testing"] }
 # Certificates for the TLS tests are made when they run: no key is committed.
 rcgen.workspace = true

@@ -238,15 +238,3 @@ fn letters_change_their_case_as_in_the_language() {
         Ok("STRASSE".to_string())
     );
 }
-
-#[test]
-fn accents_are_put_together_and_taken_apart() {
-    let normalized = |text: &str, form: &str| {
-        let mut out = String::new();
-        ou_intl::normalize(text, form, &mut out).map(|is_known| (is_known, out))
-    };
-    assert_eq!(normalized("e\u{301}", "NFC"), Ok((true, "\u{e9}".into())));
-    assert_eq!(normalized("\u{e9}", "NFD"), Ok((true, "e\u{301}".into())));
-    assert_eq!(normalized("\u{fb01}", "NFKC"), Ok((true, "fi".into())));
-    assert_eq!(normalized("a", "nfc"), Ok((false, String::new())));
-}

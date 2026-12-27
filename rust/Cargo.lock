@@ -3742,6 +3742,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "log",
+ "ou-admin",
  "ou-base-api",
  "ou-cache",
  "ou-config",
@@ -3958,6 +3959,7 @@ dependencies = [
  "http-body-util",
  "md-5 0.10.6",
  "ou-ai",
+ "ou-analytics-api",
  "ou-base-api",
  "ou-cache",
  "ou-code-host",
@@ -4010,6 +4012,7 @@ dependencies = [
  "ou-agent",
  "ou-ai",
  "ou-analytics-api",
+ "ou-app",
  "ou-auth",
  "ou-base-api",
  "ou-billing",
@@ -4364,6 +4367,7 @@ dependencies = [
  "hmac 0.12.1",
  "icu_properties",
  "ou-config",
+ "ou-data-classifier",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5005,6 +5009,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-ingress",
  "ou-runtime",
  "ou-sqlx",
  "ou-testkit",
@@ -5134,6 +5139,7 @@ dependencies = [
  "base64 0.22.1",
  "icu_properties",
  "ou-config",
+ "ou-markdown",
  "pulldown-cmark",
  "serde",
  "serde_json",
@@ -5624,6 +5630,7 @@ name = "ou-resource-policy"
 version = "18.8.0"
 dependencies = [
  "ou-config",
+ "ou-resource-policy",
  "regex-automata",
  "serde",
  "serde_json",
@@ -5701,6 +5708,7 @@ dependencies = [
  "http-body-util",
  "ou-config",
  "ou-log-redaction",
+ "ou-runtime",
  "ou-wire",
  "parking_lot",
  "rustix",
@@ -6097,6 +6105,7 @@ dependencies = [
  "chrono",
  "jiff",
  "jiff-tzdb",
+ "ou-tz",
 ]
 
 [[package]]

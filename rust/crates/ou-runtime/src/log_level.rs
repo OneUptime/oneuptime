@@ -361,6 +361,7 @@ impl LogLevelSwitch {
     }
 
     /// The raise applied, while it holds.
+    #[cfg(any(test, feature = "testing"))]
     pub fn applied(&self) -> Option<RaisedLogLevel> {
         self.inner
             .applied

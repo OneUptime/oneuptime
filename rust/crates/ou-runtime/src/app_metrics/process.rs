@@ -50,6 +50,7 @@ pub static UPTIME: Metric = gauge(
 );
 
 /// Every metric of the page's processes table, in its order.
+#[cfg(any(test, feature = "testing"))]
 pub static ALL: [&Metric; 5] = [
     &EVENT_LOOP_LAG,
     &EVENT_LOOP_UTILIZATION,

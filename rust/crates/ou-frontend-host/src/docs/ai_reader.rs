@@ -228,6 +228,7 @@ fn stem_written_onto(word: &str, language: &str) -> Option<String> {
 /// a Latin-script word without its accents, and without one ending of `language` (more for a
 /// language whose endings stack), so "monitors" finds "monitor" and Russian "сайта" finds
 /// "сайт". A word of a script its language has no endings for is compared as written.
+#[cfg(any(test, feature = "testing"))]
 pub fn stem_docs_word(word: &str, language: &str) -> String {
     read_docs_word_stem(word, language)
 }
@@ -531,6 +532,7 @@ impl DocsStemmer {
 /// The words of a page, or of what was typed, as `language`'s index compares them
 /// (`tokenizeForDocs`): English's question words left out, Chinese and Japanese read in pairs
 /// of characters, a hyphenated word also read joined, and code identifiers read whole.
+#[cfg(any(test, feature = "testing"))]
 pub fn tokenize_for_docs(text: &str, language: &str) -> Vec<String> {
     DocsStemmer::new(language).tokenize(text)
 }
@@ -1197,6 +1199,7 @@ impl DocsAiReader {
 
     /// A reader whose indexes `builder` builds, with no pages to read whole: to hold the
     /// keeping of indexes to account.
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_builder(builder: DocsAiIndexBuilder) -> Self {
         Self::from_config(ReaderConfig {
             source: None,
@@ -1207,6 +1210,7 @@ impl DocsAiReader {
     }
 
     /// The same reader on `clock` (milliseconds), with no index kept yet.
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_clock(self, clock: DocsAiClock) -> Self {
         let mut config = self.shared.config.clone();
@@ -1217,6 +1221,7 @@ impl DocsAiReader {
     /// The same reader filling a page's placeholders from `placeholders`, rather than from
     /// this server's own ([`DocsPlaceholderContext::from_runtime`], read the first time a page
     /// is), with no index kept yet.
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_placeholders(self, placeholders: DocsPlaceholderContext) -> Self {
         let mut config = self.shared.config.clone();
@@ -1225,6 +1230,7 @@ impl DocsAiReader {
     }
 
     /// The pages it reads.
+    #[cfg(any(test, feature = "testing"))]
     pub fn pages(&self) -> &[DocsAiNavPage] {
         self.shared
             .config
@@ -1300,11 +1306,13 @@ impl DocsAiReader {
     }
 
     /// Whether it looks over its indexes for ones nobody searches (while any is kept).
+    #[cfg(any(test, feature = "testing"))]
     pub fn is_checking_for_idle(&self) -> bool {
         self.shared.state.lock().idle_check.is_some()
     }
 
     /// Lets go of every index, and of the builds under way (`clearCache`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn clear_cache(&self) {
         let mut state = self.shared.state.lock();
         state.kept.clear();

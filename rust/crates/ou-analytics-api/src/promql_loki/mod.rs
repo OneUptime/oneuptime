@@ -63,11 +63,6 @@ pub(super) use serde_json::{json, Map, Value};
 pub(super) use std::collections::{BTreeMap, BTreeSet};
 pub(super) use std::sync::Arc;
 
-/// Prometheus HTTP API v1 mount prefix.
-pub const PROMETHEUS_API_PATH: &str = "/prometheus/api/v1";
-/// Loki HTTP API v1 mount prefix.
-pub const LOKI_API_PATH: &str = "/loki/loki/api/v1";
-
 /// Loki default line limit.
 pub const LOKI_DEFAULT_LIMIT: usize = 100;
 /// Loki max line limit (`max_entries_limit_per_query`).

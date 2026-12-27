@@ -70,6 +70,7 @@ impl CloudflareDns {
     }
 
     /// The same, asked at `api_url`, which serves a record at once (a test's).
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_api(mut self, api_url: impl Into<String>) -> Self {
         self.api_url = api_url.into();

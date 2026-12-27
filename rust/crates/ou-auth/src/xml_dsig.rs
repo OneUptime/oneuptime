@@ -199,17 +199,6 @@ impl XmlElement {
         }
         Ok(out)
     }
-
-    /// Returns concatenated text content across direct `XmlNode::Text` children.
-    pub fn text_content(&self) -> String {
-        let mut out = String::new();
-        for node in &self.children {
-            if let XmlNode::Text(t) = node {
-                out.push_str(t);
-            }
-        }
-        out
-    }
 }
 
 /// Strictly parses XML into a hardened `XmlElement` root.
@@ -1230,6 +1219,7 @@ fn compute_digest(alg_uri: &str, data: &[u8]) -> Result<Vec<u8>, AuthError> {
 
 /// Builds a `<ds:Signature>` XML element with RSA-SHA256 + Exclusive C14N + Enveloped Signature
 /// covering the element identified by `target_id` inside `xml` (used for SAML POST/IdP fixtures).
+#[cfg(any(test, feature = "testing"))]
 pub fn build_enveloped_rsa_sha256_signature_xml(
     xml: &str,
     target_id: &str,
@@ -1271,6 +1261,19 @@ pub fn build_enveloped_rsa_sha256_signature_xml(
 mod tests {
     use super::*;
     use aws_lc_rs::rsa::KeySize;
+
+    impl XmlElement {
+        /// Returns concatenated text content across direct `XmlNode::Text` children.
+        fn text_content(&self) -> String {
+            let mut out = String::new();
+            for node in &self.children {
+                if let XmlNode::Text(t) = node {
+                    out.push_str(t);
+                }
+            }
+            out
+        }
+    }
 
     #[test]
     fn strict_xml_parser_rejects_doctype_entity_and_pi() -> Result<(), Box<dyn std::error::Error>> {

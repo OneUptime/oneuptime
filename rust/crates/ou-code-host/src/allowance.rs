@@ -17,13 +17,6 @@ use serde_json::Value;
 
 use crate::js;
 
-/// How many repositories one rule may name. A rule that would name more means all of
-/// them: leaving the list empty says so.
-pub const MAX_CODE_REPOSITORIES_PER_RULE: usize = 100;
-
-/// Why a rule naming more than [`MAX_CODE_REPOSITORIES_PER_RULE`] repositories is refused.
-pub const RULE_TOO_MANY_CODE_REPOSITORIES_MESSAGE: &str = "A rule can name at most 100 code repositories. Leave the list empty to let OneUptime AI use all of them.";
-
 /// The repositories OneUptime AI may use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeRepositoryAllowance {
@@ -73,14 +66,6 @@ pub fn read_code_repository_ids(value: Option<&Value>) -> Vec<String> {
         .map(|item| read_id(Some(item)))
         .filter(|id| !id.is_empty() && known.insert(id.clone()))
         .collect()
-}
-
-/// Why a rule cannot be saved with this list of repositories, or `None` when it can.
-/// Whether each is the project's own is checked with every other reference the rule
-/// writes.
-pub fn get_rule_code_repositories_problem(value: Option<&Value>) -> Option<&'static str> {
-    (read_code_repository_ids(value).len() > MAX_CODE_REPOSITORIES_PER_RULE)
-        .then_some(RULE_TOO_MANY_CODE_REPOSITORIES_MESSAGE)
 }
 
 /// The repositories OneUptime AI may use for a signal, from the `codeRepositories` of the
@@ -153,22 +138,22 @@ pub fn allows_any_code_repository(allowance: Option<&CodeRepositoryAllowance>) -
     })
 }
 
-/// The repositories of a list the allowance lets OneUptime AI use, in the list's order.
-pub fn keep_allowed_code_repositories<T>(
-    allowance: Option<&CodeRepositoryAllowance>,
-    repositories: Vec<T>,
-    get_id: impl Fn(&T) -> Option<Value>,
-) -> Vec<T> {
-    repositories
-        .into_iter()
-        .filter(|repository| is_code_repository_allowed(allowance, get_id(repository).as_ref()))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The repositories of a list the allowance lets OneUptime AI use, in the list's order.
+    fn keep_allowed_code_repositories<T>(
+        allowance: Option<&CodeRepositoryAllowance>,
+        repositories: Vec<T>,
+        get_id: impl Fn(&T) -> Option<Value>,
+    ) -> Vec<T> {
+        repositories
+            .into_iter()
+            .filter(|repository| is_code_repository_allowed(allowance, get_id(repository).as_ref()))
+            .collect()
+    }
 
     const A: &str = "11111111-1111-4111-8111-111111111111";
     const B: &str = "22222222-2222-4222-8222-222222222222";
@@ -196,24 +181,6 @@ mod tests {
         );
         assert!(read_code_repository_ids(Some(&Value::Null)).is_empty());
         assert!(read_code_repository_ids(None).is_empty());
-    }
-
-    #[test]
-    fn a_rule_names_at_most_a_hundred_repositories() {
-        let ids: Vec<String> = (0..101).map(|at| format!("repository-{at}")).collect();
-        assert_eq!(
-            get_rule_code_repositories_problem(Some(&json!(ids))),
-            Some(RULE_TOO_MANY_CODE_REPOSITORIES_MESSAGE)
-        );
-        assert_eq!(
-            get_rule_code_repositories_problem(Some(&json!(ids[..100]))),
-            None
-        );
-        assert_eq!(get_rule_code_repositories_problem(None), None);
-        assert_eq!(
-            RULE_TOO_MANY_CODE_REPOSITORIES_MESSAGE,
-            format!("A rule can name at most {MAX_CODE_REPOSITORIES_PER_RULE} code repositories. Leave the list empty to let OneUptime AI use all of them.")
-        );
     }
 
     #[test]

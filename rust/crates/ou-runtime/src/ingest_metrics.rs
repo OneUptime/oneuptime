@@ -144,16 +144,6 @@ pub fn route_ending(path: &str, routes: &[(&str, IngestRoute)]) -> Option<Ingest
         .map(|(_, route)| *route)
 }
 
-/// `path` without the `/telemetry` prefix Node's telemetry routes are also mounted under, and
-/// without a trailing slash.
-pub fn unprefixed(path: &str) -> &str {
-    let path = path.strip_prefix("/telemetry").unwrap_or(path);
-    match path.strip_suffix('/') {
-        Some(trimmed) if !trimmed.is_empty() => trimmed,
-        _ => path,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +156,16 @@ mod tests {
     use axum::routing::{get, post};
     use axum::Router;
     use tower::ServiceExt;
+
+    /// `path` without the `/telemetry` prefix Node's telemetry routes are also mounted under, and
+    /// without a trailing slash.
+    fn unprefixed(path: &str) -> &str {
+        let path = path.strip_prefix("/telemetry").unwrap_or(path);
+        match path.strip_suffix('/') {
+            Some(trimmed) if !trimmed.is_empty() => trimmed,
+            _ => path,
+        }
+    }
 
     const LOGS: IngestRoute = IngestRoute::new("logs", "fluent");
 

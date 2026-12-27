@@ -6,7 +6,7 @@
 use crate::common::{at, differences, fixture, resource_rows, waste_rows, TestResult};
 use ou_openstack::capacity::InstancesOnHost;
 use ou_openstack::capacity_refresh::CapacityRows;
-use ou_openstack::price_list::read_price_list;
+use ou_openstack::price_list::read_price_list_text;
 use ou_openstack::usage::UsageRows;
 use ou_openstack::waste::read_waste;
 use serde_json::Value;
@@ -37,7 +37,7 @@ fn every_rule_names_what_node_named() -> TestResult {
         let instances: Option<Vec<InstancesOnHost>> =
             serde_json::from_value(case["instancesOnHosts"].clone())?;
         let usage_rows: UsageRows = serde_json::from_value(case["usageRows"].clone())?;
-        let price_list = read_price_list(Some(&case["priceList"]));
+        let price_list = read_price_list_text(&case["priceList"].to_string());
         let findings = read_waste(
             &waste_rows(&case["wasteRows"]),
             &capacity,

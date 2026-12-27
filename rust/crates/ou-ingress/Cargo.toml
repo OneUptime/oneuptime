@@ -8,6 +8,10 @@ description = "The ingress's certificate sidecar (oneuptime-ingress): copies the
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -31,6 +35,8 @@ x509-parser.workspace = true
 
 [dev-dependencies]
 # Certificates for the tests are made when they run: no key is committed.
+ou-ingress = { path = ".", features = ["testkit"] }
+ou-runtime = { workspace = true, features = ["testing"] }
 rcgen.workspace = true
 tempfile.workspace = true
 ou-crypto.workspace = true

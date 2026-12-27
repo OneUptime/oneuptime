@@ -86,9 +86,6 @@ pub const XO_OWN_COLLECTIONS: &[&str] = &[
     "schedules",
 ];
 
-/// The kinds of object a change targets, as `<kind>/<uuid>`.
-pub const XCP_NG_TARGET_KINDS: &[&str] = &["vm", "pbd", "host", "schedule"];
-
 /// A method Xen Orchestra's REST API is called with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XenOrchestraApiMethod {

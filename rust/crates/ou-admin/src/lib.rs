@@ -873,6 +873,7 @@ impl AdminState {
     }
 
     /// Overrides the Valkey key read by `GET /metrics/probe-scheduling` (for isolated tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_probe_scheduling_cache_key(mut self, key: impl Into<String>) -> Self {
         self.probe_scheduling_key = Arc::from(key.into());
         self
@@ -880,6 +881,7 @@ impl AdminState {
 
     /// Reads the Delivery page's counts under keys that start with `prefix`
     /// (for isolated tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_delivery_ledger_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.delivery_ledger_prefix = Arc::from(prefix.into());
         self
@@ -971,6 +973,7 @@ impl AdminState {
     }
 
     /// Keeps the last Network check under `key`: a test's own.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_network_check_key(mut self, key: &str) -> Self {
         self.network_check = self.network_check.with_key(key);
         self
@@ -997,6 +1000,7 @@ impl AdminState {
     }
 
     /// Keeps the last address check under `key`: a test's own.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_address_check_key(mut self, key: &str) -> Self {
         self.address_check = self.address_check.with_key(key);
         self

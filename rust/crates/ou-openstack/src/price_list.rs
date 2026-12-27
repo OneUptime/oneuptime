@@ -111,20 +111,6 @@ fn read_price(value: Option<&Value>) -> f64 {
     }
 }
 
-/// `readPrices`: the positive prices of an object, by name, in the order it lists them.
-fn read_prices(value: Option<&Value>) -> JsRecord<f64> {
-    let ordered: JsRecord<Value> = value
-        .and_then(Value::as_object)
-        .map(|object| {
-            object
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-    read_ordered_prices(&ordered)
-}
-
 /// `readPrices` of an object read key by key.
 fn read_ordered_prices(object: &JsRecord<Value>) -> JsRecord<f64> {
     let mut prices = JsRecord::new();
@@ -137,9 +123,10 @@ fn read_ordered_prices(object: &JsRecord<Value>) -> JsRecord<f64> {
     prices
 }
 
-/// `readOpenStackPriceList` of a cloud's `priceList` as JSON text: its flavor and volume type
-/// prices keep the order the text lists them in, as Node read them (its key, which says whether
-/// a comparison is still of the same prices, is written in that order).
+/// `readOpenStackPriceList`: a cloud's `priceList` as JSON text, or `None` when it prices
+/// nothing. Its flavor and volume type prices keep the order the text lists them in, as Node read
+/// them (its key, which says whether a comparison is still of the same prices, is written in that
+/// order).
 pub fn read_price_list_text(text: &str) -> Option<PriceList> {
     struct Prices;
     impl<'de> serde::de::Visitor<'de> for Prices {
@@ -211,17 +198,6 @@ pub fn is_currency(value: Option<&Value>) -> bool {
         .and_then(Value::as_str)
         .map(trim)
         .is_some_and(|code| code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_alphabetic()))
-}
-
-/// `readOpenStackPriceList`: a cloud's `priceList`, or `None` when it prices nothing. Read its
-/// JSON text with [`read_price_list_text`] to keep the order of its price maps.
-pub fn read_price_list(value: Option<&Value>) -> Option<PriceList> {
-    let record = value?.as_object()?;
-    price_list_of(
-        record,
-        read_prices(record.get("flavorHour")),
-        read_prices(record.get("volumeTypeGbHour")),
-    )
 }
 
 /// A price list from its fields and its price maps.
@@ -404,41 +380,17 @@ pub fn usage_cost(quantities: &UsageQuantities, price_list: Option<&PriceList>) 
     }
 }
 
-/// `getOpenStackUnpricedSummary`: whether some of a cost has no price, or all of it.
-pub fn unpriced_summary(cost: &UsageCost) -> (bool, bool) {
-    (
-        cost.amount.is_some() && cost.unpriced_line_count > 0,
-        cost.amount.is_none(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn price_list_text_ignores_non_object_json_and_unpriced_summary_reports_partial_and_none() {
+    fn json_that_is_no_object_is_no_price_list() {
         for raw in ["[]", "true", "-1", "42", "3.14", "\"usd\"", "null"] {
             assert!(
                 read_price_list_text(raw).is_none(),
                 "expected None for {raw}"
             );
         }
-        assert_eq!(
-            unpriced_summary(&UsageCost {
-                amount: Some(12.5),
-                unpriced_line_count: 1,
-                lines: Vec::new(),
-            }),
-            (true, false)
-        );
-        assert_eq!(
-            unpriced_summary(&UsageCost {
-                amount: None,
-                unpriced_line_count: 2,
-                lines: Vec::new(),
-            }),
-            (false, true)
-        );
     }
 }

@@ -343,12 +343,6 @@ fn azure_devops_server_place(before: &[String]) -> Option<AzureDevOpsPlace> {
     }
 }
 
-/// An Azure DevOps repository's page, for its links: its address without a clone option or
-/// `.git` - or the address as it is, where it is not one (`getAzureDevOpsWebUrl`).
-pub fn azure_devops_web_url(web_url: &str) -> String {
-    read_azure_devops_repository(web_url).map_or_else(|| web_url.to_string(), |read| read.web_url)
-}
-
 /// A file's page on Azure DevOps, at its line (`CodeHost.getFileWebUrl` for an Azure DevOps
 /// repository): the repository's page with the file's path and the branch (`GB`) or commit
 /// (`GC`) it was read at - or none where `web_url` is no Azure DevOps repository's address.
@@ -397,13 +391,6 @@ pub fn encode_path(path: &str) -> String {
 /// `text` without the slashes it ends with (`trimTrailingSlashes`).
 pub fn trim_trailing_slashes(text: &str) -> &str {
     text.trim_end_matches('/')
-}
-
-/// The host of an address, lowercased, or `""` for one that is not one (`getHostName`).
-pub fn host_name(address: &str) -> String {
-    Url::parse(address)
-        .map(|url| host_of(&url).to_lowercase())
-        .unwrap_or_default()
 }
 
 /// What `url.host` is in JavaScript: the host, with its port where it is not the
@@ -457,6 +444,13 @@ fn assert_web_scheme(url: &Url, allow_http: bool) -> Result<(), CodeHostUrlError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The host of an address, lowercased, or `""` for one that is not one (`getHostName`).
+    fn host_name(address: &str) -> String {
+        Url::parse(address)
+            .map(|url| host_of(&url).to_lowercase())
+            .unwrap_or_default()
+    }
 
     fn azure(address: &str) -> Option<AzureDevOpsRepositoryAddress> {
         read_azure_devops_repository(address)
@@ -570,13 +564,13 @@ mod tests {
             "https://dev.azure.com/acme/Shop/_git/checkout.git",
         ] {
             assert_eq!(
-                azure_devops_web_url(address),
-                "https://dev.azure.com/acme/Shop/_git/checkout"
+                read_azure_devops_repository(address).map(|read| read.web_url),
+                Some("https://dev.azure.com/acme/Shop/_git/checkout".to_string())
             );
         }
         assert_eq!(
-            azure_devops_web_url("https://git.example.com/team/app"),
-            "https://git.example.com/team/app"
+            read_azure_devops_repository("https://git.example.com/team/app"),
+            None
         );
     }
 

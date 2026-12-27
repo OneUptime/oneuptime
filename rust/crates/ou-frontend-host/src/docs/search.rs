@@ -482,6 +482,7 @@ fn words_to_find(index: &DocsAiLanguageIndex, query: &str, is_phrase: bool) -> V
 /// the German docs say "Sie" and "Ihre", so the pages that hold "ich" and "meine" are the ones that
 /// quote a question. Typed with nothing else, or in a phrase a section says word for word, a
 /// question word is read as any other.
+#[cfg(any(test, feature = "testing"))]
 pub fn read_query(index: &DocsAiLanguageIndex, query: &str) -> Vec<DocsQueryWord> {
     words_to_find(index, query, is_phrase_of_the_docs(index, query))
 }
@@ -509,6 +510,7 @@ fn is_said_by_a_section(index: &DocsAiLanguageIndex, phrase: &str) -> bool {
 
 /// Whether a section of `index` says what was typed word for word, three words or more
 /// (`isPhraseOfTheDocs`).
+#[cfg(any(test, feature = "testing"))]
 pub fn is_phrase_of_the_docs(index: &DocsAiLanguageIndex, query: &str) -> bool {
     phrase_of(query).is_some_and(|phrase| is_said_by_a_section(index, &phrase))
 }
@@ -524,6 +526,7 @@ fn asks(language: &str, query: &str) -> bool {
 /// Whether what was typed asks a question rather than names keywords (`isQuestion`, #8334). A
 /// phrase a section says word for word is the docs' own words, not a question, even with "when" in
 /// it.
+#[cfg(any(test, feature = "testing"))]
 pub fn is_question(index: &DocsAiLanguageIndex, query: &str) -> bool {
     !is_phrase_of_the_docs(index, query) && asks(&index.language, query)
 }
@@ -993,6 +996,7 @@ pub struct DocsSnippet {
 
 /// A line of `text` around the first word of `terms` it holds, or its start when it holds none
 /// (`snippetOf`).
+#[cfg(any(test, feature = "testing"))]
 pub fn snippet_of(text: &str, terms: &[&str], language: &str) -> DocsSnippet {
     cut_line(text, terms, &mut DocsStemmer::new(language))
 }

@@ -1032,6 +1032,7 @@ where
 }
 
 /// Holds back over-long lines using `OverLongTextParser::Marked` (Node's default).
+#[cfg(any(test, feature = "testkit"))]
 pub fn hold_back_over_long_lines<F>(text: &str, hold: F) -> String
 where
     F: FnMut(&str) -> String,

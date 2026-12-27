@@ -1126,6 +1126,7 @@ pub struct EmailSize;
 
 impl EmailSize {
     /// Returns the UTF-8 byte size of `html`.
+    #[cfg(any(test, feature = "testkit"))]
     pub const fn get_html_size_in_bytes(html: &str) -> usize {
         html.len()
     }
@@ -1138,11 +1139,6 @@ impl EmailSize {
                 .iter()
                 .map(|img| img.base64.len())
                 .sum::<usize>()
-    }
-
-    /// Returns the HTML size of a rendered Markdown field with inline images abstracted as `cid:`.
-    pub fn get_field_size_in_bytes(html: &str) -> usize {
-        EmailInlineImages::attach(html, None).html.len()
     }
 
     /// Extracts the record link from email template variables (`detailsUrl` first,

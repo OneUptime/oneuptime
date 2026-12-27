@@ -195,12 +195,8 @@ pub struct CloudParamSpec {
 }
 
 pub const CLOUD_MAX_COUNT: u32 = 1000;
-pub const CLOUD_MAX_LIMIT_VALUE: u32 = 10000;
-pub const CLOUD_MAX_EVENT_HOURS: u32 = 72;
 pub const CLOUD_DEFAULT_EVENT_HOURS: u32 = 6;
-pub const CLOUD_MAX_LOG_MINUTES: u32 = 1440;
 pub const CLOUD_DEFAULT_LOG_MINUTES: u32 = 60;
-pub const CLOUD_MAX_ROW_LIMIT: u32 = 200;
 pub const CLOUD_DEFAULT_ROW_LIMIT: u32 = 50;
 pub const CLOUD_MAX_SEARCH_TEXT_LENGTH: usize = 128;
 pub const CLOUD_MAX_VERSION_LENGTH: usize = 255;
@@ -267,24 +263,6 @@ pub(super) const READ: ResourceCommandTier = ResourceCommandTier::Read;
 pub(super) const SAFE: ResourceCommandTier = ResourceCommandTier::SafeWrite;
 pub(super) const RISKY: ResourceCommandTier = ResourceCommandTier::RiskyWrite;
 
-/// The canonical operation names, in catalog order (`CLOUD_OPERATION_NAMES`).
-pub fn cloud_operation_names() -> Vec<&'static str> {
-    CLOUD_OPERATIONS
-        .iter()
-        .map(|operation| operation.name)
-        .collect()
-}
-
-/// The changes (every operation the agent runs but whoami), in catalog order
-/// (`CLOUD_CHANGE_OPERATION_NAMES`).
-pub fn cloud_change_operation_names() -> Vec<&'static str> {
-    CLOUD_OPERATIONS
-        .iter()
-        .filter(|operation| is_cloud_change_operation(operation))
-        .map(|operation| operation.name)
-        .collect()
-}
-
 /// The word that makes a command a DRY RUN of one change: `cloud dry-run <change> RESOURCE
 /// [--flag value]`, the change written exactly as it would run (`CLOUD_DRY_RUN_OPERATION_NAME`).
 pub const CLOUD_DRY_RUN_OPERATION_NAME: &str = "dry-run";
@@ -304,11 +282,6 @@ pub static CLOUD_DRY_RUN_OPERATION: CloudOperationSpec = CloudOperationSpec {
     undo: None,
     undo_note: "a dry run changes nothing",
 };
-
-/// Whether a parsed command is a dry run (of the change it carries) (`isCloudDryRun`).
-pub fn is_cloud_dry_run(command: &ParsedCloudCommand) -> bool {
-    command.operation.name == CLOUD_DRY_RUN_OPERATION_NAME && command.dry_run_of.is_some()
-}
 
 /// A change: something the agent runs that is not a read (`isCloudChangeOperation`).
 pub fn is_cloud_change_operation(operation: &CloudOperationSpec) -> bool {
@@ -1395,13 +1368,22 @@ pub fn get_cloud_write_command_guide(provider: CloudProvider) -> String {
 mod tests {
     use super::*;
 
+    /// The changes (every operation the agent runs but whoami), in catalog order
+    /// (`CLOUD_CHANGE_OPERATION_NAMES`).
+    fn cloud_change_operation_names() -> Vec<&'static str> {
+        CLOUD_OPERATIONS
+            .iter()
+            .filter(|operation| is_cloud_change_operation(operation))
+            .map(|operation| operation.name)
+            .collect()
+    }
+
     fn s(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| (*w).to_string()).collect()
     }
 
     #[test]
     fn cloud_catalog_helpers_names_and_integer_flags() -> Result<(), String> {
-        assert!(!cloud_operation_names().is_empty());
         let changes = cloud_change_operation_names();
         assert!(!changes.is_empty());
         assert!(!changes.contains(&"whoami"));
@@ -1432,7 +1414,7 @@ mod tests {
                 "3",
             ]),
         )?;
-        assert!(is_cloud_dry_run(&dry_cmd));
+        assert!(dry_cmd.dry_run_of.is_some());
         for provider in [CloudProvider::Aws, CloudProvider::Azure, CloudProvider::Gcp] {
             assert!(!get_cloud_read_command_guide(provider).is_empty());
             assert!(!get_cloud_write_command_guide(provider).is_empty());
@@ -1457,7 +1439,7 @@ mod tests {
         assert!(parse_cloud_command(CloudProvider::Aws, &[]).is_err());
         assert!(parse_cloud_command(CloudProvider::Aws, &s(&["aws", "whoami"])).is_err());
         let whoami = parse_cloud_command(CloudProvider::Aws, &s(&["cloud", "whoami"]))?;
-        assert!(!is_cloud_dry_run(&whoami));
+        assert!(whoami.dry_run_of.is_none());
         assert!(matches!(
             get_cloud_undo_command(&whoami, &BTreeMap::new()),
             CloudUndoResult::Nothing(_)

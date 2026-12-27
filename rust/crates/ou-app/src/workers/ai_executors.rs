@@ -24,7 +24,8 @@ use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_platform::security_case_ai_runs::{run_security_case, CaseRunServices};
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::consumers::ai_investigation::{
-    hand_back_ai_run, AI_INVESTIGATION_HANDLER_NAME, RUN_AI_INVESTIGATION_JOB_NAME,
+    hand_back_ai_run, has_active_subject_lane_run, AI_INVESTIGATION_HANDLER_NAME,
+    RUN_AI_INVESTIGATION_JOB_NAME,
 };
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
@@ -630,48 +631,6 @@ fn unwrap_ai_job_data(payload: &Value) -> &Value {
     payload
 }
 
-async fn has_active_ai_subject_lane_run(
-    pool: &PgPool,
-    exclude_run_id: Uuid,
-    incident_id: Option<Uuid>,
-    alert_id: Option<Uuid>,
-    security_case_id: Option<Uuid>,
-    insight_id: Option<Uuid>,
-) -> Result<bool, HandlerError> {
-    if incident_id.is_none()
-        && alert_id.is_none()
-        && security_case_id.is_none()
-        && insight_id.is_none()
-    {
-        return Ok(false);
-    }
-
-    let active: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(
-               SELECT 1
-               FROM "AIRun"
-               WHERE "deletedAt" IS NULL
-                 AND "_id" <> $1
-                 AND "status" = 'Running'
-                 AND (
-                     ($2::uuid IS NOT NULL AND "triggeredByIncidentId" = $2)
-                     OR ($3::uuid IS NOT NULL AND "triggeredByAlertId" = $3)
-                     OR ($4::uuid IS NOT NULL AND "triggeredBySecurityCaseId" = $4)
-                     OR ($5::uuid IS NOT NULL AND "triggeredByAiInsightId" = $5)
-                 )
-           )"#,
-    )
-    .bind(exclude_run_id)
-    .bind(incident_id)
-    .bind(alert_id)
-    .bind(security_case_id)
-    .bind(insight_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| HandlerError::caused_by(&e))?;
-    Ok(active)
-}
-
 #[async_trait]
 impl WorkerJobHandler for LiveAiInvestigationConsumer {
     async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
@@ -704,7 +663,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                 return Ok(());
             };
 
-            if has_active_ai_subject_lane_run(
+            if has_active_subject_lane_run(
                 &self.pool,
                 rid,
                 run.incident_id,

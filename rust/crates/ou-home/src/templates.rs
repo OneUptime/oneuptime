@@ -128,11 +128,6 @@ impl TemplateEngine {
         Ok(Self { env })
     }
 
-    /// Number of embedded templates loaded into the engine.
-    pub fn template_count(&self) -> usize {
-        EMBEDDED_TEMPLATES.len()
-    }
-
     /// Names of all embedded templates matching `prefix`.
     pub fn template_names_with_prefix(&self, prefix: &str) -> Vec<&'static str> {
         EMBEDDED_TEMPLATES
@@ -917,6 +912,13 @@ pub(crate) fn custom_template_error(template: &str, message: impl Into<String>) 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    impl TemplateEngine {
+        /// Number of embedded templates loaded into the engine.
+        fn template_count(&self) -> usize {
+            EMBEDDED_TEMPLATES.len()
+        }
+    }
 
     /// Resolvers shared by every test engine: assets get a fixed `?v=` and tags a `/blog/tag/` path.
     pub(crate) fn test_resolvers() -> (StaticUrlResolver, BlogTagPathResolver) {

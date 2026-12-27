@@ -3,13 +3,11 @@
 
 use super::budget::{BudgetScope, ModelBudget};
 use super::recognizer::{
-    get_name_address_recognizer, recognize_as_written, CollectingRecognitions, EntityRecognizer,
-    LoadOptions, RecognitionMap, RecognizerAvailability, UnavailableRecognizer,
+    recognize_as_written, EntityRecognizer, RecognitionMap, RecognizerAvailability,
+    UnavailableRecognizer,
 };
-use crate::content_classifier::{classify_content, ContentClassification, ContentScan};
 use crate::field_classifier::values_for_model;
 use crate::field_value::FieldValue;
-use crate::fingerprint::FingerprintAccumulator;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
@@ -65,17 +63,6 @@ impl fmt::Debug for FieldForModel<'_> {
             .field("read_with_model", &self.read_with_model)
             .finish()
     }
-}
-
-/// Creates the model context for a scan using the process-wide recognizer (`createModelScanContext`).
-pub fn create_model_scan_context(
-    is_enabled: bool,
-    scope: BudgetScope,
-    place: ModelPlace,
-) -> Option<ModelScanContext> {
-    create_model_scan_context_with(is_enabled, scope, place, || {
-        get_name_address_recognizer(LoadOptions::default())
-    })
 }
 
 /// Creates the model context using an injected recognizer provider (for tests or custom loaders).
@@ -175,55 +162,6 @@ pub fn recognize_fields(
     recognize_texts(Some(context), store_key, &texts)
 }
 
-/// Runs [`classify_content`] with the names-and-addresses model when `model` is `Some`
-/// (`classifyContentWithModel`).
-///
-/// Pass 1 classifies content normally while recording every free-text value queried via
-/// [`CollectingRecognitions`] and populating `fingerprints`. The model then reads those collected
-/// texts under `CONTENT_STORE_KEY`. Only if the model finds at least one entity does Pass 2
-/// re-classify with those recognitions (using a throwaway fingerprint accumulator so model
-/// findings are never fingerprinted).
-pub fn classify_content_with_model(
-    name: &str,
-    bytes: &[u8],
-    is_truncated: bool,
-    scan: &ContentScan<'_>,
-    model: Option<&ModelScanContext>,
-    fingerprints: &mut FingerprintAccumulator,
-) -> ContentClassification {
-    let Some(model) = model else {
-        return classify_content(name, bytes, is_truncated, scan, fingerprints);
-    };
-
-    let collector = CollectingRecognitions::new();
-    let first_scan = ContentScan {
-        scanner: scan.scanner,
-        recognitions: Some(&collector),
-        shadow_detectors: scan.shadow_detectors,
-    };
-    let first = classify_content(name, bytes, is_truncated, &first_scan, fingerprints);
-
-    let collected = collector.texts();
-    let recognitions = recognize_texts(Some(model), CONTENT_STORE_KEY, &collected);
-    let Some(recognitions) = recognitions.filter(RecognitionMap::has_entities) else {
-        return first;
-    };
-
-    let second_scan = ContentScan {
-        scanner: scan.scanner,
-        recognitions: Some(&recognitions),
-        shadow_detectors: scan.shadow_detectors,
-    };
-    let mut throwaway_fingerprints = FingerprintAccumulator::new("");
-    classify_content(
-        name,
-        bytes,
-        is_truncated,
-        &second_scan,
-        &mut throwaway_fingerprints,
-    )
-}
-
 /// Returns the model warnings recorded for `store_key`, or an empty vector when no model is active
 /// (`getModelWarnings`).
 pub fn get_model_warnings(context: Option<&ModelScanContext>, store_key: &str) -> Vec<String> {
@@ -233,18 +171,70 @@ pub fn get_model_warnings(context: Option<&ModelScanContext>, store_key: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content_classifier::{classify_content, ContentClassification, ContentScan};
     use crate::content_fields::DataStoreLocationKind;
     use crate::data_confidence::DataConfidence;
     use crate::field_classifier::{
         FieldClassification, MODEL_MAX_CHARACTERS_PER_FIELD, MODEL_MAX_VALUES_PER_FIELD,
     };
+    use crate::fingerprint::FingerprintAccumulator;
     use crate::ner_model::budget::{
         ModelStoreBudget, CONTENT_SCAN_MODEL_TIME_IN_MS, TELEMETRY_SCAN_MODEL_TIME_IN_MS,
     };
+    use crate::ner_model::recognizer::CollectingRecognitions;
     use crate::recognized_entity::{RecognizedDataType, RecognizedEntity};
     use crate::text_scanner::Scanner;
     use std::collections::HashMap;
     use std::sync::Mutex;
+
+    /// Runs [`classify_content`] with the names-and-addresses model when `model` is `Some`
+    /// (`classifyContentWithModel`).
+    ///
+    /// Pass 1 classifies content normally while recording every free-text value queried via
+    /// [`CollectingRecognitions`] and populating `fingerprints`. The model then reads those collected
+    /// texts under `CONTENT_STORE_KEY`. Only if the model finds at least one entity does Pass 2
+    /// re-classify with those recognitions (using a throwaway fingerprint accumulator so model
+    /// findings are never fingerprinted).
+    fn classify_content_with_model(
+        name: &str,
+        bytes: &[u8],
+        is_truncated: bool,
+        scan: &ContentScan<'_>,
+        model: Option<&ModelScanContext>,
+        fingerprints: &mut FingerprintAccumulator,
+    ) -> ContentClassification {
+        let Some(model) = model else {
+            return classify_content(name, bytes, is_truncated, scan, fingerprints);
+        };
+
+        let collector = CollectingRecognitions::new();
+        let first_scan = ContentScan {
+            scanner: scan.scanner,
+            recognitions: Some(&collector),
+            shadow_detectors: scan.shadow_detectors,
+        };
+        let first = classify_content(name, bytes, is_truncated, &first_scan, fingerprints);
+
+        let collected = collector.texts();
+        let recognitions = recognize_texts(Some(model), CONTENT_STORE_KEY, &collected);
+        let Some(recognitions) = recognitions.filter(RecognitionMap::has_entities) else {
+            return first;
+        };
+
+        let second_scan = ContentScan {
+            scanner: scan.scanner,
+            recognitions: Some(&recognitions),
+            shadow_detectors: scan.shadow_detectors,
+        };
+        let mut throwaway_fingerprints = FingerprintAccumulator::new("");
+        classify_content(
+            name,
+            bytes,
+            is_truncated,
+            &second_scan,
+            &mut throwaway_fingerprints,
+        )
+    }
 
     const ISSUE_SENTENCE: &str = "Refund approved for Maria Gonzalez, 14 Calle Mayor, Madrid";
 

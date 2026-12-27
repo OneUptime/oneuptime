@@ -103,11 +103,10 @@ pub mod mark_type {
     pub const LINK: &str = "link";
     /// Underline (`underline`).
     pub const UNDERLINE: &str = "underline";
-    /// Comment highlight (`comment`), never serialized to Markdown.
-    pub const COMMENT: &str = "comment";
 }
 
-/// Marks published to Markdown, in canonical outermost-first order.
+/// Marks published to Markdown, in canonical outermost-first order. The highlight of a comment
+/// (`comment`) never is.
 const PUBLISHED_MARKS: [&str; 6] = [
     mark_type::LINK,
     mark_type::BOLD,
@@ -1234,11 +1233,13 @@ pub use to_markdown::{
     write_inline_code,
 };
 pub(crate) use update_reader::{check_document, check_state_vector, check_update};
+#[cfg(any(test, feature = "testkit"))]
+pub use ydoc_and_mentions::apply_markdown_to_ydoc;
 pub use ydoc_and_mentions::{
-    apply_document_to_y_fragment, apply_markdown_to_ydoc, create_ydoc_from_markdown,
-    create_ydoc_from_state, encode_ydoc_state, get_mention_context, get_mentioned_ids,
-    get_mentioned_ids_from_state, get_mentioned_ids_inserted_by, group_mentions_by_author,
-    mark_name_from_attribute, merge_markdown_into_y_fragment, merge_note_into_state,
-    rebase_editing_started_markdown, to_mentioned_by_user_ids_json, ydoc_to_document,
-    ydoc_to_markdown, yfragment_to_document, MergedPostmortemNote, PostmortemMentionsByAuthor,
+    apply_document_to_y_fragment, create_ydoc_from_markdown, create_ydoc_from_state,
+    encode_ydoc_state, get_mention_context, get_mentioned_ids, get_mentioned_ids_from_state,
+    get_mentioned_ids_inserted_by, group_mentions_by_author, mark_name_from_attribute,
+    merge_markdown_into_y_fragment, merge_note_into_state, rebase_editing_started_markdown,
+    to_mentioned_by_user_ids_json, ydoc_to_document, ydoc_to_markdown, yfragment_to_document,
+    MergedPostmortemNote, PostmortemMentionsByAuthor,
 };

@@ -30,9 +30,6 @@ pub const RESOURCE_AI_ALLOW_WRITES_ENV: &str = "ONEUPTIME_AI_ALLOW_WRITES";
 /// The globs a write must stay inside (`RESOURCE_AI_WRITE_TARGETS_ENV`).
 pub const RESOURCE_AI_WRITE_TARGETS_ENV: &str = "ONEUPTIME_AI_WRITE_TARGETS";
 
-/// What a write never touches (`RESOURCE_AI_PROTECTED_TARGETS_ENV`).
-pub const RESOURCE_AI_PROTECTED_TARGETS_ENV: &str = "ONEUPTIME_AI_PROTECTED_TARGETS";
-
 /// Every infrastructure resource type a resource AI agent serves. Each wire name is stored as a
 /// plain string (`ResourceAiAgent.resourceType`, `RunnerJob` rows, job payloads), so it IS the
 /// wire and database contract: never rename one.

@@ -731,6 +731,7 @@ pub(crate) fn read_oidc_discovery(
 }
 
 /// Executes OIDC discovery, code exchange, strict asymmetric ID token verification, and userinfo lookup.
+#[cfg(any(test, feature = "testing"))]
 #[allow(clippy::too_many_arguments)]
 pub async fn complete_oidc_code_exchange(
     fetcher: &dyn OidcHttpFetcher,

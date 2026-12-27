@@ -618,11 +618,6 @@ impl InstallationHealthReport {
             })
             .collect()
     }
-
-    /// Whether every check ran, and the datastores answered.
-    pub fn is_complete(&self) -> bool {
-        self.unchecked.is_empty()
-    }
 }
 
 /// What the checks found, and which ran, while they run.
@@ -803,6 +798,7 @@ impl PgInstallationHealthFindings {
 
     /// Where the processes keep the inserts ClickHouse refused them: the
     /// Node release's key, or a test's own.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_insert_refusals_key(mut self, key: &str) -> Self {
         self.insert_refusals_key = key.to_string();
         self
@@ -810,6 +806,7 @@ impl PgInstallationHealthFindings {
 
     /// Where the processes keep the last write PostgreSQL refused for its
     /// full disk: the Node release's key, or a test's own.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_disk_full_write_key(mut self, key: &str) -> Self {
         self.disk_full_write_key = key.to_string();
         self
@@ -828,6 +825,7 @@ impl PgInstallationHealthFindings {
 
     /// The day the datastores' versions are judged on, for their end of
     /// life: today, unless a test says otherwise.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_datastore_versions_read_on(mut self, day: chrono::NaiveDate) -> Self {
         self.datastore_versions_read_on = Some(day);
         self
@@ -850,6 +848,7 @@ impl PgInstallationHealthFindings {
 
     /// Where the App servers count the live updates connections: the Node
     /// release's keys, or a test's own.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_realtime_connections_keys(mut self, keys: RealtimeConnectionsKeys) -> Self {
         self.realtime_connections_keys = keys;
         self
@@ -857,6 +856,7 @@ impl PgInstallationHealthFindings {
 
     /// Where the processes that take telemetry write what they refuse: the
     /// Node release's keys, or a test's own.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_telemetry_refusals_keys(mut self, keys: TelemetryRefusalsKeys) -> Self {
         self.telemetry_refusals_keys = keys;
         self
@@ -871,6 +871,7 @@ impl PgInstallationHealthFindings {
 
     /// Keeps the readings of Valkey's counters under `key`, for tests that
     /// share a Valkey.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_valkey_readings_key(mut self, key: &str) -> Self {
         self.valkey_readings_key = key.to_string();
         self
@@ -936,6 +937,7 @@ impl PgInstallationHealthFindings {
 
     /// Where the on-call pages are counted: under the Node release's keys,
     /// or under keys that start with `prefix`, a test's own.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_delivery_ledger_prefix(mut self, prefix: &str) -> Self {
         self.delivery_ledger_prefix = prefix.to_string();
         self
@@ -959,13 +961,6 @@ impl PgInstallationHealthFindings {
     /// own. No global Runner is looked at while those it works for are off.
     pub fn with_server_products(mut self, starting_products: &str) -> Self {
         self.server_products = starting_products.to_string();
-        self
-    }
-
-    /// Since when this server could tell that one of OneUptime's own checks
-    /// did not run: when this process started, unless a test says otherwise.
-    pub fn with_watching_since(mut self, since: DateTime<Utc>) -> Self {
-        self.watching_since = since;
         self
     }
 
@@ -1075,13 +1070,6 @@ impl PgInstallationHealthFindings {
     /// values it fills them with (`getMigrationFixOn`).
     pub fn with_migration_fix_on(mut self, fix_on: MigrationFixOn) -> Self {
         self.migration_fix_on = fix_on;
-        self
-    }
-
-    /// The migrations this release ships, in place of its baseline's; `None`
-    /// says the migrations check could not be made.
-    pub fn with_known_migrations(mut self, migrations: Option<Arc<ShippedMigrations>>) -> Self {
-        self.known_migrations = migrations;
         self
     }
 

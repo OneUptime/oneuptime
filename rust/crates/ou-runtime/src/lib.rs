@@ -219,12 +219,6 @@ impl RuntimeState {
         }
     }
 
-    /// Installs a custom liveness check callback.
-    pub fn with_live_check(mut self, check: HealthCheckFn) -> Self {
-        self.live_check = check;
-        self
-    }
-
     /// Installs a custom readiness check callback.
     pub fn with_ready_check(mut self, check: HealthCheckFn) -> Self {
         self.ready_check = check;
@@ -811,11 +805,6 @@ impl ShutdownController {
             rx: self.rx.clone(),
         }
     }
-
-    /// Returns `true` iff [`Self::trigger`] has been called.
-    pub fn is_triggered(&self) -> bool {
-        *self.tx.borrow()
-    }
 }
 
 impl Default for ShutdownController {
@@ -831,11 +820,6 @@ pub struct ShutdownSignal {
 }
 
 impl ShutdownSignal {
-    /// Returns `true` iff shutdown has already been triggered.
-    pub fn is_triggered(&self) -> bool {
-        *self.rx.borrow()
-    }
-
     /// Waits until shutdown is triggered.
     pub async fn wait(mut self) {
         if *self.rx.borrow() {
@@ -844,9 +828,6 @@ impl ShutdownSignal {
         let _ = self.rx.changed().await;
     }
 }
-
-/// Default process-wide graceful shutdown budget matching Node's `GracefulShutdown.ts` (45s).
-pub const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Tracks the remaining wall-clock budget across sequential shutdown tiers
 /// (HTTP drain -> worker job drain -> buffer flushes -> datastore close) (`#14396`).
@@ -883,11 +864,6 @@ impl GracefulShutdownBudget {
             Some(cap) => available.min(cap),
             None => available,
         }
-    }
-
-    /// Returns `true` when the total budget has been spent.
-    pub fn is_exhausted(&self) -> bool {
-        self.remaining().is_zero()
     }
 }
 
@@ -1127,6 +1103,38 @@ mod tests {
     use std::time::Duration;
     use tower::ServiceExt;
     use tracing_subscriber::EnvFilter;
+
+    impl RuntimeState {
+        /// Installs a custom liveness check callback.
+        fn with_live_check(mut self, check: HealthCheckFn) -> Self {
+            self.live_check = check;
+            self
+        }
+    }
+
+    impl ShutdownController {
+        /// Returns `true` iff [`Self::trigger`] has been called.
+        fn is_triggered(&self) -> bool {
+            *self.tx.borrow()
+        }
+    }
+
+    impl ShutdownSignal {
+        /// Returns `true` iff shutdown has already been triggered.
+        fn is_triggered(&self) -> bool {
+            *self.rx.borrow()
+        }
+    }
+
+    /// Default process-wide graceful shutdown budget matching Node's `GracefulShutdown.ts` (45s).
+    const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
+
+    impl GracefulShutdownBudget {
+        /// Returns `true` when the total budget has been spent.
+        fn is_exhausted(&self) -> bool {
+            self.remaining().is_zero()
+        }
+    }
 
     async fn read_body(resp: Response) -> String {
         let bytes = resp

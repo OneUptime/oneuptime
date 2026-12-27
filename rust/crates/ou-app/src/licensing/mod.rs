@@ -241,11 +241,9 @@ pub struct EnterpriseLicenseSnapshot {
     pub marketplace: Option<CloudMarketplace>,
 }
 
-/// What Node says when no license is installed (`createMissing`).
-pub const NO_LICENSE_MESSAGE: &str = "No OneUptime Enterprise license is installed.";
-
 impl EnterpriseLicenseSnapshot {
-    /// No license, saying `message`, or [`NO_LICENSE_MESSAGE`] (`createMissing`).
+    /// No license, saying `message`, or that none is installed (`createMissing`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn missing(message: Option<&str>) -> Self {
         Self {
             status: EnterpriseLicenseStatus::Missing,
@@ -262,7 +260,7 @@ impl EnterpriseLicenseSnapshot {
             message: Some(
                 message
                     .filter(|message| !message.is_empty())
-                    .unwrap_or(NO_LICENSE_MESSAGE)
+                    .unwrap_or("No OneUptime Enterprise license is installed.")
                     .to_string(),
             ),
             marketplace: None,

@@ -46,4 +46,5 @@ ou-base-api = { path = ".", features = ["testkit"] }
 ou-cache = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tower.workspace = true

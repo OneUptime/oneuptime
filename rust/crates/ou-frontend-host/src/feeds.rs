@@ -899,6 +899,7 @@ pub use ou_domain_platform::ical_shortlink_import_ops::{
 };
 
 /// Reverses RFC 5545 line folding (`\r\n ` and `\r\n\t`).
+#[cfg(any(test, feature = "testing"))]
 pub fn unfold_ical(body: &str) -> String {
     body.replace("\r\n ", "").replace("\r\n\t", "")
 }

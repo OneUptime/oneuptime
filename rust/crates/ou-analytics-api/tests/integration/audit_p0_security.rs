@@ -2269,8 +2269,6 @@ async fn live_pg_replay_exceptions_metadata_cloud_cost_and_audit_log_cover_all_b
     )
     .await?;
     assert!(bd_app.total >= 0.0);
-    let tot = reader.total(&cost_scope).await?;
-    assert!(tot >= 0.0);
 
     // 6. audit_log_access live PG hold_entries_to_reader & read_related_record_names_for_held_entry
     let reader_props = ou_db_pg::InteractionProps {

@@ -76,6 +76,7 @@ uuid.workspace = true
 [dev-dependencies]
 hmac.workspace = true
 http-body-util.workspace = true
+ou-app = { workspace = true, features = ["testkit"] }
 ou-auth = { workspace = true, features = ["testing"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-cache = { workspace = true, features = ["testing"] }

@@ -133,6 +133,7 @@ impl EnginePacket {
     }
 
     /// Decodes a `\x1e`-delimited Engine.IO v4 HTTP long-polling batch payload.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn decode_polling_batch(raw: &str) -> Result<Vec<Self>, ProtocolError> {
         if raw.is_empty() {
             return Err(ProtocolError::EmptyPacket);
@@ -262,6 +263,7 @@ impl SocketPacket {
     }
 
     /// Wraps this encoded Socket.IO packet inside an Engine.IO `'4'` `Message` frame.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn encode_engine_frame(&self) -> String {
         EnginePacket::Message(self.encode()).encode()
     }

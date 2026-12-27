@@ -334,6 +334,7 @@ fn count_non_empty_lines(text: JsStr<'_>) -> usize {
 /// The findings of a text with no fields (`classifyFreeText`): one per data type, keeping the
 /// confidence each match earned on its own (a field's share of matches means nothing in a log),
 /// with the lines that held each as its values.
+#[cfg(any(test, feature = "testkit"))]
 pub fn classify_free_text(
     text: &str,
     scan: &ContentScan<'_>,

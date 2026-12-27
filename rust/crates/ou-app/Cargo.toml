@@ -8,6 +8,10 @@ description = "The oneuptime binary's server roles, composed as packages/App com
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = ["ou-workers/testkit"]
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -73,22 +77,35 @@ futures.workspace = true
 http-body-util.workspace = true
 ou-ai = { version = "18.8.0", path = "../ou-ai", features = ["testkit"] }
 # The Database Agent's own client, for the conversation it has with the server.
-ou-agent.workspace = true
+ou-agent = { workspace = true, features = ["testkit"] }
+ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api", features = ["testkit"] }
+ou-app = { path = ".", features = ["testkit"] }
+ou-auth = { workspace = true, features = ["testing"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
+ou-cache = { workspace = true, features = ["testing"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-delivery-ledger.workspace = true
+ou-domain-core = { version = "18.8.0", path = "../ou-domain-core", features = ["testkit"] }
+ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents", features = ["testing"] }
+ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform", features = ["testkit"] }
+ou-domain-security = { version = "18.8.0", path = "../ou-domain-security", features = ["testkit"] }
 ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host", features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
+ou-ingest = { version = "18.8.0", path = "../ou-ingest", features = ["testkit"] }
 ou-mcp = { workspace = true, features = ["testkit"] }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 # The probe's own client and reports, for what it sends to the server.
-ou-probe.workspace = true
+ou-probe = { workspace = true, features = ["testkit"] }
+ou-realtime = { workspace = true, features = ["testkit"] }
+ou-runbook = { workspace = true, features = ["testkit"] }
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
 # The approval inbox tests build a workflow engine with in-memory parts.
 ou-workflow = { version = "18.8.0", path = "../ou-workflow", features = ["testing"] }
 reqwest.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true

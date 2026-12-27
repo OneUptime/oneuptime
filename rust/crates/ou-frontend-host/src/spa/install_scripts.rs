@@ -384,6 +384,7 @@ impl InstallScriptHost {
 
     /// Creates an in-memory `InstallScriptHost` from explicit `(key, content)` pairs
     /// (key format: `"<name>/<file>"`). Stamps `diagnose.sh` automatically.
+    #[cfg(any(test, feature = "testing"))]
     pub fn from_in_memory(version: impl Into<String>, entries: HashMap<String, Bytes>) -> Self {
         let version = version.into();
         let mut files = HashMap::new();

@@ -729,6 +729,7 @@ pub fn read_bounded_ms(
 
 /// An OTLP/JSON metrics request holding every metric [`app_metrics`] recorded so far, for
 /// the service `resource` describes.
+#[cfg(any(test, feature = "testing"))]
 pub fn otlp_metrics_request(resource: &[(&str, &str)], scope: &str, now: SystemTime) -> Value {
     let attributes: Vec<Value> = resource
         .iter()

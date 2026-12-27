@@ -27,7 +27,7 @@ pub mod sanitize;
 pub mod stored_json;
 pub mod written_order;
 
-pub use codec::{deserialize_value, parse_wire_json, serialize_value, WireError, WireValue};
+pub use codec::{deserialize_value, serialize_value, WireError, WireValue};
 pub use error::{
     build_error_response, is_empty_error_phrase, is_valid_http_status, refused_value,
     to_error_reference, with_server_error_reference, ErrorField, ExceptionCode, WireErrorResponse,
@@ -42,7 +42,7 @@ pub use pagination::{
     fields_left_out_note, format_fields_left_out, is_valid_request_id, sanitize_write_warning,
     ListData, PaginationError, PaginationQuery, DEFAULT_LIMIT, HEADER_API_KEY,
     HEADER_FIELDS_LEFT_OUT, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
-    HEADER_WRITE_WARNING, LIMIT_INFINITY, LIMIT_MAX, LIMIT_PER_PROJECT,
+    HEADER_WRITE_WARNING, LIMIT_MAX, LIMIT_PER_PROJECT,
 };
 pub use record_filters::{
     read_filter_groups, LinkedToFilter, ListMatch, OwnedByFilter, OwnersMatch,
@@ -54,7 +54,7 @@ pub use restriction_type::{
     RESTRICTION_TYPE_KEYS_IN_ANSWERS,
 };
 pub use sanitize::{
-    copy_safe_json_value, flatten_object, is_unsafe_path_segment, nest_json, UNSAFE_PATH_SEGMENTS,
+    copy_safe_json_value, flatten_object, is_unsafe_path_segment, UNSAFE_PATH_SEGMENTS,
 };
 pub use stored_json::{
     read_stored_json, read_stored_row, storable_json, storable_text, with_signed_year,
@@ -66,6 +66,13 @@ pub use written_order::{keys_as_written, order_as_written};
 mod tests {
     use super::*;
     use serde_json::{json, Map, Value};
+
+    /// Decodes a JSON text string as a OneUptime wire object (root level).
+    fn parse_wire_json(input: &str) -> Result<WireValue, WireError> {
+        let parsed: Value =
+            serde_json::from_str(input).map_err(|e| WireError::Json(e.to_string()))?;
+        deserialize_value(&parsed, false)
+    }
 
     const GOLDEN_WIRE_JSON: &str = include_str!("../fixtures/golden_wire.json");
 
@@ -79,16 +86,11 @@ mod tests {
             .as_array()
             .ok_or("missing objectTypes")?;
         assert_eq!(types_arr.len(), 56);
-        let mut dict_count = 0usize;
         for t in types_arr {
             let name = t.as_str().ok_or("type not string")?;
             let parsed = ObjectType::parse(name).ok_or(format!("missing ObjectType {name}"))?;
             assert_eq!(parsed.as_str(), name);
-            if parsed.is_in_serializable_dictionary() {
-                dict_count += 1;
-            }
         }
-        assert_eq!(dict_count, 49);
         assert_eq!(ObjectType::parse("UnknownVariant"), None);
 
         let variants = golden["variants"].as_object().ok_or("missing variants")?;
@@ -105,22 +107,6 @@ mod tests {
         let proto_expected = &golden["protoDeserialize"]["output"];
         let proto_decoded = deserialize_value(proto_in, false)?;
         assert_eq!(&serialize_value(proto_decoded), proto_expected);
-
-        // nestJson golden parity
-        let nest_in = golden["nestJson"]["input"]
-            .as_object()
-            .ok_or("missing nestJson.input")?;
-        let nest_expected = golden["nestJson"]["output"]
-            .as_object()
-            .ok_or("missing nestJson.output")?;
-        assert_eq!(&nest_json(nest_in), nest_expected);
-
-        // Collision where existing scalar is replaced by nested object
-        let mut collide_map = serde_json::Map::new();
-        collide_map.insert("a".to_string(), serde_json::json!(1));
-        collide_map.insert("a.b".to_string(), serde_json::json!(2));
-        let nested_collide = nest_json(&collide_map);
-        assert_eq!(nested_collide.get("a"), Some(&serde_json::json!({"b": 2})));
 
         Ok(())
     }
@@ -231,16 +217,11 @@ mod tests {
         assert!(is_unsafe_path_segment("constructor"));
         assert!(!is_unsafe_path_segment("normal"));
 
-        // Overwriting non-object intermediate & skipping empty dot keys
-        let mut flat = Map::new();
-        flat.insert("...".to_string(), json!(1));
-        flat.insert("a".to_string(), json!("primitive"));
-        flat.insert(
-            "a.b".to_string(),
-            json!([1, {"__proto__": {"bad": 1}, "ok": 2}]),
+        // An object under an unsafe name is left out of a copy, at any depth.
+        assert_eq!(
+            copy_safe_json_value(&json!([1, {"__proto__": {"bad": 1}, "ok": 2}])),
+            json!([1, {"ok": 2}])
         );
-        let nested = nest_json(&flat);
-        assert_eq!(nested["a"]["b"], json!([1, {"ok": 2}]));
 
         // Flatten skips unsafe object keys, preserves empty objects & primitives
         let mut nested_in = Map::new();

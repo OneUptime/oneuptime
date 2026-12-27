@@ -1,16 +1,17 @@
 //! The spend module beside what Node's own code answered for the same inputs:
 //! `tests/fixtures/node_spend.json.gz` was written by `OpenStackSpendSnapshot.ts` of the Node
 //! server (`9d77202ce4e`): `readOpenStackRatedByPeriod`, `getOpenStackSpendProjectRead`,
-//! `getOpenStackSpendSummary`, `getOpenStackSpendDay`, `addOpenStackSpendCoverage`,
-//! `getOpenStackSameDayLastMonth` and `getOpenStackPriceListKey`, over seeded random inputs.
+//! `getOpenStackSpendSummary`, `addOpenStackSpendCoverage`, `getOpenStackSameDayLastMonth` and
+//! `getOpenStackPriceListKey`, over seeded random inputs. Its `getOpenStackSpendDay` is held to
+//! by the tests of `usage_refresh`.
 
 use chrono::{DateTime, Utc};
-use ou_openstack::price_list::read_price_list;
+use ou_openstack::price_list::read_price_list_text;
 use ou_openstack::spend::{
-    add_spend_coverage, price_list_key, read_rated_by_period, same_day_last_month, spend_day,
+    add_spend_coverage, price_list_key, read_rated_by_period_text, same_day_last_month,
     spend_project_read, spend_summary, ProjectNames, ProjectReadInputs, SpendCoverage,
 };
-use ou_openstack::usage::{ProjectHolding, UsageQuantities, UsageTotals};
+use ou_openstack::usage::{ProjectHolding, UsageQuantities};
 use serde_json::{json, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -100,7 +101,7 @@ fn each_project_s_month_and_the_cloud_s_are_what_node_worked_out() -> TestResult
     let summaries = section("summaries")?;
     for (index, (case, summary)) in reads.iter().zip(&summaries).enumerate() {
         let now = at(&case["now"])?;
-        let price_list = read_price_list(Some(&case["priceList"]));
+        let price_list = read_price_list_text(&case["priceList"].to_string());
         let is_last_month_read = case["isLastMonthRead"] == json!(true);
         let mut project_reads = Vec::new();
         let mut this_months: Vec<UsageQuantities> = Vec::new();
@@ -118,7 +119,7 @@ fn each_project_s_month_and_the_cloud_s_are_what_node_worked_out() -> TestResult
             let rated = {
                 let mut by_region = serde_json::Map::new();
                 by_region.insert("rated:".to_string(), rated_value);
-                read_rated_by_period(Some(&Value::Object(by_region)))
+                read_rated_by_period_text(Some(&Value::Object(by_region).to_string()))
             };
             let names = ProjectNames {
                 name: input["names"]["name"].as_str().map(str::to_string),
@@ -178,7 +179,7 @@ fn ratings_are_added_up_by_period_as_node_added_them() -> TestResult {
         ),
     ] {
         assert_eq!(
-            serde_json::to_value(read_rated_by_period(Some(&value)))?,
+            serde_json::to_value(read_rated_by_period_text(Some(&value.to_string())))?,
             expected,
             "{value}"
         );
@@ -187,14 +188,7 @@ fn ratings_are_added_up_by_period_as_node_added_them() -> TestResult {
 }
 
 #[test]
-fn days_coverage_and_the_same_day_last_month_are_node_s() -> TestResult {
-    for case in section("days")? {
-        let at_midnight: UsageTotals = serde_json::from_value(case["monthAtMidnight"].clone())?;
-        let before: Option<UsageTotals> =
-            serde_json::from_value(case["monthAtLastMidnight"].clone())?;
-        let ours = spend_day(text(&case["day"]), &at_midnight, before.as_ref());
-        assert_same(&serde_json::to_value(ours)?, &case["output"], "a day");
-    }
+fn coverage_and_the_same_day_last_month_are_node_s() -> TestResult {
     for case in section("coverages")? {
         let coverage: Option<SpendCoverage> = serde_json::from_value(case["coverage"].clone())?;
         let ours = add_spend_coverage(

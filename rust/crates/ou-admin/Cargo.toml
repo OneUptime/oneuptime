@@ -8,6 +8,10 @@ description = "The app-level routes the ingress and the Admin Dashboard ask OneU
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -63,6 +67,10 @@ x509-parser.workspace = true
 [dev-dependencies]
 log.workspace = true
 # A clock a test moves itself: the kept answer's deadlines (stored_answer.rs).
+ou-admin = { path = ".", features = ["testkit"] }
+ou-cache = { workspace = true, features = ["testing"] }
+ou-security = { workspace = true, features = ["testkit"] }
+sqlx = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-ch = { workspace = true, features = ["testing"] }

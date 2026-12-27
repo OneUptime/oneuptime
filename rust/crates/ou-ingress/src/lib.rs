@@ -22,14 +22,16 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_runtime::printing::print;
 use ou_runtime::LogStream;
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
+#[cfg(any(test, feature = "testkit"))]
+use std::sync::Arc;
 use tokio::time::Instant;
 
 pub mod cli;
@@ -280,11 +282,13 @@ impl Log for ServiceLog {
 }
 
 /// A log kept in memory, for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, Default)]
 pub struct MemoryLog {
     lines: Arc<Mutex<Vec<(LogLevel, String)>>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl MemoryLog {
     /// An empty log.
     pub fn new() -> Self {
@@ -307,6 +311,7 @@ impl MemoryLog {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Log for MemoryLog {
     fn say(&self, level: LogLevel, message: &str) {
         self.lines.lock().push((level, message.to_string()));

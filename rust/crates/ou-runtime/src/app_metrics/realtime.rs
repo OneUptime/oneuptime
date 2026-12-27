@@ -1,10 +1,7 @@
 //! The metrics of the page's live updates table, as AppMetrics.ts defines them: the pages
 //! connected, what they follow, and the changes told to them.
 
-use super::{
-    counter, gauge, histogram, Metric, REALTIME_BEFORE_WRITE_DECISION_BUCKETS_IN_MS,
-    REALTIME_CLUSTER_RPC_BUCKETS_IN_MS,
-};
+use super::{counter, gauge, histogram, Metric, REALTIME_BEFORE_WRITE_DECISION_BUCKETS_IN_MS};
 use std::sync::Arc;
 
 const TABLE: &str = "oneuptime.realtime.table";
@@ -48,13 +45,17 @@ pub static EVENT_COUNT: Metric = counter(
     &[TABLE, EVENT_TYPE, OUTCOME],
     "Number of Realtime model events enqueued, delivered, or dropped, partitioned by table, event type, and outcome.",
 );
+#[cfg(test)]
 pub static CLUSTER_RPC_DURATION: Metric = histogram(
     "oneuptime.realtime.cluster.rpc.duration",
     "ms",
     &[OUTCOME],
-    REALTIME_CLUSTER_RPC_BUCKETS_IN_MS,
+    &[
+        1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0,
+    ],
     "Duration of cross-pod Socket.IO listener-discovery cluster RPCs, partitioned by outcome.",
 );
+#[cfg(test)]
 pub static CLUSTER_RPC_TIMEOUT_COUNT: Metric = counter(
     "oneuptime.realtime.cluster.rpc.timeout.count",
     "1",
@@ -76,6 +77,7 @@ pub static BEFORE_WRITE_DECISION_SKIPPED_COUNT: Metric = counter(
 );
 
 /// Every metric of the page's live updates table, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 10] = [
     &CONNECTIONS_ACTIVE,
     &ROOMS_ACTIVE,
@@ -89,13 +91,11 @@ pub static ALL: [&Metric; 10] = [
     &BEFORE_WRITE_DECISION_SKIPPED_COUNT,
 ];
 
-/// Those this release does not record yet: none.
-pub static NOT_RECORDED: [&Metric; 0] = [];
-
 /// Those a Rust server has nothing to record of: it does not look for the pages listening on
 /// the other servers. It sends each change to them all, and each tells its own pages; before
 /// a write that may take a record away from someone, it asks them all who among their own
 /// pages could read it (`BEFORE_WRITE_DECISION_DURATION`).
+#[cfg(test)]
 pub static NO_COUNTERPART: [&Metric; 2] = [&CLUSTER_RPC_DURATION, &CLUSTER_RPC_TIMEOUT_COUNT];
 
 /// A gauge of what live updates hold, and its value of it.

@@ -269,6 +269,7 @@ pub fn is_pubsub_subscribed() -> bool {
 /// Marks the process-wide subscription state directly (used by [`connect_pubsub_subscriber`]
 /// and tests). When transitioning to subscribed or unsubscribed, clears shared caches on all
 /// registered listeners (matching Node's `heardAgain` / `onDown`).
+#[cfg(test)]
 pub fn set_pubsub_subscribed(subscribed: bool) {
     let previous = PUBSUB_SUBSCRIBED.swap(subscribed, Ordering::AcqRel);
     if previous != subscribed {

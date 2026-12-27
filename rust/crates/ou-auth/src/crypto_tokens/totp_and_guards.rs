@@ -188,11 +188,13 @@ pub(super) fn totp_code_at(key: &[u8], counter: u64, algorithm: TotpAlgorithm) -
 
 /// Computes the 6-digit RFC 6238 code (SHA-1, 30-second steps) for
 /// `secret_base32` at Unix time `unix_seconds`.
+#[cfg(any(test, feature = "testing"))]
 pub fn generate_totp_code(secret_base32: &str, unix_seconds: u64) -> Result<String, AuthError> {
     generate_totp_code_with(secret_base32, unix_seconds, TotpAlgorithm::Sha1)
 }
 
 /// Computes the 6-digit RFC 6238 code with `algorithm`.
+#[cfg(any(test, feature = "testing"))]
 pub fn generate_totp_code_with(
     secret_base32: &str,
     unix_seconds: u64,

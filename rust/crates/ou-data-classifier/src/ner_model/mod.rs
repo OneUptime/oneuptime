@@ -16,9 +16,9 @@ pub mod scan;
 pub mod turns;
 pub mod wordpiece;
 
-pub use bert_onnx::{
-    build_synthetic_test_model_files, ModelBatch, ModelBatchResult, QuantizedBertNer,
-};
+#[cfg(any(test, feature = "testkit"))]
+pub use bert_onnx::build_synthetic_test_model_files;
+pub use bert_onnx::{ModelBatch, ModelBatchResult, QuantizedBertNer};
 pub use budget::{
     describe_duration, BudgetScope, ModelBudget, ModelStoreBudget, RanOutBy,
     CONTENT_SCAN_MODEL_TIME_IN_MS, REREAD_MODEL_TIME_IN_MS, TELEMETRY_SCAN_MODEL_TIME_IN_MS,
@@ -30,18 +30,18 @@ pub use manifest::{
     CONFIG_FILE_NAME, DEFAULT_MODEL_DIRECTORY, MODEL_DIRECTORY_VARIABLE, MODEL_FILE_NAME,
     MODEL_LICENCE, MODEL_NAME, PINNED_MODEL_FILES, VOCABULARY_FILE_NAME,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use recognizer::load_name_address_recognizer_unverified;
 pub use recognizer::{
-    close_name_address_recognizer, get_name_address_recognizer, is_name_address_model_running,
-    load_name_address_recognizer_unverified, recognize_as_written, CollectingRecognitions,
-    EntityRecognizer, LoadOptions, ModelRunner, NameAddressRecognizer, RecognitionMap,
-    RecognizerAvailability, UnavailableRecognizer, IDLE_RELEASE_DURATION, MAX_BATCH_ROWS,
-    MAX_BATCH_TOKENS, MODEL_MAX_TEXT_LENGTH, RETRY_AFTER_DURATION,
+    get_name_address_recognizer, recognize_as_written, CollectingRecognitions, EntityRecognizer,
+    LoadOptions, ModelRunner, NameAddressRecognizer, RecognitionMap, RecognizerAvailability,
+    UnavailableRecognizer, IDLE_RELEASE_DURATION, MAX_BATCH_ROWS, MAX_BATCH_TOKENS,
+    MODEL_MAX_TEXT_LENGTH, RETRY_AFTER_DURATION,
 };
 pub use rereads::{ModelRereads, REREAD_STORE_KEY};
 pub use scan::{
-    classify_content_with_model, create_model_scan_context, create_model_scan_context_with,
-    get_model_warnings, recognize_fields, recognize_texts, FieldForModel, ModelPlace,
-    ModelScanContext, CONTENT_STORE_KEY,
+    create_model_scan_context_with, get_model_warnings, recognize_fields, recognize_texts,
+    FieldForModel, ModelPlace, ModelScanContext, CONTENT_STORE_KEY,
 };
 pub use turns::{ScanPart, ScanPlaces, ScanTurns};
 pub use wordpiece::{WordPieceToken, WordPieceTokenizer};

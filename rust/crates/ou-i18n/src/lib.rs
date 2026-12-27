@@ -204,14 +204,6 @@ impl ServerTranslator {
         self.language
     }
 
-    /// Returns the number of keys loaded in this locale's dictionary.
-    pub fn key_count(&self) -> usize {
-        locales()
-            .dictionaries
-            .get(self.language)
-            .map_or(0, HashMap::len)
-    }
-
     fn is_same_as_english(&self, key: &str) -> bool {
         locales()
             .same_as_english
@@ -481,24 +473,6 @@ pub fn email_language_variables(language: Option<&str>) -> EmailLanguageVariable
     }
 }
 
-/// Returns `"right"` for RTL emails, `"left"` for LTR emails (`{{emailStart}}`).
-pub fn email_start(language: Option<&str>) -> &'static str {
-    if is_rtl_language(to_reader_language(language)) {
-        "right"
-    } else {
-        "left"
-    }
-}
-
-/// Returns `"left"` for RTL emails, `"right"` for LTR emails (`{{emailEnd}}`).
-pub fn email_end(language: Option<&str>) -> &'static str {
-    if is_rtl_language(to_reader_language(language)) {
-        "left"
-    } else {
-        "right"
-    }
-}
-
 /// Returns the map representation of `EmailLanguageVariables` matching Node's exact JSON shape.
 pub fn email_language_variables_map(
     language: Option<&str>,
@@ -521,6 +495,16 @@ pub fn email_language_variables_map(
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    impl ServerTranslator {
+        /// Returns the number of keys loaded in this locale's dictionary.
+        fn key_count(&self) -> usize {
+            locales()
+                .dictionaries
+                .get(self.language)
+                .map_or(0, HashMap::len)
+        }
+    }
 
     const GOLDEN_I18N_JSON: &str = include_str!("../fixtures/golden_i18n.json");
 
@@ -603,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn plurals_typography_edge_cases_and_email_helpers() {
+    fn plurals_and_typography_edge_cases() {
         assert_eq!(to_supported_language("   "), None);
         assert_eq!(to_supported_language("zh-HK"), Some("zh-TW"));
         assert_eq!(to_supported_language("zh_cn"), Some("zh-CN"));
@@ -681,10 +665,6 @@ mod tests {
         // Untranslated English fallback keeps its original separator, while Persian typography transforms translated strings.
         assert_eq!(fa.translate_text("API \u{00B7} EU"), "API \u{00B7} EU");
         assert_eq!(apply_typography("fa", "A \u{00B7} B"), "A \u{2022} B");
-        assert_eq!(email_start(Some("fa")), "right");
-        assert_eq!(email_end(Some("fa")), "left");
-        assert_eq!(email_start(Some("en")), "left");
-        assert_eq!(email_end(Some("en")), "right");
 
         // Traditional Chinese tags with underscores or subtags map to zh-TW, never zh-CN.
         for tag in [

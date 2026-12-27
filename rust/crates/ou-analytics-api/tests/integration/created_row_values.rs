@@ -1,7 +1,9 @@
 //! What a create through the API makes of the values of a row: each kind of column takes its own,
 //! also written another way, and a refusal names the field and what it takes.
 
-use crate::common::{send_json, server_admin_headers, smallest_row, HeaderCallers, MockClickHouse};
+use crate::common::{
+    send_json, server_admin_headers, smallest_row, table_at, HeaderCallers, MockClickHouse,
+};
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use futures::future::try_join_all;
@@ -172,11 +174,7 @@ async fn each_kind_of_column_stores_what_was_sent() -> TestResult {
         assert_eq!(status, StatusCode::OK, "{path} {column} {sent}: {body}");
     }
     for (row, (path, column, sent, stored)) in cases.iter().enumerate() {
-        let table = ou_schema_ir::ch_tables()
-            .iter()
-            .find(|table| table.crud_api_path == Some(path))
-            .ok_or("no table")?
-            .table_name;
+        let table = table_at(path).ok_or("no table")?.table_name;
         let rows: Vec<Value> = ch
             .query_json_rows(&format!(
                 "SELECT toString({column}) AS stored FROM {table} WHERE _id = 'row-{row}'"

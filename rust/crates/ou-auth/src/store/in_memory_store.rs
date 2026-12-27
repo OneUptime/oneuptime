@@ -1,9 +1,23 @@
 //! `IdentityStore` trait implementation for [`InMemoryIdentityStore`].
 
+use super::in_memory::{insert_account, write_account, BackupCodeRecord, InMemoryInvitationMeta};
 use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
+use crate::crypto_tokens::{
+    generate_opaque_token, successor_of_refresh_token, REPLACED_REFRESH_TOKEN_HOURS,
+};
 use crate::pg_store::IDENTITY_STORE_UNAVAILABLE_MESSAGE;
 use crate::pg_store::READER_PASSWORD_CHANGED;
+use crate::request_origin::{
+    build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
+    SignedInFrom, SHORT_TEXT_LIMIT,
+};
+use crate::server_sending::{
+    can_send_email_publicly as eval_can_send_email_publicly,
+    is_email_known_not_set_up as eval_is_email_known_not_set_up,
+};
+use chrono::Duration as ChronoDuration;
+use uuid::Uuid;
 
 /// What this store works a token's successor out with.
 const WORKED_OUT_WITH: &str = "in memory";

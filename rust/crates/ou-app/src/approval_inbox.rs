@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::Router;
 use chrono::Utc;
 use ou_ai::unified_approval::{
     clean_reason, compute_approval_fingerprint, private_record_refusal, reaches_private_record,
@@ -983,13 +982,6 @@ pub fn approval_inbox_state(
             parts.service,
             parts.workflow_engine,
         )))
-}
-
-/// The inbox's routes, under `/api`.
-pub fn approval_inbox_router(ai: Arc<ou_ai::AiState>, parts: ApprovalInboxParts) -> Router {
-    ou_ai::unified_approval::build_unified_approval_router(Arc::new(approval_inbox_state(
-        ai, parts,
-    )))
 }
 
 #[cfg(test)]

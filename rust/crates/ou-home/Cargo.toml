@@ -40,5 +40,6 @@ url.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+ou-runtime = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tracing-subscriber.workspace = true

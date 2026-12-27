@@ -32,6 +32,7 @@ pub const MAX_FINGERPRINTED_DATA_TYPES: usize = 100;
 const MAX_FINGERPRINTED_VALUE_LENGTH: usize = 4_096;
 
 /// The chance two different values' minima agree on 16 bits anyway: 2^-16.
+#[cfg(any(test, feature = "testkit"))]
 const CHANCE_AGREEMENT: f64 = 1.0 / 65_536.0;
 
 /// Each slot's smallest hash so far.
@@ -121,6 +122,7 @@ fn to_fingerprint(sketch: &Sketch) -> Vec<u16> {
 
 /// The fingerprint of a set of values: 128 numbers of 16 bits, or nothing for no values - or no key:
 /// a fingerprint without the project's key could be compared with anyone's.
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_fingerprint<'a>(values: impl IntoIterator<Item = &'a str>, key: &str) -> Vec<u16> {
     if key.is_empty() {
         return Vec::new();
@@ -144,6 +146,7 @@ pub fn build_fingerprint<'a>(values: impl IntoIterator<Item = &'a str>, key: &st
 /// How much two sets overlap, from their fingerprints: 0 for nothing in common, 1 for the same set.
 /// The share of agreeing slots, less the share that agree by chance on 16 bits (b-bit MinHash, Li
 /// and König 2010), so two unrelated sets read 0.
+#[cfg(any(test, feature = "testkit"))]
 pub fn estimate_overlap(a: &[u16], b: &[u16]) -> f64 {
     if a.len() != FINGERPRINT_SLOTS || b.len() != FINGERPRINT_SLOTS {
         return 0.0;
@@ -210,11 +213,6 @@ impl FingerprintAccumulator {
         }
     }
 
-    /// How many data types were sketched.
-    pub fn data_type_count(&self) -> usize {
-        self.sketches.len()
-    }
-
     /// Each data type's fingerprint.
     pub fn fingerprints(&self) -> BTreeMap<String, Vec<u16>> {
         self.sketches
@@ -227,6 +225,13 @@ impl FingerprintAccumulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl FingerprintAccumulator {
+        /// How many data types were sketched.
+        fn data_type_count(&self) -> usize {
+            self.sketches.len()
+        }
+    }
 
     #[test]
     fn two_sketches_agree_as_often_as_their_sets_overlap() {

@@ -82,12 +82,7 @@ pub enum AppCache {
     Local(Arc<LocalCacheBackend>),
 }
 
-impl AppCache {
-    /// Whether this cache is backed by a multi-replica Valkey server.
-    pub fn is_valkey(&self) -> bool {
-        matches!(self, Self::Valkey(_))
-    }
-}
+impl AppCache {}
 
 #[deny(clippy::missing_trait_methods)]
 #[async_trait]
@@ -787,6 +782,7 @@ pub fn describe_postgres_tls_error(
 }
 
 /// A client of the ClickHouse in `settings` with default insert settings.
+#[cfg(any(test, feature = "testkit"))]
 pub fn clickhouse_client(settings: &ClickHouseSettings) -> Result<ClickHouseClient, AppError> {
     clickhouse_client_with_env(settings, &EnvSource::default())
 }

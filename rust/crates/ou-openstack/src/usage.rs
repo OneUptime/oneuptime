@@ -11,8 +11,6 @@ use serde_json::Value;
 
 use crate::capacity::{or_zero, OrderedMap};
 
-/// How often usage is read, in minutes (`OPENSTACK_USAGE_EVERY_MINUTES`).
-pub const USAGE_EVERY_MINUTES: i64 = 15;
 /// The longest a reading counts, in minutes (`OPENSTACK_USAGE_LONGEST_INTERVAL_MINUTES`): time a
 /// cloud was silent past it is not counted.
 pub const USAGE_LONGEST_INTERVAL_MINUTES: i64 = 60;
@@ -477,32 +475,6 @@ fn quantities_of(
     quantities
 }
 
-/// `readOpenStackUsageQuantities` of a value already read: its objects' keys in the order the
-/// value holds them. Read JSON text with `serde_json::from_str::<UsageQuantities>` to keep the
-/// order the text lists them in, as Node did.
-pub fn read_usage_quantities(value: &Value) -> UsageQuantities {
-    let Some(record) = value.as_object() else {
-        return UsageQuantities::default();
-    };
-    let object = |name: &str| -> JsRecord<Value> {
-        record
-            .get(name)
-            .and_then(Value::as_object)
-            .map(|object| {
-                object
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let numbers: JsRecord<Value> = record
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    quantities_of(&object("flavors"), &object("volumeGbHoursByType"), &numbers)
-}
-
 /// `holding.<record>[key] = (holding.<record>[key] || 0) + amount`.
 fn add_to(record: &mut JsRecord<f64>, key: &str, amount: f64) {
     let total = or0(record.get(key)) + amount;
@@ -943,7 +915,6 @@ pub fn apply_usage_reading(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn usage_flavor_id_and_lenient_deserialization_cover_all_non_object_shapes() {
@@ -968,23 +939,5 @@ mod tests {
                 "failed nested LenientRecord for {raw}"
             );
         }
-
-        assert_eq!(
-            read_usage_quantities(&json!("not-an-object")),
-            UsageQuantities::default()
-        );
-        let from_val = read_usage_quantities(&json!({
-            "flavors": {
-                "r1/f1": { "regionName": "r1", "flavorId": "f1", "runningHours": 4.0, "shutOffHours": 1.0 }
-            },
-            "volumeGbHoursByType": { "ssd": 100.0 },
-            "floatingIpHours": 2.0,
-            "imageGbHours": 3.0,
-            "snapshotGbHours": 4.0
-        }));
-        assert_eq!(from_val.floating_ip_hours, 2.0);
-        assert_eq!(from_val.image_gb_hours, 3.0);
-        assert_eq!(from_val.snapshot_gb_hours, 4.0);
-        assert_eq!(from_val.volume_gb_hours_by_type.get("ssd"), Some(&100.0));
     }
 }

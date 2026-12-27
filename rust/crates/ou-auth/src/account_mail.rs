@@ -10,6 +10,7 @@ use crate::request_origin::RequestOriginEmailVars;
 use async_trait::async_trait;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::private_user_invitations::PrivateUserAddressChanger;
+#[cfg(any(test, feature = "testing"))]
 use parking_lot::Mutex;
 
 /// The product name Node's subjects carry (`ProductBrandingText.getProductName`).
@@ -442,6 +443,7 @@ pub trait AccountMailer: Send + Sync + std::fmt::Debug {
 }
 
 /// Keeps every email it is given, for tests and local wiring.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default)]
 pub struct InMemoryAccountMailer {
     outbox: Mutex<Vec<AccountMail>>,
@@ -452,6 +454,7 @@ pub struct InMemoryAccountMailer {
     configured: Mutex<Option<bool>>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl InMemoryAccountMailer {
     /// An empty outbox.
     pub fn new() -> Self {
@@ -490,6 +493,7 @@ impl InMemoryAccountMailer {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl AccountMailer for InMemoryAccountMailer {
     async fn send(&self, mail: AccountMail) {

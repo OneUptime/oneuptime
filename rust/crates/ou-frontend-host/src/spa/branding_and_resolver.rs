@@ -138,9 +138,11 @@ impl ProductBrandingProvider for DefaultProductBrandingProvider {
 }
 
 /// Static branding provider useful for configured installations and unit tests.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone)]
 pub struct StaticProductBrandingProvider(pub Option<ProductBranding>);
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl ProductBrandingProvider for StaticProductBrandingProvider {
     async fn current_branding(&self) -> Option<ProductBranding> {

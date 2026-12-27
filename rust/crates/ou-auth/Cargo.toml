@@ -57,7 +57,10 @@ uuid.workspace = true
 http-body-util.workspace = true
 # The tests run over the Postgres store too, with its fixtures.
 ou-auth = { path = ".", features = ["testing"] }
+ou-cache = { workspace = true, features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
+ou-runtime = { workspace = true, features = ["testing"] }
+ou-security = { workspace = true, features = ["testkit"] }
 ou-tls = { workspace = true, features = ["testing"] }
 tower.workspace = true
 # For what a test reads of the log lines the code under test writes.

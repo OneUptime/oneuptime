@@ -23,7 +23,7 @@ use ou_data_classifier::masking::mask_value;
 use ou_data_classifier::password_hashes::{
     find_plaintext_password_fields, is_password_field_name, password_value_kind,
 };
-use ou_data_classifier::path_pattern::{is_gzip_name, object_extension, to_path_pattern};
+use ou_data_classifier::path_pattern::{object_extension, to_path_pattern};
 use ou_data_classifier::unplaced_fields::{
     describe_unplaced_field, is_bookkeeping_field, is_value_shape, value_shape,
 };
@@ -100,12 +100,7 @@ fn a_path_and_a_shape_are_nodes() {
     let small = small();
     each_is("paths", &small["paths"], |row| {
         let path = text(&row[0]);
-        json!([
-            path,
-            to_path_pattern(path),
-            object_extension(path),
-            yes(is_gzip_name(path))
-        ])
+        json!([path, to_path_pattern(path), object_extension(path)])
     });
     each_is("shapes", &small["shapes"], |row| {
         let value = text(&row[0]);

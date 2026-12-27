@@ -7,7 +7,14 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 chrono.workspace = true
 jiff.workspace = true
 jiff-tzdb.workspace = true
+
+[dev-dependencies]
+ou-tz = { path = ".", features = ["testkit"] }

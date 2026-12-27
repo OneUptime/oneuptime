@@ -15,9 +15,9 @@ use super::super::quoted::{loki_refusal, QueryLanguage};
 use super::super::*;
 use super::labels::to_logql_label_name;
 use super::pipeline::{
-    parse_logql_bytes, parse_logql_duration_secs, LineFilterOp, LineTemplate, LogLineFilter,
-    LogPipelineStage, LogQLCompareOp, LogQLLabelFilterExpr, LogQLUnwrap, LogQLUnwrapConversion,
-    LogQLValueKind, RichLineFilter, RichLogStage,
+    parse_logql_bytes, parse_logql_duration_secs, LineFilterOp, LineTemplate, LogQLCompareOp,
+    LogQLLabelFilterExpr, LogQLUnwrap, LogQLUnwrapConversion, LogQLValueKind, RichLineFilter,
+    RichLogStage,
 };
 
 pub(super) const LOGQL_RANGE_SERIES_PREFIX: &str = "__logql_range_";
@@ -28,20 +28,9 @@ const NO_VALUE_ASKED_FOR: &str =
      empty-compatible value. For instance, app=~\".*\" does not meet this requirement, but \
      app=~\".+\" will";
 
-/// Public parsed LogQL log pipeline (retained for backwards-compatible public API).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogPipeline {
-    /// Stream label matchers (`{service="api", level="error"}`).
-    pub matchers: Vec<LabelMatcher>,
-    /// Line filters (`|= "timeout" != "retry"`).
-    pub line_filters: Vec<LogLineFilter>,
-    /// Post-filter pipeline stages (`| json`, `| logfmt`, `| label="v"`, `| line_format`, `| unwrap`).
-    pub stages: Vec<LogPipelineStage>,
-}
-
 /// LogQL metric range function (`LogQLRangeOperation`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogMetricFn {
+pub(super) enum LogMetricFn {
     /// `rate(...)`
     Rate,
     /// `count_over_time(...)`
@@ -105,27 +94,6 @@ impl LogMetricFn {
     }
 }
 
-/// Parsed public LogQL query (`Logs`, simple `Metric`, or compound `MetricExpr`).
-#[derive(Debug, Clone, PartialEq)]
-pub enum LogQLExpr {
-    /// Log lines query (`{service="api"} |= "error"`).
-    Logs(LogPipeline),
-    /// Simple metric query (`rate({service="api"}[5m])` or `sum by (level) (count_over_time(...))`).
-    Metric {
-        /// Optional outer aggregation (`sum`/`avg`/`min`/`max`/`count`/`topk`/`bottomk`).
-        outer_agg: Option<(PromAggOp, Option<Grouping>, Option<usize>)>,
-        /// Range function (`rate`, `count_over_time`, `bytes_rate`, `sum_over_time`, ...).
-        func: LogMetricFn,
-        /// Underlying log stream pipeline.
-        pipeline: LogPipeline,
-        /// Range duration in milliseconds.
-        range_ms: i64,
-    },
-    /// Compound metric expression (binary arithmetic/comparisons, nested aggregations,
-    /// `vector(...)`, `offset`, etc.).
-    MetricExpr,
-}
-
 /// Full internal LogQL log selector with ordered rich stages.
 #[derive(Debug, Clone, Default)]
 pub(super) struct RichLogSelector {
@@ -163,42 +131,6 @@ impl RichLogSelector {
             }
         }
         false
-    }
-
-    pub(super) fn to_public_pipeline(&self) -> LogPipeline {
-        let written = |matcher: &CompiledMatcher| LabelMatcher {
-            name: matcher.label.clone(),
-            op: matcher.op,
-            value: matcher.value.clone(),
-        };
-        let mut line_filters = Vec::new();
-        let mut stages = Vec::new();
-        for st in &self.stages {
-            match st {
-                RichLogStage::LineFilter(lf) => {
-                    for val in &lf.values {
-                        line_filters.push(LogLineFilter {
-                            op: lf.op,
-                            pattern: val.clone(),
-                        });
-                    }
-                }
-                RichLogStage::Json => stages.push(LogPipelineStage::Json),
-                RichLogStage::Logfmt => stages.push(LogPipelineStage::Logfmt),
-                RichLogStage::LabelFilter(LogQLLabelFilterExpr::Match(m)) => {
-                    stages.push(LogPipelineStage::LabelFilter(written(m)));
-                }
-                RichLogStage::LineFormat(template) => {
-                    stages.push(LogPipelineStage::LineFormat(template.written.clone()));
-                }
-                _ => {}
-            }
-        }
-        LogPipeline {
-            matchers: self.stream.matchers.iter().map(written).collect(),
-            line_filters,
-            stages,
-        }
     }
 }
 
@@ -245,53 +177,6 @@ pub(super) fn parse_logql_within(
         ranges: Vec::new(),
     };
     parser.parse()
-}
-
-/// Parses a LogQL query string into a public `LogQLExpr`.
-pub fn parse_logql(input: &str) -> Result<LogQLExpr, String> {
-    match parse_logql_ast(input)? {
-        LogQLAst::Logs(sel) => Ok(LogQLExpr::Logs(sel.to_public_pipeline())),
-        LogQLAst::Metric(m) => {
-            if m.ranges.len() == 1 {
-                let r = &m.ranges[0];
-                let mut pl = r.selector.to_public_pipeline();
-                if let Some(ref u) = r.unwrap {
-                    pl.stages.push(LogPipelineStage::Unwrap(u.label.clone()));
-                }
-                match &m.expr {
-                    RichPromExpr::VectorSelector(_) if r.offset_ms == 0 => {
-                        return Ok(LogQLExpr::Metric {
-                            outer_agg: None,
-                            func: r.op,
-                            pipeline: pl,
-                            range_ms: r.range_ms,
-                        });
-                    }
-                    RichPromExpr::Aggregation {
-                        op,
-                        grouping,
-                        param,
-                        expr,
-                    } if r.offset_ms == 0
-                        && matches!(expr.as_ref(), RichPromExpr::VectorSelector(_)) =>
-                    {
-                        let param_k = match param.as_deref() {
-                            Some(RichPromExpr::Number(n)) => Some((n.max(1.0) as usize).min(1000)),
-                            _ => None,
-                        };
-                        return Ok(LogQLExpr::Metric {
-                            outer_agg: Some((*op, grouping.clone(), param_k)),
-                            func: r.op,
-                            pipeline: pl,
-                            range_ms: r.range_ms,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-            Ok(LogQLExpr::MetricExpr)
-        }
-    }
 }
 
 struct LogQLParser<'a> {

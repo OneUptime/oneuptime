@@ -24,13 +24,16 @@ use axum::routing::get;
 use axum::Router;
 use ou_admin::admin_self_monitoring::read_sending_key;
 use ou_config::EnvSource;
+#[cfg(test)]
 use ou_http_kit::MeasuredRequestExt;
 use ou_runtime::app_metrics::{health as health_metrics, process};
 use ou_runtime::listen::listen;
+#[cfg(test)]
+use ou_runtime::own_telemetry::otlp_metrics_request;
 use ou_runtime::own_telemetry::{
     configure_trace_propagation_hosts, describe_serve_failure,
     describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
-    exports_otlp_signal, mark_as_self_telemetry, otlp_logs_request, otlp_metrics_request,
+    exports_otlp_signal, mark_as_self_telemetry, otlp_logs_request,
     otlp_metrics_request_with_attributes, otlp_spans_request, own_telemetry_collector,
     read_bounded_ms, read_otlp_headers, read_prometheus_port, read_trace_sample_ratio,
     resolve_otlp_signal_headers, resolve_trace_propagation_hosts, self_monitoring_change_notify,
@@ -45,7 +48,9 @@ use ou_runtime::{RuntimeState, ShutdownSignal};
 use ou_telemetry::ingestion_keys::KeySecrets;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 
 /// The instrumentation scope OneUptime's own telemetry is sent under.
@@ -97,11 +102,6 @@ impl SelfMonitoringDbSource {
         );
         let endpoint = self_monitoring_app_endpoint(env, listen_port);
         Self::new(pool, secrets, endpoint)
-    }
-
-    /// Returns the internal OTLP base endpoint (`.../otlp`) this process sends self-monitoring to.
-    pub fn endpoint(&self) -> &str {
-        &self.endpoint
     }
 
     /// Where this process sends now: nowhere while Monitor This OneUptime is off. A failed read is
@@ -393,6 +393,7 @@ impl OwnTelemetry {
 
     /// The body of one static metrics send: every metric recorded so far, as deltas through
     /// `delta` when the process sends deltas.
+    #[cfg(test)]
     fn request(&self, delta: &mut DeltaTemporality, now: SystemTime) -> serde_json::Value {
         let resource: Vec<(&str, &str)> = self
             .resource
@@ -414,38 +415,6 @@ impl OwnTelemetry {
             }
         }
         request
-    }
-
-    /// Sends what is recorded once (`PeriodicExportingMetricReader`'s export) to the static env
-    /// metrics endpoint.
-    pub async fn send_once(
-        &self,
-        client: &reqwest::Client,
-        delta: &mut DeltaTemporality,
-    ) -> Result<(), String> {
-        let Some(url) = &self.metrics_url else {
-            return Ok(());
-        };
-        let mut request = client
-            .post(url)
-            .timeout(self.timeout)
-            .header(header::CONTENT_TYPE, "application/json");
-        for (name, value) in &self.headers {
-            request = request.header(name.as_str(), value.as_str());
-        }
-        let answer = request
-            .json(&self.request(delta, SystemTime::now()))
-            .send_measured()
-            .await
-            .map_err(|err| format!("OneUptime's own metrics could not be sent: {err}"))?;
-        if !answer.status().is_success() {
-            return Err(format!(
-                "OneUptime's own metrics were refused: {} answered HTTP {}",
-                OTLP_ENDPOINT_SETTING,
-                answer.status().as_u16()
-            ));
-        }
-        Ok(())
     }
 
     async fn post_otlp_json(
@@ -1164,6 +1133,47 @@ mod tests {
     use tokio::net::TcpListener;
     use tower::ServiceExt as _;
     use uuid::Uuid;
+
+    impl SelfMonitoringDbSource {
+        /// Returns the internal OTLP base endpoint (`.../otlp`) this process sends self-monitoring to.
+        fn endpoint(&self) -> &str {
+            &self.endpoint
+        }
+    }
+
+    impl OwnTelemetry {
+        /// Sends what is recorded once (`PeriodicExportingMetricReader`'s export) to the static env
+        /// metrics endpoint.
+        async fn send_once(
+            &self,
+            client: &reqwest::Client,
+            delta: &mut DeltaTemporality,
+        ) -> Result<(), String> {
+            let Some(url) = &self.metrics_url else {
+                return Ok(());
+            };
+            let mut request = client
+                .post(url)
+                .timeout(self.timeout)
+                .header(header::CONTENT_TYPE, "application/json");
+            for (name, value) in &self.headers {
+                request = request.header(name.as_str(), value.as_str());
+            }
+            let answer = request
+                .json(&self.request(delta, SystemTime::now()))
+                .send_measured()
+                .await
+                .map_err(|err| format!("OneUptime's own metrics could not be sent: {err}"))?;
+            if !answer.status().is_success() {
+                return Err(format!(
+                    "OneUptime's own metrics were refused: {} answered HTTP {}",
+                    OTLP_ENDPOINT_SETTING,
+                    answer.status().as_u16()
+                ));
+            }
+            Ok(())
+        }
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

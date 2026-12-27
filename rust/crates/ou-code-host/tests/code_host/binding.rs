@@ -2,10 +2,9 @@
 //! `GitHubInstallationBinding` reads it.
 
 use ou_code_host::github::binding::{
-    assert_installation_bound_to_project, bound_installation_id, is_installation_bound_to_project,
-    is_repository_installation_bound, INSTALLATION_NOT_BOUND_MESSAGE,
+    bound_installation_id, is_installation_bound_to_project, is_repository_installation_bound,
 };
-use ou_db_pg::{DbError, PgHookRegistry};
+use ou_db_pg::PgHookRegistry;
 use uuid::Uuid;
 
 use crate::support::{Db, TestResult, OTHER_PROJECT, PROJECT};
@@ -40,16 +39,5 @@ async fn an_installation_is_bound_only_to_the_project_that_holds_it() -> TestRes
     assert!(!is_repository_installation_bound(service, Some(PROJECT), None).await?);
     assert!(!is_repository_installation_bound(service, Some(empty), Some("")).await?);
 
-    assert_installation_bound_to_project(service, PROJECT, "4242").await?;
-    for (project, installation) in [(OTHER_PROJECT, "4242"), (PROJECT, "")] {
-        match assert_installation_bound_to_project(service, project, installation).await {
-            Err(DbError::BadData(message)) => assert_eq!(message, INSTALLATION_NOT_BOUND_MESSAGE),
-            other => return Err(format!("{other:?}").into()),
-        }
-    }
-    assert_eq!(
-        INSTALLATION_NOT_BOUND_MESSAGE,
-        "This GitHub App installation is not connected to this project. Please connect the repository from Project Settings using the GitHub App."
-    );
     Ok(())
 }

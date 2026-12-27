@@ -885,6 +885,7 @@ impl DocsEngine {
 
     /// Configures an explicit [`DocsAnalyticsSink`] (marking product analytics configured,
     /// switching feedback mode to `"send"`, and enabling search-found-nothing reporting).
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_analytics_sink(mut self, sink: Arc<dyn DocsAnalyticsSink>) -> Self {
         self.analytics_sink = Some(sink);
         self.analytics_configured = true;
@@ -894,6 +895,7 @@ impl DocsEngine {
     }
 
     /// Sets the [`DocsEdition`] reported on docs product analytics events.
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_edition(mut self, edition: DocsEdition) -> Self {
         self.edition = edition;
         self

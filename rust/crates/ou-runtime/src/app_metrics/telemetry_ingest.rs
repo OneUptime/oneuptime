@@ -162,6 +162,7 @@ pub static FANIN_ACTIVE_INSERTS: Metric = gauge(
     &[],
     "Number of ClickHouse batch inserts currently in flight in TelemetryFanInWriter.",
 );
+#[cfg(test)]
 pub static FANIN_CAPACITY_WAITERS: Metric = gauge(
     "oneuptime.telemetry.fanin.capacity_waiters",
     "1",
@@ -211,12 +212,14 @@ pub static WRITER_INFLIGHT_BYTES: Metric = gauge(
     &[],
     "Estimated bytes currently in flight on this telemetry-writer pod.",
 );
+#[cfg(test)]
 pub static BODY_STORE_OPERATION_COUNT: Metric = counter(
     "oneuptime.telemetry.body_store.operation.count",
     "1",
     &["operation", "outcome"],
     "Number of TelemetryBodyStore operations (store, read, delete), partitioned by operation and outcome.",
 );
+#[cfg(test)]
 pub static BODY_STORE_OPERATION_DURATION: Metric = histogram(
     "oneuptime.telemetry.body_store.operation.duration",
     "ms",
@@ -224,6 +227,7 @@ pub static BODY_STORE_OPERATION_DURATION: Metric = histogram(
     INGEST_DURATION_BUCKETS_IN_MS,
     "Duration of TelemetryBodyStore operations (store, read, delete).",
 );
+#[cfg(test)]
 pub static BODY_STORE_BYTES: Metric = counter(
     "oneuptime.telemetry.body_store.bytes",
     "By",
@@ -269,6 +273,7 @@ pub static USER_VAULT_WRITE_COUNT: Metric = counter(
 );
 
 /// Every metric of the page's telemetry ingestion table, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 37] = [
     &REQUEST_COUNT,
     &REQUEST_DURATION,
@@ -309,12 +314,10 @@ pub static ALL: [&Metric; 37] = [
     &USER_VAULT_WRITE_COUNT,
 ];
 
-/// Those this release does not record yet: none.
-pub static NOT_RECORDED: [&Metric; 0] = [];
-
 /// Those of what a Rust server does not have: Node's queue, as it reads each payload while it
 /// answers its request and keeps none waiting (Node's `TelemetryBodyStore`), and a write held for
 /// room in the buffer, as it refuses one when the buffer is full.
+#[cfg(test)]
 pub static NO_COUNTERPART: [&Metric; 4] = [
     &BODY_STORE_OPERATION_COUNT,
     &BODY_STORE_OPERATION_DURATION,

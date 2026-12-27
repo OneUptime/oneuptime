@@ -37,6 +37,7 @@ pub use reach::{earlier, later, latest, EARLIEST};
 const FACTORY: &str = "Factory";
 
 /// The release of the IANA time zone database the zones come from, such as "2026f".
+#[cfg(any(test, feature = "testkit"))]
 pub fn tzdb_version() -> &'static str {
     jiff_tzdb::VERSION
 }
@@ -164,6 +165,7 @@ pub struct TzOffset {
 
 impl TzOffset {
     /// The zone.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn tz(&self) -> Tz {
         self.tz
     }

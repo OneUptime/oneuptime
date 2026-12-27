@@ -168,6 +168,7 @@ impl Default for RealtimeConnectionsKeys {
 
 impl RealtimeConnectionsKeys {
     /// The Node release's keys, each after `prefix`: a test's own.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn prefixed(prefix: &str) -> Self {
         let keys = Self::default();
         Self {
@@ -251,6 +252,7 @@ impl RealtimeConnectionCounts {
     }
 
     /// Written this long after the first count since the last write: a test's.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_flush_every(mut self, every: Duration) -> Self {
         self.flush_every = every;
         self
@@ -279,6 +281,7 @@ impl RealtimeConnectionCounts {
     }
 
     /// How many are counted here and not yet in the cache.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn pending_count(&self) -> i64 {
         self.pending.lock().values().sum()
     }
@@ -500,19 +503,6 @@ pub async fn read_realtime_connections(
     })
 }
 
-/// What OneUptime Health says of the live updates connections
-/// (`realtimeConnectionFindings`, `liveUpdatesLongPollingFindings`). Past
-/// [`REALTIME_CONNECTION_ERRORS_WARN_COUNT`] refused in the last hour, worth
-/// a look, with the reason behind most of them when one is; a day of
-/// connections none of which had a WebSocket, worth a look, with the fix
-/// for any proxy.
-pub fn realtime_connection_findings(
-    connections: &RealtimeConnections,
-    install_kind: InstallKind,
-) -> Vec<HealthFinding> {
-    realtime_connection_findings_behind(connections, install_kind, None)
-}
-
 /// [`realtime_connection_findings`], the long-polling finding's fix the one of
 /// `proxy`, the proxy the last address check named, when it named one
 /// (`getProxyFix(ProxyFixKind.WebSocket, facts.addressCheck?.proxy)`, #15383).
@@ -588,6 +578,19 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    /// What OneUptime Health says of the live updates connections
+    /// (`realtimeConnectionFindings`, `liveUpdatesLongPollingFindings`). Past
+    /// [`REALTIME_CONNECTION_ERRORS_WARN_COUNT`] refused in the last hour, worth
+    /// a look, with the reason behind most of them when one is; a day of
+    /// connections none of which had a WebSocket, worth a look, with the fix
+    /// for any proxy.
+    fn realtime_connection_findings(
+        connections: &RealtimeConnections,
+        install_kind: InstallKind,
+    ) -> Vec<HealthFinding> {
+        realtime_connection_findings_behind(connections, install_kind, None)
+    }
 
     fn window(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs

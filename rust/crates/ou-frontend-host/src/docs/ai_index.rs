@@ -341,6 +341,7 @@ impl DocsAiLanguageIndex {
     }
 
     /// How many times page `page`'s body says `term`, when it does (`bodyTerms.get`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn body_count(&self, term: &str, page: u32) -> Option<u32> {
         self.page_entry(&self.run_of(term), page)
             .map(|entry| entry.count)
@@ -348,12 +349,14 @@ impl DocsAiLanguageIndex {
     }
 
     /// Whether page `page` holds `term` where `field` says (`titleTerms.has` and the rest).
+    #[cfg(any(test, feature = "testing"))]
     pub fn page_holds(&self, term: &str, page: u32, field: u8) -> bool {
         self.page_entry(&self.run_of(term), page)
             .is_some_and(|entry| entry.fields & field != 0)
     }
 
     /// How many times section `section`'s text says `term`, when it does (`terms.get`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn section_count(&self, term: &str, section: u32) -> Option<u32> {
         self.section_entry(&self.run_of(term), section)
             .map(|entry| entry.count)
@@ -361,12 +364,14 @@ impl DocsAiLanguageIndex {
     }
 
     /// Whether section `section`'s heading holds `term` (`titleTerms.has`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn section_title_holds(&self, term: &str, section: u32) -> bool {
         self.section_entry(&self.run_of(term), section)
             .is_some_and(|entry| entry.fields & IN_SECTION_TITLE != 0)
     }
 
     /// How many entries it holds, pages' and sections'.
+    #[cfg(any(test, feature = "testing"))]
     pub fn entry_count(&self) -> usize {
         self.page_of.len() + self.section_of.len()
     }

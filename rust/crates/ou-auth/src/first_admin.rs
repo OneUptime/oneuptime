@@ -8,11 +8,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-/// The setting the server's setup token may be given in
-/// (`SETUP_TOKEN_SETTING`); without it, the token is derived from the
-/// token signing key.
-pub const SETUP_TOKEN_SETTING: &str = "ONEUPTIME_SETUP_TOKEN";
-
 /// The longest setup token taken, in UTF-16 units (`SETUP_TOKEN_MAX_LENGTH`).
 pub const SETUP_TOKEN_MAX_LENGTH: usize = 512;
 
@@ -48,7 +43,7 @@ pub const SETUP_TOKEN_MISSING_MESSAGE: &str = "This OneUptime server has no acco
 pub const SETUP_TOKEN_WRONG_MESSAGE: &str = "This sign-up link does not hold this server's setup token, so no account was created. Open the link the install printed, or print it again on the server: npm run status-check on Docker Compose, helm status on Kubernetes.";
 
 /// The setup token the server takes (`FirstAdminSetupToken.getToken`):
-/// `configured` (the [`SETUP_TOKEN_SETTING`] setting), trimmed, unless it
+/// `configured` (the `ONEUPTIME_SETUP_TOKEN` setting), trimmed, unless it
 /// is empty, a shipped placeholder or longer than
 /// [`SETUP_TOKEN_MAX_LENGTH`]; otherwise the first
 /// [`DERIVED_SETUP_TOKEN_BYTES`] bytes of the token signing key's

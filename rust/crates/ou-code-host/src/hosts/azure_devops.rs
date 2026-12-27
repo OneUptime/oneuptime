@@ -167,6 +167,7 @@ impl AzureDevOpsApi {
     }
 
     /// Waits between retries as `back_off` says: a test's seam.
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_back_off(mut self, back_off: super::api::BackOff) -> Self {
         self.client = self.client.with_back_off(back_off);
         self

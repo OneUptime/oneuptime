@@ -189,6 +189,7 @@ impl EnterpriseRouter {
     }
 
     /// A router that is not mounted yet: it lacks `lacks`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn lacks(mount: EnterpriseMount, name: &'static str, lacks: &'static str) -> Self {
         Self {
             mount,

@@ -14,11 +14,11 @@ use ou_db_ch::{
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::labels::{append_logql_matcher_sql, to_logql_label_name};
-use super::parser::{LogPipeline, RichLogSelector};
-use super::pipeline::{LineFilterOp, RichLineFilter, RichLogStage};
+use super::labels::append_logql_matcher_sql;
+use super::parser::RichLogSelector;
+use super::pipeline::{LineFilterOp, RichLineFilter};
 use crate::promql_loki::promql_eval::{work_out, WorkTime};
-use crate::promql_loki::{CompiledMatcher, PromEvalError, QueryPatterns, SelectorTest};
+use crate::promql_loki::PromEvalError;
 use crate::scope::TelemetryServiceFilter;
 use crate::AnalyticsApiState;
 
@@ -135,43 +135,6 @@ fn append_rich_line_filters_sql(stmt: &mut Statement, filters: &[&RichLineFilter
     }
 }
 
-/// Builds a parameterized ClickHouse `WHERE` filter over `LogItemV3` for a public `LogPipeline`,
-/// of the logs from `start` up to `end`.
-///
-/// # Errors
-///
-/// When a pattern in it is no regular expression.
-pub fn build_logql_where_sql(
-    stmt: &mut Statement,
-    project_id: &str,
-    service_filter: &TelemetryServiceFilter,
-    pipeline: &LogPipeline,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-) -> Result<(), String> {
-    let mut patterns = QueryPatterns::default();
-    let matchers = pipeline.matchers.iter().map(|matcher| {
-        CompiledMatcher::of(matcher, to_logql_label_name(&matcher.name), &mut patterns)
-    });
-    let stream = SelectorTest {
-        matchers: matchers.collect::<Result<_, _>>()?,
-    };
-    let stages = pipeline.line_filters.iter().map(|written| {
-        let mut filter = RichLineFilter::of(written.op);
-        filter.add(written.pattern.clone(), &mut patterns)?;
-        Ok::<_, String>(RichLogStage::LineFilter(filter))
-    });
-    let stages = stages.collect::<Result<_, _>>()?;
-    let selector = RichLogSelector { stream, stages };
-    let ns = |at: DateTime<Utc>| {
-        i128::from(at.timestamp()) * NANOSECONDS_PER_SECOND
-            + i128::from(at.timestamp_subsec_nanos())
-    };
-    let range = LogRange::Lines(ns(start), ns(end));
-    append_where(stmt, project_id, service_filter, &selector, range);
-    Ok(())
-}
-
 /// Whose logs are read: a project's, of the services the caller may read.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LogSource<'a> {
@@ -286,5 +249,55 @@ fn refusal_of(error: ClickHouseError) -> PromEvalError {
             ..
         } => PromEvalError::Execution(ANSWER_TOO_LARGE.to_string()),
         other => other.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::promql_loki::loki::parser::{parse_logql_ast, LogQLAst};
+
+    /// What `query` asks of the logs of a project, from the second `1` up to the second `2`.
+    fn asked(query: &str) -> Result<Statement, String> {
+        let LogQLAst::Logs(selector) = parse_logql_ast(query)? else {
+            return Err(format!("not a log query: {query}"));
+        };
+        let mut stmt = Statement::from_sql("SELECT * FROM oneuptime.LogItemV3");
+        let range = LogRange::Lines(NANOSECONDS_PER_SECOND, 2 * NANOSECONDS_PER_SECOND);
+        let services = TelemetryServiceFilter::default();
+        append_where(&mut stmt, "project-1", &services, &selector, range);
+        Ok(stmt)
+    }
+
+    #[test]
+    fn a_log_querys_labels_and_line_filters_are_asked_of_clickhouse() -> Result<(), String> {
+        let asked_all = asked(
+            r#"{detected_level="error", service!="health", host=~"web-.*", env!~"dev"} |= "timeout" != "retry" |~ "err[0-9]+" !~ "ignore""#,
+        )?;
+        for part in [
+            "WHERE projectId = ",
+            "lowerUTF8(coalesce(severityText",
+            " AND (position(coalesce(body, ''), ",
+            " AND NOT (position(coalesce(body, ''), ",
+            " AND (match(coalesce(body, ''), ",
+            " AND NOT (match(coalesce(body, ''), ",
+        ] {
+            assert!(asked_all.sql.contains(part), "{part}: {}", asked_all.sql);
+        }
+
+        for query in [
+            r#"{detected_level!="debug", service="api"}"#,
+            r#"{detected_level=~"err|warn"}"#,
+            r#"{detected_level!~"info|debug", service="api"}"#,
+        ] {
+            let asked = asked(query)?;
+            assert!(asked.sql.contains("severityText"), "{query}: {}", asked.sql);
+            assert!(
+                !asked.sql.contains("coalesce(body"),
+                "{query}: {}",
+                asked.sql
+            );
+        }
+        Ok(())
     }
 }

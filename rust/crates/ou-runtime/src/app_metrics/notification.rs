@@ -119,6 +119,7 @@ pub static ON_CALL_POLICY_START_FAILURE_COUNT: Metric = counter(
     &["on_call.page.role", TRIGGER_TYPE],
     "Number of on-call policies a new incident, alert or episode was to page whose run could not be started, so the policy paged nobody about it. Partitioned by the kind of record and by whether the policy pages as responders or observers.",
 );
+#[cfg(test)]
 pub static CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT: Metric = counter(
     "oneuptime.create_chain.unfinished_at_shutdown.count",
     "1",
@@ -153,6 +154,7 @@ pub static ON_CALL_CALENDAR_RENDER_EVENTS: Metric = histogram(
 );
 
 /// Every metric of the page's notifications and on-call table, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 13] = [
     &TRIGGER_COUNT,
     &SEND_COUNT,
@@ -169,14 +171,11 @@ pub static ALL: [&Metric; 13] = [
     &ON_CALL_CALENDAR_RENDER_EVENTS,
 ];
 
-/// Every metric of the notifications and on-call table that has a Rust counterpart is
-/// recorded now.
-pub static NOT_RECORDED: [&Metric; 0] = [];
-
 /// Those a Rust server has nothing to record of: before it answers a create, it has run the
 /// record's rules, written its on-call policies' runs and queued the job that opens its
 /// channels, which runs even if that server stops, so nothing a create sets off is lost when a
 /// server stops.
+#[cfg(test)]
 pub static NO_COUNTERPART: [&Metric; 1] = [&CREATE_CHAIN_UNFINISHED_AT_SHUTDOWN_COUNT];
 
 /// The kind of record that calls for notifications (`NotificationTriggerType`).

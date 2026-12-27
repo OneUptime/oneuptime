@@ -85,11 +85,6 @@ impl<K: Eq + Hash + Clone, V> OldestKeyMap<K, V> {
         Some(value)
     }
 
-    /// The oldest key, the first written of those held.
-    pub fn oldest_key(&self) -> Option<&K> {
-        self.order.values().next()
-    }
-
     /// Takes the oldest key out, with its value.
     pub fn pop_oldest(&mut self) -> Option<(K, V)> {
         let (_, key) = self.order.pop_first()?;
@@ -124,6 +119,13 @@ impl<K: Eq + Hash + Clone, V> OldestKeyMap<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl<K: Eq + Hash + Clone, V> OldestKeyMap<K, V> {
+        /// The oldest key, the first written of those held.
+        fn oldest_key(&self) -> Option<&K> {
+            self.order.values().next()
+        }
+    }
 
     #[test]
     fn the_oldest_key_is_the_first_written_and_a_rewrite_keeps_its_place() {

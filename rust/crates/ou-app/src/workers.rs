@@ -187,6 +187,7 @@ fn queue_not_made(error: WorkerError) -> String {
 /// queue and active cache backend (Valkey in HA mode, [`ou_cache::LocalCacheBackend`]
 /// in single-node mode), building a standalone `PgAuthResolver` for internal
 /// monitor-status writes, and what every role shares, when the caller holds neither yet.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn start(composition: &Composition) -> Result<BackgroundJobs, String> {
     let settings = auth::auth_settings(
         &composition.env,

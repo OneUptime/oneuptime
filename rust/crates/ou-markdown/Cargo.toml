@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 base64.workspace = true
 icu_properties.workspace = true
@@ -15,3 +19,6 @@ pulldown-cmark.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+ou-markdown = { path = ".", features = ["testkit"] }

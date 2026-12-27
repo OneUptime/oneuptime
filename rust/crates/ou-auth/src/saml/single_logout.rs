@@ -7,10 +7,12 @@ use super::{
     MAX_SAML_RELAY_STATE_LEN, MAX_SAML_SLO_MESSAGE_BYTES, SAML2_ASSERTION_NS,
     SAML_LOGOUT_REASON_USER, SAML_PROTOCOL_NS, SAML_STATUS_SUCCESS, SLO_REQUEST_LIFETIME_SECONDS,
 };
+#[cfg(any(test, feature = "testing"))]
+use crate::xml_dsig::decode_pem_certificate_der;
 use crate::xml_dsig::{
-    decode_pem_certificate_der, extract_public_key_from_pem_cert, parse_xml_strict,
-    rsa_sha256_signature, verify_signature_bytes, verify_xml_signature, XmlElement, SIG_RSA_SHA1,
-    SIG_RSA_SHA256, SIG_RSA_SHA384, SIG_RSA_SHA512, XMLDSIG_NS,
+    extract_public_key_from_pem_cert, parse_xml_strict, rsa_sha256_signature,
+    verify_signature_bytes, verify_xml_signature, XmlElement, SIG_RSA_SHA1, SIG_RSA_SHA256,
+    SIG_RSA_SHA384, SIG_RSA_SHA512, XMLDSIG_NS,
 };
 use crate::AuthError;
 use aws_lc_rs::signature::RsaKeyPair;
@@ -476,6 +478,7 @@ impl SamlSingleLogout {
     /// Verifies an incoming HTTP-Redirect SLO message (`SAMLRequest` or
     /// `SAMLResponse`) up to 64 KiB: `read_redirect_message`, then
     /// `verify_received_message`.
+    #[cfg(any(test, feature = "testing"))]
     #[allow(clippy::too_many_arguments)]
     pub fn verify_redirect_message(
         raw_query: &str,
@@ -502,6 +505,7 @@ impl SamlSingleLogout {
     /// Verifies an incoming HTTP-POST SLO message (`SAMLRequest` or
     /// `SAMLResponse`) up to 64 KiB: `read_post_message`, then
     /// `verify_received_message`.
+    #[cfg(any(test, feature = "testing"))]
     #[allow(clippy::too_many_arguments)]
     pub fn verify_post_message(
         saml_request_b64: Option<&str>,
@@ -1007,6 +1011,7 @@ pub(super) fn percent_decode(raw: &str) -> Result<String, AuthError> {
 }
 
 /// Returns the PEM certificate stripped to raw base64 (useful for `<ds:X509Certificate>` fixtures).
+#[cfg(any(test, feature = "testing"))]
 pub fn cert_pem_to_raw_b64(pem: &str) -> Result<String, AuthError> {
     let der = decode_pem_certificate_der(pem)?;
     Ok(STANDARD.encode(der))

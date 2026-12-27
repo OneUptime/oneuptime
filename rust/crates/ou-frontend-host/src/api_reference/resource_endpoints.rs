@@ -102,6 +102,7 @@ pub(super) struct Operation {
 }
 
 /// An operation with the example's request and answers, for the tests that send it.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReferenceExample {
     /// `list`, `get-item-by-id`, `count`, `create`...
@@ -227,6 +228,7 @@ impl ReferenceResource {
     }
 
     /// Every operation the resource's page shows, with its example.
+    #[cfg(any(test, feature = "testing"))]
     pub fn examples(&self) -> Vec<ReferenceExample> {
         let fields = self.fields();
         let operations = Operations::new(self, &fields);

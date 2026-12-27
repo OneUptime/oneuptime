@@ -173,6 +173,7 @@ impl GitHubOAuthClient {
 
     /// Targets another GitHub REST API and OAuth base URL (a test server or GitHub Enterprise
     /// Server).
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_api_base(
         mut self,
@@ -211,6 +212,7 @@ impl GitHubOAuthClient {
     }
 
     /// Signs a short-lived RS256 GitHub App JWT through [`GitHubApp`].
+    #[cfg(any(test, feature = "testing"))]
     pub fn mint_app_jwt(&self) -> Result<String, GitHubOAuthError> {
         self.github_app()?.app_jwt().map_err(map_app_error)
     }

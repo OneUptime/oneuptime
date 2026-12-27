@@ -200,6 +200,7 @@ impl AcmeOrderExecutor {
 
     /// Creates an executor with a custom `reqwest::Client` (e.g. for local mock ACME / Pebble
     /// tests with custom root CAs or loopback HTTP), which asks a busy server again at once.
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_custom_client(
         config: AcmeConfig,
         http: reqwest::Client,

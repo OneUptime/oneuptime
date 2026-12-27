@@ -160,6 +160,7 @@ impl AwarenessOwnershipStore {
     }
 
     /// Under keys of its own: a test's.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_key_prefix(mut self, prefix: &str) -> Self {
         self.key_prefix = prefix.to_string();
@@ -167,6 +168,7 @@ impl AwarenessOwnershipStore {
     }
 
     /// With claims that last `ttl`: a test's.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_ttl(mut self, ttl: Duration) -> Self {
         self.ttl = ttl;

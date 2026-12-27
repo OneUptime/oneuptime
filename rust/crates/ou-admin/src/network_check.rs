@@ -1035,6 +1035,7 @@ impl NetworkCheckStore {
     }
 
     /// The answer kept under `key`: a test's own.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_key(mut self, key: &str) -> Self {
         self.key = key.to_string();

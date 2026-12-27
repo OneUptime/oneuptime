@@ -32,10 +32,6 @@ pub const DAYS_KEPT: usize = 62;
 /// Months kept (`OPENSTACK_SPEND_MONTHS_KEPT`).
 pub const MONTHS_KEPT: usize = 13;
 
-/// The facts a project's CloudKitty ratings are kept under, one per region (`rated:<region>`):
-/// empty for a region whose CloudKitty is counted for another region that shares it.
-pub const RATED_FACT_PREFIX: &str = "rated:";
-
 /// `OPENSTACK_RATED_FACTS_SQL`: a project row's `rated:` facts, as one object.
 pub const RATED_FACTS_SQL: &str = r#"(SELECT jsonb_object_agg("key", "value") FROM jsonb_each("facts") WHERE "key" LIKE 'rated:%')"#;
 
@@ -50,11 +46,6 @@ pub enum CostSource {
     PriceList,
 }
 
-/// `getOpenStackRatedFactKey`.
-pub fn rated_fact_key(region_name: Option<&str>) -> String {
-    format!("{RATED_FACT_PREFIX}{}", region_name.unwrap_or(""))
-}
-
 /// What CloudKitty rated a project in one period (`OpenStackRatedPeriod`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,16 +57,9 @@ pub struct RatedPeriod {
     pub read_at: Option<String>,
 }
 
-/// `readOpenStackRatedByPeriod`: a project's `rated:<region>` facts, summed by period.
-pub fn read_rated_by_period(value: Option<&Value>) -> JsRecord<RatedPeriod> {
-    let Some(regions) = value.and_then(Value::as_object) else {
-        return JsRecord::new();
-    };
-    rated_of_regions(regions.values())
-}
-
-/// [`read_rated_by_period`] of the facts as JSON text, read region by region in the order the
-/// text lists them, as `JSON.parse` kept them for Node: the order its totals are added in.
+/// `readOpenStackRatedByPeriod`: a project's `rated:<region>` facts, as JSON text, summed by
+/// period. They are read region by region in the order the text lists them, as `JSON.parse` kept
+/// them for Node: the order its totals are added in.
 pub fn read_rated_by_period_text(text: Option<&str>) -> JsRecord<RatedPeriod> {
     // Anything but an object reads as one with no regions.
     let Some(regions) =
@@ -665,35 +649,6 @@ pub fn add_spend_coverage(
         counted_hours: or_zero(coverage.map(|coverage| coverage.counted_hours)) + counted_hours,
         not_counted_hours: or_zero(coverage.map(|coverage| coverage.not_counted_hours))
             + not_counted_hours,
-    }
-}
-
-/// `getOpenStackSpendDay`: what a day added, from its month at this midnight and the last.
-pub fn spend_day(
-    day: &str,
-    month_at_midnight: &UsageTotals,
-    month_at_last_midnight: Option<&UsageTotals>,
-) -> SpendDay {
-    let since =
-        |now: f64, before: Option<f64>| crate::capacity::js_max(0.0, now - before.unwrap_or(0.0));
-    SpendDay {
-        day: day.to_string(),
-        vcpu_hours: since(
-            month_at_midnight.vcpu_hours,
-            month_at_last_midnight.map(|b| b.vcpu_hours),
-        ),
-        memory_gb_hours: since(
-            month_at_midnight.memory_gb_hours,
-            month_at_last_midnight.map(|b| b.memory_gb_hours),
-        ),
-        volume_gb_hours: since(
-            month_at_midnight.volume_gb_hours,
-            month_at_last_midnight.map(|b| b.volume_gb_hours),
-        ),
-        floating_ip_hours: since(
-            month_at_midnight.floating_ip_hours,
-            month_at_last_midnight.map(|b| b.floating_ip_hours),
-        ),
     }
 }
 

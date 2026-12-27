@@ -474,12 +474,6 @@ pub fn host_state(status: Option<&str>, admin_state: Option<&str>) -> HostState 
 
 const INVENTORY_FACT_PREFIX: &str = "inventory:";
 
-/// `getOpenStackInventoryFactKey`: the fact a hypervisor's row keeps one number of one class
-/// under.
-pub fn inventory_fact_key(resource_class: &str, field: &str) -> String {
-    format!("{INVENTORY_FACT_PREFIX}{resource_class}:{field}")
-}
-
 /// One class's numbers, as the facts hold them.
 #[derive(Debug, Default)]
 struct InventoryReading {

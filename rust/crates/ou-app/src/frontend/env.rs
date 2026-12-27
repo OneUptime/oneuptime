@@ -211,12 +211,8 @@ impl FrontendEnvironment {
             .and_then(Clone::clone)
     }
 
-    /// `env.js`: the environment as a script (Node's `getFrontendEnvironmentScript`).
-    pub async fn script(&self) -> String {
-        self.script_for(false).await
-    }
-
-    /// `env.js` for a specific frontend (`include_help_and_support` is `true` for Dashboard/Accounts).
+    /// `env.js`: the environment of a frontend as a script (Node's `getFrontendEnvironmentScript`).
+    /// `include_help_and_support` is `true` for the Dashboard and Accounts.
     pub async fn script_for(&self, include_help_and_support: bool) -> String {
         frontend_environment_script(
             &Value::Object(self.variables_for(include_help_and_support).await).to_string(),

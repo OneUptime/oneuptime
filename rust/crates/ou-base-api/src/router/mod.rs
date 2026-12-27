@@ -27,8 +27,10 @@ use ou_db_pg::table_permission::refused_column;
 use ou_db_pg::{
     can_show_markdown_files, is_retired_column, list_order_spec, parse_list_changes, validate_uuid,
     CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy, InteractionProps, OwnerTableRegistry,
-    PgExecutor, PgHooks, PgService, PgServiceConfig, ReadReplicaRouter, UpdateBy,
+    PgService, ReadReplicaRouter, UpdateBy,
 };
+#[cfg(any(test, feature = "testkit"))]
+use ou_db_pg::{PgExecutor, PgHooks, PgServiceConfig};
 use ou_runtime::app_metrics::health::{self as fault_metrics, FaultClass, RecordedFault};
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use ou_security::LARGE_REQUEST_BODY_BYTES;
@@ -84,6 +86,7 @@ pub fn model_named_with_capitals(lower: &str) -> Option<&'static str> {
 }
 
 /// Configuration for building a `BaseApiRouter`.
+#[cfg(any(test, feature = "testkit"))]
 pub struct BaseApiConfig {
     /// Underlying Postgres executor (`SqlxPgExecutor` or `InMemoryPgExecutor`).
     pub executor: Arc<dyn PgExecutor>,
@@ -99,6 +102,7 @@ pub struct BaseApiConfig {
     pub mount_prefix: String,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl std::fmt::Debug for BaseApiConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BaseApiConfig")
@@ -268,11 +272,13 @@ pub struct BaseApiRouter;
 impl BaseApiRouter {
     /// Builds an Axum `Router` mounting every CRUD-enabled table in `ou-schema-ir::pg_tables()`
     /// but [`TABLES_WITHOUT_ROUTES`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn build(config: BaseApiConfig) -> Router {
         Self::build_with_summary(config).0
     }
 
     /// Builds the Axum `Router` and returns exact mounted route statistics.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn build_with_summary(config: BaseApiConfig) -> (Router, MountedRouteSummary) {
         let mut service = PgService::new(config.executor, config.service_config);
         for (table_name, hooks) in config.hooks {

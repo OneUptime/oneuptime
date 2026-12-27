@@ -29,7 +29,6 @@ use crate::types::{
     RESOURCE_AI_WRITE_TARGETS_ENV,
 };
 use crate::xcp_ng::XCP_NG_COMMAND_POLICY;
-use std::collections::BTreeSet;
 
 /// How many entries a resource's command allowlist holds at most.
 pub const RESOURCE_ALLOWLIST_MAX_PATTERNS: usize = 50;
@@ -111,6 +110,7 @@ pub fn tool_policy(resource_type: AiResourceType) -> &'static dyn ResourceToolPo
 
 /// Whether this build carries Node's tool policy for the type (always `true`, since every
 /// [`AiResourceType`] now has a ported policy).
+#[cfg(any(test, feature = "testkit"))]
 pub fn has_tool_policy(_resource_type: AiResourceType) -> bool {
     true
 }
@@ -243,11 +243,6 @@ fn sanitize_tool_result(
     result
 }
 
-/// Whether the command changes nothing (`isReadOnly`).
-pub fn is_read_only(resource_type: AiResourceType, command: &str) -> bool {
-    evaluate_command(resource_type, command).tier == ResourceCommandTier::Read
-}
-
 /// The remediation verdict for one command under a resource's settings
 /// (`evaluateForAutoExecution`). The allowlist is consulted only for a RiskyWrite.
 pub fn evaluate_for_auto_execution(
@@ -360,50 +355,6 @@ pub fn describe_allowlist_pattern_problem(
                 .reason
                 .as_str())
     ))
-}
-
-/// Every problem with a whole allowlist, or `None` when it is valid
-/// (`describeAllowlistProblems`).
-pub fn describe_allowlist_problems(
-    resource_type: AiResourceType,
-    patterns: &[String],
-) -> Option<String> {
-    if patterns.len() > RESOURCE_ALLOWLIST_MAX_PATTERNS {
-        return Some(format!(
-            "An allowlist can hold at most {RESOURCE_ALLOWLIST_MAX_PATTERNS} entries (this one has {}).",
-            patterns.len()
-        ));
-    }
-    patterns
-        .iter()
-        .find_map(|pattern| describe_allowlist_pattern_problem(resource_type, pattern))
-}
-
-/// Does this allowlist entry pre-approve changes to objects it does not name
-/// (`isBroadAllowlistPattern`)? True when a `*` stands for a target of the change.
-pub fn is_broad_allowlist_pattern(resource_type: AiResourceType, pattern: &str) -> bool {
-    if describe_allowlist_pattern_problem(resource_type, pattern).is_some() {
-        return false;
-    }
-    let Ok(argv) = tokenize_resource_command(pattern) else {
-        return false;
-    };
-    if !argv.iter().any(|word| word == ALLOWLIST_WILDCARD_TOKEN) {
-        return false;
-    }
-    let mut target_sets: BTreeSet<Vec<String>> = BTreeSet::new();
-    for result in evaluate_with_stand_ins(resource_type, &argv) {
-        if !result.tier.is_write() {
-            continue;
-        }
-        let mut targets = result.targets.clone();
-        targets.sort();
-        target_sets.insert(targets);
-        if target_sets.len() > 1 {
-            return true;
-        }
-    }
-    false
 }
 
 /// The entry's argv evaluated with its `*`s replaced by every combination of stand-ins, up to
@@ -571,6 +522,28 @@ mod tests {
     use super::*;
     use crate::core::MAX_RESOURCE_COMMAND_TOKENS;
 
+    /// Whether the command changes nothing (`isReadOnly`).
+    fn is_read_only(resource_type: AiResourceType, command: &str) -> bool {
+        evaluate_command(resource_type, command).tier == ResourceCommandTier::Read
+    }
+
+    /// Every problem with a whole allowlist, or `None` when it is valid
+    /// (`describeAllowlistProblems`).
+    fn describe_allowlist_problems(
+        resource_type: AiResourceType,
+        patterns: &[String],
+    ) -> Option<String> {
+        if patterns.len() > RESOURCE_ALLOWLIST_MAX_PATTERNS {
+            return Some(format!(
+                "An allowlist can hold at most {RESOURCE_ALLOWLIST_MAX_PATTERNS} entries (this one has {}).",
+                patterns.len()
+            ));
+        }
+        patterns
+            .iter()
+            .find_map(|pattern| describe_allowlist_pattern_problem(resource_type, pattern))
+    }
+
     #[test]
     fn every_resource_type_has_total_policy_and_command_guides() {
         for resource_type in AiResourceType::ALL {
@@ -646,15 +619,6 @@ mod tests {
             verdict.verdict,
             crate::types::AutoExecutionVerdict::AutoApproved
         );
-        assert!(is_broad_allowlist_pattern(
-            AiResourceType::Host,
-            "systemctl stop *"
-        ));
-        assert!(!is_broad_allowlist_pattern(
-            AiResourceType::Host,
-            "systemctl stop nginx.service"
-        ));
-        assert!(!is_broad_allowlist_pattern(AiResourceType::Host, "   "));
         assert!(describe_allowlist_pattern_problem(AiResourceType::Host, "   ").is_some());
         assert!(describe_allowlist_pattern_problem(
             AiResourceType::Host,
@@ -784,10 +748,6 @@ mod tests {
             ]
         )
         .is_some());
-        assert!(!is_broad_allowlist_pattern(
-            AiResourceType::Host,
-            "rm -rf /"
-        ));
 
         // Default is_protected_target returns None; tool-specific protected target hook fires.
         assert_eq!(

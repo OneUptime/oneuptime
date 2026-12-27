@@ -593,6 +593,7 @@ impl OwnTelemetryCollector {
     }
 
     /// Returns `true` when logs are capped to `INFO`, `WARN`, and `ERROR` (`DEBUG`/`TRACE` dropped).
+    #[cfg(any(test, feature = "testing"))]
     pub fn logs_info_only(&self) -> bool {
         (self.flags.load(Ordering::Acquire) & FLAG_LOGS_INFO_ONLY) != 0
     }

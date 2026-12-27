@@ -100,6 +100,7 @@ pub struct SsoSignIn {
 
 /// A session token as Node signs one (`JSONWebToken.signUserLoginToken`, from
 /// `CookieUtil.setUserCookie`): the fields it is signed with.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTokenFields {
     /// User id.
@@ -125,6 +126,7 @@ pub struct SessionTokenFields {
 /// Signs `fields` as Node signs a session's access token, claim for claim and in Node's order:
 /// what `JSONWebToken.sign` writes (`projectId` empty, the `user-session` purpose), then the
 /// `iat` and `exp` `jsonwebtoken` adds.
+#[cfg(any(test, feature = "testkit"))]
 pub fn sign_session_token(
     key: &str,
     fields: &SessionTokenFields,
@@ -160,6 +162,7 @@ pub fn sign_session_token(
 }
 
 /// Signs `claims`, in the order given, with HS256 and `jsonwebtoken`'s header.
+#[cfg(any(test, feature = "testkit"))]
 pub fn sign_ordered(key: &str, claims: &[(&str, Value)]) -> String {
     let body: Vec<String> = claims
         .iter()

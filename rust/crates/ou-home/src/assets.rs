@@ -198,6 +198,7 @@ pub struct TailwindStylesheet {
 }
 
 /// Computes `tailwind.<12-hex>.css` for `css`.
+#[cfg(test)]
 pub fn tailwind_stylesheet_file_name(css: &str) -> String {
     format!("tailwind.{}.css", sha256_prefix_12(css.as_bytes()))
 }

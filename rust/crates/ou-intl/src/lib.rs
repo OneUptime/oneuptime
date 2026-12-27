@@ -246,21 +246,3 @@ pub fn upper_case(text: &str, locales: &Value) -> Result<String, Error> {
 pub fn lower_case(text: &str, locales: &Value) -> Result<String, Error> {
     letter_case::lower(text, locales)
 }
-
-/// Writes `text.normalize(form)` to `out`, whose own errors end it. False where there is no such
-/// form.
-pub fn normalize(
-    text: &str,
-    form: &str,
-    out: &mut impl std::fmt::Write,
-) -> Result<bool, std::fmt::Error> {
-    use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
-    match form {
-        "NFC" => ComposingNormalizerBorrowed::new_nfc().normalize_to(text, out)?,
-        "NFKC" => ComposingNormalizerBorrowed::new_nfkc().normalize_to(text, out)?,
-        "NFD" => DecomposingNormalizerBorrowed::new_nfd().normalize_to(text, out)?,
-        "NFKD" => DecomposingNormalizerBorrowed::new_nfkd().normalize_to(text, out)?,
-        _ => return Ok(false),
-    }
-    Ok(true)
-}

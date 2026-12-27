@@ -314,11 +314,6 @@ impl FeedCache {
         })
     }
 
-    /// Returns total paginated blog sitemap count.
-    pub fn blog_sitemap_page_count(blog: &BlogStore) -> usize {
-        blog.post_list(None).len().div_ceil(BLOG_POSTS_PER_SITEMAP)
-    }
-
     /// Generates `/sitemap-blog-:page.xml` (1-indexed), or `None` if `page` is out of range.
     pub fn blog_sitemap_xml(
         &self,
@@ -510,6 +505,13 @@ fn build_rss_feed(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    impl FeedCache {
+        /// Returns total paginated blog sitemap count.
+        fn blog_sitemap_page_count(blog: &BlogStore) -> usize {
+            blog.post_list(None).len().div_ceil(BLOG_POSTS_PER_SITEMAP)
+        }
+    }
 
     #[test]
     fn sitemaps_and_rss_feeds_generate_valid_xml_and_cache(

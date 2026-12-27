@@ -86,6 +86,7 @@ pub static QUEUE_SIZE: Metric = gauge(
 );
 
 /// Every background-job metric the Monitor OneUptime page lists, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 9] = [
     &JOB_COUNT,
     &JOB_DURATION,
@@ -97,9 +98,6 @@ pub static ALL: [&Metric; 9] = [
     &ENQUEUE_COUNT,
     &QUEUE_SIZE,
 ];
-
-/// Those this release does not record: none.
-pub static NOT_RECORDED: [&Metric; 0] = [];
 
 /// How adding a job to a queue went (`outcome` of `queue.enqueue.count`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

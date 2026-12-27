@@ -4,9 +4,9 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_code_host::connections::{
-    credential_hint, is_connection_provider, mark_accepted, mark_refused, read_credentials,
-    write_credentials, CodeRepositoryConnection, CodeRepositoryConnectionCredentials,
-    CONNECTION_COLUMNS, CONNECTION_TABLE,
+    credential_hint, mark_accepted, mark_refused, read_credentials, write_credentials,
+    CodeRepositoryConnection, CodeRepositoryConnectionCredentials, CONNECTION_COLUMNS,
+    CONNECTION_TABLE,
 };
 use ou_db_pg::unused_code_connections::delete_unused_code_connections;
 use ou_db_pg::{
@@ -98,16 +98,6 @@ fn neither_a_connection_nor_its_credentials_show_the_token_when_debugged() {
     assert!(!shown.contains(&token()));
     assert!(shown.contains("[REDACTED]"));
     assert!(format!("{:?}", CodeRepositoryConnection::default()).contains("credentials: None"));
-}
-
-#[test]
-fn only_gitlab_forgejo_and_git_have_connections() {
-    for provider in ["GitLab", "Forgejo", "Git"] {
-        assert!(is_connection_provider(Some(provider)), "{provider}");
-    }
-    for provider in [Some("GitHub"), Some("gitlab"), Some(""), None] {
-        assert!(!is_connection_provider(provider), "{provider:?}");
-    }
 }
 
 #[test]
