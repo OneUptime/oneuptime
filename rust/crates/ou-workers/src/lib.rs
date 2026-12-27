@@ -202,7 +202,7 @@ pub enum WorkerError {
     BootGateClosed,
     /// Invalid cron schedule encountered.
     #[error(transparent)]
-    CronParse(#[from] cron::CronParseError),
+    CronParse(#[from] ou_model_hooks::cron::CronParseError),
     /// Owner notification dispatch error.
     #[error(transparent)]
     OwnerDispatch(#[from] OwnerDispatchError),

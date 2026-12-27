@@ -16,9 +16,9 @@ use ou_domain_core::monitor_status_hooks::record_monitoring_switch;
 use ou_domain_core::monitors_parity::extract_auto_resolve_templates;
 use ou_domain_core::network_manufacturer::refresh_manufacturer;
 use ou_domain_core::network_site_rollup::is_monitor_backed;
+use ou_model_hooks::monitoring_interval::normalize_interval;
 use ou_model_hooks::network_device_status::request_site_rollups;
 use ou_model_hooks::DashboardUrl;
-use ou_monitor::schedule::normalize_interval;
 use ou_workers::executors::monitor_status_timelines::{
     repair_stale_open_rows, STALE_OPEN_ROW_BATCH_SIZE,
 };

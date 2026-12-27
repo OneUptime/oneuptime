@@ -9,7 +9,7 @@
 use super::node_workers::{NodeWorkers, NODE_SCHEDULE_QUEUES};
 use super::taking::NodeQueue;
 use super::Cutover;
-use crate::cron::{CronExpression, HandlerError};
+use crate::cron::HandlerError;
 use crate::executors::support::failed;
 use crate::queues::QueueName;
 use crate::run_history::has_run_since;
@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use fred::error::Error as ValkeyError;
 use fred::interfaces::LuaInterface;
+use ou_model_hooks::cron::CronExpression;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;

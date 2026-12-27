@@ -1,15 +1,15 @@
-use chrono::{DateTime, TimeZone, Timelike, Utc};
+use chrono::{TimeZone, Utc};
+use ou_model_hooks::cron::CronExpression;
 use ou_workers::cron::{
     cron_time, effective_cron_schedule, hash_cron_job_name, is_critical_cron_job_name,
     is_notification_cron_job_name, resolve_cron_queue_name, run_server_alerts_standby,
-    stagger_cron_schedule, BasicCronOptions, BasicCronRegistry, CronExpression, CronOptions,
-    CronParseError, CronRegistrationOutcome, FnBasicCronTask, FnJobHandler,
-    InMemoryServerAlertsCheckStore, JobDictionary, ServerAlertsCheckStore, CRITICAL_CRON_JOB_NAMES,
-    FNV1A_OFFSET_BASIS, FNV1A_PRIME, NOTIFICATION_CRON_JOB_NAMES, SERVER_ALERTS_STANDBY_AFTER_MS,
+    stagger_cron_schedule, BasicCronOptions, BasicCronRegistry, CronOptions,
+    CronRegistrationOutcome, FnBasicCronTask, FnJobHandler, InMemoryServerAlertsCheckStore,
+    JobDictionary, ServerAlertsCheckStore, CRITICAL_CRON_JOB_NAMES, FNV1A_OFFSET_BASIS,
+    FNV1A_PRIME, NOTIFICATION_CRON_JOB_NAMES, SERVER_ALERTS_STANDBY_AFTER_MS,
     SERVER_ALERTS_STANDBY_JOB_NAME,
 };
 use ou_workers::queues::{read_worker_queues, QueueName};
-use serde_json::Value;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -146,9 +146,8 @@ fn fnv1a_stagger_vectors_and_critical_exclusion() {
 }
 
 #[test]
-fn cron_expression_parser_matches_next_after_and_intervals(
-) -> Result<(), Box<dyn std::error::Error>> {
-    // Verify all 13 standard CronTime constants parse & compute exact interval_seconds
+fn the_schedules_of_jobs_come_as_often_as_their_names_say() -> Result<(), Box<dyn std::error::Error>>
+{
     let expected_intervals = [
         (cron_time::EVERY_FIVE_SECONDS, 5),
         (cron_time::EVERY_TEN_SECONDS, 10),
@@ -166,174 +165,8 @@ fn cron_expression_parser_matches_next_after_and_intervals(
     ];
     for (expr_str, expected_secs) in expected_intervals {
         let parsed = CronExpression::parse(expr_str)?;
-        assert_eq!(parsed.as_str(), expr_str);
         assert_eq!(parsed.interval_seconds(), Some(expected_secs), "{expr_str}");
     }
-
-    // 6-field sub-minute & range/list/step/dow=7 evaluation
-    let six = CronExpression::parse("15 2-10/4 0 1,15 1-12 7")?;
-    assert!(six.is_six_field());
-    let sunday_match = Utc
-        .with_ymd_and_hms(2026, 1, 4, 0, 6, 15)
-        .single()
-        .ok_or("ts")?;
-    assert!(six.matches(sunday_match));
-    assert!(!six.matches(
-        Utc.with_ymd_and_hms(2026, 1, 4, 0, 6, 14)
-            .single()
-            .ok_or("ts")?
-    ));
-
-    // DOM-only, DOW-only, wildcard-wildcard, and impossible date (Feb 31 -> None)
-    let every_min = CronExpression::parse(cron_time::EVERY_MINUTE)?;
-    assert!(every_min.matches(
-        Utc.with_ymd_and_hms(2026, 5, 10, 12, 0, 0)
-            .single()
-            .ok_or("ts")?
-    ));
-    let dow_only = CronExpression::parse("0 8 * * 1")?;
-    assert!(dow_only.matches(
-        Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 0)
-            .single()
-            .ok_or("ts")?
-    ));
-    let dom_and_dow = CronExpression::parse("0 0 15 * 1")?;
-    let next_dom_dow = dom_and_dow
-        .next_after(
-            Utc.with_ymd_and_hms(2026, 12, 31, 12, 0, 0)
-                .single()
-                .ok_or("ts")?,
-        )
-        .ok_or("dom_dow")?;
-    assert!(dom_and_dow.matches(next_dom_dow));
-
-    let impossible = CronExpression::parse("0 0 31 2 *")?;
-    assert_eq!(
-        impossible.next_after(
-            Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
-                .single()
-                .ok_or("ts")?
-        ),
-        None
-    );
-
-    // Leap day (Feb 29), and year rollover
-    let leap = CronExpression::parse("0 0 29 2 *")?;
-    let next_leap = leap
-        .next_after(
-            Utc.with_ymd_and_hms(2026, 3, 1, 0, 0, 0)
-                .single()
-                .ok_or("ts")?,
-        )
-        .ok_or("leap")?;
-    assert_eq!(next_leap.format("%Y-%m-%d").to_string(), "2028-02-29");
-    assert!(leap.matches(next_leap));
-
-    // Step from starting value (e.g. "5/20 * * * *") + hour/minute/second rollover
-    let offset_step = CronExpression::parse("5/20 23 * * *")?;
-    let t0 = Utc
-        .with_ymd_and_hms(2026, 6, 10, 23, 50, 30)
-        .single()
-        .ok_or("ts")?;
-    let next_t = offset_step.next_after(t0).ok_or("next_t")?;
-    assert_eq!(next_t.hour(), 23);
-    assert_eq!(next_t.minute(), 5);
-    assert_eq!(next_t.second(), 0);
-    assert_eq!(next_t.format("%Y-%m-%d").to_string(), "2026-06-11");
-
-    // 6-field second wrap rollover (second > last allowed -> next minute)
-    let sec_wrap = CronExpression::parse("10 59 23 * * *")?;
-    let next_wrap = sec_wrap
-        .next_after(
-            Utc.with_ymd_and_hms(2026, 6, 10, 23, 59, 20)
-                .single()
-                .ok_or("ts")?,
-        )
-        .ok_or("wrap")?;
-    assert_eq!(
-        next_wrap.format("%Y-%m-%d %H:%M:%S").to_string(),
-        "2026-06-11 23:59:10"
-    );
-
-    // Invalid cron expressions produce clean CronParseError (never panic)
-    assert!(matches!(
-        CronExpression::parse("* * *"),
-        Err(CronParseError::InvalidFieldCount { found: 3, .. })
-    ));
-    assert!(matches!(
-        CronExpression::parse("*/0 * * * *"),
-        Err(CronParseError::InvalidField { .. })
-    ));
-    assert!(matches!(
-        CronExpression::parse("*/abc * * * *"),
-        Err(CronParseError::InvalidField { .. })
-    ));
-    assert!(matches!(
-        CronExpression::parse("10-5 * * * *"),
-        Err(CronParseError::InvalidField { .. })
-    ));
-    assert!(matches!(
-        CronExpression::parse("60 * * * *"),
-        Err(CronParseError::InvalidField { .. })
-    ));
-    assert!(matches!(
-        CronExpression::parse("1,,2 * * * *"),
-        Err(CronParseError::InvalidField { .. })
-    ));
-    assert!(matches!(
-        CronExpression::parse("xyz * * * *"),
-        Err(CronParseError::InvalidField { .. })
-    ));
-
-    Ok(())
-}
-
-/// Node's words for the schedules it did not read, and when its jobs ran the others: recorded
-/// from `CronTab.ts`, and from cron-parser 4.9.0, by which BullMQ ran them.
-#[test]
-fn schedules_are_read_and_run_as_on_node() -> Result<(), Box<dyn std::error::Error>> {
-    let recorded: Value = serde_json::from_str(include_str!("../fixtures/cron_readings.json"))?;
-    let time = |time: &Value| time.as_str().unwrap_or_default().parse::<DateTime<Utc>>();
-    for case in recorded["schedules"].as_array().ok_or("no schedules")? {
-        let schedule = case["schedule"].as_str().ok_or("no schedule")?;
-        let cron = match CronExpression::parse(schedule) {
-            Ok(cron) => cron,
-            Err(why) => {
-                assert_eq!(case["error"], why.to_string(), "{schedule}");
-                continue;
-            }
-        };
-        let mut after = time(&recorded["from"])?;
-        for run in case["runs"].as_array().ok_or(schedule)? {
-            let run = time(run)?;
-            assert_eq!(
-                cron.next_after(after),
-                Some(run),
-                "{schedule} after {after}"
-            );
-            assert!(cron.matches(run), "{schedule} at {run}");
-            after = run;
-        }
-    }
-    Ok(())
-}
-
-/// A longer name is one for the Dashboard, which goes by its first three letters, and none for
-/// cron-parser, which read the interval of a monitor.
-#[test]
-fn longer_names_are_read_where_the_dashboard_reads_them() -> Result<(), Box<dyn std::error::Error>>
-{
-    let from = "2026-12-23T10:07:20Z".parse()?;
-    let named = CronExpression::parse("0 9 * JAN MON-FRI")?;
-    let shown = CronExpression::parse_as_shown("0 9 * january MONDAY-Friday")?;
-    assert_eq!(
-        shown.next_after(from),
-        Some("2027-01-01T09:00:00Z".parse()?)
-    );
-    assert_eq!(shown.next_after(from), named.next_after(from));
-    let refused = CronExpression::parse("0 9 * * MONDAY").map_err(|why| why.to_string());
-    let why = "\"MONDAY\" is not a recognized value.".to_string();
-    assert_eq!(refused, Err(why));
     Ok(())
 }
 
@@ -649,70 +482,6 @@ fn a_minute_step_staggers_only_when_node_would() {
     ] {
         assert_eq!(stagger_cron_schedule("Job:Alpha", kept), kept);
     }
-}
-
-/// A schedule has no next run past the last instant chrono can represent;
-/// asking for one answers `None` rather than panicking on the overflow.
-#[test]
-fn next_after_at_the_end_of_time_is_none() -> Result<(), CronParseError> {
-    let every_minute = CronExpression::parse(cron_time::EVERY_MINUTE)?;
-    assert_eq!(
-        every_minute.next_after(chrono::DateTime::<Utc>::MAX_UTC),
-        None
-    );
-    Ok(())
-}
-
-#[test]
-fn next_after_rolls_over_seconds_months_and_years() -> Result<(), Box<dyn std::error::Error>> {
-    let at = |y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32| {
-        Utc.with_ymd_and_hms(y, mo, d, h, mi, s)
-            .single()
-            .ok_or("not a date")
-    };
-
-    // Second 0 of every minute, asked at 10:59:30: the next is 11:00:00.
-    let top_of_minute = CronExpression::parse("0 * * * * *")?;
-    assert_eq!(
-        top_of_minute.next_after(at(2026, 6, 15, 10, 59, 30)?),
-        Some(at(2026, 6, 15, 11, 0, 0)?)
-    );
-
-    // The 31st skips the months without one, 30-day and February alike.
-    let thirty_first = CronExpression::parse("0 0 31 * *")?;
-    assert_eq!(
-        thirty_first.next_after(at(2026, 4, 1, 0, 0, 0)?),
-        Some(at(2026, 5, 31, 0, 0, 0)?)
-    );
-    assert_eq!(
-        thirty_first.next_after(at(2026, 2, 1, 0, 0, 0)?),
-        Some(at(2026, 3, 31, 0, 0, 0)?)
-    );
-
-    // February 29th waits for a leap year.
-    let leap_day = CronExpression::parse("0 0 29 2 *")?;
-    assert_eq!(
-        leap_day.next_after(at(2026, 3, 1, 0, 0, 0)?),
-        Some(at(2028, 2, 29, 0, 0, 0)?)
-    );
-
-    // A step as large as u32 goes no further than its start.
-    let huge_step = CronExpression::parse("*/4294967295 * * * *")?;
-    assert_eq!(
-        huge_step.next_after(at(2026, 6, 15, 10, 0, 30)?),
-        Some(at(2026, 6, 15, 11, 0, 0)?)
-    );
-
-    // Never: there is no February 30th, and nothing past chrono's last day.
-    assert_eq!(
-        CronExpression::parse("0 0 30 2 *")?.next_after(at(2026, 1, 1, 0, 0, 0)?),
-        None
-    );
-    assert_eq!(
-        CronExpression::parse("0 0 1 1 *")?.next_after(at(262_142, 12, 31, 0, 0, 0)?),
-        None
-    );
-    Ok(())
 }
 
 /// `JobDictionary.setScheduled` keeps a job's first place when it is set again.

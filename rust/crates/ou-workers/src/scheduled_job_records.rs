@@ -13,23 +13,16 @@ use chrono::{DateTime, Duration, Utc};
 use ou_admin::scheduled_jobs::{
     JobRunRecord, ScheduledJob, ScheduledJobsRead, ScheduledJobsSource, ScheduledJobsUnread,
 };
+use ou_model_hooks::cron::CronExpression;
 use sqlx::{PgPool, Row};
 
-use crate::cron::{CronExpression, JobDictionary, ScheduledJobRegistration};
+use crate::cron::{JobDictionary, ScheduledJobRegistration};
 use crate::run_history::{RECORDS_SINCE_KEY, RECORDS_SINCE_TTL_SECS, RECORD_TTL_SECS};
 
 /// The longest gap between two of a schedule's next six runs
 /// (`CronTab.getIntervalInSeconds`); `None` when it does not read.
 fn longest_gap(schedule: &str, now: DateTime<Utc>) -> Option<Duration> {
-    let schedule = CronExpression::parse(schedule).ok()?;
-    let mut previous = schedule.next_after(now)?;
-    let mut longest = Duration::zero();
-    for _ in 0..5 {
-        let next = schedule.next_after(previous)?;
-        longest = longest.max(next - previous);
-        previous = next;
-    }
-    (longest > Duration::zero()).then_some(longest)
+    CronExpression::parse(schedule).ok()?.longest_gap(now)
 }
 
 /// The scheduled jobs `dictionary` registers, with the records of their runs

@@ -43,7 +43,6 @@
 //! the loop says so in the log and goes on (#17633). One that stands still all the same is told
 //! of in the log.
 
-use crate::cron::CronExpression;
 use crate::execution::{DeadlineReason, JobDeadline, SCHEDULE_CLAIM_TTL_MS};
 use crate::queue_backends::{
     answered_within, due_run_key, QUICK_ANSWER_LIMIT, RENEWED_AGAIN_AFTER, STATEMENT_LIMIT,
@@ -53,6 +52,7 @@ use crate::{JobProcessOutcome, WorkerConfig, WorkerError, WorkerRuntime};
 use chrono::{DateTime, Utc};
 use ou_config::json_memory;
 use ou_jobs::ClaimedJob;
+use ou_model_hooks::cron::CronExpression;
 use ou_runtime::faults::{caught, essential};
 use ou_runtime::job_places::{JobPlace, JobPlaces};
 use parking_lot::Mutex;

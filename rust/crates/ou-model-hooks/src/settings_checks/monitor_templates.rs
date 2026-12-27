@@ -2,7 +2,7 @@
 //! form a monitor's own interval is saved in.
 
 use super::SettingsChecks;
-use crate::resource_defaults::monitor_lifecycle_helpers::validate_and_normalize_monitoring_interval;
+use crate::monitoring_interval::validate_and_normalize_monitoring_interval;
 use ou_db_pg::{DbError, PgRow};
 
 pub(super) const CHECKS: &[SettingsChecks] =

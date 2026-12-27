@@ -5,7 +5,7 @@ use super::monitor_lifecycle_helpers::{
     extract_monitor_step_ids, find_bound_network_device_ids, is_written, lifts_a_pause,
     make_due_now_for_monitors, prune_stale_last_monitoring_log_entries,
     stamp_create_provenance_and_tie_source, tell_probes_of_next_checks,
-    validate_and_normalize_monitoring_interval, validate_incoming_email_custom_local_part_create,
+    validate_incoming_email_custom_local_part_create,
     validate_incoming_email_custom_local_part_update, NextCheck, MONITOR_TEMPLATE_RELATION_KEYS,
 };
 use super::written_with_monitor::{
@@ -21,6 +21,7 @@ use crate::monitor_rules::slos::check_monitor_type;
 use crate::monitor_steps::{
     check_create, check_update, judges_update, read_written_steps, JUDGED_COLUMNS,
 };
+use crate::monitoring_interval::validate_and_normalize_monitoring_interval;
 use crate::network_device_status::{restamp_monitor_backed_devices, MonitorBacked};
 use crate::openstack_alert_links::link_new_monitor;
 use crate::probe_status_monitors::judge_now;

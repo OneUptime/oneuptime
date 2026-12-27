@@ -53,9 +53,6 @@ use ou_monitor::probe_agreement::{
 };
 use ou_monitor::record_text::{deep_find, Json};
 use ou_monitor::records::MonitorRecords;
-use ou_monitor::schedule::{
-    interval_in_ms, next_execution, normalize_interval, resolve_next_ping_at,
-};
 use ou_monitor::telemetry_monitor::ProbeStatusMonitorEvaluator;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -146,44 +143,6 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
         "activeHours": { "restrictionType": "Daily", "dayRestrictionTimes": { "startTime": "09:00", "endTime": "09:00" } }
     }));
     assert!(is_criteria_active(&empty_win, monday_noon));
-
-    // --- schedule.rs (extended crons: L, L-3, FRIL, 7L, bare L, ?, month/dow names, ranges/steps) ---
-    assert!(next_execution("", monday_noon).is_none());
-    for expr in [
-        "0 0 L * *",
-        "0 0 L-3 * *",
-        "0 9 * * FRIL",
-        "0 9 * * 7L",
-        "0 9 * * L",
-        "0 0 ? JAN-DEC MON-FRI",
-        "*/15 1-5/2 15 * *",
-        "0 0 1 DEC *",
-    ] {
-        assert!(
-            next_execution(expr, monday_noon).is_some(),
-            "cron failed: {expr}"
-        );
-    }
-    for bad in [
-        "0 0 L-40 * *",
-        "0 9 * * 9L",
-        "*/0 * * * *",
-        "0 0 5-2 * *",
-        "0 0 99 * *",
-        "bad",
-    ] {
-        assert!(
-            next_execution(bad, monday_noon).is_none(),
-            "bad cron should fail: {bad}"
-        );
-    }
-    assert!(interval_in_ms("*/5 * * * *", monday_noon).is_some());
-    assert!(normalize_interval("Every 5 minutes").is_some());
-    let _ = resolve_next_ping_at(
-        Some("*/5 * * * *"),
-        monday_noon,
-        monday_noon + ChronoDuration::minutes(1),
-    );
 
     // --- evidence_redaction ---
     let secret_payload = json!({

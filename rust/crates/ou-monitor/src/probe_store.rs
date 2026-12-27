@@ -24,12 +24,13 @@ use crate::probe_step_gate::{
     is_capability_declared, keep_steps_from_probes_too_old, probe_capability, release_of,
     ItemForProbeKind, WithheldStepReport,
 };
-use crate::schedule::{interval_in_ms, MonitorProbeSchedules};
+use crate::schedule::MonitorProbeSchedules;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::ServerCache;
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_http_kit::is_shipped_secret_value;
+use ou_model_hooks::monitoring_interval::interval_in_ms;
 use ou_wire::{ErrorField, WireErrorResponse};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};

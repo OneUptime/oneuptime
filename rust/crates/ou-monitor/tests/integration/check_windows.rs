@@ -8,7 +8,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SubsecRound, Utc};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_domain_core::MonitorStore;
 use ou_jobs::{EnqueueJob, PgJobQueue};
-use ou_model_hooks::resource_defaults::telemetry_next_run_at;
+use ou_model_hooks::monitoring_interval::telemetry_next_run_at;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::telemetry_monitor::{
