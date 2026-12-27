@@ -329,6 +329,42 @@ describe("parseInvestigationReport — the real server format", () => {
     });
   });
 
+  test("an insight's triage is read without its heading, in its three parts", () => {
+    const parsed: ParsedInvestigationReport = parseInvestigationReport(
+      [
+        "## 🧠 AI — Insight Triage",
+        "**Summary** — checkout refuses requests since 4.2.1 cut its pool to 10 [C1].",
+        "**Impact** — 1,240 of 38,000 requests failed in the last hour [C1].",
+        "**Suggested next steps** — Set `pool.max` back to 40 in `config/database.ts`.",
+        "Classification: code-fault",
+        "**Evidence checked**\n- **[C1]** Error logs of checkout — 12 rows",
+        "---\n*Investigated automatically by OneUptime AI — read-only, 2 queries run across your own telemetry using a-model. This is an AI-generated first pass; verify before acting.*",
+      ].join("\n\n"),
+    );
+
+    expect(parsed.preamble).toBe("");
+    expect(
+      parsed.sections.map((section: InvestigationReportSection) => {
+        return [section.kind, section.markdown];
+      }),
+    ).toEqual([
+      [
+        InvestigationReportSectionKind.Summary,
+        "checkout refuses requests since 4.2.1 cut its pool to 10 [C1].",
+      ],
+      [
+        InvestigationReportSectionKind.Impact,
+        "1,240 of 38,000 requests failed in the last hour [C1].",
+      ],
+      [
+        InvestigationReportSectionKind.NextSteps,
+        "Set `pool.max` back to 40 in `config/database.ts`.\n\nClassification: code-fault",
+      ],
+    ]);
+    expect(parsed.evidenceChecked).toHaveLength(1);
+    expect(parsed.footer?.queryCount).toBe(2);
+  });
+
   test("the legacy brand heading without the emoji is dropped too", () => {
     const parsed: ParsedInvestigationReport = parseInvestigationReport(
       `## ${AI_ROOT_CAUSE_HEADING_TEXT}\n\nThe incident was caused by connection exhaustion.`,

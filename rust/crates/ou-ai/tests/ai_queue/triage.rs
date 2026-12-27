@@ -13,6 +13,7 @@ use http_body_util::BodyExt as _;
 use ou_ai::insight_scan::turns::{turn_of, PastGate, StillFound, Turns};
 use ou_ai::insight_triage::start_waiting_triages;
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
+use ou_ai::report_text::report_summary;
 use ou_ai::run_limits::PgAiRunLimitsReader;
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{AiPipelineStore, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore};
@@ -37,8 +38,14 @@ use uuid::Uuid;
 
 use crate::support::{fixture, minutes_ago, Failure, Fixture, SeedRun, TestResult};
 
-const REPORT: &str =
-    "The gateway rejects expired sessions on purpose.\n\nClassification: expected-denial";
+/// A triage as its prompt asks for it.
+const REPORT: &str = "**Summary** — The gateway rejects expired sessions on purpose.
+
+**Impact** — 12 of 4,000 requests in the last hour.
+
+**Suggested next steps** — Log them at Debug in `gateway/session.ts`.
+
+Classification: expected-denial";
 
 /// The project's AI service: one answer, and what it was asked.
 #[derive(Debug, Default)]
@@ -293,7 +300,6 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
     );
     f.triage(run, &llm, service).await?;
 
-    // It read the finding, as a triage and not as an incident's investigation.
     // One finding is one conversation: no summary is asked for that nobody reads.
     let asked = llm.seen.lock().clone();
     let [asked] = asked.as_slice() else {
@@ -301,19 +307,52 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
         return Err(format!("the model was asked {features:?}").into());
     };
     assert_eq!(asked.feature, "AI Insight Triage");
-    let question = asked
-        .messages
-        .last()
-        .map(|message| message.content.clone())
-        .unwrap_or_default();
+    let [system, question] = asked.messages.as_slice() else {
+        return Err(format!("the model was told {:?}", asked.messages).into());
+    };
+    // It is asked for a triage's few lines about the finding, and told nothing of the report of
+    // an incident's investigation.
     for part in [
-        "this is PREVENTIVE TRIAGE",
+        "Triage it for an engineer who has many findings to read",
+        "Write your final answer in fewer than 100 words",
+        "This run is READ-ONLY",
+    ] {
+        assert!(system.content.contains(part), "{part}: {}", system.content);
+    }
+    assert!(
+        question
+            .content
+            .starts_with("A sensor watched this project's telemetry and filed the finding below"),
+        "{}",
+        question.content
+    );
+    for part in [
         "Title: New exception: Session expired",
         "Attributed service: gateway",
         "Seen 12 times in an hour.",
         "- exception: {\"count\":12}",
     ] {
-        assert!(question.contains(part), "{part}: {question}");
+        assert!(
+            question.content.contains(part),
+            "{part}: {}",
+            question.content
+        );
+    }
+    for message in [system, question] {
+        for of_an_incident in [
+            "You have been woken",
+            "a paged engineer",
+            "A new signal has just been declared",
+            "**Most likely root cause**",
+            "**Ruled out**",
+            "impact-numbers",
+        ] {
+            assert!(
+                !message.content.contains(of_an_incident),
+                "{of_an_incident}: {}",
+                message.content
+            );
+        }
     }
 
     let row = sqlx::query(
@@ -326,10 +365,15 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
     .fetch_one(&f.pool)
     .await?;
     // The page says who wrote it, what it is based on, and that it is to be checked.
+    let kept: Option<String> = row.try_get("triageSummaryMarkdown")?;
     assert_eq!(
-        row.try_get::<Option<String>, _>("triageSummaryMarkdown")?,
+        kept.as_deref().and_then(report_summary).as_deref(),
+        Some("The gateway rejects expired sessions on purpose.")
+    );
+    assert_eq!(
+        kept,
         Some(format!(
-            "## 🧠 AI — Automated Root Cause Analysis\n\n{REPORT}\n\n---\n*Investigated automatically by OneUptime AI — read-only, 0 queries run across your own telemetry using lab-model. This is an AI-generated first pass; verify before acting.*"
+            "## 🧠 AI — Insight Triage\n\n{REPORT}\n\n---\n*Investigated automatically by OneUptime AI — read-only, 0 queries run across your own telemetry using lab-model. This is an AI-generated first pass; verify before acting.*"
         ))
     );
     assert!(row.try_get::<bool, _>("done")?);
