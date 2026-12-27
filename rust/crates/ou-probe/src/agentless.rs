@@ -1219,7 +1219,8 @@ async fn scan_data_security_store(
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
 ) -> Value {
     let trusted_cas = crate::trusted_ca::TrustedCas::default();
-    match data_security::scan_store(store, env_lookup, &trusted_cas).await {
+    let policy = data_security::loopback_search_ssrf_policy();
+    match data_security::scan_store_with_policy(store, env_lookup, &trusted_cas, &policy).await {
         Some(report) => serde_json::to_value(report).unwrap_or_else(|_| json!({})),
         None => json!({}),
     }

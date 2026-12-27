@@ -65,6 +65,9 @@ use ou_database_agent::probe_variable::{
     is_valid_probe_connection_variable, why_a_variable_is_not_read,
 };
 use ou_database_agent::session::{connect_mysql, one_mysql_statement};
+#[cfg(test)]
+use ou_http_kit::AllowlistEntry;
+use ou_http_kit::SsrfPolicy;
 use ou_sandbox::js::regexp::JsRegExp;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{Certificate, Client};
@@ -83,9 +86,10 @@ use url::Url;
 /// Probe engine identifier for Elasticsearch / OpenSearch clusters (`SEARCH_PROBE_ENGINE`).
 pub const SEARCH_PROBE_ENGINE: &str = "search";
 
-use search_sampler::sample_search_store;
+use search_sampler::sample_search_store_with_policy;
 pub use search_sampler::{
-    matches_glob, read_search_connection, to_index_pattern, SearchConnection,
+    matches_glob, probe_search_ssrf_policy, read_search_connection, to_index_pattern,
+    SearchConnection,
 };
 use sql_sampler::sample_database;
 pub use sql_sampler::{
@@ -870,6 +874,23 @@ pub(crate) async fn read_store<T>(
     .unwrap_or_else(|| Err(unreadable::not_read("this store")))
 }
 
+/// Loopback-permitting search SSRF policy for unit tests hitting local mock clusters while
+/// keeping cloud metadata and other forbidden addresses blocked.
+#[cfg(test)]
+pub(crate) fn loopback_search_ssrf_policy() -> SsrfPolicy {
+    SsrfPolicy {
+        allowlist: [
+            AllowlistEntry::parse("127.0.0.0/8"),
+            AllowlistEntry::parse("::1/128"),
+            AllowlistEntry::parse("localhost"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        ..probe_search_ssrf_policy()
+    }
+}
+
 /// Scans one Data Security store work item and returns the exact wire report. Never panics.
 pub async fn scan_store(
     raw_work: &Value,
@@ -880,6 +901,27 @@ pub async fn scan_store(
     Some(scan_parsed_store(&work, env_lookup, trusted_cas).await)
 }
 
+#[cfg(test)]
+pub(crate) async fn scan_store_with_policy(
+    raw_work: &Value,
+    env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
+    trusted_cas: &TrustedCas,
+    search_policy: &SsrfPolicy,
+) -> Option<DataSecurityProbeResultReport> {
+    let work = read_probe_store_work(raw_work)?;
+    let model = create_probe_model_context(work.find_names_and_addresses, env_lookup).await;
+    Some(
+        scan_parsed_store_with_model_and_policy(
+            &work,
+            env_lookup,
+            trusted_cas,
+            model,
+            search_policy,
+        )
+        .await,
+    )
+}
+
 /// Scans one already-parsed [`DataSecurityProbeStoreWork`] item.
 pub async fn scan_parsed_store(
     work: &DataSecurityProbeStoreWork,
@@ -887,14 +929,22 @@ pub async fn scan_parsed_store(
     trusted_cas: &TrustedCas,
 ) -> DataSecurityProbeResultReport {
     let model = create_probe_model_context(work.find_names_and_addresses, env_lookup).await;
-    scan_parsed_store_with_model(work, env_lookup, trusted_cas, model).await
+    scan_parsed_store_with_model_and_policy(
+        work,
+        env_lookup,
+        trusted_cas,
+        model,
+        &probe_search_ssrf_policy(),
+    )
+    .await
 }
 
-async fn scan_parsed_store_with_model(
+async fn scan_parsed_store_with_model_and_policy(
     work: &DataSecurityProbeStoreWork,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
     trusted_cas: &TrustedCas,
     model: Option<ModelScanContext>,
+    search_policy: &SsrfPolicy,
 ) -> DataSecurityProbeResultReport {
     let now = Utc::now();
     let started_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -940,7 +990,14 @@ async fn scan_parsed_store_with_model(
     let options = build_scan_options(work, now, model);
     let scan = async {
         if engine == SEARCH_PROBE_ENGINE {
-            sample_search_store(&work.kind, &connection_string, &options, trusted_cas).await
+            sample_search_store_with_policy(
+                &work.kind,
+                &connection_string,
+                &options,
+                trusted_cas,
+                search_policy,
+            )
+            .await
         } else {
             sample_database(engine, &connection_string, &options, trusted_cas).await
         }
