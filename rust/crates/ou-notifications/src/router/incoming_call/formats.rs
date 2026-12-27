@@ -2,6 +2,7 @@
 
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
+use ou_config::escape::escape_xml;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -539,32 +540,18 @@ fn ncco_response(ncco: String) -> Response {
         .into_response()
 }
 
-/// `text` as Plivo XML holds it, in an element or an attribute (`escapePlivoXml`).
-fn push_plivo_xml(out: &mut String, text: &str) {
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            other => out.push(other),
-        }
-    }
-}
-
 /// A `<Speak>` of `message` in `language`, in `voice` when there is one (`renderSpeak`).
 fn push_plivo_speak(out: &mut String, message: &str, language: &str, voice: Option<&str>) {
     out.push_str("<Speak");
     if let Some(voice) = voice {
         out.push_str(" voice=\"");
-        push_plivo_xml(out, voice);
+        out.push_str(&escape_xml(voice));
         out.push('"');
     }
     out.push_str(" language=\"");
-    push_plivo_xml(out, language);
+    out.push_str(&escape_xml(language));
     out.push_str("\">");
-    push_plivo_xml(out, message);
+    out.push_str(&escape_xml(message));
     out.push_str("</Speak>");
 }
 
@@ -599,11 +586,11 @@ pub fn generate_greeting_and_dial_plivo_xml(
     inside.push_str("<Dial timeout=\"");
     inside.push_str(&timeout_seconds.to_string());
     inside.push_str("\" callerId=\"");
-    push_plivo_xml(&mut inside, from_phone_number);
+    inside.push_str(&escape_xml(from_phone_number));
     inside.push_str("\" action=\"");
-    push_plivo_xml(&mut inside, status_callback_url);
+    inside.push_str(&escape_xml(status_callback_url));
     inside.push_str("\" method=\"POST\"><Number>");
-    push_plivo_xml(&mut inside, to_phone_number);
+    inside.push_str(&escape_xml(to_phone_number));
     inside.push_str("</Number></Dial>");
     format!("{XML_DECLARATION}<Response>{inside}</Response>")
 }

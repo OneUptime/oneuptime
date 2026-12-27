@@ -34,6 +34,7 @@ use crate::host::unread::{self, Part};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
+use ou_config::escape::escape_xml;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -115,10 +116,6 @@ impl WinRmFailure {
             presented_identity: mapped.presented_identity.map(Box::new),
         }
     }
-}
-
-fn escape_xml(value: &str) -> String {
-    ou_config::escape::escape_xml(value)
 }
 
 /// The longest entity that is decoded, without its `&` and with its `;`: `#x10FFFF;`.

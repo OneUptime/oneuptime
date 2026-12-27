@@ -22,7 +22,7 @@ pub mod tls;
 pub mod uploaded_certificates;
 
 pub use feeds::{
-    calendar_etag, escape_ical_text, escape_xml, fold_ical_line, if_none_match_matches,
+    calendar_etag, escape_ical_text, fold_ical_line, if_none_match_matches,
     maintenance_description_to_plain_text, render_public_dashboard_llms_txt,
     render_status_page_llms_txt, render_status_page_maintenance_ics, render_status_page_rss_xml,
     rss_etag, unfold_ical, IncidentDisplayMode, MaintenanceCalendarEvent,

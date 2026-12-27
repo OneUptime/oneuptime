@@ -1,6 +1,7 @@
 //! The placeholders of a template, and where an answer has what is looked for in it
 //! (Node `HttpTemplateRenderer.ts`).
 
+use ou_config::escape::escape_xml;
 use ou_config::js::{number_to_string, value_to_string};
 use ou_config::{TextRoom, TextTooLong, MAX_FILLED_MB};
 use serde_json::Value;
@@ -50,12 +51,7 @@ impl Escape {
                 quoted[1..quoted.len() - 1].to_owned()
             }
             Self::Form => encode_uri_component(value),
-            Self::Xml => value
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-                .replace('\'', "&apos;"),
+            Self::Xml => escape_xml(value),
             Self::Raw => value.to_owned(),
         }
     }
@@ -177,7 +173,11 @@ mod tests {
 
     #[test]
     fn placeholders_are_filled_in_and_anything_else_is_left() {
-        let values = [("to", "+1 & 2"), ("message", "He said \"no\"\n<b>it's</b>")];
+        let values = [
+            ("to", "+1 & 2"),
+            ("message", "He said \"no\"\n<b>it's</b>"),
+            ("title", "\u{1b}[31mdown\u{1b}[0m & out"),
+        ];
         for (template, expected) in [
             ("{{to}}", "+1 & 2"),
             (
@@ -189,6 +189,8 @@ mod tests {
                 "{{message | xml}}",
                 "He said &quot;no&quot;\n&lt;b&gt;it&apos;s&lt;/b&gt;",
             ),
+            // The colour of a log line, which XML cannot carry.
+            ("{{title | xml}}", "[31mdown[0m &amp; out"),
             // No name or filter there is.
             (
                 "{{from}} {{to|base64}} {{}} {{ to",

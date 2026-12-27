@@ -150,11 +150,6 @@ pub fn decode_xml_entities(value: &str) -> String {
     out
 }
 
-/// Escapes XML special characters for SOAP request bodies (`escapeXml`).
-pub fn escape_xml(value: &str) -> String {
-    ou_config::escape::escape_xml(value)
-}
-
 fn parse_attributes(source: &str) -> Result<BTreeMap<String, String>, XmlParseError> {
     let bytes = source.as_bytes();
     let mut attrs = BTreeMap::new();

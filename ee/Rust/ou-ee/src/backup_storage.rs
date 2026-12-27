@@ -30,6 +30,7 @@ use bytes::Bytes;
 use chrono::Utc;
 use futures::stream::{self, BoxStream};
 use futures::{StreamExt, TryStreamExt};
+use ou_config::escape::escape_xml;
 use ou_http_kit::{GuardedClient, ProxyConfig, SsrfPolicy};
 use parking_lot::Mutex;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -211,13 +212,6 @@ fn xml_blocks<'a>(xml: &'a str, tag: &str) -> impl Iterator<Item = &'a str> {
         rest = next;
         Some(block)
     })
-}
-
-fn escape_xml(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// The part size of a file of about `expected` bytes: `smallest`, or the smallest with which

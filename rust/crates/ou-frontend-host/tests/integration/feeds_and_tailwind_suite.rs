@@ -15,7 +15,7 @@ use ou_base_api::session_token::{sign_ordered, sign_session_token, SessionTokenF
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_frontend_host::feeds::{
     affected_resource_labels, calendar_etag, describe_maintenance_window, escape_ical_text,
-    escape_xml, fold_ical_line, if_none_match_matches, is_maintenance_called_off,
+    fold_ical_line, if_none_match_matches, is_maintenance_called_off,
     maintenance_description_to_plain_text, render_public_dashboard_llms_txt,
     render_status_page_llms_txt, render_status_page_maintenance_ics, render_status_page_rss_xml,
     rss_etag, unfold_ical, IncidentDisplayMode, MaintenanceCalendarEvent,
@@ -476,10 +476,37 @@ async fn status_page_loads_tailwind_runtime_covers_all_five_branches() -> TestRe
 
 #[test]
 fn rss_xml_escaping_window_formatting_all_modes_and_sorting() -> TestResult {
-    // XML 1.0 escaping strips illegal controls & U+FFFE/U+FFFF, escapes 5 XML entities.
+    // What XML cannot carry is left out of every text of the feed, and the rest is escaped.
+    let pasted = "A & B < C > \"D\" 'E' \u{0008}\u{000B}\u{001B}\u{FFFE}\u{FFFF}\t]]>";
+    let of_pasted_text = render_status_page_rss_xml(
+        &StatusPageRssFeedData {
+            title: pasted.to_string(),
+            description: pasted.to_string(),
+            is_open_to_everyone: true,
+            incidents: vec![StatusPageRssIncident {
+                id: "inc-pasted".to_string(),
+                title: pasted.to_string(),
+                description: pasted.to_string(),
+                declared_at: Some(utc(2026, 10, 25, 10, 0, 0)?),
+                created_at: None,
+            }],
+            ..StatusPageRssFeedData::default()
+        },
+        "https://status.acme.test",
+        "https://status.acme.test/rss",
+        utc(2026, 10, 25, 12, 0, 0)?,
+    );
+    let written = "A &amp; B &lt; C &gt; &quot;D&quot; &apos;E&apos; \t]]&gt;";
     assert_eq!(
-        escape_xml("A & B < C > \"D\" 'E' \0\u{0008}\u{000B}\u{FFFE}\u{FFFF}\t\n\r]]>"),
-        "A &amp; B &lt; C &gt; &quot;D&quot; &apos;E&apos; \t\n\r]]&gt;"
+        of_pasted_text.matches(written).count(),
+        4,
+        "{of_pasted_text}"
+    );
+    assert!(
+        of_pasted_text
+            .chars()
+            .all(|c| c == '\n' || c == '\t' || !(c < ' ' || matches!(c, '\u{FFFE}' | '\u{FFFF}'))),
+        "{of_pasted_text}"
     );
 
     // Maintenance window formatting.

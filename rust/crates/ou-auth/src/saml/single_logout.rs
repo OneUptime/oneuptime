@@ -18,6 +18,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use flate2::read::DeflateDecoder;
+use ou_config::escape::escape_xml;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -1003,10 +1004,6 @@ pub(super) fn percent_decode(raw: &str) -> Result<String, AuthError> {
         .decode_utf8()
         .map(std::borrow::Cow::into_owned)
         .map_err(|_| AuthError::BadData("Invalid percent-encoding in SAML query.".to_string()))
-}
-
-pub(super) fn escape_xml(input: &str) -> String {
-    ou_config::escape::escape_xml(input)
 }
 
 /// Returns the PEM certificate stripped to raw base64 (useful for `<ds:X509Certificate>` fixtures).

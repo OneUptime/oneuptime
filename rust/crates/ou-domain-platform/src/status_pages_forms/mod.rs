@@ -38,6 +38,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::Router;
+use ou_config::escape::escape_xml;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -60,11 +61,6 @@ pub const FORM_PAGE_HEADER_VALUE: &str = "1";
 // ============================================================================
 // Pure Engines: Scheduled Maintenance State Machine & RSS / llms.txt Rendering
 // ============================================================================
-
-/// Escapes XML special characters for RSS 2.0 feeds and SVG badges.
-pub fn escape_xml(input: &str) -> String {
-    ou_config::escape::escape_xml(input)
-}
 
 /// Default product name used in rendered `llms.txt` documents when unset or blank.
 pub const DEFAULT_LLMS_PRODUCT_NAME: &str = "OneUptime";
