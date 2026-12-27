@@ -26,6 +26,8 @@ use uuid::Uuid;
 
 use crate::executors::server_sending_states::state_of;
 
+mod gone;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn at(text: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
@@ -247,7 +249,7 @@ fn postgres_and_clickhouse_are_told_at_their_lines_and_quiet_in_between() {
         total_bytes: 100.0,
         forecast: None,
     };
-    let full = evaluate_clickhouse_disk(&[disk(50.0), disk(93.5)], true, None);
+    let full = evaluate_clickhouse_disk(&[disk(50.0), disk(93.5)], None);
     assert_eq!(
         full.as_ref().map(|s| (s.is_failing, s.critical_percent)),
         Some((true, 90.0))
@@ -256,17 +258,13 @@ fn postgres_and_clickhouse_are_told_at_their_lines_and_quiet_in_between() {
         full.as_ref().map(|signal| clickhouse_disk_text(true, "s", Some(signal)).1),
         Some(format!("ClickHouse's disk default on ch-1 is 93% full. Once it is full, ClickHouse stops saving telemetry. {SERVER_ALERT_SEE_WHY}"))
     );
-    assert_eq!(evaluate_clickhouse_disk(&[disk(87.0)], true, None), None);
+    assert_eq!(evaluate_clickhouse_disk(&[disk(87.0)], None), None);
     assert_eq!(
-        evaluate_clickhouse_disk(&[disk(84.0)], true, None).map(|s| s.is_failing),
+        evaluate_clickhouse_disk(&[disk(84.0)], None).map(|s| s.is_failing),
         Some(false)
     );
     // A master admin's own line, and their notification turned off.
-    assert_eq!(
-        evaluate_clickhouse_disk(&[disk(93.0)], true, Some(95.0)),
-        None
-    );
-    assert_eq!(evaluate_clickhouse_disk(&[disk(99.0)], false, None), None);
+    assert_eq!(evaluate_clickhouse_disk(&[disk(93.0)], Some(95.0)), None);
 }
 
 #[test]
@@ -491,7 +489,10 @@ fn global_runners_are_told_from_their_offline_marks() -> TestResult {
         global_runner(2, Some("new"), None, true)?,
     ]);
     assert_eq!(
-        signals.global_runners.as_ref().map(|outage| outage.total),
+        signals
+            .global_runners
+            .as_ref()
+            .map(|outage| outage.ran.len()),
         Some(1)
     );
     assert_eq!(
@@ -536,7 +537,7 @@ fn global_runners_are_told_from_their_offline_marks() -> TestResult {
     );
     let alone = GlobalRunnersOutage {
         offline: all.offline[1..].to_vec(),
-        total: 1,
+        ran: vec![all.offline[1].id],
     };
     assert_eq!(
         global_runners_text(true, "s", Some(&alone)).1,
@@ -934,6 +935,7 @@ fn clickhouse_backpressure_is_told_while_its_marker_is_there() {
         is_reminder: false,
         since: None,
         about: None,
+        is_gone: false,
     };
     assert_eq!(
         condition(ServerAlertSubject::ClickhouseBackpressure, &signals),
@@ -1199,7 +1201,8 @@ fn the_plan_names_each_stopped_probe_once_and_the_ones_back() -> TestResult {
         Some(ServerAlertCondition::Working)
     );
 
-    // One that stopped and was deleted before it was back: over without a word.
+    // One that stopped and was deleted before it was back: over without a word, where no alert
+    // destination has anything open about it.
     let mut failing = state.clone();
     failing.insert(
         subject,
@@ -1483,6 +1486,7 @@ fn backups_that_fail_or_stop_are_told_in_the_steps_words_and_back_again() -> Tes
     assert_eq!(
         failed,
         Some(BackupsSignal {
+            is_set_up: true,
             is_failing: true,
             is_stale: false,
             reason: Some(ou_admin::server_setup_backups::words::SCRIPT_FAILED.to_string()),
@@ -1567,7 +1571,13 @@ fn backups_that_fail_or_stop_are_told_in_the_steps_words_and_back_again() -> Tes
     );
 
     // Never set up: the step's warning is enough.
-    assert_eq!(backups_signal(&BackupFacts::default(), now), None);
+    let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+    signals.backups = backups_signal(&BackupFacts::default(), now);
+    assert_eq!(
+        signals.backups.as_ref().map(|signal| signal.is_set_up),
+        Some(false)
+    );
+    assert_eq!(condition(ServerAlertSubject::Backups, &signals), None);
     // A failed backup the server made is its own BackupNotifications' to email.
     let scheduled = |succeeded: bool| BackupFacts {
         last_backup: Some(ou_admin::server_setup_backups::LastBackup {
@@ -1903,6 +1913,7 @@ fn wording_covers_all_subjects_reminders_channels_backups_replicas_and_twilio_co
             about: None,
             since: None,
             channels: Vec::new(),
+            is_gone: false,
         };
         let (title, body) = text(&msg, "srv.test", &empty_sig, now);
         assert!(!title.is_empty() && !body.is_empty());
@@ -1994,6 +2005,7 @@ fn wording_covers_all_subjects_reminders_channels_backups_replicas_and_twilio_co
         true,
         "srv",
         Some(&BackupsSignal {
+            is_set_up: true,
             is_failing: true,
             is_stale: true,
             is_confirmed: false,
@@ -2008,6 +2020,7 @@ fn wording_covers_all_subjects_reminders_channels_backups_replicas_and_twilio_co
         true,
         "srv",
         Some(&BackupsSignal {
+            is_set_up: true,
             is_failing: true,
             is_stale: true,
             is_confirmed: false,
@@ -2139,7 +2152,6 @@ async fn read_subject_signals_degrades_gracefully_when_pg_and_ch_are_unreachable
 /// full is told while another replica is away, but that all have room only once each answered.
 #[tokio::test]
 async fn a_full_disk_of_any_clickhouse_replica_is_told() -> TestResult {
-    let pool = crate::test_helpers::unreachable_pg_pool()?;
     for (free, is_failing) in [
         ([Some(60), Some(50), Some(4)], Some(true)),
         ([Some(60), None, Some(4)], Some(true)),
@@ -2147,7 +2159,7 @@ async fn a_full_disk_of_any_clickhouse_replica_is_told() -> TestResult {
         ([Some(60), Some(50), Some(50)], Some(false)),
     ] {
         let clickhouse = crate::test_helpers::clickhouse_cluster(free).await?;
-        let signal = read_clickhouse_disk(&pool, Some(&clickhouse), "oneuptime").await;
+        let signal = read_clickhouse_disk(Some(&clickhouse), "oneuptime", None).await;
         assert_eq!(
             signal.map(|signal| signal.is_failing),
             is_failing,

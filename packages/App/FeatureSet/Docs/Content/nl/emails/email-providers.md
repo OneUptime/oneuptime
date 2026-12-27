@@ -311,6 +311,8 @@ Een OneUptime-project krijgt voor elk probleem een waarschuwing, met de zwaarste
 
 Neemt een bestemming een bericht niet aan, dan krijgen de andere het toch. Heeft één bestemming het aangenomen, dan gaat het niet naar het eigen e-mailadres van de hoofdbeheerders. Een bericht dat iets is opgelost en dat een bestemming niet aanneemt, wordt 5 minuten later opnieuw verstuurd. **Test verzenden** in de rij van een bestemming stuurt die een test, die meteen wordt opgelost waar die een incident of een waarschuwing opent, en zegt of die aankwam en, zo niet, wat de ontvanger antwoordde. Ook staat er wanneer een waarschuwing zonder haar label of zonder haar bereikbaarheidsbeleid moest worden geopend, omdat dat gearchiveerd of verdwenen is. Zo'n waarschuwing roept misschien niemand op, dus krijgt ook het eigen e-mailadres van de hoofdbeheerders het bericht.
 
+Verwijdert u iets dat niet meer werkt of zet u het uit, zoals een globale sonde, dan is het probleem ook voorbij: elke bestemming lost op wat daarover openstaat en zegt waarom. Niemand krijgt te horen dat het weer werkt.
+
 #### De gebeurtenissen van een webhook
 
 Elke gebeurtenis is een `POST` van JSON:

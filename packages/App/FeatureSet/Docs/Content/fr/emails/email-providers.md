@@ -311,6 +311,8 @@ Un projet OneUptime reçoit une alerte pour chaque problème, à la gravité d'a
 
 Une destination qui ne prend pas un message n'empêche aucune autre de le recevoir. Quand une destination l'a pris, l'e-mail propre des administrateurs principaux ne le reçoit pas. Une résolution qu'une destination ne prend pas lui est renvoyée 5 minutes plus tard. **Envoyer le test**, sur la ligne d'une destination, lui envoie un test, résolu aussitôt là où il ouvre un incident ou une alerte, et indique s'il est arrivé et, sinon, ce que le destinataire a répondu. Il indique aussi quand une alerte a dû être ouverte sans son étiquette ou sans sa politique d'astreinte, parce que celle-ci est archivée ou n'existe plus. Une telle alerte n'alerte peut-être personne : l'e-mail propre des administrateurs principaux reçoit donc aussi le message.
 
+Quand vous supprimez ou désactivez ce qui est en panne, par exemple une sonde globale, le problème prend fin aussi : chaque destination résout ce qu'elle a d'ouvert à ce sujet et dit pourquoi. Personne n'est informé que cela fonctionne de nouveau.
+
 #### Les événements d'un webhook
 
 Chaque événement est un `POST` de JSON :

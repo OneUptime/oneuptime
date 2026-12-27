@@ -311,6 +311,8 @@ Ett OneUptime-projekt får ett larm för varje sak, med projektets högsta allva
 
 Ett mål som inte tar emot ett meddelande hindrar inget annat mål från att få det. När ett mål har tagit emot det får huvudadministratörernas egen e-post det inte. Ett meddelande om att saken är löst som ett mål inte tar emot skickas igen 5 minuter senare. **Skicka test** på ett måls rad skickar ett test till det, som löses direkt där det öppnar en incident eller ett larm, och säger om det kom fram och, om inte, vad mottagaren svarade. Det säger också när ett larm fick öppnas utan sin etikett eller utan sin jourpolicy, för att den är arkiverad eller borta. Ett sådant larm kanske inte larmar någon, så huvudadministratörernas egen e-post får också meddelandet.
 
+När du tar bort eller stänger av något som inte fungerar, till exempel en global sond, är saken också över: varje mål löser det som är öppet om den och säger varför. Ingen får veta att det fungerar igen.
+
 #### En webhooks händelser
 
 Varje händelse är en `POST` med JSON:

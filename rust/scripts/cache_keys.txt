@@ -314,6 +314,7 @@ ONEUPTIME_RUNNER_POD_NAMESPACE
 ouca_
 oucs
 oumcp_
+outage
 resource.service.namespace
 rule
 sha256
