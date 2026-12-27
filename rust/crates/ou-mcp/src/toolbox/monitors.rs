@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::read_widgets::{Column, ReadCard, ReadWidget, Shown};
 use ou_ai::setup_actions::words::{term, text as said, Sentence};
-use ou_db_pg::PgRow;
+use ou_db_pg::{PgRow, SortDirection};
 use ou_model_hooks::monitoring_interval::next_check_after;
 use ou_monitor_text::monitor_types::{is_probed_monitor_type, is_telemetry_monitor_type};
 use serde_json::{json, Map, Value};
@@ -485,15 +485,13 @@ pub(super) async fn query_monitors(
         }
     }
     let query = Value::Object(query);
+    // What is checked first, so a page never trades one of them for one that is not.
+    let checked_first = [
+        ("disableActiveMonitoring", SortDirection::Asc),
+        ("name", SortDirection::Asc),
+    ];
     let mut monitors = read
-        .records(
-            "Monitor",
-            query.clone(),
-            select(),
-            // What is checked first, so a page never trades one of them for one that is not.
-            json!({ "disableActiveMonitoring": "ASC", "name": "ASC" }),
-            page,
-        )
+        .records_in_order_of(&checked_first, "Monitor", query.clone(), select(), page)
         .await?;
     let total = read.count("Monitor", object(query)).await?;
     monitors.sort_by(problems_first);

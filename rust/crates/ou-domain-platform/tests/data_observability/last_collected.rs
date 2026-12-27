@@ -5,8 +5,8 @@
 use crate::support::{at, data_store, database, project, run, RecordingWriter, TestResult};
 use chrono::{DateTime, Timelike, Utc};
 use ou_db_pg::{
-    find_table, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    find_table, FindBy, InteractionProps, PgService, PgServiceConfig, PlanType, SortDirection,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_platform::data_observability::check_ingest::IngestStore;
 use ou_domain_platform::data_observability::skipped_tables::{
@@ -140,18 +140,15 @@ impl Shop {
                 is_sso_sign_in_awaited: false,
             },
         );
+        let mut find = FindBy::new(object(query), reader).in_order_of(&[
+            ("lastCollectedAt", SortDirection::Desc),
+            ("name", SortDirection::Asc),
+        ]);
+        find.select = Some(object(json!({ "name": true, "lastCollectedAt": true })));
+        find.limit = 10;
         let found = self
             .service
-            .find_by(
-                find_table("DataAsset").ok_or("no tables")?,
-                object(query),
-                Some(&object(json!({ "name": true, "lastCollectedAt": true }))),
-                Some(&object(json!({ "lastCollectedAt": "DESC", "name": "ASC" }))),
-                0,
-                10,
-                &reader,
-                false,
-            )
+            .find_with(find_table("DataAsset").ok_or("no tables")?, find)
             .await?;
         let tables: Vec<String> = found
             .rows

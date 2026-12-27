@@ -590,6 +590,7 @@ async fn complete_written_steps(
 pub const MONITOR_DELETED_IN_ITS_CHANNELS: &str =
     "🗑️ This monitor is deleted. The channel is being archived.";
 
+/// The status a new monitor of the project starts in: the first operational one of its list.
 pub(crate) async fn find_default_operational_status_id(
     service: &PgService,
     project_id: &str,
@@ -605,9 +606,7 @@ pub(crate) async fn find_default_operational_status_id(
     query.insert("isOperationalState".to_string(), Value::Bool(true));
     let mut select = Map::new();
     select.insert("_id".to_string(), Value::Bool(true));
-    let mut sort = Map::new();
-    sort.insert("priority".to_string(), Value::String("ASC".to_string()));
-    sort.insert("createdAt".to_string(), Value::String("ASC".to_string()));
+    let sort = Map::from_iter([("priority".to_string(), json!("ASC"))]);
     let found = service
         .find_by(
             status_table,
@@ -1418,9 +1417,7 @@ impl ModelHooks for ScheduledMaintenanceHooks {
         query.insert("isScheduledState".to_string(), Value::Bool(true));
         let mut select = Map::new();
         select.insert("_id".to_string(), Value::Bool(true));
-        let mut sort = Map::new();
-        sort.insert("order".to_string(), Value::String("ASC".to_string()));
-        sort.insert("createdAt".to_string(), Value::String("ASC".to_string()));
+        let sort = Map::from_iter([("order".to_string(), json!("ASC"))]);
         let state_id = ctx
             .service
             .find_by(

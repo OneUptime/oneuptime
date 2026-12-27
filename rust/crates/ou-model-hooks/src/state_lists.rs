@@ -324,10 +324,7 @@ async fn move_deleted_monitors_off(
                 ctx.table,
                 Map::from_iter([("projectId".to_string(), json!(project))]),
                 Some(&columns(["_id", "isOperationalState"])),
-                Some(&Map::from_iter([
-                    ("priority".to_string(), json!("ASC")),
-                    ("createdAt".to_string(), json!("ASC")),
-                ])),
+                Some(&Map::from_iter([("priority".to_string(), json!("ASC"))])),
                 0,
                 ou_wire::LIMIT_MAX,
                 &InteractionProps::root_no_hooks(),

@@ -6,7 +6,9 @@ use ou_db_pg::list_order::{
     from_end_of_list, in_list_order, sort_items, to_list_order_number, to_time, ListOrderItem,
     SortOrder,
 };
-use ou_db_pg::{FindBy, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    FindBy, InteractionProps, PgService, PgServiceConfig, SortDirection, SqlxPgExecutor,
+};
 use ou_schema_ir::find_pg_table;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -184,5 +186,18 @@ async fn of_two_at_one_number_a_list_reads_the_older_first() -> TestResult {
     let newest_first = [("order", "ASC"), ("createdAt", "DESC")];
     let rows = read(&service, "AlertSeverity", &newest_first).await?;
     assert_eq!(names(&rows), ["first", "newer", "older", "last"]);
+
+    // So is one the server asks for itself: the column it names first goes first, and not the one
+    // that stands first in the alphabet.
+    let columns = [
+        ("order", SortDirection::Desc),
+        ("createdAt", SortDirection::Asc),
+    ];
+    let severities = find_pg_table("AlertSeverity").ok_or("no severities")?;
+    let query = Map::from_iter([("projectId".to_string(), json!(PROJECT))]);
+    let find = FindBy::new(query, InteractionProps::root()).in_order_of(&columns);
+    let found = service.find_with(severities, find).await?;
+    let rows: Vec<Value> = found.rows.into_iter().map(Value::Object).collect();
+    assert_eq!(names(&rows), ["last", "older", "newer", "first"]);
     Ok(())
 }

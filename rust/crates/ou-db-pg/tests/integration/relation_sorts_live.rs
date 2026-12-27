@@ -5,7 +5,7 @@
 //! no value.
 
 use ou_db_pg::{
-    DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    DbError, FindBy, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserPermission, UserTenantAccessPermission,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
@@ -84,24 +84,21 @@ async fn a_list_reads_the_order_its_widget_sends() -> TestResult {
     let monitors = table("Monitor")?;
     let root = InteractionProps::root();
     let select = object(json!({ "name": true }))?;
-    let names = |sort: Value| {
+    let names = |sort: Value, order: &[&str]| {
         let service = &service;
         let select = &select;
         let root = &root;
+        let order: Vec<String> = order.iter().map(|key| (*key).to_string()).collect();
         async move {
             let sort = object(sort)?;
-            let found = service
-                .find_by(
-                    monitors,
-                    object(json!({ "projectId": PROJECT }))?,
-                    Some(select),
-                    Some(&sort),
-                    0,
-                    100,
-                    root,
-                    false,
-                )
-                .await?;
+            let mut find = FindBy::new(object(json!({ "projectId": PROJECT }))?, root.clone());
+            find.select = Some(select.clone());
+            if !order.is_empty() {
+                find.sort_keys = Some(order);
+            }
+            find.sort = Some(sort);
+            find.limit = 100;
+            let found = service.find_with(monitors, find).await?;
             Ok::<Vec<String>, Box<dyn std::error::Error>>(
                 found
                     .rows
@@ -114,42 +111,63 @@ async fn a_list_reads_the_order_its_widget_sends() -> TestResult {
 
     // By status, worst first, a monitor whose status is gone last; then by name.
     assert_eq!(
-        names(json!({
-            "currentMonitorStatus": { "priority": { "direction": "DESC", "nulls": "LAST" } },
-            "name": "ASC",
-        }))
+        names(
+            json!({
+                "currentMonitorStatus": { "priority": { "direction": "DESC", "nulls": "LAST" } },
+                "name": "ASC",
+            }),
+            &["currentMonitorStatus", "name"],
+        )
         .await?,
         vec!["api", "db", "cache", "web", "cron"]
     );
     // Best first: the one with no status still last, as asked.
     assert_eq!(
-        names(json!({
-            "currentMonitorStatus": { "priority": { "direction": "ASC", "nulls": "LAST" } },
-            "name": "ASC",
-        }))
+        names(
+            json!({
+                "currentMonitorStatus": { "priority": { "direction": "ASC", "nulls": "LAST" } },
+                "name": "ASC",
+            }),
+            &["currentMonitorStatus", "name"],
+        )
         .await?,
         vec!["cache", "web", "db", "api", "cron"]
     );
     // Postgres's own place without `nulls`: first when descending.
     assert_eq!(
-        names(json!({ "currentMonitorStatus": { "priority": "DESC" } }))
-            .await?
-            .first()
-            .map(String::as_str),
+        names(
+            json!({ "currentMonitorStatus": { "priority": "DESC" } }),
+            &[],
+        )
+        .await?
+        .first()
+        .map(String::as_str),
         Some("cron")
     );
     // A text column Z to A, the monitors that hold none at the bottom.
     assert_eq!(
-        names(json!({ "description": { "direction": "DESC", "nulls": "LAST" } })).await?[..3],
+        names(
+            json!({ "description": { "direction": "DESC", "nulls": "LAST" } }),
+            &[],
+        )
+        .await?[..3],
         ["db", "cache", "api"]
     );
     // By a related record's name, and through it by its project's.
     assert_eq!(
-        names(json!({ "currentMonitorStatus": { "name": "ASC" }, "name": "ASC" })).await?,
+        names(
+            json!({ "currentMonitorStatus": { "name": "ASC" }, "name": "ASC" }),
+            &["currentMonitorStatus", "name"],
+        )
+        .await?,
         vec!["db", "api", "cache", "web", "cron"]
     );
     assert_eq!(
-        names(json!({ "project": { "name": "ASC" }, "name": "DESC" })).await?,
+        names(
+            json!({ "project": { "name": "ASC" }, "name": "DESC" }),
+            &["project", "name"],
+        )
+        .await?,
         vec!["web", "db", "cron", "cache", "api"]
     );
     Ok(())

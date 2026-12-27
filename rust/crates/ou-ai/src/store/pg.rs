@@ -9,7 +9,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::owed_notices::change_owing;
-use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, PostgresErrorTranslator};
+use ou_db_pg::{
+    DbError, FindBy, InteractionProps, PgRow, PgService, PostgresErrorTranslator, SortDirection,
+};
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
@@ -372,28 +374,18 @@ fn object(value: Value) -> Map<String, Value> {
 }
 
 impl PgAiStore {
-    /// The providers `query` names, in `sort`'s order (newest first without one), `limit` at
-    /// most, read as OneUptime.
+    /// The providers `query` names, in the order of `columns` (newest first without one), `limit`
+    /// at most, read as OneUptime.
     async fn providers(
         &self,
         query: Value,
-        sort: Option<Value>,
+        columns: &[(&str, SortDirection)],
         limit: u32,
     ) -> Result<Vec<LlmProviderRecord>, DbError> {
-        let sort = sort.map(object);
-        let found = self
-            .service
-            .find_by(
-                table("LlmProvider")?,
-                object(query),
-                Some(&provider_select()),
-                sort.as_ref(),
-                0,
-                limit,
-                &InteractionProps::root(),
-                false,
-            )
-            .await?;
+        let mut find = FindBy::new(object(query), InteractionProps::root()).in_order_of(columns);
+        find.select = Some(provider_select());
+        find.limit = limit;
+        let found = self.service.find_with(table("LlmProvider")?, find).await?;
         Ok(found.rows.iter().filter_map(provider_of).collect())
     }
 }
@@ -405,33 +397,36 @@ impl LlmProviderStore for PgAiStore {
         project_id: Uuid,
     ) -> Result<Option<LlmProviderRecord>, DbError> {
         let query = json!({"projectId": project_id.to_string(), "isDefault": true});
-        Ok(self.providers(query, None, 1).await?.into_iter().next())
+        Ok(self.providers(query, &[], 1).await?.into_iter().next())
     }
 
     async fn unowned_global_provider(&self) -> Result<Option<LlmProviderRecord>, DbError> {
         let query = json!({"projectId": {"_type": "IsNull"}, "isGlobalLlm": true});
-        Ok(self.providers(query, None, 1).await?.into_iter().next())
+        Ok(self.providers(query, &[], 1).await?.into_iter().next())
     }
 
     async fn provider_by_id(&self, id: Uuid) -> Result<Option<LlmProviderRecord>, DbError> {
         let query = json!({"_id": id.to_string()});
-        Ok(self.providers(query, None, 1).await?.into_iter().next())
+        Ok(self.providers(query, &[], 1).await?.into_iter().next())
     }
 
     async fn project_providers(&self, project_id: Uuid) -> Result<Vec<LlmProviderRecord>, DbError> {
         let query = json!({"projectId": project_id.to_string()});
-        let sort = json!({"isDefault": "DESC", "name": "ASC"});
-        self.providers(query, Some(sort), LIMIT_MAX).await
+        let columns = [
+            ("isDefault", SortDirection::Desc),
+            ("name", SortDirection::Asc),
+        ];
+        self.providers(query, &columns, LIMIT_MAX).await
     }
 
     async fn unowned_global_providers(&self) -> Result<Vec<LlmProviderRecord>, DbError> {
         let query = json!({"projectId": {"_type": "IsNull"}, "isGlobalLlm": true});
-        let sort = json!({"name": "ASC"});
-        self.providers(query, Some(sort), LIMIT_MAX).await
+        self.providers(query, &[("name", SortDirection::Asc)], LIMIT_MAX)
+            .await
     }
 
     async fn global_providers(&self) -> Result<Vec<LlmProviderRecord>, DbError> {
-        self.providers(json!({"isGlobalLlm": true}), None, LIMIT_MAX)
+        self.providers(json!({"isGlobalLlm": true}), &[], LIMIT_MAX)
             .await
     }
 
@@ -443,9 +438,8 @@ impl LlmProviderStore for PgAiStore {
             return Ok(Some(provider));
         }
         let query = json!({"projectId": project_id.to_string()});
-        let sort = json!({"createdAt": "ASC"});
         Ok(self
-            .providers(query, Some(sort), 1)
+            .providers(query, &[("createdAt", SortDirection::Asc)], 1)
             .await?
             .into_iter()
             .next())

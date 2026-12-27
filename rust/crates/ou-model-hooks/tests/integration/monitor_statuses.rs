@@ -125,6 +125,10 @@ async fn a_status_only_deleted_monitors_are_in_can_be_deleted() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
     let (own, owner) = (world.project, world.as_owner());
     let other = world.add_project("Globex").await?;
+    // Operational as well, older than the other one and lower in the list.
+    let mut spare = status("Spare", 4);
+    spare["isOperationalState"] = json!(true);
+    world.insert(STATUS, spare).await?;
     let slow = add_status(&world, own, "Slow", 1).await?;
     let operational = add_status(&world, own, "Operational", 2).await?;
     let degraded = add_status(&world, own, "Degraded", 3).await?;
