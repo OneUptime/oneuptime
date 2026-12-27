@@ -43,6 +43,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -1238,50 +1239,44 @@ impl WorkerRuntime {
             };
         }
 
-        // 3. One-off job -> run with cooperative deadline (chained to the lease-renewal
-        //    deadline when present so lease loss cancels in-flight work immediately) and
-        //    retry/nack policy.
+        // 3. One-off job -> run with a cooperative deadline, which ends as its time is up and with
+        //    its lease (a lost lease cancels in-flight work immediately), and the retry/nack
+        //    policy.
+        let lease = lease_deadline.unwrap_or_else(execution::JobDeadline::none);
         let timeout_ms = i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX);
         let ends_at = Utc::now() + ChronoDuration::milliseconds(timeout_ms);
-        let deadline = match lease_deadline {
-            Some(parent) => execution::JobDeadline::child(&parent, Some(ends_at)),
-            None => execution::JobDeadline::new(Some(ends_at)),
-        };
-        let deadline_watch = deadline.clone();
+        let deadline = execution::JobDeadline::child(&lease, Some(ends_at));
         let report = execution::CronRunReport::new();
         let ctx = WorkerJobContext {
             job_name: job_name.clone(),
             queue,
             payload,
-            deadline,
+            deadline: deadline.clone(),
             shutdown: self.shutdown.clone(),
             report: report.clone(),
             attempt: claimed.attempts,
             max_attempts: claimed.max_attempts,
         };
-        let hard_cutoff = timeout.saturating_add(self.config.cron_lock.grace_duration);
-        let lease_lost_future = async {
-            loop {
-                deadline_watch.cancelled().await;
-                if matches!(
-                    deadline_watch.reason(),
-                    Some(execution::DeadlineReason::LeaseLost(_))
-                ) {
-                    break;
-                }
-            }
+        let time_is_up = async {
+            tokio::time::sleep(timeout).await;
+            deadline.end(execution::DeadlineReason::Timeout(format!(
+                "{job_name} ran out of its time limit and stopped."
+            )));
+            std::future::pending::<Infallible>().await
         };
+        let hard_cutoff = timeout.saturating_add(self.config.cron_lock.grace_duration);
         let mut lost_lease = false;
         let res = tokio::select! {
             biased;
-            () = lease_lost_future => {
+            () = lease.cancelled() => {
                 lost_lease = true;
                 Err(HandlerError::Failed(
-                    deadline_watch
+                    lease
                         .reason()
                         .map_or_else(|| format!("{job_name} lost job lease"), |r| r.to_string()),
                 ))
             }
+            never = time_is_up => match never {},
             outcome = tokio::time::timeout(hard_cutoff, run_handler(handler.as_ref(), ctx)) => {
                 match outcome {
                     Ok(Ok(())) => match report.into_failure() {
