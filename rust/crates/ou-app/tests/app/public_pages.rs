@@ -513,7 +513,7 @@ impl Host {
         );
         Self {
             frontends,
-            environment: environment().inline_script().await,
+            environment: environment().inline_script_for(false).await,
         }
     }
 
