@@ -1001,7 +1001,6 @@ pub fn build_check_metric_row(value: &CheckMetricValue<'_>) -> Value {
             Value::String(segment.to_string()),
         );
     }
-    let attribute_keys: Vec<Value> = attributes.keys().cloned().map(Value::String).collect();
     json!({
         "_id": Uuid::now_v7().to_string(),
         "createdAt": time,
@@ -1016,7 +1015,6 @@ pub fn build_check_metric_row(value: &CheckMetricValue<'_>) -> Value {
         "timeUnixNano": (i128::from(value.collected_at.timestamp_millis()) * 1_000_000).to_string(),
         "startTimeUnixNano": null,
         "attributes": attributes,
-        "attributeKeys": attribute_keys,
         "isMonotonic": null,
         "count": null,
         "sum": null,
@@ -1234,19 +1232,17 @@ mod tests {
             "public.orders"
         );
         assert_eq!(row["attributes"]["oneuptime.data.check.type"], "dbt Test");
-        assert_eq!(
-            row["attributeKeys"],
-            json!([
-                "oneuptime.data.check.id",
-                "oneuptime.data.check.name",
-                "oneuptime.data.check.type",
-                "oneuptime.data.store.id",
-                "oneuptime.data.store.kind",
-                "oneuptime.data.store.name",
-                "oneuptime.data.table.id",
-                "oneuptime.data.table.key"
-            ])
-        );
+        let attributes = row["attributes"].as_object().into_iter().flatten();
+        assert!(attributes.map(|(key, _)| key).eq([
+            "oneuptime.data.check.id",
+            "oneuptime.data.check.name",
+            "oneuptime.data.check.type",
+            "oneuptime.data.store.id",
+            "oneuptime.data.store.kind",
+            "oneuptime.data.store.name",
+            "oneuptime.data.table.id",
+            "oneuptime.data.table.key",
+        ]));
         assert_eq!(data_table_key("", "orders"), "orders");
     }
 

@@ -98,8 +98,6 @@ pub fn build_security_event_row(
             Value::String(key),
         );
     }
-    let mut keys: Vec<String> = attributes.keys().cloned().collect();
-    keys.sort();
     let mut row = Map::new();
     row.insert("_id".into(), json!(time_ordered_id()));
     row.insert("createdAt".into(), json!(format_clickhouse_datetime(now)));
@@ -165,7 +163,6 @@ pub fn build_security_event_row(
         json!(event.request_outcome.clone().unwrap_or_default()),
     );
     row.insert("attributes".into(), Value::Object(attributes));
-    row.insert("attributeKeys".into(), json!(keys));
     row.insert(
         "retentionDate".into(),
         json!(retention_date(now, service.retention_days)),

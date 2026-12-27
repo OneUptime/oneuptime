@@ -10,7 +10,7 @@
 //!    entity correlation whenever `TelemetryState::otlp_service` is attached.
 //! 3. Always produces schema-valid ClickHouse V3 rows (`_id`, `createdAt`,
 //!    non-zero `retentionDate`, `primaryEntityId`, canonical 7-word `severityText`,
-//!    `entityKeys`, `attributeKeys`) even in lightweight/in-memory setups.
+//!    `entityKeys`) even in lightweight/in-memory setups.
 
 use crate::auth::{KeyType, TelemetryKeyPolicy, TelemetryState};
 use crate::wire::{json_error_with_retry_after, write_ch_rows, write_rows_http, WireCodecError};

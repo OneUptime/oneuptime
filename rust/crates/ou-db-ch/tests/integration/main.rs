@@ -2,6 +2,7 @@
 
 mod client_live;
 mod grouped_metrics_live;
+mod keys_of_attributes;
 mod on_cluster_live;
 mod query_generator;
 mod rollup_and_client;

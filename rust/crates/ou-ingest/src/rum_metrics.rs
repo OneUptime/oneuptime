@@ -153,7 +153,6 @@ impl Point<'_> {
             "startTime": self.is_sum.then(|| date_time(self.at)),
             "timeUnixNano": unix_nano,
             "startTimeUnixNano": self.is_sum.then_some(&unix_nano),
-            "attributeKeys": self.attributes.keys().collect::<Vec<_>>(),
             "attributes": self.attributes,
             "isMonotonic": self.is_sum.then_some(true),
             "count": null,

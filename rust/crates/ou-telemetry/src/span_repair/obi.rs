@@ -144,17 +144,6 @@ mod tests {
                 "{case}"
             );
             assert_eq!(row.attributes, expected, "{case}");
-            if row
-                .attributes
-                .get("resource.telemetry.distro.name")
-                .map(String::as_str)
-                == Some(DISTRO_NAME)
-            {
-                assert!(
-                    row.attribute_keys.iter().eq(row.attributes.keys()),
-                    "{case}"
-                );
-            }
         }
         Ok(())
     }

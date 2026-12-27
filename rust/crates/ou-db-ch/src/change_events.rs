@@ -481,9 +481,6 @@ pub fn build_change_event_db_row(
 
     let safe_retention_days = retention_days.max(1);
     let retention_date = now + Duration::days(safe_retention_days);
-    // `Object.keys(attributes).sort()`: by UTF-16 code units, as JavaScript sorts strings.
-    let mut attribute_keys: Vec<String> = attributes.keys().cloned().collect();
-    attribute_keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
 
     let mut row = Map::new();
     row.insert(
@@ -524,7 +521,6 @@ pub fn build_change_event_db_row(
         Value::String(parsed.description.clone()),
     );
     row.insert("attributes".to_string(), json!(attributes));
-    row.insert("attributeKeys".to_string(), json!(attribute_keys));
     row.insert(
         "retentionDate".to_string(),
         Value::String(format_clickhouse_datetime(retention_date)),
@@ -1234,20 +1230,6 @@ mod tests {
             .get(change_event_attr::ORIGINAL_TIME)
             .is_none());
         assert_ne!(hour["time"], format_clickhouse_datetime64(now));
-        Ok(())
-    }
-
-    #[test]
-    fn attribute_keys_are_sorted_as_javascript_sorts_strings(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = entry(json!({
-            "title": "Deploy",
-            "attributes": { "\u{FF5E}": "a", "\u{1F600}": "b", "z": "c" }
-        }));
-        let parsed = parsed.ok_or("an entry with a title")?;
-        let row = build_change_event_db_row(&parsed, "proj-1", None, 30, None, Utc::now());
-        // By UTF-16 code units the emoji's surrogate (0xD83D) comes before U+FF5E.
-        assert_eq!(row["attributeKeys"], json!(["z", "\u{1F600}", "\u{FF5E}"]));
         Ok(())
     }
 

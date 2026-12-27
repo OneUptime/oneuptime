@@ -177,7 +177,6 @@ impl World {
             environment: None,
             parsed_frames: None,
             attributes: Default::default(),
-            attribute_keys: Vec::new(),
             entity_keys: Vec::new(),
             scalar_entity_keys: ScalarEntityKeys::default(),
             retention_date: "2099-01-01 00:00:00".to_string(),

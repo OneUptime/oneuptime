@@ -183,8 +183,6 @@ pub fn budget_metric_row(input: &BudgetMetricRowInput<'_>) -> Value {
         retention,
     } = *input;
     let at = ingestion.format("%Y-%m-%d %H:%M:%S").to_string();
-    let mut keys: Vec<String> = attributes.keys().cloned().collect();
-    keys.sort();
     json!({
         "_id": Uuid::now_v7().to_string(),
         "createdAt": at,
@@ -200,7 +198,6 @@ pub fn budget_metric_row(input: &BudgetMetricRowInput<'_>) -> Value {
         "timeUnixNano": (i128::from(ingestion.timestamp_millis()) * 1_000_000).to_string(),
         "startTimeUnixNano": null,
         "attributes": attributes,
-        "attributeKeys": keys,
         "isMonotonic": null,
         "count": null,
         "sum": null,

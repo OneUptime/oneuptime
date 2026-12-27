@@ -127,7 +127,7 @@ fn digits_are_numbers(value: &AnyValue) -> bool {
     holds_a_number
 }
 
-/// Exact ClickHouse `LogItemV3` row (26 columns).
+/// A row of ClickHouse's `LogItemV3`, which works out `attributeKeys` itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogItemV3 {
@@ -155,8 +155,6 @@ pub struct LogItemV3 {
     /// What the attributes were sent as, of which `attributes` holds the texts. No column.
     #[serde(skip)]
     pub sent: SentAttributes,
-    /// Sorted list of attribute keys.
-    pub attribute_keys: Vec<String>,
     /// Membership entity keys.
     pub entity_keys: Vec<String>,
     /// 6 scalar entity key columns.
@@ -184,7 +182,7 @@ pub struct LogItemV3 {
     pub retention_date: String,
 }
 
-/// Exact ClickHouse `MetricItemV3` row (41 columns).
+/// A row of ClickHouse's `MetricItemV3`, which works out `attributeKeys` itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetricItemV3 {
@@ -215,8 +213,6 @@ pub struct MetricItemV3 {
     pub start_time_unix_nano: Option<u64>,
     /// Flattened attribute map.
     pub attributes: BTreeMap<String, String>,
-    /// Sorted list of attribute keys.
-    pub attribute_keys: Vec<String>,
     /// Monitor step ID (`""` for OTLP metrics).
     pub monitor_step_id: String,
     /// Membership entity keys.
@@ -264,7 +260,7 @@ pub struct MetricItemV3 {
     pub retention_date: String,
 }
 
-/// Exact ClickHouse `SpanItemV3` row (52 columns, including all 17 LLM columns).
+/// A row of ClickHouse's `SpanItemV3`, which works out `attributeKeys` itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpanItemV3 {
@@ -306,8 +302,6 @@ pub struct SpanItemV3 {
     /// What the attributes were sent as, of which `attributes` holds the texts. No column.
     #[serde(skip)]
     pub sent: SentAttributes,
-    /// Sorted list of attribute keys.
-    pub attribute_keys: Vec<String>,
     /// Membership entity keys.
     pub entity_keys: Vec<String>,
     /// 6 scalar entity key columns.
@@ -385,7 +379,7 @@ pub struct SpanItemV3 {
     pub retention_date: String,
 }
 
-/// Exact ClickHouse `ProfileItemV3` row (29 columns).
+/// A row of ClickHouse's `ProfileItemV3`, which works out `attributeKeys` itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileItemV3 {
@@ -430,8 +424,6 @@ pub struct ProfileItemV3 {
     pub period: Option<u64>,
     /// Attributes map.
     pub attributes: BTreeMap<String, String>,
-    /// Sorted attribute keys.
-    pub attribute_keys: Vec<String>,
     /// Membership entity keys.
     pub entity_keys: Vec<String>,
     /// 6 scalar entity key columns.
@@ -508,7 +500,7 @@ pub struct ProfileStackV1 {
     pub retention_date: String,
 }
 
-/// Exact ClickHouse `ExceptionItemV3` row (32 columns).
+/// A row of ClickHouse's `ExceptionItemV3`, which works out `attributeKeys` itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExceptionItemV3 {
@@ -569,8 +561,6 @@ pub struct ExceptionItemV3 {
     pub parsed_frames: Option<String>,
     /// Attributes map.
     pub attributes: BTreeMap<String, String>,
-    /// Sorted attribute keys.
-    pub attribute_keys: Vec<String>,
     /// Membership entity keys.
     pub entity_keys: Vec<String>,
     /// 6 scalar entity key columns.
@@ -958,7 +948,6 @@ pub fn log_record_to_row(
             .entry("event.name".to_string())
             .or_insert_with(|| rec.event_name.clone());
     }
-    let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
     let session_id = extract_session_id(&attributes);
     let ts_nano = if rec.time_unix_nano > 0 {
         rec.time_unix_nano
@@ -982,7 +971,6 @@ pub fn log_record_to_row(
         severity_number,
         attributes,
         sent,
-        attribute_keys,
         entity_keys: ctx.entity_keys.clone(),
         scalar_entity_keys: ctx.scalar_entity_keys.clone(),
         trace_id: if rec.trace_id.is_empty() {
@@ -1020,7 +1008,6 @@ pub fn span_to_row(
 ) -> SpanItemV3 {
     let (mut attributes, mut sent) = flatten_attributes_as_sent(resource, scope, &sp.attributes);
     merge_resource_stamps(&mut attributes, &ctx.resource_stamps);
-    let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
     // Parse & strip OneUptime's W3C `tracestate` member (`oneuptime=sid:...;p:...`):
     // links backend spans to the browser replay session, blanks synthetic browser parent
@@ -1109,7 +1096,6 @@ pub fn span_to_row(
         },
         attributes,
         sent,
-        attribute_keys,
         entity_keys: ctx.entity_keys.clone(),
         scalar_entity_keys: ctx.scalar_entity_keys.clone(),
         events,
@@ -1182,7 +1168,6 @@ pub(crate) fn metric_rows<'a>(
             let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
             let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
             merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-            let attr_keys = attrs.keys().cloned().collect();
             let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
             MetricItemV3 {
                 id: Uuid::now_v7().to_string(),
@@ -1200,7 +1185,6 @@ pub(crate) fn metric_rows<'a>(
                 start_time_unix_nano: (dp.start_time_unix_nano > 0)
                     .then_some(dp.start_time_unix_nano),
                 attributes: attrs,
-                attribute_keys: attr_keys,
                 monitor_step_id: String::new(),
                 entity_keys: ctx.entity_keys.clone(),
                 scalar_entity_keys: ctx.scalar_entity_keys.clone(),
@@ -1237,7 +1221,6 @@ pub(crate) fn metric_rows<'a>(
             let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
             let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
             merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-            let attr_keys = attrs.keys().cloned().collect();
             let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
             MetricItemV3 {
                 id: Uuid::now_v7().to_string(),
@@ -1255,7 +1238,6 @@ pub(crate) fn metric_rows<'a>(
                 start_time_unix_nano: (dp.start_time_unix_nano > 0)
                     .then_some(dp.start_time_unix_nano),
                 attributes: attrs,
-                attribute_keys: attr_keys,
                 monitor_step_id: String::new(),
                 entity_keys: ctx.entity_keys.clone(),
                 scalar_entity_keys: ctx.scalar_entity_keys.clone(),
@@ -1291,7 +1273,6 @@ pub(crate) fn metric_rows<'a>(
             let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
             let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
             merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-            let attr_keys = attrs.keys().cloned().collect();
             let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
             MetricItemV3 {
                 id: Uuid::now_v7().to_string(),
@@ -1309,7 +1290,6 @@ pub(crate) fn metric_rows<'a>(
                 start_time_unix_nano: (dp.start_time_unix_nano > 0)
                     .then_some(dp.start_time_unix_nano),
                 attributes: attrs,
-                attribute_keys: attr_keys,
                 monitor_step_id: String::new(),
                 entity_keys: ctx.entity_keys.clone(),
                 scalar_entity_keys: ctx.scalar_entity_keys.clone(),
@@ -1350,7 +1330,6 @@ pub(crate) fn metric_rows<'a>(
             let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
             let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
             merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-            let attr_keys = attrs.keys().cloned().collect();
             let (trace_id, span_id) = extract_exemplar_ids(&dp.exemplars);
             MetricItemV3 {
                 id: Uuid::now_v7().to_string(),
@@ -1368,7 +1347,6 @@ pub(crate) fn metric_rows<'a>(
                 start_time_unix_nano: (dp.start_time_unix_nano > 0)
                     .then_some(dp.start_time_unix_nano),
                 attributes: attrs,
-                attribute_keys: attr_keys,
                 monitor_step_id: String::new(),
                 entity_keys: ctx.entity_keys.clone(),
                 scalar_entity_keys: ctx.scalar_entity_keys.clone(),
@@ -1427,7 +1405,6 @@ fn summary_metric_row(
     let stale = (dp.flags & FLAG_NO_RECORDED_VALUE) != 0;
     let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
     merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
-    let attr_keys = attrs.keys().cloned().collect();
     let of_a_quantile = dp
         .quantile_values
         .iter()
@@ -1461,7 +1438,6 @@ fn summary_metric_row(
         time_unix_nano: point_time(dp.time_unix_nano, ctx),
         start_time_unix_nano: (dp.start_time_unix_nano > 0).then_some(dp.start_time_unix_nano),
         attributes: attrs,
-        attribute_keys: attr_keys,
         monitor_step_id: String::new(),
         entity_keys: ctx.entity_keys.clone(),
         scalar_entity_keys: ctx.scalar_entity_keys.clone(),
@@ -1578,7 +1554,6 @@ pub fn profile_to_rows(
             }
         }
     }
-    let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
     // What does not say what it measures is no CPU time.
     let profile_type = prof
@@ -1811,7 +1786,6 @@ pub fn profile_to_rows(
         period_type,
         period: (prof.period > 0).then_some(prof.period as u64),
         attributes,
-        attribute_keys,
         entity_keys: ctx.entity_keys.clone(),
         scalar_entity_keys: ctx.scalar_entity_keys.clone(),
         sample_count: sample_rows.len() as u64,

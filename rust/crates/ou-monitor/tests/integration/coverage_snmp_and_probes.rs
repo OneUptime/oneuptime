@@ -929,7 +929,8 @@ impl TestCh {
                         _id String, createdAt DateTime, projectId String, serviceId String,
                         time DateTime64(9), timeUnixNano UInt64,
                         severityText String, severityNumber Int32, body String,
-                        attributes Map(String, String), attributeKeys Array(String),
+                        attributes Map(String, String),
+                        attributeKeys Array(String) DEFAULT mapKeys(attributes),
                         retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, time)",
                 ] {

@@ -298,7 +298,6 @@ fn extract_exceptions_from_spans_and_logs_pre_scrub_vs_post_scrub() -> TestResul
             ),
         ]),
         sent: SentAttributes::default(),
-        attribute_keys: Vec::new(),
         entity_keys: vec!["ek1".to_string()],
         scalar_entity_keys: ScalarEntityKeys::default(),
         events: vec![
@@ -385,7 +384,6 @@ fn extract_exceptions_from_spans_and_logs_pre_scrub_vs_post_scrub() -> TestResul
             ),
         ]),
         sent: SentAttributes::default(),
-        attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
         retention_date: "2026-01-16 00:00:00".to_string(),
@@ -542,7 +540,6 @@ fn exception_final_edge_cases_anonymous_empty_frames_and_span_extract() {
         trace_state: None,
         attributes: BTreeMap::new(),
         sent: SentAttributes::default(),
-        attribute_keys: vec![],
         entity_keys: vec![],
         scalar_entity_keys: ScalarEntityKeys::default(),
         events: vec![
@@ -602,7 +599,6 @@ fn exception_final_edge_cases_anonymous_empty_frames_and_span_extract() {
             ("exception.escaped".into(), "true".into()),
         ]),
         sent: SentAttributes::default(),
-        attribute_keys: vec![],
         entity_keys: vec![],
         scalar_entity_keys: ScalarEntityKeys::default(),
         trace_id: None,

@@ -912,8 +912,6 @@ pub fn build_budget_metric_rows(
             Value::String(model.to_string()),
         );
     }
-    let mut attribute_keys: Vec<String> = attributes.keys().cloned().collect();
-    attribute_keys.sort();
     let at = format_clickhouse_datetime(now);
     let retention =
         format_clickhouse_datetime(now + Duration::days(BUDGET_METRIC_RETENTION_IN_DAYS));
@@ -935,7 +933,6 @@ pub fn build_budget_metric_rows(
             "metricPointType": "Gauge",
             "value": value,
             "attributes": attributes,
-            "attributeKeys": attribute_keys,
             "retentionDate": retention,
         })
     })
@@ -1598,15 +1595,13 @@ mod tests {
         assert_eq!(rows[0]["metricPointType"], "Gauge");
         assert_eq!(rows[0]["primaryEntityType"], "OpenTelemetry");
         assert_eq!(rows[0]["timeUnixNano"], 1_765_000_000_000_000_000_i64);
-        assert_eq!(
-            rows[0]["attributeKeys"],
-            json!([
-                LLM_BUDGET_ID_ATTRIBUTE,
-                LLM_BUDGET_NAME_ATTRIBUTE,
-                LLM_BUDGET_PROVIDER_ATTRIBUTE,
-                LLM_BUDGET_SERVICE_ID_ATTRIBUTE,
-            ])
-        );
+        let attributes = rows[0]["attributes"].as_object().into_iter().flatten();
+        assert!(attributes.map(|(key, _)| key).eq([
+            LLM_BUDGET_ID_ATTRIBUTE,
+            LLM_BUDGET_NAME_ATTRIBUTE,
+            LLM_BUDGET_PROVIDER_ATTRIBUTE,
+            LLM_BUDGET_SERVICE_ID_ATTRIBUTE,
+        ]));
         assert_eq!(
             rows[0]["attributes"][LLM_BUDGET_ID_ATTRIBUTE],
             scoped.id.to_string()

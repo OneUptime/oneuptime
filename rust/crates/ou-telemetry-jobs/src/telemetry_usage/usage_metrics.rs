@@ -109,7 +109,6 @@ pub fn usage_rows(
                     json!(entry.resource_name),
                 );
             }
-            let attribute_keys: BTreeSet<&String> = attributes.keys().collect();
             json!({
                 "_id": Uuid::now_v7().to_string(),
                 "createdAt": date_time(created_at),
@@ -123,7 +122,6 @@ pub fn usage_rows(
                 "startTime": time,
                 "timeUnixNano": time_unix_nano,
                 "startTimeUnixNano": time_unix_nano,
-                "attributeKeys": attribute_keys,
                 "attributes": attributes,
                 "isMonotonic": true,
                 "count": null,

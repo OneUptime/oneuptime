@@ -323,7 +323,6 @@ pub fn scrub_replay_tags(
         severity_number: 0,
         attributes: tags.clone(),
         sent: SentAttributes::default(),
-        attribute_keys: Vec::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: crate::otlp_codec::ScalarEntityKeys::default(),
         trace_id: None,

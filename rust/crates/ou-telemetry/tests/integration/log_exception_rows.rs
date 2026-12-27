@@ -568,10 +568,6 @@ async fn an_exception_found_in_a_log_keeps_node_s_attributes_and_none_of_the_rec
         row["attributes"],
         json!({"exception.source": "log", "log.severityText": "Error"})
     );
-    assert_eq!(
-        row["attributeKeys"],
-        json!(["exception.source", "log.severityText"])
-    );
     // The user the record names, its own before its resource's, trimmed.
     assert_eq!(row["userId"], json!("u-42"));
     assert_eq!(row["release"], json!("1.4.2"));
@@ -882,9 +878,6 @@ async fn a_span_s_exception_says_span_even_when_its_span_says_log() -> TestResul
         .await?;
     let row = harness.only_exception().await?;
     assert_eq!(row["attributes"]["exception.source"], json!("span"));
-    assert!(row["attributeKeys"]
-        .as_array()
-        .is_some_and(|keys| keys.contains(&json!("exception.source"))));
     Ok(())
 }
 
@@ -1030,7 +1023,7 @@ fn a_fault_is_the_first_of_its_event_name_and_metrickit_s_name_that_names_one() 
 fn only_a_metrickit_diagnostic_s_name_is_stamped_as_the_record_s_event() {
     use ou_telemetry::special_logs::stamp_metrickit_diagnostic_event_name;
     let mut diagnostic = attributes(&[("name", " metrickit.diagnostic.cpu_exception ")]);
-    assert!(stamp_metrickit_diagnostic_event_name(&mut diagnostic));
+    stamp_metrickit_diagnostic_event_name(&mut diagnostic);
     assert_eq!(
         diagnostic.get("event.name").map(String::as_str),
         Some("metrickit.diagnostic.cpu_exception")
@@ -1040,7 +1033,7 @@ fn only_a_metrickit_diagnostic_s_name_is_stamped_as_the_record_s_event() {
         ("event.name", "app.crash"),
         ("name", "metrickit.diagnostic.hang"),
     ]);
-    assert!(!stamp_metrickit_diagnostic_event_name(&mut named));
+    stamp_metrickit_diagnostic_event_name(&mut named);
     assert_eq!(
         named.get("event.name").map(String::as_str),
         Some("app.crash")
@@ -1052,8 +1045,8 @@ fn only_a_metrickit_diagnostic_s_name_is_stamped_as_the_record_s_event() {
         "metrickit.crash",
     ] {
         let mut other = attributes(&[("name", name)]);
-        assert!(!stamp_metrickit_diagnostic_event_name(&mut other), "{name}");
-        assert_eq!(other.get("event.name"), None);
+        stamp_metrickit_diagnostic_event_name(&mut other);
+        assert_eq!(other.get("event.name"), None, "{name}");
     }
 }
 
