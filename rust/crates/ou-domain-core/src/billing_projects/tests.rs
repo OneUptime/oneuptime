@@ -13,7 +13,7 @@ use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSess
 use ou_billing::{
     BillingProvider, BillingSubscription, Invoice, InvoiceCharge, InvoicePaymentResult,
     MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
-    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    PlanSubscription, ProductType, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
     SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
@@ -412,5 +412,275 @@ async fn billing_project_admin_routes_cover_extend_trial_adjust_balance_invoices
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{del_body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn static_metered_plan_reports_price_and_is_noop() -> Result<(), Box<dyn std::error::Error>> {
+    let price = MeteredPlanPrice {
+        product_type: ProductType::ActiveMonitoring,
+        price_id: Some("price_metered_1".to_string()),
+    };
+    let plan = StaticMeteredPlan { price };
+    assert_eq!(plan.price().price_id(), "price_metered_1");
+    assert_eq!(plan.price().product_type, ProductType::ActiveMonitoring);
+    plan.report_quantity_to_billing_provider(
+        "proj-1",
+        MeteredPlanReportOptions {
+            metered_plan_subscription_id: Some("sub_metered_1"),
+            before_usage_write: None,
+            authorization: None,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn void_open_invoices_records_failure_when_local_status_update_fails(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let closed_pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/closed")?;
+    closed_pool.close().await;
+    let store: Arc<dyn CoreStore> = Arc::new(crate::PgCoreStore::new(closed_pool));
+    let auth: Arc<dyn AuthResolver> = Arc::new(InMemoryAuthResolver::new("void-fail-secret"));
+    let state = CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), auth, store);
+
+    let outcome = plan_and_trial::void_open_invoices_for_trial_extension(
+        &state,
+        &TestBillingProvider,
+        &Uuid::new_v4().to_string(),
+        Some("cus_test_1"),
+    )
+    .await;
+
+    assert!(outcome.error.is_none(), "{:?}", outcome.error);
+    assert!(
+        outcome.voided_invoice_ids.is_empty(),
+        "local DB failure must not count as voided: {:?}",
+        outcome.voided_invoice_ids
+    );
+    assert_eq!(
+        outcome.failed_to_void.len(),
+        2,
+        "{:?}",
+        outcome.failed_to_void
+    );
+    let local_err = outcome
+        .failed_to_void
+        .iter()
+        .find(|v| v["invoiceId"] == "in_open_ok")
+        .ok_or("missing in_open_ok failure entry")?;
+    assert_eq!(local_err["invoiceNumber"], "INV-001");
+    assert!(
+        local_err["error"].as_str().is_some_and(
+            |m| m.contains("Invoice was voided at Stripe, but updating local status failed")
+        ),
+        "{local_err}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn delete_project_in_memory_notifies_slack_and_tolerates_cancel_subscription_error(
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(Debug)]
+    struct FailingCancelProvider;
+    #[async_trait]
+    impl BillingProvider for FailingCancelProvider {
+        async fn create_customer(&self, _: NewCustomer<'_>) -> Result<String, BillingError> {
+            TestBillingProvider
+                .create_customer(NewCustomer {
+                    name: "",
+                    id: "",
+                    email: "",
+                })
+                .await
+        }
+        async fn subscribe_to_plan(
+            &self,
+            req: SubscribeToPlan<'_>,
+        ) -> Result<PlanSubscription, BillingError> {
+            TestBillingProvider.subscribe_to_plan(req).await
+        }
+        async fn subscribe_to_metered_plan(
+            &self,
+            req: SubscribeToMeteredPlan<'_>,
+        ) -> Result<MeteredSubscription, BillingError> {
+            TestBillingProvider.subscribe_to_metered_plan(req).await
+        }
+        async fn is_promo_code_valid(&self, c: &str) -> Result<bool, BillingError> {
+            TestBillingProvider.is_promo_code_valid(c).await
+        }
+        async fn change_plan(
+            &self,
+            a: &str,
+            b: &[SubscriptionItemSpec],
+            c: &str,
+        ) -> Result<BillingSubscription, BillingError> {
+            TestBillingProvider.change_plan(a, b, c).await
+        }
+        async fn change_quantity(&self, a: &str, b: u64, c: &str) -> Result<(), BillingError> {
+            TestBillingProvider.change_quantity(a, b, c).await
+        }
+        async fn add_or_update_metered_pricing(
+            &self,
+            a: &str,
+            b: &MeteredPlanPrice,
+            c: u64,
+            d: MeteredUsageWriteOptions<'_>,
+        ) -> Result<(), BillingError> {
+            TestBillingProvider
+                .add_or_update_metered_pricing(a, b, c, d)
+                .await
+        }
+        async fn pay_invoice(&self, id: &str) -> Result<InvoicePaymentResult, BillingError> {
+            TestBillingProvider.pay_invoice(id).await
+        }
+        async fn extend_trial(&self, a: &str, b: u32, c: i64) -> Result<i64, BillingError> {
+            TestBillingProvider.extend_trial(a, b, c).await
+        }
+        async fn cancel_subscription(&self, _: &str) -> Result<(), BillingError> {
+            Err(BillingError::ServiceUnavailable("stripe timeout".into()))
+        }
+        async fn get_customer_balance(&self, id: &str) -> Result<i64, BillingError> {
+            TestBillingProvider.get_customer_balance(id).await
+        }
+        async fn get_subscription_items(
+            &self,
+            id: &str,
+        ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+            TestBillingProvider.get_subscription_items(id).await
+        }
+        async fn get_subscription(&self, id: &str) -> Result<BillingSubscription, BillingError> {
+            TestBillingProvider.get_subscription(id).await
+        }
+        async fn get_subscription_status(
+            &self,
+            id: &str,
+        ) -> Result<SubscriptionStatus, BillingError> {
+            TestBillingProvider.get_subscription_status(id).await
+        }
+        async fn list_subscription_statuses(
+            &self,
+            a: Option<&str>,
+            b: u32,
+        ) -> Result<SubscriptionStatusPage, BillingError> {
+            TestBillingProvider.list_subscription_statuses(a, b).await
+        }
+        async fn get_payment_methods(&self, id: &str) -> Result<Vec<PaymentMethod>, BillingError> {
+            TestBillingProvider.get_payment_methods(id).await
+        }
+        async fn has_payment_methods(&self, id: &str) -> Result<bool, BillingError> {
+            TestBillingProvider.has_payment_methods(id).await
+        }
+        async fn set_default_payment_method(&self, a: &str, b: &str) -> Result<(), BillingError> {
+            TestBillingProvider.set_default_payment_method(a, b).await
+        }
+        async fn make_payment_method_default(&self, a: &str, b: &str) -> Result<(), BillingError> {
+            TestBillingProvider.make_payment_method_default(a, b).await
+        }
+        async fn sync_subscription_payment_methods_with_customer_default(
+            &self,
+            id: &str,
+        ) -> Result<Vec<String>, BillingError> {
+            TestBillingProvider
+                .sync_subscription_payment_methods_with_customer_default(id)
+                .await
+        }
+        async fn delete_payment_method(&self, a: &str, b: &str) -> Result<(), BillingError> {
+            TestBillingProvider.delete_payment_method(a, b).await
+        }
+        async fn get_setup_intent_secret(&self, id: &str) -> Result<String, BillingError> {
+            TestBillingProvider.get_setup_intent_secret(id).await
+        }
+        async fn get_invoices(&self, id: &str) -> Result<Vec<Invoice>, BillingError> {
+            TestBillingProvider.get_invoices(id).await
+        }
+        async fn get_invoice(&self, a: &str, b: &str) -> Result<Invoice, BillingError> {
+            TestBillingProvider.get_invoice(a, b).await
+        }
+        async fn void_invoice(&self, id: &str) -> Result<(), BillingError> {
+            TestBillingProvider.void_invoice(id).await
+        }
+        async fn generate_invoice_and_charge_customer(
+            &self,
+            req: InvoiceCharge<'_>,
+        ) -> Result<(), BillingError> {
+            TestBillingProvider
+                .generate_invoice_and_charge_customer(req)
+                .await
+        }
+    }
+
+    let store = Arc::new(InMemoryCoreStore::new());
+    let auth = Arc::new(InMemoryAuthResolver::new("delete-slack-secret"));
+    let pid = Uuid::new_v4().to_string();
+    let uid = Uuid::new_v4().to_string();
+    let mut proj = ProjectRecord::new(&pid, "Closing Shop");
+    proj.payment_provider_subscription_id = Some("sub_main_1".into());
+    proj.payment_provider_metered_subscription_id = Some("sub_metered_1".into());
+    store.insert_project(proj);
+    store.insert_user(UserRecord::new(&uid, "owner@acme.test", "Owner"));
+    auth.add_project(ProjectAuthState {
+        project_id: pid.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    auth.set_user_global_permissions(
+        &uid,
+        UserGlobalAccessPermission {
+            project_ids: vec![pid.clone()],
+            global_permissions: vec!["CurrentUser".into(), "User".into()],
+        },
+    );
+    auth.set_user_tenant_permissions(
+        &uid,
+        &pid,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let token = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: uid,
+        session_id: Some("sess-del".into()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let mut cfg = CoreDomainConfig {
+        billing_enabled: true,
+        ..CoreDomainConfig::default()
+    };
+    cfg.operator_slack.on_deleted_project = Some("http://127.0.0.1:1/slack-deleted".into());
+    let mut state = CoreDomainState::with_in_memory_providers(
+        cfg,
+        auth as Arc<dyn AuthResolver>,
+        Arc::clone(&store) as Arc<dyn CoreStore>,
+    );
+    state.billing_provider = Some(Arc::new(FailingCancelProvider));
+    let state = Arc::new(state);
+    let app = build_router(Arc::clone(&state));
+    let (st, body) = call_json(
+        &app,
+        Method::POST,
+        &format!("/api/project/{pid}/delete-project"),
+        &token,
+        Some(&pid),
+        Some(json!({ "deletionReason": "Moving on" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        state
+            .store
+            .get_project(&pid)
+            .await?
+            .is_none_or(|p| p.is_deleted),
+        "project must be marked deleted even if cancel_subscription fails"
+    );
     Ok(())
 }

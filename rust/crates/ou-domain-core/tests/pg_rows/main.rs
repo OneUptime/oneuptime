@@ -1252,3 +1252,115 @@ async fn a_database_that_cannot_be_reached_is_said_so() -> TestResult {
     assert!(unavailable(store.rehash_password(USER, rehash).await));
     Ok(())
 }
+
+#[tokio::test]
+async fn list_user_projects_wire_includes_reseller_and_has_finished_tool_import() -> TestResult {
+    let (_db, pool) = or_skip!(pool().await?);
+    let reseller_id = Uuid::new_v4();
+    let project_id = Uuid::parse_str(PROJECT)?;
+    let user_id = Uuid::parse_str(USER)?;
+    let team_id = Uuid::parse_str(TEAM)?;
+
+    node_user(&pool, USER, "owner@acme.test").await?;
+    sqlx::query(
+        r#"INSERT INTO "Reseller" (
+               "_id", "resellerId", "name", "description", "username", "password",
+               "enableTelemetryFeatures", "changePlanLink", "version"
+           ) VALUES (
+               $1, 'res-1', 'Partner Cloud', 'Reseller desc', 'partner', 'secret',
+               true, 'https://partner.example/plans', 1
+           )"#,
+    )
+    .bind(reseller_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Project" (
+               "_id", "name", "slug", "planName", "trialEndsAt", "paymentProviderPlanId",
+               "resellerId", "billingMarketplace", "isFeatureFlagMonitorGroupsEnabled",
+               "enableAi", "paymentProviderSubscriptionStatus",
+               "paymentProviderMeteredSubscriptionStatus", "isBlocked", "createdByUserId",
+               "version"
+           ) VALUES (
+               $1, 'Resold Project', 'resold-project-1', 'Growth', '2026-06-01T00:00:00Z',
+               'plan_growth', $2, 'aws-marketplace', true, true, 'active', 'active', false, $3, 1
+           )"#,
+    )
+    .bind(project_id)
+    .bind(reseller_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version")
+           VALUES ($1, $2, 'Owners', 'owners-1', 1)"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (
+               "_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "version"
+           ) VALUES ($1, $2, $3, $4, true, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+
+    let store = PgCoreStore::new(pool.clone());
+    assert!(store
+        .list_user_projects_wire("not-a-uuid", false)
+        .await?
+        .is_empty());
+    let listed = store.list_user_projects_wire(USER, false).await?;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    let proj = &listed[0];
+    assert_eq!(proj["name"], json!("Resold Project"));
+    assert_eq!(proj["paymentProviderPlanId"], json!("plan_growth"));
+    assert_eq!(proj["billingMarketplace"], json!("aws-marketplace"));
+    assert_eq!(proj["resellerId"]["value"], json!(reseller_id.to_string()));
+    assert_eq!(proj["reseller"]["_id"], json!(reseller_id.to_string()));
+    assert_eq!(proj["reseller"]["enableTelemetryFeatures"], json!(true));
+    assert_eq!(proj["reseller"]["name"], json!("Partner Cloud"));
+    assert_eq!(proj["reseller"]["description"], json!("Reseller desc"));
+    assert_eq!(
+        proj["reseller"]["changePlanLink"],
+        json!({ "_type": "URL", "value": "https://partner.example/plans" })
+    );
+
+    // has_finished_tool_import: invalid UUID, Failed, soft-deleted Completed -> false; active Completed -> true.
+    assert!(!store.has_finished_tool_import("not-a-uuid").await?);
+    assert!(!store.has_finished_tool_import(PROJECT).await?);
+    sqlx::query(
+        r#"INSERT INTO "ToolImportRun" ("_id", "projectId", "source", "status", "version")
+           VALUES ($1, $2, 'datadog', 'Failed', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ToolImportRun" ("_id", "projectId", "source", "status", "deletedAt", "version")
+           VALUES ($1, $2, 'datadog', 'Completed', now(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert!(!store.has_finished_tool_import(PROJECT).await?);
+
+    sqlx::query(
+        r#"INSERT INTO "ToolImportRun" ("_id", "projectId", "source", "status", "version")
+           VALUES ($1, $2, 'datadog', 'Completed', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    assert!(store.has_finished_tool_import(PROJECT).await?);
+    Ok(())
+}

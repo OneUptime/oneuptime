@@ -83,10 +83,7 @@ pub trait ProjectStore: Send + Sync {
         project_id: &str,
         payment_provider_invoice_id: &str,
         status: &str,
-    ) -> Result<(), DomainError> {
-        let _ = (project_id, payment_provider_invoice_id, status);
-        Ok(())
-    }
+    ) -> Result<(), DomainError>;
     /// Atomically updates a project's SMS/Call or AI balance and optionally resets owner warning flags.
     async fn set_project_balance_and_reset_flags(
         &self,
@@ -776,18 +773,6 @@ pub trait SettingsStore: Send + Sync {
         event_name: &str,
         payload: Value,
     ) -> Result<(), DomainError>;
-    /// Keeps a started GitHub connection under the hash of its state.
-    async fn save_github_connect_state(
-        &self,
-        state_hash: &str,
-        record: GitHubConnectStateRecord,
-    ) -> Result<(), DomainError>;
-    /// Takes the GitHub connection kept under `state_hash`: once, as Node's
-    /// state is spent once.
-    async fn take_github_connect_state(
-        &self,
-        state_hash: &str,
-    ) -> Result<Option<GitHubConnectStateRecord>, DomainError>;
     /// Persists `Project.gitHubAppInstallationId = installation_id`.
     async fn bind_project_github_installation(
         &self,
@@ -1742,6 +1727,16 @@ mod coverage_push_tests {
         ) -> Result<bool, DomainError> {
             self.0.is_active_project_member(project_id, user_id).await
         }
+        async fn update_billing_invoice_status(
+            &self,
+            project_id: &str,
+            payment_provider_invoice_id: &str,
+            status: &str,
+        ) -> Result<(), DomainError> {
+            self.0
+                .update_billing_invoice_status(project_id, payment_provider_invoice_id, status)
+                .await
+        }
         async fn get_project_welcome_checklist(
             &self,
             project_id: &str,
@@ -1931,19 +1926,6 @@ mod coverage_push_tests {
             payload: Value,
         ) -> Result<(), DomainError> {
             self.0.record_github_webhook(event_name, payload).await
-        }
-        async fn save_github_connect_state(
-            &self,
-            state_hash: &str,
-            record: GitHubConnectStateRecord,
-        ) -> Result<(), DomainError> {
-            self.0.save_github_connect_state(state_hash, record).await
-        }
-        async fn take_github_connect_state(
-            &self,
-            state_hash: &str,
-        ) -> Result<Option<GitHubConnectStateRecord>, DomainError> {
-            self.0.take_github_connect_state(state_hash).await
         }
     }
 
@@ -2430,16 +2412,6 @@ mod coverage_push_tests {
         let _ = bare.get_domain("d1").await?;
         let _ = bare.get_acme_challenge("tok").await?;
         bare.record_github_webhook("push", Value::Null).await?;
-        bare.save_github_connect_state(
-            "sh",
-            GitHubConnectStateRecord {
-                project_id: pid.into(),
-                user_id: uid.into(),
-                expires_at_ms: 1_900_000_000_000,
-            },
-        )
-        .await?;
-        let _ = bare.take_github_connect_state("sh").await?;
 
         bare.upsert_monitor(MonitorRecord {
             id: "m1".into(),

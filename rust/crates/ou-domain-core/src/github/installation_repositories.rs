@@ -292,10 +292,6 @@ mod tests {
 
     #[async_trait]
     impl GitHubClient for GitHub {
-        async fn list_installation_choices(&self, _: &str) -> Result<Vec<Value>, DomainError> {
-            Ok(Vec::new())
-        }
-
         async fn list_installation_repositories(
             &self,
             _: &str,

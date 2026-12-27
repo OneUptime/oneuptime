@@ -36,7 +36,6 @@ pub(in super::super) struct InMemoryData {
     pub(in super::super) domains: HashMap<String, DomainRecord>,
     pub(in super::super) acme_challenges: HashMap<String, AcmeChallengeRecord>,
     pub(in super::super) github_webhooks: Vec<(String, Value)>,
-    pub(in super::super) github_connect_states: HashMap<String, GitHubConnectStateRecord>,
     pub(in super::super) github_code_repositories: Vec<GitHubCodeRepositoryRecord>,
     /// Registration tokens written by `save_registration_token` (`token -> (user_id, email, expires_at_ms)`).
     pub(in super::super) registration_tokens: HashMap<String, (String, String, i64)>,

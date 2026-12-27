@@ -54,7 +54,6 @@ mod discovery_scan_run_pg;
 mod emails_of_hooks_pg;
 mod file_access_pg;
 mod file_uploads;
-mod github_connect_state_valkey;
 mod github_pg_valkey;
 mod github_repositories_pg;
 mod global_probes_pg;

@@ -51,10 +51,6 @@ pub const CLOUD_READ_NOT_SERVED_MESSAGE: &str =
 pub const AI_ACCESS_TEST_NOT_SERVED_MESSAGE: &str =
     "Testing a resource's AI access is not served by this OneUptime server yet.";
 
-/// What listing the GitHub app's installations answers.
-pub const GITHUB_INSTALLATIONS_NOT_SERVED_MESSAGE: &str =
-    "Listing GitHub installations is not served by this OneUptime server yet.";
-
 /// The outside services a server has no port of yet: each refuses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NotServed;
@@ -148,8 +144,4 @@ impl CloudConnectionClient for NotServed {
 }
 
 #[async_trait]
-impl GitHubClient for NotServed {
-    async fn list_installation_choices(&self, _user_id: &str) -> Result<Vec<Value>, DomainError> {
-        refused(GITHUB_INSTALLATIONS_NOT_SERVED_MESSAGE)
-    }
-}
+impl GitHubClient for NotServed {}

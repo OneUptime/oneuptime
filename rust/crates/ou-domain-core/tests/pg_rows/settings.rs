@@ -8,8 +8,7 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::InteractionProps;
 use ou_domain_core::pg_store::{PgCoreStore, STORE_UNAVAILABLE_MESSAGE};
 use ou_domain_core::{
-    CustomFieldCopier, CustomFieldOptionCount, DomainError, DomainRecord, GitHubConnectStateRecord,
-    SettingsStore,
+    CustomFieldCopier, CustomFieldOptionCount, DomainError, DomainRecord, SettingsStore,
 };
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
@@ -111,7 +110,6 @@ async fn settings_rows_are_the_rows_both_releases_read_and_write() -> TestResult
     clear(&pool).await?;
     projects(&pool).await?;
     an_uninstalled_github_app_is_cleared_where_node_clears_it(&pool).await?;
-    a_started_github_connection_is_spent_once(&pool).await?;
     a_database_that_cannot_be_reached_is_said_so(&pool).await
 }
 
@@ -720,45 +718,6 @@ async fn an_uninstalled_github_app_is_cleared_where_node_clears_it(pool: &PgPool
             (Some("4242".to_string()), 1),
         ]
     );
-    Ok(())
-}
-
-/// A connection someone started is finished once; when the server holds as
-/// many as it keeps, the one that runs out soonest gives way.
-async fn a_started_github_connection_is_spent_once(pool: &PgPool) -> TestResult {
-    let store = store(pool);
-    let started = |expires_at_ms: i64| GitHubConnectStateRecord {
-        project_id: PROJECT.to_string(),
-        user_id: USER.to_string(),
-        expires_at_ms,
-    };
-    store
-        .save_github_connect_state("hash-0", started(1_000))
-        .await?;
-    assert_eq!(
-        store.take_github_connect_state("hash-0").await?,
-        Some(started(1_000))
-    );
-    assert_eq!(store.take_github_connect_state("hash-0").await?, None);
-    for n in 0..10_000 {
-        store
-            .save_github_connect_state(&format!("hash-{n}"), started(10_000 + n))
-            .await?;
-    }
-    // Started again: nothing gives way.
-    store
-        .save_github_connect_state("hash-9999", started(30_000))
-        .await?;
-    assert!(store.take_github_connect_state("hash-0").await?.is_some());
-    store
-        .save_github_connect_state("hash-0", started(10_000))
-        .await?;
-    store
-        .save_github_connect_state("hash-new", started(40_000))
-        .await?;
-    assert_eq!(store.take_github_connect_state("hash-0").await?, None);
-    assert!(store.take_github_connect_state("hash-1").await?.is_some());
-    assert!(store.take_github_connect_state("hash-new").await?.is_some());
     Ok(())
 }
 

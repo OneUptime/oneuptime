@@ -211,29 +211,6 @@ impl ProjectHooks {
     }
 }
 
-/// Static [`ServerMeteredPlan`] carrying a product's metered price for initial
-/// project subscription creation (`ProjectService.onCreateSuccess`): a new
-/// project has no usage yet, so `report_quantity_to_billing_provider` is a no-op.
-#[derive(Debug, Clone)]
-pub(super) struct InitialMeteredPlan {
-    pub(super) price: MeteredPlanPrice,
-}
-
-#[async_trait]
-impl ServerMeteredPlan for InitialMeteredPlan {
-    fn price(&self) -> MeteredPlanPrice {
-        self.price.clone()
-    }
-
-    async fn report_quantity_to_billing_provider(
-        &self,
-        _project_id: &str,
-        _options: MeteredPlanReportOptions<'_>,
-    ) -> Result<(), BillingError> {
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct DeletedProjectBillingSnapshot {
     pub(super) id: String,
@@ -1291,7 +1268,7 @@ impl ProjectHooks {
         let metered_plans: Vec<Arc<dyn ServerMeteredPlan>> = ProductType::ALL
             .into_iter()
             .map(|pt| {
-                Arc::new(InitialMeteredPlan {
+                Arc::new(crate::billing_projects::StaticMeteredPlan {
                     price: billing_service.metered_plan(pt),
                 }) as Arc<dyn ServerMeteredPlan>
             })

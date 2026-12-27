@@ -7,7 +7,6 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use ou_code_host::github::oauth::{GitHubOAuthClient, GitHubOAuthConfig, GitHubOAuthError};
-use serde_json::Value;
 
 /// Translates [`GitHubOAuthError`] from `ou-code-host` into [`DomainError`].
 fn github_oauth_error(error: GitHubOAuthError) -> DomainError {
@@ -58,10 +57,6 @@ impl LiveGitHubClient {
 
 #[async_trait]
 impl GitHubClient for LiveGitHubClient {
-    async fn list_installation_choices(&self, _user_id: &str) -> Result<Vec<Value>, DomainError> {
-        Ok(Vec::new())
-    }
-
     async fn list_installations_for_oauth_code(
         &self,
         oauth_code: &str,

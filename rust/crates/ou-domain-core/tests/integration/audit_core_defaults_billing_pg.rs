@@ -2246,10 +2246,6 @@ impl StubGitHubClient {
 
 #[async_trait]
 impl GitHubClient for StubGitHubClient {
-    async fn list_installation_choices(&self, _user_id: &str) -> Result<Vec<Value>, DomainError> {
-        Ok(Vec::new())
-    }
-
     async fn list_installations_for_oauth_code(
         &self,
         _oauth_code: &str,

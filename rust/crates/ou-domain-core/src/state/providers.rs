@@ -174,9 +174,6 @@ pub struct GitHubCodeRepositoryRecord {
 /// Pluggable GitHub App installation client.
 #[async_trait]
 pub trait GitHubClient: Send + Sync + std::fmt::Debug {
-    /// Lists GitHub installations available to `user_id` (legacy helper).
-    async fn list_installation_choices(&self, user_id: &str) -> Result<Vec<Value>, DomainError>;
-
     /// Exchanges `oauth_code` for a user OAuth token and lists installations the user administers.
     async fn list_installations_for_oauth_code(
         &self,
@@ -210,16 +207,6 @@ pub trait GitHubClient: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// A GitHub connection someone started (Node's `WorkspaceOAuthStateRecord`
-/// for the GitHub flows): the project and the person, which the callback
-/// reads back from here, never from the redirect, until it expires.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GitHubConnectStateRecord {
-    pub project_id: String,
-    pub user_id: String,
-    pub expires_at_ms: i64,
-}
-
 /// In-memory `GitHubClient` for tests.
 #[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
@@ -228,14 +215,6 @@ pub struct InMemoryGitHubClient;
 #[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl GitHubClient for InMemoryGitHubClient {
-    async fn list_installation_choices(&self, user_id: &str) -> Result<Vec<Value>, DomainError> {
-        Ok(vec![json!({
-            "installationId": "10042",
-            "accountLogin": "acme-org",
-            "requestedBy": user_id,
-        })])
-    }
-
     async fn list_installations_for_oauth_code(
         &self,
         oauth_code: &str,

@@ -942,3 +942,70 @@ pub(super) async fn check_in_open_source_deployment(
     }
     Ok(no_cache_json(json!({})))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore, ProjectRecord};
+    use http_body_util::BodyExt as _;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+
+    #[tokio::test]
+    async fn check_unique_name_in_memory_enforces_read_permission_and_returns_unclaimed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = Arc::new(InMemoryCoreStore::new());
+        let auth = Arc::new(InMemoryAuthResolver::new("unique-name-mem-secret"));
+        let pid = Uuid::new_v4().to_string();
+        let uid = Uuid::new_v4().to_string();
+        store.insert_project(ProjectRecord::new(&pid, "Acme"));
+        auth.add_project(ProjectAuthState {
+            project_id: pid.clone(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        auth.set_user_global_permissions(
+            &uid,
+            UserGlobalAccessPermission {
+                project_ids: vec![pid.clone()],
+                global_permissions: vec!["CurrentUser".into(), "User".into()],
+            },
+        );
+        auth.set_user_tenant_permissions(
+            &uid,
+            &pid,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let token = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: uid,
+            session_id: Some("sess".into()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            auth as Arc<dyn AuthResolver>,
+            store as Arc<dyn CoreStore>,
+        ));
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {token}").parse()?);
+        headers.insert("tenantid", pid.parse()?);
+        let qp = HashMap::from([
+            ("tableName".to_string(), "Team".to_string()),
+            ("name".to_string(), "Platform".to_string()),
+        ]);
+        let resp = check_unique_name(State(state), headers, Query(qp)).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&resp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(body["isRequired"], json!(true));
+        assert_eq!(body["takenBy"], Value::Null);
+        assert_eq!(body["isTakenByUnreadable"], json!(false));
+        Ok(())
+    }
+}

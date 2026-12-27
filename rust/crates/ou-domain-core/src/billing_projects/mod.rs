@@ -70,13 +70,15 @@ pub trait ProjectBillingHooks: Send + Sync {
     );
 }
 
+/// Static [`ServerMeteredPlan`] carrying a product's metered price when no
+/// usage needs to be reported (initial subscription creation and plan changes).
 #[derive(Debug, Clone)]
-struct PlanChangeMeteredPlan {
-    price: MeteredPlanPrice,
+pub(crate) struct StaticMeteredPlan {
+    pub(crate) price: MeteredPlanPrice,
 }
 
 #[async_trait]
-impl ServerMeteredPlan for PlanChangeMeteredPlan {
+impl ServerMeteredPlan for StaticMeteredPlan {
     fn price(&self) -> MeteredPlanPrice {
         self.price.clone()
     }

@@ -417,7 +417,7 @@ async fn perform_change_plan(
     let metered_plans: Vec<Arc<dyn ServerMeteredPlan>> = ProductType::ALL
         .into_iter()
         .map(|pt| {
-            Arc::new(PlanChangeMeteredPlan {
+            Arc::new(StaticMeteredPlan {
                 price: billing_svc.metered_plan(pt),
             }) as Arc<dyn ServerMeteredPlan>
         })
