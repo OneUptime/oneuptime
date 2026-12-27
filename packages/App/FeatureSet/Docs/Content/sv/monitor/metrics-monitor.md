@@ -53,7 +53,7 @@ I **Vad som händer** väljer du **Skapa ett larm**, **Deklarera en incident** e
 
 ### Skapa monitorn
 
-Klicka på **Skapa monitor**. Monitorn öppnas på sin sida **Översikt**, och dess första utvärdering körs inom en minut. Kortet högst upp på sidan visar det monitorn kontrollerar, så som den läser det, under de senaste tre timmarna: varje kriteriums värde är en linje över frågan eller formeln som det jämför, sidan som larmar är skuggad, och monitorns statusändringar och de incidenter och larm den öppnar är markerade på tidslinjen, så att du ser hur nära måttet är att larma. Välj ett annat tidsintervall, dra över ett diagram för att zooma in, eller ändra och lägg till mått direkt där; ett värde på en summa eller ett antal ritas på intervall vars punkter är en minut långa, så som monitorn räknar dem.
+Klicka på **Skapa monitor**. Monitorn öppnas på sin sida **Översikt**, och dess första utvärdering körs inom en minut. Kortet högst upp på sidan visar det monitorn kontrollerar, så som den läser det, under de senaste tre timmarna: varje kriteriums värde är en linje över frågan eller formeln som det jämför, sidan som larmar är skuggad, och monitorns statusändringar och de incidenter och larm den öppnar är markerade på tidslinjen, så att du ser hur nära mätvärdet är att larma. Välj ett annat tidsintervall, dra över ett diagram för att zooma in, eller ändra och lägg till mätvärden direkt där; ett värde på en summa eller ett antal ritas på intervall vars punkter är en minut långa, så som monitorn räknar dem.
 :::
 
 ## Vad den frågar efter

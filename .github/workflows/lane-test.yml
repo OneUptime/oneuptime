@@ -1,0 +1,65 @@
+name: Lane test
+on:
+  push:
+    branches: ["lane-test/**"]
+permissions:
+  contents: read
+concurrency:
+  group: lane-test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  app:
+    name: docs suites ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rm -rf ee
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      - uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/Common
+      - uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/App
+      - run: cd packages/App && npm run test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }} Tests/FeatureSet/Docs Tests/Dashboard/OneWord Tests/Dashboard/.*Locales Tests/AdminDashboard
+  common:
+    name: common scripts suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rm -rf ee
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      - uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/Common
+      - run: cd packages/Common && npx jest Tests/Scripts Tests/Dependencies
+  ops:
+    name: ops suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      - uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+      - uses: ./.github/actions/npm-install
+      - run: cd Tests/Ops && npx jest --config ./jest.config.json --runInBand ChatGPTPluginPackage CodingAgentPlugin ImageVulnerabilities CompileWorkflow RunUiSuites DashboardOfflineUi LintByProject
