@@ -273,9 +273,10 @@ function makeWorld() {
     },
 
     // What the release run's first job says of a release.
-    check(previous, commit) {
+    check(version, previous, commit) {
       const result = command("bash", [
         path.join(SCRIPTS, "CheckReleaseHistory.sh"),
+        version,
         previous,
         commit,
         `file://${origin}`,
@@ -683,7 +684,7 @@ describe.each([["merge commit"], ["squash"]])(
         // A server that skips a release.
         ["1.1.0", "1.2.0"],
       ]) {
-        const checked = world.check(previous, commits[version]);
+        const checked = world.check(version, previous, commits[version]);
 
         expect(checked).toEqual({
           status: 0,
@@ -694,6 +695,30 @@ describe.each([["merge commit"], ["squash"]])(
           ),
         });
       }
+    });
+
+    test("of a new minor release it also lists the hotfixes since the one before, which main has to have (step 1)", () => {
+      const said = (version, previous) => {
+        return world.check(version, previous, commits[version]).output;
+      };
+      const listed = said("1.2.0", "1.1.1");
+
+      expect(listed).toContain(
+        "main has to have what the hotfixes from 1.1.0 to 1.1.1 fixed, or 1.2.0 takes it from the servers again (RELEASING.md, step 1).",
+      );
+      // A squashed hotfix is one commit of the pull request; a version's bump is no fix.
+      expect(
+        Array.from(listed.matchAll(/^ {2}[0-9a-f]{7,} (.+)$/gm), (match) => {
+          return match[1];
+        }),
+      ).toEqual([
+        hotfixMerge === "squash"
+          ? "Release 1.1.1 (#15)"
+          : "fix(alerts): page once",
+      ]);
+      // None came before the hotfix itself, nor before the release it followed.
+      expect(said("1.1.1", "1.1.0")).not.toContain("hotfixes");
+      expect(said("1.1.0", "1.0.0")).not.toContain("hotfixes");
     });
   },
 );
@@ -759,7 +784,7 @@ describe.each([["merge commit"], ["squash"]])(
     });
 
     test("a server on the release before it fetches both, and nothing older", () => {
-      expect(world.check("1.0.0", commits["1.1.0"])).toEqual({
+      expect(world.check("1.1.0", "1.0.0", commits["1.1.0"])).toEqual({
         status: 0,
         output: expect.stringMatching(
           /^A server on 1\.0\.0 fetches [2-6] commits/,
@@ -768,6 +793,79 @@ describe.each([["merge commit"], ["squash"]])(
     });
   },
 );
+
+/*
+ * 1.1.1's hotfix reached main as a change of its own, in other words, and
+ * step 7 did not record it: what 18.7.1 to 18.7.6 were to 18.8.0.
+ */
+test("a release cut from main after such a hotfix: step 1's commands list it and record it, and main's files stay", async () => {
+  const releasing = fs.readFileSync(
+    path.join(REPO_ROOT, "RELEASING.md"),
+    "utf8",
+  );
+  const [, list, record] = Array.from(
+    releasing
+      .slice(releasing.indexOf("### 1. "), releasing.indexOf("### 2. "))
+      .matchAll(/```bash\n([\s\S]*?)```/g),
+    (block) => {
+      return block[1].replaceAll("14.0.100", "1.1.0");
+    },
+  );
+  const world = makeWorld();
+  const { git } = world;
+  const onBranch = (commands) => {
+    const result = world.command("bash", ["-e", "-c", commands]);
+
+    expect({ status: result.status, stderr: result.stderr }).toMatchObject({
+      status: 0,
+    });
+
+    return result.stdout;
+  };
+
+  world.begin(3);
+  world.change(11, "feat(alerts): page by phone", {
+    "alerts.txt": "by phone\n",
+  });
+  world.cut("1.1.0", "main");
+  world.release(12, "1.1.0", "squash");
+  world.mergeIntoMain("1.1.0");
+  world.cut("1.1.1", "release");
+  world.fix("1.1.1", "fix(alerts): page once", {
+    "alerts.txt": "by phone, once\n",
+  });
+  world.release(13, "1.1.1", "merge commit");
+  world.change(14, "fix(alerts): page a person one time", {
+    "alerts.txt": "by phone, one time\n",
+  });
+  world.cut("1.2.0", "main");
+  git("fetch", "--quiet", "--tags", "origin");
+
+  // The pull request into release has conflicts as it is.
+  expect(() => {
+    return world.release(15, "1.2.0", "squash");
+  }).toThrow("CONFLICT (content): Merge conflict in alerts.txt");
+
+  git("checkout", "--quiet", "-B", "release-1.2.0", "origin/release-1.2.0");
+  expect(onBranch(list)).toContain("fix(alerts): page once");
+  onBranch(record);
+  git("push", "--quiet", "origin", "release-1.2.0");
+
+  const commit = world.release(15, "1.2.0", "squash");
+
+  expect(git("show", `${commit}:alerts.txt`)).toBe("by phone, one time");
+  expect(world.check("1.2.0", "1.1.1", commit).status).toBe(0);
+  expect(await notesOf(gitHubOf(world), "1.2.0", commit)).toEqual([
+    "Page a person one time (#14)",
+  ]);
+  world.mergeIntoMain("1.2.0");
+  git("fetch", "--quiet", "origin");
+  git("merge-base", "--is-ancestor", commit, "origin/main");
+  expect(git("show", "origin/main:alerts.txt")).toBe("by phone, one time");
+  // Asked again, there is nothing to record.
+  git("checkout", "--quiet", "--detach", "origin/main");
+  expect(onBranch(record)).toContain("Already up to date");
+});
 
 describe("a release merged with a merge commit", () => {
   test("is refused by the release run's first job when its branch was cut from main, which says what to do", () => {
@@ -780,7 +878,7 @@ describe("a release merged with a merge commit", () => {
     world.cut("1.1.0", "main");
 
     const commit = world.release(12, "1.1.0", "merge commit");
-    const checked = world.check("1.0.0", commit);
+    const checked = world.check("1.1.0", "1.0.0", commit);
 
     expect(checked.status).toBe(1);
     expect(checked.output).toContain(
@@ -926,10 +1024,10 @@ describe("the release run's first job", () => {
 });
 
 describe("CheckReleaseHistory.sh", () => {
-  test("needs the release before it and the commit", () => {
+  test("needs the version, the release before it and the commit", () => {
     const world = makeWorld();
 
-    for (const args of [[], ["1.0.0"]]) {
+    for (const args of [[], ["1.1.0"], ["1.1.0", "1.0.0"]]) {
       const result = world.command("bash", [
         path.join(SCRIPTS, "CheckReleaseHistory.sh"),
         ...args,
@@ -948,6 +1046,7 @@ describe("CheckReleaseHistory.sh", () => {
 
     const result = world.command("bash", [
       path.join(SCRIPTS, "CheckReleaseHistory.sh"),
+      "1.1.0",
       "1.0.0",
       "HEAD",
     ]);
