@@ -7,12 +7,20 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import CloudRequiredTag from "../../../Models/DatabaseModels/CloudRequiredTag";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import {
+  CLOUD_REQUIRED_TAG_TOO_MANY_VALUES_ERROR,
   CloudTagProblem,
   CloudTagSuggestionSource,
 } from "../../../Types/Cloud/CloudRequiredTags";
@@ -25,6 +33,7 @@ import ObjectID from "../../../Types/ObjectID";
 import { createTranslator, Translator } from "../../../Types/Translator";
 import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate from "../../../UI/Utils/PermissionGate";
 import { MORE_SETTINGS_SECTION_TITLE } from "../../../UI/Components/FoldedSection/FoldedSectionTitles";
 import { getJestSpyOn } from "../../Spy";
 import { CloudStatTile } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudStatStrip";
@@ -436,6 +445,70 @@ describe("the page, drawn", () => {
     expect(screen.getByTestId("cloud-tags-no-rules")).toBeInTheDocument();
     expect(screen.queryByTestId("cloud-tags-strip")).not.toBeInTheDocument();
     expect(screen.queryByTestId("cloud-untagged")).not.toBeInTheDocument();
+  });
+
+  test("requiring a tag: more values than it can have are said in the form, and what is typed is saved whole", async () => {
+    answer = coverage();
+    getJestSpyOn(PermissionGate, "check").mockReturnValue({
+      isAllowed: true,
+    } as never);
+
+    await draw();
+
+    const submit: (count: number) => Promise<void> = async (
+      count: number,
+    ): Promise<void> => {
+      const values: Array<string> = Array.from(
+        { length: count },
+        (_value: unknown, index: number): string => {
+          return `cc-${index}`;
+        },
+      );
+
+      await act(async () => {
+        fireEvent.change(screen.getByTestId("cloud-required-tag-values"), {
+          target: { value: values.join(", ") },
+        });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+      });
+    };
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("cloud-require-a-tag"));
+    });
+    await act(async () => {
+      fireEvent.change(screen.getByTestId("cloud-required-tag-key"), {
+        target: { value: "cost-center" },
+      });
+    });
+
+    // The page saves its own settings too, once it is first opened.
+    const saved: () => Array<CloudRequiredTag> =
+      (): Array<CloudRequiredTag> => {
+        return jest
+          .mocked(ModelAPI.create)
+          .mock.calls.map((call: Array<unknown>): unknown => {
+            return (call[0] as { model: unknown }).model;
+          })
+          .filter((model: unknown): model is CloudRequiredTag => {
+            return model instanceof CloudRequiredTag;
+          });
+      };
+
+    await submit(101);
+
+    expect(
+      screen.getAllByText(CLOUD_REQUIRED_TAG_TOO_MANY_VALUES_ERROR).length,
+    ).toBeGreaterThan(0);
+    expect(saved()).toHaveLength(0);
+
+    await submit(100);
+
+    expect(saved()).toHaveLength(1);
+    expect(saved()[0]?.tagKey).toBe("cost-center");
+    expect(saved()[0]?.allowedValues).toHaveLength(100);
   });
 
   test("every account's: the strip, what lacks a tag with its suggestion and command, each tag, the trend and each account", async () => {

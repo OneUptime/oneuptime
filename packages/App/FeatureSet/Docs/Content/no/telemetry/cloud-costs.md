@@ -337,7 +337,7 @@ Forbruk er bare så godt fordelt som taggene det har. Under **Sky → Forbruk �
 :::steps
 ### Krev en tagg
 
-Velg **Krev en tagg** og skriv inn **Taggnøkkel**. Under **Tillatte verdier** lister du verdiene den kan ha, skilt med komma, eller lar feltet stå tomt for å tillate alle verdier. Velg en **Konto** for å kreve taggen bare i den kontoen. En **Beskrivelse** under **Flere felt** forteller i e-postene hva taggen er til.
+Velg **Krev en tagg** og skriv inn **Taggnøkkel**. Under **Tillatte verdier** lister du opptil 100 verdier den kan ha, skilt med komma, eller lar feltet stå tomt for å tillate alle verdier. Velg en **Konto** for å kreve taggen bare i den kontoen. En **Beskrivelse** under **Flere felt** forteller i e-postene hva taggen er til.
 
 ### Les dekningen
 

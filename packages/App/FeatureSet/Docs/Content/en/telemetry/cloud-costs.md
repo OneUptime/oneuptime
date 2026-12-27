@@ -337,7 +337,7 @@ Spend is only as well allocated as the tags it carries. Under **Cloud → Spend 
 :::steps
 ### Require a tag
 
-Select **Require a Tag** and enter its **Tag Key**. Under **Allowed Values**, list the values it may take, separated by commas, or leave it empty to take any value. Pick an **Account** to require the tag in one account only. A **Description**, under **More fields**, says what the tag is for in the emails about it.
+Select **Require a Tag** and enter its **Tag Key**. Under **Allowed Values**, list up to 100 values it may take, separated by commas, or leave it empty to take any value. Pick an **Account** to require the tag in one account only. A **Description**, under **More fields**, says what the tag is for in the emails about it.
 
 ### Read the coverage
 

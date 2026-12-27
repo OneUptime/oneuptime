@@ -632,6 +632,46 @@ async fn a_required_tag_is_one_rule_a_key_and_scope() -> TestResult {
     Ok(())
 }
 
+/// Numbers are kept as their text. More values than a tag may have, and what is no text, are
+/// refused on a create and on an edit, which leaves the values it had.
+#[tokio::test]
+async fn a_required_tag_keeps_every_allowed_value_or_says_why_not() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = seeded(&pool).await?;
+    let tags = table("CloudRequiredTag")?;
+    let numbers = of_project(json!({"tagKey": "cost-center", "allowedValues": [4711, 4712]}));
+    let id = create(&service, tags, numbers).await?;
+    let kept = json!(["4711", "4712"]);
+    assert_eq!(
+        json_of(&pool, "CloudRequiredTag", "allowedValues", id).await?,
+        kept
+    );
+    let cost_centers: Vec<u32> = (4000..4140).collect();
+    for (values, error) in [
+        (
+            json!(cost_centers),
+            "A required tag can have at most 100 allowed values. A pattern such as prod-* stands for several.",
+        ),
+        (
+            json!(4711),
+            "Allowed values must be a list of text, such as [\"payments\", \"4711\"].",
+        ),
+    ] {
+        let another = of_project(json!({"tagKey": "team", "allowedValues": values}));
+        assert_eq!(create_refusal(&service, tags, another).await?, error);
+        let edit = json!({ "allowedValues": values });
+        assert_eq!(
+            update_refusal(&service, tags, by_id(id), edit).await?,
+            error
+        );
+        assert_eq!(
+            json_of(&pool, "CloudRequiredTag", "allowedValues", id).await?,
+            kept
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_line_item_adds_an_amount_to_one_account_or_group() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
