@@ -107,13 +107,18 @@ pub const TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES: &[&str] = &[
 const MIN_ROW_BYTES: u64 = 64;
 
 /// Values nested deeper than this count one byte each.
-const MAX_VALUE_DEPTH: i32 = 4;
+const MAX_VALUE_DEPTH: u8 = 4;
+
+/// The column whose keys ClickHouse stores a second time, as `attributeKeys`, in every table
+/// that has it. No row is sent with that one.
+const ATTRIBUTES: &str = "attributes";
 
 /// About how many bytes `row` is once stored (`estimateRowBytes`): each
 /// column's value - a text its UTF-8 bytes and one, a number eight, an array
-/// or a map eight and what it holds - and never fewer than 64.
+/// or a map eight and what it holds - and never fewer than 64. The keys of
+/// its attributes count twice, as they are stored.
 pub fn estimate_row_bytes<T: Serialize + ?Sized>(row: &T) -> u64 {
-    row.serialize(Sizer { depth: ROW_DEPTH })
+    row.serialize(Sizer(Part::Row))
         .unwrap_or_default()
         .max(MIN_ROW_BYTES)
 }
@@ -134,23 +139,32 @@ pub fn billable_row_bytes<T: Serialize + ?Sized>(
     estimate_row_bytes(row)
 }
 
-/// The row itself: its columns' names are the table's, so only their values
-/// count.
-const ROW_DEPTH: i32 = -1;
+/// What is measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The row itself: its columns' names are the table's, so only their values
+    /// count.
+    Row,
+    /// The name of a column, which is worth one if it is [`ATTRIBUTES`] and
+    /// nothing if not.
+    ColumnName,
+    /// The value of [`ATTRIBUTES`], and the array of its keys.
+    Attributes,
+    /// Any other value, this deep in its column.
+    Value(u8),
+}
 
 /// Adds up what a value is worth as it is serialized, building nothing.
 #[derive(Debug, Clone, Copy)]
-struct Sizer {
-    depth: i32,
-}
+struct Sizer(Part);
 
 impl Sizer {
+    fn is_too_deep(self) -> bool {
+        matches!(self.0, Part::Value(depth) if depth > MAX_VALUE_DEPTH)
+    }
+
     fn leaf(self, bytes: u64) -> Result<u64, SizeError> {
-        Ok(if self.depth > MAX_VALUE_DEPTH {
-            1
-        } else {
-            bytes
-        })
+        Ok(if self.is_too_deep() { 1 } else { bytes })
     }
 
     fn text(self, bytes: usize) -> Result<u64, SizeError> {
@@ -158,9 +172,15 @@ impl Sizer {
     }
 
     fn compound(self) -> Compound {
+        let (total, next) = match self.0 {
+            Part::Row | Part::ColumnName => (0, Part::Value(0)),
+            Part::Attributes => (8 + 8, Part::Value(1)),
+            Part::Value(depth) => (8, Part::Value(depth.saturating_add(1))),
+        };
         Compound {
             sizer: self,
-            total: if self.depth == ROW_DEPTH { 0 } else { 8 },
+            total,
+            next,
         }
     }
 }
@@ -170,33 +190,38 @@ impl Sizer {
 struct Compound {
     sizer: Sizer,
     total: u64,
+    /// What the next value added is.
+    next: Part,
 }
 
 impl Compound {
     fn add<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), SizeError> {
         // Past the deepest level counted, what it holds changes nothing.
-        if self.sizer.depth <= MAX_VALUE_DEPTH {
-            let child = Sizer {
-                depth: self.sizer.depth + 1,
-            };
-            self.total = self.total.saturating_add(value.serialize(child)?);
+        if !self.sizer.is_too_deep() {
+            let bytes = value.serialize(Sizer(self.next))?;
+            self.total = self.total.saturating_add(bytes);
         }
         Ok(())
     }
 
-    fn add_key(&mut self, bytes: u64) {
-        if self.sizer.depth != ROW_DEPTH {
-            self.total = self.total.saturating_add(bytes);
+    fn add_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), SizeError> {
+        if self.sizer.0 == Part::Row {
+            let is_attributes = key.serialize(Sizer(Part::ColumnName))? == 1;
+            self.next = if is_attributes {
+                Part::Attributes
+            } else {
+                Part::Value(0)
+            };
+            return Ok(());
         }
-    }
-
-    fn add_field<T: Serialize + ?Sized>(
-        &mut self,
-        key: &'static str,
-        value: &T,
-    ) -> Result<(), SizeError> {
-        self.add_key(u64::try_from(key.len()).unwrap_or(u64::MAX) + 1);
-        self.add(value)
+        let bytes = key.serialize(Sizer(Part::Value(0)))?;
+        let times = if self.sizer.0 == Part::Attributes {
+            2
+        } else {
+            1
+        };
+        self.total = self.total.saturating_add(bytes.saturating_mul(times));
+        Ok(())
     }
 
     fn done(self) -> Result<u64, SizeError> {
@@ -245,6 +270,9 @@ impl Serializer for Sizer {
     }
 
     fn serialize_str(self, value: &str) -> Result<u64, SizeError> {
+        if self.0 == Part::ColumnName {
+            return Ok(u64::from(value == ATTRIBUTES));
+        }
         self.text(value.len())
     }
 
@@ -293,7 +321,8 @@ impl Serializer for Sizer {
         value: &T,
     ) -> Result<u64, SizeError> {
         let mut compound = self.compound();
-        compound.add_field(variant, value)?;
+        compound.add_key(variant)?;
+        compound.add(value)?;
         compound.done()
     }
 
@@ -391,9 +420,7 @@ impl SerializeMap for Compound {
     type Error = SizeError;
 
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), SizeError> {
-        let bytes = key.serialize(Sizer { depth: 0 })?;
-        self.add_key(bytes);
-        Ok(())
+        self.add_key(key)
     }
 
     fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), SizeError> {
@@ -414,7 +441,8 @@ impl SerializeStruct for Compound {
         key: &'static str,
         value: &T,
     ) -> Result<(), SizeError> {
-        self.add_field(key, value)
+        self.add_key(key)?;
+        self.add(value)
     }
 
     fn end(self) -> Result<u64, SizeError> {
@@ -426,7 +454,7 @@ impl SerializeStruct for Compound {
 mod tests {
     use super::*;
     use serde::Serialize;
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::collections::BTreeMap;
 
     #[derive(Serialize)]
@@ -453,17 +481,87 @@ mod tests {
 
     #[test]
     fn a_row_is_its_columns_values() {
-        // 37 for the project; the map 8 + (9 + 1) + (5 + 1); the array 8 +
-        // 3 + 4; the body 12; the number 8; the boolean 1.
+        // 37 for the project; the map 8 + (9 + 1) + (5 + 1), and its key once
+        // more in an array of 8 + (9 + 1); the array 8 + 3 + 4; the body 12;
+        // the number 8; the boolean 1.
         assert_eq!(
             estimate_row_bytes(&row(Some("hello world"))),
-            37 + 24 + 15 + 12 + 8 + 1
+            37 + 24 + 18 + 15 + 12 + 8 + 1
         );
         // An absent body counts one, as null does; "é" is two bytes.
-        assert_eq!(estimate_row_bytes(&row(None)), 37 + 24 + 15 + 1 + 8 + 1);
+        assert_eq!(
+            estimate_row_bytes(&row(None)),
+            37 + 24 + 18 + 15 + 1 + 8 + 1
+        );
         assert_eq!(
             estimate_row_bytes(&row(Some("é"))),
-            37 + 24 + 15 + 3 + 8 + 1
+            37 + 24 + 18 + 15 + 3 + 8 + 1
+        );
+    }
+
+    /// What `row` counts with the keys of its attributes in an array beside them, as every
+    /// writer sent them before ClickHouse worked them out: neither under its own name, so that
+    /// nothing counts twice.
+    fn with_its_keys_sent(row: &impl Serialize) -> Result<u64, Box<dyn std::error::Error>> {
+        let mut sent = serde_json::to_value(row)?;
+        let columns = sent.as_object_mut().ok_or("a row")?;
+        let attributes = columns.remove(ATTRIBUTES).ok_or("no attributes")?;
+        let keys = attributes.as_object().ok_or("not a map")?;
+        columns.insert("keys".to_string(), keys.keys().cloned().collect());
+        columns.insert("map".to_string(), attributes);
+        Ok(estimate_row_bytes(&sent))
+    }
+
+    #[test]
+    fn a_row_counts_what_it_did_when_the_keys_of_its_attributes_were_sent(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        /// A row of which serde makes a map, as of every one with columns of its own beside some
+        /// that several tables share.
+        #[derive(Serialize)]
+        struct InTwoParts {
+            #[serde(flatten)]
+            columns: Row,
+            name: &'static str,
+        }
+
+        for attributes in [
+            BTreeMap::new(),
+            BTreeMap::from([("é".to_string(), String::new())]),
+            (0..40)
+                .map(|n| (format!("attribute.{n}"), "x".repeat(n)))
+                .collect(),
+        ] {
+            let typed = Row {
+                attributes,
+                ..row(Some("GET /health"))
+            };
+            let as_json = serde_json::to_value(&typed)?;
+            let counted = estimate_row_bytes(&typed);
+            assert_eq!(counted, with_its_keys_sent(&typed)?);
+            assert_eq!(counted, estimate_row_bytes(&as_json));
+            let in_two_parts = InTwoParts {
+                columns: typed,
+                name: "span",
+            };
+            assert_eq!(estimate_row_bytes(&in_two_parts), counted + 5);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_keys_of_the_rows_own_attributes_count_twice() {
+        let text = "x".repeat(64);
+        let of =
+            |column: &str, value: Value| estimate_row_bytes(&json!({ "a": text, column: value }));
+        // The labels of a profile's sample have no such array, nor have an event's attributes.
+        assert_eq!(of("labels", json!({ "thread": "1" })), 65 + 8 + 7 + 2);
+        assert_eq!(
+            of("events", json!([{ "attributes": { "thread": "1" } }])),
+            65 + 8 + 8 + 11 + 8 + 7 + 2
+        );
+        assert_eq!(
+            of("attributes", json!({ "thread": "1" })),
+            65 + 8 + 7 + 2 + 8 + 7
         );
     }
 
@@ -580,10 +678,9 @@ mod tests {
         assert!(estimate_row_bytes(&full) > MIN_ROW_BYTES);
 
         // Unsupported tuple/struct enum variants fail serialization and fall back to MIN_ROW_BYTES.
-        assert!(Kinds::Tuple(1, 2).serialize(Sizer { depth: 0 }).is_err());
-        assert!(Kinds::Struct { a: 1 }
-            .serialize(Sizer { depth: 0 })
-            .is_err());
+        let value = Sizer(Part::Value(0));
+        assert!(Kinds::Tuple(1, 2).serialize(value).is_err());
+        assert!(Kinds::Struct { a: 1 }.serialize(value).is_err());
         assert_eq!(estimate_row_bytes(&Kinds::Tuple(1, 2)), MIN_ROW_BYTES);
     }
 }

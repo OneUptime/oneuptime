@@ -393,7 +393,6 @@ fn log_row(log: &Value) -> serde_json::Result<LogItemV3> {
         "timeUnixNano": 1,
         "severityText": "Error",
         "severityNumber": log["severityNumber"].as_i64().unwrap_or_default(),
-        "attributeKeys": attributes.keys().collect::<Vec<_>>(),
         "attributes": attributes,
         "entityKeys": [],
         "serviceEntityKey": "",

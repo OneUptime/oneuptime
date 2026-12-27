@@ -486,16 +486,6 @@ async fn an_event_that_a_pipeline_names_on_a_devices_syslog_is_a_network_event()
             ),
         ]
     );
-    for row in &stored {
-        let keys: Vec<&str> = row["attributeKeys"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let attributes = row["attributes"].as_object().cloned().unwrap_or_default();
-        assert_eq!(keys, attributes.keys().collect::<Vec<_>>(), "{row}");
-    }
 
     // A server is no network device: its log is what the pipelines left.
     let server = stored

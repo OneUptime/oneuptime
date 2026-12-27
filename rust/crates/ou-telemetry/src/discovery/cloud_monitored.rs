@@ -1070,7 +1070,6 @@ mod tests {
             time_unix_nano: 0,
             start_time_unix_nano: None,
             attributes,
-            attribute_keys: Vec::new(),
             monitor_step_id: String::new(),
             entity_keys: Vec::new(),
             scalar_entity_keys: ScalarEntityKeys::default(),

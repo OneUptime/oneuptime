@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Utc;
+use ou_db_ch::ClickHouseBaseline;
 use ou_telemetry::exception::extract_exceptions_from_span;
 use ou_telemetry::otlp_codec::{
     compute_is_entry_span, decode_logs_json, decode_logs_protobuf, decode_metrics_json,
@@ -115,6 +116,56 @@ fn a_span_is_filed_under_the_recording_that_its_trace_state_names() {
         let filed: Vec<&str> = exceptions.iter().map(|e| e.session_id.as_str()).collect();
         assert_eq!(filed, [filed_under], "{case}");
     }
+}
+
+/// A row names every column of its table but one: ClickHouse works out the keys of its attributes
+/// (#12622).
+#[test]
+fn a_row_names_each_column_of_its_table_but_the_keys_of_its_attributes() -> TestResult {
+    let ctx = sample_ctx();
+    let log = log_record_to_row(&OtlpLogRecord::default(), None, None, &ctx);
+    let span = OtlpSpan {
+        events: vec![OtlpSpanEvent {
+            name: "exception".to_string(),
+            attributes: vec![KeyValue {
+                key: "exception.type".to_string(),
+                value: AnyValue::String("TimeoutError".to_string()),
+            }],
+            ..OtlpSpanEvent::default()
+        }],
+        ..OtlpSpan::default()
+    };
+    let span = span_to_row(&span, None, None, &ctx);
+    let exceptions = extract_exceptions_from_span(&span, None, "key", Utc::now(), 15);
+    let metrics = decode_metrics_json(
+        br#"{"resourceMetrics":[{"scopeMetrics":[{"metrics":[{"name":"load","gauge":{"dataPoints":[{"asDouble":1}]}}]}]}]}"#,
+    )?;
+    let gauge = &metrics.resource_metrics[0].scope_metrics[0].metrics[0];
+    let profile = OtlpProfile {
+        samples: vec![OtlpProfileSample::default()],
+        ..OtlpProfile::default()
+    };
+    let dictionary = ProfilesDictionary::default();
+    let (profile, samples, _) = profile_to_rows(&profile, &dictionary, None, None, &ctx);
+    for (table, row) in [
+        ("LogItemV3", serde_json::to_value(&log)?),
+        ("SpanItemV3", serde_json::to_value(&span)?),
+        ("ExceptionItemV3", serde_json::to_value(&exceptions[0])?),
+        (
+            "MetricItemV3",
+            serde_json::to_value(&metric_to_rows(gauge, None, None, &ctx)[0])?,
+        ),
+        ("ProfileItemV3", serde_json::to_value(&profile)?),
+        ("ProfileSampleItemV3", serde_json::to_value(&samples[0])?),
+    ] {
+        let stored = ClickHouseBaseline::embedded()?.find_object(table);
+        let columns = stored.ok_or(table)?.columns().iter().map(String::as_str);
+        let mut columns: BTreeSet<&str> = columns.collect();
+        columns.remove("attributeKeys");
+        let named = row.as_object().ok_or(table)?.keys().map(String::as_str);
+        assert_eq!(named.collect::<BTreeSet<_>>(), columns, "{table}");
+    }
+    Ok(())
 }
 
 /// Half of an emoji, which is what a text cut in the middle of one ends with, is JSON to
@@ -279,7 +330,6 @@ fn logs_protobuf_json_roundtrip_and_row_materialization() -> TestResult {
         "severityText",
         "severityNumber",
         "attributes",
-        "attributeKeys",
         "entityKeys",
         "serviceEntityKey",
         "hostEntityKey",

@@ -556,8 +556,6 @@ impl ClosedLoopTools<'_> {
             }
             event_time = now;
         }
-        let mut attribute_keys: Vec<&String> = attributes.keys().collect();
-        attribute_keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
 
         let id = Uuid::now_v7().to_string();
         let time = DateTime::<Utc>::from_timestamp_millis(event_time as i64)
@@ -574,7 +572,6 @@ impl ClosedLoopTools<'_> {
         data.insert("title".to_owned(), json!(parsed.title));
         data.insert("description".to_owned(), json!(parsed.description));
         data.insert("attributes".to_owned(), Value::Object(attributes.clone()));
-        data.insert("attributeKeys".to_owned(), json!(attribute_keys));
         let created = create_change_event(api, &caller, data).await?;
         let change_event_id = created
             .get("_id")

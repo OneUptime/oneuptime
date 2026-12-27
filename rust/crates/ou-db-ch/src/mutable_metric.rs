@@ -113,7 +113,6 @@ pub async fn insert_mutable_metric_points(
         }
         let version = next_mutable_metric_version();
         let time_ns = pt.time.timestamp_nanos_opt().unwrap_or(0).max(0) as u64;
-        let attr_keys: Vec<&String> = pt.attributes.keys().collect();
         let row = json!({
             "_id": format!("{}-{}-{}", primary_entity_id, pt.metric_point_id, version),
             "createdAt": created_at,
@@ -126,7 +125,6 @@ pub async fn insert_mutable_metric_points(
             "time": format_clickhouse_datetime64(pt.time),
             "timeUnixNano": time_ns,
             "attributes": pt.attributes,
-            "attributeKeys": attr_keys,
             "value": pt.value,
             "version": version,
             "isDeleted": false,
@@ -237,7 +235,6 @@ pub async fn replace_entity_mutable_metrics(
             "time": format_clickhouse_datetime64(now),
             "timeUnixNano": time_ns,
             "attributes": {},
-            "attributeKeys": [],
             "value": 0.0,
             "version": version,
             "isDeleted": true,
@@ -256,7 +253,6 @@ pub async fn replace_entity_mutable_metrics(
         }
         let version = next_mutable_metric_version();
         let time_ns = pt.time.timestamp_nanos_opt().unwrap_or(0).max(0) as u64;
-        let attr_keys: Vec<&String> = pt.attributes.keys().collect();
         let row = json!({
             "_id": format!("{}-{}-{}", primary_entity_id, pt.metric_point_id, version),
             "createdAt": created_at,
@@ -269,7 +265,6 @@ pub async fn replace_entity_mutable_metrics(
             "time": format_clickhouse_datetime64(pt.time),
             "timeUnixNano": time_ns,
             "attributes": pt.attributes,
-            "attributeKeys": attr_keys,
             "value": pt.value,
             "version": version,
             "isDeleted": false,
@@ -636,7 +631,6 @@ mod tests {
         let row = &rows[0];
         assert_eq!(row["metricPointId"], "severity-change:1");
         assert_eq!(row["attributes"], json!({ "incidentId": "inc-1" }));
-        assert_eq!(row["attributeKeys"], json!(["incidentId"]));
         assert_eq!(row["timeUnixNano"], json!(1_798_192_800_123_456_789_u64));
         assert_eq!(
             (&row["value"], &row["isDeleted"]),

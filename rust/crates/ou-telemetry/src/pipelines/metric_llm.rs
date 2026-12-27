@@ -208,22 +208,14 @@ impl MetricPipelineRuleService {
             .collect();
         project_rules.sort_by_key(|r| r.sort_order);
 
-        let mut dirty_keys = false;
         let mut room = RoomForRules::for_up_to(longest, bytes_of_attributes(&row.attributes));
         for rule in service_rules.into_iter().chain(project_rules) {
-            row = Self::apply_one(row, rule, &mut dirty_keys, &mut room, random_unit_fn)?;
+            row = Self::apply_one(row, rule, &mut room, random_unit_fn)?;
         }
         room.say(&row.project_id);
 
         if row.name != original_name && is_reserved_metric_name(&row.name) {
             return None;
-        }
-
-        if dirty_keys {
-            // In JavaScript's order: by UTF-16 code unit.
-            let mut keys: Vec<String> = row.attributes.keys().cloned().collect();
-            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-            row.attribute_keys = keys;
         }
         Some(row)
     }
@@ -231,7 +223,6 @@ impl MetricPipelineRuleService {
     fn apply_one(
         mut row: MetricItemV3,
         rule: &MetricPipelineRule,
-        dirty_keys: &mut bool,
         room: &mut RoomForRules,
         random_unit_fn: &mut dyn FnMut() -> f64,
     ) -> Option<MetricItemV3> {
@@ -273,7 +264,6 @@ impl MetricPipelineRuleService {
                     let held = held.filter(|held| held != to);
                     if let Some(value) = held.and_then(|held| row.attributes.remove(&held)) {
                         row.attributes.insert(to.to_string(), value);
-                        *dirty_keys = true;
                     }
                 }
                 Some(row)
@@ -282,14 +272,13 @@ impl MetricPipelineRuleService {
                 if let Some(key) = entered(rule.add_attribute_key.as_deref()) {
                     let value = rule.add_attribute_value.as_deref().unwrap_or_default();
                     room.write(&mut row.attributes, &[key], value, true);
-                    *dirty_keys = true;
                 }
                 Some(row)
             }
             MetricPipelineRuleType::RemoveAttribute => {
                 let named = entered(rule.add_attribute_key.as_deref());
                 for key in named.into_iter().flat_map(attribute_keys) {
-                    *dirty_keys |= row.attributes.remove(&key).is_some();
+                    row.attributes.remove(&key);
                 }
                 Some(row)
             }

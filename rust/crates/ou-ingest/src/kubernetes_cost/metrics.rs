@@ -113,7 +113,6 @@ fn line(
         "timeUnixNano": unix_nano,
         "startTimeUnixNano": unix_nano,
         "attributes": attributes,
-        "attributeKeys": attributes.keys().collect::<Vec<_>>(),
         // A refund can bring a window's cost down.
         "isMonotonic": is_cost.then_some(false),
         "count": null,

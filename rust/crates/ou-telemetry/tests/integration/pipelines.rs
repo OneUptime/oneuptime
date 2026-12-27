@@ -50,7 +50,6 @@ pub(crate) fn make_log(
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
-    let keys = map.keys().cloned().collect();
     LogItemV3 {
         id: "lg-1".to_string(),
         created_at: "2026-01-01 00:00:00".to_string(),
@@ -63,7 +62,6 @@ pub(crate) fn make_log(
         severity_number: sev_num,
         attributes: map,
         sent: SentAttributes::default(),
-        attribute_keys: keys,
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
         trace_id: Some("a".repeat(32)),
@@ -96,7 +94,6 @@ pub(crate) fn make_span(name: &str, kind: &str, attrs: &[(&str, &str)]) -> SpanI
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
-    let keys = map.keys().cloned().collect();
     SpanItemV3 {
         id: "sp-1".to_string(),
         created_at: "2026-01-01 00:00:00".to_string(),
@@ -115,7 +112,6 @@ pub(crate) fn make_span(name: &str, kind: &str, attrs: &[(&str, &str)]) -> SpanI
         trace_state: None,
         attributes: map,
         sent: SentAttributes::default(),
-        attribute_keys: keys,
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),
         events: Vec::new(),
@@ -150,12 +146,69 @@ pub(crate) fn make_span(name: &str, kind: &str, attrs: &[(&str, &str)]) -> SpanI
     }
 }
 
+/// A rule can ask which attributes a record has: `attributeKeys` is a column of the table it will
+/// be stored in, though no record is sent there with it (#12622).
+#[test]
+fn a_rule_reads_the_keys_of_a_records_attributes() {
+    let attributes = [("http.route", "/cart"), ("env", "prod")];
+    let logs = [&attributes[..], &[]].map(|attributes| make_log("", "INFO", 9, attributes));
+    let spans = [&attributes[..], &[]].map(|attributes| make_span("GET", "", attributes));
+    for (query, of_two, of_none) in [
+        ("attributeKeys = 'env,http.route'", true, false),
+        ("attributeKeys LIKE '%http.route%'", true, false),
+        ("attributeKeys LIKE '%user.id%'", false, false),
+        ("NOT attributeKeys LIKE '%env%'", false, true),
+        ("attributeKeys = ''", false, true),
+    ] {
+        let rule = || DropFilterRule {
+            id: "keys".to_string(),
+            name: "By its keys".to_string(),
+            filter_query: query.to_string(),
+            action: DropFilterAction::Drop,
+            sample_percentage: None,
+            sort_order: 1,
+        };
+        let of_logs = LogDropFilterService::compile(vec![rule()], false);
+        let dropped = |log| LogDropFilterService::should_drop_log(log, &of_logs, || 0.5);
+        assert_eq!(logs.each_ref().map(dropped), [of_two, of_none], "{query}");
+        let of_spans = TraceDropFilterService::compile(vec![rule()]);
+        let dropped = |span| TraceDropFilterService::should_drop_span(span, &of_spans, || 0.5);
+        assert_eq!(spans.each_ref().map(dropped), [of_two, of_none], "{query}");
+    }
+
+    // They are those it has by then, not those it came with.
+    let mut log = make_log("", "INFO", 9, &[("legacy.level", "crit")]);
+    let renames_and_asks = LogPipeline {
+        id: "keys".to_string(),
+        name: "By its keys".to_string(),
+        filter_query: "attributeKeys = 'legacy.level'".to_string(),
+        sort_order: 1,
+        processors: vec![
+            LogPipelineProcessor::AttributeRemapper {
+                source_key: "legacy.level".to_string(),
+                target_key: "level".to_string(),
+                preserve_source: false,
+                override_on_conflict: true,
+            },
+            LogPipelineProcessor::CategoryProcessor {
+                target_key: "category".to_string(),
+                categories: vec![CategoryRule {
+                    name: "leveled".to_string(),
+                    filter_query: "attributeKeys = 'level'".to_string(),
+                }],
+            },
+        ],
+    };
+    LogPipelineService::process_log(&mut log, &[renames_and_asks]);
+    let category = log.attributes.get("category").map(String::as_str);
+    assert_eq!(category, Some("leveled"));
+}
+
 fn make_metric(name: &str, service_id: &str, attrs: &[(&str, &str)]) -> MetricItemV3 {
     let map: BTreeMap<String, String> = attrs
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
-    let keys = map.keys().cloned().collect();
     MetricItemV3 {
         id: "m-1".to_string(),
         created_at: "2026-01-01 00:00:00".to_string(),
@@ -170,7 +223,6 @@ fn make_metric(name: &str, service_id: &str, attrs: &[(&str, &str)]) -> MetricIt
         time_unix_nano: 1,
         start_time_unix_nano: None,
         attributes: map,
-        attribute_keys: keys,
         monitor_step_id: String::new(),
         entity_keys: Vec::new(),
         scalar_entity_keys: ScalarEntityKeys::default(),

@@ -458,7 +458,7 @@ impl TestClickHouse {
                         time DateTime64(9),
                         timeUnixNano UInt64,
                         attributes Map(String, String),
-                        attributeKeys Array(String),
+                        attributeKeys Array(String) DEFAULT mapKeys(attributes),
                         monitorStepId String,
                         entityKeys Array(String),
                         serviceEntityKey String,
@@ -484,7 +484,7 @@ impl TestClickHouse {
                         name Nullable(String),
                         sessionId String,
                         attributes Map(String, String),
-                        attributeKeys Array(String),
+                        attributeKeys Array(String) DEFAULT mapKeys(attributes),
                         retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, startTime)",
                     "CREATE TABLE ExceptionItemV3 (
@@ -500,7 +500,7 @@ impl TestClickHouse {
                         sessionId String,
                         duplicateOf String,
                         attributes Map(String, String),
-                        attributeKeys Array(String),
+                        attributeKeys Array(String) DEFAULT mapKeys(attributes),
                         retentionDate DateTime
                     ) ENGINE = MergeTree() ORDER BY (projectId, time)",
                 ];

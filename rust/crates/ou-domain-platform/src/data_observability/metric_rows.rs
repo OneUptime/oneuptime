@@ -71,12 +71,11 @@ pub fn unix_nano_text(at: DateTime<Utc>) -> String {
     (i128::from(at.timestamp_millis()) * 1_000_000).to_string()
 }
 
-/// The row of `value`, with the keys and values Node's checks write: a gauge,
-/// no counter semantics, no histogram, its attribute keys in order, and
-/// `retentionDate` the moment plus the retention.
+/// The row of `value`, with the values Node's checks write: a gauge, no
+/// counter semantics, no histogram, and `retentionDate` the moment plus the
+/// retention.
 pub fn build_metric_row(value: &MetricValue<'_>) -> Value {
     let time = clickhouse_date_time(value.at);
-    let attribute_keys: Vec<&String> = value.attributes.keys().collect();
     let attributes: Map<String, Value> = value
         .attributes
         .iter()
@@ -96,7 +95,6 @@ pub fn build_metric_row(value: &MetricValue<'_>) -> Value {
         "timeUnixNano": unix_nano_text(value.at),
         "startTimeUnixNano": null,
         "attributes": attributes,
-        "attributeKeys": attribute_keys,
         "isMonotonic": null,
         "count": null,
         "sum": null,

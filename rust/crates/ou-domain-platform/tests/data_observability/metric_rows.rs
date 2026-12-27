@@ -66,7 +66,6 @@ fn a_row_is_a_gauge_of_its_record_kept_for_the_retention() {
                 "oneuptime.data.product.id": PRODUCT,
                 "oneuptime.data.product.name": "Revenue dashboard",
             },
-            "attributeKeys": ["oneuptime.data.product.id", "oneuptime.data.product.name"],
             "isMonotonic": null,
             "count": null,
             "sum": null,

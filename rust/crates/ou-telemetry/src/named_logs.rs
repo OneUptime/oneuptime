@@ -82,7 +82,6 @@ impl NamedService {
             .insert("oneuptime.service.id".to_string(), self.service_id.clone());
         log.attributes
             .insert(SERVICE_NAME_STAMP.to_string(), self.service_name.clone());
-        log.attribute_keys = log.attributes.keys().cloned().collect();
     }
 }
 
@@ -353,7 +352,6 @@ impl NamedLogProcessing {
             log.severity_number,
         );
         log.retention_date = named_log_retention_date(now, days);
-        log.attribute_keys = log.attributes.keys().cloned().collect();
         Some(log)
     }
 
@@ -480,7 +478,6 @@ pub(crate) fn complete_network_event(log: &mut LogItemV3, device: Option<&str>) 
             log.attributes.insert(key, text);
         }
     }
-    log.attribute_keys = log.attributes.keys().cloned().collect();
 }
 
 /// The date a log stored `now` is kept until, `days` from now.

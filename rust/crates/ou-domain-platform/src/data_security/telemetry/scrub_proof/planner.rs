@@ -155,7 +155,6 @@ pub async fn prove_metric_scrub_rule(
                 start_time: None,
                 time_unix_nano: 0,
                 start_time_unix_nano: None,
-                attribute_keys: attributes.keys().cloned().collect(),
                 attributes,
                 monitor_step_id: String::new(),
                 entity_keys: Vec::new(),
