@@ -1202,3 +1202,123 @@ async fn sla_notes_say_the_time_left_and_then_how_long_a_deadline_is_missed() ->
     }
     Ok(())
 }
+
+/// How many internal and public notes the incident got since this was asked before.
+async fn new_notes(pool: &PgPool, incident: Uuid) -> TestResult<(i64, i64)> {
+    Ok(sqlx::query_as(
+        r#"WITH internal AS (
+               DELETE FROM "IncidentInternalNote" WHERE "incidentId" = $1 RETURNING "_id"
+           ), public AS (
+               DELETE FROM "IncidentPublicNote" WHERE "incidentId" = $1 RETURNING "_id"
+           )
+           SELECT (SELECT COUNT(*) FROM internal), (SELECT COUNT(*) FROM public)"#,
+    )
+    .bind(incident)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// A kind of note is due once its interval has passed since the last one of its kind, or since the
+/// SLA started when there was none yet.
+#[tokio::test]
+async fn an_sla_note_is_due_once_the_interval_of_its_kind_has_passed() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let Seed { rule, incident, .. } = seed(pool, json!({})).await?;
+    let deps = deps(pool, &Arc::new(Mailbox::default()))?;
+    // The intervals of the two kinds, how many minutes ago the SLA started and the last note of
+    // each kind was posted, and how many of each are posted now.
+    let both = (Some(30), Some(60));
+    for (intervals, started, last, posted) in [
+        (both, 29, (None, None), (0, 0)),
+        (both, 30, (None, None), (1, 0)),
+        (both, 60, (None, None), (1, 1)),
+        (both, 130, (Some(29), Some(60)), (0, 1)),
+        (both, 130, (Some(30), Some(59)), (1, 0)),
+        // An interval of 0 is none.
+        ((Some(0), None), 999, (None, None), (0, 0)),
+        ((None, Some(60)), 999, (None, None), (0, 1)),
+    ] {
+        sqlx::query(
+            r#"UPDATE "IncidentSlaRule"
+               SET "internalNoteReminderIntervalInMinutes" = $2,
+                   "publicNoteReminderIntervalInMinutes" = $3
+               WHERE "_id" = $1"#,
+        )
+        .bind(rule)
+        .bind(intervals.0)
+        .bind(intervals.1)
+        .execute(pool)
+        .await?;
+        let ago = |minutes: i64| Utc::now() - ChronoDuration::minutes(minutes);
+        sqlx::query(
+            r#"UPDATE "IncidentSla"
+               SET "slaStartedAt" = $2, "lastInternalNoteReminderSentAt" = $3,
+                   "lastPublicNoteReminderSentAt" = $4
+               WHERE "incidentId" = $1"#,
+        )
+        .bind(incident)
+        .bind(ago(started))
+        .bind(last.0.map(ago))
+        .bind(last.1.map(ago))
+        .execute(pool)
+        .await?;
+        run(&deps, NOTE_REMINDERS).await?;
+        let notes = new_notes(pool, incident).await?;
+        assert_eq!(notes, posted, "{intervals:?} {started} {last:?}");
+    }
+    Ok(())
+}
+
+/// An SLA that is resolved, or that is no more, is reminded of and told of no more, whatever is due
+/// by it. One whose rule is deleted has no more reminders.
+#[tokio::test]
+async fn an_sla_that_is_over_is_reminded_of_and_told_of_no_more() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let Seed { incident, .. } = seed(pool, json!({})).await?;
+    let deps = deps(pool, &Arc::new(Mailbox::default()))?;
+    exec(
+        pool,
+        r#"UPDATE "IncidentSlaRule" SET "internalNoteReminderIntervalInMinutes" = 30"#,
+        &[],
+    )
+    .await?;
+    exec(
+        pool,
+        r#"UPDATE "IncidentSla" SET "slaStartedAt" = NOW() - INTERVAL '1 hour'"#,
+        &[],
+    )
+    .await?;
+    miss(pool, incident, "resolutionDeadline").await?;
+
+    let set = |table: &str, column: &str, value: &str| {
+        format!(r#"UPDATE "{table}" SET "{column}" = {value}"#)
+    };
+    for (table, column) in [
+        ("IncidentSlaRule", "deletedAt"),
+        ("IncidentSla", "deletedAt"),
+        ("IncidentSla", "resolvedAt"),
+    ] {
+        exec(pool, &set(table, column, "NOW()"), &[]).await?;
+        run(&deps, NOTE_REMINDERS).await?;
+        assert_eq!(new_notes(pool, incident).await?, (0, 0), "{table} {column}");
+        if table == "IncidentSla" {
+            run(&deps, JOB).await?;
+        }
+        exec(pool, &set(table, column, "NULL"), &[]).await?;
+        let (status, _) = sla(pool, incident).await?;
+        assert_eq!(status, "On Track", "{table} {column}");
+    }
+
+    // While it is open, both are due.
+    run(&deps, NOTE_REMINDERS).await?;
+    assert_eq!(new_notes(pool, incident).await?, (1, 0));
+    run(&deps, JOB).await?;
+    assert_eq!(sla(pool, incident).await?.0, "Resolution Breached");
+    Ok(())
+}

@@ -480,9 +480,6 @@ pub async fn check_sla_breaches(
                     responded_at,
                     resolved_at,
                     status: parse_sla_status(&status_raw),
-                    last_internal_note_reminder_sent_at: None,
-                    last_public_note_reminder_sent_at: None,
-                    deleted_at: None,
                 };
 
                 let Some(check) =

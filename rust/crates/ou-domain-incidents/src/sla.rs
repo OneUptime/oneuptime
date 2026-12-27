@@ -2,9 +2,7 @@
 //! and internal/public note reminder interval engine (`IncidentSlaStartUtil`, `IncidentSlaDue`,
 //! `IncidentSlaService`).
 
-use crate::state::{
-    is_acknowledged_among, is_resolved_among, IncidentRecord, StateDefinition, StateTimelineRow,
-};
+use crate::state::{is_acknowledged_among, is_resolved_among, StateDefinition, StateTimelineRow};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -43,48 +41,6 @@ pub enum IncidentSlaBreachType {
     Resolution,
 }
 
-/// Which kind of SLA note reminder is being checked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum IncidentSlaNoteKind {
-    /// Internal team note reminder.
-    Internal,
-    /// Public status-page note reminder.
-    Public,
-}
-
-/// SLA rule definition matched against an incident.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IncidentSlaRuleRecord {
-    /// Rule UUID.
-    pub id: String,
-    /// Project UUID.
-    pub project_id: String,
-    /// Rule name.
-    pub name: String,
-    /// Evaluation priority order (ascending).
-    pub order: i32,
-    /// Whether rule is enabled.
-    pub is_enabled: bool,
-    /// Optional severity IDs filter (empty matches any).
-    pub incident_severity_ids: Vec<String>,
-    /// Optional monitor IDs filter (empty matches any).
-    pub monitor_ids: Vec<String>,
-    /// Optional label IDs filter (empty matches any).
-    pub label_ids: Vec<String>,
-    /// Optional response time budget in minutes.
-    pub response_time_in_minutes: Option<i64>,
-    /// Optional resolution time budget in minutes.
-    pub resolution_time_in_minutes: Option<i64>,
-    /// At-risk threshold percentage (default 80 when `None` or `0`).
-    pub at_risk_threshold_in_percentage: Option<i32>,
-    /// Optional internal note reminder interval in minutes.
-    pub internal_note_reminder_interval_in_minutes: Option<i64>,
-    /// Optional public note reminder interval in minutes.
-    pub public_note_reminder_interval_in_minutes: Option<i64>,
-}
-
 /// Stored incident SLA record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,12 +65,6 @@ pub struct IncidentSlaRecord {
     pub resolved_at: Option<DateTime<Utc>>,
     /// Current SLA status.
     pub status: IncidentSlaStatus,
-    /// Last internal note reminder sent timestamp.
-    pub last_internal_note_reminder_sent_at: Option<DateTime<Utc>>,
-    /// Last public note reminder sent timestamp.
-    pub last_public_note_reminder_sent_at: Option<DateTime<Utc>>,
-    /// Soft-delete timestamp (`None` when active).
-    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 /// Computed initial SLA columns (`IncidentSlaStart`).
@@ -159,12 +109,6 @@ fn percentage_elapsed(start: DateTime<Utc>, deadline: DateTime<Utc>, now: DateTi
     let total = diff_minutes_floored(deadline, start) as f64;
     let elapsed = diff_minutes_floored(now, start) as f64;
     (elapsed / total) * 100.0
-}
-
-/// `ABS(EXTRACT(EPOCH FROM interval))`: an interval's length in seconds, fractions kept.
-fn epoch_seconds(interval: Duration) -> f64 {
-    let interval = interval.abs();
-    interval.num_seconds() as f64 + f64::from(interval.subsec_nanos()) / 1e9
 }
 
 /// `OneUptimeDate.isBefore`: moment's `isBefore(other, "seconds")`, which compares whole
@@ -289,60 +233,6 @@ impl IncidentSlaEngine {
         }
     }
 
-    /// Evaluates priority-ordered SLA rules and returns the first matching enabled rule.
-    ///
-    /// A rule is matched by its severities, monitors and incident labels only, as the legacy
-    /// part of Node's `IncidentSlaRuleService.doesIncidentMatchLegacyRule` matches them. The
-    /// rest of Node's rule is not ported, as its record here has no field for it: the labels
-    /// of the incident's monitors (`monitorLabels`), the title and description patterns
-    /// (`incidentTitlePattern`, `incidentDescriptionPattern`) and the `criteria` that
-    /// `RuleCriteriaMatcher.matchesWithLegacy` reads first. A rule using any of them matches
-    /// more incidents here than in Node until they are ported.
-    pub fn find_matching_rule<'a>(
-        rules: &'a [IncidentSlaRuleRecord],
-        incident: &IncidentRecord,
-    ) -> Option<&'a IncidentSlaRuleRecord> {
-        let mut sorted: Vec<&IncidentSlaRuleRecord> =
-            rules.iter().filter(|r| r.is_enabled).collect();
-        sorted.sort_by_key(|r| (r.order, &r.id));
-
-        sorted.into_iter().find(|rule| {
-            if !rule.incident_severity_ids.is_empty() {
-                let Some(sev) = incident.incident_severity_id.as_deref() else {
-                    return false;
-                };
-                if !rule
-                    .incident_severity_ids
-                    .iter()
-                    .any(|s| s.eq_ignore_ascii_case(sev))
-                {
-                    return false;
-                }
-            }
-            if !rule.monitor_ids.is_empty()
-                && !rule.monitor_ids.iter().any(|rm| {
-                    incident
-                        .monitor_ids
-                        .iter()
-                        .any(|im| im.eq_ignore_ascii_case(rm))
-                })
-            {
-                return false;
-            }
-            if !rule.label_ids.is_empty()
-                && !rule.label_ids.iter().any(|rl| {
-                    incident
-                        .label_ids
-                        .iter()
-                        .any(|il| il.eq_ignore_ascii_case(rl))
-                })
-            {
-                return false;
-            }
-            true
-        })
-    }
-
     /// Marks an open SLA record as responded (idempotent: keeps first `responded_at`).
     pub fn mark_responded(sla: &mut IncidentSlaRecord, responded_at: DateTime<Utc>) -> bool {
         if sla.resolved_at.is_some() || sla.responded_at.is_some() {
@@ -386,20 +276,20 @@ impl IncidentSlaEngine {
         final_status
     }
 
-    /// Recalculates deadlines when an incident's matching SLA rule changes (e.g. severity change).
+    /// Moves an open SLA to the rule `rule_id`, with the deadlines its response and resolution
+    /// times give, when the incident falls under another rule (a new severity). Whether it did.
     pub fn recalculate_deadlines(
         sla: &mut IncidentSlaRecord,
-        new_rule: &IncidentSlaRuleRecord,
+        rule_id: &str,
+        response_time_in_minutes: Option<i64>,
+        resolution_time_in_minutes: Option<i64>,
     ) -> bool {
-        if sla.resolved_at.is_some() || sla.incident_sla_rule_id.eq_ignore_ascii_case(&new_rule.id)
-        {
+        if sla.resolved_at.is_some() || sla.incident_sla_rule_id.eq_ignore_ascii_case(rule_id) {
             return false;
         }
-        sla.incident_sla_rule_id = new_rule.id.to_lowercase();
-        sla.response_deadline =
-            deadline_after(sla.sla_started_at, new_rule.response_time_in_minutes);
-        sla.resolution_deadline =
-            deadline_after(sla.sla_started_at, new_rule.resolution_time_in_minutes);
+        sla.incident_sla_rule_id = rule_id.to_lowercase();
+        sla.response_deadline = deadline_after(sla.sla_started_at, response_time_in_minutes);
+        sla.resolution_deadline = deadline_after(sla.sla_started_at, resolution_time_in_minutes);
         true
     }
 
@@ -506,132 +396,5 @@ impl IncidentSlaEngine {
             }
             _ => false,
         }
-    }
-
-    /// SQL-prefilter equivalent of `IncidentSlaDue.getBreachCheckStatement`:
-    /// filters open SLAs (`resolved_at.is_none() && deleted_at.is_none() && status in {OnTrack, AtRisk}`),
-    /// applies `100 * elapsed_sec >= threshold * (deadline_sec - 60)` prefilter, orders by `_id ASC`
-    /// past `after_id` with `limit`, and returns candidate IDs.
-    pub fn prefilter_ids_due_for_breach_check<'a>(
-        slas: &'a [IncidentSlaRecord],
-        rules: &[IncidentSlaRuleRecord],
-        now: DateTime<Utc>,
-        after_id: Option<&str>,
-        limit: usize,
-    ) -> Vec<&'a IncidentSlaRecord> {
-        let mut candidates: Vec<&IncidentSlaRecord> = slas
-            .iter()
-            .filter(|sla| {
-                if sla.resolved_at.is_some() || sla.deleted_at.is_some() {
-                    return false;
-                }
-                if !matches!(
-                    sla.status,
-                    IncidentSlaStatus::OnTrack | IncidentSlaStatus::AtRisk
-                ) {
-                    return false;
-                }
-                if let Some(after) = after_id {
-                    if sla.id.as_str() <= after {
-                        return false;
-                    }
-                }
-                let threshold = rules
-                    .iter()
-                    .find(|r| r.id.eq_ignore_ascii_case(&sla.incident_sla_rule_id))
-                    .and_then(|r| r.at_risk_threshold_in_percentage)
-                    .filter(|&v| v != 0)
-                    .unwrap_or(DEFAULT_AT_RISK_THRESHOLD_IN_PERCENTAGE)
-                    as f64;
-                let elapsed_sec = epoch_seconds(now - sla.sla_started_at);
-
-                let at_risk_of = |deadline: Option<DateTime<Utc>>| -> bool {
-                    let Some(d) = deadline else {
-                        return false;
-                    };
-                    let deadline_sec = epoch_seconds(d - sla.sla_started_at);
-                    threshold < 0.0 || 100.0 * elapsed_sec >= threshold * (deadline_sec - 60.0)
-                };
-
-                let resp_breached =
-                    sla.responded_at.is_none() && sla.response_deadline.is_some_and(|d| d < now);
-                let res_breached = sla.resolution_deadline.is_some_and(|d| d < now);
-                let on_track_at_risk = sla.status == IncidentSlaStatus::OnTrack
-                    && ((sla.responded_at.is_none() && at_risk_of(sla.response_deadline))
-                        || at_risk_of(sla.resolution_deadline));
-
-                resp_breached || res_breached || on_track_at_risk
-            })
-            .collect();
-
-        candidates.sort_by(|a, b| a.id.cmp(&b.id));
-        candidates.truncate(limit);
-        candidates
-    }
-
-    /// Exact parity with `IncidentSlaDue.isNoteReminderDue`:
-    /// triggers when `now - COALESCE(last_sent_at, sla_started_at) >= interval_in_minutes`.
-    pub fn is_note_reminder_due(
-        interval_in_minutes: Option<i64>,
-        last_sent_at: Option<DateTime<Utc>>,
-        sla_started_at: DateTime<Utc>,
-        now: DateTime<Utc>,
-    ) -> bool {
-        let Some(interval) = interval_in_minutes else {
-            return false;
-        };
-        if interval == 0 {
-            return false;
-        }
-        if interval < 0 {
-            return true;
-        }
-        let anchor = last_sent_at.unwrap_or(sla_started_at);
-        diff_minutes_floored(now, anchor) >= interval
-    }
-
-    /// Scans open SLAs due for an internal or public note reminder, ordered by `_id ASC`.
-    pub fn scan_due_for_note_reminder<'a>(
-        slas: &'a [IncidentSlaRecord],
-        rules: &[IncidentSlaRuleRecord],
-        kind: IncidentSlaNoteKind,
-        now: DateTime<Utc>,
-        after_id: Option<&str>,
-        limit: usize,
-    ) -> Vec<&'a IncidentSlaRecord> {
-        let mut due: Vec<&IncidentSlaRecord> = slas
-            .iter()
-            .filter(|sla| {
-                if sla.resolved_at.is_some() || sla.deleted_at.is_some() {
-                    return false;
-                }
-                if let Some(after) = after_id {
-                    if sla.id.as_str() <= after {
-                        return false;
-                    }
-                }
-                let Some(rule) = rules
-                    .iter()
-                    .find(|r| r.id.eq_ignore_ascii_case(&sla.incident_sla_rule_id))
-                else {
-                    return false;
-                };
-                let (interval, last_sent) = match kind {
-                    IncidentSlaNoteKind::Internal => (
-                        rule.internal_note_reminder_interval_in_minutes,
-                        sla.last_internal_note_reminder_sent_at,
-                    ),
-                    IncidentSlaNoteKind::Public => (
-                        rule.public_note_reminder_interval_in_minutes,
-                        sla.last_public_note_reminder_sent_at,
-                    ),
-                };
-                Self::is_note_reminder_due(interval, last_sent, sla.sla_started_at, now)
-            })
-            .collect();
-
-        due.sort_by(|a, b| a.id.cmp(&b.id));
-        due.truncate(limit);
-        due
     }
 }

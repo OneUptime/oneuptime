@@ -27,7 +27,7 @@ use crate::schedule_math::{
 };
 use crate::state::{
     DomainClock, DomainError, EscalationRuleRecord, NotificationDispatcher, OnCallPolicyRecord,
-    OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore,
+    OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
@@ -924,15 +924,6 @@ impl std::fmt::Debug for EscalationEngine {
             .field("clock", &self.clock)
             .finish_non_exhaustive()
     }
-}
-
-/// How a run's hold is decided when it is started or scheduled.
-#[derive(Debug, Clone)]
-enum RuleHoldMode {
-    /// Inspect all enabled project on-call rules targeting the policy (default).
-    InspectPolicyRules,
-    /// Use an explicit hold already computed from the specific rules that matched the record.
-    Explicit(Option<PagingHold>),
 }
 
 /// The layers of `schedule` as the resolution reads them: each layer's people in their turn

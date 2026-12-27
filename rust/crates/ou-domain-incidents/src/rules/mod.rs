@@ -40,13 +40,9 @@ use crate::rule_entries::{
     feed_of, tell_labels_added, tell_owners_added, OwnerSources, RuleOccasion, RulesThatRan,
     OWNER_RULE_EXECUTED,
 };
-use crate::sla::{
-    IncidentSlaEngine, IncidentSlaRecord, IncidentSlaRuleRecord, IncidentSlaStart,
-    IncidentSlaStatus,
-};
+use crate::sla::{IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStart, IncidentSlaStatus};
 use crate::state::{
-    is_acknowledged_among, is_resolved_among, DomainError, StateDefinition,
-    StateTimelineRecordKind, StateTimelineRow,
+    is_acknowledged_among, is_resolved_among, DomainError, StateDefinition, StateTimelineRow,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};

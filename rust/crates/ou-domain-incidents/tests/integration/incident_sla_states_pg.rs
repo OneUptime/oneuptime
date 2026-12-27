@@ -1,6 +1,7 @@
 //! What the SLA of an incident follows of its states (#17445): one that is opened again gets an
 //! SLA of its own from then on, and only being acknowledged is a response. And of its edits
-//! (#17652): a new severity moves an open SLA, and no edit starts one.
+//! (#17652): a new severity moves an open SLA, and no edit starts one. And which of a project's
+//! rules an incident's SLA is by.
 
 use crate::grouping_rule_episodes_pg::{create, execute, on_a_deep_stack, seed, service};
 use crate::rule_patterns_pg::{a_project, row};
@@ -97,6 +98,18 @@ impl World {
         let update = UpdateBy::by_id(Uuid::parse_str(incident)?, data, InteractionProps::root());
         assert_eq!(self.service.update_by(incidents, update).await?, 1);
         Ok(())
+    }
+
+    /// The names of the rules an incident's SLAs are by.
+    async fn rules_of(&self, incident: &str) -> TestResult<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT rule."name"
+               FROM "IncidentSla" sla JOIN "IncidentSlaRule" rule ON rule."_id" = sla."incidentSlaRuleId"
+               WHERE sla."incidentId" = $1::uuid"#,
+        )
+        .bind(incident)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// An incident's SLAs, the oldest first.
@@ -260,5 +273,94 @@ async fn only_a_new_severity_moves_an_open_sla_and_no_edit_starts_one() -> TestR
     assert_eq!(world.slas(&incident).await?, [late]);
     world.saved(&has_none, save).await?;
     assert!(world.slas(&has_none).await?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_incident_has_the_sla_of_the_first_rule_in_order_that_is_for_it_pg() -> TestResult {
+    on_a_deep_stack(an_incident_has_the_sla_of_the_first_rule_in_order_that_is_for_it)
+}
+
+async fn an_incident_has_the_sla_of_the_first_rule_in_order_that_is_for_it() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let world = World::new(&pool).await?;
+    let project = Some(&world.project);
+    let minor = json!({ "name": "Minor", "color": "#ffcc00", "order": 2 });
+    let minor = row(&pool, "IncidentSeverity", project, minor).await?;
+    let up = json!({ "color": "#00ff00", "priority": 1 });
+    let up = row(&pool, "MonitorStatus", project, up).await?;
+    let monitor = json!({ "monitorType": "API", "currentMonitorStatusId": up });
+    let api = row(&pool, "Monitor", project, monitor.clone()).await?;
+    let website = row(&pool, "Monitor", project, monitor).await?;
+    let label = json!({ "color": "#000000" });
+    let payments = row(&pool, "Label", project, label.clone()).await?;
+    let docs = row(&pool, "Label", project, label).await?;
+
+    // "All", which takes every incident, comes last.
+    execute(&pool, r#"UPDATE "IncidentSlaRule" SET "order" = 9"#).await?;
+    let severities = ("IncidentSlaRuleIncidentSeverity", "incidentSeverityId");
+    let monitors = ("IncidentSlaRuleMonitor", "monitorId");
+    let labels = ("IncidentSlaRuleIncidentLabel", "labelId");
+    for (name, order, is_enabled, asks) in [
+        ("Turned off", 0, false, vec![]),
+        ("Minor ones", 2, true, vec![(severities, minor)]),
+        ("The website's", 2, true, vec![(monitors, website)]),
+        ("The docs'", 2, true, vec![(labels, docs)]),
+        (
+            "The payment API's",
+            3,
+            true,
+            vec![
+                (severities, world.severity),
+                (monitors, website),
+                (monitors, api),
+                (labels, payments),
+            ],
+        ),
+        ("Every other one", 3, true, vec![]),
+    ] {
+        let rule = json!({ "name": name, "order": order, "isEnabled": is_enabled,
+            "responseTimeInMinutes": 5 });
+        let rule = row(&pool, "IncidentSlaRule", project, rule).await?;
+        for ((table, column), asked) in asks {
+            let link = format!(
+                r#"INSERT INTO "{table}" ("incidentSlaRuleId", "{column}") VALUES ('{rule}', '{asked}')"#
+            );
+            execute(&pool, &link).await?;
+        }
+    }
+
+    let of_api = json!({ "monitors": [{ "_id": api }] });
+    let mut of_payment_api = of_api.clone();
+    of_payment_api["labels"] = json!([{ "_id": payments }]);
+    let mut minor_one = of_payment_api.clone();
+    minor_one["incidentSeverityId"] = json!(minor);
+    for (incident, rule) in [
+        // Two are third in order: the older one first.
+        (of_payment_api, "The payment API's"),
+        (of_api, "Every other one"),
+        (
+            json!({ "labels": [{ "_id": payments }] }),
+            "Every other one",
+        ),
+        (json!({}), "Every other one"),
+        (minor_one, "Minor ones"),
+        (json!({ "monitors": [{ "_id": website }] }), "The website's"),
+        (
+            json!({ "labels": [{ "_id": payments }, { "_id": docs }] }),
+            "The docs'",
+        ),
+    ] {
+        let made = world.incident(incident.clone()).await?;
+        assert_eq!(world.rules_of(&made).await?, [rule], "{incident}");
+    }
+    execute(
+        &pool,
+        r#"UPDATE "IncidentSlaRule" SET "isEnabled" = FALSE WHERE "name" = 'Every other one'"#,
+    )
+    .await?;
+    let made = world.incident(json!({})).await?;
+    assert_eq!(world.rules_of(&made).await?, ["All"]);
     Ok(())
 }

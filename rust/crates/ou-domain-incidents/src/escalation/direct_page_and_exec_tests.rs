@@ -10,9 +10,9 @@ use crate::schedule_math::{
     RotationUnit, WallClockTime, WeeklyRestriction,
 };
 use crate::state::{
-    HolidayCalendarRecord, InMemoryOnCallStore, ManualClock, RecordingNotificationDispatcher,
-    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
-    UndeliveredNotificationDispatcher,
+    HolidayCalendarRecord, InMemoryOnCallStore, ManualClock, OnCallRuleKind,
+    RecordingNotificationDispatcher, StoredScheduleLayer, StoredScheduleLayerUser,
+    StoredUserOverride, TeamRecord, UndeliveredNotificationDispatcher,
 };
 use chrono::{Duration, TimeZone, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
@@ -479,7 +479,8 @@ async fn execution_engine_covers_working_hours_holds_schedule_wake_resume_and_pa
 
     // 1. compute_rule_paging_hold: with working hours + holiday, missing working hours, empty restriction
     let hold = engine.compute_rule_paging_hold(&wh_rule, now).await;
-    assert!(hold.is_ok_and(|h| h.is_some()));
+    let hold = hold.ok().flatten();
+    assert!(hold.is_some());
     let mut no_wh = wh_rule.clone();
     no_wh.working_hours = None;
     assert!(engine
@@ -493,36 +494,20 @@ async fn execution_engine_covers_working_hours_holds_schedule_wake_resume_and_pa
         .await
         .is_ok_and(|h| h.is_none()));
 
-    // compute_policy_rule_paging_hold: held -> TestPage ignored
-    assert!(engine
-        .compute_policy_rule_paging_hold(
-            &project_id,
-            TriggeredRecordKind::Incident,
-            &policy_id,
-            now
-        )
-        .await
-        .is_ok_and(|h| h.is_some()));
-    assert!(engine
-        .compute_policy_rule_paging_hold(
-            &project_id,
-            TriggeredRecordKind::TestPage,
-            &policy_id,
-            now
-        )
-        .await
-        .is_ok_and(|h| h.is_none()));
-
-    // 2. schedule_execution holds in Waiting; wake_waiting_execution before due returns unclaimed, then after due claims & advances!
+    // 2. schedule_execution_with_hold holds in Waiting; wake_waiting_execution before due returns unclaimed, then after due claims & advances!
     let sched_log = engine
-        .schedule_execution(StartExecutionRequest {
-            project_id: project_id.clone(),
-            on_call_duty_policy_id: policy_id.clone(),
-            record_kind: TriggeredRecordKind::Incident,
-            record_id: Uuid::new_v4().to_string(),
-            trigger_title: "Held inc".to_string(),
-            is_test_page: false,
-        })
+        .schedule_execution_with_hold(
+            StartExecutionRequest {
+                project_id: project_id.clone(),
+                on_call_duty_policy_id: policy_id.clone(),
+                record_kind: TriggeredRecordKind::Incident,
+                record_id: Uuid::new_v4().to_string(),
+                trigger_title: "Held inc".to_string(),
+                is_test_page: false,
+            },
+            false,
+            hold,
+        )
         .await;
     assert!(sched_log.is_ok());
     if let Ok(log) = sched_log {

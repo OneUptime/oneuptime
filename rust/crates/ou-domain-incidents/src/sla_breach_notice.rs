@@ -718,9 +718,6 @@ mod tests {
                 responded_at: None,
                 resolved_at: None,
                 status: IncidentSlaStatus::OnTrack,
-                last_internal_note_reminder_sent_at: None,
-                last_public_note_reminder_sent_at: None,
-                deleted_at: None,
             };
             MissedDeadline::new(sla_id, &sla, missed, started)
         };
