@@ -32,9 +32,11 @@ import path from "path";
  * and nothing says so.
  */
 
-const PROBE: string = path.resolve(
-  __dirname,
-  "../../../../../rust/crates/ou-probe/src",
+const CRATES: string = path.resolve(__dirname, "../../../../../rust/crates");
+const PROBE: string = path.join(CRATES, "ou-probe/src");
+const INVENTORY: string = path.join(
+  CRATES,
+  "ou-telemetry/src/inventory/storage_array",
 );
 
 // OneUptime's agent sends these, where its collector is told to; a probe does not.
@@ -116,4 +118,65 @@ describe("the series and labels a probe sends", () => {
       ).toEqual(notSent);
     },
   );
+});
+
+function namesIn(source: string, pattern: RegExp): Array<string> {
+  return [...source.matchAll(pattern)].map(
+    (match: RegExpMatchArray): string => {
+      return match[1]!;
+    },
+  );
+}
+
+// What a reading's labels are asked for by, and not what a row is given.
+const LABEL_READ: RegExp = /(?<!row\.)\blabel\("([a-z0-9_]+)"\)/g;
+
+describe("the series and labels the inventory of a storage array reads", () => {
+  test("of a Dell PowerMax are those a probe sends", () => {
+    const inventory: string = readRustModuleSource(
+      path.join(INVENTORY, "power_max.rs"),
+    );
+    const series: Array<string> = namesIn(
+      inventory,
+      /"(powermax_[a-z0-9_]*[a-z0-9])"/g,
+    );
+
+    expect(series.length).toBeGreaterThan(30);
+    expect(Object.values(POWERMAX_METRICS)).toEqual(
+      expect.arrayContaining(series),
+    );
+    expect(Object.values(POWERMAX_LABELS)).toEqual(
+      expect.arrayContaining(namesIn(inventory, LABEL_READ)),
+    );
+  });
+
+  // Both families are read by one module, which takes the name of a series apart.
+  test("of HPE's arrays are those a probe sends", () => {
+    const inventory: string = readRustModuleSource(
+      path.join(INVENTORY, "hpe.rs"),
+    );
+    const known: Array<string> = [
+      ...Object.values(HPE_NIMBLE_METRICS),
+      ...Object.values(HPE_WSAPI_METRICS),
+    ];
+    const read: Array<string> = namesIn(
+      inventory,
+      /^ *(?:let \w+ = )?match says \{\n([\s\S]*?)^ *\}/gm,
+    ).flatMap((arms: string): Array<string> => {
+      return namesIn(arms, /"([a-z0-9_]+)"(?=\s*(?:\||=>))/g);
+    });
+
+    expect(read.length).toBeGreaterThan(15);
+    expect(
+      read.filter((name: string): boolean => {
+        return !known.some((series: string): boolean => {
+          return series.endsWith(`_${name}`);
+        });
+      }),
+    ).toEqual([]);
+    expect([
+      ...Object.values(HPE_NIMBLE_LABELS),
+      ...Object.values(HPE_WSAPI_LABELS),
+    ]).toEqual(expect.arrayContaining(namesIn(inventory, LABEL_READ)));
+  });
 });
