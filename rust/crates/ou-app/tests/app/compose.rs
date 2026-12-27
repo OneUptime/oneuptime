@@ -47,7 +47,8 @@ const ENCRYPTION_SECRET: &str = concat!("compose-test-", "encryption-secret");
 const PROBE_KEY: &str = concat!("compose-test-", "probe-key");
 
 /// What OneUptime Health finds to fix, by id, as the doctor reads it with
-/// the cluster key (`POST /api/admin/health/doctor`).
+/// the cluster key (`POST /api/admin/health/doctor`), whose address proof
+/// the server answers as the doctor asks for it.
 async fn fixes_found(router: &axum::Router, host: &str) -> TestResult<Vec<String>> {
     fn fixes(value: &Value, found: &mut Vec<String>) {
         match value {
@@ -70,9 +71,16 @@ async fn fixes_found(router: &axum::Router, host: &str) -> TestResult<Vec<String
         &json!({}),
         &[("host", host), (CLUSTER_KEY_HEADER, wire.as_str())],
     )
-    .await?;
+    .await?
+    .json()?;
+    // The doctor asks HOST for the proof it is given: this server answers it.
+    let proof = answer["addressProof"].as_str().ok_or("no address proof")?;
+    let path = format!("/api/status-page/custom-domain-readiness/{proof}");
+    let reached = get(router, &path, &[("host", host)]).await?;
+    assert_eq!(reached.status, 200, "{}", reached.body);
+    assert_eq!(reached.json()?["proof"], proof);
     let mut found = Vec::new();
-    fixes(&answer.json()?, &mut found);
+    fixes(&answer, &mut found);
     found.sort();
     found.dedup();
     Ok(found)

@@ -22,7 +22,6 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row as _};
 use std::collections::HashMap;
-use uuid::Uuid;
 
 use crate::health_catalogue::{catalogue, install_kind_name, HealthFinding, HealthUnchecked};
 use crate::health_findings::{
@@ -291,6 +290,11 @@ pub async fn build_admin_health_summary_with_proof(
         Some(evaluator) => evaluator.evaluate_detailed().await,
         None => unread_report(),
     };
+    // One this installation answers, as the address check's is.
+    let address_proof = state
+        .address_check_options()
+        .filter(|_| with_address_proof)
+        .map(|check| (check.create_proof)(Utc::now()));
     answer_of_report(
         report,
         AnswerFacts {
@@ -298,7 +302,7 @@ pub async fn build_admin_health_summary_with_proof(
             settings: state.health_settings(),
             app_version: state.app_version(),
         },
-        with_address_proof.then(|| Uuid::new_v4().simple().to_string()),
+        address_proof,
         Some(collect_system_metrics(state)),
     )
     .await
