@@ -1120,8 +1120,8 @@ impl EscalationEngine {
 
     /// How a run that went through every level it had to page ends
     /// (`OnCallEscalationAdvance.endAfterEveryRule`): as one that reached nobody when no line of
-    /// it reached anybody, else completed - in a test's words for a test page, and saying so
-    /// when everybody it reached passed it on.
+    /// it reached anybody, saying whether it had somebody to page, else completed - in a test's
+    /// words for a test page, and saying so when everybody it reached passed it on.
     pub(in crate::escalation) async fn ending_of(
         &self,
         log: &ExecutionLogRecord,
@@ -1144,6 +1144,8 @@ impl EscalationEngine {
             let was_on_level = log.last_executed_escalation_rule_id.is_some();
             let message = if log.tests_first_level_only() && was_on_level {
                 TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE
+            } else if lines.iter().any(|line| line.alerted_user_id.is_some()) {
+                RUN_NOBODY_REACHED_MESSAGE
             } else {
                 RUN_NOBODY_NOTIFIED_MESSAGE
             };

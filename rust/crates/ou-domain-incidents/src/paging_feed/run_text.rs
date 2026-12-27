@@ -22,7 +22,9 @@
 
 use super::text::DirectPagePager;
 use super::text::{as_sentence, direct_page_pager, has_markdown, join, m, md, policy, t, trimmed};
-use crate::escalation::{RUN_NOBODY_NOTIFIED_MESSAGE, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE};
+use crate::escalation::{
+    RUN_NOBODY_NOTIFIED_MESSAGE, RUN_NOBODY_REACHED_MESSAGE, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
+};
 use crate::policy_runs::page_again::ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN;
 use ou_markdown::MarkdownText;
 use std::collections::HashSet;
@@ -49,8 +51,12 @@ pub const RUN_EVERYBODY_PASSED_ON_MESSAGE: &str =
 /// The same ending as runs wrote it before (`LEGACY_ON_CALL_POLICY_RUN_EVERYBODY_PASSED_ON_MESSAGE`).
 const LEGACY_RUN_EVERYBODY_PASSED_ON_MESSAGE: &str =
     "Execution completed: everybody it paged passed it on.";
-/// Who can put right a run that paged nobody (`ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_FIX`).
+/// Who can put right a run whose levels had nobody to page
+/// (`ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_FIX`).
 pub const RUN_NOBODY_NOTIFIED_FIX: &str = "This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.";
+/// Why a run paged nobody whose levels had somebody to page: each of them has an entry above.
+const RUN_NOBODY_REACHED_WHY: &str =
+    "Nobody it pages could be reached. Each person's own entry says why.";
 /// A run that paged nobody, as runs wrote it before
 /// (`LEGACY_ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE`).
 const LEGACY_RUN_NOBODY_NOTIFIED_MESSAGE: &str = "Execution completed, but no one was notified. Every escalation rule in this policy reached no one - usually because the on-call schedules it targets had nobody on call.";
@@ -532,11 +538,13 @@ fn run_status_sentences(input: &RunStatusFeedTextInput) -> Vec<MarkdownText> {
             }
             with_message(said(&["", " stopped paging."]))
         }
-        // No level had anybody to page: who can put that right.
+        // No level had anybody to page: who can put that right. Or nobody was reached: why.
         RUN_COMPLETED_NO_ONE_NOTIFIED => {
             let first = said(&["", " went through every escalation rule and paged nobody."]);
             if is_nobody_notified(message) {
                 vec![first, as_sentence(RUN_NOBODY_NOTIFIED_FIX)]
+            } else if message == RUN_NOBODY_REACHED_MESSAGE {
+                vec![first, as_sentence(RUN_NOBODY_REACHED_WHY)]
             } else {
                 with_message(first)
             }
@@ -801,6 +809,10 @@ mod tests {
         assert_eq!(
             status(RUN_COMPLETED_NO_ONE_NOTIFIED, RUN_NOBODY_NOTIFIED_MESSAGE),
             format!("On-call policy **{policy}** went through every escalation rule and paged nobody.\n\n{RUN_NOBODY_NOTIFIED_FIX}")
+        );
+        assert_eq!(
+            status(RUN_COMPLETED_NO_ONE_NOTIFIED, RUN_NOBODY_REACHED_MESSAGE),
+            format!("On-call policy **{policy}** went through every escalation rule and paged nobody.\n\nNobody it pages could be reached. Each person's own entry says why.")
         );
         assert_eq!(
             status(RUN_ERROR, "Policy Execution timed out"),

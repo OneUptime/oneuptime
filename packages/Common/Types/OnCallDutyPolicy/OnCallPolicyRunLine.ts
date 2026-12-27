@@ -7,6 +7,7 @@ import {
   getOnCallPolicyRunRecordResolvedMessage,
   isOnCallPolicyRunEverybodyPassedOnMessage,
   isOnCallPolicyRunNobodyNotifiedMessage,
+  ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE,
   ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
 } from "./OnCallDutyPolicyRunEnding";
 import { ON_CALL_POLICY_HAS_NO_ESCALATION_RULES_MESSAGE } from "./OnCallPageLine";
@@ -40,6 +41,8 @@ export enum OnCallPolicyRunLineCode {
   EverybodyEscalated = "EverybodyEscalated",
   // No escalation rule of the policy had anybody to page.
   NobodyNotified = "NobodyNotified",
+  // They had somebody to page, and none of them could be reached.
+  NobodyReached = "NobodyReached",
   // Its record was acknowledged or resolved, so it stopped.
   RecordHandled = "RecordHandled",
   // A page again, whose record was resolved.
@@ -97,6 +100,10 @@ export function readOnCallPolicyRunLine(
 
   if (isOnCallPolicyRunNobodyNotifiedMessage(message)) {
     return { code: OnCallPolicyRunLineCode.NobodyNotified };
+  }
+
+  if (message === ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE) {
+    return { code: OnCallPolicyRunLineCode.NobodyReached };
   }
 
   if (message === ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE) {

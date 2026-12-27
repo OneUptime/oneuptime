@@ -44,11 +44,12 @@ export function isOnCallPolicyRunEverybodyPassedOnMessage(
 }
 
 /*
- * A RUN THAT PAGED NOBODY AT ALL: no escalation rule of its policy had
- * anybody it could page - no responders, empty teams, nobody on call,
- * everybody away, gone or unreachable. Such a run stops as soon as it has
- * gone through its rules, since every rule that pages nobody is passed at
- * once (OnCallEmptyLevel), and it ends as "Completed - No One Notified".
+ * A RUN THAT PAGED NOBODY AT ALL. It stops as soon as it has gone through
+ * its rules, since every rule that pages nobody is passed at once
+ * (OnCallEmptyLevel), and it ends as "Completed - No One Notified".
+ *
+ * Either no escalation rule of its policy had anybody to page: no
+ * responders, empty teams, nobody on call.
  *
  * Its message says who can put it right: the people who look after the
  * policy - its owners, who are also the ones emailed about a page that
@@ -61,11 +62,19 @@ export const ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_FIX: string =
 
 export const ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE: string = `Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. ${ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_FIX}`;
 
+/*
+ * Or they had somebody to page, and none of them could be reached: they are
+ * away with nobody to cover, no longer in the project, or nothing gets to
+ * them. What is to be done is on their side, and their lines say what.
+ */
+export const ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE: string =
+  "Execution completed, but no one was notified: nobody this policy pages could be reached. Each person's line says why.";
+
 // The same ending as runs wrote it before it said who can put it right.
 export const LEGACY_ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE: string =
   "Execution completed, but no one was notified. Every escalation rule in this policy reached no one - usually because the on-call schedules it targets had nobody on call.";
 
-// Whether a run ended having paged nobody at all - in either words.
+// Whether a run ended because no rule had anybody to page - in either words.
 export function isOnCallPolicyRunNobodyNotifiedMessage(
   message: string | undefined | null,
 ): boolean {

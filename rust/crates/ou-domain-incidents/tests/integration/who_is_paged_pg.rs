@@ -3,8 +3,8 @@
 //! the email log and the record's feed all say the same.
 
 use crate::on_call_world::{
-    without_links, Kind, Level, Line, OnCallWorld, Severity, TestResult, ADA, BOB, CAT, DAN, EVE,
-    FAY, PROJECT, TEAM,
+    run_sql, without_links, Kind, Level, Line, OnCallWorld, Severity, TestResult, ADA, BOB, CAT,
+    DAN, EVE, FAY, PROJECT, TEAM,
 };
 use chrono::{DateTime, Duration, Offset, TimeZone, Utc};
 use ou_testkit::CapturedLog;
@@ -471,6 +471,105 @@ async fn a_later_level_says_that_somebody_it_names_escalated_the_page() -> TestR
                 skipped("Ladder", 3, Some("Ada"), ESCALATED),
                 paged("Ladder", 3, "Bob"),
             ],
+            "{kind:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Why a run paged nobody (#20918). Its levels had nobody to page, which the policy's owners put
+/// right. Or they had somebody, and nothing reached them: what is to be done is in their own lines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_paged_nobody_says_whether_it_had_somebody_to_page() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    // Each policy that pages somebody with nothing verified names its own person so concurrent
+    // runs on the same record do not merge into one another's still-starting page.
+    run_sql(
+        &w.pool,
+        format!(
+            r#"UPDATE "UserEmail" SET "isVerified" = false WHERE "userId" IN ('{BOB}', '{DAN}', '{FAY}')"#
+        ),
+    )
+    .await?;
+    w.away(CAT, None, Utc::now() + Duration::days(1)).await?;
+    w.add_to_team(TEAM, EVE, false).await?;
+    let nobody_in = w.team("Nobody", &[]).await?;
+    let gap = w.schedule("Gap", &[]).await?;
+    let nobody = Level {
+        minutes: 5,
+        ..Level::default()
+    };
+    let person = |people| Level { people, ..nobody };
+    let empty_team = Level {
+        teams: &[nobody_in],
+        ..nobody
+    };
+    let nobody_on_call = Level {
+        schedules: &[gap],
+        next_in: &[gap],
+        ..nobody
+    };
+    let had_nobody = (
+        "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.",
+        "This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.",
+    );
+    let reached_nobody = (
+        "Execution completed, but no one was notified: nobody this policy pages could be reached. Each person's line says why.",
+        "Nobody it pages could be reached. Each person's own entry says why.",
+    );
+    let cases: [(&str, &[Level<'_>], (&str, &str)); 8] = [
+        ("1 no responders", &[nobody, nobody], had_nobody),
+        ("2 empty team", &[empty_team], had_nobody),
+        ("3 nobody on call", &[nobody_on_call], had_nobody),
+        ("4 nothing verified", &[person(&[BOB])], reached_nobody),
+        ("5 away", &[person(&[CAT])], reached_nobody),
+        ("6 not joined", &[person(&[EVE])], reached_nobody),
+        ("7 all of them", &[person(&[DAN, CAT, EVE])], reached_nobody),
+        (
+            "8 both",
+            &[nobody, person(&[FAY]), nobody_on_call],
+            reached_nobody,
+        ),
+    ];
+    let mut policies = Vec::new();
+    for (name, levels, _) in cases {
+        policies.push(w.policy_of(name, levels).await?);
+    }
+    for kind in Kind::ALL {
+        let record = w.open(kind, Severity::Critical, &policies).await?;
+        w.levels_paged().await?;
+        w.settle().await;
+        let mut runs = w.runs(kind, record).await?;
+        runs.sort_by(|one, other| one.policy.cmp(&other.policy));
+        let ended: Vec<_> = runs
+            .iter()
+            .map(|run| {
+                (
+                    run.policy.as_str(),
+                    run.status.as_str(),
+                    run.message.as_str(),
+                )
+            })
+            .collect();
+        let status = "Execution Completed - No One Notified";
+        assert_eq!(
+            ended,
+            cases.map(|(policy, _, (why, _))| (policy, status, why)),
+            "{kind:?}"
+        );
+        let mut feed: Vec<String> = w
+            .feed(kind, record)
+            .await?
+            .iter()
+            .map(|entry| without_links(entry))
+            .filter(|entry| entry.contains(" went through "))
+            .collect();
+        feed.sort();
+        assert_eq!(
+            feed,
+            cases.map(|(policy, _, (_, why))| format!(
+                "On-call policy **{policy}** went through every escalation rule and paged nobody.\n\n{why}"
+            )),
             "{kind:?}"
         );
     }

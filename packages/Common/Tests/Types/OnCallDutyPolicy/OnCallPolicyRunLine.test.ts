@@ -10,6 +10,7 @@ import {
   LEGACY_ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE,
   ON_CALL_POLICY_RUN_EVERYBODY_PASSED_ON_MESSAGE,
   ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE,
+  ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE,
   ON_CALL_POLICY_RUN_RECORD_HANDLED_MESSAGE_START,
   ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
 } from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunEnding";
@@ -75,6 +76,12 @@ describe("readOnCallPolicyRunLine", () => {
     }
   });
 
+  test("somebody to page, and nobody reached", () => {
+    expect(
+      readOnCallPolicyRunLine(ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE),
+    ).toEqual({ code: OnCallPolicyRunLineCode.NobodyReached });
+  });
+
   test("an archived policy: not run, or stopped while it escalated", () => {
     expect(
       readOnCallPolicyRunLine(ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE),
@@ -102,6 +109,7 @@ describe("readOnCallPolicyRunLine", () => {
       ON_CALL_POLICY_ARCHIVED_EXECUTION_STOPPED_MESSAGE,
     ],
     ["escalation/mod.rs", ON_CALL_POLICY_HAS_NO_ESCALATION_RULES_MESSAGE],
+    ["escalation/mod.rs", ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE],
   ])(
     "the server writes it in these words: %s",
     (file: string, line: string) => {
@@ -215,6 +223,7 @@ describe("readOnCallPolicyRunLine", () => {
       ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
       ON_CALL_POLICY_RUN_EVERYBODY_PASSED_ON_MESSAGE,
       ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE,
+      ON_CALL_POLICY_RUN_NOBODY_REACHED_MESSAGE,
       ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
       ON_CALL_POLICY_ARCHIVED_EXECUTION_STOPPED_MESSAGE,
       ON_CALL_POLICY_HAS_NO_ESCALATION_RULES_MESSAGE,
