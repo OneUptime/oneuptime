@@ -43,7 +43,7 @@ flowchart TB
 
 OneUptime skapar grupperna i en vy efter tagg eller efter ägarteam när du sparar den, och sedan varje timme allteftersom nya taggvärden och ägare dyker upp. Du kan byta namn på de grupperna, koppla dem till ett team eller dela dem. Deras regler förblir OneUptimes. Om du vill skapa de saknade grupperna nu öppnar du vyn och klickar på **Skapa grupper nu**. Då skapas även de du har tagit bort, som OneUptime inte skapar igen av sig självt.
 
-Om du vill sortera efter en annan tagg ändrar du vyns **Taggnyckel**, eller byter dess **Grupper** mellan en tagg och ägarteam. OneUptime sätter grupperna för den nya taggen, eller för teamen, i stället för dem det skapade tidigare. Grupper som du har skapat behåller sin plats och sina regler. OneUptime tar inte bort någon grupp som har ändrats sedan den skapades, eller som en budget, en post, en rapport, en instrumentpanel eller procentsatserna för en delad grupp nämner. Så länge vyn har en sådan grupp avvisas ändringen: skapa en ny vy i stället.
+Om du vill sortera efter en annan tagg ändrar du vyns **Taggnyckel**, eller byter dess **Grupper** mellan en tagg och ägarteam. OneUptime sätter grupperna för den nya taggen, eller för teamen, i stället för dem det skapade tidigare. Grupper som du har skapat behåller sin plats och sina regler. OneUptime tar inte bort någon grupp som har ändrats sedan den skapades, eller som en budget, en post, en rapport, en instrumentpanel eller procentsatserna för en delad grupp nämner. Så länge vyn har en sådan grupp avvisas ändringen: skapa en ny vy i stället. Om du ändrar **Grupper** till **Grupper du skriver själv** blir grupperna som OneUptime har skapat kvar, och du kan ändra deras regler.
 
 ## Skriv en grupps regler
 

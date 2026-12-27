@@ -8,7 +8,8 @@
 //! - a view holds at most 500 groups;
 //! - the rules of a group OneUptime made for a view per tag value or owner team are
 //!   OneUptime's: a person may rename it, link it to a team or share it, but not rewrite what
-//!   it is made for.
+//!   it is made for. In a view that a person has changed to groups of their own they may, and
+//!   the group is theirs then: what it was made for is forgotten.
 //!
 //! And a cost view whose groups OneUptime makes gets them right after it is saved
 //! (`CloudCostViewService.makeGroupsSoon`): the hook queues `Cloud:MakeCloudCostGroups` for it,
@@ -99,6 +100,12 @@ fn id_of(row: &PgRow, column: &str) -> Option<String> {
         .and_then(Value::as_str)
         .map(|id| id.trim().to_lowercase())
         .filter(|id| !id.is_empty())
+}
+
+/// Whether OneUptime makes the groups of a group's view.
+fn is_in_a_made_view(group: &PgRow) -> bool {
+    let column = |name: &str| group.get("cloudCostView").and_then(|view| view.get(name));
+    made_per(column("grouping"), column("tagKey")).is_some()
 }
 
 /// `checkPercentagesInView`: fixed percentages name only other groups of the view. One that
@@ -208,31 +215,34 @@ impl ModelHooks for CloudCostGroupHooks {
         if !changes_rules && percentages.is_empty() {
             return Ok(OnUpdate::new(update_by));
         }
-        let select: Map<String, Value> = ["_id", "automaticKey", "cloudCostViewId", "rules"]
-            .into_iter()
-            .map(|column| (column.to_string(), Value::Bool(true)))
-            .collect();
+        let mut select = select_of(&["_id", "automaticKey", "cloudCostViewId", "rules"]);
+        let view = json!({ "grouping": true, "tagKey": true });
+        select.insert("cloudCostView".to_string(), view);
         let groups = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
+        let mut taken_over: Vec<Uuid> = Vec::new();
         for group in groups {
+            let group_id = id_of(&group, "_id");
             // A form sends every field it shows, so a renamed group sends its rules too: only
-            // rules that differ from its own are refused.
-            let is_automatic = !js::is_falsy(group.get("automaticKey"));
-            if changes_rules
-                && is_automatic
+            // rules that differ from its own rewrite it.
+            let is_rewritten = changes_rules
                 && !update_by.props.is_root
-                && rules_differ(group.get("rules"), update_by.data.get("rules"))
-            {
-                return Err(bad(AUTOMATIC_RULES_ERROR));
+                && !js::is_falsy(group.get("automaticKey"))
+                && rules_differ(group.get("rules"), update_by.data.get("rules"));
+            if is_rewritten {
+                if is_in_a_made_view(&group) {
+                    return Err(bad(AUTOMATIC_RULES_ERROR));
+                }
+                taken_over.extend(group_id.as_deref().and_then(|id| Uuid::parse_str(id).ok()));
             }
             if let Some(view_id) = id_of(&group, "cloudCostViewId") {
-                let group_id = id_of(&group, "_id");
                 check_percentages_in_view(&ctx, &percentages, &view_id, group_id.as_deref())
                     .await?;
             }
         }
+        update_by.empty_in_rows("automaticKey", &taken_over);
         Ok(OnUpdate::new(update_by))
     }
 }
@@ -361,6 +371,18 @@ mod tests {
                 Err(DbError::BadData(SPLIT_ERROR.to_string()))
             );
         }
+    }
+
+    #[test]
+    fn oneuptime_makes_the_groups_of_a_view_by_a_tag_or_by_owner_team() {
+        let is_made = |view: Value| {
+            let group = Map::from_iter([("cloudCostView".to_string(), view)]);
+            is_in_a_made_view(&group)
+        };
+        assert!(is_made(json!({"grouping": "TagValue", "tagKey": "team"})));
+        assert!(is_made(json!({"grouping": "OwnerTeam", "tagKey": null})));
+        assert!(!is_made(json!({"grouping": "Rules", "tagKey": "team"})));
+        assert!(!is_made(Value::Null));
     }
 
     #[test]
