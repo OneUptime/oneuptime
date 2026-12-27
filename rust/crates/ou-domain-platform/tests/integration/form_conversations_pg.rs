@@ -4,7 +4,8 @@
 use crate::common::{send, send_json, user_headers, HttpResponse, TestResult};
 use crate::public_form_files_pg::{no_scanner, start_form, text_file, TestForm};
 use axum::http::{Method, StatusCode};
-use ou_domain_platform::state::PlatformConfig;
+use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::state::{PlatformConfig, PlatformStore};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::BTreeMap;
@@ -457,5 +458,53 @@ async fn an_older_request_is_found_among_many_newer_ones() -> TestResult {
     .execute(&request.form.pool)
     .await?;
     assert_eq!(request.seen_by_team().await?, before);
+    Ok(())
+}
+
+/// `pg_set_follow_up_follower_token` encrypts and persists the rotated follower access token,
+/// and ignores a non-UUID follower ID cleanly without touching existing rows.
+#[tokio::test]
+async fn pg_set_follow_up_follower_token_updates_encrypted_token_and_ignores_invalid_id(
+) -> TestResult {
+    let request = ou_testkit::or_skip!(start_request().await?);
+    let (follower_id, form_id): (Uuid, Uuid) = sqlx::query_as(
+        r#"SELECT "_id", "formId" FROM "FormSubmissionFollower" WHERE "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .fetch_one(&request.form.pool)
+    .await?;
+
+    let cfg = PlatformConfig {
+        encryption_secret: "form-follow-up-token-test-secret-0123456789abcdef".to_string(),
+        ..PlatformConfig::default()
+    };
+    let store = PgPlatformStore::new(request.form.pool.clone(), &cfg);
+
+    // Non-UUID follower ID is a clean no-op.
+    store
+        .set_follow_up_follower_token("not-a-uuid", "ignored-token")
+        .await?;
+
+    // Valid follower ID writes an encrypted token that decrypts back through find_form_follow_up_by_follower.
+    store
+        .set_follow_up_follower_token(&follower_id.to_string(), "rotated-secret-token-42")
+        .await?;
+    let raw_stored: String = sqlx::query_scalar(
+        r#"SELECT "accessToken" FROM "FormSubmissionFollower" WHERE "_id" = $1"#,
+    )
+    .bind(follower_id)
+    .fetch_one(&request.form.pool)
+    .await?;
+    assert_ne!(
+        raw_stored, "rotated-secret-token-42",
+        "token must be stored encrypted"
+    );
+    let (_, follower) = store
+        .find_form_follow_up_by_follower(&form_id.to_string(), &follower_id.to_string())
+        .await?
+        .ok_or("follower missing")?;
+    assert_eq!(
+        follower.access_token.as_deref(),
+        Some("rotated-secret-token-42")
+    );
     Ok(())
 }
