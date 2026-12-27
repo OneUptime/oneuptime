@@ -208,3 +208,106 @@ async fn post_global_runners_requires_auth_ignores_caller_query_and_hides_privat
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn run_monitor_status_change_side_effects_files_feed_item_when_job_not_queued(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let pid = Uuid::new_v4();
+    let mid = Uuid::new_v4();
+    let status_id = Uuid::new_v4();
+    let tl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'MonFeed', $2, 1)"#,
+    )
+    .bind(pid)
+    .bind(format!("monfeed-{}", &pid.to_string()[..8]))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (
+               "_id", "projectId", "name", "slug", "color", "priority",
+               "isOperationalState", "isOfflineState", "isArchived", "version"
+           ) VALUES ($1, $2, 'Offline', 'offline-mf', '#ff0000', 2, false, true, false, 1)"#,
+    )
+    .bind(status_id)
+    .bind(pid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (
+               "_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+               "disableActiveMonitoring", "disableActiveMonitoringBecauseOfManualIncident",
+               "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", "isArchived",
+               "isOwnerNotifiedOfResourceCreation", "keepMonitoringDuringIncidents",
+               "keepResponseContent", "version"
+           ) VALUES ($1, $2, 'Payments API', 'payments-mf', 'API', $3, false, false, false, false, false, false, false, 1)"#,
+    )
+    .bind(mid)
+    .bind(pid)
+    .bind(status_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatusTimeline" (
+               "_id", "projectId", "monitorId", "monitorStatusId",
+               "isOwnerNotified", "isMonitoringOff", "startsAt", "rootCause", "version"
+           ) VALUES ($1, $2, $3, $4, false, false, NOW(), 'Connection refused', 1)"#,
+    )
+    .bind(tl_id)
+    .bind(pid)
+    .bind(mid)
+    .bind(status_id)
+    .execute(&pool)
+    .await?;
+
+    let store: Arc<dyn CoreStore> = Arc::new(crate::PgCoreStore::new(pool.clone()));
+    let auth: Arc<dyn AuthResolver> = Arc::new(InMemoryAuthResolver::new("mon-feed-secret"));
+    let state = CoreDomainState::with_in_memory_providers(CoreDomainConfig::default(), auth, store);
+    let row = MonitorStatusTimelineRow {
+        id: tl_id.to_string(),
+        project_id: pid.to_string(),
+        monitor_id: mid.to_string(),
+        monitor_status_id: status_id.to_string(),
+        is_operational: false,
+        is_monitoring_off: false,
+        starts_at_ms: Utc::now().timestamp_millis(),
+        ends_at_ms: None,
+        state_change_log: None,
+        root_cause: None,
+        is_owner_notified: false,
+    };
+
+    // status_changed=false is a no-op.
+    run_monitor_status_change_side_effects(&state, &row, false, StatusChangeFollowUp::NotQueued)
+        .await;
+    let before: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "MonitorFeed" WHERE "monitorId" = $1"#)
+            .bind(mid)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(before, 0);
+
+    // status_changed=true with NotQueued files the feed item inline.
+    run_monitor_status_change_side_effects(&state, &row, true, StatusChangeFollowUp::NotQueued)
+        .await;
+    let feed_rows: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT "feedInfoInMarkdown", "monitorFeedEventType"
+           FROM "MonitorFeed" WHERE "monitorId" = $1"#,
+    )
+    .bind(mid)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        feed_rows.len(),
+        1,
+        "expected 1 inline MonitorFeed row: {feed_rows:?}"
+    );
+    assert!(!feed_rows[0].0.is_empty());
+
+    // Missing timeline_id is a safe no-op.
+    file_status_change_feed_item_here(&state, &pool, pid, mid, Uuid::new_v4()).await;
+    Ok(())
+}

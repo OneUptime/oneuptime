@@ -683,4 +683,87 @@ mod tests {
             assert_eq!(validate_global_probe_diagnostic_host(host, false), Ok(()));
         }
     }
+
+    #[tokio::test]
+    async fn walks_over_snmp_resolves_device_site_and_rejects_cross_project_profiles(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let p1 = uuid::Uuid::new_v4();
+        let p2 = uuid::Uuid::new_v4();
+        for (pid, name, slug) in [(p1, "SNMP P1", "snmp-p1"), (p2, "SNMP P2", "snmp-p2")] {
+            sqlx::query(
+                r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, $2, $3, 1)"#,
+            )
+            .bind(pid)
+            .bind(name)
+            .bind(format!("{slug}-{}", &pid.to_string()[..8]))
+            .execute(&pool)
+            .await?;
+        }
+        let prof_p1 = uuid::Uuid::new_v4();
+        let prof_p2 = uuid::Uuid::new_v4();
+        for (id, pid, name) in [(prof_p1, p1, "P1 Creds"), (prof_p2, p2, "P2 Creds")] {
+            sqlx::query(
+                r#"INSERT INTO "NetworkSnmpCredentialProfile" (
+                       "_id", "projectId", "name", "snmpVersion", "snmpCommunityString", "version"
+                   ) VALUES ($1, $2, $3, '2c', 'public-ro', 1)"#,
+            )
+            .bind(id)
+            .bind(pid)
+            .bind(name)
+            .execute(&pool)
+            .await?;
+        }
+        let site_id = uuid::Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkSite" (
+                   "_id", "projectId", "name", "slug", "snmpCredentialProfileId",
+                   "healthRollupPolicy", "nextRollupDueAt", "offlineThresholdPercent",
+                   "shouldAlertWhenUnhealthy", "version"
+               ) VALUES ($1, $2, 'DC1', 'dc1-walk', $3, 'AnyUnhealthy', now(), 50, false, 1)"#,
+        )
+        .bind(site_id)
+        .bind(p1)
+        .bind(prof_p1)
+        .execute(&pool)
+        .await?;
+
+        let svc = ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let table = find_table("NetworkDeviceDiagnostic").ok_or("missing table")?;
+        let ctx = HookContext {
+            service: &svc,
+            table,
+        };
+
+        // 1. No credentials, no profile, no site -> false.
+        let bare = PgRow::from_iter([("projectId".into(), json!(p1.to_string()))]);
+        assert_eq!(walks_over_snmp(ctx, &bare).await, Ok(false));
+
+        // 2. Profile from another project -> false (cross-project isolation!).
+        let foreign = PgRow::from_iter([
+            ("projectId".into(), json!(p1.to_string())),
+            ("snmpCredentialProfileId".into(), json!(prof_p2.to_string())),
+        ]);
+        assert_eq!(walks_over_snmp(ctx, &foreign).await, Ok(false));
+
+        // 3. Site's profile in the same project -> true.
+        let via_site = PgRow::from_iter([
+            ("projectId".into(), json!(p1.to_string())),
+            ("siteId".into(), json!(site_id.to_string())),
+        ]);
+        assert_eq!(walks_over_snmp(ctx, &via_site).await, Ok(true));
+
+        // 4. Device's own profile in the same project -> true.
+        let via_device = PgRow::from_iter([
+            ("projectId".into(), json!(p1.to_string())),
+            ("snmpCredentialProfileId".into(), json!(prof_p1.to_string())),
+        ]);
+        assert_eq!(walks_over_snmp(ctx, &via_device).await, Ok(true));
+        Ok(())
+    }
 }

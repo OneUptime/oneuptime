@@ -1604,4 +1604,57 @@ mod tests {
         assert!(resolved_count >= 3);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn reason_of_write_resolves_linked_unlinked_and_missing_templates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let tpl_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'TplReason', $2, 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("tplreason-{}", &pid.to_string()[..8]))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorTemplate" (
+                   "_id", "projectId", "templateName", "slug", "monitorType", "version"
+               ) VALUES ($1, $2, 'HTTP Baseline', 'http-baseline', 'Website', 1)"#,
+        )
+        .bind(tpl_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+
+        let mut names = HashMap::new();
+        assert_eq!(
+            reason_of_write(&pool, None, Some(Some(tpl_id)), &mut names).await,
+            (
+                CriteriaReplacedBecause::LinkedToTemplate,
+                "HTTP Baseline".to_string()
+            )
+        );
+        // Second lookup hits `names` cache on unlink.
+        assert_eq!(
+            reason_of_write(&pool, Some(tpl_id), Some(None), &mut names).await,
+            (
+                CriteriaReplacedBecause::ClearedOnUnlink,
+                "HTTP Baseline".to_string()
+            )
+        );
+        // Unknown template UUID falls back to CriteriaChanged.
+        assert_eq!(
+            reason_of_write(&pool, None, Some(Some(Uuid::new_v4())), &mut names).await,
+            (CriteriaReplacedBecause::CriteriaChanged, String::new())
+        );
+        assert_eq!(
+            reason_of_write(&pool, Some(tpl_id), Some(Some(tpl_id)), &mut names).await,
+            (CriteriaReplacedBecause::CriteriaChanged, String::new())
+        );
+        Ok(())
+    }
 }
