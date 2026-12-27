@@ -11,7 +11,7 @@ use chrono::{DateTime, Duration, Utc};
 use fred::interfaces::ClientLike;
 use ou_admin::health_catalogue::{catalogue, finding};
 use ou_admin::health_findings::CHECKS_MADE;
-use ou_admin::health_history::{record_check, HealthCheck};
+use ou_admin::health_history::{read_periods, record_check, HealthCheck};
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
@@ -234,6 +234,56 @@ async fn each_check_opens_sees_and_closes_the_periods_of_what_it_finds() -> Test
         .fetch_one(&pool)
         .await?;
     assert_eq!(runs, 3);
+    Ok(())
+}
+
+/// A period keeps the check that found it something to fix, when it was not before: what is worth
+/// a look for two weeks and then breaks needs fixing since it broke.
+#[tokio::test]
+async fn a_period_keeps_since_when_it_needs_fixing() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let start = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).ok_or("now")?
+        - Duration::hours(1);
+    let at = |minute: i64| start + Duration::minutes(minute);
+    let (warned, broken) = ("migrations-pending", "self-heartbeat-not-taken");
+    for (minute, level, since) in [
+        (0, WARN, None),
+        (5, WARN, None),
+        (10, FIX, Some(10)),
+        (15, FIX, Some(10)),
+        // Worth a look again, and then it breaks once more.
+        (20, WARN, Some(10)),
+        (25, FIX, Some(25)),
+        (30, FIX, Some(25)),
+    ] {
+        let found = [(warned, level), (broken, FIX)];
+        record_check(&pool, &check(at(minute), &found, &[])).await?;
+        let periods = read_periods(&pool, start, 10).await?;
+        let fix_since = |key: &str| {
+            let period = periods.iter().find(|period| period.finding_key == key);
+            period.and_then(|period| period.fix_since)
+        };
+        assert_eq!(fix_since(warned), since.map(at), "minute {minute}");
+        // Something to fix from its first check on.
+        assert_eq!(fix_since(broken), Some(start), "minute {minute}");
+    }
+    // Two checks that do not find them close both, and what is kept stays.
+    for minute in [35, 40] {
+        record_check(&pool, &check(at(minute), &[], &[])).await?;
+    }
+    let mut closed: Vec<_> = read_periods(&pool, start, 10)
+        .await?
+        .into_iter()
+        .map(|period| (period.finding_key, period.fix_since, period.closed_at))
+        .collect();
+    closed.sort();
+    assert_eq!(
+        closed,
+        [
+            (warned.to_string(), Some(at(25)), Some(at(35))),
+            (broken.to_string(), Some(start), Some(at(35))),
+        ]
+    );
     Ok(())
 }
 

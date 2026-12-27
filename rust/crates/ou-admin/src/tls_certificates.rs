@@ -1025,6 +1025,8 @@ pub fn served_certificate_findings(
     let mut built = finding(TLS_SERVED_CERTIFICATE, variant.level, install_kind)
         .words(&words)
         .fix(&fix)
+        // Which of these it is: no words name it.
+        .value("state", served.state.as_str())
         .value("address", served.address.clone())
         .value(
             "issuer",

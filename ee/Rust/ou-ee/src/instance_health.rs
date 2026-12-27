@@ -1327,6 +1327,11 @@ pub async fn evaluate_notification(
         return Ok(NotificationOutcome::ToldElsewhere);
     }
     if check.is_breaching && !is_active {
+        // What the email says: an outage notification says what it did not (`told_by_email`).
+        let metadata = merged(
+            &check.metadata,
+            json!({ "notifiedAsCritical": check.is_critical }),
+        );
         let id = insert_health_log(
             pool,
             notification.event_type,
@@ -1337,7 +1342,7 @@ pub async fn evaluate_notification(
             check.observed_percent,
             None,
             check.threshold_percent,
-            check.metadata.clone(),
+            metadata.clone(),
         )
         .await?;
         let (attempted, succeeded, failed) = notifier.tell_master_admins(notification, check).await;
@@ -1365,7 +1370,7 @@ pub async fn evaluate_notification(
         .bind((!delivered).then_some(now))
         .bind((!delivered).then(|| now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES)))
         .bind(merged(
-            &check.metadata,
+            &metadata,
             json!({ "notificationDelivery": { "attempted": attempted, "succeeded": succeeded, "failed": failed } }),
         ))
         .execute(pool)

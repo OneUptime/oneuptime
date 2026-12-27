@@ -981,6 +981,7 @@ fn valkey_pressure_is_told_with_why() {
     let pressure = |reason: Option<&str>| ValkeyPressure {
         is_failing: reason.is_some(),
         reason: reason.map(str::to_string),
+        is_of_memory: reason.is_some(),
     };
     let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
     // Not read, or between the lines: nothing to say.

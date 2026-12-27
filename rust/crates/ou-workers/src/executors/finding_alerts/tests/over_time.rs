@@ -205,6 +205,44 @@ fn a_finding_that_comes_back_before_its_all_clear_is_one_finding() -> TestResult
     Ok(())
 }
 
+/// Something to watch for two weeks that then breaks: its reminder and its all-clear count from
+/// when it broke. A period of before that was kept counts from when it opened.
+#[test]
+fn how_long_it_lasted_counts_from_when_it_needed_fixing() -> TestResult {
+    let broke = at(NOW)?;
+    let opened = broke - Duration::days(14);
+    for (fix_since, day_on, lasted) in [
+        (Some(broke), "for 24 hours: ", "It lasted 25 hours."),
+        (None, "for 15 days: ", "It lasted 15 days."),
+    ] {
+        let seen = |now: DateTime<Utc>, closed_at: Option<DateTime<Utc>>| {
+            let period = period(KEY, opened, now, closed_at, 4000);
+            [HistoryPeriod {
+                fix_since,
+                ..period
+            }]
+        };
+        let told = plan_after(&seen(broke, None), &FindingAlertState::new(), broke);
+        assert_eq!(changes(&told), [FindingAlertChange::Opened]);
+        let state = after_sending(&told.state, &told.messages[0], true, broke);
+
+        let next_day = broke + Duration::hours(24);
+        let reminder = plan_after(&seen(next_day, None), &state, next_day);
+        assert_eq!(changes(&reminder), [FindingAlertChange::StillOpen]);
+        let (_, body) = text(&reminder.messages[0], "s", next_day);
+        assert!(body.contains(day_on), "{body}");
+        let state = after_sending(&reminder.state, &reminder.messages[0], true, next_day);
+
+        let closed_at = broke + Duration::hours(25);
+        let now = closed_at + Duration::minutes(5);
+        let over = plan_after(&seen(closed_at, Some(closed_at)), &state, now);
+        assert_eq!(changes(&over), [FindingAlertChange::Cleared]);
+        let (_, body) = text(&over.messages[0], "s", now);
+        assert!(body.ends_with(lasted), "{body}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_finding_told_cleared_that_opens_again_waits_for_the_hour() -> TestResult {
     let now = at(NOW)?;

@@ -2,7 +2,9 @@
 //! (Node's `App/FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification.ts`,
 //! `evaluateInstanceHealthNotification`), for a check that is told once and
 //! cleared - neither told again when it turns critical nor emailed when it is
-//! over (the capacity checks' own, `instance_capacity`, does both).
+//! over (the capacity checks' own, `instance_capacity`, does both). Its entry
+//! keeps whether the email said that it is critical (`notifiedAsCritical`): what
+//! it did not say, the outage notifications do (`told_by_email`).
 //!
 //! It keeps one durable `InstanceHealthLog` stream per event type and moves
 //! it through:
@@ -267,6 +269,10 @@ pub async fn evaluate_instance_health_notification(
 
     if check.is_breaching && !is_active {
         let retry_at = now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES);
+        let metadata = merged(
+            &check.metadata,
+            json!({ "notifiedAsCritical": check.is_critical }),
+        );
         // Pending delivery is kept before any email goes out: a worker that
         // dies while it sends leaves a cooldown, not a burst of duplicates.
         let id = insert_health_log(
@@ -279,7 +285,7 @@ pub async fn evaluate_instance_health_notification(
             check.observed_percent,
             None,
             check.threshold_percent,
-            check.metadata.clone(),
+            metadata.clone(),
         )
         .await?;
         let (attempted, succeeded, failed) =
@@ -312,7 +318,7 @@ pub async fn evaluate_instance_health_notification(
         .bind((!is_delivered).then_some(now))
         .bind((!is_delivered).then_some(retry_at))
         .bind(merged(
-            &check.metadata,
+            &metadata,
             json!({ "notificationDelivery": {
                 "attempted": attempted, "succeeded": succeeded, "failed": failed,
             } }),

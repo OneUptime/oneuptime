@@ -777,6 +777,8 @@ fn the_certificate_people_get_is_said_by_what_it_is() -> TestResult {
     );
     assert_eq!(answer["plurals"]["expiresIn"]["count"], 10);
     assert_eq!(answer["values"]["address"], HOST);
+    // As its email's row keeps what that said.
+    assert_eq!(answer["values"]["state"], "expiring-soon");
     assert_eq!(
         answer["guidePath"],
         "/docs/installation/self-hosting-guide#turn-on-https"

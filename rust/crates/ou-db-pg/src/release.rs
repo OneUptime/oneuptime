@@ -356,6 +356,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
         migration!(timestamp: 1_809_358_634_000, name: "RememberTheGroupsOfCostViews"),
         migration!(timestamp: 1_809_358_640_000, name: "EmptySettingsBesideConditions"),
         migration!(timestamp: 1_809_358_660_000, name: "KeepWhatProbesSetThemselves"),
+        migration!(timestamp: 1_809_358_720_000, name: "KeepSinceWhenFindingsNeedFixing"),
     ]
 }
 

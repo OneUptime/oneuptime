@@ -826,6 +826,7 @@ mod tests {
             check_count: 3,
             finding: finding.clone(),
             worst_finding: finding,
+            fix_since: None,
         }
     }
 
