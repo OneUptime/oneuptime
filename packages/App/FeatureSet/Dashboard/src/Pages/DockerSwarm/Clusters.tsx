@@ -249,9 +249,8 @@ const DockerSwarmClusters: FunctionComponent<
             headerTooltip: DOCKER_SWARM_METRIC_DESCRIPTIONS.clusterListNodes,
             getElement: (item: DockerSwarmCluster): ReactElement => {
               /*
-               * Snapshot columns written by the ingest path from the
-               * same buffer that populates the DockerSwarmResource
-               * inventory — no ClickHouse round-trip here.
+               * Counted by the server from the DockerSwarmResource
+               * inventory, as the cluster's pages count it.
                */
               const total: number = item.nodeCount || 0;
               if (total <= 0) {

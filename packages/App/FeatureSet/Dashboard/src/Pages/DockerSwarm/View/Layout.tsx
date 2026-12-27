@@ -37,11 +37,9 @@ const DockerSwarmClusterViewLayout: FunctionComponent<
         /*
          * Reads counts from the DockerSwarmResource inventory table — the
          * same source the overview page and the list pages use, so the
-         * sidebar badges can never drift from them. The cached count
-         * columns on the cluster row (nodeCount/serviceCount/...) are
-         * written by the ingest path from the SAME inventory buffer
-         * (single-source rule), so no write-back is needed here —
-         * unlike the K8s layout, which updates them client-side.
+         * sidebar badges can never drift from them. The server counts
+         * the cached columns on the cluster row (nodeCount/serviceCount/
+         * ...) from the same rows, so no write-back is needed here.
          */
         const summaryUrl: URL = URL.fromString(APP_API_URL.toString())
           .addRoute("/docker-swarm-resource/inventory-summary/")

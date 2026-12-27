@@ -8,6 +8,7 @@ pub mod metrics;
 pub mod store;
 pub mod volume_claims;
 
+use crate::inventory::counts::{self, KUBERNETES_CLUSTER_COUNTS};
 use crate::inventory::InfraIds;
 use crate::service_resolution::NonServiceResourceKind;
 use chrono::{DateTime, Utc};
@@ -155,14 +156,7 @@ impl KubernetesLogBatch {
             // Every object is written in full once an hour, so the counts of a cluster in which
             // nothing comes or goes are right within the hour, too.
             if is_counted {
-                let cluster = std::slice::from_ref(&cluster_id);
-                if let Err(err) = store::refresh_counts(pool, cluster).await {
-                    tracing::error!(
-                        cluster_id,
-                        error = %err,
-                        "Error writing how much a KubernetesCluster holds"
-                    );
-                }
+                counts::count_again(pool, &KUBERNETES_CLUSTER_COUNTS, &cluster_id).await;
             }
 
             if !containers.is_empty() {

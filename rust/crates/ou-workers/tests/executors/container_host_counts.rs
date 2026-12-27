@@ -1,7 +1,7 @@
-//! `Docker:CleanupStaleResources` and `Podman:CleanupStaleResources` refresh each
-//! connected host's container counts after they prune its inventory, as Node's
-//! `refreshContainerCountsForHosts` did: the hosts list reads `containersRunning`,
-//! `containersStopped` and `containersPaused`, which nothing else writes.
+//! `Docker:CleanupStaleResources` and `Podman:CleanupStaleResources` count each
+//! connected host's containers after they prune its inventory: the hosts list reads
+//! `containersRunning`, `containersStopped` and `containersPaused`, which nothing else
+//! writes.
 
 use crate::fixtures::{deps, run_job, TestResult};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -84,6 +84,15 @@ async fn counts(pool: &PgPool, table: &str, host_id: Uuid) -> Result<(i32, i32, 
            FROM "{table}" WHERE _id = $1"#
     );
     sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(host_id)
+        .fetch_one(pool)
+        .await
+}
+
+/// Which write of its row a host has.
+async fn written(pool: &PgPool, table: &str, host_id: Uuid) -> Result<String, sqlx::Error> {
+    let sql = format!(r#"SELECT xmin::text FROM "{table}" WHERE _id = $1"#);
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(host_id)
         .fetch_one(pool)
         .await
@@ -194,20 +203,9 @@ async fn the_hosts_count_their_live_containers_by_state(
     );
 
     // Counts that did not change are not written again.
-    let version_before: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT version FROM "{host_table}" WHERE _id = $1"#
-    )))
-    .bind(host)
-    .fetch_one(pool)
-    .await?;
+    let before = written(pool, host_table, host).await?;
     run_job(&deps, job, JobDeadline::none()).await?;
-    let version_after: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT version FROM "{host_table}" WHERE _id = $1"#
-    )))
-    .bind(host)
-    .fetch_one(pool)
-    .await?;
-    assert_eq!(version_after, version_before);
+    assert_eq!(written(pool, host_table, host).await?, before);
     Ok(())
 }
 
