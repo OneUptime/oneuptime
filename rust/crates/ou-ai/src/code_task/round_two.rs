@@ -22,8 +22,9 @@
 //! OneUptime also starts the second round on its own when a fix's verdict settles as regressed,
 //! for a project that opted in for the fix's lane (`triggerAutomaticRound2Fix`): at most once for
 //! each fix, never a third round, within the repository's open pull request cap and the
-//! project's daily AI limits, only where AI can work in the repository now, and not while people
-//! hold the kind of fix at Level 0 under AI Insights > Autonomy.
+//! project's daily AI limits, only where the project's AI rules would have the first one opened
+//! now and AI can work in the repository, and not while people hold the kind of fix at Level 0
+//! under AI Insights > Autonomy.
 
 use std::sync::Arc;
 
@@ -42,6 +43,8 @@ use serde_json::{json, Map, Value};
 use sqlx::types::Json as SqlJson;
 use sqlx::Row;
 use uuid::Uuid;
+
+use allowed_by_rules::{allowed_by_rules, MergedFix};
 
 use super::access::{select_of, table, CODE_TASK_ASK_REFUSED_MESSAGE};
 use super::reads::CODE_FIX;
@@ -70,6 +73,8 @@ use crate::production_review::host::{
     GitHubReviewedRepository, ProductionReviewHost, ProductionReviewHosts,
 };
 use crate::suspect_commits::short_commit_sha;
+
+mod allowed_by_rules;
 
 /// A pull request still open, or closed unmerged.
 pub(super) const ROUND_TWO_NOT_MERGED_MESSAGE: &str =
@@ -1808,6 +1813,29 @@ async fn automatic_round_two(
             "No connected code repository is linked to this pull request.",
         ));
     };
+    // The project's AI rules, asked as for the first round.
+    let merged = MergedFix {
+        project_id,
+        ai_run_id: fix.ai_run_id,
+        repository_id: repository.id,
+        check,
+        ai_rule_ids: original_run
+            .as_ref()
+            .map(|run| run.ai_rule_ids.as_slice())
+            .unwrap_or_default(),
+    };
+    let rules = match allowed_by_rules(state.pool(), merged, &switches)
+        .await
+        .map_err(failed)?
+    {
+        Ok(rules) => rules,
+        Err(reason) => {
+            return Ok(AutomaticRoundTwo::refused(
+                FollowUpOutcome::NotOptedIn,
+                reason,
+            ))
+        }
+    };
     // People may hold the kind of fix that did not last, or requests in Code, which the second
     // round is one of.
     let kinds = task_type.as_deref().and_then(parse_task_type).into_iter();
@@ -1861,12 +1889,14 @@ async fn automatic_round_two(
         user_id: None,
         at: now,
     };
+    // The second round of a fix that no rule started is the work of those that let it start.
+    let first_round = original_run.map(|run| run.or_started_by(rules));
     let started = start_round_two(
         state,
         project_id,
         &fix,
         &repository,
-        original_run.as_ref(),
+        first_round.as_ref(),
         asked,
     )
     .await;

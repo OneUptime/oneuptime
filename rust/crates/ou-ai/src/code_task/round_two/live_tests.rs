@@ -508,6 +508,29 @@ async fn covers_manual_and_automatic_round_two_flows_with_live_pg_ch_and_mock_gi
         trigger_automatic_round_two_fix(&state, &llm_limited, project_id, auto_pr, now).await;
     assert!(!auto_lim.enqueued);
 
+    // A rule for exceptions that asks before it fixes has the second round wait for a person too.
+    let rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationRule" ("_id", "version", "projectId", "name",
+               "triggerEntityType", "fixes", "executionMode", "llmProviderId")
+           VALUES ($1, 1, $2, 'Exceptions', 'Exception', TRUE, 'Suggest', $3)"#,
+    )
+    .bind(rule)
+    .bind(project_id)
+    .bind(llm_id)
+    .execute(&pool)
+    .await?;
+    let auto_waits =
+        trigger_automatic_round_two_fix(&state, &llm_ok, project_id, auto_pr, now).await;
+    assert_eq!(auto_waits.outcome, FollowUpOutcome::NotOptedIn);
+    assert_eq!(auto_waits.ai_run_id, None);
+    sqlx::query(
+        r#"UPDATE "AutoRemediationRule" SET "executionMode" = 'FullAuto' WHERE "_id" = $1"#,
+    )
+    .bind(rule)
+    .execute(&pool)
+    .await?;
+
     let auto_enq = trigger_automatic_round_two_fix(&state, &llm_ok, project_id, auto_pr, now).await;
     assert!(auto_enq.enqueued, "{auto_enq:?}");
     assert_eq!(auto_enq.outcome, FollowUpOutcome::Enqueued);
@@ -521,6 +544,49 @@ async fn covers_manual_and_automatic_round_two_flows_with_live_pg_ch_and_mock_gi
     .await?;
     let as_the_first = (Some(rules_provider), rule_ids);
     assert_eq!(rounds, [as_the_first.clone(), as_the_first]);
+
+    // That of a fix which a person asked for goes on with the rule that lets it start.
+    let (asked_run, asked_pr) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status",
+               "codeFixTaskType", "triggeredByTelemetryExceptionId", "userId")
+           VALUES ($1, 1, $2, 'CodeFix', 'Completed', 'FixException', $3, $4)"#,
+    )
+    .bind(asked_run)
+    .bind(project_id)
+    .bind(exc_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "aiRunId", "title", "pullRequestNumber", "pullRequestState", "mergeCommitSha",
+               "productionStatus", "productionCheck", "productionSummary", "deployedAt")
+           VALUES ($1, 1, $2, $3, $4, 'Asked for', 53, 'merged', $5, 'Regressed', 'Exception',
+               'Still failing', $6)"#,
+    )
+    .bind(asked_pr)
+    .bind(project_id)
+    .bind(repo_id)
+    .bind(asked_run)
+    .bind(MERGE_SHA)
+    .bind(deployed_at)
+    .execute(&pool)
+    .await?;
+    let auto_asked =
+        trigger_automatic_round_two_fix(&state, &llm_ok, project_id, asked_pr, now).await;
+    assert!(auto_asked.enqueued, "{auto_asked:?}");
+    let started: (Option<Uuid>, Value) = sqlx::query_as(
+        r#"SELECT "llmProviderId", "taskContext"->'aiRuleIds' FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(auto_asked.ai_run_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(started, (Some(llm_id), json!([rule])));
+    sqlx::query(r#"UPDATE "AutoRemediationRule" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .bind(rule)
+        .execute(&pool)
+        .await?;
 
     // Second automatic trigger hits prior_automatic_attempts / cache fence -> refused!
     let auto_dup = trigger_automatic_round_two_fix(&state, &llm_ok, project_id, auto_pr, now).await;
