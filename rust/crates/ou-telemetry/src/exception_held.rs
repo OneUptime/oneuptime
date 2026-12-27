@@ -313,6 +313,10 @@ mod tests {
     #[test]
     fn one_exception_s_occurrences_are_kept_as_the_earliest_and_the_latest() {
         let mut held = HeldExceptionOccurrences::<()>::default();
+        held.hold(vec![occurrence("p-clear", 1_000, Some("tmp"))], 1_000);
+        assert_eq!(held.count(), 1);
+        held.clear();
+        assert!(held.is_empty());
         held.hold(
             vec![
                 occurrence("p", 5_000, None),

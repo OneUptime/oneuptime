@@ -1235,5 +1235,56 @@ mod tests {
                 "expected rendered output for {wrap:?}"
             );
         }
+
+        // All ValueWitnessMangling codes and unknown code
+        for (code, expected) in [
+            (&b"al"[..], Some("allocateBuffer")),
+            (b"ca", Some("assignWithCopy")),
+            (b"ta", Some("assignWithTake")),
+            (b"de", Some("deallocateBuffer")),
+            (b"xx", Some("destroy")),
+            (b"XX", Some("destroyBuffer")),
+            (b"Xx", Some("destroyArray")),
+            (b"CP", Some("initializeBufferWithCopyOfBuffer")),
+            (b"Cp", Some("initializeBufferWithCopy")),
+            (b"cp", Some("initializeWithCopy")),
+            (b"Tk", Some("initializeBufferWithTake")),
+            (b"tk", Some("initializeWithTake")),
+            (b"pr", Some("projectBuffer")),
+            (b"TK", Some("initializeBufferWithTakeOfBuffer")),
+            (b"Cc", Some("initializeArrayWithCopy")),
+            (b"Tt", Some("initializeArrayWithTakeFrontToBack")),
+            (b"tT", Some("initializeArrayWithTakeBackToFront")),
+            (b"xs", Some("storeExtraInhabitant")),
+            (b"xg", Some("getExtraInhabitantIndex")),
+            (b"ug", Some("getEnumTag")),
+            (b"up", Some("destructiveProjectEnumData")),
+            (b"ui", Some("destructiveInjectEnumTag")),
+            (b"et", Some("getEnumTagSinglePayload")),
+            (b"st", Some("storeEnumTagSinglePayload")),
+            (b"zz", None),
+        ] {
+            assert_eq!(value_witness(code), expected);
+        }
+        // Builtin float, integer, and SIMD vector types via demangler
+        for mangled in [
+            "$s5MyApp3fooyyBi64_F",
+            "$s5MyApp3baryyBf32_F",
+            "$s5MyApp3vecyyBf32_Bv4_F",
+            "$s5MyApp3badyyBi0_F",
+            "$s5MyApp3badyyBf0_F",
+            "$s5MyApp3badyyBf32_Bv0_F",
+            "$s5MyApp3badyySSBv4_F",
+        ] {
+            let _ = to_apple_symbol_display_name(mangled);
+        }
+        assert_eq!(
+            to_apple_symbol_display_name("$s5MyApp3fooyyBi64_F"),
+            "foo(_:)"
+        );
+        assert_eq!(
+            to_apple_symbol_display_name("$s5MyApp3vecyyBf32_Bv4_F"),
+            "vec(_:)"
+        );
     }
 }

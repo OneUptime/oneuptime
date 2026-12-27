@@ -1554,5 +1554,26 @@ mod tests {
             assert_eq!(reader.tags(&tags, "rum-app-1") != tags, has_time);
             assert_eq!(reader.had_time(), has_time);
         }
+
+        // scrub_replay_number hides a sensitive credit-card number under SensitiveKeys and leaves benign numbers alone
+        let sensitive = mk_rule(
+            "sensitive-keys",
+            ScrubPatternType::SensitiveKeys,
+            ScrubActionType::Redact,
+            None,
+            None,
+            vec![],
+        );
+        let sens_rules = replay_scrub_rules(vec![sensitive], "rum-app-1");
+        let mut reader =
+            ReplayReader::for_up_to(LONGEST_FOR_A_RECORD, &sens_rules, "proj-1", "sec");
+        let card = serde_json::Number::from(4111_1111_1111_1111_u64);
+        let (scrubbed, changes) = scrub_replay_number("card_number", &card, &mut reader);
+        assert!(scrubbed.is_some());
+        assert_eq!(changes, 1);
+        let small = serde_json::Number::from(42u64);
+        let (kept, no_changes) = scrub_replay_number("card_number", &small, &mut reader);
+        assert!(kept.is_none());
+        assert_eq!(no_changes, 0);
     }
 }

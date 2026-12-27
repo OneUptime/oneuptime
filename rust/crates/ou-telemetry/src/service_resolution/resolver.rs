@@ -1368,3 +1368,91 @@ pub(super) fn service_name_as_kept(service_name: &str) -> String {
     let name = truncate_utf16(js_trim(&name), SERVICE_NAME_MAX_LENGTH);
     js_trim(&name).to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use ou_cache::LocalCacheBackend;
+    use parking_lot::Mutex;
+
+    type AttachedLabels = (String, NonServiceResourceKind, String, Vec<String>);
+
+    #[derive(Default)]
+    struct LabelCaptureStore {
+        attached: Mutex<Vec<AttachedLabels>>,
+    }
+
+    #[async_trait]
+    impl TelemetryServiceStore for LabelCaptureStore {
+        async fn find_service(
+            &self,
+            _project_id: &str,
+            _service_name: &str,
+        ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
+            Ok(None)
+        }
+
+        async fn create_service(
+            &self,
+            _project_id: &str,
+            _service_name: &str,
+        ) -> Result<ServiceResolution, ServiceResolutionError> {
+            Err(ServiceResolutionError::Store("unused".to_string()))
+        }
+
+        async fn attach_resource_labels(
+            &self,
+            project_id: &str,
+            kind: NonServiceResourceKind,
+            resource_id: &str,
+            labels: &[String],
+        ) {
+            self.attached.lock().push((
+                project_id.to_string(),
+                kind,
+                resource_id.to_string(),
+                labels.to_vec(),
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn touch_discovered_resource_labels_skips_empty_and_fences_repeats() {
+        let store = Arc::new(LabelCaptureStore::default());
+        let resolver = TelemetryServiceResolver::new(
+            Arc::clone(&store) as Arc<dyn TelemetryServiceStore>,
+            Arc::new(LocalCacheBackend::new(32)),
+        );
+
+        // Empty labels list is a no-op (does not even claim fence)
+        resolver
+            .touch_discovered_resource_labels("proj-1", NonServiceResourceKind::Host, "host-1", &[])
+            .await;
+        assert!(store.attached.lock().is_empty());
+
+        // First non-empty call attaches labels; second call within fence window is skipped
+        let labels = vec!["env:prod".to_string(), "tier:web".to_string()];
+        resolver
+            .touch_discovered_resource_labels(
+                "proj-1",
+                NonServiceResourceKind::Host,
+                "host-1",
+                &labels,
+            )
+            .await;
+        resolver
+            .touch_discovered_resource_labels(
+                "proj-1",
+                NonServiceResourceKind::Host,
+                "host-1",
+                &labels,
+            )
+            .await;
+        let recorded = store.attached.lock();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "proj-1");
+        assert_eq!(recorded[0].2, "host-1");
+        assert_eq!(recorded[0].3, labels);
+    }
+}

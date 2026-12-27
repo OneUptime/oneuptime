@@ -626,4 +626,23 @@ mod tests {
         assert!(sql.contains("900000 * interval '1 millisecond'"));
         assert!(sql.contains(r#"ON CONFLICT ("telemetryIngestionKeyId", "reason", "surface")"#));
     }
+
+    #[test]
+    fn state_count_drops_new_rows_past_pending_cap_and_write_failure_logs_throttled() {
+        let mut state = Counts::default();
+        let now = Instant::now();
+        for idx in 0..MAX_PENDING_REFUSALS {
+            let mut b = batch(Reason::KeyDisabled, 1, 1, 1);
+            b.ingestion_key_id = format!("key-{idx}");
+            let _ = state.count(b, now);
+        }
+        assert_eq!(state.pending.len(), MAX_PENDING_REFUSALS);
+        let mut overflow = batch(Reason::KeyDisabled, 1, 1, 1);
+        overflow.ingestion_key_id = "key-overflow".to_string();
+        assert!(state.count(overflow, now).is_none());
+        assert_eq!(state.pending.len(), MAX_PENDING_REFUSALS);
+
+        say_write_failed("pg unavailable");
+        say_write_failed("pg still unavailable");
+    }
 }

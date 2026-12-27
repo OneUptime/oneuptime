@@ -1476,6 +1476,49 @@ mod tests {
             stats.backpressure_rejections_total,
         );
         assert_eq!(counted, (2, 0));
+
+        // restore_batch merges into an Occupied slot, preserving the earlier created_at and prepending bytes.
+        let mut state = BatcherState {
+            tables: HashMap::new(),
+            in_memory_bytes: 0,
+        };
+        let older = Instant::now();
+        let newer = older + Duration::from_secs(5);
+        restore_batch(
+            &mut state,
+            "LogItemV3".to_string(),
+            TableBatch {
+                rows: 1,
+                ndjson: b"{\"second\":2}\n".to_vec(),
+                created_at: newer,
+            },
+        );
+        restore_batch(
+            &mut state,
+            "LogItemV3".to_string(),
+            TableBatch {
+                rows: 2,
+                ndjson: b"{\"first\":1}\n".to_vec(),
+                created_at: older,
+            },
+        );
+        restore_batch(
+            &mut state,
+            "LogItemV3".to_string(),
+            TableBatch {
+                rows: 0,
+                ndjson: Vec::new(),
+                created_at: older,
+            },
+        );
+        let merged = state
+            .tables
+            .get("LogItemV3")
+            .ok_or("missing restored batch")?;
+        assert_eq!(merged.rows, 3);
+        assert_eq!(merged.ndjson, b"{\"first\":1}\n{\"second\":2}\n");
+        assert_eq!(merged.created_at, older);
+        assert_eq!(state.in_memory_bytes, merged.ndjson.len());
         Ok(())
     }
 }
