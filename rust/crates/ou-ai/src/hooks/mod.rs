@@ -2,8 +2,9 @@
 //! generic API, as Node's services override them:
 //!
 //! - `LlmProvider` (`LlmProviderService`): a new provider is its project's default unless it
-//!   says otherwise, a project has one default (`ProjectDefaultRow`), and only those who may
-//!   read a provider's API key change where it is sent (its Base URL).
+//!   says otherwise, a project has one default (`ProjectDefaultRow`), only those who may
+//!   read a provider's API key change where it is sent (its Base URL), and what the server's
+//!   environment sets of its own provider is changed there alone.
 //! - `LlmObservabilityConnection`, once one is deleted: see `ai_tool_readers`.
 //! - `AIConversation` and `AIConversationMessage` (`pinQueryToRequestingUser`): a person's AI
 //!   conversations are theirs alone - reads (and a conversation's updates and deletes) are held
@@ -30,6 +31,7 @@ use ou_db_pg::{
     OnUpdate, PgHookRegistry, PgRow, PgService, RbacEngine, UpdateBy,
 };
 use ou_model_hooks::project_default_row::ProjectDefaultRow;
+use ou_model_hooks::set_by_environment::{is_held_to_the_environment, SetRecords};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -163,12 +165,28 @@ impl ModelHooks for LlmProviderHooks {
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         if update_by.data.contains_key("baseUrl") && !may_change_base_url(&ctx, &update_by.props) {
             return Err(DbError::NotAuthorized(BASE_URL_REFUSAL.to_string()));
         }
+        if is_held_to_the_environment(&update_by.props) {
+            let provider = SetRecords::llm_provider();
+            provider.refuse_update(ctx, &mut update_by).await?;
+        }
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if is_held_to_the_environment(&delete_by.props) {
+            let provider = SetRecords::llm_provider();
+            provider.refuse_delete(ctx, &mut delete_by).await?;
+        }
+        Ok(OnDelete::new(delete_by))
     }
 
     async fn on_update_success(

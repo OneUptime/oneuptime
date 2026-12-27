@@ -655,7 +655,7 @@ Solange OneUptime nicht erreichbar ist, auch wenn die Sonde vor OneUptime starte
 
 Die Sonde behält auch, was ihre Prüfungen in dieser Zeit finden, und sendet es mit dem Zeitpunkt der jeweiligen Prüfung. Ein Ergebnis wartet, bis die nächste Prüfung seines Monitors fällig ist, höchstens einen Tag, und entfällt, wenn ein neueres folgt. Es warten höchstens `PROBE_INGEST_MAX_QUEUE_SIZE` Ergebnisse, auch sie nur im Speicher der Sonde.
 
-`PROBE_NAME` und `PROBE_DESCRIPTION` werden nur von Sonden gelesen, die sich mit `REGISTER_PROBE_KEY` selbst registrieren, etwa die Sonden, die eine selbst gehostete Installation für jedes Projekt betreibt. Eine benutzerdefinierte Sonde übernimmt Name und Beschreibung aus dem Dashboard.
+`PROBE_NAME` und `PROBE_DESCRIPTION` werden nur von Sonden gelesen, die sich mit `REGISTER_PROBE_KEY` selbst registrieren, etwa die Sonden, die eine selbst gehostete Installation für jedes Projekt betreibt. Eine solche Sonde setzt ihren Namen und ihre Beschreibung bei jedem Start neu; geändert werden sie deshalb in diesen Variablen und nicht im Admin Dashboard. Eine benutzerdefinierte Sonde übernimmt Name und Beschreibung aus dem Dashboard.
 
 ## Fehlerbehebung
 

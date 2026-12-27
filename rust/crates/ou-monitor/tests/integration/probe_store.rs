@@ -669,6 +669,50 @@ async fn registers_global_probes_as_node_does() -> TestResult {
     Ok(())
 }
 
+/// A global probe's row says which of its columns the probe sent of itself as it last started:
+/// people do not change those (#20673).
+#[tokio::test]
+async fn a_probe_that_registers_itself_says_what_it_sets_of_itself() -> TestResult {
+    let fx = ou_testkit::or_skip!(fixture().await?);
+    let added = probe(&fx.pool, &Uuid::new_v4().to_string(), "Office", true).await?;
+    let shipped = probe(&fx.pool, &shipped_key(), "Tokyo", true).await?;
+    let (frankfurt, tokyo) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let both = Some(vec!["name".to_string(), "description".to_string()]);
+    let name_alone = Some(vec!["name".to_string()]);
+
+    for (key, name, description, says) in [
+        // A new one, the same started again, and one that takes over the row of its name.
+        (&frankfurt, Some("Frankfurt"), Some("First"), &both),
+        (&frankfurt, Some("Frankfurt"), None, &name_alone),
+        (&frankfurt, None, None, &None),
+        (&tokyo, Some("Tokyo"), Some("Taken over"), &both),
+    ] {
+        let registered = fx
+            .store
+            .register_global_probe(&GlobalProbeRegistration {
+                probe_key: key.clone(),
+                name: name.map(str::to_string),
+                description: description.map(str::to_string),
+            })
+            .await?;
+        assert_eq!(registered.id == shipped.to_string(), *key == tokyo);
+        let said = set_by_its_environment(&fx.pool, Uuid::parse_str(&registered.id)?).await?;
+        assert_eq!(&said, says, "{name:?}, {description:?}");
+    }
+    assert_eq!(set_by_its_environment(&fx.pool, added).await?, None);
+    Ok(())
+}
+
+async fn set_by_its_environment(
+    pool: &PgPool,
+    probe: Uuid,
+) -> Result<Option<Vec<String>>, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT "setByItsEnvironment" FROM "Probe" WHERE "_id" = $1"#)
+        .bind(probe)
+        .fetch_one(pool)
+        .await
+}
+
 #[tokio::test]
 async fn claims_the_due_monitors_a_probe_may_probe() -> TestResult {
     let Some(fx) = fixture().await? else {

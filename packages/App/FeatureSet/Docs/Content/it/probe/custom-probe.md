@@ -655,7 +655,7 @@ Finché OneUptime non è raggiungibile, anche quando la sonda si avvia prima di 
 
 La sonda conserva anche ciò che i suoi controlli rilevano nel frattempo, e lo invia con l'ora di ciascun controllo. Un risultato attende finché non è il momento del controllo successivo del suo monitor, al massimo un giorno, e viene tralasciato se ne segue uno più recente. Attendono al massimo `PROBE_INGEST_MAX_QUEUE_SIZE` risultati, anch'essi solo nella memoria della sonda.
 
-`PROBE_NAME` e `PROBE_DESCRIPTION` vengono letti solo dalle sonde che si registrano da sole con `REGISTER_PROBE_KEY`, come le sonde che un'installazione self-hosted esegue per tutti i progetti. Una sonda personalizzata prende nome e descrizione dalla dashboard.
+`PROBE_NAME` e `PROBE_DESCRIPTION` vengono letti solo dalle sonde che si registrano da sole con `REGISTER_PROBE_KEY`, come le sonde che un'installazione self-hosted esegue per tutti i progetti. Una sonda di questo tipo imposta di nuovo nome e descrizione a ogni avvio, quindi si modificano in queste variabili e non nell'Admin Dashboard. Una sonda personalizzata prende nome e descrizione dalla dashboard.
 
 ## Risoluzione dei problemi
 

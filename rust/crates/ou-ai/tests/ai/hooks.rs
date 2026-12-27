@@ -12,6 +12,7 @@ use ou_ai::hooks::{
     AI_CONVERSATIONS_ARE_PERSONAL_MESSAGE, BASE_URL_REFUSAL,
 };
 use ou_ai::store::memory::{InMemoryProject, InMemoryRun};
+use ou_config::setup::GLOBAL_LLM_PROVIDER_ID;
 use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::{
     CreateBy, DbError, DeleteBy, FindBy, HookContext, HookRegistryError, InteractionProps,
@@ -318,6 +319,75 @@ async fn only_who_may_read_the_key_changes_the_base_url() -> TestResult {
             ),
         )
         .await?;
+    Ok(())
+}
+
+/// The provider of `GLOBAL_LLM_PROVIDER_*` (#20673): what they set of it is written again as
+/// OneUptime starts, and the provider with it.
+#[tokio::test]
+async fn what_the_environment_sets_of_its_provider_is_changed_there_alone() -> TestResult {
+    let stores = ou_testkit::or_skip!(Stores::postgres_with(registry()?).await?);
+    let (service, providers) = (service(&stores)?, table("LlmProvider")?);
+    let mut the_environments = provider("Global LLM Provider", None);
+    the_environments.id = Uuid::from_u128(GLOBAL_LLM_PROVIDER_ID);
+    let mut added = provider("Added by hand", None);
+    for provider in [&mut the_environments, &mut added] {
+        provider.is_global_llm = true;
+        stores.add_provider(provider).await?;
+    }
+    let (the_environments, added) = (the_environments.id, added.id);
+    let admin = InteractionProps::master_admin(Some(USER.to_string()));
+    let refusal = |to_be: &str| {
+        DbError::BadData(format!("This global LLM provider cannot be {to_be} here: set by GLOBAL_LLM_PROVIDER_* in config.env (vllm.globalProvider, extraEnv in the Helm chart's values). Change it there and restart OneUptime."))
+    };
+
+    for change in [
+        json!({"name": "Another"}),
+        json!({"description": "Another"}),
+        json!({"llmType": "Anthropic"}),
+        json!({"baseUrl": "https://llm.example.com/v1"}),
+        json!({"modelName": "another"}),
+        json!({"fastModelName": "another"}),
+        json!({"apiKey": "another"}),
+    ] {
+        for (id, answer) in [(the_environments, Err(refusal("changed"))), (added, Ok(1))] {
+            let written = service
+                .update_one_by_id(providers, id, object(change.clone()), None, &admin)
+                .await;
+            assert_eq!(written, answer, "{change}");
+        }
+    }
+    // No variable sets these: they stay the administrators'.
+    let theirs = json!({
+        "additionalParams": {"temperature": 0.2},
+        "requestTimeoutInSeconds": 300,
+        "costPerMillionTokensInUSDCents": 20,
+        "fastModelCostPerMillionTokensInUSDCents": 5,
+    });
+    let written = service
+        .update_one_by_id(providers, the_environments, object(theirs), None, &admin)
+        .await;
+    assert_eq!(written, Ok(1));
+
+    // It is not deleted either, alone or with others.
+    for query in [
+        json!({"_id": the_environments}),
+        json!({"isGlobalLlm": true}),
+    ] {
+        let delete_by = DeleteBy::new(object(query), admin.clone());
+        let deleted = service.delete_by(providers, delete_by).await;
+        assert_eq!(deleted, Err(refusal("deleted")));
+    }
+    let deleted = service.delete_one_by_id(providers, added, false, &admin);
+    assert_eq!(deleted.await, Ok(1));
+
+    // OneUptime itself follows the variables.
+    let root = InteractionProps::root();
+    let renamed = object(json!({"name": "Renamed"}));
+    let written = service.update_one_by_id(providers, the_environments, renamed, None, &root);
+    assert_eq!(written.await, Ok(1));
+    let deleted = service.delete_one_by_id(providers, the_environments, false, &root);
+    assert_eq!(deleted.await, Ok(1));
     Ok(())
 }
 

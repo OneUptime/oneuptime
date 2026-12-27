@@ -655,7 +655,7 @@ Enquanto não for possível alcançar o OneUptime, também quando a sonda inicia
 
 A sonda guarda também o que as suas verificações encontram nesse meio-tempo, e o envia com a hora de cada verificação. Um resultado espera até a hora da próxima verificação do seu monitor, no máximo um dia, e é deixado de lado se vier um mais recente. Esperam no máximo `PROBE_INGEST_MAX_QUEUE_SIZE` resultados, também só na memória da sonda.
 
-`PROBE_NAME` e `PROBE_DESCRIPTION` só são lidas pelas sondas que se registram sozinhas com `REGISTER_PROBE_KEY`, como as sondas que uma instalação auto-hospedada executa para todos os projetos. Uma sonda personalizada pega o nome e a descrição do painel.
+`PROBE_NAME` e `PROBE_DESCRIPTION` só são lidas pelas sondas que se registram sozinhas com `REGISTER_PROBE_KEY`, como as sondas que uma instalação auto-hospedada executa para todos os projetos. Uma sonda assim define de novo o nome e a descrição a cada início, então eles são alterados nessas variáveis, e não no Admin Dashboard. Uma sonda personalizada pega o nome e a descrição do painel.
 
 ## Solução de problemas
 

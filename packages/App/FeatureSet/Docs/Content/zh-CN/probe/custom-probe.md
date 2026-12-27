@@ -655,7 +655,7 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 
 探测器也会保留其间各项检查发现的内容，并连同每次检查的时间一起发送。结果会等到其监视器该进行下一次检查时为止，最长一天；如果之后有更新的结果，就会略过旧的。最多有 `PROBE_INGEST_MAX_QUEUE_SIZE` 个结果等待，它们同样只保存在探测器的内存中。
 
-`PROBE_NAME` 和 `PROBE_DESCRIPTION` 只由使用 `REGISTER_PROBE_KEY` 自行注册的探测器读取，例如自托管安装为所有项目运行的探测器。自定义探测器的名称和描述取自控制台。
+`PROBE_NAME` 和 `PROBE_DESCRIPTION` 只由使用 `REGISTER_PROBE_KEY` 自行注册的探测器读取，例如自托管安装为所有项目运行的探测器。这类探测器每次启动时都会重新设置自己的名称和描述，因此要在这些变量中更改，而不是在 Admin Dashboard 中。自定义探测器的名称和描述取自控制台。
 
 ## 故障排除
 

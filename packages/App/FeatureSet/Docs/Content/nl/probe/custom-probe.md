@@ -655,7 +655,7 @@ Zolang OneUptime niet bereikbaar is, ook wanneer de sonde eerder start dan OneUp
 
 De sonde bewaart ook wat haar controles intussen vinden, en stuurt het door met het tijdstip van elke controle. Een resultaat wacht tot het tijd is voor de volgende controle van zijn monitor, hooguit een dag, en vervalt als er een nieuwer op volgt. Er wachten hooguit `PROBE_INGEST_MAX_QUEUE_SIZE` resultaten, ook die alleen in het geheugen van de sonde.
 
-`PROBE_NAME` en `PROBE_DESCRIPTION` worden alleen gelezen door sondes die zich zelf registreren met `REGISTER_PROBE_KEY`, zoals de sondes die een zelf gehoste installatie voor elk project draait. Een aangepaste sonde neemt zijn naam en beschrijving over uit het dashboard.
+`PROBE_NAME` en `PROBE_DESCRIPTION` worden alleen gelezen door sondes die zich zelf registreren met `REGISTER_PROBE_KEY`, zoals de sondes die een zelf gehoste installatie voor elk project draait. Zo'n sonde stelt zijn naam en beschrijving bij elke start opnieuw in, dus die worden in deze variabelen gewijzigd en niet in het Admin Dashboard. Een aangepaste sonde neemt zijn naam en beschrijving over uit het dashboard.
 
 ## Probleemoplossing
 

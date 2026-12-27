@@ -75,7 +75,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=gpt-5.1
 ```
 :::
 
-La synchronisation est déclarative : modifiez une variable et le fournisseur suit au prochain redémarrage ; retirez `GLOBAL_LLM_PROVIDER_TYPE` et le fournisseur est supprimé. Les fournisseurs globaux créés à la main dans l'Admin Dashboard ne sont jamais modifiés. Un projet peut toujours ajouter son propre fournisseur sous **Paramètres du projet → IA → Fournisseurs LLM**, et un fournisseur qui appartient au projet passe toujours en premier.
+La synchronisation est déclarative : modifiez une variable et le fournisseur suit au prochain redémarrage ; retirez `GLOBAL_LLM_PROVIDER_TYPE` et le fournisseur est supprimé. L'Admin Dashboard signale ce fournisseur, et on n'y modifie que ce qu'aucune variable ne définit, comme son délai de réponse. Les fournisseurs globaux créés à la main dans l'Admin Dashboard ne sont jamais modifiés. Un projet peut toujours ajouter son propre fournisseur sous **Paramètres du projet → IA → Fournisseurs LLM**, et un fournisseur qui appartient au projet passe toujours en premier.
 
 ## Fournisseurs pris en charge
 

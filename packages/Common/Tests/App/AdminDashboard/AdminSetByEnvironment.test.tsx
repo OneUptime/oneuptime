@@ -9,6 +9,9 @@ import {
   CALL_PROVIDER,
   CALL_VOICE,
   EMAIL_SETTINGS,
+  GLOBAL_PROBE,
+  LLM_PROVIDER,
+  markSetByEnvironment,
   PROJECT_CALL_VOICES,
   saySetByEnvironment,
   SetByEnvironment,
@@ -16,6 +19,7 @@ import {
   TWILIO_ACCOUNT,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Utils/SetByEnvironment";
 import { withoutIsolates } from "../../../UI/Utils/CodeReadsAsWritten";
+import { Translator } from "../../../UI/Utils/TranslateTemplate";
 import useTranslator from "../../../UI/Utils/UseTranslator";
 import {
   ADMIN_DASHBOARD_CODES,
@@ -31,11 +35,14 @@ import {
 /*
  * WHAT AN ENVIRONMENT VARIABLE SETS IS SAID IN ONE SENTENCE (#20647), on
  * every page of the Admin Dashboard: by which variable, and where it is
- * changed. That each card says it is in the test of its page.
+ * changed. In a list the row has a mark that says it (#20673). That each
+ * page says it is in the test of the page.
  */
 
 const SENTENCE: string =
   "Set by {{variable}} in config.env ({{helmValue}} in the Helm chart's values). Change it there and restart OneUptime.";
+
+const MARK: string = "Set by {{variable}}";
 
 // The one with the longer name first, as GLOBAL_TWILIO_* begins it too.
 const ALL: Array<SetByEnvironment> = [
@@ -45,6 +52,8 @@ const ALL: Array<SetByEnvironment> = [
   EMAIL_SETTINGS,
   SMS_PROVIDER,
   CALL_PROVIDER,
+  LLM_PROVIDER,
+  GLOBAL_PROBE,
 ];
 
 interface ListedSetting {
@@ -67,27 +76,35 @@ const SETTINGS: Array<ListedSetting> = (
   ) as { settings: Array<ListedSetting> }
 ).settings;
 
-// The sentence as a language's locale file words it, with its values.
-const wordIn: (language: string, by: SetByEnvironment) => string = (
+// The sentence, or the mark, as a language's locale file words it, with its values.
+const wordIn: (
   language: string,
   by: SetByEnvironment,
+  english?: string,
+) => string = (
+  language: string,
+  by: SetByEnvironment,
+  english: string = SENTENCE,
 ): string => {
-  return (readAdminDashboardLocale(language)[SENTENCE] as string)
+  return (readAdminDashboardLocale(language)[english] as string)
     .replace("{{variable}}", by.variable)
     .replace("{{helmValue}}", by.helmValue);
 };
 
-const Sentence: FunctionComponent<{ by: SetByEnvironment }> = (props: {
+const Words: FunctionComponent<{ by: SetByEnvironment }> = (props: {
   by: SetByEnvironment;
 }): ReactElement => {
+  const translator: Translator = useTranslator();
+
   return (
-    <p data-testid="sentence">
-      {saySetByEnvironment(useTranslator(), props.by)}
-    </p>
+    <>
+      <p data-testid="sentence">{saySetByEnvironment(translator, props.by)}</p>
+      <p data-testid="mark">{markSetByEnvironment(translator, props.by)}</p>
+    </>
   );
 };
 
-// The sentence on a page of the Admin Dashboard, in the language its menu sets.
+// Both on a page of the Admin Dashboard, in the language its menu sets: the sentence.
 const drawIn: (
   language: string,
   by: SetByEnvironment,
@@ -102,7 +119,7 @@ const drawIn: (
 
   render(
     <I18nextProvider i18n={AdminI18n}>
-      <Sentence by={by} />
+      <Words by={by} />
     </I18nextProvider>,
   );
 
@@ -182,6 +199,9 @@ describe("What an environment variable sets", () => {
     expect((await drawIn("en", SMS_PROVIDER)).textContent).toBe(
       "Set by GLOBAL_SMS_PROVIDER in config.env (smsProvider in the Helm chart's values). Change it there and restart OneUptime.",
     );
+    expect(screen.getByTestId("mark").textContent).toBe(
+      "Set by GLOBAL_SMS_PROVIDER",
+    );
   });
 
   test.each(
@@ -208,6 +228,14 @@ describe("What an environment variable sets", () => {
         (await drawIn(language, CALL_VOICE)).textContent as string,
       ),
     ).toBe(worded);
+
+    const marked: string = wordIn(language, CALL_VOICE, MARK);
+
+    expect(marked).not.toBe(wordIn("en", CALL_VOICE, MARK));
+    expect(marked).toContain(CALL_VOICE.variable);
+    expect(
+      withoutIsolates(screen.getByTestId("mark").textContent as string),
+    ).toBe(marked);
   });
 
   /*
@@ -226,33 +254,41 @@ describe("What an environment variable sets", () => {
     "is drawn and copied as it is written in a right-to-left language: %s, %s",
     async (language: string, variable: string, helmValue: string) => {
       const by: SetByEnvironment = { variable, helmValue };
-      const sentence: HTMLElement = await drawIn(language, by);
-      const shown: string = sentence.textContent as string;
-      const line: DrawnLine = drawLine(shown, "rtl");
 
-      for (const code of [variable, "config.env", helmValue]) {
-        const at: number = shown.indexOf(code);
+      await drawIn(language, by);
 
-        expect({
-          code,
-          drawn: getDrawnText(line),
-          isDrawnAsWritten: isDrawnAsWritten(line, at, at + code.length),
-        }).toEqual({
-          code,
-          drawn: getDrawnText(line),
-          isDrawnAsWritten: true,
-        });
-      }
+      for (const [testId, english, codes] of [
+        ["sentence", SENTENCE, [variable, "config.env", helmValue]],
+        ["mark", MARK, [variable]],
+      ] as Array<[string, string, Array<string>]>) {
+        const words: HTMLElement = screen.getByTestId(testId);
+        const shown: string = words.textContent as string;
+        const line: DrawnLine = drawLine(shown, "rtl");
 
-      const worded: string = wordIn(language, by);
+        for (const code of codes) {
+          const at: number = shown.indexOf(code);
 
-      expect(copyFromPage(sentence)).toBe(worded);
+          expect({
+            code,
+            drawn: getDrawnText(line),
+            isDrawnAsWritten: isDrawnAsWritten(line, at, at + code.length),
+          }).toEqual({
+            code,
+            drawn: getDrawnText(line),
+            isDrawnAsWritten: true,
+          });
+        }
 
-      // The negative control: not set apart, the name's end is drawn first.
-      if (variable.endsWith("_*")) {
-        expect(getDrawnText(drawLine(worded, "rtl"))).toContain(
-          `*_${variable.replace("_*", "")}`,
-        );
+        const worded: string = wordIn(language, by, english);
+
+        expect(copyFromPage(words)).toBe(worded);
+
+        // The negative control: not set apart, the name's end is drawn first.
+        if (variable.endsWith("_*")) {
+          expect(getDrawnText(drawLine(worded, "rtl"))).toContain(
+            `*_${variable.replace("_*", "")}`,
+          );
+        }
       }
     },
   );

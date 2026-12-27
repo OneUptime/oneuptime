@@ -75,7 +75,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=gpt-5.1
 ```
 :::
 
-Synkroniseringen er deklarativ: ændr en variabel, og udbyderen følger med ved næste genstart; fjern `GLOBAL_LLM_PROVIDER_TYPE`, og udbyderen fjernes. Globale udbydere, der er oprettet manuelt i Admin Dashboard, røres aldrig. Et projekt kan stadig tilføje sin egen udbyder under **Projektindstillinger → AI → LLM-udbydere**, og en udbyder, som projektet ejer, går altid forud.
+Synkroniseringen er deklarativ: ændr en variabel, og udbyderen følger med ved næste genstart; fjern `GLOBAL_LLM_PROVIDER_TYPE`, og udbyderen fjernes. Admin Dashboard markerer denne udbyder, og dér ændres kun det, som ingen variabel angiver, f.eks. svartimeout. Globale udbydere, der er oprettet manuelt i Admin Dashboard, røres aldrig. Et projekt kan stadig tilføje sin egen udbyder under **Projektindstillinger → AI → LLM-udbydere**, og en udbyder, som projektet ejer, går altid forud.
 
 ## Understøttede udbydere
 

@@ -1,11 +1,15 @@
 //! What environment variables set. While they are set, what is saved for it counts for nothing,
 //! or is written over as OneUptime starts again, so a save of it over the API (the Admin
 //! Dashboard's, Terraform's, a script's) is refused, with one sentence that says where it is
-//! changed. The Admin Dashboard shows it with the same sentence and no Edit button
+//! changed. The Admin Dashboard shows it with the same sentence, and offers no change of it there
 //! (`SetByEnvironment.ts`).
 //!
 //! These are the settings of the list with an `overridesPage`. A starting value
 //! (`startingValueOf`) is none of them: once its page is saved, the page holds it.
+
+mod records;
+
+pub use records::{is_held_to_the_environment, SetColumns, SetRecords};
 
 use ou_db_pg::DbError;
 
@@ -63,16 +67,37 @@ pub(crate) const SMS_AND_CALL_PROVIDER: SetByEnvironment = SetByEnvironment {
     helm_value: "smsProvider and callProvider",
 };
 
+const LLM_PROVIDER: SetByEnvironment = SetByEnvironment {
+    what: "This global LLM provider",
+    variables: "GLOBAL_LLM_PROVIDER_*",
+    helm_value: "vllm.globalProvider, extraEnv",
+};
+
+const GLOBAL_PROBE: SetByEnvironment = SetByEnvironment {
+    what: "The name or description of this global probe",
+    variables: "GLOBAL_PROBE_*",
+    helm_value: "probes",
+};
+
 impl SetByEnvironment {
     /// Why a save of it is refused, and where it is changed.
     pub(crate) fn refusal(&self) -> DbError {
+        self.refusal_to("changed")
+    }
+
+    /// Why a delete of it is refused.
+    fn refusal_to_delete(&self) -> DbError {
+        self.refusal_to("deleted")
+    }
+
+    fn refusal_to(&self, be: &str) -> DbError {
         let Self {
             what,
             variables,
             helm_value,
         } = self;
         DbError::BadData(format!(
-            "{what} cannot be changed here: set by {variables} in config.env ({helm_value} in the Helm chart's values). Change it there and restart OneUptime."
+            "{what} cannot be {be} here: set by {variables} in config.env ({helm_value} in the Helm chart's values). Change it there and restart OneUptime."
         ))
     }
 }
@@ -93,6 +118,8 @@ mod tests {
             EMAIL_SETTINGS,
             SMS_PROVIDER,
             CALL_PROVIDER,
+            LLM_PROVIDER,
+            GLOBAL_PROBE,
         ];
         let deciding: Vec<_> = settings_list()
             .iter()
