@@ -162,6 +162,8 @@ struct StateEntry {
     model_pending: bool,
     /// Its fields that hold passwords as they were typed.
     password_fields: Vec<String>,
+    /// How many of its records hold sensitive data; none where the scan that read it did not say.
+    records: Option<u64>,
 }
 
 fn read_previous_etags(state: Option<&Map<String, Value>>) -> HashMap<String, StateEntry> {
@@ -182,6 +184,7 @@ fn read_previous_etags(state: Option<&Map<String, Value>>) -> HashMap<String, St
                         read_at_ms: 0,
                         model_pending: false,
                         password_fields: Vec::new(),
+                        records: None,
                     },
                 );
             }
@@ -203,6 +206,7 @@ fn read_previous_etags(state: Option<&Map<String, Value>>) -> HashMap<String, St
                             read_at_ms,
                             model_pending,
                             password_fields: password_fields_of(Some(obj)),
+                            records: obj.get("records").and_then(Value::as_u64),
                         },
                     );
                 }
@@ -817,6 +821,7 @@ async fn sample_containers(
                         read_at_ms: Utc::now().timestamp_millis(),
                         model_pending: false,
                         password_fields: Vec::new(),
+                        records: None,
                     },
                 );
             }
@@ -883,28 +888,23 @@ async fn sample_containers(
                 .iter()
                 .map(|field| format!("{prefix}{field}")),
         );
-        if let Some(entry) = container.read_now.get_mut(&object.key) {
-            entry.password_fields = its_password_fields;
-        }
         result.rows_read += classification.record_count as u64;
         let scale = if is_truncated && classification.record_count > 1 && !bytes.is_empty() {
             (object.size_in_bytes as f64) / (bytes.len() as f64)
         } else {
             1.0
         };
+        let records = (classification.records_with_sensitive as f64) * scale;
+        if let Some(entry) = container.read_now.get_mut(&object.key) {
+            entry.password_fields = its_password_fields;
+            entry.records = Some(records.round() as u64);
+        }
         let stats = pattern_stats.entry(group_idx).or_insert((0, 0.0));
         stats.0 += 1;
-        stats.1 += (classification.records_with_sensitive as f64) * scale;
+        stats.1 += records;
     }
 
-    let mut estimated_records = 0.0f64;
-    for (group_idx, (read_count, sensitive_records)) in pattern_stats {
-        if read_count > 0 {
-            let group_total = ordered[group_idx].objects.len().max(1) as f64;
-            estimated_records += sensitive_records * (group_total / (read_count as f64));
-        }
-    }
-
+    note_sensitive_records(&mut result, &ordered, pattern_stats, containers);
     let entries = next_entries(containers);
     for (number, key, entry) in &entries {
         let prefix = &containers[*number].prefix;
@@ -935,8 +935,53 @@ async fn sample_containers(
         .take(MAX_PLAINTEXT_PASSWORD_FIELDS)
         .collect();
     result.warnings = warnings;
-    result.estimated_records = (result.objects_read > 0).then(|| estimated_records.round() as i64);
     (result, etags_of(entries, containers.len()))
+}
+
+/// Notes how many records hold sensitive data in each pattern, scaled to all its objects from those
+/// that are known: the ones `read` now, with how many they are and how many such records they hold,
+/// and the ones an earlier scan read that are still there. A pattern whose objects are all gone
+/// holds none.
+fn note_sensitive_records(
+    result: &mut ContentScanResult,
+    ordered: &[PatternGroup],
+    mut read: HashMap<usize, (usize, f64)>,
+    containers: &[Container<'_>],
+) {
+    let numbers: HashMap<&str, usize> = ordered
+        .iter()
+        .enumerate()
+        .map(|(number, group)| (group.pattern.as_str(), number))
+        .collect();
+    for container in containers {
+        let is_gone = container.listed.is_gone();
+        for (key, entry) in &container.previous {
+            let pattern = format!("{}{}", container.prefix, to_path_pattern(key));
+            match (numbers.get(pattern.as_str()), entry.records) {
+                (None, _) if is_gone(key) => {
+                    result.sensitive_records.insert(pattern, 0);
+                }
+                (Some(number), Some(records))
+                    if !is_gone(key) && !container.read_now.contains_key(key) =>
+                {
+                    let known = read.entry(*number).or_default();
+                    known.0 += 1;
+                    known.1 += records as f64;
+                }
+                _ => {}
+            }
+        }
+        let is_all_listed = container.reader.is_none() || container.listed.listing_finished;
+        result.has_unread |= !container.unchanged_keys.is_empty() || !is_all_listed;
+    }
+    for (number, (objects, records)) in read {
+        let group = &ordered[number];
+        let scale = group.objects.len() as f64 / objects.max(1) as f64;
+        let records = (records * scale).round() as i64;
+        result
+            .sensitive_records
+            .insert(group.pattern.clone(), records);
+    }
 }
 
 /// What the next scan knows of the objects, each with the number of its container: those read now,
@@ -981,6 +1026,9 @@ fn etags_of(entries: Vec<(usize, String, StateEntry)>, count: usize) -> Vec<Map<
         obj.insert("readAt".to_string(), json!(iso));
         if entry.model_pending {
             obj.insert("modelPending".to_string(), json!(true));
+        }
+        if let Some(records) = entry.records {
+            obj.insert("records".to_string(), json!(records));
         }
         if !entry.password_fields.is_empty() {
             obj.insert(
@@ -2235,7 +2283,7 @@ mod tests {
             .iter()
             .any(|w| w.contains("Could not read")));
         assert_eq!(res_full.objects_read, 2);
-        assert!(res_full.estimated_records.is_some());
+        assert!(!res_full.sensitive_records.is_empty());
         assert!(!res_full.shadow_counts.is_empty());
         assert!(!res_full.plaintext_password_fields.is_empty());
         let next_etags = res_full
@@ -2332,7 +2380,7 @@ mod tests {
         assert!(acct_res.next_state.is_some());
         assert!(!acct_res.shadow_counts.is_empty());
         assert!(!acct_res.plaintext_password_fields.is_empty());
-        assert!(acct_res.estimated_records.is_some());
+        assert!(!acct_res.sensitive_records.is_empty());
 
         // The Dashboard knows each of these sentences, and shows it in the language of its reader.
         let known = ou_testkit::ScanWarnings::read()?;
@@ -2743,6 +2791,63 @@ mod tests {
             assert_eq!(place.as_deref(), next, "{scan:?}");
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_scan_says_how_many_records_each_pattern_that_it_read_holds() {
+        const PEOPLE: &str = "email,plan\nann@acme.org,free\nbob@acme.org,pro\n";
+        const PLANS: &str = "id,plan\n1,free\n2,pro\n";
+        let soon = Utc::now() + Duration::minutes(5);
+        let setup = make_setup(10, 4_096, 100_000, soon, None, false);
+        let people = ("people.csv", "1", Ok(PEOPLE));
+        let plans = ("plans.csv", "1", Ok(PLANS));
+        let first = ("days/2026-01-01.csv", "1", Ok(PEOPLE));
+        let second = ("days/2026-01-02.csv", "1", Ok(PLANS));
+        let third = ("days/2026-01-03.csv", "1", Ok(PEOPLE));
+        let mut state = None;
+        for (files, holds, has_unread) in [
+            (
+                vec![people, plans, first],
+                json!({ "days/*.csv": 2, "people.csv": 2, "plans.csv": 0 }),
+                false,
+            ),
+            // Only the new file is read: the others hold what they did.
+            (
+                vec![people, plans, first, second],
+                json!({ "days/*.csv": 2, "people.csv": 2, "plans.csv": 0 }),
+                true,
+            ),
+            // A pattern without a file any more holds none, and one with changed files what they
+            // hold now.
+            (
+                vec![plans, (second.0, "2", Ok(PEOPLE)), third],
+                json!({ "days/*.csv": 4, "people.csv": 0, "plans.csv": 0 }),
+                true,
+            ),
+        ] {
+            let bucket = bucket(&files, &[], None);
+            let scan = sample_object_store(&bucket, &[], state.as_ref(), &setup).await;
+            assert_eq!(json!(scan.sensitive_records), holds, "{files:?}");
+            assert_eq!(scan.has_unread, has_unread, "{files:?}");
+            state = scan.next_state;
+        }
+
+        // How many a file holds that an earlier version read, nobody knows before it is read again.
+        let known = json!({
+            "people.csv": { "etag": "1", "readAt": Utc::now().to_rfc3339() },
+            "days/2026-01-01.csv": "1",
+        });
+        let known = Map::from_iter([("etags".to_string(), known)]);
+        let whole = bucket(&[people, plans], &[], None);
+        let scan = sample_object_store(&whole, &[], Some(&known), &setup).await;
+        let holds = json!({ "days/*.csv": 0, "plans.csv": 0 });
+        assert_eq!(json!(scan.sensitive_records), holds);
+        assert!(scan.has_unread);
+
+        // What comes after the end of a list was not read either.
+        let cut = bucket(&[people, plans], &[], Some("people.csv"));
+        let scan = sample_object_store(&cut, &[], None, &setup).await;
+        assert!(scan.has_unread);
     }
 
     #[tokio::test]

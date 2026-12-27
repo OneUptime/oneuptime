@@ -917,7 +917,6 @@ pub(super) async fn sample_database(
     let mut shadow_counts: ShadowCounts = BTreeMap::new();
     let excluded = read_sql_exclusions(&options.exclusions);
     let mut is_complete = true;
-    let mut estimated_records: f64 = 0.0;
 
     if Utc::now() >= options.deadline {
         result.warnings =
@@ -1082,6 +1081,7 @@ pub(super) async fn sample_database(
                 }
 
                 if rows.is_empty() {
+                    result.sensitive_records.insert(name.clone(), 0);
                     continue;
                 }
 
@@ -1121,7 +1121,8 @@ pub(super) async fn sample_database(
                 } else {
                     rows.len() as f64
                 };
-                estimated_records += classified.sensitive_share * table_rows;
+                let records = (classified.sensitive_share * table_rows).round() as u64;
+                result.sensitive_records.insert(name.clone(), records);
             }
             Err(err) => {
                 consecutive_failures += 1;
@@ -1161,7 +1162,7 @@ pub(super) async fn sample_database(
     result.warnings = warnings;
     result.is_complete = is_complete;
     result.estimated_records =
-        (result.objects_read > 0).then_some(estimated_records.round() as u64);
+        (result.objects_read > 0).then(|| result.sensitive_records.values().sum());
     result.unplaced_fields = unplaced_fields;
     if !options.shadow_detectors.is_empty() {
         result.shadow_counts = Some(shadow_counts);
