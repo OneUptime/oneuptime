@@ -69,7 +69,6 @@ use ou_domain_platform::data_security::cloud::aws_policy::{
 };
 use ou_domain_platform::data_security::compliance_facts::{kind as cf_kind, read_compliance_facts};
 use ou_domain_platform::data_security::content_scan::setup::{finder_of, ScanLimits, ScanSetup};
-use ou_domain_platform::data_security::content_scan::sql_server::read_sql_server_target;
 use ou_domain_platform::data_security::data_type_candidates::{
     find_data_type_candidates, get_data_type_candidate_key, get_field_skeleton, get_own_name_words,
     is_same_name_word, is_significant_word, shape_skeleton, CandidateInputField,
@@ -1848,33 +1847,6 @@ fn scrub_plan_data_type_proposal_audit_evidence_and_sql_server_target_cover_all_
     let hist = build_evidence_issue_history(&issues, &store_names, &readable, since);
     assert_eq!(hist.len(), 3);
     assert_eq!(hist[1].hours_to_fix, Some(24));
-
-    // --- sql_server::read_sql_server_target ---
-    let t_ado = read_sql_server_target(
-        r#"Server=tcp:db.example.com,1434;Database="prod";User Id=sa;Password='p@ss';Encrypt=false;TrustServerCertificate=yes"#,
-    );
-    assert!(t_ado
-        .as_ref()
-        .is_ok_and(|t| t.host == "db.example.com" && t.port == 1434));
-    let _ = format!("{t_ado:?}");
-
-    let t_url = read_sql_server_target(
-        "mssql://sa:p%40ss@db2.example.com:1435/appdb?encrypt=true&trustServerCertificate=true",
-    );
-    assert!(t_url
-        .as_ref()
-        .is_ok_and(|t| t.host == "db2.example.com" && t.port == 1435));
-
-    let t_jdbc = read_sql_server_target(
-        "jdbc:sqlserver://db3.example.com\\SQLEXPRESS;databaseName=sales;user=sa;password=pw;encrypt=optional",
-    );
-    assert!(t_jdbc
-        .as_ref()
-        .is_ok_and(|t| t.host == "db3.example.com" && t.port == 1433));
-
-    assert!(read_sql_server_target("Database=onlydb").is_err());
-    assert!(read_sql_server_target("Server=").is_err());
-    assert!(read_sql_server_target("mssql://user:pw@:badport").is_err());
 }
 
 #[test]

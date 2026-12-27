@@ -1,5 +1,15 @@
-//! What a SQL Server answers with, as every engine's rows are read. Dataverse's SQL endpoint speaks
-//! the same protocol.
+//! A SQL Server: where a connection string leads and how it signs in, and what the server answers
+//! with, as every engine's rows are read. Dataverse's SQL endpoint speaks the same protocol.
+
+mod instance;
+mod parameters;
+mod session;
+mod target;
+
+pub use instance::{instance_port, server_and_instance};
+pub use parameters::numbered_parameters;
+pub use session::{open, SqlServerClient};
+pub use target::{Place, SqlServerTarget};
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use ou_database_agent::rows::{Cell, Row};

@@ -8,7 +8,6 @@ use super::model_files::recognize_fields_async;
 use super::sampler::ContentScanResult;
 use super::setup::{ScanLimits, ScanSetup};
 use crate::data_observability::collection::DatabaseHostGuard;
-use crate::data_observability::table_health::sanitize_error_message;
 use crate::data_security::search_connection::{
     read_search_connection, ClusterTls, SearchConnection,
 };
@@ -33,6 +32,7 @@ use ou_data_classifier::shadow_count::{merge_shadow_counts, ShadowCounts};
 use ou_data_classifier::unplaced_fields::{
     UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN, MAX_UNPLACED_LOCATION_LENGTH,
 };
+use ou_data_source_reader::secrets::sanitize_error_message;
 use ou_domain_core::cloud_savings::cloud::URI_COMPONENT;
 use ou_http_kit::{trusting_only, trusting_process_roots};
 use percent_encoding::utf8_percent_encode;

@@ -773,8 +773,9 @@ impl MonitorExecutor {
         let db_port = config.connection.port.unwrap_or(5432);
         let db_timeout =
             Duration::from_millis(config.connection.connection_timeout_ms.max(1.0) as u64);
+        let (server, _) = config.connection.server_and_instance();
         let approved_ips = match self
-            .resolve_monitor_target_host(&config.connection.host, db_port, db_timeout, ctx.retries)
+            .resolve_monitor_target_host(server, db_port, db_timeout, ctx.retries)
             .await
         {
             Ok(ips) => ips,
@@ -832,8 +833,9 @@ impl MonitorExecutor {
         let db_port = config.connection.port.unwrap_or(5432);
         let db_timeout =
             Duration::from_millis(config.connection.connection_timeout_ms.max(1.0) as u64);
+        let (server, _) = config.connection.server_and_instance();
         let approved_ips = match self
-            .resolve_monitor_target_host(&config.connection.host, db_port, db_timeout, ctx.retries)
+            .resolve_monitor_target_host(server, db_port, db_timeout, ctx.retries)
             .await
         {
             Ok(ips) => ips,

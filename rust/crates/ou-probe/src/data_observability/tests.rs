@@ -6,7 +6,6 @@ use super::mongodb::*;
 use super::oracle::*;
 use super::redshift::*;
 use super::snowflake::*;
-use super::sql_server::*;
 use super::*;
 use crate::test_support::{serve, TestCa};
 use aws_lc_rs::encoding::AsDer as _;
@@ -185,47 +184,6 @@ fn parses_clickhouse_connections_and_rejects_native_ports() -> TestResult {
         .err()
         .ok_or("expected native port rejection")?;
     assert!(err.contains("native protocol"));
-    Ok(())
-}
-
-#[test]
-fn parses_sql_server_url_jdbc_and_ado_and_rewrites_params() -> TestResult {
-    let from_url = parse_sql_server_connection_string(
-        "mssql://reader:p%40ss@sql.internal:1433/orders?encrypt=true&trustServerCertificate=true",
-    )?;
-    assert_eq!(from_url.server, "sql.internal");
-    assert_eq!(from_url.port, 1433);
-    assert_eq!(from_url.user.as_deref(), Some("reader"));
-    assert_eq!(from_url.password.as_deref(), Some("p@ss"));
-    assert_eq!(from_url.database.as_deref(), Some("orders"));
-    assert!(from_url.encrypt);
-    assert!(from_url.trust_server_certificate);
-
-    let from_jdbc = parse_sql_server_connection_string(
-        "jdbc:sqlserver://sql2.internal:1435;databaseName=crm;user=ro;password=pw;encrypt=false",
-    )?;
-    assert_eq!(from_jdbc.server, "sql2.internal");
-    assert_eq!(from_jdbc.port, 1435);
-    assert_eq!(from_jdbc.database.as_deref(), Some("crm"));
-    assert!(!from_jdbc.encrypt);
-
-    let from_ado = parse_sql_server_connection_string(
-        "Server=tcp:sql3.internal,1440;Initial Catalog=billing;UID=ro;PWD=pw;TrustServerCertificate=yes",
-    )?;
-    assert_eq!(from_ado.server, "sql3.internal");
-    assert_eq!(from_ado.port, 1440);
-    assert_eq!(from_ado.database.as_deref(), Some("billing"));
-    assert!(from_ado.trust_server_certificate);
-
-    // Parameter rewrite leaves single-quoted literals untouched.
-    let rewritten = rewrite_mssql_params_to_tiberius(
-        "SELECT COUNT(*) AS value FROM [dbo].[t] WHERE status NOT IN (@p0, @p1) AND note <> '@p0'",
-        2,
-    );
-    assert_eq!(
-        rewritten,
-        "SELECT COUNT(*) AS value FROM [dbo].[t] WHERE status NOT IN (@P1, @P2) AND note <> '@p0'"
-    );
     Ok(())
 }
 

@@ -175,7 +175,7 @@ pub async fn open_engine_catalog(
 ) -> Result<Box<dyn CatalogSession>, EngineError> {
     match engine {
         "sqlserver" => Ok(Box::new(
-            sql_server::SqlServerCatalog::open(connection_string, approved).await?,
+            sql_server::SqlServerCatalog::open(connection_string, approved, transport).await?,
         )),
         "redshift" => Ok(Box::new(
             redshift::RedshiftCatalog::open(connection_string, approved).await?,

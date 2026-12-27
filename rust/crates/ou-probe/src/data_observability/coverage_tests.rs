@@ -5,13 +5,11 @@ use super::clickhouse::{
     collect_clickhouse, is_valid_clickhouse_database, is_valid_clickhouse_host, json_value_to_cell,
     parse_bool_flag, read_clickhouse_connection, read_clickhouse_kind, with_json_format,
 };
+use super::egress::CollectCtx;
 use super::redshift::{
     collect_redshift, read_redshift_kind, read_redshift_size, redshift_tables_sql,
 };
-use super::sql_server::{
-    collect_sql_server, parse_sql_server_connection_string, read_sql_server_kind,
-    rewrite_mssql_params_to_tiberius,
-};
+use super::sql_server::{collect_sql_server, read_sql_server_kind};
 use super::*;
 use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn};
 use crate::monitors::sql::tls_tests::{over_tls, LET_IN};
@@ -141,64 +139,11 @@ fn sample_work(engine: &str) -> DataObservabilityProbeStoreWork {
 }
 
 // ============================================================================
-// 1. SQL Server (`sql_server.rs`): parsing, param rewriting, cells, & full TDS collect
+// 1. SQL Server (`sql_server.rs`): cells & full TDS collect
 // ============================================================================
 
 #[test]
-fn sql_server_parsers_param_rewriter_and_tiberius_cells_cover_all_variants() -> TestResult {
-    assert!(parse_sql_server_connection_string("   ").is_err());
-    assert!(parse_sql_server_connection_string("Database=app;User Id=sa").is_err());
-
-    let jdbc = parse_sql_server_connection_string(
-        "jdbc:sqlserver://db.internal:1435;databaseName=orders;user=ro;password=pw;encrypt=false;trustServerCertificate=true",
-    )?;
-    assert_eq!(jdbc.server, "db.internal");
-    assert_eq!(jdbc.port, 1435);
-    assert_eq!(jdbc.database.as_deref(), Some("orders"));
-    assert!(!jdbc.encrypt);
-    assert!(jdbc.trust_server_certificate);
-
-    let jdbc_default = parse_sql_server_connection_string("jdbc:mssql://db2.internal;database=d")?;
-    assert_eq!(jdbc_default.port, 1433);
-    assert!(jdbc_default.encrypt);
-
-    let url_cfg = parse_sql_server_connection_string(
-        "mssql://sa:p%40ss@db3.internal:1440/billing?encrypt=false&trustServerCertificate=true",
-    )?;
-    assert_eq!(url_cfg.user.as_deref(), Some("sa"));
-    assert_eq!(url_cfg.password.as_deref(), Some("p@ss"));
-    assert_eq!(url_cfg.database.as_deref(), Some("billing"));
-
-    let url_qdb = parse_sql_server_connection_string(
-        "sqlserver://sa:pw@db4.internal/?databaseName=analytics",
-    )?;
-    assert_eq!(url_qdb.database.as_deref(), Some("analytics"));
-
-    let ado_comma = parse_sql_server_connection_string(
-        "Server=tcp:sql1.local,1450;Database=crm;User Id=reader;Password='s1';Encrypt=no;Trust Server Certificate=yes",
-    )?;
-    assert_eq!(ado_comma.server, "sql1.local");
-    assert_eq!(ado_comma.port, 1450);
-    assert!(!ado_comma.encrypt);
-    assert!(ado_comma.trust_server_certificate);
-
-    let ado_colon = parse_sql_server_connection_string(
-        "Data Source=TCP:sql2.local:1451;Initial Catalog=ops;UID=u;PWD=\"s2\"",
-    )?;
-    assert_eq!(ado_colon.port, 1451);
-    let ado_plain = parse_sql_server_connection_string("Address=sql3.local;User=u")?;
-    assert_eq!(ado_plain.port, 1433);
-
-    // Param rewriting outside single-quoted literals only
-    assert_eq!(rewrite_mssql_params_to_tiberius("SELECT 1", 0), "SELECT 1");
-    assert_eq!(
-        rewrite_mssql_params_to_tiberius(
-            "SELECT @p0, @P1, '@p0', @p0_col, @p9 FROM t WHERE a = @p0",
-            2
-        ),
-        "SELECT @P1, @P2, '@p0', @p0_col, @p9 FROM t WHERE a = @P1"
-    );
-
+fn sql_server_kinds_and_tiberius_cells_cover_all_variants() -> TestResult {
     assert_eq!(
         read_sql_server_kind(&Cell::Text(" U ".to_string())),
         Some(asset_kind::TABLE)
@@ -421,7 +366,15 @@ async fn sql_server_collect_runs_full_primary_and_busy_replica_fallback_paths() 
     let work = sample_work("sqlserver");
     let secrets = connection_secrets(&conn_str);
     let policy = default_data_observability_ssrf_policy();
-    let snap = collect_sql_server(&conn_str, &work, &secrets, &policy).await?;
+    let trusted_cas = TrustedCas::default();
+    let ctx = CollectCtx {
+        connection_string: &conn_str,
+        work: &work,
+        secrets: &secrets,
+        trusted_cas: &trusted_cas,
+        policy: &policy,
+    };
+    let snap = collect_sql_server(&ctx).await?;
     assert_eq!(snap.engine, "sqlserver");
     assert_eq!(snap.tables.len(), 2);
     assert_eq!(snap.seconds_since_stats_reset, Some(86400));
@@ -493,7 +446,12 @@ async fn sql_server_collect_runs_full_primary_and_busy_replica_fallback_paths() 
         "mssql://sa:pw@127.0.0.1:{}/app?encrypt=false",
         srv2.addr.port()
     );
-    let snap2 = collect_sql_server(&conn_str2, &work, &[], &policy).await?;
+    let ctx2 = CollectCtx {
+        connection_string: &conn_str2,
+        secrets: &[],
+        ..ctx
+    };
+    let snap2 = collect_sql_server(&ctx2).await?;
     assert!(snap2.check_results.is_none());
     assert!(snap2.warnings.iter().any(|w| w.contains("read replica")));
     assert!(snap2

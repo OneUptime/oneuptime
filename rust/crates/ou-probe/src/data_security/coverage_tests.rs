@@ -12,8 +12,8 @@ use super::search_sampler::{
     SearchGetError,
 };
 use super::sql_sampler::{
-    mysql_ro_query, parse_sql_server_connection, quote_mysql_identifier, quote_postgres_identifier,
-    quote_sql_server_identifier, sample_database,
+    mysql_ro_query, quote_mysql_identifier, quote_postgres_identifier, quote_sql_server_identifier,
+    sample_database,
 };
 use super::*;
 use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn};
@@ -120,7 +120,7 @@ async fn a_database_that_describes_types_without_end_is_an_error_of_its_scan() -
     let port = ou_postgres_relay::testing::serve(100_000, None).await?;
     let server = format!("postgres://reader:secret@127.0.0.1:{port}/shop?sslmode=disable");
     let options = compiled_options(10, 10, 100_000, Vec::new(), 60);
-    let scanned = sample_database("postgresql", &server, &options).await?;
+    let scanned = sample_database("postgresql", &server, &options, &TrustedCas::default()).await?;
     assert!(!scanned.is_complete);
     let warned = scanned.warnings.join(" ");
     assert!(warned.contains("more than 100 levels deep"), "{warned}");
@@ -136,22 +136,6 @@ async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps(
     assert!(quote_postgres_identifier("").is_err());
     assert!(quote_mysql_identifier("a\0b").is_err());
     assert!(quote_sql_server_identifier(&"x".repeat(200)).is_err());
-
-    // parse_sql_server_connection variants
-    assert!(parse_sql_server_connection("").is_err());
-    assert!(parse_sql_server_connection("Database=d").is_err());
-    assert!(parse_sql_server_connection("jdbc:sqlserver://h:1435;databaseName=d;user=u;password=p;encrypt=false;trustServerCertificate=true").is_ok());
-    assert!(parse_sql_server_connection("jdbc:mssql://h").is_ok());
-    assert!(parse_sql_server_connection(
-        "mssql://u:p@h:1436/d?encrypt=false&trustServerCertificate=true"
-    )
-    .is_ok());
-    assert!(parse_sql_server_connection("sqlserver://u:p@h/?database=d").is_ok());
-    assert!(parse_sql_server_connection("Server=tcp:h,1437;Database=d;User Id=u;Password='p';Encrypt=off;Trust Server Certificate=on").is_ok());
-    assert!(
-        parse_sql_server_connection("Data Source=h:1438;Initial Catalog=d;UID=u;PWD=\"p\"").is_ok()
-    );
-    assert!(parse_sql_server_connection("Address=h;User=u").is_ok());
 
     // 1. PostgreSQL full scan: normal table, large table (TABLESAMPLE fallback to LIMIT), excluded table/column, skipped bytea column, PII + password + shadow detection!
     let pg_srv = fakes::postgres(script(vec![
@@ -266,7 +250,7 @@ async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps(
         vec!["ignored".to_string(), "users.excluded_col".to_string()],
         60,
     );
-    let res = sample_database("postgresql", &pg_url, &opts).await?;
+    let res = sample_database("postgresql", &pg_url, &opts, &TrustedCas::default()).await?;
     assert_eq!(res.objects_read, 2);
     assert!(res.rows_read >= 3);
     assert!(!res.is_complete); // 3 eligible tables > max_tables=2
@@ -276,13 +260,20 @@ async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps(
 
     // Expired deadline before connect
     let expired_opts = compiled_options(10, 10, 10_000, Vec::new(), -5);
-    let expired_res = sample_database("postgresql", &pg_url, &expired_opts).await?;
+    let expired_res =
+        sample_database("postgresql", &pg_url, &expired_opts, &TrustedCas::default()).await?;
     assert!(!expired_res.is_complete);
     assert!(expired_res.warnings[0].contains("time limit"));
 
     // Byte cap & 5 consecutive failures & list_tables failure
     let byte_cap_opts = compiled_options(10, 10, 10, Vec::new(), 60);
-    let byte_res = sample_database("postgresql", &pg_url, &byte_cap_opts).await?;
+    let byte_res = sample_database(
+        "postgresql",
+        &pg_url,
+        &byte_cap_opts,
+        &TrustedCas::default(),
+    )
+    .await?;
     assert!(!byte_res.is_complete);
     assert!(byte_res.warnings.iter().any(|w| w.contains("bytes")));
 
@@ -292,7 +283,8 @@ async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps(
     )]))
     .await?;
     let err_url = format!("postgres://u:p@127.0.0.1:{}/app", err_pg.addr.port());
-    let list_err_res = sample_database("postgresql", &err_url, &opts).await?;
+    let list_err_res =
+        sample_database("postgresql", &err_url, &opts, &TrustedCas::default()).await?;
     assert!(!list_err_res.is_complete);
     assert!(list_err_res.warnings[0].contains("Could not list"));
 
@@ -327,6 +319,7 @@ async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps(
         "postgresql",
         &fail6_url,
         &compiled_options(10, 10, 100_000, Vec::new(), 60),
+        &TrustedCas::default(),
     )
     .await?;
     assert!(fail6_res
@@ -386,6 +379,7 @@ async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps(
         "mysql",
         &my_url,
         &compiled_options(10, 10, 100_000, Vec::new(), 60),
+        &TrustedCas::default(),
     )
     .await?;
     assert_eq!(my_res.objects_read, 1);
@@ -444,15 +438,18 @@ async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps(
         "sqlserver",
         &tds_url,
         &compiled_options(10, 10, 100_000, Vec::new(), 60),
+        &TrustedCas::default(),
     )
     .await?;
     assert_eq!(tds_res.objects_read, 1);
     assert_eq!(tds_res.rows_read, 1);
 
     // 4. Unsupported SQL engine
-    assert!(sample_database("oracle", "oracle://h/db", &opts)
-        .await
-        .is_err());
+    assert!(
+        sample_database("oracle", "oracle://h/db", &opts, &TrustedCas::default())
+            .await
+            .is_err()
+    );
 
     Ok(())
 }
@@ -501,7 +498,7 @@ async fn a_scan_goes_on_with_the_tables_that_the_last_one_left() -> TestResult {
     let mut options = compiled_options(10, 10, 15, Vec::new(), 60);
     let mut read = Vec::new();
     for _ in 0..3 {
-        let scan = sample_database("postgresql", &url, &options).await?;
+        let scan = sample_database("postgresql", &url, &options, &TrustedCas::default()).await?;
         assert!(!scan.is_complete);
         assert_eq!(
             scan.warnings,
@@ -526,12 +523,12 @@ async fn a_scan_goes_on_with_the_tables_that_the_last_one_left() -> TestResult {
     // One that cannot begin leaves the place where it was, and says that it read nothing.
     let places = options.places.clone();
     options.deadline = Utc::now() - ChronoDuration::seconds(1);
-    let late = sample_database("postgresql", &url, &options).await?;
+    let late = sample_database("postgresql", &url, &options, &TrustedCas::default()).await?;
     assert!(places.scan.is_some());
     assert_eq!(ScanPlaces::read(late.next_state.as_ref()), places.unmoved());
 
     let whole = compiled_options(10, 10, 100_000, Vec::new(), 60);
-    let whole = sample_database("postgresql", &url, &whole).await?;
+    let whole = sample_database("postgresql", &url, &whole, &TrustedCas::default()).await?;
     assert!(whole.is_complete);
     assert_eq!(whole.next_state, None);
     Ok(())
@@ -576,7 +573,7 @@ async fn password_columns(
     .await?;
     let port = server.addr.port();
     let url = format!("postgres://reader:pgsecret@127.0.0.1:{port}/app");
-    let scan = sample_database("postgresql", &url, options).await?;
+    let scan = sample_database("postgresql", &url, options, &TrustedCas::default()).await?;
     Ok(known_after(scan, options))
 }
 
@@ -1461,6 +1458,7 @@ async fn data_security_d2_covers_engine_inference_secret_extractors_and_search_e
         "postgresql",
         &pg_url,
         &compiled_options(5, 5, 0, Vec::new(), 60),
+        &TrustedCas::default(),
     )
     .await?;
     assert!(!pg_zero_bytes.is_complete);
@@ -1469,6 +1467,7 @@ async fn data_security_d2_covers_engine_inference_secret_extractors_and_search_e
         "postgresql",
         &pg_url,
         &compiled_options(5, 5, 1_000_000, Vec::new(), -5),
+        &TrustedCas::default(),
     )
     .await?;
     assert!(!pg_expired.is_complete);
@@ -1559,6 +1558,7 @@ async fn a_real_mysql_is_sampled_one_statement_at_a_time() -> TestResult {
             "mysql",
             database.url(),
             &compiled_options(10, 10, 100_000, Vec::new(), 60),
+            &TrustedCas::default(),
         )
         .await?;
         assert_eq!((sampled.objects_read, sampled.rows_read), (1, 2));

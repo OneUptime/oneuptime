@@ -9,11 +9,12 @@
 
 use crate::monitors::custom_code::js_number_to_string;
 use crate::monitors::sql::{
-    connect_tcp, js_iso_string, js_number_value, validator::runnable_query, DbError, JsRow,
-    RowsRead, SqlConnectionConfig,
+    connect_tcp, js_iso_string, js_number_value, server_addresses, validator::runnable_query,
+    DbError, JsRow, RowsRead, SqlConnectionConfig,
 };
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt;
+use ou_data_source_reader::sql_server::instance_port;
 use ou_http_kit::{AnswerSize, CountedAnswers};
 #[cfg(ou_mssql_integrated_auth)]
 use ou_runtime::faults;
@@ -376,12 +377,11 @@ async fn on_a_blocking_thread<T: Send + 'static>(
     .map_err(|error| stopped(error.to_string()))?
 }
 
-/// Opens a session as mssql's `ConnectionPool.connect` did.
-pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession, DbError> {
-    let authentication = authentication(config)?;
-    let port = config.port()?;
+/// What the driver is told: whom to sign in to, at which port, and how.
+fn driver_settings(config: &SqlConnectionConfig, port: u16, authentication: AuthMethod) -> Config {
+    let (server, _) = config.server_and_instance();
     let mut tds = Config::new();
-    tds.host(&config.host);
+    tds.host(server);
     tds.port(port);
     if !config.database_name.is_empty() {
         tds.database(&config.database_name);
@@ -398,20 +398,38 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession
         tds.encryption(EncryptionLevel::NotSupported);
         tds.trust_cert();
     }
-    let host = config.host.as_str();
+    tds
+}
+
+/// Opens a session as mssql's `ConnectionPool.connect` did. An instance that the host names
+/// answers at the port that its server says, whatever port the step names.
+pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession, DbError> {
+    let authentication = authentication(config)?;
+    let (server, instance) = config.server_and_instance();
+    let place = match instance {
+        Some(_) => config.host.clone(),
+        None => format!("{server}:{}", config.port()?),
+    };
     let prelogin_error = Arc::new(Mutex::new(None::<DbError>));
     let said = Arc::new(Mutex::new(Vec::new()));
     let size = AnswerSize::of_a_row();
     let open = async {
+        let port = match instance {
+            Some(instance) => instance_port(server, instance, &server_addresses(config).await?)
+                .await
+                .map_err(|unknown| DbError::coded(unknown, "EINSTLOOKUP"))?,
+            None => config.port()?,
+        };
         let tcp = connect_tcp(config, port).await.map_err(|failure| {
             DbError::coded(
-                format!("Failed to connect to {host}:{port} - {}", failure.message),
+                format!("Failed to connect to {place} - {}", failure.message),
                 failure.code.as_deref().unwrap_or("ESOCKET"),
             )
         })?;
         let inspected =
             PreloginInspectingStream::new(tcp, config.use_ssl, Arc::clone(&prelogin_error));
         let counted = CountedAnswers::new(inspected, size.clone());
+        let tds = driver_settings(config, port, authentication);
         let sign_in = SERVER_ERRORS.scope(
             Arc::clone(&said),
             Client::connect(tds, counted.compat_write()).with_subscriber(SERVER_ERROR_LOG.clone()),
@@ -431,9 +449,9 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession
                         |name| std::env::var(name).ok(),
                         |file| std::fs::File::open(file).map(drop),
                     );
-                    return Err(DbError::new(kerberos_error(said, &closed, host, port)));
+                    return Err(DbError::new(kerberos_error(said, &closed, server, port)));
                 }
-                let mapped = mssql_connect_error(error, config);
+                let mapped = mssql_connect_error(error, config.use_ssl, &place);
                 Err(request_error(mapped, said.lock().split_off(0)))
             }
         }
@@ -443,7 +461,7 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession
         .map_err(|_| {
             DbError::coded(
                 format!(
-                    "Failed to connect to {host}:{port} in {}ms",
+                    "Failed to connect to {place} in {}ms",
                     js_number_to_string(config.connection_timeout_ms)
                 ),
                 "ETIMEOUT",
@@ -560,26 +578,22 @@ fn request_error(error: DbError, mut said: Vec<DbError>) -> DbError {
     }
 }
 
-/// Maps a connection-phase driver error into tedious 20 wording (preserving `EENCRYPT`).
-fn mssql_connect_error(error: tiberius::error::Error, config: &SqlConnectionConfig) -> DbError {
+/// Maps a connection-phase driver error into tedious 20 wording (preserving `EENCRYPT`). `place` is
+/// where the connection went.
+fn mssql_connect_error(error: tiberius::error::Error, use_ssl: bool, place: &str) -> DbError {
     match error {
         tiberius::error::Error::Protocol(said)
             if said.contains("Server does not allow the requested encryption level") =>
         {
-            let why = match config.use_ssl {
+            let why = match use_ssl {
                 true => EENCRYPT_SERVER_REFUSED,
                 false => EENCRYPT_SERVER_REQUIRED,
             };
             DbError::coded(why, "EENCRYPT")
         }
-        tiberius::error::Error::Tls(why) => DbError::coded(
-            format!(
-                "Failed to connect to {}:{} - {why}",
-                config.host,
-                config.port().unwrap_or_default()
-            ),
-            "ESOCKET",
-        ),
+        tiberius::error::Error::Tls(why) => {
+            DbError::coded(format!("Failed to connect to {place} - {why}"), "ESOCKET")
+        }
         other => mssql_error(other),
     }
 }
@@ -991,6 +1005,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_named_instance_is_checked_at_the_port_its_server_says(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let server = fakes::sql_server(script(Vec::new())).await?;
+        let browser = fakes::sql_server_browser(4, "REPORTS", server.addr.port()).await?;
+        // Which port the step names does not count.
+        let mut config = SqlConnectionConfig {
+            host: "sql01.example.com\\reports".to_string(),
+            port: Ok(1433),
+            pinned_ips: Some(vec![browser, server.addr.ip()]),
+            ..config_for(server.addr)
+        };
+        connect(&config).await.map_err(|e| e.message)?.close().await;
+        assert_eq!(
+            server.statements(),
+            ["<connect> user=monitor application=OneUptimeProbe-SQLMonitor server=sql01.example.com database=app"]
+        );
+
+        config.host = "sql01.example.com\\other".to_string();
+        assert_eq!(
+            connect(&config).await.err(),
+            Some(DbError::coded(
+                "Port for other not found in sql01.example.com",
+                "EINSTLOOKUP"
+            ))
+        );
+
+        // Where an instance does not answer, the text says which one it was.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let browser = fakes::sql_server_browser(5, "CLOSED", closed.port()).await?;
+        config.host = "sql01.example.com\\CLOSED".to_string();
+        config.pinned_ips = Some(vec![browser, closed.ip()]);
+        let refused = connect(&config).await.err().unwrap_or_default();
+        assert!(
+            refused.message.starts_with(
+                "Failed to connect to sql01.example.com\\CLOSED - connect ECONNREFUSED"
+            ),
+            "{}",
+            refused.message
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn requests_and_connections_that_do_not_answer_time_out(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let server = fakes::sql_server(script(vec![("SELECT", Answer::Hang)])).await?;
@@ -1360,19 +1417,13 @@ mod tests {
 
     #[test]
     fn mssql_connect_request_and_kerberos_error_helpers_cover_all_branches() {
-        let config = SqlConnectionConfig::from_json(
-            &json!({ "host": "sql.example.com", "port": 1433, "useSsl": true }),
-            15_000.0,
-        );
-        let without_ssl = SqlConnectionConfig {
-            use_ssl: false,
-            ..config.clone()
-        };
+        let place = "sql.example.com:1433";
         let refused_ssl = mssql_connect_error(
             tiberius::error::Error::Protocol(
                 "Server does not allow the requested encryption level".into(),
             ),
-            &config,
+            true,
+            place,
         );
         assert_eq!(refused_ssl.code.as_deref(), Some("EENCRYPT"));
         assert_eq!(refused_ssl.message, EENCRYPT_SERVER_REFUSED);
@@ -1381,14 +1432,16 @@ mod tests {
             tiberius::error::Error::Protocol(
                 "Server does not allow the requested encryption level".into(),
             ),
-            &without_ssl,
+            false,
+            place,
         );
         assert_eq!(required_ssl.code.as_deref(), Some("EENCRYPT"));
         assert_eq!(required_ssl.message, EENCRYPT_SERVER_REQUIRED);
 
         let other = mssql_connect_error(
             tiberius::error::Error::Protocol("other err".into()),
-            &config,
+            true,
+            place,
         );
         assert_ne!(other.code.as_deref(), Some("EENCRYPT"));
 

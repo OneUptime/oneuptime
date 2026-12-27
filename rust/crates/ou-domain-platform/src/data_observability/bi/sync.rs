@@ -33,8 +33,8 @@ use crate::data_observability::bi_refresh::{
 use crate::data_observability::database_agents::read_target;
 use crate::data_observability::js::{clamp_utf16, date_parse};
 use crate::data_observability::read_scope::{db, iso, query, row, table};
-use crate::data_observability::table_health::{connection_secrets, sanitize_error_message};
 use chrono::{DateTime, Utc};
+use ou_data_source_reader::secrets::{connection_secrets, sanitize_error_message};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::{CreateBy, DbError, DeleteBy, InteractionProps, PgService, UpdateBy};

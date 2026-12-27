@@ -56,15 +56,15 @@ use ou_data_classifier::unplaced_fields::{
     UnplacedField, MAX_UNPLACED_FIELDS_PER_SCAN, MAX_UNPLACED_LOCATION_LENGTH,
 };
 use ou_data_classifier::{Scanner, ScannerOptions};
+use ou_data_source_reader::secrets::{connection_secrets, sanitize_error_message};
 use ou_database_agent::connection_string::{
     mysql_error, mysql_options, postgres_error, postgres_options,
 };
-use ou_database_agent::js::{js_trim, utf16_len, utf16_prefix};
+use ou_database_agent::js::{utf16_len, utf16_prefix};
 use ou_database_agent::probe_variable::{
     is_valid_probe_connection_variable, why_a_variable_is_not_read,
 };
 use ou_database_agent::session::{connect_mysql, one_mysql_statement};
-use ou_http_kit::connect_to_one_of;
 use ou_sandbox::js::regexp::JsRegExp;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{Certificate, Client};
@@ -75,16 +75,9 @@ use sqlx::postgres::{PgConnection, PgRow};
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _, Row as _};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
-use std::net::SocketAddr;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
-use tiberius::{
-    AuthMethod, Client as TdsClient, ColumnData, Config as TdsConfig, EncryptionLevel,
-    Query as TdsQuery,
-};
-use tokio::net::{lookup_host, TcpStream};
-use tokio_util::compat::TokioAsyncWriteCompatExt;
 use url::Url;
 
 /// Probe engine identifier for Elasticsearch / OpenSearch clusters (`SEARCH_PROBE_ENGINE`).
@@ -279,84 +272,6 @@ pub fn infer_engine_from_connection_string(connection_string: &str) -> Option<&'
     None
 }
 
-// ============================================================================
-// Secret extraction & error sanitization
-// ============================================================================
-
-/// Extracts every secret from a database connection string (`getConnectionSecrets`).
-pub fn connection_secrets(connection_string: &str) -> Vec<String> {
-    let mut secrets: Vec<String> = vec![connection_string.to_string()];
-    let mut add = |secret: String| {
-        if !secrets.contains(&secret) {
-            secrets.push(secret);
-        }
-    };
-
-    let normalized = {
-        let lower = connection_string.to_ascii_lowercase();
-        [
-            "jdbc:mssql://",
-            "jdbc:sqlserver://",
-            "mssql://",
-            "sqlserver://",
-        ]
-        .iter()
-        .find(|scheme| lower.starts_with(*scheme))
-        .map_or_else(
-            || connection_string.to_string(),
-            |scheme| format!("mssql://{}", &connection_string[scheme.len()..]),
-        )
-    };
-
-    match Url::parse(&normalized) {
-        Ok(parsed) => {
-            if let Some(password) = parsed.password().filter(|p| !p.is_empty()) {
-                add(password.to_string());
-                if let Some(decoded) = percent_decode(password) {
-                    add(decoded);
-                }
-                add(format!("{}:{password}", parsed.username()));
-            }
-        }
-        Err(_) => {
-            if let Some((user, password)) = url_user_info(connection_string) {
-                if !password.is_empty() {
-                    add(password.to_string());
-                    add(format!("{user}:{password}"));
-                    if let Some(decoded) = percent_decode(password) {
-                        add(decoded);
-                    }
-                }
-            }
-        }
-    }
-
-    for pair in connection_string.split(';') {
-        let Some((key, value)) = pair.split_once('=') else {
-            continue;
-        };
-        let key = key.trim().to_ascii_lowercase();
-        if matches!(key.as_str(), "password" | "pwd" | "clientsecret" | "secret") {
-            let value = value.trim();
-            let unquoted = ['"', '\'']
-                .iter()
-                .find_map(|q| value.strip_prefix(*q).and_then(|r| r.strip_suffix(*q)))
-                .unwrap_or(value);
-            add(unquoted.to_string());
-        }
-    }
-
-    if js_trim(connection_string).starts_with('{') {
-        if let Ok(value) = serde_json::from_str::<Value>(connection_string) {
-            add_json_secrets(&value, &mut add, 0);
-        }
-    }
-
-    secrets.retain(|s| utf16_len(s) >= 3);
-    secrets.sort_by_key(|s| std::cmp::Reverse(utf16_len(s)));
-    secrets
-}
-
 /// Extracts every secret from a search cluster connection string (`getSearchConnectionSecrets`):
 /// database secrets + `Authorization` header (with and without `Basic `/`ApiKey ` prefix) +
 /// `api_key` URL query parameter (raw and percent-encoded).
@@ -395,85 +310,11 @@ pub fn search_connection_secrets(connection_string: &str) -> Vec<String> {
     secrets
 }
 
-fn is_secret_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    ["pass", "pwd", "secret", "token", "key", "credential"]
-        .iter()
-        .any(|word| lower.contains(word))
-}
-
-fn add_json_secrets(value: &Value, add: &mut dyn FnMut(String), depth: usize) {
-    if depth > 3 {
-        return;
-    }
-    match value {
-        Value::Object(fields) => {
-            for (key, item) in fields {
-                match item {
-                    Value::String(text) if is_secret_key(key) => {
-                        add(text.clone());
-                        if let Ok(quoted) = serde_json::to_string(text) {
-                            if let Some(inside) =
-                                quoted.strip_prefix('"').and_then(|q| q.strip_suffix('"'))
-                            {
-                                add(inside.to_string());
-                            }
-                        }
-                    }
-                    Value::Object(_) | Value::Array(_) => add_json_secrets(item, add, depth + 1),
-                    _ => {}
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                if matches!(item, Value::Object(_) | Value::Array(_)) {
-                    add_json_secrets(item, add, depth + 1);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
 fn percent_decode(text: &str) -> Option<String> {
     percent_decode_str(text)
         .decode_utf8()
         .ok()
         .map(std::borrow::Cow::into_owned)
-}
-
-fn url_user_info(value: &str) -> Option<(&str, &str)> {
-    let (scheme, rest) = value.split_once("://")?;
-    let mut chars = scheme.chars();
-    if !chars.next()?.is_ascii_alphabetic()
-        || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
-    {
-        return None;
-    }
-    let at = rest.find('@')?;
-    let info = &rest[..at];
-    if info.contains('/') {
-        return None;
-    }
-    let (user, password) = info.split_once(':')?;
-    if user.contains(':') || user.contains('@') || password.contains('@') {
-        return None;
-    }
-    Some((user, password))
-}
-
-/// Scrubs all secrets from an error or warning message, keeps the first line, and truncates to
-/// 300 UTF-16 code units (`sanitizeErrorMessage`).
-pub fn sanitize_error_message(message: &str, secrets: &[String]) -> String {
-    let mut text = message.to_string();
-    for secret in secrets {
-        if !secret.is_empty() {
-            text = text.replace(secret.as_str(), "****");
-        }
-    }
-    let first_line = text.split('\n').next().unwrap_or_default();
-    utf16_prefix(first_line, 300).to_string()
 }
 
 // ============================================================================
@@ -1101,7 +942,7 @@ async fn scan_parsed_store_with_model(
         if engine == SEARCH_PROBE_ENGINE {
             sample_search_store(&work.kind, &connection_string, &options, trusted_cas).await
         } else {
-            sample_database(engine, &connection_string, &options).await
+            sample_database(engine, &connection_string, &options, trusted_cas).await
         }
     };
     match read_store(&work.data_store_id, scan).await {

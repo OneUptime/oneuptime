@@ -578,6 +578,47 @@ pub fn busy_of_exchange(
 
 type AnswerClassifier = fn(&HttpResponse) -> Option<HttpRetryVerdict>;
 
+/// The statuses of an answer that may pass when it is asked again.
+pub(crate) const MAY_PASS: [u16; 6] = [408, 429, 500, 502, 503, 504];
+
+/// Whether an answer may pass, by its status alone.
+pub(crate) fn classify_answer(response: &HttpResponse) -> Option<HttpRetryVerdict> {
+    if response.status == 429 {
+        return Some(HttpRetryVerdict::throttled());
+    }
+    if MAY_PASS.contains(&response.status) {
+        return Some(HttpRetryVerdict::unavailable());
+    }
+    None
+}
+
+/// What an answer says of its failure, in one line: its JSON's message, or its text.
+pub(crate) fn message_of(response: &HttpResponse) -> String {
+    let parsed: Option<Value> = serde_json::from_str(&response.body_text).ok();
+    let body = parsed.as_ref().and_then(Value::as_object);
+    let err_obj = body.and_then(|b| b.get("error")).and_then(Value::as_object);
+    let raw = err_obj
+        .and_then(|e| e.get("message"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            body.and_then(|b| b.get("error_description"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| body.and_then(|b| b.get("message")).and_then(Value::as_str))
+        .or_else(|| body.and_then(|b| b.get("error")).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if parsed.is_none() {
+                read_body_text(&response.body_text)
+            } else {
+                String::new()
+            }
+        });
+    first_line_of(&raw)
+}
+
 /// Shared retry engine across all Data Observability HTTP collectors (`DataSourceHttpRetry`).
 pub struct DataSourceHttpRetry {
     transport: Arc<dyn ConnectorTransport>,
