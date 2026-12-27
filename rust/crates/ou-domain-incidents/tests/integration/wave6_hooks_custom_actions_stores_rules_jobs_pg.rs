@@ -1631,7 +1631,7 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     .await?
     {
         let plan = plan_owner_rules_for_subject(&pool, RuleRecordKind::Incident, &subj).await?;
-        assert!(!plan.users_to_add.is_empty());
+        assert!(plan.entries.iter().any(|rule| !rule.user_ids.is_empty()));
     }
     sqlx::query(
         r#"INSERT INTO "AlertReminderRule" ("_id", "version", "projectId", "name", "order",
