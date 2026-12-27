@@ -10,7 +10,9 @@ use ou_telemetry::exception::{
     fold_separated_numbers_v4, grouping_keys, normalize_exception_text, parse_stack_trace,
     sha256_hex, ExceptionContent, ExceptionGroupingBasis,
 };
-use ou_telemetry::exception_store::{resolve_group_fingerprints_in_pg, GroupResolutionCandidate};
+use ou_telemetry::exception_store::{
+    resolve_groups, ExceptionGroupLookup, GroupResolution, GroupResolutionCandidate,
+};
 use ou_telemetry::otlp_codec::LogItemV3;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -356,8 +358,11 @@ async fn an_exception_node_made_in_one_run_is_found_in_the_next() -> TestResult 
         vec![next.clone(), first.clone()],
         vec![before_any, next],
     ] {
-        let expected = vec![of_every_run.clone(); occurrences.len()];
-        let resolved = resolve_group_fingerprints_in_pg(&pool, &occurrences).await;
+        let chosen = GroupResolution::Chosen(of_every_run.clone());
+        let expected = vec![chosen; occurrences.len()];
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let lookup = ExceptionGroupLookup::of_pool(&pool);
+        let resolved = resolve_groups(&lookup, &occurrences, now_ms).await;
         assert_eq!(resolved, expected);
     }
     let kept: Vec<(Uuid, String)> = sqlx::query_as(

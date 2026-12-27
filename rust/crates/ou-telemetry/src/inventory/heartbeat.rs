@@ -492,6 +492,7 @@ async fn update_row(
 }
 
 /// Forgets what this process wrote, for tests.
+#[cfg(any(test, feature = "testkit"))]
 pub fn clear_memo() {
     MEMO.lock().clear();
 }

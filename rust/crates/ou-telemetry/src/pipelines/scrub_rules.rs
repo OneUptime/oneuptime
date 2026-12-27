@@ -130,6 +130,7 @@ pub trait ScrubRuleStore: Send + Sync {
 }
 
 /// In-memory `ScrubRuleStore` supporting simulated store failures for fail-closed tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryScrubRuleStore {
     pub(super) log_rules: parking_lot::Mutex<HashMap<String, Vec<ScrubRule>>>,
@@ -137,6 +138,7 @@ pub struct InMemoryScrubRuleStore {
     pub(super) fail_projects: parking_lot::Mutex<HashSet<String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryScrubRuleStore {
     /// Creates an empty store.
     pub fn new() -> Self {
@@ -164,6 +166,7 @@ impl InMemoryScrubRuleStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ScrubRuleStore for InMemoryScrubRuleStore {
     async fn load_log_scrub_rules(

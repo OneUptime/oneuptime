@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+#[cfg(any(test, feature = "testkit"))]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(test, feature = "testkit"))]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,12 +31,14 @@ impl CacheClock for SystemClock {
 
 /// A clock that moves only when told to: for tests of how long something is
 /// remembered.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug)]
 pub struct ManualClock {
     start: Instant,
     elapsed_ms: AtomicU64,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl ManualClock {
     /// A clock standing at the time it is made.
     pub fn new() -> Arc<Self> {
@@ -51,6 +55,7 @@ impl ManualClock {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl CacheClock for ManualClock {
     fn now(&self) -> Instant {
         self.start + Duration::from_millis(self.elapsed_ms.load(Ordering::SeqCst))

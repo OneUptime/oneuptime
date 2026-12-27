@@ -4,6 +4,8 @@
 //! `ExceptionItemV3`, `SecurityAddressVaultV1`, `SecurityUserVaultV1`,
 //! `ScrubRuleValueCountV1`).
 
+#[cfg(any(test, feature = "testkit"))]
+mod encoders;
 mod json;
 mod json_tree;
 mod memory;
@@ -11,6 +13,8 @@ mod models;
 mod proto;
 mod rows;
 
+#[cfg(any(test, feature = "testkit"))]
+pub use encoders::*;
 pub use json::*;
 pub use memory::decoded_bytes;
 pub(crate) use memory::MAX_DECODED_BYTES;
@@ -229,82 +233,5 @@ impl<'a> ProtoReader<'a> {
             }
             other => Err(CodecError::InvalidWireType(other)),
         }
-    }
-}
-
-/// Zero-unsafe protobuf wire encoder for tests and gRPC responses.
-#[derive(Debug, Default, Clone)]
-pub struct ProtoWriter {
-    pub(super) buf: Vec<u8>,
-}
-
-impl ProtoWriter {
-    /// Creates an empty writer.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Consumes the writer and returns the encoded bytes.
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.buf
-    }
-
-    pub(super) fn write_varint_raw(&mut self, mut val: u64) {
-        while val >= 0x80 {
-            self.buf.push(((val as u8) & 0x7f) | 0x80);
-            val >>= 7;
-        }
-        self.buf.push(val as u8);
-    }
-
-    /// Writes a field tag `(field_number << 3) | wire_type`.
-    pub fn write_tag(&mut self, field_number: u32, wire_type: u8) {
-        self.write_varint_raw((u64::from(field_number) << 3) | u64::from(wire_type));
-    }
-
-    /// Writes a varint field (wire type 0).
-    pub fn write_varint(&mut self, field_number: u32, val: u64) {
-        self.write_tag(field_number, 0);
-        self.write_varint_raw(val);
-    }
-
-    /// Writes a zigzag-encoded `sint32` field (wire type 0).
-    pub fn write_sint32(&mut self, field_number: u32, val: i32) {
-        let zz = ((val << 1) ^ (val >> 31)) as u32;
-        self.write_varint(field_number, u64::from(zz));
-    }
-
-    /// Writes a `fixed32` field (wire type 5).
-    pub fn write_fixed32(&mut self, field_number: u32, val: u32) {
-        self.write_tag(field_number, 5);
-        self.buf.extend_from_slice(&val.to_le_bytes());
-    }
-
-    /// Writes a `fixed64` field (wire type 1).
-    pub fn write_fixed64(&mut self, field_number: u32, val: u64) {
-        self.write_tag(field_number, 1);
-        self.buf.extend_from_slice(&val.to_le_bytes());
-    }
-
-    /// Writes an `sfixed64` field (wire type 1).
-    pub fn write_sfixed64(&mut self, field_number: u32, val: i64) {
-        self.write_fixed64(field_number, val as u64);
-    }
-
-    /// Writes a `double` field (wire type 1).
-    pub fn write_double(&mut self, field_number: u32, val: f64) {
-        self.write_fixed64(field_number, val.to_bits());
-    }
-
-    /// Writes a length-delimited bytes/message field (wire type 2).
-    pub fn write_bytes(&mut self, field_number: u32, bytes: &[u8]) {
-        self.write_tag(field_number, 2);
-        self.write_varint_raw(bytes.len() as u64);
-        self.buf.extend_from_slice(bytes);
-    }
-
-    /// Writes a UTF-8 string field (wire type 2).
-    pub fn write_string(&mut self, field_number: u32, s: &str) {
-        self.write_bytes(field_number, s.as_bytes());
     }
 }

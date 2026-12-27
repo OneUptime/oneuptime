@@ -116,11 +116,6 @@ impl NetworkEventType {
         }
     }
 
-    /// The built-in event of this name, or `None` for any other name.
-    pub fn from_name(name: &str) -> Option<Self> {
-        NetworkEventDefinition::of(name).map(|definition| definition.event_type)
-    }
-
     /// The event's definition: its kind, its category and what it is about.
     pub fn definition(self) -> &'static NetworkEventDefinition {
         // Every type has its definition: `every_type_is_defined_once` holds the list to it.
@@ -492,35 +487,32 @@ pub fn is_valid_name(name: &str) -> bool {
     !after_separator
 }
 
-/// How an event reads: a built-in event's own kind; a project's own event is something that
-/// happened, neither a problem nor a recovery, since nothing here knows what it means.
-pub fn kind_of(name: &str) -> NetworkEventKind {
-    NetworkEventDefinition::of(name).map_or(NetworkEventKind::Info, |definition| definition.kind)
-}
-
-/// The built-in events of a kind, in the list's order.
-pub fn by_kind(kind: NetworkEventKind) -> Vec<&'static NetworkEventDefinition> {
-    NETWORK_EVENT_DEFINITIONS
-        .iter()
-        .filter(|definition| definition.kind == kind)
-        .collect()
-}
-
-/// The problem a recovery event ends, if it ends one.
-pub fn cleared_problem(name: &str) -> Option<NetworkEventType> {
-    if name.is_empty() {
-        return None;
-    }
-    NETWORK_EVENT_DEFINITIONS
-        .iter()
-        .find(|definition| definition.cleared_by.map(NetworkEventType::as_str) == Some(name))
-        .map(|definition| definition.event_type)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    impl NetworkEventType {
+        /// The built-in event of this name, or `None` for any other name.
+        fn from_name(name: &str) -> Option<Self> {
+            NetworkEventDefinition::of(name).map(|definition| definition.event_type)
+        }
+    }
+
+    /// How an event reads: a built-in event's own kind; a project's own event is something that
+    /// happened, neither a problem nor a recovery, since nothing here knows what it means.
+    fn kind_of(name: &str) -> NetworkEventKind {
+        NetworkEventDefinition::of(name)
+            .map_or(NetworkEventKind::Info, |definition| definition.kind)
+    }
+
+    /// The built-in events of a kind, in the list's order.
+    fn by_kind(kind: NetworkEventKind) -> Vec<&'static NetworkEventDefinition> {
+        NETWORK_EVENT_DEFINITIONS
+            .iter()
+            .filter(|definition| definition.kind == kind)
+            .collect()
+    }
 
     #[test]
     fn the_vocabulary_is_exactly_these_names_never_renamed() {
@@ -632,10 +624,6 @@ mod tests {
                 definition.subject_attribute
             );
             assert!(ended.insert(recovery), "{recovery:?} ends two problems");
-            assert_eq!(
-                cleared_problem(recovery.as_str()),
-                Some(definition.event_type)
-            );
         }
         // Every recovery ends exactly one problem.
         let recoveries: HashSet<NetworkEventType> = by_kind(NetworkEventKind::Recovery)
@@ -643,9 +631,6 @@ mod tests {
             .map(|definition| definition.event_type)
             .collect();
         assert_eq!(recoveries, ended);
-        for name in ["", "interface.down", "ups.on_battery", "device.reboot"] {
-            assert_eq!(cleared_problem(name), None, "{name}");
-        }
     }
 
     #[test]

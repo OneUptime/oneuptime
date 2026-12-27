@@ -17,6 +17,7 @@ use ou_db_ch::{
 use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::faults::{caught, essential};
 use parking_lot::{Mutex, RwLock};
+#[cfg(any(test, feature = "testkit"))]
 use serde::Serialize;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -377,6 +378,7 @@ fn compute_retry_backoff(base: Duration, max: Duration, failures: u32) -> Durati
     base.saturating_mul(factor).min(max)
 }
 
+#[cfg(any(test, feature = "testkit"))]
 struct PendingSingleCommit {
     record: WalRecord,
     prev_len: usize,
@@ -438,11 +440,6 @@ impl WalBatchWriter {
     pub fn with_backpressure(mut self, recorder: Arc<TelemetryInsertBackpressure>) -> Self {
         self.backpressure = Some(recorder);
         self
-    }
-
-    /// Returns the attached backpressure recorder, if any.
-    pub fn backpressure(&self) -> Option<&Arc<TelemetryInsertBackpressure>> {
-        self.backpressure.as_ref()
     }
 
     /// There is no room for rows: they are refused, and ClickHouse is marked as pushing back.
@@ -747,21 +744,9 @@ impl WalBatchWriter {
         });
     }
 
-    /// Enqueues a single serializable row for `table`, automatically flushing
-    /// that table's batch to the fsynced `LocalDiskWal` when `max_batch_rows`
-    /// or `max_batch_bytes` is reached.
-    pub async fn enqueue_row<T: Serialize>(
-        &self,
-        table: &str,
-        row: &T,
-    ) -> Result<usize, WalWriterError> {
-        let mut line = serde_json::to_vec(row)?;
-        line.push(b'\n');
-        self.enqueue_raw_lines(table, &line, 1).await
-    }
-
     /// Enqueues a slice of serializable rows for `table` atomically against
     /// memory bounds, flushing to WAL whenever thresholds trigger.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn enqueue_rows<T: Serialize>(
         &self,
         table: &str,
@@ -965,6 +950,7 @@ impl WalBatchWriter {
     }
 
     /// Enqueues pre-formatted NDJSON bytes (`row_count` newline-terminated JSON rows).
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn enqueue_raw_lines(
         &self,
         table: &str,
@@ -1476,7 +1462,7 @@ mod tests {
         let writer = WalBatchWriter::open(WalBatcherConfig::new(WalConfig::new(dir.path())))?
             .with_backpressure(Arc::clone(&pressure));
         writer
-            .enqueue_row("LogItemV3", &serde_json::json!({ "body": "a line" }))
+            .enqueue_rows("LogItemV3", &[serde_json::json!({ "body": "a line" })])
             .await?;
         writer.flush_all_to_wal().await?;
         let away = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:9"))?;

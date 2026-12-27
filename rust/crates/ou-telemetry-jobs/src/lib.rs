@@ -14,8 +14,7 @@
 //!   databases' and queues' own (`DatabaseServer:CleanupStaleResources`,
 //!   `MessageQueue:CleanupStaleResources`), and [`cloud_resource_archive`]: which cloud
 //!   resources are gone, and not only out of reach.
-//! - [`measurement_backfill`][]: `Measurement:Backfill` (`#14438` Finding 2) and
-//!   post-cutover `TelemetryException` backfill helper (`#14436`).
+//! - [`measurement_backfill`][]: `Measurement:Backfill` (`#14438` Finding 2).
 //! - [`merge_back_splits`][]: `TelemetryException:MergeBackExceptionsSplitByFailedLookups`,
 //!   the duplicates a failed lookup made before #11027 merged back (`#14436`).
 //! - [`rum`][]: session replay's erasure (`Jobs/Rum`).

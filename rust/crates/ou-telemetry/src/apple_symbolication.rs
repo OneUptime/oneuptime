@@ -389,11 +389,6 @@ fn cache() -> &'static Mutex<CacheState> {
     CACHE.get_or_init(|| Mutex::new(CacheState::default()))
 }
 
-/// Forgets every kept table and every read under way (Node's `AppleSymbolication.clearCache`).
-pub fn clear_cache() {
-    *cache().lock() = CacheState::default();
-}
-
 fn key_of(project_id: &str, debug_id: &str) -> String {
     format!("{project_id}|{debug_id}")
 }

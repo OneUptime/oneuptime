@@ -1,14 +1,10 @@
-//! `Measurement:Backfill`, and the one-time backfill of the exceptions found after the cutover.
+//! `Measurement:Backfill`.
 //!
 //! A measurement that is made, or whose ends are changed, has its values worked out for every
 //! record its project has already (`Workers/Jobs/Measurement/BackfillMeasurements.ts`): a page
 //! of them at a time, oldest first, from where the last run stopped. One asked for again while
 //! it is walked starts over with the next run, as its cursor is only ever moved for the request
 //! it was read with.
-//!
-//! - [`backfill_missing_telemetry_exceptions`]: one-shot idempotent backfill reading
-//!   distinct `(projectId, primaryEntityId, fingerprint)` groups from ClickHouse
-//!   `ExceptionItemV3` and inserting any group missing from PostgreSQL `"TelemetryException"`.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -19,7 +15,7 @@ use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::failed;
 use ou_workers::ExecutorDeps;
-use sqlx::types::{JsonValue, Uuid};
+use sqlx::types::Uuid;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -225,163 +221,4 @@ impl Walk {
             .await?;
         Ok(kept.rows_affected() > 0)
     }
-}
-
-fn format_ch_dt(dt: DateTime<Utc>) -> String {
-    dt.format("%Y-%m-%d %H:%M:%S").to_string()
-}
-
-// ============================================================================
-// Post-Cutover Exception Backfill Helper (`#14436` Done-when #4)
-// ============================================================================
-
-/// Scans distinct `(projectId, primaryEntityId, primaryEntityType, fingerprint)` groups
-/// from ClickHouse `ExceptionItemV3` and idempotently inserts any group missing in
-/// PostgreSQL `"TelemetryException"` (`ON CONFLICT DO NOTHING`), turning post-cutover
-/// raw exceptions into tracked issues once without duplicating existing ones.
-pub async fn backfill_missing_telemetry_exceptions(
-    deps: &ExecutorDeps,
-    since: Option<DateTime<Utc>>,
-) -> Result<u64, HandlerError> {
-    let Some(ref ch) = deps.clickhouse else {
-        return Ok(0);
-    };
-
-    let where_time = match since {
-        Some(ts) => format!(" AND time >= '{}'", format_ch_dt(ts)),
-        None => String::new(),
-    };
-    let sql = format!(
-        "SELECT toString(projectId) AS projectId, \
-                toString(primaryEntityId) AS primaryEntityId, \
-                argMax(primaryEntityType, time) AS primaryEntityType, \
-                fingerprint, \
-                count() AS occuranceCount, \
-                toUnixTimestamp64Milli(min(time)) AS firstSeenMs, \
-                toUnixTimestamp64Milli(max(time)) AS lastSeenMs, \
-                argMax(message, time) AS message, \
-                argMax(exceptionType, time) AS exceptionType, \
-                argMax(stackTrace, time) AS stackTrace, \
-                argMin(release, time) AS firstSeenInRelease, \
-                argMax(release, time) AS lastSeenInRelease, \
-                argMax(environment, time) AS environment \
-         FROM ExceptionItemV3 \
-         WHERE fingerprint != ''{where_time} \
-         GROUP BY projectId, primaryEntityId, fingerprint \
-         LIMIT 50000"
-    );
-
-    let rows = ch
-        .query_readonly_json_rows::<JsonValue>(&sql, 60)
-        .await
-        .map_err(|e| HandlerError::Failed(format!("ExceptionItemV3 backfill read failed: {e}")))?;
-
-    let mut inserted = 0u64;
-    let now = Utc::now();
-
-    for r in rows {
-        let project_id_str = r
-            .get("projectId")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("")
-            .trim();
-        let entity_id_str = r
-            .get("primaryEntityId")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("")
-            .trim();
-        let fingerprint = r
-            .get("fingerprint")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("")
-            .trim();
-        let (Ok(project_id), Ok(primary_entity_id)) = (
-            Uuid::parse_str(project_id_str),
-            Uuid::parse_str(entity_id_str),
-        ) else {
-            continue;
-        };
-        if fingerprint.is_empty() {
-            continue;
-        }
-        let primary_entity_type = r
-            .get("primaryEntityType")
-            .and_then(JsonValue::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("OpenTelemetry");
-        let occ_count = r
-            .get("occuranceCount")
-            .and_then(|v| {
-                v.as_i64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-            })
-            .unwrap_or(1)
-            .clamp(1, i64::from(i32::MAX)) as i32;
-        let first_seen = r
-            .get("firstSeenMs")
-            .and_then(|v| {
-                v.as_i64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-            })
-            .and_then(DateTime::from_timestamp_millis)
-            .unwrap_or(now);
-        let last_seen = r
-            .get("lastSeenMs")
-            .and_then(|v| {
-                v.as_i64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-            })
-            .and_then(DateTime::from_timestamp_millis)
-            .unwrap_or(now);
-        let opt_str = |k: &str| -> Option<String> {
-            r.get(k)
-                .and_then(JsonValue::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        };
-
-        let res = sqlx::query(
-            r#"INSERT INTO "TelemetryException" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId",
-                   "primaryEntityId", "primaryEntityType", "fingerprint",
-                   "message", "exceptionType", "stackTrace",
-                   "firstSeenAt", "lastSeenAt", "occuranceCount",
-                   "firstSeenInRelease", "lastSeenInRelease", "environment",
-                   "isResolved", "isArchived", "unhandled",
-                   "createdByActorType"
-               ) VALUES (
-                   $1, $14, $14, 1, $2,
-                   $3, $4, $5,
-                   $6, $7, $8,
-                   $9, $10, $11,
-                   $12, $13, $15,
-                   FALSE, FALSE, FALSE,
-                   'System'
-               )
-               ON CONFLICT ("projectId", "primaryEntityId", "fingerprint") DO NOTHING"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(primary_entity_id)
-        .bind(primary_entity_type)
-        .bind(fingerprint)
-        .bind(opt_str("message"))
-        .bind(opt_str("exceptionType"))
-        .bind(opt_str("stackTrace"))
-        .bind(first_seen)
-        .bind(last_seen)
-        .bind(occ_count)
-        .bind(opt_str("firstSeenInRelease"))
-        .bind(opt_str("lastSeenInRelease"))
-        .bind(now)
-        .bind(opt_str("environment"))
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        inserted = inserted.saturating_add(res.rows_affected());
-    }
-
-    Ok(inserted)
 }

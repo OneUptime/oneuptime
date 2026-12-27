@@ -351,18 +351,6 @@ impl BudgetSignal {
         }
     }
 
-    /// Parses a signal from its Valkey / metric slug.
-    pub fn from_slug(slug: &str) -> Option<Self> {
-        match slug {
-            "logs" => Some(Self::Logs),
-            "traces" => Some(Self::Traces),
-            "metrics" => Some(Self::Metrics),
-            "profiles" => Some(Self::Profiles),
-            "security-events" => Some(Self::SecurityEvents),
-            _ => None,
-        }
-    }
-
     /// Human-readable label for refusal messages.
     pub fn words(self) -> &'static str {
         match self {
@@ -468,6 +456,7 @@ impl TelemetryIngestionSwitch {
     }
 
     /// Updates the global disabled flag.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_disabled(&self, disabled: bool) {
         self.disabled.store(disabled, Ordering::Relaxed);
     }

@@ -159,6 +159,7 @@ impl MeterTelemetryUsage {
     }
 
     /// The same job, reading the time from `clock`.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn JobClock>) -> Self {
         self.clock = clock;

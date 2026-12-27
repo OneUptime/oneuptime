@@ -38,17 +38,6 @@ pub struct ParsedSessionTraceState {
     pub remaining_trace_state: String,
 }
 
-/// Formats a W3C `tracestate` member carrying a session ID and optional synthetic parent ID.
-pub fn build_session_trace_state_member(
-    session_id: &str,
-    synthetic_parent_span_id: Option<&str>,
-) -> String {
-    match synthetic_parent_span_id.filter(|p| !p.is_empty()) {
-        Some(parent) => format!("{SESSION_TRACE_STATE_KEY}=sid:{session_id};p:{parent}"),
-        None => format!("{SESSION_TRACE_STATE_KEY}=sid:{session_id}"),
-    }
-}
-
 fn is_hex_len(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -172,10 +161,7 @@ mod tests {
 
     #[test]
     fn session_tracestate_extracts_session_blanks_browser_parent_and_strips_member() {
-        let member = build_session_trace_state_member(
-            "0123456789abcdef0123456789abcdef",
-            Some("fedcba9876543210"),
-        );
+        let member = "oneuptime=sid:0123456789abcdef0123456789abcdef;p:fedcba9876543210";
         let parsed = parse_session_trace_state(&format!("vendor=abc, {member}, other=1"));
         assert_eq!(
             parsed.session_trace_state,

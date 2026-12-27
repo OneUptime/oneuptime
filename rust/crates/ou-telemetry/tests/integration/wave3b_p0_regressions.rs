@@ -28,9 +28,7 @@ use ou_telemetry::scrub_openstack_secrets;
 use ou_telemetry::service_resolution::{
     ServiceResolution, ServiceResolutionError, TelemetryServiceResolver, TelemetryServiceStore,
 };
-use ou_telemetry::span_repair::{
-    apply_span_repairs, build_session_trace_state_member, parse_session_trace_state,
-};
+use ou_telemetry::span_repair::{apply_span_repairs, parse_session_trace_state};
 use ou_telemetry::special_logs::{
     apply_special_log_parsers, is_genai_json_text_attribute, K8sSnapshotDedupCache,
 };
@@ -391,7 +389,7 @@ fn span_tracestate_session_extraction_synthetic_parent_blanking_and_repairs() {
 
     let session_hex = "aabbccddeeff00112233445566778899";
     let synthetic_parent = "0123456789abcdef";
-    let member = build_session_trace_state_member(session_hex, Some(synthetic_parent));
+    let member = format!("oneuptime=sid:{session_hex};p:{synthetic_parent}");
 
     // 1. W3C tracestate with oneuptime session + vendor entry -> session extracted, oneuptime stripped
     let parsed = parse_session_trace_state(&format!("vendor=abc,{member},other=1"));

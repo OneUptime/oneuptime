@@ -23,9 +23,10 @@ use crate::inventory::snapshot_throttle::{
     self, throttle_ms_from_setting, DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
     INGEST_SNAPSHOT_THROTTLE_ENV,
 };
-use crate::otlp_grpc::{
-    spawn_otlp_grpc_server_with_streams, OtlpGrpcServerHandle, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS,
-};
+use crate::key_rate_limit::ValkeyRpmLimiter;
+#[cfg(any(test, feature = "testkit"))]
+use crate::otlp_grpc::DEFAULT_GRPC_MAX_CONCURRENT_STREAMS;
+use crate::otlp_grpc::{spawn_otlp_grpc_server_with_streams, OtlpGrpcServerHandle};
 use crate::otlp_http::{
     build_otlp_http_router, set_log_exception_extraction_enabled, OtlpIngestService,
     PipelineConfigProvider,
@@ -36,9 +37,7 @@ use crate::scrub_rules::PgScrubRuleStore;
 use crate::service_resolution::{PgTelemetryServiceStore, TelemetryServiceResolver};
 use crate::telemetry_config::TelemetryConfigVersions;
 use crate::ttl_cache::{CacheClock, SystemClock};
-use crate::valkey_gates::{
-    QueueShedderSettings, TelemetryInsertBackpressure, ValkeyQueueShedder, ValkeyRpmLimiter,
-};
+use crate::valkey_gates::{QueueShedderSettings, TelemetryInsertBackpressure, ValkeyQueueShedder};
 use crate::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
 use axum::Router;
 use ou_admin::telemetry_refusals::TelemetryIngestRefusalsFleet;
@@ -236,6 +235,7 @@ impl ProductionOtlpRuntime {
 
     /// Starts the native HTTP/2 OTLP/gRPC server bound to `addr` sharing the
     /// exact same production [`OtlpIngestService`].
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn spawn_grpc_server(
         &self,
         addr: SocketAddr,

@@ -22,7 +22,7 @@
 use crate::ingestion_keys::{
     IngestionKeyError, PayAsYouGo, ProjectAdmission, PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
 };
-use crate::ttl_cache::{CacheClock, SystemClock, TtlCache};
+use crate::ttl_cache::{CacheClock, TtlCache};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_billing::{BillingService, SubscriptionPlans, SubscriptionStatus};
@@ -265,27 +265,6 @@ impl PgBillingProjectAdmission {
             clock,
             remembered,
         }
-    }
-
-    /// Convenience constructor using [`SystemClock`] and returning a ready
-    /// [`ProjectAdmission`] checking both `Project.isBlocked` and PAYG billing.
-    pub fn project_admission(
-        pool: PgPool,
-        billing_enabled: bool,
-        plans: SubscriptionPlans,
-        billing_service: Option<Arc<BillingService>>,
-        cache: Option<Arc<dyn CacheBackend>>,
-    ) -> ProjectAdmission {
-        let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
-        let payg = Arc::new(Self::new(
-            pool.clone(),
-            billing_enabled,
-            plans,
-            billing_service,
-            cache,
-            Arc::clone(&clock),
-        ));
-        ProjectAdmission::new(pool, payg, clock)
     }
 
     /// Wraps this gate into a [`ProjectAdmission`] that checks `Project.isBlocked`
@@ -785,6 +764,7 @@ impl TrialFeatureGate for PgBillingProjectAdmission {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ttl_cache::SystemClock;
     use ou_cache::LocalCacheBackend;
     use ou_model_hooks::resource_rules::testing::seed;
 
@@ -913,13 +893,6 @@ mod tests {
         ));
         assert!(format!("{gate:?}").contains("PgBillingProjectAdmission"));
         assert!(gate.is_billing_enabled());
-        let _pa = PgBillingProjectAdmission::project_admission(
-            pool.clone(),
-            false,
-            plans.clone(),
-            None,
-            None,
-        );
         let _pa2 = Arc::clone(&gate).into_project_admission();
 
         let p_reseller = Uuid::new_v4();

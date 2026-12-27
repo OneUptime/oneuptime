@@ -47,6 +47,7 @@ impl InMemoryKeyStore {
     }
 
     /// Registers a policy under `token`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn insert_policy(&self, token: impl Into<String>, policy: TelemetryIngestionKeyPolicy) {
         self.entries
             .lock()
@@ -54,11 +55,13 @@ impl InMemoryKeyStore {
     }
 
     /// Registers an explicit lookup outcome (e.g. `PaymentRequired` or `ProjectBlocked`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn insert_outcome(&self, token: impl Into<String>, outcome: KeyLookupOutcome) {
         self.entries.lock().insert(token.into(), outcome);
     }
 
     /// Registers a billing refusal of `token`, the key of `ingestion_key_id` in `project_id`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn insert_refused_key(
         &self,
         token: impl Into<String>,
@@ -128,6 +131,7 @@ impl InMemoryRpmLimiter {
     }
 
     /// Toggles simulated backend outage to test fail-open behavior.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_unavailable(&self, unavailable: bool) {
         self.unavailable.store(unavailable, Ordering::Relaxed);
     }
@@ -227,6 +231,7 @@ impl InMemoryQueueShedder {
     }
 
     /// Marks `(project_id, signal)` as shedding with `retry_after_seconds`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn shed_project(
         &self,
         project_id: impl Into<String>,
@@ -239,6 +244,7 @@ impl InMemoryQueueShedder {
     }
 
     /// Clears shedding for `(project_id, signal)`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn clear_project(&self, project_id: &str, signal: BudgetSignal) {
         self.shed_map
             .lock()
@@ -246,6 +252,7 @@ impl InMemoryQueueShedder {
     }
 
     /// Enables or disables global queue shedding.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_global_shed(&self, retry_after: Option<u64>) {
         *self.global_shed_retry_after.lock() = retry_after.map(|s| s.max(1));
     }
@@ -427,6 +434,7 @@ impl InMemoryBudgetGate {
     }
 
     /// Configures project-total limits across all signals.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_project_total_limits(&self, project_id: impl Into<String>, limits: BudgetLimits) {
         self.project_total_limits
             .lock()
@@ -434,6 +442,7 @@ impl InMemoryBudgetGate {
     }
 
     /// Configures project per-signal limits.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_project_signal_limits(
         &self,
         project_id: impl Into<String>,
@@ -446,6 +455,7 @@ impl InMemoryBudgetGate {
     }
 
     /// Configures key per-signal limits.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_key_signal_limits(
         &self,
         ingestion_key_id: impl Into<String>,

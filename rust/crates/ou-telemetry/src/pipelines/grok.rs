@@ -278,6 +278,7 @@ pub fn compile_grok_pattern_checked(pattern: &str) -> Result<CompiledGrok, Strin
 }
 
 /// [`compile_grok_pattern_checked`] without the reason of a refusal.
+#[cfg(any(test, feature = "testkit"))]
 pub fn compile_grok_pattern(pattern: &str) -> Option<CompiledGrok> {
     compile_grok_pattern_checked(pattern).ok()
 }

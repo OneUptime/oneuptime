@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use chrono::Utc;
 use ou_telemetry::exception::{
@@ -9,8 +9,8 @@ use ou_telemetry::exception::{
     is_changed_only_where_folded, is_non_actionable_error_class, is_reported_exception_event,
     keyed_fingerprint_of_text, keyed_fingerprint_v1, normalize_exception_text,
     normalize_frame_function, normalize_frame_module, parse_stack_trace,
-    read_deployment_environment, read_resource_release, resolve_group_fingerprint, sha256_hex,
-    ExceptionContent, ExceptionGroupingBasis,
+    read_deployment_environment, read_resource_release, sha256_hex, ExceptionContent,
+    ExceptionGroupingBasis,
 };
 use ou_telemetry::otlp_codec::{
     decode_traces_json, span_to_row, LogItemV3, RowMaterializeContext, ScalarEntityKeys,
@@ -242,20 +242,8 @@ fn hmac_keyed_fingerprints_eight_candidates_and_rekey_resolution() {
     assert_eq!(fp_unkeyed.primary_fingerprint, fp_unkeyed.hashes.v4);
     assert_eq!(fp_unkeyed.candidates.len(), 8);
 
-    // Rekey resolution: existing group stored under legacy unkeyed v3 gets migrated to kv3!
-    let mut existing = HashSet::new();
-    existing.insert(fp.hashes.v3.clone());
-    let resolved = resolve_group_fingerprint(&fp, |c| existing.contains(c));
-    assert_eq!(resolved.fingerprint, fp.hashes.kv3);
-    assert_eq!(
-        resolved.rekey_migration,
-        Some((fp.hashes.v3.clone(), fp.hashes.kv3.clone()))
-    );
-
-    // Brand-new group uses primary_fingerprint with no migration
-    let resolved_new = resolve_group_fingerprint(&fp, |_| false);
-    assert_eq!(resolved_new.fingerprint, fp.primary_fingerprint);
-    assert_eq!(resolved_new.rekey_migration, None);
+    // An exception stored under the legacy unkeyed v3 moves to kv3.
+    assert_eq!(fp.rekeys.get(&fp.hashes.v3), Some(&fp.hashes.kv3));
 }
 
 #[test]
@@ -481,16 +469,15 @@ random non frame text line";
         "user [REDACTED] via [HASHED:abc] failed"
     ));
 
-    // 8. resolve_group_fingerprint hitting existing group WITHOUT rekey migration (already keyed/unhidden)
+    // 8. An exception that no rule hid anything of stays under its fingerprint
     let content = ExceptionContent {
         exception_type: "IoError".into(),
         message: "disk full".into(),
         stack_trace: String::new(),
     };
     let fps = compute_occurrence_fingerprints("p1", "s1", &content, None, "sec");
-    let res = resolve_group_fingerprint(&fps, |c| c == fps.hashes.v2);
-    assert_eq!(res.fingerprint, fps.hashes.v2);
-    assert_eq!(res.rekey_migration, None);
+    assert!(fps.candidates.contains(&fps.hashes.v2));
+    assert!(fps.rekeys.is_empty(), "{:?}", fps.rekeys);
 
     // 9. Empty/blank secret still derives key cleanly
     assert_eq!(derive_project_fingerprint_key("", "p1").len(), 32);

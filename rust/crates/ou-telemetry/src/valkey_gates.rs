@@ -1,10 +1,6 @@
-//! RPM limiter, queue/backpressure shedder, and ClickHouse
-//! insert-backpressure recorder (`valkey_gates.rs`).
+//! Queue/backpressure shedder, and ClickHouse insert-backpressure recorder
+//! (`valkey_gates.rs`).
 //!
-//! - [`ValkeyRpmLimiter`]: implements [`RpmRateLimiter`] using Node's exact
-//!   atomic Lua script (`INCRBY` + `EXPIRE 120`) under
-//!   `telemetry:ingestkey:rate:<ingestionKeyId>:<minuteBucket>`. Fails OPEN while
-//!   the cache is unreachable (`RpmDecision::CounterUnavailable`).
 //! - [`ValkeyQueueShedder`]: implements [`QueueShedder`] by periodically
 //!   refreshing an in-memory snapshot from Valkey's `INFO memory`, as Node's
 //!   `TelemetryIngestShedding` decided; and on each request from the local
@@ -27,6 +23,7 @@ use ou_admin::telemetry_refusals::{
     TelemetryIngestWalRefusedProjectSnapshot,
 };
 use ou_cache::CacheBackend;
+#[cfg(any(test, feature = "testkit"))]
 use ou_config::EnvSource;
 use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseError};
 use ou_runtime::faults::caught;
@@ -39,22 +36,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 // ============================================================================
-// 1. ValkeyRpmLimiter (canonical implementation lives in `crate::key_rate_limit`)
-// ============================================================================
-
-pub use crate::key_rate_limit::{
-    ValkeyRpmLimiter, KEY_RATE_PREFIX as RPM_RATE_KEY_PREFIX,
-    KEY_RATE_SCRIPT as ATOMIC_INCR_WITH_EXPIRE_LUA, KEY_RATE_TTL_SECONDS as RPM_RATE_TTL_SECONDS,
-    RETRY_AFTER_JITTER_MAX_SECONDS as RPM_RETRY_AFTER_JITTER_MAX_SECONDS,
-};
-
-/// Builds the Valkey key for `ingestion_key_id` in UTC minute bucket `minute_bucket`.
-pub fn rpm_rate_key(ingestion_key_id: &str, minute_bucket: i64) -> String {
-    format!("{RPM_RATE_KEY_PREFIX}{ingestion_key_id}:{minute_bucket}")
-}
-
-// ============================================================================
-// 2. TelemetryInsertBackpressure (ClickHouse -> Valkey backpressure marker)
+// TelemetryInsertBackpressure (ClickHouse -> Valkey backpressure marker)
 // ============================================================================
 
 /// The Valkey key that says ClickHouse pushes back on telemetry inserts
@@ -194,15 +176,10 @@ impl TelemetryInsertBackpressure {
     pub async fn is_active(&self) -> bool {
         is_clickhouse_pushing_back(self.cache.as_ref()).await
     }
-
-    /// Resets the local throttle timestamp (for tests).
-    pub fn reset_throttle(&self) {
-        self.last_recorded_at_ms.store(0, Ordering::SeqCst);
-    }
 }
 
 // ============================================================================
-// 3. ValkeyQueueShedder (Node's TelemetryIngestShedding, and the WAL's fill)
+// ValkeyQueueShedder (Node's TelemetryIngestShedding, and the WAL's fill)
 // ============================================================================
 
 /// Default Valkey memory percentage threshold (`DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT`).
@@ -283,6 +260,7 @@ impl Default for QueueShedderSettings {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl QueueShedderSettings {
     /// Reads queue-shedding thresholds from `env` via `EnvSource`.
     pub fn from_env(env: &EnvSource) -> Self {
@@ -404,6 +382,7 @@ impl ValkeyQueueShedder {
 
     /// Attaches a [`WalBatchWriter`] so local WAL high-water pressure and noisy-neighbor
     /// per-project WAL share trigger early `429` shedding before the disk buffer overflows.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_wal_writer(self, wal_writer: Arc<WalBatchWriter>) -> Self {
         *self.wal_writer.write() = Some(wal_writer);
         self
@@ -735,6 +714,13 @@ mod tests {
     use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
     use ou_db_ch::WalConfig;
 
+    impl TelemetryInsertBackpressure {
+        /// Resets the local throttle timestamp (for tests).
+        fn reset_throttle(&self) {
+            self.last_recorded_at_ms.store(0, Ordering::SeqCst);
+        }
+    }
+
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     const NOISY: &str = "0f6f5a0e-6f1d-4c8e-9a3c-1b2d3e4f5a6b";
@@ -917,11 +903,6 @@ mod tests {
 
     #[tokio::test]
     async fn backpressure_settings_parsers_and_live_refresh_cover_remaining_paths() -> TestResult {
-        assert_eq!(
-            rpm_rate_key("k1", 42),
-            format!("{RPM_RATE_KEY_PREFIX}k1:42")
-        );
-
         // Retryable ClickHouse insert error classification.
         assert!(is_retryable_clickhouse_insert_error(
             &ClickHouseError::Timeout("t".into())

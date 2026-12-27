@@ -151,16 +151,6 @@ pub fn platform_of(attributes: &[KeyValue]) -> Option<&str> {
     text_label(attributes, "cloud.platform").map(normalize_platform)
 }
 
-/// `getCloudProviderLabel`.
-pub fn provider_label(provider: &str) -> &str {
-    match provider {
-        "aws" => "AWS",
-        "gcp" => "Google Cloud",
-        "azure" => "Azure",
-        other => other,
-    }
-}
-
 /// An App Platforms environment: a platform, an account and a region, whatever runs there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloudEnvironment {

@@ -99,24 +99,24 @@ async fn wal_batching_crash_recovery_zero_loss_and_clickhouse_drain() -> TestRes
         let writer = WalBatchWriter::open(cfg.clone())?;
         // 1st row stays in memory until 2nd triggers WAL commit
         writer
-            .enqueue_row(
+            .enqueue_rows(
                 "LogItemV3",
-                &TestRow {
+                &[TestRow {
                     id: 1,
                     msg: "first".into(),
-                },
+                }],
             )
             .await?;
         assert_eq!(writer.stats().in_memory_rows, 1);
 
         // 2nd row triggers automatic fsynced WAL commit!
         writer
-            .enqueue_row(
+            .enqueue_rows(
                 "LogItemV3",
-                &TestRow {
+                &[TestRow {
                     id: 2,
                     msg: "second".into(),
-                },
+                }],
             )
             .await?;
         assert_eq!(writer.stats().in_memory_rows, 0);
@@ -175,12 +175,12 @@ async fn wal_flush_interval_byte_threshold_backpressure_and_background_flusher()
     let writer = Arc::new(WalBatchWriter::open(cfg)?);
 
     writer
-        .enqueue_row(
+        .enqueue_rows(
             "MetricItemV3",
-            &TestRow {
+            &[TestRow {
                 id: 10,
                 msg: "timed".into(),
-            },
+            }],
         )
         .await?;
     assert_eq!(writer.flush_expired_to_wal().await?, 0);
@@ -195,12 +195,12 @@ async fn wal_flush_interval_byte_threshold_backpressure_and_background_flusher()
     let handle = writer.spawn_background_flusher(ch, stop_rx);
 
     writer
-        .enqueue_row(
+        .enqueue_rows(
             "LogItemV3",
-            &TestRow {
+            &[TestRow {
                 id: 11,
                 msg: "bg-row".into(),
-            },
+            }],
         )
         .await?;
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -220,12 +220,12 @@ async fn wal_flush_interval_byte_threshold_backpressure_and_background_flusher()
     bp_cfg.backpressure_status = 429;
     let bp_writer = WalBatchWriter::open(bp_cfg)?;
     let err = bp_writer
-        .enqueue_row(
+        .enqueue_rows(
             "LogItemV3",
-            &TestRow {
+            &[TestRow {
                 id: 99,
                 msg: "x".repeat(200),
-            },
+            }],
         )
         .await
         .err()
@@ -246,12 +246,12 @@ async fn wal_flush_interval_byte_threshold_backpressure_and_background_flusher()
     disk_bp_cfg.max_batch_rows = 1;
     let disk_writer = WalBatchWriter::open(disk_bp_cfg)?;
     let err = disk_writer
-        .enqueue_row(
+        .enqueue_rows(
             "LogItemV3",
-            &TestRow {
+            &[TestRow {
                 id: 100,
                 msg: "y".repeat(200),
-            },
+            }],
         )
         .await
         .err()
@@ -291,12 +291,12 @@ async fn wal_writer_byte_threshold_flush_and_drain_empty_and_storage_errors() ->
 
     // Enqueue line exceeding max_batch_bytes triggers immediate WAL flush
     writer
-        .enqueue_row(
+        .enqueue_rows(
             "LogItemV3",
-            &TestRow {
+            &[TestRow {
                 id: 50,
                 msg: "exceeds-32-byte-batch-threshold".into(),
-            },
+            }],
         )
         .await?;
     assert_eq!(writer.stats().in_memory_rows, 0);
@@ -334,12 +334,12 @@ async fn wal_writer_flush_rollback_preserves_in_memory_batch_on_disk_full() -> T
 
     let writer = WalBatchWriter::open(cfg)?;
     writer
-        .enqueue_row(
+        .enqueue_rows(
             "LogItemV3",
-            &TestRow {
+            &[TestRow {
                 id: 77,
                 msg: "payload-larger-than-32-byte-wal-disk-cap".into(),
-            },
+            }],
         )
         .await?;
     assert_eq!(writer.stats().in_memory_rows, 1);
@@ -384,12 +384,12 @@ async fn full_wal_restores_all_unsent_table_batches_not_only_the_failed_one() ->
     let tables = ["LogItemV3", "SpanItemV3", "MetricItemV3", "ExceptionItemV3"];
     for (idx, table) in tables.iter().enumerate() {
         writer
-            .enqueue_row(
+            .enqueue_rows(
                 table,
-                &TestRow {
+                &[TestRow {
                     id: idx as u64 + 1,
                     msg: format!("row-for-{table}"),
-                },
+                }],
             )
             .await?;
     }
@@ -951,21 +951,21 @@ async fn telemetry_clickhouse_refuses_for_good_is_counted_and_recorded_as_lost()
     let before = chrono::Utc::now() - chrono::Duration::seconds(5);
 
     writer
-        .enqueue_row(
+        .enqueue_rows(
             "LogItemV3",
-            &TestRow {
+            &[TestRow {
                 id: 1,
                 msg: "POISON".into(),
-            },
+            }],
         )
         .await?;
     writer
-        .enqueue_row(
+        .enqueue_rows(
             "SpanItemV3",
-            &TestRow {
+            &[TestRow {
                 id: 2,
                 msg: "fine".into(),
-            },
+            }],
         )
         .await?;
     let (ch_url, shutdown_tx) = start_refusing_clickhouse().await?;
@@ -988,12 +988,12 @@ async fn telemetry_clickhouse_refuses_for_good_is_counted_and_recorded_as_lost()
 
     // Nothing more is lost when ClickHouse takes it all.
     writer
-        .enqueue_row(
+        .enqueue_rows(
             "LogItemV3",
-            &TestRow {
+            &[TestRow {
                 id: 3,
                 msg: "fine too".into(),
-            },
+            }],
         )
         .await?;
     writer.drain_wal_to_clickhouse(&ch).await?;

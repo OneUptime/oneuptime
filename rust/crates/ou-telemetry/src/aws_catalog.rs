@@ -21,8 +21,6 @@ pub const DAILY_PERIOD_SECONDS: i64 = 86400;
 /// The template version an unversioned AWS stream stack is held to
 /// (`AWS_STREAM_TEMPLATE_UNVERSIONED`).
 pub const AWS_STREAM_TEMPLATE_UNVERSIONED: i64 = 1;
-/// The current AWS stream template version (`AWS_STREAM_TEMPLATE_VERSION`).
-pub const AWS_STREAM_TEMPLATE_VERSION: i64 = 3;
 
 /// The Regions a connection reads when it names none (`AWS_ALL_COMMERCIAL_REGIONS`): every
 /// commercial Region, those every account has and those an account opts in to. A Region the

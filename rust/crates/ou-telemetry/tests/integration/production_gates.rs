@@ -37,11 +37,12 @@ use ou_telemetry::budget_gate::{
 use ou_telemetry::ingestion_keys::{
     IngestionKeyError, PayAsYouGo, PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
 };
+use ou_telemetry::key_rate_limit::{key_rate_counter, ValkeyRpmLimiter};
 use ou_telemetry::production::{build_production_otlp_router, ProductionOtlpConfig};
 use ou_telemetry::ttl_cache::ManualClock;
 use ou_telemetry::valkey_gates::{
-    is_valkey_over_memory_limit, parse_valkey_info, rpm_rate_key, QueueShedderSettings,
-    TelemetryInsertBackpressure, ValkeyQueueShedder, ValkeyRpmLimiter,
+    is_valkey_over_memory_limit, parse_valkey_info, QueueShedderSettings,
+    TelemetryInsertBackpressure, ValkeyQueueShedder,
 };
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY;
@@ -480,8 +481,7 @@ async fn requests_are_held_to_a_minutes_limit(cache: Arc<dyn CacheBackend>) -> T
         .with_ymd_and_hms(2026, 12, 14, 10, 15, 20)
         .single()
         .ok_or("bad date")?;
-    let bucket = now.timestamp_millis().div_euclid(60_000);
-    let redis_key = rpm_rate_key(&key_id, bucket);
+    let redis_key = key_rate_counter(&key_id, u64::try_from(now.timestamp_millis())?);
 
     // 0 limit -> unlimited without counting.
     assert_eq!(
@@ -546,7 +546,7 @@ async fn valkey_queue_shedder_and_clickhouse_backpressure_integration() -> TestR
     let wal_writer = WalBatchWriter::open(WalBatcherConfig::new(WalConfig::new(wal_dir.path())))?
         .with_backpressure(Arc::clone(&bp));
     wal_writer
-        .enqueue_row("LogItemV3", &json!({ "body": "hello" }))
+        .enqueue_rows("LogItemV3", &[json!({ "body": "hello" })])
         .await?;
     wal_writer.flush_all_to_wal().await?;
 

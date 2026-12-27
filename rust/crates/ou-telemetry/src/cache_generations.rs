@@ -16,18 +16,15 @@
 
 use crate::ttl_cache::{CacheClock, TtlCache};
 use ou_cache::generations::{
-    effective_shared_read_ttl, is_pubsub_subscribed, parse_bump_message, register_listener,
-    GenerationBumpListener,
+    is_pubsub_subscribed, register_listener, shared_read_ttl, GenerationBumpListener,
 };
-use ou_cache::{CacheBackend, CacheError, PubSubBackend};
-use ou_runtime::faults::caught;
+use ou_cache::{CacheBackend, PubSubBackend};
 use parking_lot::Mutex;
 use rand::RngCore;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
-use tokio::task::JoinHandle;
 
 /// What a part of a generation reads as before any change started one.
 pub const DEFAULT_GENERATION: &str = "0";
@@ -37,9 +34,6 @@ pub const UNREACHABLE_GENERATION: &str = "unreachable";
 /// and `CACHE_GENERATIONS_SHARED_READ_TTL_MS` is unset (`SHARED_READ_TTL_MS`),
 /// and how long it goes by the outage marker, whatever is set.
 pub const SHARED_READ_TTL: Duration = Duration::from_millis(1_000);
-/// How long a process goes by a shared part it read while subscribed to
-/// [`CACHE_GENERATIONS_CHANNEL`] (`PUBSUB_SHARED_READ_TTL_MS`).
-pub const PUBSUB_SHARED_READ_TTL: Duration = Duration::from_millis(30_000);
 /// The channel a change is announced on (`CacheGenerations.PUBSUB_CHANNEL`).
 pub const CACHE_GENERATIONS_CHANNEL: &str = "oneuptime:cache-generations:bump";
 /// At most how many keys a process remembers parts of (Node's `maxKeys`).
@@ -68,30 +62,18 @@ struct Parts {
 struct CacheGenerationsInner {
     namespace: String,
     ttl: Duration,
-    explicit_shared_read_ttl: Option<Duration>,
     description: &'static str,
     clock: Arc<dyn CacheClock>,
     parts: Mutex<Parts>,
     // Moves on with every change this process makes or remote bump it hears:
     // a read of a shared part that started before a change does not decide after it.
     changes: AtomicU64,
-    // Set when an isolated per-instance `listen_for_bumps` subscription is active.
-    local_subscribed: AtomicBool,
 }
 
 impl CacheGenerationsInner {
-    fn is_subscribed(&self) -> bool {
-        self.local_subscribed.load(Ordering::Acquire) || is_pubsub_subscribed()
-    }
-
-    fn effective_read_ttl(&self) -> Duration {
-        self.explicit_shared_read_ttl
-            .unwrap_or_else(|| effective_shared_read_ttl(self.is_subscribed()))
-    }
-
     fn remember(&self, key: &str, shared: &str) {
         let now = self.clock.now();
-        let read_ttl = self.effective_read_ttl();
+        let read_ttl = shared_read_ttl();
         let mut parts = self.parts.lock();
         parts.shared.set(key, shared.to_string(), read_ttl, now);
         parts.last_seen.set(key, shared.to_string(), self.ttl, now);
@@ -102,7 +84,7 @@ impl CacheGenerationsInner {
     /// removes `own` so any unsent local bump continues counting locally.
     fn apply_remote_bump(&self, key: &str, token: &str) {
         let now = self.clock.now();
-        let read_ttl = self.effective_read_ttl();
+        let read_ttl = shared_read_ttl();
         let mut parts = self.parts.lock();
         let is_tracked =
             parts.shared.get(key, now).is_some() || parts.last_seen.get(key, now).is_some();
@@ -148,7 +130,7 @@ impl fmt::Debug for CacheGenerations {
             .field("namespace", &self.inner.namespace)
             .field("description", &self.inner.description)
             .field("has_cache", &self.cache.is_some())
-            .field("pubsub_subscribed", &self.inner.is_subscribed())
+            .field("pubsub_subscribed", &is_pubsub_subscribed())
             .finish_non_exhaustive()
     }
 }
@@ -169,7 +151,6 @@ impl CacheGenerations {
         let inner = Arc::new(CacheGenerationsInner {
             namespace: namespace.into(),
             ttl,
-            explicit_shared_read_ttl: None,
             description,
             clock,
             parts: Mutex::new(Parts {
@@ -178,7 +159,6 @@ impl CacheGenerations {
                 own: TtlCache::new(MAX_GENERATION_KEYS),
             }),
             changes: AtomicU64::new(0),
-            local_subscribed: AtomicBool::new(false),
         });
         register_listener(Arc::downgrade(&inner) as Weak<dyn GenerationBumpListener>);
         Self {
@@ -186,68 +166,6 @@ impl CacheGenerations {
             cache,
             pubsub,
         }
-    }
-
-    /// The same, going by a shared part it read for `ttl` rather than what
-    /// the server set (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`).
-    pub fn with_shared_read_ttl(mut self, ttl: Duration) -> Self {
-        let inner = Arc::new(CacheGenerationsInner {
-            namespace: self.inner.namespace.clone(),
-            ttl: self.inner.ttl,
-            explicit_shared_read_ttl: Some(ttl),
-            description: self.inner.description,
-            clock: Arc::clone(&self.inner.clock),
-            parts: Mutex::new(Parts {
-                shared: TtlCache::new(MAX_GENERATION_KEYS),
-                last_seen: TtlCache::new(MAX_GENERATION_KEYS),
-                own: TtlCache::new(MAX_GENERATION_KEYS),
-            }),
-            changes: AtomicU64::new(0),
-            local_subscribed: AtomicBool::new(false),
-        });
-        register_listener(Arc::downgrade(&inner) as Weak<dyn GenerationBumpListener>);
-        self.inner = inner;
-        self
-    }
-
-    /// Whether this instance is currently hearing Pub/Sub bumps (via either
-    /// its own [`Self::listen_for_bumps`] subscription or the process-wide subscriber).
-    pub fn is_pubsub_subscribed(&self) -> bool {
-        self.inner.is_subscribed()
-    }
-
-    /// The effective TTL for remembered shared generations right now.
-    pub fn effective_shared_read_ttl(&self) -> Duration {
-        self.inner.effective_read_ttl()
-    }
-
-    /// Subscribes this instance directly to [`CACHE_GENERATIONS_CHANNEL`] on `pubsub`,
-    /// stretching its shared read TTL to `CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS`
-    /// (default 30 s) while connected and falling back to 1 s if the stream ends.
-    pub async fn listen_for_bumps(
-        &self,
-        pubsub: &dyn PubSubBackend,
-    ) -> Result<JoinHandle<()>, CacheError> {
-        let mut rx = pubsub.subscribe(CACHE_GENERATIONS_CHANNEL).await?;
-        self.inner.clear_shared();
-        self.inner.local_subscribed.store(true, Ordering::Release);
-        let weak = Arc::downgrade(&self.inner);
-        Ok(tokio::spawn(async move {
-            while let Some(payload) = rx.recv().await {
-                let Some(inner) = weak.upgrade() else {
-                    return;
-                };
-                if let Some((ns, key, token)) = parse_bump_message(&payload) {
-                    if ns == inner.namespace {
-                        let _ = caught(async { inner.apply_remote_bump(&key, &token) }).await;
-                    }
-                }
-            }
-            if let Some(inner) = weak.upgrade() {
-                inner.local_subscribed.store(false, Ordering::Release);
-                inner.clear_shared();
-            }
-        }))
     }
 
     /// The Valkey key a key's shared part is kept under (`GlobalCache.formatKey`).

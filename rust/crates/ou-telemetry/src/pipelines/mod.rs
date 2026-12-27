@@ -1,6 +1,5 @@
 //! Linear-Time Telemetry Pipelines, Drop Filters, Fail-Closed Scrub Rules,
-//! Metric Pipeline Rules, LLM Pricing Catalog & GenAI Extractor, and
-//! `ou-cache` + Pub/Sub Rule Caching (`pipelines.rs`).
+//! Metric Pipeline Rules, and LLM Pricing Catalog & GenAI Extractor.
 //!
 //! OneUptime's own patterns run on `regex_automata::meta::Regex`, the patterns people write as
 //! the JavaScript regular expressions they are (`ou_model_hooks::linear_pattern`): both read a
@@ -15,8 +14,10 @@ mod room_for_rules;
 mod scrub_rules;
 mod scrub_services;
 
+#[cfg(any(test, feature = "testkit"))]
+pub use grok::compile_grok_pattern;
 pub(crate) use grok::compiled_grok_cached;
-pub use grok::{compile_grok_pattern, compile_grok_pattern_checked, CompiledGrok};
+pub use grok::{compile_grok_pattern_checked, CompiledGrok};
 pub use llm_prices::*;
 pub use log_trace_pipelines::*;
 pub use metric_llm::*;
@@ -47,7 +48,6 @@ pub(super) use crate::security_vault::{
 };
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Timelike, Utc};
-pub(super) use ou_cache::{CacheBackend, PubSubBackend};
 pub(super) use ou_data_classifier::data_type_catalog::built_in_data_type;
 pub(super) use ou_data_classifier::detector::digits_only;
 pub(super) use ou_data_classifier::digit_readings::fold_digits;
@@ -69,11 +69,10 @@ pub(super) use ou_data_classifier::text_scanner::{find_sensitive_values_with, Te
 pub(super) use ou_data_classifier::{classify_field, FieldValue, Scanner};
 use ou_db_ch::{attribute_keys, resource_attribute_key};
 pub(super) use ou_model_hooks::linear_pattern::{linear_regexp, JsRegExp};
-use ou_runtime::faults::caught;
 use ou_security::log_parsers::matches_security_log_prefilter;
 pub(super) use parking_lot::Mutex;
 pub(super) use regex_automata::meta::Regex;
-pub(super) use serde::{de::DeserializeOwned, Deserialize, Serialize};
+pub(super) use serde::{Deserialize, Serialize};
 pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
 pub(super) use std::net::IpAddr;
 pub(super) use std::sync::atomic::{AtomicU32, Ordering};
@@ -100,8 +99,6 @@ pub(super) const SESSION_REPLAY_METRIC_PREFIX: &str = "oneuptime.rum.session.rep
 pub const SCRUB_REDACTED_TEXT: &str = "[REDACTED]";
 /// Key derivation label for scrub Hash tokens (`ScrubHashToken.ts`).
 pub const SCRUB_HASH_DERIVATION_LABEL: &str = "oneuptime-telemetry-scrub-hash";
-/// Pub/sub channel prefix for telemetry config invalidation.
-pub const CONFIG_INVALIDATE_CHANNEL_PREFIX: &str = "telemetry:config:invalidate:";
 
 /// Fail-closed error raised whenever a project's scrub rules cannot be loaded.
 /// Callers MUST return HTTP `503` / gRPC `UNAVAILABLE` and NEVER persist unscrubbed data.
@@ -603,6 +600,7 @@ impl RowFieldLookup for SpanItemV3 {
 }
 
 /// Evaluates a pre-compiled filter AST against a log or span row.
+#[cfg(any(test, feature = "testkit"))]
 pub fn evaluate_filter<R: RowFieldLookup>(row: &R, filter: &CompiledFilter) -> bool {
     evaluate_while(row, filter, &mut || true).unwrap_or_default()
 }
@@ -745,6 +743,7 @@ impl LogDropFilterService {
     }
 
     /// Returns `true` if `log` should be dropped, using an injectable `random_unit_fn` in `[0.0, 1.0)`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn should_drop_log<F: FnMut() -> f64>(
         log: &LogItemV3,
         filters: &[CompiledDropFilter],
@@ -816,6 +815,7 @@ impl TraceDropFilterService {
     }
 
     /// Returns `true` if `span` should be dropped.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn should_drop_span<F: FnMut() -> f64>(
         span: &SpanItemV3,
         filters: &[CompiledDropFilter],
@@ -857,103 +857,5 @@ impl TraceDropFilterService {
         }
         room.say(&span.project_id);
         None
-    }
-}
-
-// ============================================================================
-// 8. `ou-cache` + Pub/Sub Rule Set Cache with Invalidation Hooks
-// ============================================================================
-
-/// Generic project-keyed rule cache backed by `ou_cache::{CacheBackend, PubSubBackend}`
-/// with pub/sub invalidation hooks (`telemetry:config:invalidate:<kind>`).
-pub struct PipelineRuleCache<T> {
-    pub(super) kind: String,
-    pub(super) ttl: Duration,
-    pub(super) cache: Arc<dyn CacheBackend>,
-    pub(super) pubsub: Arc<dyn PubSubBackend>,
-    pub(super) _marker: std::marker::PhantomData<T>,
-}
-
-impl<T> std::fmt::Debug for PipelineRuleCache<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PipelineRuleCache")
-            .field("kind", &self.kind)
-            .field("ttl", &self.ttl)
-            .finish()
-    }
-}
-
-impl<T> PipelineRuleCache<T>
-where
-    T: Serialize + DeserializeOwned + Send + Sync + 'static,
-{
-    /// Creates a rule cache for `kind` (e.g. `"log-drop-filters"`, `"log-scrub-rules"`).
-    pub fn new(
-        kind: impl Into<String>,
-        ttl: Duration,
-        cache: Arc<dyn CacheBackend>,
-        pubsub: Arc<dyn PubSubBackend>,
-    ) -> Self {
-        Self {
-            kind: kind.into(),
-            ttl,
-            cache,
-            pubsub,
-            _marker: std::marker::PhantomData,
-        }
-    }
-
-    pub(super) fn cache_key(&self, project_id: &str) -> String {
-        format!("telemetry:rules:{}:{}", self.kind, project_id)
-    }
-
-    /// Pub/sub invalidation channel name.
-    pub fn invalidation_channel(&self) -> String {
-        format!("{CONFIG_INVALIDATE_CHANNEL_PREFIX}{}", self.kind)
-    }
-
-    /// Reads cached rules for `project_id`, or invokes `loader` and populates cache on miss.
-    pub async fn get_or_load<E, F, Fut>(&self, project_id: &str, loader: F) -> Result<T, E>
-    where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<T, E>>,
-    {
-        let key = self.cache_key(project_id);
-        if let Ok(Some(json)) = self.cache.get(&key).await {
-            if let Ok(parsed) = serde_json::from_str::<T>(&json) {
-                return Ok(parsed);
-            }
-        }
-        let fresh = loader().await?;
-        if let Ok(serialized) = serde_json::to_string(&fresh) {
-            let _ = self.cache.set(&key, serialized, self.ttl).await;
-        }
-        Ok(fresh)
-    }
-
-    /// Invalidates `project_id` locally and publishes an invalidation event on pub/sub.
-    pub async fn invalidate_and_broadcast(&self, project_id: &str) {
-        let key = self.cache_key(project_id);
-        let _ = self.cache.delete(&key).await;
-        let _ = self
-            .pubsub
-            .publish(&self.invalidation_channel(), project_id.to_string())
-            .await;
-    }
-
-    /// Spawns a background pub/sub listener that evicts cached rule sets whenever
-    /// an invalidation message arrives for a project.
-    pub async fn spawn_invalidation_listener(
-        &self,
-    ) -> Result<tokio::task::JoinHandle<()>, ou_cache::CacheError> {
-        let mut rx = self.pubsub.subscribe(&self.invalidation_channel()).await?;
-        let cache = Arc::clone(&self.cache);
-        let kind = self.kind.clone();
-        Ok(tokio::spawn(async move {
-            while let Some(project_id) = rx.recv().await {
-                let key = format!("telemetry:rules:{kind}:{project_id}");
-                let _ = caught(cache.delete(&key)).await;
-            }
-        }))
     }
 }

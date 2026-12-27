@@ -8,6 +8,10 @@ description = "Native OTLP HTTP/gRPC ingest server, bounded local-disk WAL Click
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -66,8 +70,11 @@ ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["
 # The Postgres-backed tests use the baseline fixtures, which only the feature builds.
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-runtime = { workspace = true, features = ["testing"] }
+ou-telemetry = { path = ".", features = ["testkit"] }
 ou-testkit.workspace = true
-ou-workers = { version = "18.8.0", path = "../ou-workers" }
+ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
+sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tower.workspace = true
 # What the code logs, read back by the tests that say what it logs.
