@@ -6,6 +6,7 @@
 mod bi;
 mod collect_engines;
 mod collection;
+mod connection_guard;
 mod freshness_columns;
 mod js;
 mod last_collected;

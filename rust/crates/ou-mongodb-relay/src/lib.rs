@@ -49,7 +49,8 @@ pub async fn read_connection_string(text: &str) -> mongodb::error::Result<Client
 
 /// The connection string without [`ANY_NAME`], and what that said. The driver is left to refuse
 /// it where it says neither "true" nor "false", twice, and beside `tlsInsecure`. It refuses an
-/// empty option too, as after a last `&`, which Node's driver passed over: those are left out.
+/// empty option too, as after a last `&`, which Node's driver passed over: those are left out, and
+/// so is what asks for no sign-in in particular.
 fn without_any_name(text: &str) -> (String, Option<bool>) {
     let Some((address, query)) = text.split_once('?') else {
         return (text.to_string(), None);
@@ -62,7 +63,7 @@ fn without_any_name(text: &str) -> (String, Option<bool>) {
     };
     let options: Vec<&str> = query
         .split('&')
-        .filter(|option| !option.is_empty())
+        .filter(|option| !option.is_empty() && !asks_for_any_sign_in(option))
         .collect();
     let mut any_name = None;
     let mut kept = Vec::new();
@@ -78,6 +79,15 @@ fn without_any_name(text: &str) -> (String, Option<bool>) {
         }
     }
     (with(&kept), any_name)
+}
+
+/// Whether `option` is `authMechanism=DEFAULT`: whichever sign-in the server prefers, as without
+/// the option. The driver knows no mechanism of that name.
+fn asks_for_any_sign_in(option: &str) -> bool {
+    let named = option.split_once('=');
+    named.is_some_and(|(name, value)| {
+        name.eq_ignore_ascii_case("authMechanism") && value == "DEFAULT"
+    })
 }
 
 /// Carries one client's connections to its server, for as long as it is kept.
