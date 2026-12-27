@@ -3,8 +3,8 @@
 //! Cloud: making or changing a data source, data check, data asset, data
 //! store outside OneUptime, data security setting, BI connection, custom LLM
 //! provider, SMS or call provider at a host the project names, a monitor that
-//! runs code or connects to a database, a runbook or workflow with a step
-//! that runs code or calls out.
+//! runs code or connects to a database or a template of one, a runbook or
+//! workflow with a step that runs code or calls out.
 //!
 //! Registered only where billing is on ([`register_trial_feature_hooks`]); a
 //! self-hosted server holds nothing back. OneUptime's own writes (root) and a
@@ -246,8 +246,12 @@ impl ModelHooks for CallSmsProviderTrialHooks {
     }
 }
 
-/// `Monitor`: a monitor that runs the project's own code, connects to a
-/// database it names, or checks a JavaScript expression is held back.
+/// `Monitor`, `MonitorTemplate` and `MonitorTest`: a monitor that runs the
+/// project's own code, connects to a database it names, or checks a JavaScript
+/// expression is held back, and so are a template and a test of one. OneUptime
+/// itself makes monitors from a template, for the devices an alert policy
+/// covers or a rule imports: the template waited for a card, so they do not.
+/// One that it makes from anything else waits as a person's does.
 #[derive(Debug, Clone)]
 struct MonitorTrialHooks {
     gate: Arc<dyn TrialFeatureGate>,
@@ -264,11 +268,14 @@ impl ModelHooks for MonitorTrialHooks {
             create_by.data.get("monitorType").and_then(Value::as_str),
             create_by.data.get("monitorSteps"),
         ) {
+            let template = create_by.data.get("monitorTemplateId");
+            let mut props = create_by.props.clone();
+            props.is_root &= template.is_some_and(|template| !template.is_null());
             assert_may_use(
                 self.gate.as_ref(),
                 creating_project(&create_by).as_deref(),
                 feature,
-                &create_by.props,
+                &props,
             )
             .await?;
         }
@@ -328,35 +335,6 @@ impl ModelHooks for MonitorTrialHooks {
             .await?;
         }
         Ok(OnUpdate::new(update_by))
-    }
-}
-
-/// `MonitorTest`: a test of a monitor that is held back is held back too.
-#[derive(Debug, Clone)]
-struct MonitorTestTrialHooks {
-    gate: Arc<dyn TrialFeatureGate>,
-}
-
-#[async_trait]
-impl ModelHooks for MonitorTestTrialHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if let Some(feature) = held_back_monitor_use(
-            create_by.data.get("monitorType").and_then(Value::as_str),
-            create_by.data.get("monitorSteps"),
-        ) {
-            assert_may_use(
-                self.gate.as_ref(),
-                creating_project(&create_by).as_deref(),
-                feature,
-                &create_by.props,
-            )
-            .await?;
-        }
-        Ok(OnCreate::new(create_by))
     }
 }
 
@@ -453,18 +431,10 @@ pub(crate) fn register_trial_feature_hooks(
             gate: Arc::clone(gate),
         }),
     )?;
-    hooks.register_additional(
-        "Monitor",
-        Arc::new(MonitorTrialHooks {
-            gate: Arc::clone(gate),
-        }),
-    )?;
-    hooks.register_additional(
-        "MonitorTest",
-        Arc::new(MonitorTestTrialHooks {
-            gate: Arc::clone(gate),
-        }),
-    )?;
+    for table in ["Monitor", "MonitorTemplate", "MonitorTest"] {
+        let gate = Arc::clone(gate);
+        hooks.register_additional(table, Arc::new(MonitorTrialHooks { gate }))?;
+    }
     hooks.register_additional(
         "Runbook",
         Arc::new(StepsTrialHooks {
@@ -550,7 +520,9 @@ mod tests {
         register_trial_feature_hooks(&mut registry, gate)?;
         let service = unreachable_service()?;
         let table = find_table(table).ok_or("no such table")?;
-        let hooks = registry.get(table.table_name).ok_or("no hooks")?;
+        let hooks = registry
+            .get(table.table_name)
+            .ok_or_else(|| format!("{} waits for no card", table.table_name))?;
         let ctx = HookContext {
             service: &service,
             table,
@@ -572,7 +544,9 @@ mod tests {
         register_trial_feature_hooks(&mut registry, gate)?;
         let service = unreachable_service()?;
         let table = find_table(table).ok_or("no such table")?;
-        let hooks = registry.get(table.table_name).ok_or("no hooks")?;
+        let hooks = registry
+            .get(table.table_name)
+            .ok_or_else(|| format!("{} waits for no card", table.table_name))?;
         let ctx = HookContext {
             service: &service,
             table,
@@ -770,76 +744,88 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn monitors_and_tests_of_them_that_run_code_are_held_back() -> TestResult {
+    async fn whatever_says_what_a_monitor_checks_waits_for_a_card() -> TestResult {
         let gate: Arc<dyn TrialFeatureGate> = Arc::new(NobodyPays::default());
+        // The tables whose records hold steps: monitors, what monitors are made
+        // from, and tests of them. A new one, such as a rule's, is found here.
+        let tables: Vec<&str> = ou_schema_ir::pg_tables()
+            .iter()
+            .filter(|table| {
+                table.columns().iter().any(|column| {
+                    column.server_owned != Some("always")
+                        && (column.name == "monitorSteps"
+                            || column.column_type == Some("MonitorSteps"))
+                })
+            })
+            .map(|table| table.table_name)
+            .collect();
+        assert!(tables.contains(&"MonitorTemplate"), "{tables:?}");
         let javascript =
             json!({ "value": { "filters": [{ "checkOn": "JavaScript Expression" }] } });
-        for table in ["Monitor", "MonitorTest"] {
-            assert_eq!(
-                create(&gate, table, json!({ "monitorType": "Website" }), member()).await?,
-                Ok(())
-            );
-            let custom = create(
-                &gate,
-                table,
+        // What is written, and the feature a card is asked for.
+        let cases = [
+            (json!({ "monitorType": "Website" }), None),
+            (json!({ "name": "y" }), None),
+            (
                 json!({ "monitorType": "Custom JavaScript Code" }),
-                member(),
-            )
-            .await?;
-            assert!(
-                held_back(&custom, TrialHeldBackFeature::CustomCodeMonitors),
-                "{table}"
-            );
-            let database = create(
-                &gate,
-                table,
+                Some(TrialHeldBackFeature::CustomCodeMonitors),
+            ),
+            (
+                json!({ "monitorType": "Synthetic Monitor" }),
+                Some(TrialHeldBackFeature::CustomCodeMonitors),
+            ),
+            (
                 json!({ "monitorType": "SQL Query" }),
-                member(),
-            )
-            .await?;
-            assert!(
-                held_back(&database, TrialHeldBackFeature::DatabaseMonitors),
-                "{table}"
-            );
-            let criteria = create(
-                &gate,
-                table,
-                json!({ "monitorType": "API", "monitorSteps": javascript.clone() }),
-                member(),
-            )
-            .await?;
-            assert!(
-                held_back(&criteria, TrialHeldBackFeature::JavaScriptCriteria),
-                "{table}"
-            );
+                Some(TrialHeldBackFeature::DatabaseMonitors),
+            ),
+            (
+                json!({ "monitorType": "API", "monitorSteps": javascript }),
+                Some(TrialHeldBackFeature::JavaScriptCriteria),
+            ),
+        ];
+        for (written, feature) in cases {
+            let answer = feature.map_or(Ok(()), |feature: TrialHeldBackFeature| {
+                Err(DbError::PaymentRequired(feature.held_back_message()))
+            });
+            for table in &tables {
+                let made = create(&gate, table, written.clone(), member()).await?;
+                assert_eq!(made, answer, "{table} {written}");
+                // The type that is written counts, without the record being read.
+                let changed = update(&gate, table, written.clone(), member()).await?;
+                assert_eq!(changed, answer, "{table} {written}");
+            }
         }
-        let turned = update(
-            &gate,
-            "Monitor",
-            json!({ "monitorType": "Synthetic Monitor" }),
-            member(),
-        )
-        .await?;
-        assert!(
-            held_back(&turned, TrialHeldBackFeature::CustomCodeMonitors),
-            "{turned:?}"
-        );
-        // A written type with steps that check JavaScript is held back without reading the row.
-        let stepped = update(
-            &gate,
-            "Monitor",
-            json!({ "monitorType": "API", "monitorSteps": javascript }),
-            member(),
-        )
-        .await?;
-        assert!(
-            held_back(&stepped, TrialHeldBackFeature::JavaScriptCriteria),
-            "{stepped:?}"
-        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_monitor_oneuptime_makes_waits_for_a_card_unless_its_template_did() -> TestResult {
+        let gate: Arc<dyn TrialFeatureGate> = Arc::new(NobodyPays::default());
+        let made_from = |template: Value| {
+            json!({
+                "projectId": PROJECT,
+                "monitorType": "Custom JavaScript Code",
+                "monitorTemplateId": template,
+            })
+        };
+        let root = InteractionProps::root;
         assert_eq!(
-            update(&gate, "Monitor", json!({ "name": "y" }), member()).await?,
+            create(&gate, "Monitor", made_from(json!(PERSON)), root()).await?,
             Ok(())
         );
+        let made = create(&gate, "Monitor", made_from(Value::Null), root()).await?;
+        assert!(
+            held_back(&made, TrialHeldBackFeature::CustomCodeMonitors),
+            "{made:?}"
+        );
+        // A person's names a template too, and is asked all the same.
+        let made = create(&gate, "Monitor", made_from(json!(PERSON)), member()).await?;
+        assert!(
+            held_back(&made, TrialHeldBackFeature::CustomCodeMonitors),
+            "{made:?}"
+        );
+        let website = json!({ "projectId": PROJECT, "monitorType": "Website" });
+        assert_eq!(create(&gate, "Monitor", website, root()).await?, Ok(()));
         Ok(())
     }
 
