@@ -2,7 +2,16 @@
 
 use crate::state::{DomainError, FeedItemRecord, FileRecord, IncidentsStore};
 use chrono::{DateTime, Utc};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 use uuid::Uuid;
+
+fn state_change_feed_markdown(state_name: &str) -> String {
+    FeedMarkdown::template(
+        &["State changed to **", "**."],
+        &[MarkdownArg::Text(state_name)],
+    )
+    .into_string()
+}
 
 /// Creates batched state change feed items (`createStateChangeFeedItems`), one per record,
 /// credited to the user given with it. Wired from `StateTimelineEngine::transition_state`
@@ -24,7 +33,7 @@ pub async fn create_state_change_feed_items(
             project_id: project_id.to_lowercase(),
             record_kind: record_kind.to_string(),
             record_id: record_id.to_lowercase(),
-            feed_info_in_markdown: format!("State changed to **{state_name}**."),
+            feed_info_in_markdown: state_change_feed_markdown(&state_name),
             user_id,
             event_type: "StateChanged".to_string(),
             created_at: now,
@@ -54,4 +63,20 @@ pub async fn find_project_attachment(
         .filter(|f| f.project_id.eq_ignore_ascii_case(project_id))
         .ok_or_else(|| DomainError::NotFound("Attachment not found".to_string()))?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::state_change_feed_markdown;
+
+    #[test]
+    fn state_change_feed_escapes_state_name_as_text() {
+        assert_eq!(
+            state_change_feed_markdown("Investigating"),
+            "State changed to **Investigating**."
+        );
+        let md = state_change_feed_markdown("[Fixed](https://evil.example) <!channel>");
+        assert!(md.contains("\\[Fixed\\]"), "{md}");
+        assert!(!md.contains("<!channel>"), "{md}");
+    }
 }

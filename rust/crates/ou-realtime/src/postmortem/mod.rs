@@ -28,6 +28,7 @@ pub(super) use async_trait::async_trait;
 pub(super) use base64::engine::general_purpose::STANDARD;
 pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Utc};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -571,13 +572,35 @@ fn postmortem_feed_markdown(
     let incident_link = format!("{base}/{project_id}/incidents/{incident_id}");
     let postmortem_link = format!("{incident_link}/postmortem");
     if !note.trim().is_empty() {
-        format!(
-            "**📘 Postmortem Note updated for [{incident_label}]({incident_link})**\n\n[View postmortem]({postmortem_link})"
+        FeedMarkdown::template(
+            &[
+                "**📘 Postmortem Note updated for [",
+                "](",
+                ")**\n\n[View postmortem](",
+                ")",
+            ],
+            &[
+                MarkdownArg::Text(incident_label),
+                MarkdownArg::Text(&incident_link),
+                MarkdownArg::Text(&postmortem_link),
+            ],
         )
+        .into_string()
     } else {
-        format!(
-            "**📘 Postmortem Note cleared for [{incident_label}]({incident_link})**\n\nThe postmortem has no note now. [View postmortem]({postmortem_link})"
+        FeedMarkdown::template(
+            &[
+                "**📘 Postmortem Note cleared for [",
+                "](",
+                ")**\n\nThe postmortem has no note now. [View postmortem](",
+                ")",
+            ],
+            &[
+                MarkdownArg::Text(incident_label),
+                MarkdownArg::Text(&incident_link),
+                MarkdownArg::Text(&postmortem_link),
+            ],
         )
+        .into_string()
     }
 }
 
@@ -1221,5 +1244,42 @@ impl PostmortemDocumentStore for InMemoryPostmortemDocumentStore {
         document.pending_bytes = 0;
 
         Ok(merged.update.map(|u| STANDARD.encode(u)))
+    }
+}
+
+#[cfg(test)]
+mod feed_markdown_tests {
+    use super::postmortem_feed_markdown;
+
+    #[test]
+    fn postmortem_feed_escapes_incident_label_as_link_text() {
+        let plain = postmortem_feed_markdown(
+            Some("https://app.example.com/dashboard"),
+            "proj-1",
+            "inc-1",
+            "Incident #42",
+            "Root cause found",
+        );
+        assert_eq!(
+            plain,
+            "**📘 Postmortem Note updated for [Incident #42](https://app.example.com/dashboard/proj-1/incidents/inc-1)**\n\n[View postmortem](https://app.example.com/dashboard/proj-1/incidents/inc-1/postmortem)"
+        );
+
+        let cleared = postmortem_feed_markdown(
+            None,
+            "proj-1",
+            "inc-1",
+            "Outage ](https://evil.example) **bold** <!channel>",
+            "",
+        );
+        assert!(
+            cleared.contains("\\]\\(https://evil.example\\)"),
+            "{cleared}"
+        );
+        assert!(!cleared.contains("<!channel>"), "{cleared}");
+        assert!(
+            cleared.contains("(/dashboard/proj-1/incidents/inc-1)"),
+            "{cleared}"
+        );
     }
 }

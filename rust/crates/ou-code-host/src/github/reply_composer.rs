@@ -15,6 +15,7 @@
 
 use super::command::GitHubCommandType;
 use crate::js;
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 
 /// Ends every comment, so a reader can always tell what wrote it and why.
 pub const SIGNATURE: &str =
@@ -83,7 +84,10 @@ pub fn acknowledgement(
     }
     let project = project_name
         .filter(|name| !name.is_empty())
-        .map(|name| format!(" (project **{name}**)"))
+        .map(|name| {
+            FeedMarkdown::template(&[" (project **", "**)"], &[MarkdownArg::Text(name)])
+                .into_string()
+        })
         .unwrap_or_default();
     parts.push(format!(
         "\nI will update this comment when I am done. [Follow along in OneUptime]({run_url}){project}."
@@ -286,12 +290,23 @@ pub fn refusal(reason: &str) -> String {
 /// the server from the repository's own ids, never from anything a comment said.
 pub fn commands_switched_off(product_name: &str, settings_url: Option<&str>) -> String {
     let turn_on = match settings_url {
-        Some(url) => format!(
-            "A Project Admin can turn them back on in {product_name}, with this repository's [Respond to GitHub Commands]({url}) switch."
-        ),
-        None => format!(
-            "A Project Admin can turn them back on in {product_name} under Code \u{2192} this repository \u{2192} Settings \u{2192} More settings."
-        ),
+        Some(url) => FeedMarkdown::template(
+            &[
+                "A Project Admin can turn them back on in ",
+                ", with this repository's [Respond to GitHub Commands](",
+                ") switch.",
+            ],
+            &[MarkdownArg::Text(product_name), MarkdownArg::Text(url)],
+        )
+        .into_string(),
+        None => FeedMarkdown::template(
+            &[
+                "A Project Admin can turn them back on in ",
+                " under Code \u{2192} this repository \u{2192} Settings \u{2192} More settings.",
+            ],
+            &[MarkdownArg::Text(product_name)],
+        )
+        .into_string(),
     };
     [
         "\u{1f6ab} I cannot do that:".to_string(),
@@ -522,6 +537,29 @@ mod tests {
         assert_eq!(
             describe_command("Revise", "merge request"),
             "revising this merge request"
+        );
+    }
+
+    #[test]
+    fn project_and_product_names_in_replies_are_escaped_as_text() {
+        let ack = acknowledgement(
+            "Review",
+            PULL_REQUEST,
+            RUN,
+            "check it",
+            Some("Ops [click](https://evil.example) **bold**"),
+        );
+        assert!(ack.contains("\\[click\\]"), "{ack}");
+        assert!(ack.contains("\\*\\*bold\\*\\*"), "{ack}");
+
+        let off = commands_switched_off(
+            "Acme [ops](https://evil.example)",
+            Some("https://app.example.com/settings"),
+        );
+        assert!(off.contains("\\[ops\\]"), "{off}");
+        assert!(
+            off.contains("[Respond to GitHub Commands](https://app.example.com/settings)"),
+            "{off}"
         );
     }
 }

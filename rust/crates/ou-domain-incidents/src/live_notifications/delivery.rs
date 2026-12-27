@@ -27,6 +27,7 @@ use ou_db_pg::announce_insert;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord};
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_notifications::another_try::NotSent;
 use ou_notifications::custom_channel::{
     build_custom_channel_page_payload, build_custom_channel_test_payload,
@@ -681,11 +682,9 @@ impl LiveNotificationDispatcher {
             };
             let brand = installation_brand();
             let heading = brand.text("OneUptime On-Call Page");
-            let markdown = format!(
-                "🚨 **{heading}** ({})\n\n{}\n\n{answers}",
-                ctx.content.project_name,
-                brand.text(ctx.clean_title)
-            );
+            let title = brand.text(ctx.clean_title);
+            let markdown =
+                fallback_chat_page_markdown(&heading, &ctx.content.project_name, &title, &answers);
             ctx.channel_dispatcher
                 .send_workspace_dm(
                     platform,
@@ -1635,4 +1634,47 @@ fn sign_custom_channel_action_token(
         "exp": exp,
     });
     ou_crypto::sign_hs256_jwt(&claims, signing_key).ok()
+}
+
+fn fallback_chat_page_markdown(
+    heading: &str,
+    project_name: &str,
+    title: &str,
+    answers: &str,
+) -> String {
+    let body = FeedMarkdown::template(
+        &["🚨 **", "** (", ")\n\n", ""],
+        &[
+            MarkdownArg::Text(heading),
+            MarkdownArg::Text(project_name),
+            MarkdownArg::Text(title),
+        ],
+    )
+    .into_string();
+    format!("{body}\n\n{answers}")
+}
+
+#[cfg(test)]
+mod fallback_chat_markdown_tests {
+    use super::fallback_chat_page_markdown;
+
+    #[test]
+    fn fallback_chat_page_escapes_project_and_title_as_text() {
+        let md = fallback_chat_page_markdown(
+            "OneUptime On-Call Page",
+            "Ops **<!channel>** [p](https://evil.example)",
+            "API [down](https://evil.example) <!here>",
+            "<https://app.example/ack|Acknowledge> | <https://app.example/esc|Escalate>",
+        );
+        assert!(md.contains("\\[p\\]"), "{md}");
+        assert!(md.contains("\\[down\\]"), "{md}");
+        assert!(!md.contains("<!channel>"), "{md}");
+        assert!(!md.contains("<!here>"), "{md}");
+        assert!(
+            md.ends_with(
+                "<https://app.example/ack|Acknowledge> | <https://app.example/esc|Escalate>"
+            ),
+            "{md}"
+        );
+    }
 }

@@ -12,6 +12,7 @@ use super::content::{BudgetLine, ReportContent, ReportLine};
 use chrono::{Datelike, NaiveDate};
 use ou_analytics_api::cloud_cost::csv::allocation_change;
 use ou_i18n::{intl, ServerTranslator};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 use serde::Serialize;
 
 /// "What every account cost from {{start}} to {{end}}."
@@ -316,8 +317,20 @@ fn budget_hint(
 
 fn row_line(row: &TextRow) -> String {
     match &row.hint {
-        Some(hint) => format!("- {}: {} ({hint})", row.name, row.value),
-        None => format!("- {}: {}", row.name, row.value),
+        Some(hint) => FeedMarkdown::template(
+            &["- ", ": ", " (", ")"],
+            &[
+                MarkdownArg::Text(&row.name),
+                MarkdownArg::Text(&row.value),
+                MarkdownArg::Text(hint),
+            ],
+        )
+        .into_string(),
+        None => FeedMarkdown::template(
+            &["- ", ": ", ""],
+            &[MarkdownArg::Text(&row.name), MarkdownArg::Text(&row.value)],
+        )
+        .into_string(),
     }
 }
 
@@ -553,18 +566,44 @@ pub fn write_report(content: &ReportContent, translator: &ServerTranslator) -> R
         .as_ref()
         .map_or_else(String::new, |(text, _)| format!(" ({text})"));
     let mut chat_lines = vec![
-        format!("**{lead}**"),
-        format!("{total_label}: **{total}**{change_suffix}"),
+        FeedMarkdown::template(&["**", "**"], &[MarkdownArg::Text(&lead)]).into_string(),
+        FeedMarkdown::template(
+            &["", ": **", "**", ""],
+            &[
+                MarkdownArg::Text(&total_label),
+                MarkdownArg::Text(&total),
+                MarkdownArg::Text(&change_suffix),
+            ],
+        )
+        .into_string(),
     ];
     for stat in &stats {
         chat_lines.push(match &stat.hint {
-            Some(hint) => format!("{}: {} ({hint})", stat.label, stat.value),
-            None => format!("{}: {}", stat.label, stat.value),
+            Some(hint) => FeedMarkdown::template(
+                &["", ": ", " (", ")"],
+                &[
+                    MarkdownArg::Text(&stat.label),
+                    MarkdownArg::Text(&stat.value),
+                    MarkdownArg::Text(hint),
+                ],
+            )
+            .into_string(),
+            None => FeedMarkdown::template(
+                &["", ": ", ""],
+                &[
+                    MarkdownArg::Text(&stat.label),
+                    MarkdownArg::Text(&stat.value),
+                ],
+            )
+            .into_string(),
         });
     }
     for text_section in sections.iter().take(2) {
         chat_lines.push(String::new());
-        chat_lines.push(format!("**{}**", text_section.title));
+        chat_lines.push(
+            FeedMarkdown::template(&["**", "**"], &[MarkdownArg::Text(&text_section.title)])
+                .into_string(),
+        );
         chat_lines.extend(text_section.rows.iter().take(5).map(row_line));
     }
     let period_days = format_days(&content.start, Some(&content.last_day), language);
@@ -908,5 +947,54 @@ pub(super) mod tests {
         let text_de = write_report(&minimal, &de);
         assert!(text_de.stats.iter().any(|s| s.hint.is_some()));
         assert!(text_de.notes.len() >= 4);
+    }
+
+    #[test]
+    fn chat_lines_escape_names_with_markdown_and_mentions() {
+        let content = ReportContent {
+            report_id: "rep-escape".to_string(),
+            report_name: "Weekly".to_string(),
+            project_name: "Acme".to_string(),
+            scope: "AllAccounts".to_string(),
+            period: "LastWeek".to_string(),
+            basis: "amortized".to_string(),
+            start: "2026-10-01".to_string(),
+            last_day: "2026-10-07".to_string(),
+            previous_start: "2026-09-24".to_string(),
+            previous_last_day: "2026-09-30".to_string(),
+            currency: "USD".to_string(),
+            costs_url: "https://app.example.com/costs".to_string(),
+            csv: String::new(),
+            csv_file_name: "weekly.csv".to_string(),
+            read_at: "2026-10-08T08:00:00Z".to_string(),
+            section: ReportSection {
+                kind: "summary".to_string(),
+                group_id: None,
+                name: "Platform [click](https://evil.example) <!channel>".to_string(),
+                total: 500.0,
+                previous_total: 400.0,
+                groups: None,
+                unallocated: None,
+                rises: vec![ReportLine {
+                    key: "svc".to_string(),
+                    name: "EC2 **<!here>** [x](https://evil.example)".to_string(),
+                    amount: 500.0,
+                    previous_amount: 400.0,
+                }],
+                falls: Vec::new(),
+                budgets: Vec::new(),
+                unusual_days: Vec::new(),
+                savings: None,
+                commitments: None,
+            },
+            other_currencies: Vec::new(),
+            converted_currencies: Vec::new(),
+        };
+        let text = write_report(&content, &ServerTranslator::for_reader(Some("en")));
+        let joined = text.chat_lines.join("\n");
+        assert!(joined.contains("\\[click\\]"), "{joined}");
+        assert!(joined.contains("\\[x\\]"), "{joined}");
+        assert!(!joined.contains("<!channel>"), "{joined}");
+        assert!(!joined.contains("<!here>"), "{joined}");
     }
 }

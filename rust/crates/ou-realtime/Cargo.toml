@@ -26,6 +26,7 @@ ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-db-pg.workspace = true
+ou-markdown.workspace = true
 # The live updates metrics (the Monitor OneUptime page's).
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
