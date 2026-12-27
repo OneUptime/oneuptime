@@ -407,6 +407,7 @@ impl AtomicCacheBackend for FailingCounters {
     async fn increment_if_below(
         &self,
         _key: &str,
+        _by: u64,
         _limit: u64,
         _ttl: Duration,
     ) -> Result<Option<u64>, CacheError> {

@@ -52,10 +52,11 @@ pub(crate) const TAKE_LUA: &str =
 pub const INCREMENT_WITH_EXPIRY_LUA: &str =
     "local count = redis.call('INCRBY', KEYS[1], ARGV[1]); if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[2]); end; return count";
 
-/// Node's `GlobalCache.incrementIfBelow` script, byte for byte: `-1` when
-/// `KEYS[1]` holds `ARGV[1]` or more already, otherwise the count after an
-/// `INCR`, the key's expiry set to `ARGV[2]` seconds on the first one.
-pub const INCREMENT_IF_BELOW_LUA: &str = "local current = tonumber(redis.call('GET', KEYS[1]) or '0') if current >= tonumber(ARGV[1]) then return -1 end local count = redis.call('INCR', KEYS[1]) if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end return count";
+/// Node's `GlobalCache.incrementIfBelow` script for several at once, byte for
+/// byte: `-1` when `ARGV[3]` more would take `KEYS[1]` past `ARGV[1]`, otherwise
+/// the count after an `INCRBY`, the key's expiry set to `ARGV[2]` seconds by the
+/// first one.
+pub const INCREMENT_IF_BELOW_LUA: &str = "local current = tonumber(redis.call('GET', KEYS[1]) or '0') local by = tonumber(ARGV[3]) if current + by > tonumber(ARGV[1]) then return -1 end local count = redis.call('INCRBY', KEYS[1], by) if count == by then redis.call('EXPIRE', KEYS[1], ARGV[2]) end return count";
 
 /// Node's `QueueWorkflow.INCREMENT_IF_EXISTS_LUA`: increments `KEYS[1]` by 1
 /// only if it already exists, returning `-1` otherwise.
@@ -1544,18 +1545,20 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
     async fn increment_if_below(
         &self,
         key: &str,
+        by: u64,
         limit: u64,
         ttl: Duration,
     ) -> Result<Option<u64>, CacheError> {
         if let Some(kept) = self.kept_outside(key) {
-            return kept.increment_if_below(key, limit, ttl).await;
+            return kept.increment_if_below(key, by, limit, ttl).await;
         }
+        let by = i64::try_from(by).unwrap_or(i64::MAX);
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         // `EXPIRE` takes whole seconds, as Node's `expiresInSeconds` gives them.
         let seconds = i64::try_from(ttl.as_secs().max(1)).unwrap_or(i64::MAX);
-        let increment = self
-            .client
-            .eval(INCREMENT_IF_BELOW_LUA, vec![key], vec![limit, seconds]);
+        let increment =
+            self.client
+                .eval(INCREMENT_IF_BELOW_LUA, vec![key], vec![limit, seconds, by]);
         let count: i64 = self.answer("EVAL", key, increment).await?;
         Ok(u64::try_from(count).ok())
     }

@@ -152,6 +152,7 @@ mod teams_pages_pg;
 mod teams_presses_pg;
 mod teams_record_forms_pg;
 mod teams_world;
+mod test_page_limits_pg;
 mod test_page_messages_pg;
 mod test_page_preview_pg;
 mod test_page_result_pg;

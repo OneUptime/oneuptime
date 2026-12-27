@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 /// A phone that Bob never verified.
 const PHONE: (&str, &str) = ("UserSMS", "userSmsId");
+/// What fails of the monitor that [`watched_by`] makes, as a fire drill names it.
+pub(crate) const FAILURE: &str = "offline:Alert:slow:0";
 /// Where he gets push notifications.
 const DEVICE: (&str, &str) = ("UserPush", "userPushId");
 
@@ -183,11 +185,8 @@ async fn a_line_says_why_a_page_did_not_go_by_a_rule_and_a_run_why_it_paged_nobo
     Ok(())
 }
 
-#[tokio::test]
-async fn the_last_drill_says_what_it_rehearsed_and_a_refused_one_which_policy_to_wait_for(
-) -> TestResult {
-    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
-    let policy = w.policy("Primary", &[(&[BOB], 5)]).await?;
+/// A monitor whose failure, [`FAILURE`], opens an alert of low severity that runs `policies`.
+pub(crate) async fn watched_by(w: &OnCallWorld, policies: &[Uuid]) -> TestResult<Uuid> {
     let offline = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOfflineState")
@@ -197,14 +196,22 @@ async fn the_last_drill_says_what_it_rehearsed_and_a_refused_one_which_policy_to
     .bind(PROJECT)
     .execute(&w.pool)
     .await?;
-    let mut alert = opens(Kind::Alert, "slow", "Checkout is slow", &[policy]);
+    let mut alert = opens(Kind::Alert, "slow", "Checkout is slow", policies);
     alert[Kind::Alert.severity_column()] =
         json!({ "_type": "ObjectID", "value": Kind::Alert.severity(Severity::Low) });
     let steps = monitor_steps(offline, None, Some(alert));
     let of = (PROJECT, offline);
-    let monitor = add_monitor(&w.pool, of, "Checkout", "Website", false, steps).await?;
+    add_monitor(&w.pool, of, "Checkout", "Website", false, steps).await
+}
 
-    let drill = json!({ "monitorId": monitor, "eventKey": "offline:Alert:slow:0" });
+#[tokio::test]
+async fn the_last_drill_says_what_it_rehearsed_and_a_refused_one_which_policy_to_wait_for(
+) -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Primary", &[(&[BOB], 5)]).await?;
+    let monitor = watched_by(&w, &[policy]).await?;
+
+    let drill = json!({ "monitorId": monitor, "eventKey": FAILURE });
     let start = "/on-call-test-page/fire-drill/start";
     let server = w.state();
     let rehearse = || w.send_to(Arc::clone(&server), ADA, Method::POST, start, Some(&drill));

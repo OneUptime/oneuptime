@@ -513,7 +513,7 @@ impl CertificateOrders {
         };
         let key = format!("{ALLOWANCE_NAMESPACE}-window-{}", window_index(now));
         match counters
-            .increment_if_below(&key, limit, two_windows())
+            .increment_if_below(&key, 1, limit, two_windows())
             .await
         {
             Ok(Some(_)) => true,

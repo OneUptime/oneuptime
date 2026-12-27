@@ -864,7 +864,7 @@ async fn trait_default_methods_and_local_backend_error_and_lag_paths() -> TestRe
         .await
         .is_err());
     assert!(minimal
-        .increment_if_below("k", 5, Duration::from_secs(1))
+        .increment_if_below("k", 1, 5, Duration::from_secs(1))
         .await
         .is_err());
     assert!(minimal.increment_if_exists("k").await.is_err());
@@ -915,7 +915,7 @@ async fn trait_default_methods_and_local_backend_error_and_lag_paths() -> TestRe
         .await
         .is_err());
     assert!(local
-        .increment_if_below("nan", 10, Duration::from_secs(60))
+        .increment_if_below("nan", 1, 10, Duration::from_secs(60))
         .await
         .is_err());
     assert!(local.increment_if_exists("nan").await.is_err());

@@ -49,6 +49,7 @@ impl AtomicCacheBackend for FailingAtomicCache {
     async fn increment_if_below(
         &self,
         _key: &str,
+        _by: u64,
         _limit: u64,
         _ttl: std::time::Duration,
     ) -> Result<Option<u64>, CacheError> {

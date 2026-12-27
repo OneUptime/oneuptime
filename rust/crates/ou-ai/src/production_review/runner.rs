@@ -1192,6 +1192,7 @@ impl ProductionReviewRunner {
         match counters
             .increment_if_below(
                 &format!("{AI_READS_NAMESPACE}-{repository_id}:{day}"),
+                1,
                 u64::from(PRODUCTION_REVIEW_LIMITS.max_ai_reads_per_repository_per_day),
                 Duration::from_secs(2 * 24 * 60 * 60),
             )

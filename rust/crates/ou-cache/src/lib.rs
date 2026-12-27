@@ -638,17 +638,18 @@ pub trait AtomicCacheBackend: Send + Sync {
     async fn increment_with_expiry(&self, key: &str, ttl: Duration) -> Result<u64, CacheError> {
         self.increment_by_with_expiry(key, 1, ttl).await
     }
-    /// Atomically increments the integer counter at `key` by 1 while it is below
-    /// `limit` (Node's `GlobalCache.incrementIfBelow`): the count it holds now, or
-    /// `None` when it was at `limit` already, which adds nothing. Its expiry is
-    /// set to `ttl` on the first increment only, so the window never moves.
+    /// Atomically adds `by` to the integer counter at `key` where that does not
+    /// take it past `limit` (Node's `GlobalCache.incrementIfBelow`): the count it
+    /// holds now, or `None` where it would, which adds nothing. Its expiry is set
+    /// to `ttl` by the first add only, so the window never moves.
     async fn increment_if_below(
         &self,
         key: &str,
+        by: u64,
         limit: u64,
         ttl: Duration,
     ) -> Result<Option<u64>, CacheError> {
-        let _ = (key, limit, ttl);
+        let _ = (key, by, limit, ttl);
         Err(CacheError::Backend(
             "atomic increment_if_below is not supported by this backend".to_string(),
         ))

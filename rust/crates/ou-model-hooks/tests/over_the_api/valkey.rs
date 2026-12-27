@@ -72,10 +72,13 @@ impl AtomicCacheBackend for Valkey {
     async fn increment_if_below(
         &self,
         key: &str,
+        by: u64,
         limit: u64,
         ttl: Duration,
     ) -> Result<Option<u64>, CacheError> {
-        self.reached()?.increment_if_below(key, limit, ttl).await
+        self.reached()?
+            .increment_if_below(key, by, limit, ttl)
+            .await
     }
 }
 

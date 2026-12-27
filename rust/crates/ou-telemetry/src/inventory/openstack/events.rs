@@ -825,7 +825,7 @@ impl<'a> EventRecorder<'a> {
         for recorded in chosen {
             let allowed = self
                 .cache
-                .increment_if_below(&hour_key, FEED_LINES_PER_HOUR, FEED_HOUR)
+                .increment_if_below(&hour_key, 1, FEED_LINES_PER_HOUR, FEED_HOUR)
                 .await
                 .map_err(|error| error.to_string())?;
             if allowed.is_none() {

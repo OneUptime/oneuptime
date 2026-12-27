@@ -588,27 +588,51 @@ async fn increment_if_below_stops_at_its_limit_and_a_refusal_adds_nothing() -> T
     let key = scratch.name("order-budget");
     let window = Duration::from_secs(1_800);
 
-    assert_eq!(valkey.increment_if_below(&key, 2, window).await?, Some(1));
+    assert_eq!(
+        valkey.increment_if_below(&key, 1, 2, window).await?,
+        Some(1)
+    );
     let ttl: i64 = client.ttl(&key).await?;
     assert!((1_795..=1_800).contains(&ttl), "{ttl}");
 
     // A later increment leaves the window where the first one set it.
     let _: i64 = client.expire(&key, 600, None).await?;
-    assert_eq!(valkey.increment_if_below(&key, 2, window).await?, Some(2));
+    assert_eq!(
+        valkey.increment_if_below(&key, 1, 2, window).await?,
+        Some(2)
+    );
     let ttl_after: i64 = client.ttl(&key).await?;
     assert!(ttl_after > 0 && ttl_after <= 600, "{ttl_after}");
 
     // At the limit: refused, nothing added.
-    assert_eq!(valkey.increment_if_below(&key, 2, window).await?, None);
+    assert_eq!(valkey.increment_if_below(&key, 1, 2, window).await?, None);
     assert_eq!(valkey.get(&key).await?.as_deref(), Some("2"));
     // The same counter under a higher limit counts on.
-    assert_eq!(valkey.increment_if_below(&key, 3, window).await?, Some(3));
+    assert_eq!(
+        valkey.increment_if_below(&key, 1, 3, window).await?,
+        Some(3)
+    );
+
+    // Several at once are added together or not at all, and start the window as one does.
+    let drill = scratch.name("drill");
+    assert_eq!(
+        valkey.increment_if_below(&drill, 3, 5, window).await?,
+        Some(3)
+    );
+    let ttl: i64 = client.ttl(&drill).await?;
+    assert!((1_795..=1_800).contains(&ttl), "{ttl}");
+    assert_eq!(valkey.increment_if_below(&drill, 3, 5, window).await?, None);
+    assert_eq!(
+        valkey.increment_if_below(&drill, 2, 5, window).await?,
+        Some(5)
+    );
+    valkey.delete(&drill).await?;
 
     // A value that is no count is refused.
     let non_int = scratch.name("not-a-count");
     valkey.set(&non_int, "word".to_string(), KEY_TTL).await?;
     assert!(valkey
-        .increment_if_below(&non_int, 5, window)
+        .increment_if_below(&non_int, 1, 5, window)
         .await
         .is_err());
 

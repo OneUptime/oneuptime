@@ -512,23 +512,24 @@ impl AtomicCacheBackend for LocalCacheBackend {
     async fn increment_if_below(
         &self,
         key: &str,
+        by: u64,
         limit: u64,
         ttl: Duration,
     ) -> Result<Option<u64>, CacheError> {
         if let Some(kept) = self.kept_outside(key) {
-            return kept.increment_if_below(key, limit, ttl).await;
+            return kept.increment_if_below(key, by, limit, ttl).await;
         }
+        let by = i64::try_from(by).unwrap_or(i64::MAX);
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let count_on = |held: Option<Entry<String, TimedEntry>>| {
             let held = held.map(Entry::into_value);
             let current = held.as_ref().map_or(Ok(0), TimedEntry::count)?;
-            if current >= limit {
+            let Some(count) = current.checked_add(by).filter(|count| *count <= limit) else {
                 return Ok::<_, CacheError>(Op::Nop);
-            }
-            let count = current.checked_add(1).ok_or_else(not_an_integer)?;
-            // The window starts with the first increment and never moves after it.
+            };
+            // The window starts with the first add and never moves after it.
             let mut counted = TimedEntry::kept_for(ttl, count.to_string());
-            if let Some(held) = held.filter(|_| count != 1) {
+            if let Some(held) = held.filter(|_| count != by) {
                 counted.expires_at = held.expires_at;
             }
             Ok(Op::Put(counted))
