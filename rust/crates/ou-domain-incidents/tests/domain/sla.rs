@@ -270,6 +270,27 @@ fn a_responded_open_incident_starts_its_sla_breached_at_risk_or_on_track() -> Te
     assert_eq!(no_deadline.status, Status::OnTrack);
     let unanswered = Sla::compute_start(Some(t0), t0, None, Some(100), None, None, t0 + m(99));
     assert_eq!(unanswered.status, Status::OnTrack);
+
+    // Responded to after its response deadline: missed, as it is said to be once it is resolved.
+    // A missed resolution deadline goes first.
+    let answered = |responded: i64, resolution: Option<i64>, now: i64| {
+        let responded_at = Some(t0 + m(responded));
+        Sla::compute_start(
+            Some(t0),
+            t0,
+            Some(15),
+            resolution,
+            responded_at,
+            None,
+            t0 + m(now),
+        )
+        .status
+    };
+    assert_eq!(answered(40, Some(480), 60), Status::ResponseBreached);
+    assert_eq!(answered(40, Some(480), 470), Status::ResponseBreached);
+    assert_eq!(answered(40, None, 60), Status::ResponseBreached);
+    assert_eq!(answered(40, Some(480), 481), Status::ResolutionBreached);
+    assert_eq!(answered(15, Some(480), 60), Status::OnTrack);
     Ok(())
 }
 
