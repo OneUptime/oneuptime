@@ -232,6 +232,9 @@ pub enum AuthError {
     /// HTTP 503 Service Unavailable (fail-closed store / config outage).
     #[error("{0}")]
     ServiceUnavailable(String),
+    /// HTTP 504 Query Timeout (PostgreSQL statement timeout / canceled query).
+    #[error("{0}")]
+    QueryTimeout(String),
     /// HTTP 400 Bad Data with structured wire details (e.g. `refusalCode`,
     /// `reauthenticationPurpose`), matching `ReauthenticationRequiredException` (#14490).
     #[error("{message}")]
@@ -275,6 +278,7 @@ impl AuthError {
             Self::TooManyRequests(_) => ExceptionCode::TooManyRequestsException,
             Self::Internal(_) => ExceptionCode::ServerException,
             Self::ServiceUnavailable(_) => ExceptionCode::ServiceUnavailableException,
+            Self::QueryTimeout(_) => ExceptionCode::QueryTimeoutException,
             Self::Thrown { error, .. } => error.exception_code(),
         }
     }
