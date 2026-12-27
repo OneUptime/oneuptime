@@ -5,9 +5,9 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import HostCollectionOptionSwitches, {
   hasHostCollectionOptionSwitches,
 } from "./HostCollectionOptionSwitches";
+import HostCollectionProbeField from "./HostCollectionProbeField";
 import Host from "Common/Models/DatabaseModels/Host";
 import HostCredentialProfile from "Common/Models/DatabaseModels/HostCredentialProfile";
-import Probe from "Common/Models/DatabaseModels/Probe";
 import Route from "Common/Types/API/Route";
 import HostCollectionMethod from "Common/Types/HostCollection/HostCollectionMethod";
 import HostCollectionProtocol, {
@@ -34,7 +34,7 @@ import API from "Common/UI/Utils/API/API";
 import { getErrorInSentenceText } from "Common/UI/Utils/ErrorInSentence";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import HostBulkCsvParser, {
   BulkHostParseError,
@@ -84,7 +84,6 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
 > = (props: BulkAddAgentlessHostsFormProps): ReactElement => {
   const translator: Translator = useTranslator();
   const protocolInputId: string = useId();
-  const probeInputId: string = useId();
   const profileInputId: string = useId();
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
@@ -100,9 +99,8 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
   });
   const [rawInput, setRawInput] = useState<string>("");
 
-  const [probes, setProbes] = useState<Array<Probe>>([]);
   const [profiles, setProfiles] = useState<Array<HostCredentialProfile>>([]);
-  const [isLoadingOptions, setIsLoadingOptions] = useState<boolean>(true);
+  const [isLoadingProfiles, setIsLoadingProfiles] = useState<boolean>(true);
   const [isImporting, setIsImporting] = useState<boolean>(false);
   const [importProgress, setImportProgress] = useState<number>(0);
   const [importSummary, setImportSummary] = useState<BulkImportSummary | null>(
@@ -116,52 +114,31 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
     }
 
     let isActive: boolean = true;
-    setIsLoadingOptions(true);
+    setIsLoadingProfiles(true);
 
-    Promise.all([
-      ModelAPI.getList<Probe>({
-        modelType: Probe,
-        query: { projectId },
-        limit: 100,
-        skip: 0,
-        select: { _id: true, name: true },
-        sort: {},
-      }),
-      ModelAPI.getList<HostCredentialProfile>({
-        modelType: HostCredentialProfile,
-        query: { projectId },
-        limit: 200,
-        skip: 0,
-        select: { _id: true, name: true, protocol: true, username: true },
-        sort: {},
-      }),
-    ])
-      .then(
-        ([probeRes, profileRes]: [
-          ListResult<Probe>,
-          ListResult<HostCredentialProfile>,
-        ]) => {
-          if (!isActive) {
-            return;
-          }
+    ModelAPI.getList<HostCredentialProfile>({
+      modelType: HostCredentialProfile,
+      query: { projectId },
+      limit: 200,
+      skip: 0,
+      select: { _id: true, name: true, protocol: true, username: true },
+      sort: {},
+    })
+      .then((profileList: ListResult<HostCredentialProfile>) => {
+        if (!isActive) {
+          return;
+        }
 
-          setProbes(probeRes.data);
-          setProfiles(profileRes.data);
-
-          if (probeRes.data.length > 0 && !probeId) {
-            setProbeId(probeRes.data[0]!._id?.toString() || "");
-          }
-
-          setIsLoadingOptions(false);
-        },
-      )
+        setProfiles(profileList.data);
+        setIsLoadingProfiles(false);
+      })
       .catch((err: unknown) => {
         if (!isActive) {
           return;
         }
 
         setFormError(API.getFriendlyMessage(err));
-        setIsLoadingOptions(false);
+        setIsLoadingProfiles(false);
       });
 
     return () => {
@@ -295,13 +272,6 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
     }
   };
 
-  const probeOptions: Array<DropdownOption> = useMemo(() => {
-    return probes.map((p: Probe): DropdownOption => {
-      const id: string = p._id?.toString() || "";
-      return getNamedDropdownOption(id, p.name || id);
-    });
-  }, [probes]);
-
   const profileOptions: Array<DropdownOption> = useMemo(() => {
     return matchingProfiles.map((p: HostCredentialProfile): DropdownOption => {
       const id: string = p._id?.toString() || "";
@@ -309,9 +279,6 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
     });
   }, [matchingProfiles]);
 
-  const noProbesText: string = translator.translateTemplate(
-    "No project probes found",
-  );
   const noProfilesText: string = translator.translateTemplate(
     "No {{protocol}} profiles yet",
     { protocol },
@@ -386,39 +353,15 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
           </div>
         </div>
 
-        <div>
-          <label
-            htmlFor={probeInputId}
-            className="block text-sm font-medium text-gray-700"
-          >
-            {translator.translateText("Probe")}
-          </label>
-          <div className="mt-1">
-            <Dropdown
-              inputId={probeInputId}
-              dataTestId="bulk-agentless-probe-dropdown"
-              options={probeOptions}
-              value={findDropdownOption(probeOptions, probeId)}
-              isLoading={isLoadingOptions}
-              disabled={isLoadingOptions}
-              isClearable={false}
-              placeholder={
-                probes.length === 0
-                  ? noProbesText
-                  : translator.translateText("Select a probe")
-              }
-              isPlaceholderTranslated={true}
-              noOptionsMessage={(): string => {
-                return noProbesText;
-              }}
-              onChange={(
-                next: DropdownValue | Array<DropdownValue> | null,
-              ): void => {
-                setProbeId(readPickedDropdownValue(next) || "");
-              }}
-            />
-          </div>
-        </div>
+        <HostCollectionProbeField
+          probeId={probeId}
+          onPick={setProbeId}
+          onError={setFormError}
+          description={translationKey(
+            "Must be able to reach these hosts over your network.",
+          )}
+          dataTestId="bulk-agentless-probe-dropdown"
+        />
 
         <div>
           <div className="flex items-center justify-between">
@@ -443,8 +386,8 @@ const BulkAddAgentlessHostsForm: FunctionComponent<
               dataTestId="bulk-agentless-profile-dropdown"
               options={profileOptions}
               value={findDropdownOption(profileOptions, credentialProfileId)}
-              isLoading={isLoadingOptions}
-              disabled={isLoadingOptions}
+              isLoading={isLoadingProfiles}
+              disabled={isLoadingProfiles}
               isClearable={false}
               placeholder={
                 matchingProfiles.length === 0

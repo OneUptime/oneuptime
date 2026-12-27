@@ -1,4 +1,3 @@
-import Probe from "Common/Models/DatabaseModels/Probe";
 import StorageArrayConnection from "Common/Models/DatabaseModels/StorageArrayConnection";
 import StorageArrayConnectionTest from "Common/Models/DatabaseModels/StorageArrayConnectionTest";
 import OneUptimeDate from "Common/Types/Date";
@@ -225,64 +224,12 @@ export function getCollector(
 
 // ---------------- Probes ----------------
 
-export interface StorageArrayProbeOption {
-  label: string;
-  value: string;
-}
-
-/*
- * The probes a connection may be read through: the project's own - and, on
- * a self-hosted instance (billing off), the instance's global probes, which
- * are its operator's own. On OneUptime Cloud a global probe is shared by
- * every sign-up and never receives a storage password, so it is not
- * offered. The server holds to the same rule
- * (StorageArrayConnectionSettings.getProbeRefusal).
- */
-export function getStorageArrayCollectionProbes(
-  probes: Array<Probe>,
-  isBillingEnabled: boolean,
-): Array<Probe> {
-  return probes.filter((probe: Probe): boolean => {
-    if (!probe._id) {
-      return false;
-    }
-    return probe.isGlobalProbe !== true || !isBillingEnabled;
-  });
-}
-
-export function getStorageArrayProbeOptions(
-  probes: Array<Probe>,
-  isBillingEnabled: boolean,
-  translator: Translator,
-): Array<StorageArrayProbeOption> {
-  return getStorageArrayCollectionProbes(probes, isBillingEnabled).map(
-    (probe: Probe): StorageArrayProbeOption => {
-      const name: string =
-        probe.name ||
-        translator.translateTemplate("Probe {{id}}", { id: String(probe._id) });
-      return {
-        label:
-          probe.isGlobalProbe === true
-            ? translator.translateTemplate("{{name}} (this instance's probe)", {
-                name: name,
-              })
-            : name,
-        value: String(probe._id),
-      };
-    },
-  );
-}
-
-export function getDefaultStorageArrayProbeId(
-  probes: Array<Probe>,
-  isBillingEnabled: boolean,
-): string {
-  const eligible: Array<Probe> = getStorageArrayCollectionProbes(
-    probes,
-    isBillingEnabled,
-  );
-  return eligible.length === 1 ? String(eligible[0]!._id) : "";
-}
+// Which probes may read a connection, and how its forms name them.
+export {
+  getCollectionProbeOptions as getStorageArrayProbeOptions,
+  getCollectionProbes as getStorageArrayCollectionProbes,
+  getDefaultCollectionProbeId as getDefaultStorageArrayProbeId,
+} from "../../Probe/CollectionProbes";
 
 // ---------------- What a test or a collection found ----------------
 
