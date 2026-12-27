@@ -8,16 +8,17 @@
 //! .isRuleMatching`, `NotificationRuleUpdates`, `NotificationRuleInvites` and `SloRuleChanges`,
 //! under `Common/Types/Workspace/NotificationRules`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecordChannel, WorkspaceType,
     WorkspaceUpdateKind,
 };
+use ou_model_hooks::workspace_destinations::{self, stored_ids, ExistingChannels};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::rules::{does_condition_value_match, ConditionType, ConditionValue};
+use crate::rules::{Condition, ConditionValue};
 
 /// What a record holds for each condition, by the field the condition checks (`checkOn`). A field
 /// the record does not have is not in it, and a condition on one never matches.
@@ -28,16 +29,6 @@ const SLO_POLICY_CHANGE: &str = "Error Budget Policy Change";
 
 /// An SLO's condition that picks changes of its status.
 const SLO_STATUS_CHANGE: &str = "SLO Status Change";
-
-/// A group of existing channels a rule posts to, in one team.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ExistingChannels {
-    /// The Microsoft Teams team, the Mattermost team, or the workspace of a Slack Enterprise
-    /// organization; none for the project's default one.
-    pub(crate) team_id: Option<String>,
-    /// The channels' names.
-    pub(crate) names: Vec<String>,
-}
 
 /// A rule of a project, for one kind of record in one workspace.
 #[derive(Debug, Clone)]
@@ -53,51 +44,6 @@ pub(crate) struct ChannelRule {
     pub(crate) is_broken: bool,
 }
 
-/// A condition type as a rule stores it (`ConditionType`).
-fn condition_type(value: &str) -> Option<ConditionType> {
-    Some(match value {
-        "Equal To" => ConditionType::EqualTo,
-        "Not Equal To" => ConditionType::NotEqualTo,
-        "Greater Than" => ConditionType::GreaterThan,
-        "Less Than" => ConditionType::LessThan,
-        "Greater Than Or Equal To" => ConditionType::GreaterThanOrEqualTo,
-        "Less Than Or Equal To" => ConditionType::LessThanOrEqualTo,
-        "Contains" => ConditionType::Contains,
-        "Contains Any" => ConditionType::ContainsAny,
-        "Not Contains" => ConditionType::NotContains,
-        "Starts With" => ConditionType::StartsWith,
-        "Ends With" => ConditionType::EndsWith,
-        "Is Empty" => ConditionType::IsEmpty,
-        "Is Not Empty" => ConditionType::IsNotEmpty,
-        "True" => ConditionType::True,
-        "False" => ConditionType::False,
-        "Contains All" => ConditionType::ContainsAll,
-        _ => return None,
-    })
-}
-
-/// An id as a rule stores it: text, or an `ObjectID` as JSON (`readId`).
-fn stored_id(entry: &Value) -> Option<String> {
-    entry
-        .as_str()
-        .or_else(|| entry.get("value").and_then(Value::as_str))
-        .or_else(|| entry.get("_id").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-}
-
-/// A condition's value: one text, or a list.
-fn filter_value(value: Option<&Value>) -> Option<ConditionValue> {
-    match value? {
-        Value::String(text) => Some(ConditionValue::Text(text.clone())),
-        Value::Array(entries) => Some(ConditionValue::List(
-            entries.iter().filter_map(stored_id).collect(),
-        )),
-        _ => None,
-    }
-}
-
 /// Whether a condition has nothing in it yet (`isEmptyCondition`).
 fn is_empty_condition(filter: &Value) -> bool {
     match filter.get("value") {
@@ -105,18 +51,6 @@ fn is_empty_condition(filter: &Value) -> bool {
         Some(Value::Array(entries)) => entries.is_empty(),
         _ => true,
     }
-}
-
-/// The names in a comma-separated list (`splitExistingChannelNames`).
-fn split_names(names: Option<&Value>) -> Vec<String> {
-    names
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 /// Whether a message of `kinds` goes wherever the record's messages go, whatever the rules chose
@@ -175,19 +109,6 @@ pub(crate) fn is_broadcast_worthy(
                     .iter()
                     .any(|kind| key_update_kinds(event_type).contains(kind))
         })
-}
-
-/// Whether the created card of this kind of record can hold a thread of its updates
-/// (`canPostUpdatesInThread`).
-pub(crate) fn can_thread(event_type: WorkspaceEventType) -> bool {
-    matches!(
-        event_type,
-        WorkspaceEventType::Incident
-            | WorkspaceEventType::Alert
-            | WorkspaceEventType::IncidentEpisode
-            | WorkspaceEventType::AlertEpisode
-            | WorkspaceEventType::ScheduledMaintenance
-    )
 }
 
 /// Whether `rule_id` asked for `channel`: as its first rule, or as one that shares it
@@ -257,23 +178,10 @@ pub(crate) fn conditions_match(
     if filters.is_empty() {
         return true;
     }
-    // A condition without a type is passed over.
-    let mut results = filters.iter().filter_map(|filter| {
-        let condition = filter
-            .get("conditionType")
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty())?;
-        let value = filter
-            .get("checkOn")
-            .and_then(Value::as_str)
-            .and_then(|check_on| values.get(check_on));
-        Some(condition_type(condition).is_some_and(|condition| {
-            does_condition_value_match(value, condition, filter_value(filter.get("value")).as_ref())
-        }))
-    });
+    let mut conditions = filters.into_iter().filter_map(Condition::read);
     match rule.get("filterCondition").and_then(Value::as_str) {
-        Some("All") => results.all(|is_matched| is_matched),
-        Some("Any") => results.any(|is_matched| is_matched),
+        Some("All") => conditions.all(|condition| condition.holds(values)),
+        Some("Any") => conditions.any(|condition| condition.holds(values)),
         _ => false,
     }
 }
@@ -291,17 +199,6 @@ impl ChannelRule {
             .filter(|text| !text.is_empty())
     }
 
-    fn ids(&self, key: &str) -> Vec<String> {
-        let stored = self.json.get(key).and_then(Value::as_array);
-        let mut known: HashSet<String> = HashSet::new();
-        stored
-            .into_iter()
-            .flatten()
-            .filter_map(stored_id)
-            .filter(|id| known.insert(id.to_ascii_lowercase()))
-            .collect()
-    }
-
     /// Whether one of its conditions checks `check_on`: a field no rule checks is not read.
     pub(crate) fn checks(&self, check_on: &str) -> bool {
         filters_of(&self.json)
@@ -316,7 +213,7 @@ impl ChannelRule {
 
     /// Whether it opens a channel for each record it matches.
     pub(crate) fn creates_channel(&self) -> bool {
-        self.flag("shouldCreateNewChannel")
+        workspace_destinations::creates_channel(&self.json)
     }
 
     /// The prefix of its channels' names, as it is stored; empty for none (`getPrefix`).
@@ -346,45 +243,17 @@ impl ChannelRule {
             != Some(false)
     }
 
-    /// The existing channels it posts to, by the team they are in (`getExistingTeamChannelGroups`).
+    /// The existing channels it posts to, by the team they are in.
     pub(crate) fn existing_channels(&self) -> Vec<ExistingChannels> {
-        if !self.flag("shouldPostToExistingChannel") {
-            return Vec::new();
-        }
-        let team = |team: Option<&Value>| {
-            team.and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|team| !team.is_empty())
-                .map(str::to_owned)
-        };
-        let first = ExistingChannels {
-            team_id: team(self.json.get("existingTeam")),
-            names: split_names(self.json.get("existingChannelNames")),
-        };
-        std::iter::once(first)
-            .chain(
-                self.json
-                    .get("additionalExistingTeamChannels")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|entry| ExistingChannels {
-                        team_id: team(entry.get("teamId")),
-                        names: split_names(entry.get("channelNames")),
-                    }),
-            )
-            .filter(|group| !group.names.is_empty())
-            .collect()
+        workspace_destinations::existing_channels(&self.json)
     }
 
     /// The Microsoft Teams chats it posts to, by their ids. Chats are only in Microsoft Teams.
     pub(crate) fn existing_chat_ids(&self) -> Vec<String> {
-        if self.workspace_type != WorkspaceType::MicrosoftTeams
-            || !self.flag("shouldPostToExistingChat")
-        {
+        if self.workspace_type != WorkspaceType::MicrosoftTeams {
             return Vec::new();
         }
-        self.ids("existingChatIds")
+        workspace_destinations::existing_chat_ids(&self.json)
     }
 
     /// Whether it posts a message of `kinds` (`wantsUpdate`): one posted everywhere, or one of the
@@ -423,17 +292,17 @@ impl ChannelRule {
 
     /// The people its channels invite by name (`inviteUsersToNewChannel`).
     pub(crate) fn invited_users(&self) -> Vec<String> {
-        self.ids("inviteUsersToNewChannel")
+        stored_ids(&self.json, "inviteUsersToNewChannel")
     }
 
     /// The teams whose members its channels invite (`inviteTeamsToNewChannel`).
     pub(crate) fn invited_teams(&self) -> Vec<String> {
-        self.ids("inviteTeamsToNewChannel")
+        stored_ids(&self.json, "inviteTeamsToNewChannel")
     }
 
     /// The on-call schedules whose person on call joins its channels (`getOnCallScheduleIds`).
     pub(crate) fn invited_schedules(&self) -> Vec<Uuid> {
-        self.ids("inviteOnCallSchedulesToNewChannel")
+        stored_ids(&self.json, "inviteOnCallSchedulesToNewChannel")
             .iter()
             .filter_map(|id| Uuid::try_parse(id).ok())
             .collect()
@@ -617,38 +486,14 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_names_its_existing_channels_by_team_and_its_chats() {
-        let json = json!({
-            "shouldPostToExistingChannel": true,
-            "existingTeam": " T1 ",
-            "existingChannelNames": "ops, , war room",
-            "additionalExistingTeamChannels": [
-                { "teamId": "T2", "channelNames": "general" },
-                { "teamId": "T3", "channelNames": " " },
-                null,
-            ],
-            "shouldPostToExistingChat": true,
-            "existingChatIds": ["19:a", "", "19:a", "19:b"],
-        });
-        let mut rule = rule_of(Kind::Incident, json.clone());
-        let group = |team: &str, names: &[&str]| ExistingChannels {
-            team_id: Some(team.to_string()),
-            names: names.iter().map(|name| (*name).to_string()).collect(),
-        };
-        assert_eq!(
-            rule.existing_channels(),
-            [group("T1", &["ops", "war room"]), group("T2", &["general"])]
+    fn only_a_rule_of_microsoft_teams_posts_to_chats() {
+        let mut rule = rule_of(
+            Kind::Incident,
+            json!({ "shouldPostToExistingChat": true, "existingChatIds": ["19:a", "19:b"] }),
         );
         assert!(rule.existing_chat_ids().is_empty(), "Slack has no chats");
         rule.workspace_type = WorkspaceType::MicrosoftTeams;
         assert_eq!(rule.existing_chat_ids(), ["19:a", "19:b"]);
-        // Switched off, what it names is not posted to.
-        let mut off = json;
-        off["shouldPostToExistingChannel"] = json!(false);
-        off["shouldPostToExistingChat"] = json!(false);
-        rule.json = off;
-        assert!(rule.existing_channels().is_empty());
-        assert!(rule.existing_chat_ids().is_empty());
     }
 
     #[test]
@@ -724,7 +569,6 @@ mod tests {
         assert!(rule_of(Kind::Incident, both).broadcasts_key_updates());
         let no_thread = json!({ "shouldBroadcastKeyUpdatesInChannel": true });
         assert!(!rule_of(Kind::Incident, no_thread).broadcasts_key_updates());
-        assert!(can_thread(Kind::AlertEpisode) && !can_thread(Kind::Monitor));
     }
 
     #[test]
@@ -802,50 +646,5 @@ mod tests {
         assert!(!bare.creates_channel() && !bare.archives_channel() && !bare.keeps_topic());
         assert_eq!(bare.prefix(), "");
         assert_eq!(bare.team_to_create_in(), None);
-    }
-
-    #[test]
-    fn condition_type_parses_every_supported_operator_and_rejects_unknown() {
-        for (raw, expected) in [
-            ("Equal To", Some(ConditionType::EqualTo)),
-            ("Not Equal To", Some(ConditionType::NotEqualTo)),
-            ("Greater Than", Some(ConditionType::GreaterThan)),
-            ("Less Than", Some(ConditionType::LessThan)),
-            (
-                "Greater Than Or Equal To",
-                Some(ConditionType::GreaterThanOrEqualTo),
-            ),
-            (
-                "Less Than Or Equal To",
-                Some(ConditionType::LessThanOrEqualTo),
-            ),
-            ("Contains", Some(ConditionType::Contains)),
-            ("Contains Any", Some(ConditionType::ContainsAny)),
-            ("Not Contains", Some(ConditionType::NotContains)),
-            ("Starts With", Some(ConditionType::StartsWith)),
-            ("Ends With", Some(ConditionType::EndsWith)),
-            ("Is Empty", Some(ConditionType::IsEmpty)),
-            ("Is Not Empty", Some(ConditionType::IsNotEmpty)),
-            ("True", Some(ConditionType::True)),
-            ("False", Some(ConditionType::False)),
-            ("Contains All", Some(ConditionType::ContainsAll)),
-            ("Unknown Op", None),
-        ] {
-            assert_eq!(condition_type(raw), expected, "{raw}");
-        }
-        assert_eq!(
-            stored_id(&json!({"_id": " id-1 "})).as_deref(),
-            Some("id-1")
-        );
-        assert_eq!(stored_id(&json!(123)), None);
-        assert!(filter_value(Some(&json!(true))).is_none());
-    }
-
-    #[test]
-    fn many_people_of_a_rule_are_read_in_a_time_in_line_with_their_number() {
-        let ids = ou_testkit::very_many_ids();
-        let twice = [ids.as_slice(), &[ids[10].to_uppercase()]].concat();
-        let rule = rule_of(Kind::Incident, json!({ "inviteUsers": twice }));
-        assert_eq!(rule.ids("inviteUsers"), ids);
     }
 }

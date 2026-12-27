@@ -15,7 +15,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::workspace_messaging::{
-    SloChanges, WorkspaceEventType, WorkspaceMessage, WorkspaceRecord,
+    SloChanges, WorkspaceEventType, WorkspaceMessage, WorkspaceRecord, BECAME_AT_RISK,
+    BUDGET_EXHAUSTED_CHANGE, DEPLOYMENTS_ALLOWED, DEPLOYMENTS_FROZEN, ENTERED_MORE_SEVERE_TIER,
+    HEALTHY_AGAIN, LEFT_EVERY_TIER, RECOVERED_TO_LESS_SEVERE_TIER,
 };
 use ou_markdown::MarkdownText;
 use ou_notifications::email_templates::EmailEnvelope;
@@ -44,24 +46,6 @@ pub const SLO_STATUS_POSTS_CACHE_SECONDS: u64 = 30 * 24 * 60 * 60;
 /// The channels hear of an SLO's status at most once in this many minutes, but for an
 /// exhausted budget (`SLO_STATUS_POST_MIN_INTERVAL_MINUTES`).
 pub const SLO_STATUS_POST_MIN_INTERVAL_MINUTES: i64 = 60;
-
-/// `SloStatusChange.BecameAtRisk`.
-pub const BECAME_AT_RISK: &str = "Became At Risk";
-/// `SloStatusChange.BudgetExhausted`.
-pub const BUDGET_EXHAUSTED_CHANGE: &str = "Budget exhausted";
-/// `SloStatusChange.HealthyAgain`.
-pub const HEALTHY_AGAIN: &str = "Healthy again";
-
-/// `SloErrorBudgetPolicyChange.EnteredMoreSevereTier`.
-pub const ENTERED_MORE_SEVERE_TIER: &str = "Entered a more severe tier";
-/// `SloErrorBudgetPolicyChange.RecoveredToLessSevereTier`.
-pub const RECOVERED_TO_LESS_SEVERE_TIER: &str = "Recovered to a less severe tier";
-/// `SloErrorBudgetPolicyChange.LeftEveryTier`.
-pub const LEFT_EVERY_TIER: &str = "Left every tier";
-/// `SloErrorBudgetPolicyChange.DeploymentsFrozen`.
-pub const DEPLOYMENTS_FROZEN: &str = "Deployments frozen";
-/// `SloErrorBudgetPolicyChange.DeploymentsAllowed`.
-pub const DEPLOYMENTS_ALLOWED: &str = "Deployments allowed again";
 
 /// How an evaluation moved the deploy gate (`SloDeploymentGateTransition`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

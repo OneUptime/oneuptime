@@ -51,7 +51,7 @@ import {
 import {
   canRuleCreateChannel,
   CHANNEL_RECORD_EVENT_TYPES,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleOwnChannel";
+} from "../../../Types/Workspace/NotificationRules/NotificationRuleOwnChannel";
 import FilterCondition from "../../../Types/Filter/FilterCondition";
 import SloErrorBudgetPolicyChange from "../../../Types/ServiceLevelObjective/SloErrorBudgetPolicyChange";
 import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";

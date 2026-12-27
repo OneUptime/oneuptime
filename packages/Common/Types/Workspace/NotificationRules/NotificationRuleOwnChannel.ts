@@ -1,4 +1,4 @@
-import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/EventType";
+import NotificationRuleEventType from "./EventType";
 
 /*
  * WHICH RULES CAN CREATE A CHANNEL OF THEIR OWN.
@@ -18,8 +18,9 @@ import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/
  *
  * So a security case, hunt or SLO rule's Destination step asks only where
  * to post, and what it says it does never mentions a channel of its own,
- * whatever a rule saved through the API holds. React-free, so the rule's
- * copy and App's tests can read it.
+ * whatever a rule saved through the API holds. The check of that step
+ * (NotificationRuleConditionUtil.getDestinationValidationError) and the
+ * rule's copy both go by it.
  */
 
 // The kinds of record a rule can create a channel for.

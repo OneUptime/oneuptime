@@ -18,6 +18,7 @@ use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, Workspa
 use ou_db_pg::{find_table, InteractionProps};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable, RED_500};
+use ou_model_hooks::workspace_destinations::{video_call_source, SLACK_HUDDLE};
 use serde_json::{Map, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
@@ -31,9 +32,6 @@ use crate::video_calls::{
     failed_feed_markdown, format_last_error, is_slack_id, slack_huddle_url, slack_team_id,
     ALERT_VIDEO_CALL_TABLE, INCIDENT_VIDEO_CALL_TABLE, SLACK_HUDDLE_PROVIDER,
 };
-
-/// `SLACK_HUDDLE_VIDEO_CALL_SOURCE`.
-const SLACK_HUDDLE_SOURCE: &str = "SlackHuddle";
 
 /// `IncidentFeed` table metadata for `VideoCallFailed`.
 const INCIDENT_FEED_TABLE: FeedTable = FeedTable {
@@ -76,26 +74,8 @@ struct ExistingVideoCall {
     video_call_connection_id: Option<String>,
 }
 
-/// `getRequestedVideoCallSource`: the source a rule asks for when `shouldStartVideoCall` is
-/// `true` and `videoCallSource` is non-empty, else `None`.
-pub(crate) fn requested_video_call_source(rule_json: &Value) -> Option<String> {
-    if rule_json
-        .get("shouldStartVideoCall")
-        .and_then(Value::as_bool)
-        != Some(true)
-    {
-        return None;
-    }
-    let source = rule_json
-        .get("videoCallSource")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    Some(source.to_owned())
-}
-
 fn is_slack_huddle_source(source: &str) -> bool {
-    source == SLACK_HUDDLE_SOURCE
+    source == SLACK_HUDDLE
 }
 
 /// `VideoCallRuleExecutor.dedupe`: keeps failed requests so their failures are reported;
@@ -222,7 +202,7 @@ impl RecordChannels {
         // Fast path: if no Slack/Teams rule for this event type asks for a video call, read nothing else.
         if !candidate_rules
             .iter()
-            .any(|rule| requested_video_call_source(&rule.json).is_some())
+            .any(|rule| video_call_source(&rule.json).is_some())
         {
             return Ok(());
         }
@@ -241,18 +221,18 @@ impl RecordChannels {
             if !rule.matches(&values) {
                 continue;
             }
-            let Some(source) = requested_video_call_source(&rule.json) else {
+            let Some(source) = video_call_source(&rule.json) else {
                 continue;
             };
             let mut request = VideoCallRequest {
-                source: source.clone(),
+                source: source.to_owned(),
                 rule_id: rule.id.clone(),
                 rule_name: rule.name.clone(),
                 workspace_type: rule.workspace_type,
                 slack_channel: None,
                 error: None,
             };
-            if is_slack_huddle_source(&source) {
+            if is_slack_huddle_source(source) {
                 if rule.workspace_type != WorkspaceType::Slack {
                     request.error = Some(
                         "A Slack huddle can only be started by a Slack notification rule."
@@ -567,39 +547,6 @@ impl RecordChannels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn requested_video_call_source_requires_switch_on_and_source() {
-        assert_eq!(
-            requested_video_call_source(&json!({
-                "shouldStartVideoCall": true,
-                "videoCallSource": " SlackHuddle ",
-            }))
-            .as_deref(),
-            Some("SlackHuddle")
-        );
-        assert_eq!(
-            requested_video_call_source(&json!({
-                "shouldStartVideoCall": false,
-                "videoCallSource": "SlackHuddle",
-            })),
-            None
-        );
-        assert_eq!(
-            requested_video_call_source(&json!({
-                "shouldStartVideoCall": true,
-                "videoCallSource": "   ",
-            })),
-            None
-        );
-        assert_eq!(
-            requested_video_call_source(&json!({
-                "videoCallSource": "SlackHuddle",
-            })),
-            None
-        );
-    }
 
     #[test]
     fn dedupe_keeps_failures_and_deduplicates_connections_and_huddles() {

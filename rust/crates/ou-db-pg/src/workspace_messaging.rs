@@ -111,6 +111,19 @@ impl WorkspaceEventType {
             Self::SecurityCase | Self::SecurityHunt | Self::ServiceLevelObjective
         )
     }
+
+    /// Whether the first message about a record of this kind can hold a thread of its updates
+    /// (`THREADED_UPDATES_EVENT_TYPES`).
+    pub fn can_post_in_thread(self) -> bool {
+        matches!(
+            self,
+            Self::Incident
+                | Self::Alert
+                | Self::IncidentEpisode
+                | Self::AlertEpisode
+                | Self::ScheduledMaintenance
+        )
+    }
 }
 
 /// A workspace OneUptime posts in (`WorkspaceType`).
@@ -301,6 +314,24 @@ pub const OWED_POSTS_JOB: &str = "WorkspacePostsOwed";
 /// later tries are a minute apart.
 pub const TRIES_OF_OWED_POSTS: i32 = 40;
 
+/// `SloErrorBudgetPolicyChange.EnteredMoreSevereTier`.
+pub const ENTERED_MORE_SEVERE_TIER: &str = "Entered a more severe tier";
+/// `SloErrorBudgetPolicyChange.RecoveredToLessSevereTier`.
+pub const RECOVERED_TO_LESS_SEVERE_TIER: &str = "Recovered to a less severe tier";
+/// `SloErrorBudgetPolicyChange.LeftEveryTier`.
+pub const LEFT_EVERY_TIER: &str = "Left every tier";
+/// `SloErrorBudgetPolicyChange.DeploymentsFrozen`.
+pub const DEPLOYMENTS_FROZEN: &str = "Deployments frozen";
+/// `SloErrorBudgetPolicyChange.DeploymentsAllowed`.
+pub const DEPLOYMENTS_ALLOWED: &str = "Deployments allowed again";
+
+/// `SloStatusChange.BecameAtRisk`.
+pub const BECAME_AT_RISK: &str = "Became At Risk";
+/// `SloStatusChange.BudgetExhausted`.
+pub const BUDGET_EXHAUSTED_CHANGE: &str = "Budget exhausted";
+/// `SloStatusChange.HealthyAgain`.
+pub const HEALTHY_AGAIN: &str = "Healthy again";
+
 /// What moved for an SLO a message is about, which its rules' SLO conditions read
 /// (`NotificationFor.serviceLevelObjectivePolicyChanges` and
 /// `serviceLevelObjectiveStatusChange`).
@@ -311,6 +342,21 @@ pub struct SloChanges {
     pub policy_changes: Vec<String>,
     /// How its status changed, in Node's words (`SloStatusChange`).
     pub status_change: Option<String>,
+}
+
+impl SloChanges {
+    /// Everything that can move for an error budget policy.
+    pub const OF_POLICY: [&'static str; 5] = [
+        ENTERED_MORE_SEVERE_TIER,
+        RECOVERED_TO_LESS_SEVERE_TIER,
+        LEFT_EVERY_TIER,
+        DEPLOYMENTS_FROZEN,
+        DEPLOYMENTS_ALLOWED,
+    ];
+
+    /// Every way a status can change.
+    pub const OF_STATUS: [&'static str; 3] =
+        [BECAME_AT_RISK, BUDGET_EXHAUSTED_CHANGE, HEALTHY_AGAIN];
 }
 
 /// The record a message is about (`NotificationFor`): its project, its kind and its id.
@@ -1363,6 +1409,8 @@ mod tests {
             }
         }
         assert_eq!(WorkspaceEventType::from_table("UnknownTable"), None);
+        assert!(WorkspaceEventType::AlertEpisode.can_post_in_thread());
+        assert!(!WorkspaceEventType::Monitor.can_post_in_thread());
 
         let inc = WorkspaceRecord::new("p1", WorkspaceEventType::Incident, "REC-1");
         assert_eq!(

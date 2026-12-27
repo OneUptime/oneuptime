@@ -655,11 +655,13 @@ describe("creating a workspace summary: the filters", () => {
     // It said "Leave empty to include all." over an Add Condition button.
     expect(within(dialog()).queryByText(/Leave empty/)).not.toBeInTheDocument();
     expect(within(dialog()).queryByText("Filter Conditions")).toBeNull();
-    expect(
-      within(dialog()).queryByText(
-        "Which items the summary includes. An owner condition, such as Incident Owner, names people and teams of this project by ID.",
-      ),
-    ).toBeNull();
+    // What the API reference says of the column is not the form's.
+    const forTheApi: string =
+      new WorkspaceNotificationSummary().getTableColumnMetadata("filters")
+        .description || "";
+
+    expect(forTheApi).toContain("Incident Severity");
+    expect(within(dialog()).queryByText(forTheApi)).toBeNull();
 
     await user.click(
       within(dialog()).getByRole("button", { name: "Create Summary" }),
