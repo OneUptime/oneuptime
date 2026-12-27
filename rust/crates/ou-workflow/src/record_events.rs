@@ -443,6 +443,17 @@ fn trigger_ids(table: &PgTableDescriptor, trigger: &str) -> Vec<String> {
     ids
 }
 
+/// Whether a workflow whose trigger is set up with `trigger_arguments` starts when an update of
+/// a `table` changes `column`: one that watches it, or that watches no field.
+pub fn hears_of_change(
+    trigger_arguments: &Map<String, Value>,
+    table: &PgTableDescriptor,
+    column: &str,
+) -> bool {
+    let update = json!({ "miscData": { "updatedFields": { column: true } } });
+    is_update_watched(trigger_arguments, Some(&update), table)
+}
+
 /// `OnTriggerBaseModel.isUpdateWatched`: whether an update is one the workflow listens for.
 /// An update is heard unless the service reported it as heard only where watched
 /// (`heardOnlyWhereWatched`), when the trigger names no columns or the update names no
