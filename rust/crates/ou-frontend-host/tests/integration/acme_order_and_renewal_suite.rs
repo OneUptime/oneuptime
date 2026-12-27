@@ -725,7 +725,6 @@ async fn mock_challenge(
             ord.challenge_error = Some(AcmeProblemDetails {
                 problem_type: "urn:ietf:params:acme:error:unauthorized".to_string(),
                 detail: "Invalid response from /.well-known/acme-challenge/".to_string(),
-                status: Some(403),
                 subproblems: Vec::new(),
             });
         }
@@ -743,7 +742,6 @@ async fn mock_challenge(
             ord.challenge_error = Some(AcmeProblemDetails {
                 problem_type: "urn:ietf:params:acme:error:dns".to_string(),
                 detail: "DNS problem: NXDOMAIN looking up TXT".to_string(),
-                status: Some(400),
                 subproblems: Vec::new(),
             });
         }
@@ -1212,7 +1210,6 @@ async fn a_failed_order_keeps_the_acme_servers_problem_or_how_the_request_went()
     *ca.forced_challenge_problem.lock() = Some(AcmeProblemDetails {
         problem_type: "urn:ietf:params:acme:error:caa".to_string(),
         detail: "CAA record for status.example.com prevents issuance".to_string(),
-        status: Some(403),
         subproblems: Vec::new(),
     });
     let refused = order(format!("{base_url}/directory")).await?;
@@ -1320,6 +1317,29 @@ async fn a_server_busy_for_a_moment_is_asked_again() -> TestResult {
     assert!(wait > ChronoDuration::minutes(59), "{wait}");
     assert_eq!(ca.busy.lock().len(), 1);
     assert_eq!(ca.order_count.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+/// A public CA offers a name every way to prove it there is, some with fields of their own and
+/// without a token. The order takes the one it answers, over HTTP and over DNS.
+#[tokio::test]
+async fn an_order_finds_its_challenge_among_all_a_ca_offers() -> TestResult {
+    let ca = MockAcmeServer::start(ChallengeCheck::AlwaysValid).await?;
+    let storage = InMemoryAcmeStorage::new();
+    ca.executor()
+        .issue_certificate("status.example.com", &storage, &fast_options())
+        .await?;
+
+    let records = Arc::default();
+    let dns_ca = MockAcmeServer::start(ChallengeCheck::Dns(Arc::clone(&records))).await?;
+    let dns = Arc::new(RecordingDns {
+        records,
+        ..RecordingDns::default()
+    });
+    executor_proving_with(&dns_ca.directory_url(), Some(dns))
+        .issue_certificate("internal.example.com", &storage, &fast_options())
+        .await?;
+    assert_eq!(dns_ca.validated_domains(), ["internal.example.com"]);
     Ok(())
 }
 
@@ -2317,7 +2337,6 @@ async fn acme_testing_mock_server_and_executor_error_and_polling_paths() -> Test
     mock.fail_challenges_with(Some(AcmeProblemDetails {
         problem_type: "urn:ietf:params:acme:error:caa".to_string(),
         detail: "CAA forbids issuance".to_string(),
-        status: Some(403),
         subproblems: Vec::new(),
     }));
     assert!(rsa_exec
@@ -2783,7 +2802,6 @@ async fn acme_testing_mock_server_and_executor_error_and_polling_paths() -> Test
         problem: Box::new(ou_frontend_host::acme::AcmeProblemDetails {
             problem_type: "urn:ietf:params:acme:error:rateLimited".to_string(),
             detail: detail.to_string(),
-            status: Some(429),
             subproblems: Vec::new(),
         }),
         retry_after: None,

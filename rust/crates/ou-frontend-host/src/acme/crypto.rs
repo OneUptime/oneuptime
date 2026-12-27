@@ -1,7 +1,6 @@
 //! Pure-Rust RFC 2986 PKCS#10 DER CSR builder and ACME JWS account keys
 //! (RSA RS256, ECDSA P-256 ES256, and ECDSA P-384 ES384).
 
-use super::AcmeProblemDetails;
 use crate::tls::{normalize_hostname, parse_pem_blocks, read_der_tlv, TlsError};
 use aws_lc_rs::error::Unspecified;
 use aws_lc_rs::rand::SystemRandom;
@@ -14,7 +13,6 @@ use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 // ============================================================================
@@ -450,43 +448,6 @@ fn rsa_canonical_jwk(public_key_der: &[u8]) -> Result<String, TlsError> {
 /// A JWK's RFC 7638 thumbprint: the SHA-256 of its canonical JSON, base64url-encoded.
 fn jwk_thumbprint(canonical_jwk_json: &str) -> String {
     BASE64_URL.encode(Sha256::digest(canonical_jwk_json.as_bytes()))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct AcmeDirectory {
-    pub(super) new_nonce: String,
-    pub(super) new_account: String,
-    pub(super) new_order: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct AcmeOrderResponse {
-    pub(super) status: String,
-    #[serde(default)]
-    pub(super) authorizations: Vec<String>,
-    pub(super) finalize: String,
-    #[serde(default)]
-    pub(super) certificate: Option<String>,
-    #[serde(default)]
-    pub(super) error: Option<AcmeProblemDetails>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct AcmeChallengeObject {
-    #[serde(rename = "type")]
-    pub(super) challenge_type: String,
-    pub(super) url: String,
-    pub(super) token: String,
-    #[serde(default)]
-    pub(super) error: Option<AcmeProblemDetails>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct AcmeAuthorizationResponse {
-    pub(super) status: String,
-    #[serde(default)]
-    pub(super) challenges: Vec<AcmeChallengeObject>,
 }
 
 #[cfg(test)]

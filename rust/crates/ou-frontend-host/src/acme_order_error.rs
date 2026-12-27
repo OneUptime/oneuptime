@@ -752,7 +752,6 @@ mod tests {
             problem: Box::new(AcmeProblemDetails {
                 problem_type: "urn:ietf:params:acme:error:unauthorized".to_string(),
                 detail: "   ".to_string(),
-                status: Some(403),
                 subproblems: Vec::new(),
             }),
             retry_after: None,

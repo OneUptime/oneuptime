@@ -3,12 +3,12 @@
 //! Encrypt (`testing` feature).
 //!
 //! It answers what an order asks (the directory, nonces, the account, the order, its
-//! authorization with an HTTP-01 and a DNS-01 challenge, the finalize with the CSR, the
-//! certificate chain) and checks a challenge as the CA would: the key authorization the server
-//! keeps for the challenge's token (where `/.well-known/acme-challenge/<token>` reads it) must
-//! be the token and the thumbprint of the account key the order was signed with, and the TXT
-//! record its digest. It issues a certificate for the CSR's key and the order's name, signed by
-//! a key of its own.
+//! authorization with every challenge a public CA offers, the finalize with the CSR, the
+//! certificate chain) and checks an HTTP-01 and a DNS-01 challenge as the CA would: the key
+//! authorization the server keeps for the challenge's token (where
+//! `/.well-known/acme-challenge/<token>` reads it) must be the token and the thumbprint of the
+//! account key the order was signed with, and the TXT record its digest. It issues a certificate
+//! for the CSR's key and the order's name, signed by a key of its own.
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
@@ -316,20 +316,38 @@ async fn new_order(State(state): State<Arc<MockState>>, Json(body): Json<Value>)
         .into_response()
 }
 
+/// The challenge whose TXT record is kept for good, for every order of the account: it has no
+/// token, and names the account and the CA instead.
+const DNS_PERSIST_01: &str = "dns-persist-01";
+
+/// Every challenge Let's Encrypt and other public CAs offer for a name.
+const CHALLENGES: [&str; 5] = [
+    DNS_PERSIST_01,
+    "tls-alpn-01",
+    "http-01",
+    "dns-account-01",
+    "dns-01",
+];
+
 async fn authorization(State(state): State<Arc<MockState>>, Path(id): Path<String>) -> Response {
     let headers = state.nonce();
     let Some(order) = state.orders.lock().get(&id).cloned() else {
         return (StatusCode::NOT_FOUND, headers).into_response();
     };
-    let challenges = ["http-01", "dns-01"].map(|kind| {
+    let challenges = CHALLENGES.map(|kind| {
         let mut challenge = json!({
             "type": kind,
             "url": state.url(&format!("/chal/{id}/{kind}")),
-            "token": order.token,
             "status": order.authz_status,
         });
-        if let (Some(error), Some(object)) = (order.error.as_ref(), challenge.as_object_mut()) {
-            object.insert("error".to_string(), json!(error));
+        if kind == DNS_PERSIST_01 {
+            challenge["accounturi"] = json!(state.url("/acct/1"));
+            challenge["issuer-domain-names"] = json!(["ca.example"]);
+        } else {
+            challenge["token"] = json!(order.token);
+        }
+        if let Some(error) = &order.error {
+            challenge["error"] = json!(error);
         }
         challenge
     });
@@ -391,7 +409,6 @@ async fn challenge(
                 "DNS problem: NXDOMAIN looking up TXT for {}",
                 record_name_for(&order.domain)
             ),
-            status: Some(400),
             subproblems: Vec::new(),
         }),
         None => Err(AcmeProblemDetails {
@@ -400,7 +417,6 @@ async fn challenge(
                 "Invalid response from http://{}/.well-known/acme-challenge/{}: 404",
                 order.domain, order.token
             ),
-            status: Some(403),
             subproblems: Vec::new(),
         }),
     };
