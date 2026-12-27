@@ -414,6 +414,7 @@ impl fmt::Debug for OneUptimeEnterprise {
 impl OneUptimeEnterprise {
     /// Creates an `OneUptimeEnterprise` module trusting `key_ring` for offline
     /// Ed25519 license tokens (used by integration tests with ephemeral signing keys).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_license_key_ring(key_ring: TrustedLicenseKeyRing) -> Self {
         Self {
             custom_key_ring: Some(key_ring),
@@ -423,6 +424,7 @@ impl OneUptimeEnterprise {
 
     /// Creates an `OneUptimeEnterprise` module that reads Vercel's keys from `jwks_url` and calls
     /// its API at `api_url` (used by integration tests with stand-ins for both).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_vercel_at(jwks_url: &str, api_url: &str) -> Self {
         Self {
             vercel_at: Some((jwks_url.to_string(), api_url.to_string())),

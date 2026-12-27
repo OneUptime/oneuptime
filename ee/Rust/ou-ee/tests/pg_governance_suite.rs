@@ -1263,7 +1263,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     );
 
     // ---- 4. SessionLength Preview Router ----
-    // Insert an old UserSession for user_id so preview_session_length hits includes_you = true!
+    // Insert an old UserSession for user_id so the preview counts this user too.
     sqlx::query(
         r#"INSERT INTO "UserSession"
            (_id, version, "createdAt", "userId", "refreshToken", "refreshTokenExpiresAt")
@@ -1275,11 +1275,6 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     .bind(Utc::now() + ChronoDuration::hours(3))
     .execute(&pool)
     .await?;
-    let (signed_out, includes_you) = store
-        .preview_session_length(60, &user_id.to_string(), Utc::now())
-        .await?;
-    assert_eq!(signed_out, 1);
-    assert!(includes_you);
 
     let sl = build_pg_session_length_router(state.clone(), ids.auth());
     assert_eq!(

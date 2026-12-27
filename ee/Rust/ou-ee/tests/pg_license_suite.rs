@@ -392,7 +392,14 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
     )
     .execute(&pool)
     .await?;
-    assert!(store.mark_email_pending(lic_id).await?);
+    sqlx::query(
+        r#"UPDATE "EnterpriseLicense"
+           SET "isLicenseEmailPending" = true, "updatedAt" = NOW()
+           WHERE _id = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(lic_id)
+    .execute(&pool)
+    .await?;
     let url = "https://oneuptime.test";
     assert_eq!(
         store

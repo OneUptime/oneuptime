@@ -12,6 +12,10 @@ description = "OneUptime Enterprise Edition modules: offline Ed25519 licensing, 
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 aws-lc-rs.workspace = true
@@ -72,14 +76,17 @@ uuid.workspace = true
 [dev-dependencies]
 hmac.workspace = true
 http-body-util.workspace = true
+ou-auth = { workspace = true, features = ["testing"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-cache = { workspace = true, features = ["testing"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-domain-core = { workspace = true, features = ["testkit"] }
+ou-ee = { path = ".", features = ["testkit"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-model-hooks.workspace = true
 ou-notifications = { workspace = true, features = ["testkit"] }
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-security = { workspace = true, features = ["testkit"] }
 ou-telemetry = { workspace = true, features = ["testkit"] }
 ou-testkit.workspace = true

@@ -150,6 +150,7 @@ impl BackupScheduler {
     }
 
     /// The same scheduler, beating its heart every `interval` (tests).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_heartbeat_interval(mut self, interval: Duration) -> Self {
         self.heartbeat_interval = interval;
@@ -166,6 +167,7 @@ impl BackupScheduler {
     }
 
     /// Waits for the run this worker is running, if any (tests, shutdown).
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn wait_for_current_run(&self) {
         let done = self.current.lock().take().map(|run| run.done);
         if let Some(done) = done {

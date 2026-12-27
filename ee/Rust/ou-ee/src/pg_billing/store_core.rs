@@ -93,42 +93,6 @@ pub struct BillingInvoiceRecord {
     pub invoice_number: Option<String>,
 }
 
-/// Stored row from `"BillingPaymentMethod"`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BillingPaymentMethodRecord {
-    /// `_id`.
-    pub id: Uuid,
-    /// `"projectId"`.
-    pub project_id: Uuid,
-    /// `"paymentMethodType"`.
-    pub payment_method_type: String,
-    /// `"paymentProviderPaymentMethodId"`.
-    pub payment_method_id: String,
-    /// `"paymentProviderCustomerId"`.
-    pub customer_id: String,
-    /// `"last4Digits"`.
-    pub last4_digits: String,
-    /// `"isDefault"`.
-    pub is_default: bool,
-}
-
-/// Stored row from `"PromoCode"`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PromoCodeRecord {
-    /// `_id`.
-    pub id: Uuid,
-    /// `"promoCodeId"`.
-    pub promo_code_id: String,
-    /// `"planType"`.
-    pub plan_type: Option<String>,
-    /// `"isPromoCodeUsed"`.
-    pub is_used: bool,
-    /// `"projectId"`.
-    pub project_id: Option<Uuid>,
-}
-
 /// Which subscription column on `"Project"` a sync targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectSubscriptionKind {
@@ -356,8 +320,6 @@ type InvoiceRow = (
     Option<DateTime<Utc>>,
     Option<String>,
 );
-
-type PaymentMethodRow = (Uuid, Uuid, String, String, String, String, Option<bool>);
 
 #[derive(Debug, Clone)]
 pub(super) struct MatchedProjectSubscription {
@@ -597,37 +559,6 @@ impl PgBillingStore {
         Ok(true)
     }
 
-    /// Lists active `"BillingPaymentMethod"` rows for `project_id`.
-    pub async fn list_payment_methods(
-        &self,
-        project_id: Uuid,
-    ) -> Result<Vec<BillingPaymentMethodRecord>, sqlx::Error> {
-        let rows: Vec<PaymentMethodRow> = sqlx::query_as(
-            r#"SELECT _id, "projectId", "paymentMethodType", "paymentProviderPaymentMethodId",
-                      "paymentProviderCustomerId", "last4Digits", "isDefault"
-               FROM "BillingPaymentMethod"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC"#,
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(id, pid, method_type, pm_id, cust_id, last4, is_def)| {
-                BillingPaymentMethodRecord {
-                    id,
-                    project_id: pid,
-                    payment_method_type: method_type,
-                    payment_method_id: pm_id,
-                    customer_id: cust_id,
-                    last4_digits: last4,
-                    is_default: is_def.unwrap_or(false),
-                }
-            })
-            .collect())
-    }
-
     /// Upserts a `"BillingInvoice"` row.
     #[allow(clippy::too_many_arguments)]
     pub async fn upsert_invoice(
@@ -865,6 +796,7 @@ impl PgBillingStore {
     /// `mutex:BillingInoviceService.refreshSubscriptionStatus-{projectId}`, skips
     /// marketplace-billed projects, refreshes both subscription statuses, runs
     /// `ProjectsServedAgain`, and reactivates inactive subscriptions once all invoices are paid.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn refresh_subscription_status(
         &self,
         project_id: Uuid,
@@ -1190,32 +1122,6 @@ impl PgBillingStore {
                 },
             )
             .collect())
-    }
-
-    /// Looks up a `"PromoCode"` by its `"promoCodeId"`.
-    pub async fn find_promo_code(
-        &self,
-        promo_code_id: &str,
-    ) -> Result<Option<PromoCodeRecord>, sqlx::Error> {
-        type PromoCodeRow = (Uuid, String, Option<String>, bool, Option<Uuid>);
-        let row: Option<PromoCodeRow> = sqlx::query_as(
-            r#"SELECT _id, "promoCodeId", "planType", "isPromoCodeUsed", "projectId"
-               FROM "PromoCode"
-               WHERE "promoCodeId" = $1 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(promo_code_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(
-            |(id, code, plan_type, is_used, project_id)| PromoCodeRecord {
-                id,
-                promo_code_id: code,
-                plan_type,
-                is_used,
-                project_id,
-            },
-        ))
     }
 
     /// Atomically marks an unused `"PromoCode"` as redeemed by `project_id`.

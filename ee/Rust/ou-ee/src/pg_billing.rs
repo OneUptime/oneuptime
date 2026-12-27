@@ -164,21 +164,6 @@ pub fn is_subscription_status_active(status: &str) -> bool {
     ACTIVE_SUBSCRIPTION_STATUSES.contains(&status)
 }
 
-/// Parses a stored subscription status string into [`SubscriptionStatus`].
-pub fn parse_subscription_status(raw: &str) -> SubscriptionStatus {
-    match raw.trim() {
-        "active" => SubscriptionStatus::Active,
-        "trialing" => SubscriptionStatus::Trialing,
-        "past_due" => SubscriptionStatus::PastDue,
-        "canceled" => SubscriptionStatus::Canceled,
-        "unpaid" => SubscriptionStatus::Unpaid,
-        "incomplete" => SubscriptionStatus::Incomplete,
-        "incomplete_expired" => SubscriptionStatus::IncompleteExpired,
-        "paused" => SubscriptionStatus::Paused,
-        _ => SubscriptionStatus::Canceled,
-    }
-}
-
 /// Default number of projects reported concurrently during the metered usage pass
 /// (`BILLING_METERED_REPORT_CONCURRENCY`, Node's `ReportTelemetryMeteredPlan.ts`).
 pub const DEFAULT_BILLING_METERED_REPORT_CONCURRENCY: usize = 5;

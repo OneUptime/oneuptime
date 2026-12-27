@@ -545,23 +545,6 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     .execute(&pool)
     .await?;
 
-    // Repair missing Stripe customer (#14483 #1)
-    mock.on(
-        "POST /customers",
-        vec![reply(200, json!({ "id": "cus_repaired" }))],
-    );
-    mock.on(
-        "POST /subscriptions",
-        vec![
-            reply(200, json!({ "id": "sub_rep_flat", "status": "trialing" })),
-            reply(200, json!({ "id": "sub_rep_met", "status": "trialing" })),
-        ],
-    );
-    let repaired = store
-        .repair_projects_missing_stripe_customer(&billing_service, &plans, &billing_settings)
-        .await?;
-    assert_eq!(repaired, 1);
-
     // Seed active project with Scale plan, Owners team, monitors (1 Manual + 2 Website), telemetry usage
     let proj = Uuid::new_v4();
     sqlx::query(
@@ -743,58 +726,6 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
             .await?,
         "cpn_ent"
     );
-    // 4. extend_project_trial
-    sqlx::query(
-        r#"INSERT INTO "ProjectSCIM" (_id, version, "projectId", name, "bearerToken")
-           VALUES ($1, 1, $2, 'Corp SCIM', 'tok-hash')"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(proj)
-    .execute(&pool)
-    .await?;
-    mock.on(
-        "GET /subscriptions/sub_acme",
-        vec![reply(
-            200,
-            json!({
-                "id": "sub_acme",
-                "customer": "cus_acme",
-                "status": "active",
-                "items": { "data": [{ "id": "si_acme", "quantity": 3, "price": { "id": "plan_growth_m", "recurring": { "usage_type": "licensed" } } }] }
-            }),
-        )],
-    );
-    mock.on(
-        "POST /subscriptions/sub_acme",
-        vec![reply(
-            200,
-            json!({ "id": "sub_acme", "status": "trialing" }),
-        )],
-    );
-    mock.on(
-        "GET /subscriptions/sub_acme_met",
-        vec![reply(
-            200,
-            json!({
-                "id": "sub_acme_met",
-                "customer": "cus_acme",
-                "status": "active",
-                "items": { "data": [{ "id": "si_am", "price": { "id": "price_old", "recurring": { "usage_type": "metered" } } }] }
-            }),
-        )],
-    );
-    mock.on(
-        "POST /subscriptions/sub_acme_met",
-        vec![reply(
-            200,
-            json!({ "id": "sub_acme_met", "status": "trialing" }),
-        )],
-    );
-    let ext_end = now + ChronoDuration::days(21);
-    store
-        .extend_project_trial(proj, ext_end, stripe_prov.as_ref(), now)
-        .await?;
-
     // 5. Webhook invoice amount stored in cents + invoice_pdf preferred (#14484 #9)
     store
         .apply_webhook_event(
@@ -1530,48 +1461,6 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert_eq!(tok_err["error"], json!("invalid_client"));
 
-    // 11. repair_unverified_scim_users repairs legacy unverified SCIM account (#14489 #1)
-    let unv_uid = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "User" (_id, version, name, email, slug, "isEmailVerified")
-           VALUES ($1, 1, 'Legacy', 'legacy-unv@scim.test', 'legacy-unv', false)"#,
-    )
-    .bind(unv_uid)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "ProjectSCIMUser" (_id, version, "projectId", "projectScimId", "userId", "isActive", "userName")
-           VALUES ($1, 1, $2, $3, $4, true, 'legacy-unv@scim.test')"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(scim_id)
-    .bind(unv_uid)
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
-           VALUES ($1, 1, $2, $3, $4, true)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(manual_team)
-    .bind(unv_uid)
-    .execute(&pool)
-    .await?;
-    assert_eq!(store.repair_unverified_scim_users().await?, 1);
-    // From then on they can be paged in the project (#18856).
-    let has: (i64, i64) = sqlx::query_as(
-        r#"SELECT (SELECT COUNT(*) FROM "UserEmail" WHERE "userId" = $1 AND "projectId" = $2
-                     AND "isVerified" AND email = 'legacy-unv@scim.test'),
-                  (SELECT COUNT(*) FROM "UserNotificationRule"
-                   WHERE "userId" = $1 AND "projectId" = $2)"#,
-    )
-    .bind(unv_uid)
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(has, (1, 10));
     Ok(())
 }
 
@@ -2513,14 +2402,6 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         .execute(&pool)
         .await?;
 
-    // 3g. repair_projects_missing_stripe_customer: disabled billing, whitespace planId, unknown planId, create_customer err, subscribe_to_plan err
-    let disabled_svc = BillingService::new(BillingSettings::default(), None);
-    assert_eq!(
-        store
-            .repair_projects_missing_stripe_customer(&disabled_svc, &plans, &billing_settings)
-            .await?,
-        0
-    );
     let rep_p_unk = Uuid::new_v4();
     let rep_p_cerr = Uuid::new_v4();
     let rep_p_serr = Uuid::new_v4();
@@ -2552,29 +2433,6 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
             refusal(500, "api_error", None, "sub err"),
         ],
     );
-    let _ = store
-        .repair_projects_missing_stripe_customer(&billing_service, &plans, &billing_settings)
-        .await?;
-
-    // 3h. extend_project_trial of a project that is gone, and of one without a subscription.
-    assert!(store
-        .extend_project_trial(
-            Uuid::new_v4(),
-            now + ChronoDuration::days(10),
-            stripe_prov.as_ref(),
-            now
-        )
-        .await
-        .is_err());
-    assert!(store
-        .extend_project_trial(
-            rep_p_unk,
-            now + ChronoDuration::days(10),
-            stripe_prov.as_ref(),
-            now
-        )
-        .await
-        .is_err());
 
     // 3j. POST /reseller-plan/action/{reseller_id}: ALL auth, validation, error, enhance_tier, reduce_tier, refund, unknown action, closed pool branches!
     let ids = Identities::new();

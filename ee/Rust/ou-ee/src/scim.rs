@@ -46,9 +46,6 @@ pub const SCIM_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
 /// Maximum number of JSON values allowed in a SCIM request body (1,000,000, matching Node).
 pub const SCIM_MAX_JSON_VALUES: usize = 1_000_000;
 
-/// Number of random bytes in a generated SCIM client secret or bearer token (`SCIM_CLIENT_SECRET_BYTES`).
-pub const SCIM_CLIENT_SECRET_BYTES: usize = 32;
-
 /// Prefix of a SCIM bearer token kept only as its hash (`PresentedKey.STORED_HASH_PREFIX`).
 pub const STORED_BEARER_HASH_PREFIX: &str = "sha256$";
 
@@ -994,6 +991,7 @@ impl ScimConnectionConfig {
     /// Rejects raw presented stored hashes and verifies `presented` against the stored bearer value,
     /// supporting `sha256$<hex>` (Node `PresentedKey.toStoredHash` with current/previous encryption
     /// secret OR plain SHA-256), bare 64-hex SHA-256, and legacy unhashed plaintext tokens.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn verify_bearer_token_with_secrets(
         &self,
         presented: &str,
@@ -1005,6 +1003,7 @@ impl ScimConnectionConfig {
     }
 
     /// Rejects raw presented stored hashes and verifies `presented` against stored bearer hash.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn verify_bearer_token(&self, presented: &str) -> bool {
         self.verify_bearer_token_with_secrets(presented, None, None)
     }

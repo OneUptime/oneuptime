@@ -43,6 +43,7 @@ impl BillingPaymentMethodHooks {
     }
 
     /// Clears the per-customer 10-minute subscription pin throttle (for tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn reset_subscription_sync_throttle(&self) {
         self.last_subscription_sync_at.lock().clear();
     }

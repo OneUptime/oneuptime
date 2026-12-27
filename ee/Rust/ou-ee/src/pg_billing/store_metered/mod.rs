@@ -1,18 +1,15 @@
 //! Metered usage reporting, spend alerts, seat/trial sweeps, and webhook persistence.
 
 use super::routes::{format_claim_release_outcome, log_billing_error};
-use super::store_core::{billing_err_str, pg_billing_err, ProjectBillingRow};
+use super::store_core::{billing_err_str, ProjectBillingRow};
 use super::*;
 use crate::billing::{
-    BillingError, BillingProvider, BillingService, BillingSettings, ExtendTrialRequest,
-    LiveUsageAuthorization, MeteredPlanPrice, MeteredUsageWriteOptions, NewCustomer, ProductType,
-    StripeWebhookEvent, SubscribeToPlan, SubscriptionPlans,
+    BillingError, BillingProvider, BillingService, BillingSettings, LiveUsageAuthorization,
+    MeteredPlanPrice, MeteredUsageWriteOptions, ProductType, StripeWebhookEvent, SubscriptionPlans,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_billing::{
-    BeforeUsageWrite, MeteredPlanReportOptions, ServerMeteredPlan, Trial, UsageWriteFuture,
-};
+use ou_billing::{BeforeUsageWrite, MeteredPlanReportOptions, ServerMeteredPlan, UsageWriteFuture};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, CacheError};
 use ou_runtime::app_metrics::access::{
@@ -134,40 +131,6 @@ impl PgBillingStore {
         Ok(res.rows_affected())
     }
 
-    /// Reconciles subscription statuses from `provider` (if provided) plus expired trials.
-    pub async fn check_subscription_statuses(
-        &self,
-        provider: Option<&dyn BillingProvider>,
-        now: DateTime<Utc>,
-    ) -> Result<u64, String> {
-        let mut updated = self
-            .check_trial_expiry(now)
-            .await
-            .map_err(billing_err_str)?;
-        let Some(provider) = provider else {
-            return Ok(updated);
-        };
-        let mut starting_after: Option<String> = None;
-        loop {
-            let page = provider
-                .list_subscription_statuses(starting_after.as_deref(), 100)
-                .await
-                .map_err(billing_err_str)?;
-            for entry in &page.subscriptions {
-                updated += self
-                    .update_subscription_status_by_id(&entry.id, entry.status.as_str(), now)
-                    .await
-                    .map_err(billing_err_str)?;
-            }
-            let last_id = page.subscriptions.last().map(|s| s.id.clone());
-            if !page.has_more || last_id.is_none() {
-                break;
-            }
-            starting_after = last_id;
-        }
-        Ok(updated)
-    }
-
     /// `PaymentProvider:CheckSubscriptionStatus` (Node's `SubscriptionStatusReconciliation`): a
     /// daily pass over every subscription of the payment provider, which the hourly runs carry on
     /// until it is done. The webhook brings the changes as they happen, and the pass writes what
@@ -269,12 +232,6 @@ impl PgBillingStore {
                 )
                 .await;
         }
-    }
-
-    /// Fills NULL `"Project"."planName"` rows from `"paymentProviderPlanId"` (or `"Free"`).
-    pub async fn populate_missing_plan_names(&self) -> Result<u64, sqlx::Error> {
-        self.populate_missing_plan_names_with_plans(&SubscriptionPlans::default())
-            .await
     }
 
     /// Fills NULL `"Project"."planName"` rows using [`SubscriptionPlans`] (mapping Stripe
@@ -420,23 +377,6 @@ impl PgBillingStore {
             }
         }
         Ok(synced)
-    }
-
-    /// Increments `"unpaidSubscriptionNotificationCount"` on past-due projects (`#14484` #6).
-    pub async fn process_overdue_subscriptions(&self) -> Result<u64, sqlx::Error> {
-        let res = sqlx::query(
-            r#"UPDATE "Project"
-               SET "unpaidSubscriptionNotificationCount" = COALESCE("unpaidSubscriptionNotificationCount", 0) + 1,
-                   "updatedAt" = NOW()
-               WHERE "deletedAt" IS NULL
-                 AND (
-                     "paymentProviderSubscriptionStatus" = 'past_due'
-                     OR "paymentProviderMeteredSubscriptionStatus" = 'past_due'
-                 )"#,
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(res.rows_affected())
     }
 
     /// Queries accepted project owners `(user_id, email)` via `"TeamMember"` + `"TeamPermission"`.
@@ -893,167 +833,4 @@ pub(super) fn build_initial_metered_plans(
             }) as Arc<dyn ServerMeteredPlan>
         })
         .collect()
-}
-
-impl PgBillingStore {
-    /// One-off repair pass for OneUptime Cloud projects created without a Stripe customer
-    /// (`#14483` Finding 1): creates customer + flat-fee & metered subscriptions and writes
-    /// only billing columns on `"Project"`.
-    pub async fn repair_projects_missing_stripe_customer(
-        &self,
-        billing_service: &BillingService,
-        plans: &SubscriptionPlans,
-        billing_settings: &BillingSettings,
-    ) -> Result<u64, String> {
-        let Some(provider) = billing_service.provider_if_enabled() else {
-            return Ok(0);
-        };
-        type MissingCustomerRow = (Uuid, String, Option<String>, Option<String>, Option<String>);
-        let rows: Vec<MissingCustomerRow> = sqlx::query_as(
-            r#"SELECT _id, name, "paymentProviderPlanId", "createdOwnerEmail", "paymentProviderPromoCode"
-               FROM "Project"
-               WHERE "deletedAt" IS NULL
-                 AND "billingMarketplace" IS NULL
-                 AND "paymentProviderPlanId" IS NOT NULL
-                 AND ("paymentProviderCustomerId" IS NULL OR TRIM("paymentProviderCustomerId") = '')
-               ORDER BY "createdAt" ASC"#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(billing_err_str)?;
-
-        let metered_plans = build_initial_metered_plans(billing_settings);
-        let mut repaired = 0u64;
-        for (pid, name, plan_id_opt, owner_email_opt, promo_opt) in rows {
-            let Some(plan_id) = plan_id_opt
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let Some(plan) = plans.by_id(plan_id) else {
-                continue;
-            };
-            let pid_str = pid.to_string();
-            let customer_id = match provider
-                .create_customer(NewCustomer {
-                    name: &name,
-                    id: &pid_str,
-                    email: owner_email_opt.as_deref().unwrap_or_default(),
-                })
-                .await
-            {
-                Ok(cid) => cid,
-                Err(err) => {
-                    tracing::error!(project_id = %pid, %err, "repair_projects_missing_stripe_customer: create_customer failed");
-                    one_failed("projects", &err);
-                    continue;
-                }
-            };
-            let _ = sqlx::query(
-                r#"UPDATE "Project"
-                   SET "paymentProviderCustomerId" = $2, "planName" = $3, "updatedAt" = NOW()
-                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(pid)
-            .bind(&customer_id)
-            .bind(plan.name())
-            .execute(&self.pool)
-            .await;
-
-            match provider
-                .subscribe_to_plan(SubscribeToPlan {
-                    project_id: &pid_str,
-                    customer_id: &customer_id,
-                    server_metered_plans: &metered_plans,
-                    plan,
-                    quantity: 1,
-                    is_yearly: plans.is_yearly_plan(plan_id),
-                    trial: Trial::PlansTrial,
-                    default_payment_method_id: None,
-                    promo_code: promo_opt.as_deref(),
-                })
-                .await
-            {
-                Ok(sub) => {
-                    sqlx::query(
-                        r#"UPDATE "Project"
-                           SET "paymentProviderSubscriptionId" = $2,
-                               "paymentProviderMeteredSubscriptionId" = $3,
-                               "paymentProviderSubscriptionSeats" = 1,
-                               "trialEndsAt" = $4,
-                               "updatedAt" = NOW()
-                           WHERE _id = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(pid)
-                    .bind(&sub.subscription_id)
-                    .bind(&sub.metered_subscription_id)
-                    .bind(sub.trial_ends_at)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(billing_err_str)?;
-                    repaired += 1;
-                }
-                Err(err) => {
-                    tracing::error!(project_id = %pid, %err, "repair_projects_missing_stripe_customer: subscribe_to_plan failed");
-                    one_failed("projects", &err);
-                }
-            }
-        }
-        Ok(repaired)
-    }
-
-    /// Extends a project's trial via Node's 3-step `extend_trial_to_date` and updates ONLY
-    /// the trial/status columns on `"Project"` (`#14484` Findings 5 & 7).
-    pub async fn extend_project_trial(
-        &self,
-        project_id: Uuid,
-        trial_ends_at: DateTime<Utc>,
-        provider: &dyn BillingProvider,
-        now: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>, BillingError> {
-        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-            r#"SELECT "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId"
-               FROM "Project"
-               WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(pg_billing_err)?;
-        let Some((sub_id_opt, metered_sub_id_opt)) = row else {
-            return Err(BillingError::BadData("Project not found".to_string()));
-        };
-        let sub_id = sub_id_opt
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| BillingError::BadData("Subscription not found.".to_string()))?;
-
-        provider
-            .extend_trial_to_date(ExtendTrialRequest {
-                subscription_id: &sub_id,
-                metered_subscription_id: metered_sub_id_opt.as_deref().filter(|s| !s.is_empty()),
-                trial_ends_at,
-                now,
-            })
-            .await?;
-
-        sqlx::query(
-            r#"UPDATE "Project"
-               SET "trialEndsAt" = $2,
-                   "paymentProviderSubscriptionStatus" = 'trialing',
-                   "paymentProviderMeteredSubscriptionStatus" = CASE
-                       WHEN "paymentProviderMeteredSubscriptionId" IS NOT NULL THEN 'trialing'
-                       ELSE "paymentProviderMeteredSubscriptionStatus"
-                   END,
-                   "updatedAt" = NOW()
-               WHERE _id = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(trial_ends_at)
-        .execute(&self.pool)
-        .await
-        .map_err(pg_billing_err)?;
-        Ok(trial_ends_at)
-    }
 }

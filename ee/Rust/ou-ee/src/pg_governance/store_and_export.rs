@@ -21,7 +21,7 @@ use crate::session_length_change::{past_length_conditions, LIVE_SESSIONS_SQL};
 use crate::team_compliance::{evaluate_team_compliance_pg, TeamComplianceStatusJson};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures::StreamExt;
-use ou_auth::session_length::{SessionLengthRule, SessionLengths};
+use ou_auth::session_length::SessionLengths;
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_cache::{ServerCache, ValkeyCacheBackend};
 use ou_config::EnvSource;
@@ -703,27 +703,6 @@ impl PgGovernanceStore {
             .fetch_one(&self.pool)
             .await?;
         Ok((usize::try_from(row.0.max(0)).unwrap_or(0), row.1))
-    }
-
-    /// Previews how many distinct users would be signed out by `session_length_in_minutes`
-    /// against live `"UserSession"` rows.
-    pub async fn preview_session_length(
-        &self,
-        session_length_in_minutes: u64,
-        caller_user_id: &str,
-        _now: DateTime<Utc>,
-    ) -> Result<(usize, bool), sqlx::Error> {
-        let rule = SessionLengthRule {
-            length_in_minutes: i64::try_from(session_length_in_minutes).ok(),
-            idle_timeout_in_minutes: None,
-        };
-        let lengths = SessionLengths {
-            standard: rule,
-            sso: rule,
-        };
-        let user_uuid = Uuid::parse_str(caller_user_id).ok();
-        self.preview_session_length_with_lengths(&lengths, None, user_uuid)
-            .await
     }
 
     /// One run of `AuditLogExport:ExportAuditLogs` (Node's `AuditLogExporter.exportAll`): every

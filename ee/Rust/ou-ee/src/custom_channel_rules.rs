@@ -27,10 +27,6 @@ use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
 
-/// The job's name, as Node's `ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB_NAME` has it.
-pub const ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB: &str =
-    "OnCallDutyPolicy:AddCustomChannelToEveryonesRules";
-
 /// Members read at a time (Node's `PAGE_SIZE`, `LIMIT_PER_PROJECT`).
 pub const MEMBERS_PER_PAGE: i64 = 10_000;
 

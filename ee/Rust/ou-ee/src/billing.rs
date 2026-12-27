@@ -158,6 +158,7 @@ fn stripe_v1_signature(raw_body: &[u8], webhook_secret: &str, timestamp: i64) ->
 }
 
 /// Computes a valid Stripe `stripe-signature` header value (useful for webhook testing).
+#[cfg(any(test, feature = "testkit"))]
 pub fn sign_stripe_webhook_payload(
     raw_body: &[u8],
     webhook_secret: &str,
@@ -223,6 +224,7 @@ impl StripeBillingProvider {
     }
 
     /// Overrides backoff unit duration (in ms) for deterministic fast tests without altering retry counts.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_retry_scale_ms(mut self, scale_ms: u64) -> Self {
         self.retry_scale_ms = scale_ms;
         self

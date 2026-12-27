@@ -1,6 +1,8 @@
 //! Self-hosted Kubernetes Marketplace usage reporting transport (`HttpSelfHostedUsageTransport`).
 
 use super::*;
+#[cfg(any(test, feature = "testkit"))]
+use crate::marketplace_api::GoogleCloudEndpoints;
 use crate::marketplace_api::{
     GOOGLE_CLOUD_RETRYABLE_CHECK_CODES, GOOGLE_CLOUD_RETRYABLE_STATUS_CODES,
 };
@@ -80,8 +82,11 @@ const AZURE_IMDS_ORIGIN: &str = "http://169.254.169.254";
 const AZURE_IMDS_TOKEN_PATH: &str = "/metadata/identity/oauth2/token";
 const AZURE_METERING_ORIGIN: &str = "https://marketplaceapi.microsoft.com";
 const AZURE_BATCH_USAGE_EVENT_PATH: &str = "/api/batchUsageEvent?api-version=2018-08-31";
+#[cfg(any(test, feature = "testkit"))]
 const GOOGLE_TOKEN_ORIGIN: &str = "https://oauth2.googleapis.com";
+#[cfg(any(test, feature = "testkit"))]
 const GOOGLE_SERVICE_CONTROL_ORIGIN: &str = "https://servicecontrol.googleapis.com";
+#[cfg(any(test, feature = "testkit"))]
 const GOOGLE_PROCUREMENT_ORIGIN: &str = "https://cloudcommerceprocurement.googleapis.com";
 
 /// Temporary AWS credentials for the pod's IAM role, as STS gave them.
@@ -172,6 +177,7 @@ impl HttpSelfHostedUsageTransport {
     /// Sends usage to `origin` in place of the marketplace's own (tests):
     /// `{origin}/` for AWS, `{origin}/api/batchUsageEvent` for Microsoft,
     /// `{origin}/v1/services/...` for Google.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_api_origin(mut self, origin: impl Into<String>) -> Self {
         self.api_origin = Some(origin.into().trim_end_matches('/').to_string());
         self.refresh_google_endpoints();
@@ -181,12 +187,14 @@ impl HttpSelfHostedUsageTransport {
     /// Asks `origin` for credentials in place of the real service (tests): STS at
     /// `{origin}/`, the instance metadata service at
     /// `{origin}/metadata/identity/oauth2/token`, Google's at `{origin}/token`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_token_origin(mut self, origin: impl Into<String>) -> Self {
         self.token_origin = Some(origin.into().trim_end_matches('/').to_string());
         self.refresh_google_endpoints();
         self
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     fn refresh_google_endpoints(&mut self) {
         let origin =
             |set: &Option<String>, real: &str| set.clone().unwrap_or_else(|| real.to_string());

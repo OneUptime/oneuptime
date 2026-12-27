@@ -67,12 +67,11 @@ use ou_domain_core::hooks::{ProjectBillingConfig, ProjectHooks};
 use ou_ee::billing::{
     amount_in_major_units, billing_settings_from_env, build_pg_billing_router,
     derive_marketing_event, is_subscription_status_active, parse_email_list,
-    parse_subscription_status, sign_stripe_webhook_payload, status_to_store,
-    subscription_plans_from_env, BillingMailer, BillingMarketingEvent, EnterpriseBillingProvider,
-    LoggingMarketingEventSink, MarketingEventSink, NotificationBillingMailer, PaygVerdict,
-    PgBillingApiState, PgBillingStore, PgMeteredPaymentCheck, PgPayAsYouGoService,
-    StripeBillingProvider, StripeWebhookEvent, METERED_REPORT_PASS_KEY,
-    SUBSCRIPTION_STATUS_PASS_KEY, SUBSCRIPTION_STATUS_RUN_BUDGET,
+    sign_stripe_webhook_payload, status_to_store, subscription_plans_from_env, BillingMailer,
+    BillingMarketingEvent, EnterpriseBillingProvider, LoggingMarketingEventSink,
+    MarketingEventSink, NotificationBillingMailer, PaygVerdict, PgBillingApiState, PgBillingStore,
+    PgMeteredPaymentCheck, PgPayAsYouGoService, StripeBillingProvider, StripeWebhookEvent,
+    METERED_REPORT_PASS_KEY, SUBSCRIPTION_STATUS_PASS_KEY, SUBSCRIPTION_STATUS_RUN_BUDGET,
 };
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell, BillingInvoiceHooks,
@@ -365,19 +364,6 @@ async fn stripe_provider_payment_intent_and_pay_failover() -> TestResult {
     }
     for status in ["unpaid", "canceled", "incomplete", "paused"] {
         assert!(!is_subscription_status_active(status), "{status}");
-    }
-    for (raw, expected) in [
-        ("active", SubscriptionStatus::Active),
-        ("trialing", SubscriptionStatus::Trialing),
-        ("past_due", SubscriptionStatus::PastDue),
-        ("canceled", SubscriptionStatus::Canceled),
-        ("unpaid", SubscriptionStatus::Unpaid),
-        ("incomplete", SubscriptionStatus::Incomplete),
-        ("incomplete_expired", SubscriptionStatus::IncompleteExpired),
-        ("paused", SubscriptionStatus::Paused),
-        ("weird", SubscriptionStatus::Canceled),
-    ] {
-        assert_eq!(parse_subscription_status(raw), expected);
     }
     for (raw, expected) in [
         ("payment-method", Some(PaygVerdict::PaymentMethod)),

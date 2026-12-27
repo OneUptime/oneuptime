@@ -16,8 +16,7 @@ use ou_ee::license_hooks::{
     format_audited_value, generate_enterprise_license_key, mask_license_key,
     normalize_other_contact_emails, parse_license_contacts, register_model_hooks,
     EnterpriseLicenseHooks, MarketingEventSink, PgMarketingEventSink,
-    ENTERPRISE_LICENSE_AUDITED_COLUMNS, ENTERPRISE_LICENSE_KEY_RANDOM_BYTES,
-    ENTERPRISE_LICENSE_TABLE, OTHER_CONTACTS_REFUSED,
+    ENTERPRISE_LICENSE_AUDITED_COLUMNS, ENTERPRISE_LICENSE_TABLE, OTHER_CONTACTS_REFUSED,
 };
 use ou_ee::server::OneUptimeEnterprise;
 use parking_lot::Mutex;
@@ -58,7 +57,6 @@ fn keys_are_masked_and_made_as_nodes_are() {
 
     // 32 random bytes, as 64 lower-case hex characters, never the same twice.
     let key = generate_enterprise_license_key();
-    assert_eq!(key.len(), 2 * ENTERPRISE_LICENSE_KEY_RANDOM_BYTES);
     assert_eq!(key.len(), 64);
     assert!(key
         .bytes()

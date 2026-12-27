@@ -193,6 +193,7 @@ pub struct BillingHookRuntimeCell {
 
 impl BillingHookRuntimeCell {
     /// Creates a cell initialized with `runtime` and Node's Free plan limits.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(runtime: BillingHookRuntime) -> Self {
         Self {
             inner: RwLock::new(runtime),
