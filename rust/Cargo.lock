@@ -3796,6 +3796,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "md-5 0.10.6",
+ "ou-agent",
  "ou-command-redaction",
  "ou-config",
  "ou-database-agent",

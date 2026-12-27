@@ -1040,11 +1040,6 @@ pub struct MountEntry {
     pub fstype: String,
 }
 
-/// Parses `/proc/mounts`, filtering out always-full and pseudo/network filesystems and deduplicating mountpoints.
-pub fn parse_proc_mounts(content: &str) -> Vec<MountEntry> {
-    parse_proc_mounts_with_filesystems(content, None)
-}
-
 /// Parses `/proc/mounts` using `/proc/filesystems` physical-filesystem allowlist when provided.
 pub fn parse_proc_mounts_with_filesystems(
     content: &str,

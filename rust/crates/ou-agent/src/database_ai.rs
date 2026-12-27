@@ -403,6 +403,7 @@ impl DatabaseExecutor {
     }
 
     /// The wait before a write looks at its target again, and how long it is.
+    #[cfg(test)]
     pub fn with_settle(mut self, sleep: DiagnosticSleep, settle_ms: u64) -> Self {
         self.sleep = sleep;
         self.settle_ms = settle_ms;
@@ -410,15 +411,9 @@ impl DatabaseExecutor {
     }
 
     /// The connect timeout of a command.
+    #[cfg(test)]
     pub fn with_connect_timeout_ms(mut self, ms: u64) -> Self {
         self.connect_timeout_ms = ms;
-        self
-    }
-
-    /// The posture probe's connect timeout and whole budget.
-    pub fn with_posture_timeouts_ms(mut self, connect_ms: u64, total_ms: u64) -> Self {
-        self.posture_connect_timeout_ms = connect_ms;
-        self.posture_timeout_ms = total_ms;
         self
     }
 

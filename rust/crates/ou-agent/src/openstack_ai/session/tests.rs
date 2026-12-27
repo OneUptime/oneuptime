@@ -221,7 +221,7 @@ async fn a_change_that_needs_a_version_of_its_own_keeps_it() -> TestResult {
     let change = "openstack compute service set --enable compute-01 nova-compute";
     let result = cloud.run(&env, change).await?;
     assert!(result.success, "{result:?}");
-    let version = super::super::OPENSTACK_SERVICE_ACTION_MICROVERSION;
+    let version = "2.52";
     let expected = [
         Some(format!("compute {version}")),
         Some(version.to_string()),

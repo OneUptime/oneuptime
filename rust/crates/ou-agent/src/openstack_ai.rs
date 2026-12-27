@@ -52,14 +52,8 @@ use std::time::Duration;
 pub const OPENSTACK_PROGRAM: &str = "openstack";
 /// Maximum `--limit` allowed on list commands.
 pub const OPENSTACK_MAX_LIST_LIMIT: usize = 200;
-/// Default `--limit` on paged list commands.
-pub const OPENSTACK_DEFAULT_LIST_LIMIT: usize = 100;
-/// Maximum instances allowed in one `server evacuate` command.
-pub const OPENSTACK_MAX_INSTANCES_PER_EVACUATION: usize = 50;
 /// Compute service binary that may be enabled/disabled by AI remediation.
 pub const OPENSTACK_CHANGEABLE_COMPUTE_SERVICE: &str = "nova-compute";
-/// Microversion for Nova `/os-services/*` enable/disable actions.
-pub const OPENSTACK_SERVICE_ACTION_MICROVERSION: &str = "2.52";
 /// Target Nova compute microversion.
 pub const WANTED_COMPUTE_MICROVERSION: &str = "2.90";
 /// Cinder volume microversion.

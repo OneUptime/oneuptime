@@ -219,15 +219,17 @@ pub struct ResourceAiCollector {
 }
 
 impl ResourceAiCollector {
-    pub fn new() -> Self {
+    /// One that goes by `config`.
+    #[cfg(test)]
+    pub(super) fn with_config(config: ResourceAiConfig) -> Self {
         Self {
-            override_config: None,
+            override_config: Some(config),
         }
     }
 
-    pub fn with_config(config: ResourceAiConfig) -> Self {
+    pub fn new() -> Self {
         Self {
-            override_config: Some(config),
+            override_config: None,
         }
     }
 }
@@ -258,15 +260,17 @@ pub struct HostAiCollector {
 }
 
 impl HostAiCollector {
-    pub fn new() -> Self {
+    /// One that goes by `config`.
+    #[cfg(test)]
+    pub(super) fn with_config(config: ResourceAiConfig) -> Self {
         Self {
-            override_config: None,
+            override_config: Some(config),
         }
     }
 
-    pub fn with_config(config: ResourceAiConfig) -> Self {
+    pub fn new() -> Self {
         Self {
-            override_config: Some(config),
+            override_config: None,
         }
     }
 }
@@ -288,35 +292,4 @@ impl Collector for HostAiCollector {
             .unwrap_or_else(|| ResourceAiConfig::from_env(&ctx.env, Some(AiResourceType::Host)));
         run_resource_ai_loop("host-ai", cfg, ctx, shutdown).await
     }
-}
-
-/// Helper to summarize active resource AI posture for diagnostics/tests.
-pub fn build_posture_summary(
-    config: &ResourceAiConfig,
-    executor_protected: &[String],
-) -> HashMap<String, Value> {
-    let mut map = HashMap::new();
-    map.insert(
-        "resourceType".to_string(),
-        Value::String(
-            config
-                .resource_type
-                .map(|rt| rt.info().wire_name.to_string())
-                .unwrap_or_default(),
-        ),
-    );
-    map.insert(
-        "resourceIdentifier".to_string(),
-        Value::String(config.resource_identifier.clone()),
-    );
-    map.insert("allowWrites".to_string(), Value::Bool(config.allow_writes));
-    map.insert(
-        "protectedTargets".to_string(),
-        json!(merge_targets(&[
-            &config.protected_targets,
-            executor_protected
-        ])),
-    );
-    map.insert("writeTargets".to_string(), json!(config.write_targets));
-    map
 }

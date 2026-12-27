@@ -22,8 +22,7 @@ use super::super::http::{
 };
 use super::super::posture::{probe_posture, probe_posture_with};
 use super::super::run::{
-    bounds_of, send_within, tokio_sleep, CloudApiError, CloudCommandRun, CloudError, CloudRuntime,
-    CloudSend,
+    bounds_of, tokio_sleep, CloudApiError, CloudCommandRun, CloudError, CloudRuntime, CloudSend,
 };
 use super::super::settings::parse_cloud_agent_settings;
 use super::super::xml::parse_xml;
@@ -3019,25 +3018,11 @@ async fn cloud_ai_prepare_refusals_describe_failure_and_run_helpers() -> TestRes
             .contains("other-proj")
     );
 
-    // 3. `run.rs` budget exhaustion (`send`, `pause`, `tokio_sleep`, `send_within`), `change_failed`,
+    // 3. `run.rs` budget exhaustion (`send`, `pause`, `tokio_sleep`), `change_failed`,
     // `check_required_tag`, `check_count`, `bounds_of`
     tokio_sleep()(Duration::from_millis(1)).await;
     let (rt, _) = runtime_fn(|_| Ok(ok("ok")));
     let _ = format!("{rt:?}");
-    let sent = send_within(
-        &rt.transport,
-        CloudSend {
-            method: CloudHttpMethod::Get,
-            url: "https://example.invalid/ping".to_string(),
-            headers: vec![],
-            body: None,
-        },
-        Duration::from_secs(1),
-    )
-    .await
-    .map_err(|e| e.message)?;
-    assert_eq!(sent.status, 200);
-
     let mut zero_run =
         CloudCommandRun::new(rt.clone(), aws_cmd.clone(), default_aws.clone(), 100, false);
     zero_run.deadline_ms = zero_run.runtime.now_ms() - 1;

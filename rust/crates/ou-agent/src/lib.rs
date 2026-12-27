@@ -306,13 +306,24 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::SUPPORTED_COLLECTORS;
 
     #[test]
     fn default_registry_contains_all_ten_collectors() -> Result<(), Box<dyn std::error::Error>> {
         let reg = build_default_registry();
-        for &name in SUPPORTED_COLLECTORS {
+        for name in [
+            "host",
+            "docker",
+            "podman",
+            "docker-swarm",
+            "proxmox",
+            "host-ai",
+            "k8s-logs",
+            "k8s-cost",
+            "k8s-ai",
+            "resource-ai",
+        ] {
             let kind: CollectorKind = name.parse()?;
+            assert_eq!(kind.as_str(), name);
             let collector = reg.get(kind).ok_or("missing collector")?;
             assert_eq!(collector.name(), name);
         }

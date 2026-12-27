@@ -18,12 +18,44 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use flate2::read::GzDecoder;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::fs;
 use std::future::IntoFuture;
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
+
+/// Helper to summarize active resource AI posture for diagnostics/tests.
+fn build_posture_summary(
+    config: &ResourceAiConfig,
+    executor_protected: &[String],
+) -> HashMap<String, Value> {
+    let mut map = HashMap::new();
+    map.insert(
+        "resourceType".to_string(),
+        Value::String(
+            config
+                .resource_type
+                .map(|rt| rt.info().wire_name.to_string())
+                .unwrap_or_default(),
+        ),
+    );
+    map.insert(
+        "resourceIdentifier".to_string(),
+        Value::String(config.resource_identifier.clone()),
+    );
+    map.insert("allowWrites".to_string(), Value::Bool(config.allow_writes));
+    map.insert(
+        "protectedTargets".to_string(),
+        json!(merge_targets(&[
+            &config.protected_targets,
+            executor_protected
+        ])),
+    );
+    map.insert("writeTargets".to_string(), json!(config.write_targets));
+    map
+}
 
 /// Serves `app` on an ephemeral local port and returns its base URL.
 async fn serve(app: Router) -> std::io::Result<String> {

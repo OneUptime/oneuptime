@@ -218,6 +218,7 @@ impl PostureProber {
     }
 
     /// The same, with another bound on one look (tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self

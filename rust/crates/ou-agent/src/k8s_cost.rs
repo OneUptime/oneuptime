@@ -884,11 +884,6 @@ impl CostEngineClient {
         }
     }
 
-    /// Returns the detected or configured allocation path.
-    pub fn detected_path(&self) -> Option<&str> {
-        self.detected_path.as_deref()
-    }
-
     /// Fetches container-granularity allocations for one closed window, probing
     /// `/model/allocation`, `/allocation/compute`, `/allocation` until one answers.
     pub async fn fetch_allocations(
@@ -1045,12 +1040,6 @@ impl CostShipper {
             http,
             base_retry_delay: Duration::from_millis(500),
         }
-    }
-
-    /// Overrides the base retry delay (for fast tests).
-    pub fn with_base_retry_delay(mut self, delay: Duration) -> Self {
-        self.base_retry_delay = delay;
-        self
     }
 
     /// Builds a deterministic shipment, chunks it into `<= 5000`-row batches,

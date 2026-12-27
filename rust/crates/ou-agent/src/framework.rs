@@ -65,11 +65,6 @@ pub enum AgentError {
 /// Convenience result alias for agent operations.
 pub type AgentResult<T> = Result<T, AgentError>;
 
-/// Returns `true` when `address` uses `http` or `https` and has a non-empty host.
-pub fn is_server_address(address: &Url) -> bool {
-    server_host(address).is_some()
-}
-
 /// The non-empty host of an `http`/`https` URL.
 fn server_host(address: &Url) -> Option<&str> {
     let scheme = address.scheme();
@@ -487,6 +482,7 @@ impl CollectorRegistry {
     }
 
     /// Lists all registered collector kinds.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn registered_kinds(&self) -> Vec<CollectorKind> {
         self.collectors.keys().copied().collect()
     }
@@ -590,6 +586,11 @@ mod tests {
     use std::future::IntoFuture;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_rustls::TlsAcceptor;
+
+    /// Returns `true` when `address` uses `http` or `https` and has a non-empty host.
+    fn is_server_address(address: &Url) -> bool {
+        server_host(address).is_some()
+    }
 
     #[derive(Clone, Copy)]
     enum Mode {

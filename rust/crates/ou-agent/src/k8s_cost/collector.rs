@@ -140,6 +140,7 @@ impl K8sCostCollector {
     }
 
     /// Overrides the polling interval (for tests).
+    #[cfg(test)]
     pub fn with_interval(mut self, interval: Duration) -> Self {
         self.poll_interval_override = Some(interval);
         self

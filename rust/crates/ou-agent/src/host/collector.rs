@@ -275,8 +275,9 @@ impl HostCollector {
         }
     }
 
-    /// Creates a `HostCollector` with custom intervals (for tests).
-    pub fn with_intervals(
+    /// One that reports as often as a test asks.
+    #[cfg(test)]
+    pub(super) fn with_intervals(
         report_interval: Duration,
         watched_refresh_interval: Duration,
         startup_jitter_max: Duration,

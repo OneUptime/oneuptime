@@ -97,6 +97,7 @@ impl HostProcess {
     }
 
     /// A host read from other places, by root (tests).
+    #[cfg(test)]
     pub fn with_paths(
         proc_root: impl Into<PathBuf>,
         docker_marker: impl Into<PathBuf>,

@@ -16,7 +16,7 @@ use clap::{Args, Parser, Subcommand};
 use ou_agent::build_default_registry;
 use ou_agent::config::{
     parse_collector_list, resolve_log_path, resolved_agent_version, AgentRuntimeConfig,
-    CollectorKind, ConfigError, HostConfigFile, SUPPORTED_COLLECTORS,
+    CollectorKind, ConfigError, HostConfigFile,
 };
 use ou_agent::framework::{build_shared_http_client, CollectorContext, CollectorRegistry};
 use ou_agent::health::{start_health_server, HealthState};
@@ -49,9 +49,6 @@ use tokio::sync::watch;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
-
-/// Re-exported supported collector names for callers and contract checks.
-pub const AGENT_SUPPORTED_COLLECTORS: &[&str] = SUPPORTED_COLLECTORS;
 
 /// Default systemd unit name matching legacy `InfrastructureAgent`.
 pub const INFRA_SERVICE_NAME: &str = "oneuptime-infrastructure-agent";
@@ -380,17 +377,6 @@ pub(crate) async fn follow_log_file(
         }
     }
     Ok(String::new())
-}
-
-/// Validates and prints the JSON configuration summary (kept compatible with
-/// the Phase 1 CLI contract and `--check-config`).
-pub fn run_agent_cli<I, T>(args: I, env: &EnvSource) -> Result<String, String>
-where
-    I: IntoIterator<Item = T>,
-    T: Into<OsString> + Clone,
-{
-    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-    config_summary(&args, env)
 }
 
 pub(crate) fn config_summary(args: &[OsString], env: &EnvSource) -> Result<String, String> {

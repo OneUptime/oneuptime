@@ -639,6 +639,7 @@ impl ProxmoxCollector {
     }
 
     /// Overrides the scrape interval (for tests).
+    #[cfg(test)]
     pub fn with_interval(mut self, interval: Duration) -> Self {
         self.interval = interval;
         self

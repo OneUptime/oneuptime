@@ -273,31 +273,6 @@ impl SystemdController {
         }
     }
 
-    /// Creates a controller with custom binary paths (for deterministic tests).
-    pub fn with_binaries(
-        systemctl_bin: impl Into<String>,
-        journalctl_bin: impl Into<String>,
-    ) -> Self {
-        Self {
-            systemctl_bin: systemctl_bin.into(),
-            journalctl_bin: journalctl_bin.into(),
-            unit_dir: PathBuf::from("/etc/systemd/system"),
-        }
-    }
-
-    /// Creates a controller with custom binary paths and unit directory (for tests).
-    pub fn with_binaries_and_unit_dir(
-        systemctl_bin: impl Into<String>,
-        journalctl_bin: impl Into<String>,
-        unit_dir: impl Into<PathBuf>,
-    ) -> Self {
-        Self {
-            systemctl_bin: systemctl_bin.into(),
-            journalctl_bin: journalctl_bin.into(),
-            unit_dir: unit_dir.into(),
-        }
-    }
-
     /// Returns the unit file path for `service`.
     pub fn unit_file_path(&self, service: &str) -> PathBuf {
         self.unit_dir.join(format!("{service}.service"))
@@ -486,19 +461,6 @@ impl LaunchdController {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/Library/LaunchDaemons")),
             log_path: resolve_log_path(env),
-        }
-    }
-
-    /// Creates a `launchd` controller with custom binary and plist directory (for tests).
-    pub fn with_paths(
-        launchctl_bin: impl Into<String>,
-        plist_dir: impl Into<PathBuf>,
-        log_path: impl Into<PathBuf>,
-    ) -> Self {
-        Self {
-            launchctl_bin: launchctl_bin.into(),
-            plist_dir: plist_dir.into(),
-            log_path: log_path.into(),
         }
     }
 
