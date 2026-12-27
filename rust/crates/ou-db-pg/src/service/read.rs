@@ -170,21 +170,13 @@ impl PgService {
             })
             .await?;
 
-        // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
-        if !rbac_res.withholding_by_tenant.is_empty() {
-            self.apply_withholding_by_tenant(
-                table,
-                &mut rows,
-                &rbac_res.withholding,
-                &rbac_res.withholding_by_tenant,
-            )
-            .await?;
-        } else {
+        // The columns that the caller reads on some of the records only, by labels or owners.
+        if !rbac_res.withholding.is_empty() {
             let row_ids: Vec<Uuid> = rows
                 .iter()
                 .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
                 .collect();
-            if !rbac_res.withholding.is_empty() && !row_ids.is_empty() {
+            if !row_ids.is_empty() {
                 self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
                     .await?;
             }

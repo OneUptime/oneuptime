@@ -447,7 +447,6 @@ impl RbacEngine {
                                 scope_predicates: Vec::new(),
                             }],
                             withholding: ColumnWithholdingPlan::default(),
-                            withholding_by_tenant: Vec::new(),
                         });
                     }
                 }
@@ -482,7 +481,6 @@ impl RbacEngine {
                     return Ok(RbacQueryResult {
                         branches,
                         withholding: ColumnWithholdingPlan::default(),
-                        withholding_by_tenant: Vec::new(),
                     });
                 }
             }
@@ -505,7 +503,6 @@ impl RbacEngine {
                     scope_predicates: for_audience,
                 }],
                 withholding: ColumnWithholdingPlan::default(),
-                withholding_by_tenant: Vec::new(),
             });
         }
 
@@ -587,8 +584,7 @@ impl RbacEngine {
         };
 
         let mut branches = Vec::new();
-        let mut combined_withholding = ColumnWithholdingPlan::default();
-        let mut withholding_by_tenant = Vec::new();
+        let mut withholding = ColumnWithholdingPlan::default();
         let mut last_refusal = None;
         for tid in projects_read_across(props) {
             if kept.as_ref().is_some_and(|kept| !kept.keeps(tid)) {
@@ -613,13 +609,7 @@ impl RbacEngine {
             }) {
                 Ok(res) => {
                     branches.extend(res.branches);
-                    // Each project's rows are held to its own grants' columns.
-                    if !res.withholding.is_empty() {
-                        combined_withholding.merge(&res.withholding);
-                        if let Ok(tenant) = validate_uuid(tid) {
-                            withholding_by_tenant.push((tenant, res.withholding));
-                        }
-                    }
+                    withholding.merge(&res.withholding);
                 }
                 // A project whose grants refuse the read is left out, as one the caller may not
                 // reach is.
@@ -638,8 +628,7 @@ impl RbacEngine {
 
         Ok(RbacQueryResult {
             branches,
-            withholding: combined_withholding,
-            withholding_by_tenant,
+            withholding,
         })
     }
 
@@ -779,7 +768,6 @@ impl RbacEngine {
                 scope_predicates,
             }],
             withholding,
-            withholding_by_tenant: Vec::new(),
         })
     }
 

@@ -20,7 +20,6 @@ use crate::rbac::{
     effective_column_permissions, stamp_tenant_on_create, ColumnWithholdingPlan, RbacEngine,
 };
 use crate::read_replica::ReadReplicaRouter;
-use crate::record_memory::RecordMemory;
 use crate::record_privacy::{
     read_through, service_narrowing, write_narrowing, PrivateRecordColumn, ServiceRequest,
 };
@@ -889,104 +888,6 @@ impl PgService {
                 .unwrap_or((&[], &[]));
             plan.apply_to_row(row, row_labels, ou, ot);
         }
-        Ok(())
-    }
-
-    /// A read across projects: each row held to its own project's plan, as that project's
-    /// grants keep its columns (Node's `withholdColumnsKeptToLabelsByProject`), and a row whose
-    /// project cannot be told to every project's plan at once - never more than the caller may
-    /// read. A row's project is read off the row, else from the database.
-    async fn apply_withholding_by_tenant(
-        &self,
-        table: &'static PgTableDescriptor,
-        rows: &mut Vec<PgRow>,
-        withholding: &ColumnWithholdingPlan,
-        by_tenant: &[(Uuid, ColumnWithholdingPlan)],
-    ) -> Result<(), DbError> {
-        // A row of a project that keeps no column back is held to nothing; one whose project
-        // cannot be told, to every project's plan at once.
-        let plan_of = |tenant: Option<Uuid>| match tenant {
-            Some(tenant) => by_tenant
-                .iter()
-                .find(|(id, _)| *id == tenant)
-                .map(|(_, plan)| plan),
-            None => Some(withholding),
-        };
-        let id_of = |row: &PgRow| row.get("_id").and_then(|v| extract_uuid(v).ok());
-        let mut tenant_of: HashMap<Uuid, Uuid> = HashMap::new();
-        if let Some(tc) = table.tenant_column {
-            let mut unknown = Vec::new();
-            for row in rows.iter() {
-                let Some(id) = id_of(row) else {
-                    continue;
-                };
-                match row.get(tc).and_then(|v| extract_uuid(v).ok()) {
-                    Some(tenant) => {
-                        tenant_of.insert(id, tenant);
-                    }
-                    None => unknown.push(id),
-                }
-            }
-            if !unknown.is_empty() {
-                let select = Map::from_iter([
-                    ("_id".to_string(), Value::Bool(true)),
-                    (tc.to_string(), Value::Bool(true)),
-                ]);
-                let ids: Vec<Value> = unknown.iter().map(|id| json!(id.to_string())).collect();
-                let branch = ScopedQueryBranch {
-                    query: Map::from_iter([(
-                        "_id".to_string(),
-                        json!({ "_type": "Includes", "value": ids }),
-                    )]),
-                    scope_predicates: Vec::new(),
-                };
-                let limit = u32::try_from(unknown.len()).unwrap_or(u32::MAX);
-                let (found, _) = self
-                    .read_rows(read::ReadRowsRequest {
-                        table,
-                        branches: vec![branch],
-                        raw_select: Some(&select),
-                        raw_sort: None,
-                        sort_keys: None,
-                        page: (0, limit),
-                        props: &InteractionProps::root(),
-                        include_deleted: true,
-                        use_read_replica: false,
-                        audience_project_id: None,
-                        memory: RecordMemory::of_own_work(),
-                    })
-                    .await?;
-                for row in &found {
-                    if let (Some(id), Some(tenant)) =
-                        (id_of(row), row.get(tc).and_then(|v| extract_uuid(v).ok()))
-                    {
-                        tenant_of.insert(id, tenant);
-                    }
-                }
-            }
-        }
-
-        // The rows of each project together, held to its plan, then put back in their order.
-        let mut by_tenant: HashMap<Option<Uuid>, (Vec<usize>, Vec<PgRow>)> = HashMap::new();
-        for (index, row) in std::mem::take(rows).into_iter().enumerate() {
-            let tenant = id_of(&row).and_then(|id| tenant_of.get(&id).copied());
-            let group = by_tenant.entry(tenant).or_default();
-            group.0.push(index);
-            group.1.push(row);
-        }
-        let mut placed = Vec::new();
-        for (tenant, (indices, mut group)) in by_tenant {
-            if let Some(plan) = plan_of(tenant).filter(|plan| !plan.is_empty()) {
-                let ids: Vec<Uuid> = group.iter().filter_map(id_of).collect();
-                if !ids.is_empty() {
-                    self.apply_withholding(table, &mut group, &ids, plan)
-                        .await?;
-                }
-            }
-            placed.extend(indices.into_iter().zip(group));
-        }
-        placed.sort_by_key(|(index, _)| *index);
-        *rows = placed.into_iter().map(|(_, row)| row).collect();
         Ok(())
     }
 

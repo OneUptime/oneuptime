@@ -11,6 +11,7 @@ use crate::query::{
     sanitize_select, validate_uuid, CompiledSql, SortDirection, SortItem, SqlParam, EXAMPLE_UUID,
 };
 use crate::read_replica::ReplicaReads;
+use crate::record_memory::RecordMemory;
 use crate::record_privacy::private_parent_write_reason;
 use async_trait::async_trait;
 use ou_cache::{LocalCacheBackend, PubSubBackend};
