@@ -22,6 +22,7 @@ use chrono::{DateTime, Datelike, Timelike, Utc};
 use http::{HeaderMap, HeaderValue, Method};
 pub use ou_billing::cloud_marketplace_display_name;
 use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
+use ou_notifications::{installation_brand, InstallationBrand};
 use parking_lot::Mutex;
 use serde_json::json;
 use url::Url;
@@ -562,6 +563,20 @@ impl AiCreditsUsedUpOwnerNotice {
         project_id: Uuid,
         is_auto_recharge_on: bool,
     ) -> String {
+        Self::html_for_brand(
+            dashboard_url,
+            project_id,
+            is_auto_recharge_on,
+            &installation_brand(),
+        )
+    }
+
+    fn html_for_brand(
+        dashboard_url: Option<&str>,
+        project_id: Uuid,
+        is_auto_recharge_on: bool,
+        brand: &InstallationBrand,
+    ) -> String {
         let action_sentence = if is_auto_recharge_on {
             PROJECT_AI_AUTO_RECHARGE_COULD_NOT_ADD_OWNER_SENTENCE
         } else {
@@ -577,8 +592,9 @@ impl AiCreditsUsedUpOwnerNotice {
             }
             None => escaped_action,
         };
+        let stopped = brand.text(PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE);
         [
-            escape_html(PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE),
+            escape_html(&stopped),
             action_block,
             escape_html(PROJECT_AI_CREDITS_USED_UP_OWNER_FREQUENCY_SENTENCE),
         ]
@@ -703,11 +719,30 @@ impl ProjectAiDailyLimitOwnerNotice {
         status: &ProjectAiDailyLimitStatus,
         may_change_limits: bool,
     ) -> String {
+        Self::html_for_brand(
+            dashboard_url,
+            project_id,
+            status,
+            may_change_limits,
+            &installation_brand(),
+        )
+    }
+
+    fn html_for_brand(
+        dashboard_url: Option<&str>,
+        project_id: Uuid,
+        status: &ProjectAiDailyLimitStatus,
+        may_change_limits: bool,
+        brand: &InstallationBrand,
+    ) -> String {
         let resets_at = format_reset_timestamp_utc(status.resets_at);
         let paused = if status.reached_limit == Some(ProjectAiDailyLimit::Spend) {
             format!("AI billed to the project's AI credits is paused until {resets_at}, when the day's count starts again.")
         } else {
-            format!("OneUptime AI is paused until {resets_at}, when the day's count starts again.")
+            format!(
+                "{} AI is paused until {resets_at}, when the day's count starts again.",
+                brand.name()
+            )
         };
         let reached = reached_sentence(status.reached_limit, &status.limits, &status.usage);
         let mut paragraphs = vec![

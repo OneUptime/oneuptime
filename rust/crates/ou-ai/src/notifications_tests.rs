@@ -7,6 +7,7 @@ use axum::Router;
 use chrono::{TimeZone, Utc};
 use ou_db_pg::DbError;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::InstallationBrand;
 use uuid::Uuid;
 
 use super::{
@@ -406,4 +407,48 @@ async fn http_slack_sender_throttle_and_owner_notice_error_paths() -> TestResult
     }
     fresh.remember((Uuid::new_v4(), ProjectAiDailyLimit::Spend), today);
     Ok(())
+}
+
+#[test]
+fn ai_owner_notice_bodies_name_a_renamed_installation() {
+    let brand = InstallationBrand {
+        product_name: Some("Acme Ops".to_string()),
+        ..InstallationBrand::default()
+    };
+    let project_id = Uuid::new_v4();
+    let used_up = AiCreditsUsedUpOwnerNotice::html_for_brand(
+        Some("https://ops.example.com/dashboard"),
+        project_id,
+        false,
+        &brand,
+    );
+    assert!(used_up.contains("Acme Ops AI has stopped"), "{used_up}");
+    assert!(!used_up.contains("OneUptime"), "{used_up}");
+
+    let status = ProjectAiDailyLimitStatus {
+        reached_limit: Some(ProjectAiDailyLimit::Tokens),
+        limits: ProjectAiDailyLimitValues {
+            token_limit: Some(10_000),
+            spend_limit_in_usd: None,
+        },
+        usage: ProjectAiDailyUsage {
+            used_tokens_today: 10_000,
+            spent_today_in_usd_cents: 0,
+        },
+        is_spend_counted: false,
+        resets_at: Utc
+            .with_ymd_and_hms(2026, 6, 11, 0, 0, 0)
+            .single()
+            .unwrap_or_else(Utc::now),
+        last_reached_at: None,
+    };
+    let daily = ProjectAiDailyLimitOwnerNotice::html_for_brand(
+        Some("https://ops.example.com/dashboard"),
+        project_id,
+        &status,
+        true,
+        &brand,
+    );
+    assert!(daily.contains("Acme Ops AI is paused"), "{daily}");
+    assert!(!daily.contains("OneUptime"), "{daily}");
 }

@@ -18,6 +18,7 @@ use ou_auth::set_up_problems::{EMAIL_NOT_SET_UP, PUSH_TURNED_OFF};
 use ou_config::EnvSource;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
+use ou_markdown::escape::safe_html_escape;
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -462,14 +463,19 @@ async fn send_server_test_email(
 
     let answer = ServerTestSendAnswer::accepted(ServerSendingChannel::Email, to, None);
     if let Some(transport) = &state.mail_transport {
+        let brand = crate::installation_brand();
+        let product = brand.name();
         let msg = EmailMessage {
             to: to.to_owned(),
             cc: Vec::new(),
             from_email: "noreply@oneuptime.local".to_owned(),
-            from_name: Some("OneUptime".to_owned()),
+            from_name: Some(product.to_owned()),
             reply_to: None,
-            subject: "Test Email from OneUptime".to_owned(),
-            html: "<p>This is a test email from your OneUptime server.</p>".to_owned(),
+            subject: format!("Test Email from {product}"),
+            html: format!(
+                "<p>This is a test email from your {} server.</p>",
+                safe_html_escape(product)
+            ),
             text: None,
             inline_images: Vec::new(),
             attachments: Vec::new(),

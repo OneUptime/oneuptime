@@ -5,6 +5,8 @@
 //! registers its helpers on).
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use ou_markdown::email::EmailLogo;
 use ou_notifications::email_templates::{
@@ -373,5 +375,101 @@ fn helpers_answer_as_nodes() -> TestResult {
         missing.map_err(|error| error.message().to_string()),
         Err("Missing helper: \"nope\"".to_string())
     );
+    Ok(())
+}
+
+fn collect_crate_sources(dir: &Path, out: &mut Vec<PathBuf>) -> TestResult {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if path.is_dir() {
+            if name != "tests" {
+                collect_crate_sources(&path, out)?;
+            }
+        } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") && name != "tests.rs" {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn has_standalone_oneuptime_word(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let needle = b"OneUptime";
+    let mut start = 0;
+    while let Some(offset) = text[start..].find("OneUptime") {
+        let pos = start + offset;
+        let end = pos + needle.len();
+        let before_ok =
+            pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_';
+        let after_ok =
+            end == bytes.len() || !bytes[end].is_ascii_alphanumeric() && bytes[end] != b'_';
+        if before_ok && after_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
+/// Every literal email subject takes the installation's product name rather than writing
+/// "OneUptime" in code (Node's `EmailSubjectsNameTheProduct.test.ts`). Only subjects rendered
+/// with `is_subject_literal: false` (which passes through `with_branded_subject`) may write
+/// "OneUptime" as a template placeholder.
+#[test]
+fn no_literal_email_subject_names_oneuptime() -> TestResult {
+    let crates_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("crates dir")?;
+    let mut files = Vec::new();
+    for entry in fs::read_dir(crates_root)? {
+        let src = entry?.path().join("src");
+        if src.is_dir() {
+            collect_crate_sources(&src, &mut files)?;
+        }
+    }
+    files.sort();
+    assert!(
+        files.len() > 500,
+        "expected > 500 crate source files, found {}",
+        files.len()
+    );
+    let mut offenders = Vec::new();
+    for file in &files {
+        let content = fs::read_to_string(file)?;
+        let lines: Vec<&str> = content.lines().collect();
+        for (idx, raw) in lines.iter().enumerate() {
+            let trimmed = raw.trim();
+            if trimmed == "#[cfg(test)]" {
+                let next = lines.get(idx + 1).copied().unwrap_or_default().trim();
+                if next.starts_with("mod ") || next.starts_with("#[path") {
+                    break;
+                }
+            }
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            let Some(after) = trimmed.strip_prefix("subject:") else {
+                continue;
+            };
+            let next_line = lines.get(idx + 1).copied().unwrap_or_default().trim();
+            let combined = format!("{after} {next_line}");
+            if !combined.contains('"') || !has_standalone_oneuptime_word(&combined) {
+                continue;
+            }
+            let is_branded_template = lines
+                .get(idx + 1..=(idx + 4).min(lines.len().saturating_sub(1)))
+                .unwrap_or_default()
+                .iter()
+                .any(|line| line.trim().starts_with("is_subject_literal: false"));
+            if !is_branded_template {
+                let rel = file.strip_prefix(crates_root).unwrap_or(file);
+                offenders.push(format!("{}:{}: {trimmed}", rel.display(), idx + 1));
+            }
+        }
+    }
+    assert_eq!(offenders, Vec::<String>::new());
     Ok(())
 }
