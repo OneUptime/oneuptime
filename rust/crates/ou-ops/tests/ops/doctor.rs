@@ -751,7 +751,7 @@ async fn it_says_which_services_stopped_restart_or_fail_their_health_check() -> 
         &containers,
         &[
             ("docker compose logs --no-color --tail 200 app", Finished::exited(0, &app_log)),
-            ("docker compose logs --no-color --tail 200 worker", Finished::exited(0, "worker-1  | Worker stopped\n")),
+            ("docker compose logs --no-color --tail 200 worker", Finished::exited(0, "worker-1  | ENCRYPTION_SECRET is not the key this database was encrypted with\nworker-1  | Worker stopped\n")),
             ("docker compose logs --no-color --tail 200 probe-1", Finished::exited(0, "probe-1-1  | 2026-12-12T09:29:00Z WARN ou_probe::snmp_trap: SNMP trap receiver could not bind UDP port bind_addr=0.0.0.0:1162 error=Address already in use (os error 98)\n")),
             ("docker compose logs --no-color --tail 200 probe-2", Finished::exited(0, "probe-2-1  | Killed\n")),
             ("docker compose logs --no-color --tail 200 clickhouse", Finished::exited(0, "clickhouse-1  | Code: 210. DB::Exception: Connection refused\n")),
@@ -830,7 +830,20 @@ async fn it_says_which_services_stopped_restart_or_fail_their_health_check() -> 
         "The worker service stopped (exit code 1). Its last lines:"
     );
     assert_eq!(worker["fix"], "Read the lines above. For more, run npm run logs -- worker. Then run npm start to start it again.");
-    assert_eq!(worker["details"], json!(["Worker stopped"]));
+    assert_eq!(
+        worker["details"],
+        json!([
+            "ENCRYPTION_SECRET is not the key this database was encrypted with",
+            "Worker stopped"
+        ])
+    );
+    let key = finding_of(&report, "encryption-secret-mismatch").ok_or("no wrong key")?;
+    assert!(
+        key["title"].as_str().is_some_and(|title| title.starts_with(
+            "ENCRYPTION_SECRET in config.env is not the key this database was encrypted with, so worker stopped at start:"
+        )),
+        "{key}"
+    );
     let probe = report["findings"]
         .as_array()
         .into_iter()

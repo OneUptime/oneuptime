@@ -134,6 +134,30 @@ fn a_server_that_lost_an_essential_task_stops() -> TestResult {
     Ok(())
 }
 
+/// The deadline is the real one, 15 s.
+#[test]
+fn a_server_that_does_not_stop_in_time_is_ended() -> TestResult {
+    if is_role("overdue") {
+        faults::stop_on_panic();
+        faults::keep_running();
+        faults::exit_when_overdue();
+        // As a task that never lets go of its thread.
+        std::thread::sleep(Duration::from_secs(45));
+        println!("still running");
+        return Ok(());
+    }
+    let ended = run_as("a_server_that_does_not_stop_in_time_is_ended", "overdue")?;
+    let printed = String::from_utf8_lossy(&ended.stdout);
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert_eq!(ended.status.code(), Some(1), "{printed}{said}");
+    assert!(!printed.contains("still running"), "{printed}");
+    assert!(
+        said.contains("The server did not stop within 15 s of an error in its code. Exiting now."),
+        "{said}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_probe_goes_on_after_a_panic_and_is_called_one() -> TestResult {
     if is_role("probe") {

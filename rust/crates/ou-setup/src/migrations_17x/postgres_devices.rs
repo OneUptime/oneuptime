@@ -125,72 +125,12 @@ fn address_key(host: &str) -> String {
     get_device_host(host).to_lowercase()
 }
 
-fn read_url_from_destination(dest: &Value) -> Option<String> {
-    match dest {
-        Value::String(s) => Some(s.clone()),
-        Value::Object(obj) => {
-            if obj.get("_type").and_then(Value::as_str) != Some("URL") {
-                return None;
-            }
-            let val = obj.get("value")?;
-            if let Some(s) = val.as_str() {
-                return Some(s.to_string());
-            }
-            let inner = val.as_object()?;
-            let protocol = inner
-                .get("protocol")
-                .and_then(Value::as_str)
-                .unwrap_or("https://");
-            let hostname = inner
-                .get("hostname")
-                .and_then(|h| {
-                    h.as_str().or_else(|| {
-                        h.as_object().and_then(|ho| ho.get("value")).and_then(|hv| {
-                            hv.as_str().or_else(|| {
-                                hv.as_object()
-                                    .and_then(|hvo| hvo.get("hostname"))
-                                    .and_then(Value::as_str)
-                            })
-                        })
-                    })
-                })
-                .unwrap_or("");
-            if hostname.is_empty() {
-                return None;
-            }
-            let route = inner
-                .get("route")
-                .and_then(|r| r.as_str().or_else(|| r.as_object()?.get("value")?.as_str()))
-                .unwrap_or("");
-            Some(format!("{protocol}{hostname}{route}"))
-        }
-        _ => None,
-    }
-}
-
-fn read_address_from_destination(dest: &Value) -> Option<String> {
-    match dest {
-        Value::String(s) => Some(s.clone()),
-        Value::Object(obj) => {
-            let ty = obj.get("_type").and_then(Value::as_str)?;
-            let val = obj.get("value")?;
-            match ty {
-                "IP" => val.as_str().map(str::to_string).or_else(|| {
-                    val.as_object()?
-                        .get("ip")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                }),
-                "Hostname" => val.as_str().map(str::to_string).or_else(|| {
-                    let inner = val.as_object()?;
-                    let host = inner.get("hostname").and_then(Value::as_str)?;
-                    Some(host.to_string())
-                }),
-                "URL" => read_url_from_destination(dest),
-                _ => None,
-            }
-        }
-        _ => None,
+/// What a step checks, where that is one of `kinds` or stored as a mere text.
+fn read_destination<'a>(destination: &'a Value, kinds: &[&str]) -> Option<&'a str> {
+    match destination.get("_type").and_then(Value::as_str) {
+        Some(kind) if kinds.contains(&kind) => destination.get("value")?.as_str(),
+        Some(_) => None,
+        None => destination.as_str(),
     }
 }
 
@@ -224,17 +164,14 @@ pub(crate) fn get_monitor_checked_host(monitor_type: &str, monitor_steps: &Value
         };
 
         let step_host = if is_url {
-            read_url_from_destination(dest)
-                .map(|u| read_url_host(&u))
+            read_destination(dest, &["URL"])
+                .map(read_url_host)
                 .unwrap_or_default()
         } else {
-            let text = read_address_from_destination(dest).unwrap_or_default();
-            let trimmed = text.trim();
-            if trimmed.is_empty() || trimmed.contains("{{") {
-                String::new()
-            } else {
-                get_device_host(trimmed)
-            }
+            read_destination(dest, &["IP", "Hostname", "URL"])
+                .filter(|text| !text.contains("{{"))
+                .map(get_device_host)
+                .unwrap_or_default()
         };
 
         if step_host.is_empty() {

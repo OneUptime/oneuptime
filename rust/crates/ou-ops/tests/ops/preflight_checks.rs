@@ -446,6 +446,33 @@ fn disk_docker_boot_proxy_ports_and_scale_tiers_cover_all_branches() -> TestResu
         let res = docker_boot_findings(&r, &daemon, &host_linux, true);
         assert_eq!(res.first().and_then(|f| f.id.as_deref()), expected_id);
     }
+    // What systemctl says of its failure, its error before its answer.
+    for (stdout, stderr, said) in [
+        (
+            "an answer\n",
+            "\n  Failed to connect to bus  \nmore\n",
+            "Failed to connect to bus",
+        ),
+        ("only an answer\n", "", "only an answer"),
+        ("", "", "no answer"),
+    ] {
+        let failed = Finished {
+            stderr: stderr.to_string(),
+            ..Finished::exited(1, stdout)
+        };
+        let r = FakeRunner::new(&[("systemctl", failed)]);
+        let messages: Vec<String> = docker_boot_findings(&r, &daemon, &host_linux, true)
+            .into_iter()
+            .map(|finding| finding.message)
+            .collect();
+        assert_eq!(messages, [format!("Could not tell whether Docker starts at boot: systemctl said {said}. OneUptime comes back after a reboot only if Docker does, so make sure it starts at every boot.")]);
+        assert!(docker_boot_findings(&r, &daemon, &host_linux, false).is_empty());
+    }
+    let without_systemctl =
+        docker_boot_findings(&FakeRunner::default(), &daemon, &host_linux, true);
+    assert!(without_systemctl[0]
+        .message
+        .contains("systemctl said not-found."));
 
     // 3. proxy_host_of, daemon_proxy_findings, outbound_proxy_findings
     assert_eq!(
