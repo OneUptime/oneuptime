@@ -27,6 +27,7 @@ use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::policy_runs::chat_people::PolicyChannels;
 use crate::policy_runs::handoff_posts::{self, gap_after_off_hours, Handoff};
 use crate::policy_runs::rule_reach::{paged_through_schedule, read_overrides};
+use crate::policy_runs::shift_reminders::schedule_link;
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::Semaphore;
@@ -768,7 +769,7 @@ fn handoff_request(
     user_id: Uuid,
     reader: &TimeReader,
     shift: &NoticeShift,
-    link: &str,
+    public_base_url: &str,
 ) -> SendUserNotificationRequest {
     let policy_name = policy.policy_name.as_str();
     let schedule_name = policy.schedule_name.as_str();
@@ -839,7 +840,10 @@ fn handoff_request(
     if shift.turn_ends_at.is_some() && notice != HandoffNotice::Ended {
         set("rosterTurnEndsAt", reader.date(shift.turn_ends_at));
     }
-    set("onCallPolicyViewLink", link.to_string());
+    set(
+        "onCallPolicyViewLink",
+        policy_link(public_base_url, policy.project_id, policy.policy_id),
+    );
     if notice == HandoffNotice::Next && !shift.cover_link.is_empty() {
         set("getCoverLink", shift.cover_link.clone());
     }
@@ -853,12 +857,13 @@ fn handoff_request(
         vars.insert(PUSH_REQUIRE_INTERACTION_VAR.to_string(), Value::Bool(true));
     }
 
+    let schedule_url = schedule_link(public_base_url, policy.project_id, schedule_id);
     let whatsapp = build_whatsapp_template_message(
         whatsapp_id,
         [
             ("on_call_policy_name", policy_name.to_string()),
             ("schedule_name", schedule_name.to_string()),
-            ("schedule_link", link.to_string()),
+            ("schedule_link", schedule_url.clone()),
         ],
     );
 
@@ -882,7 +887,7 @@ fn handoff_request(
         ),
         push_title: push_title.to_string(),
         push_body,
-        push_url: None,
+        push_url: Some(schedule_url),
         whatsapp: Some(UserWhatsAppPayload {
             template_key: whatsapp.template_key,
             body_template: whatsapp.body_template,
@@ -916,8 +921,8 @@ async fn tell(
     shift: NoticeShift,
 ) -> Result<(), DomainError> {
     let reader = read_time_reader(deps.pool, user_id).await?;
-    let link = policy_link(deps.public_base_url, policy.project_id, policy.policy_id);
-    let request = handoff_request(notice, policy, schedule_id, user_id, &reader, &shift, &link);
+    let base = deps.public_base_url;
+    let request = handoff_request(notice, policy, schedule_id, user_id, &reader, &shift, base);
     deps.notifications
         .start_user_notification(&request)
         .await
@@ -1162,8 +1167,8 @@ mod tests {
         assert!(group_handoff_policies(&[attachment((payments, "P"), &first, true)]).is_empty());
     }
 
-    /// What the email's vars say of a notice about the policy `policy` and the schedule `schedule`.
-    fn vars_of(notice: HandoffNotice, policy: Uuid, schedule: Uuid) -> Map<String, Value> {
+    /// What somebody is told of a shift on `schedule`, which the policy `policy` pages.
+    fn told(notice: HandoffNotice, policy: Uuid, schedule: Uuid) -> SendUserNotificationRequest {
         let policy = HandoffPolicy {
             project_id: Uuid::nil(),
             policy_id: policy,
@@ -1182,8 +1187,42 @@ mod tests {
             turn_ends_at: None,
             cover_link: String::new(),
         };
-        let request = handoff_request(notice, &policy, schedule, Uuid::nil(), &reader, &shift, "");
-        request.email_envelope.vars
+        let (person, base_url) = (Uuid::nil(), "https://oneuptime.example.com/");
+        handoff_request(notice, &policy, schedule, person, &reader, &shift, base_url)
+    }
+
+    fn vars_of(notice: HandoffNotice, policy: Uuid, schedule: Uuid) -> Map<String, Value> {
+        told(notice, policy, schedule).email_envelope.vars
+    }
+
+    /// A push opens the schedule the shift is on, and so does the address in a WhatsApp message,
+    /// which says that it is the schedule's. The email has a button to the policy.
+    #[test]
+    fn news_of_a_shift_opens_its_schedule() {
+        let (policy, schedule) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let on_call = format!(
+            "https://oneuptime.example.com/dashboard/{}/on-call-duty",
+            Uuid::nil()
+        );
+        let page = format!("{on_call}/schedules/{schedule}");
+        for notice in [
+            HandoffNotice::Started,
+            HandoffNotice::Ended,
+            HandoffNotice::Next,
+        ] {
+            let told = told(notice, policy, schedule);
+            assert_eq!(told.push_url.as_ref(), Some(&page), "{notice:?}");
+            let whatsapp = told.whatsapp.map(|message| message.preview_text);
+            assert!(
+                whatsapp.is_some_and(|said| said.contains(&page)),
+                "{notice:?}"
+            );
+            assert_eq!(
+                told.email_envelope.vars["onCallPolicyViewLink"],
+                format!("{on_call}/policies/{policy}")
+            );
+            assert!(!told.sms_message.contains("https://"), "{notice:?}");
+        }
     }
 
     /// What says that a shift began stays on the screen of a browser until it is closed.

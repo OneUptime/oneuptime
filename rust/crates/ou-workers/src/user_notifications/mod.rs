@@ -77,6 +77,7 @@ use url::Url;
 use uuid::Uuid;
 
 mod blocked_project;
+mod chat_words;
 mod methods;
 mod notice;
 mod push_and_messaging;

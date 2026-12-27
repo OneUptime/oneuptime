@@ -238,7 +238,7 @@ impl PolicyNotice {
             call_message: owner_words::call(&sentence),
             push_title: push_title.to_string(),
             push_body: format!("{opening}."),
-            push_url: None,
+            push_url: Some(link.clone()),
             whatsapp: Some(build_whatsapp_payload(
                 whatsapp,
                 &[
@@ -822,6 +822,7 @@ mod tests {
             request.call_message
         );
         assert_eq!(request.push_title, "Added to On-Call Policy");
+        assert_eq!(request.push_url.as_ref(), Some(&link));
         assert_eq!(
             request.push_body,
             "You have been added to the on-call policy Payments."

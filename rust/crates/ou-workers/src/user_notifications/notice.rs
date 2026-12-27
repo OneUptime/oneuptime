@@ -1,13 +1,13 @@
 //! A notice on its way to one person: every method of theirs is told at the same time, each through
 //! its own provider, and none waits for another's (Node hands them all over and waits for none).
 
+use super::chat_words::ChatWords;
 use super::methods::NoticeMethods;
 use super::service::{derive_push_entity_data, push_tag, webhook_summary};
 use super::settings_tab::tab_query;
 use super::{
-    escape_html_basic, ChannelDeliveryOutcome, ChannelDispatcher, NotificationAbout,
-    PushPresentation, SendUserNotificationRequest, SendUserNotificationSummary,
-    UserNotificationDeliveryOptions,
+    ChannelDeliveryOutcome, ChannelDispatcher, NotificationAbout, PushPresentation,
+    SendUserNotificationRequest, SendUserNotificationSummary, UserNotificationDeliveryOptions,
 };
 use crate::notices_on_their_way;
 use chrono::Utc;
@@ -16,11 +16,11 @@ use futures::StreamExt as _;
 use ou_delivery_ledger::{
     CustomChannelIdentity, DeliveryChannel, DeliveryDispatch, DeliveryProvider,
 };
-use ou_markdown::FeedMarkdown;
 use ou_notifications::custom_channel::{
     build_custom_channel_notification_payload, record_custom_channel_health, send_custom_channel,
     CustomChannelNotificationInput, CustomChannelPerson, CustomChannelReference,
 };
+use ou_notifications::installation_brand;
 use ou_notifications::messaging_push::{ExpoPlatform, ExpoPushTarget, PushDeliveryLevel};
 use ou_notifications::telephony_config::{
     fit_notification_sms_for_sending, forget_unsent_owner_email, record_or_defer_owner_email,
@@ -311,13 +311,8 @@ impl Notice {
     }
 
     async fn telegram(&self, chat: &str) -> Told {
-        let html = self.req.telegram_html.clone().unwrap_or_else(|| {
-            format!(
-                "🔔 <b>{}</b>\n\n{}",
-                escape_html_basic(self.headline()),
-                escape_html_basic(&self.req.sms_message)
-            )
-        });
+        let html = self.req.telegram_html.clone();
+        let html = html.unwrap_or_else(|| self.chat_words().html());
         Some(
             self.dispatcher
                 .send_telegram(chat, &html, Some("HTML"), &self.about)
@@ -327,16 +322,8 @@ impl Notice {
 
     async fn workspace_message(&self, workspace: &str, user: &str) -> Told {
         let req = &self.req;
-        let text = req.workspace_markdown.clone().unwrap_or_else(|| {
-            // Both name a record, and anybody can have put anything in its title.
-            FeedMarkdown::builder()
-                .lit("🔔 **")
-                .text(self.headline())
-                .lit("**\n\n")
-                .text(&req.sms_message)
-                .build()
-                .into_string()
-        });
+        let text = req.workspace_markdown.clone();
+        let text = text.unwrap_or_else(|| self.chat_words().markdown());
         Some(
             self.dispatcher
                 .send_workspace_dm_with_blocks(
@@ -434,11 +421,8 @@ impl Notice {
         Some(delivery.into())
     }
 
-    /// What a chat's message begins with when the notice has no words of its own for it.
-    fn headline(&self) -> &str {
-        match self.req.email_envelope.subject.trim() {
-            "" => "OneUptime notification",
-            subject => subject,
-        }
+    /// What a chat says when the notice has no words of its own for it.
+    fn chat_words(&self) -> ChatWords<'_> {
+        ChatWords::of(&self.req, &installation_brand())
     }
 }

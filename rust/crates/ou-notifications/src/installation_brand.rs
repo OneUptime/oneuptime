@@ -72,6 +72,11 @@ impl InstallationBrand {
             .unwrap_or(ONEUPTIME_PRODUCT_NAME)
     }
 
+    /// What a chat's link to a page of the installation says (`getViewInProductTitle`).
+    pub fn view_in_product(&self) -> String {
+        format!("View in {}", self.name())
+    }
+
     /// `text` with the installation's name for OneUptime's wherever that stands as a word: in a
     /// value that says it too, and never in an address. A text that names the installation
     /// already stays as it is, so what was written for a log can be sent as well.

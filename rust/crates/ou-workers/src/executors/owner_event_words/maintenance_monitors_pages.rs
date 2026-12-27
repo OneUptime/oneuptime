@@ -420,7 +420,7 @@ pub(super) async fn monitor_created(
         template: "MonitorOwnerResourceCreated.hbs",
         sms_sentence: format!("New monitor created - {name}."),
         call: call(&format!("New monitor was created {name}.")),
-        push: push_monitor_created(&name, &monitor.id.to_string()),
+        push: push_monitor_created(&name, &link, &monitor.id.to_string()),
         whatsapp: whatsapp(
             WhatsAppTemplateId::MonitorCreatedOwnerNotification,
             &[
