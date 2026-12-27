@@ -1257,11 +1257,19 @@ fn instructions_are_read_from_the_json_of_a_text_and_of_a_message() {
         json!({ "parts": [{ "text": "Be brief.\nBe kind." }] }),
         json!([{ "text": "Be brief.\nBe kind." }]),
     ] {
-        let attributes = json!({ "gen_ai.system_instructions": instructions.to_string() });
-        assert_eq!(
-            read_call_content(Some(&attributes), &[]).system_instructions,
-            "Be brief.\nBe kind.",
-            "{instructions}"
-        );
+        let whole = instructions.to_string();
+        let end = whole.find(" kind.").unwrap_or_default();
+        let cut_off = format!("{}...[TRUNCATED: original length 12001]", &whole[..end]);
+        for (sent, read) in [
+            (whole.as_str(), "Be brief.\nBe kind."),
+            (cut_off.as_str(), "Be brief.\nBe"),
+        ] {
+            let attributes = json!({ "gen_ai.system_instructions": sent });
+            assert_eq!(
+                read_call_content(Some(&attributes), &[]).system_instructions,
+                read,
+                "{sent}"
+            );
+        }
     }
 }

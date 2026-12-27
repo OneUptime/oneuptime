@@ -125,6 +125,10 @@ pub(super) const TOOL_CALL_ID_KEYS: &[&str] = &["gen_ai.tool.call.id", "ai.toolC
 /// The same in Gemini CLI.
 pub(super) const GEMINI_CLI_TOOL_CALL_ID_KEY: &str = "gen_ai.tool.call_id";
 
+/// What a call's prompt is known by. In Gemini CLI it is the id of the question that the call was
+/// made for.
+pub(super) const PROMPT_NAME_KEY: &str = "gen_ai.prompt.name";
+
 /// What a tool run was given.
 pub(super) const TOOL_CALL_ARGUMENTS_KEYS: &[&str] = &[
     "gen_ai.tool.call.arguments",

@@ -1895,7 +1895,7 @@ fn llm_conversation_keys_preview_parsing_and_transcript_match_e2e_and_node(
             &[],
         ),
     };
-    let e2e_transcript = build_transcript(&[e2e_call]);
+    let e2e_transcript = build_transcript(&[e2e_call], &[]);
     assert_eq!(e2e_transcript.title, question);
     assert_eq!(e2e_transcript.users, vec!["ada@example.com".to_string()]);
     assert_eq!(e2e_transcript.models, vec!["e2e-model-sunlit".to_string()]);
@@ -2038,7 +2038,7 @@ fn llm_conversation_keys_preview_parsing_and_transcript_match_e2e_and_node(
         ),
     };
 
-    let multi = build_transcript(&[wrapper, turn1, tool, turn2]);
+    let multi = build_transcript(&[wrapper, turn1, tool, turn2], &[]);
     assert_eq!(multi.title, "Check weather in Lisbon");
     // Wrapper totals are NOT double-counted on top of its child model calls.
     assert_eq!(multi.input_tokens, 100);

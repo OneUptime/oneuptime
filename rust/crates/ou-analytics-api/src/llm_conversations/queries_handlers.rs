@@ -402,6 +402,32 @@ pub(super) fn build_answer_count_statement(
     stmt
 }
 
+/// What [`row_to_log_record`] reads of a log record.
+pub(super) fn select_log_events(db: &str) -> Statement {
+    let mut stmt = Statement::from_sql(format!(
+        "SELECT traceId, spanId, \
+         toString(timeUnixNano) AS timeUnixNano, \
+         toString(ifNull(observedTimeUnixNano, 0)) AS observedTimeUnixNano, \
+         toString(_part_offset) AS rowOffset, attributes, \
+         if(length(ifNull(body, '')) > {LLM_MESSAGE_MAX_JSON_LENGTH}, '', ifNull(body, '')) AS body \
+         FROM "
+    ));
+    stmt.push_identifier(db);
+    stmt.push_sql(".LogItemV3");
+    stmt
+}
+
+pub(super) fn append_log_event_window(stmt: &mut Statement, window: &LlmLogEventWindow) {
+    let [from, to] = [window.start_ms, window.end_ms].map(|at_ms| {
+        let at = Utc.timestamp_millis_opt(at_ms).single();
+        format_clickhouse_datetime64(at.unwrap_or_else(Utc::now))
+    });
+    stmt.push_sql("time >= ");
+    stmt.push_param(ChParamType::DateTime64, from);
+    stmt.push_sql(" AND time <= ");
+    stmt.push_param(ChParamType::DateTime64, to);
+}
+
 pub(super) fn append_log_events_where(
     stmt: &mut Statement,
     project_id: &str,
@@ -416,18 +442,8 @@ pub(super) fn append_log_events_where(
         if idx > 0 {
             stmt.push_sql(" OR ");
         }
-        let s_dt = Utc
-            .timestamp_millis_opt(w.start_ms)
-            .single()
-            .unwrap_or_else(Utc::now);
-        let e_dt = Utc
-            .timestamp_millis_opt(w.end_ms)
-            .single()
-            .unwrap_or_else(Utc::now);
-        stmt.push_sql("(time >= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(s_dt));
-        stmt.push_sql(" AND time <= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(e_dt));
+        stmt.push_sql("(");
+        append_log_event_window(stmt, w);
         stmt.push_sql(" AND ifNull(traceId, '') IN (");
         stmt.push_text_in_list(&w.trace_ids, false);
         stmt.push_sql("))");
@@ -456,16 +472,7 @@ pub(super) fn build_log_events_statement(
     log_filter: &TelemetryServiceFilter,
     span_ids: &[String],
 ) -> Statement {
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT traceId, spanId, \
-         toString(timeUnixNano) AS timeUnixNano, \
-         toString(ifNull(observedTimeUnixNano, 0)) AS observedTimeUnixNano, \
-         toString(_part_offset) AS rowOffset, attributes, \
-         if(length(ifNull(body, '')) > {LLM_MESSAGE_MAX_JSON_LENGTH}, '', ifNull(body, '')) AS body \
-         FROM "
-    ));
-    stmt.push_identifier(db);
-    stmt.push_sql(".LogItemV3");
+    let mut stmt = select_log_events(db);
     append_log_events_where(
         &mut stmt,
         project_id,
@@ -492,16 +499,7 @@ pub(super) fn build_log_titles_statement(
     windows: &[LlmLogEventWindow],
     log_filter: &TelemetryServiceFilter,
 ) -> Statement {
-    let mut stmt = Statement::from_sql(format!(
-        "SELECT traceId, spanId, \
-         toString(timeUnixNano) AS timeUnixNano, \
-         toString(ifNull(observedTimeUnixNano, 0)) AS observedTimeUnixNano, \
-         toString(_part_offset) AS rowOffset, attributes, \
-         if(length(ifNull(body, '')) > {LLM_MESSAGE_MAX_JSON_LENGTH}, '', ifNull(body, '')) AS body \
-         FROM "
-    ));
-    stmt.push_identifier(db);
-    stmt.push_sql(".LogItemV3");
+    let mut stmt = select_log_events(db);
     append_log_events_where(
         &mut stmt,
         project_id,
@@ -1070,7 +1068,7 @@ pub(crate) async fn llm_conversations(
 /// `POST /telemetry/llm/conversation`: fetches all spans of one conversation
 /// (`key: "c:<conversationId>"` or `"t:<32-hex-traceId>"`), backfills missing
 /// prompt/answer content from GenAI log events when needed & permitted, and
-/// returns the deduplicated transcript.
+/// the questions its client logged, and returns the deduplicated transcript.
 pub(crate) async fn llm_conversation(
     State(state): State<Arc<AnalyticsApiState>>,
     headers: RequestCaller,
@@ -1169,16 +1167,7 @@ pub(crate) async fn llm_conversation(
         } else {
             let readable_log_calls: Vec<LlmLogEventCall> = readable_indices
                 .iter()
-                .map(|&idx| {
-                    let c = &calls[idx];
-                    LlmLogEventCall {
-                        span_id: c.span_id.clone(),
-                        trace_id: c.trace_id.clone(),
-                        start_ms: c.start_ms,
-                        end_ms: c.end_ms,
-                        is_model_call: c.kind == LlmCallKind::Answer,
-                    }
-                })
+                .map(|&idx| LlmLogEventCall::from(&calls[idx]))
                 .collect();
             let windows = get_log_event_windows(&readable_log_calls, LLM_LOG_EVENT_MAX_WINDOWS);
             if windows.is_empty() {
@@ -1208,16 +1197,8 @@ pub(crate) async fn llm_conversation(
                             .take(LLM_LOG_EVENT_MAX_RECORDS)
                             .map(row_to_log_record)
                             .collect();
-                        let all_log_calls: Vec<LlmLogEventCall> = calls
-                            .iter()
-                            .map(|c| LlmLogEventCall {
-                                span_id: c.span_id.clone(),
-                                trace_id: c.trace_id.clone(),
-                                start_ms: c.start_ms,
-                                end_ms: c.end_ms,
-                                is_model_call: c.kind == LlmCallKind::Answer,
-                            })
-                            .collect();
+                        let all_log_calls: Vec<LlmLogEventCall> =
+                            calls.iter().map(LlmLogEventCall::from).collect();
                         let assigned = assign_log_records_to_calls(&all_log_calls, &records);
                         for idx in readable_indices {
                             if let Some(recs) = assigned.get(&calls[idx].span_id) {
@@ -1241,7 +1222,9 @@ pub(crate) async fn llm_conversation(
         LlmLogEventsRead::NotAllowed
     };
 
-    let transcript = build_transcript(&calls);
+    let questions =
+        read_logged_questions(&state, &project_id, &key, log_scope.as_ref(), &calls).await;
+    let transcript = build_transcript(&calls, &questions);
     let conversation_id = match key.kind {
         LlmConversationKeyKind::Conversation => key.value.clone(),
         LlmConversationKeyKind::Request => String::new(),

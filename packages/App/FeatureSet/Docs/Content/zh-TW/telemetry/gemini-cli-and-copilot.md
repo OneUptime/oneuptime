@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | 已啟動的工作階段 |
 | `gemini_cli.lines.changed` | 代理程式修改的行數 |
 
-它的日誌事件包括 `gemini_cli.user_prompt`、`gemini_cli.api_request`、`gemini_cli.api_response`、`gemini_cli.api_error`、`gemini_cli.tool_call` 和 `gemini_cli.file_operation`。每個指標和日誌事件都帶有 `session.id`、`installation.id`、`active_approval_mode`，有人登入時還帶有 `user.email`。span 以 `gen_ai.conversation.id` 帶有工作階段的 ID，所以無論一個 Gemini CLI 工作階段用了多少個追蹤，它都會在 **對話** 下顯示為一段對話。開啟 `logPrompts` 時，對話還會顯示說過的內容。Gemini CLI 自己加到問題裡的內容（例如資料夾的檔案清單）會以 **應用程式加入的上下文** 顯示在問題下方。Gemini CLI 每次呼叫只傳送聊天的前 10,000 個字元，所以長的工作階段中可能缺少後面的某個問題，對話會說明缺在哪裡。每個問題都在 `gemini_cli.user_prompt` 日誌事件中。
+它的日誌事件包括 `gemini_cli.user_prompt`、`gemini_cli.api_request`、`gemini_cli.api_response`、`gemini_cli.api_error`、`gemini_cli.tool_call` 和 `gemini_cli.file_operation`。每個指標和日誌事件都帶有 `session.id`、`installation.id`、`active_approval_mode`，有人登入時還帶有 `user.email`。span 以 `gen_ai.conversation.id` 帶有工作階段的 ID，所以無論一個 Gemini CLI 工作階段用了多少個追蹤，它都會在 **對話** 下顯示為一段對話。開啟 `logPrompts` 時，對話還會顯示說過的內容。Gemini CLI 自己加到問題裡的內容（例如資料夾的檔案清單）會以 **應用程式加入的上下文** 顯示在問題下方。Gemini CLI 每次呼叫只傳送聊天的前 10,000 個字元。後面的問題會從它的 `gemini_cli.user_prompt` 日誌事件讀取，因此有權讀取這些日誌的人都能看到。Gemini CLI 有時不會傳送該事件，例如用 `@` 指定檔案的問題：這時對話會說明哪裡可能缺少訊息。
 
 這些指標是一般的 OpenTelemetry 指標：你可以把其中任何一個繪製到儀表板上，或用 [指標監控](/docs/monitor/metrics-monitor) 針對它發出警示。
 
