@@ -1,6 +1,9 @@
 //! `UserOnCallLogTimelineAPI`, `PagingLadderAPI`, and `HolidayCalendarAPI`.
 
 use super::*;
+use crate::holiday_calendar_reads::read_claimed;
+use crate::live_notifications::normalize_external_calendar_link;
+use crate::state::HolidayCalendarRecord;
 use ladder_request::{cards_kept, member_named, members_named, steps_sent};
 
 mod ladder_request;
@@ -574,6 +577,16 @@ pub(super) async fn paging_ladder_apply(
 // 11. HolidayCalendarAPI (`read-now`)
 // ============================================================================
 
+/// The host of a calendar's link, which is safe to show: as it is stored, or as the link has it.
+fn host_of(calendar: &HolidayCalendarRecord) -> Option<String> {
+    let stored = calendar.calendar_host.clone();
+    stored.filter(|host| !host.trim().is_empty()).or_else(|| {
+        let link = calendar.calendar_url.as_deref()?;
+        let (_link, host) = normalize_external_calendar_link(link).ok()?;
+        Some(host)
+    })
+}
+
 pub(super) async fn holiday_calendar_read_now(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(id): Path<String>,
@@ -585,95 +598,42 @@ pub(super) async fn holiday_calendar_read_now(
     let project_id = assert_authenticated_project_principal(&props)?;
     assert_credential_can_write(&props)?;
     let cal_id = parse_uuid(&id, HOLIDAY_CALENDAR_NOT_FOUND)?;
-    let mut cal = state
-        .oncall_store
+    let store = state.oncall_store.as_ref();
+    let not_found = || DomainError::NotFound(HOLIDAY_CALENDAR_NOT_FOUND.to_string());
+    let calendar = store
         .get_holiday_calendar(&cal_id)
         .await?
         .filter(|c| {
             c.project_id.eq_ignore_ascii_case(&project_id)
                 && holds_any_permission(&props, &project_id, HOLIDAY_CALENDAR_UPDATE_PERMS)
         })
-        .ok_or_else(|| DomainError::NotFound(HOLIDAY_CALENDAR_NOT_FOUND.to_string()))?;
+        .ok_or_else(not_found)?;
 
     // `HolidayCalendarRefresher.readNow`: a calendar with a link, not read a moment ago.
-    let has_host = cal
-        .calendar_host
-        .as_deref()
-        .is_some_and(|host| !host.trim().is_empty());
-    if !has_host {
-        let derived = cal
-            .calendar_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
-            .and_then(|raw| {
-                let normalized = raw
-                    .strip_prefix("webcal://")
-                    .or_else(|| raw.strip_prefix("WEBCAL://"))
-                    .map(|rest| format!("https://{rest}"))
-                    .unwrap_or_else(|| raw.to_string());
-                url::Url::parse(&normalized)
-                    .ok()
-                    .and_then(|u| u.host_str().map(str::to_string))
-            });
-        if let Some(host) = derived {
-            cal.calendar_host = Some(host);
-        } else {
-            return Err(DomainError::BadData(HOLIDAY_CALENDAR_NO_LINK.to_string()));
-        }
+    if host_of(&calendar).is_none() {
+        return Err(DomainError::BadData(HOLIDAY_CALENDAR_NO_LINK.to_string()));
     }
-    let now = state.clock.now();
-    if cal
-        .last_read_attempt_at
-        .is_some_and(|last| (now - last).num_seconds() < HOLIDAY_READ_COOLDOWN_SECS)
-    {
-        return Err(DomainError::BadData(HOLIDAY_READ_TOO_SOON.to_string()));
-    }
+    let claimed = store
+        .claim_holiday_calendar(&cal_id, state.clock.now())
+        .await?
+        .ok_or_else(|| DomainError::BadData(HOLIDAY_READ_TOO_SOON.to_string()))?;
+    let links = state.notification_dispatcher.as_ref();
+    read_claimed(store, links, state.clock.as_ref(), &claimed).await?;
 
-    // `readCalendar`: write structured ExternalCalendarReadError + HTTP status on failure,
-    // and mark attached schedules for roster refresh when linked holidays change (#14417).
-    let prev_holidays = cal.holidays.clone();
-    let mut holidays_changed = false;
-    cal.last_read_attempt_at = Some(now);
-    match state
-        .notification_dispatcher
-        .refresh_holiday_calendar(&cal)
-        .await
-    {
-        Ok((holidays, _)) => {
-            holidays_changed = holidays != prev_holidays;
-            cal.holidays = holidays;
-            cal.last_read_at = Some(now);
-            cal.last_read_error = None;
-            cal.last_read_http_status = None;
-            cal.next_read_at = Some(now + Duration::hours(24));
-        }
-        Err(err) => {
-            let (code, http_status) = parse_calendar_read_error(&err);
-            cal.last_read_error = Some(code.as_str().to_string());
-            cal.last_read_http_status = http_status;
-            cal.next_read_at = Some(now + Duration::minutes(60));
-        }
-    }
-    state
-        .oncall_store
-        .upsert_holiday_calendar(cal.clone())
-        .await?;
-    if holidays_changed {
-        let _ = state
-            .oncall_store
-            .mark_schedules_for_holiday_calendar_refresh(&cal.id)
-            .await;
-    }
+    // As it is by now: somebody may have changed it while its link was read.
+    let calendar = store
+        .get_holiday_calendar(&cal_id)
+        .await?
+        .ok_or_else(not_found)?;
     Ok(json_no_cache(&json!({
-        "_id": cal.id,
-        "name": cal.name,
-        "calendarHost": cal.calendar_host,
-        "lastReadAt": cal.last_read_at,
-        "lastReadAttemptAt": cal.last_read_attempt_at,
-        "lastReadError": cal.last_read_error,
-        "lastReadHttpStatus": cal.last_read_http_status,
-        "nextReadAt": cal.next_read_at,
+        "_id": calendar.id,
+        "name": calendar.name,
+        "calendarHost": host_of(&calendar),
+        "lastReadAt": calendar.last_read_at,
+        "lastReadAttemptAt": calendar.last_read_attempt_at,
+        "lastReadError": calendar.last_read_error,
+        "lastReadHttpStatus": calendar.last_read_http_status,
+        "nextReadAt": calendar.next_read_at,
     })))
 }
 

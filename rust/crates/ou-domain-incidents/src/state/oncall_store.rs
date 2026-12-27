@@ -321,6 +321,22 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         calendar: HolidayCalendarRecord,
     ) -> Result<(), DomainError>;
+    /// Claims a holiday calendar for a read of its link that begins `at`, so that the job that
+    /// reads the ones that are due leaves it alone. `None` where a read of it began less than half
+    /// a minute before.
+    async fn claim_holiday_calendar(
+        &self,
+        calendar_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<Option<HolidayCalendarRecord>, DomainError>;
+    /// Keeps what a read of `calendar`, as it was claimed, came to: when, the holidays of its link
+    /// or why there are none, and never its link, its name or a holiday typed in. `false`, and
+    /// nothing is kept, where it has another link by now, or another read claimed it since.
+    async fn keep_holiday_calendar_read(
+        &self,
+        calendar: &HolidayCalendarRecord,
+        read: HolidayCalendarRead,
+    ) -> Result<bool, DomainError>;
 
     /// Gets the latest fire drill for `(project_id, monitor_id)`.
     async fn get_last_fire_drill(
@@ -601,15 +617,6 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         } else {
             Ok(())
         }
-    }
-
-    /// Marks every `OnCallDutyPolicySchedule` whose layers reference `calendar_id` so its
-    /// roster is recomputed (`HolidayService.tellCalendarsChanged`, `#14417` Finding 2/4).
-    async fn mark_schedules_for_holiday_calendar_refresh(
-        &self,
-        _calendar_id: &str,
-    ) -> Result<u64, DomainError> {
-        Ok(0)
     }
 
     /// Acknowledges the incident, alert or episode a page is about once `user_id` answered the
@@ -1365,6 +1372,26 @@ impl OnCallStore for InMemoryOnCallStore {
             .write()
             .insert(calendar.id.clone(), calendar);
         Ok(())
+    }
+
+    async fn claim_holiday_calendar(
+        &self,
+        calendar_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<Option<HolidayCalendarRecord>, DomainError> {
+        let mut calendars = self.holiday_calendars.write();
+        let calendar = calendars.get_mut(&calendar_id.to_lowercase());
+        Ok(calendar.and_then(|calendar| calendar.claim(at)))
+    }
+
+    async fn keep_holiday_calendar_read(
+        &self,
+        calendar: &HolidayCalendarRecord,
+        read: HolidayCalendarRead,
+    ) -> Result<bool, DomainError> {
+        let mut calendars = self.holiday_calendars.write();
+        let stored = calendars.get_mut(&calendar.id.to_lowercase());
+        Ok(stored.is_some_and(|stored| stored.keep_read(calendar, read)))
     }
 
     async fn get_last_fire_drill(

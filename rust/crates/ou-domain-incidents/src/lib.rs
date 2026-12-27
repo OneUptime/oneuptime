@@ -18,6 +18,7 @@ mod episode_causes;
 pub mod escalation;
 pub mod fire_drill;
 pub mod grouping;
+mod holiday_calendar_reads;
 pub mod hooks;
 pub mod incidents_api;
 pub mod link_pages;

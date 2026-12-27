@@ -473,6 +473,64 @@ async fn a_holiday_calendar_is_read_now_as_the_refresher_reads_it() -> TestResul
     Ok(())
 }
 
+/// A read of a link is kept only while the calendar has that link, and no other read of it began
+/// since.
+async fn a_read_is_kept_only_for_the_link_it_read() -> TestResult {
+    let w = world().await?;
+    let store = &w.store;
+    w.calendar(Some("https://calendar.example.com/old.ics"))
+        .await?;
+    let first = store.claim_holiday_calendar(CALENDAR, t0()).await?;
+    let first = first.ok_or("nobody read it yet")?;
+    assert_eq!(first.next_read_at, Some(t0() + Duration::minutes(5)));
+    let half_a_minute_later = t0() + Duration::seconds(30);
+    let too_soon = half_a_minute_later - Duration::seconds(1);
+    assert!(store
+        .claim_holiday_calendar(CALENDAR, too_soon)
+        .await?
+        .is_none());
+    let second = store
+        .claim_holiday_calendar(CALENDAR, half_a_minute_later)
+        .await?
+        .ok_or("half a minute has passed")?;
+
+    let day_off = HolidayDates::new(Some("Day Off".to_string()), "2026-06-01", "2026-06-01");
+    let read = |outcome| HolidayCalendarRead {
+        at: half_a_minute_later,
+        next_read_at: half_a_minute_later + Duration::hours(24),
+        outcome,
+    };
+    let found = read(Ok(vec![day_off.clone()]));
+    let failed = read(Err((ExternalCalendarReadError::NotFound, Some(404))));
+    // The first read is not the calendar's last one any more, and neither has its link now.
+    let mut replaced = second.clone();
+    replaced.calendar_url = Some("https://calendar.example.com/new.ics".to_string());
+    for read in [&found, &failed] {
+        let kept = store.keep_holiday_calendar_read(&first, read.clone());
+        assert!(!kept.await?, "{read:?}");
+        store.upsert_holiday_calendar(replaced.clone()).await?;
+        let kept = store.keep_holiday_calendar_read(&second, read.clone());
+        assert!(!kept.await?, "{read:?}");
+        let calendar = store.get_holiday_calendar(CALENDAR).await?;
+        let calendar = calendar.ok_or("no calendar")?;
+        assert_eq!(calendar.calendar_url, replaced.calendar_url);
+        assert_eq!(calendar.next_read_at, second.next_read_at);
+        assert_eq!(
+            (calendar.last_read_at, calendar.last_read_error),
+            (None, None)
+        );
+        assert!(calendar.holidays.is_empty());
+        store.upsert_holiday_calendar(second.clone()).await?;
+    }
+
+    assert!(store.keep_holiday_calendar_read(&second, found).await?);
+    let calendar = store.get_holiday_calendar(CALENDAR).await?;
+    let calendar = calendar.ok_or("no calendar")?;
+    assert_eq!(calendar.last_read_at, Some(half_a_minute_later));
+    assert_eq!(calendar.holidays, [day_off]);
+    Ok(())
+}
+
 // ============================================================================
 // Who a level pages, and when (EscalationEngine.resolve_rule_targets)
 // ============================================================================
@@ -1179,6 +1237,20 @@ impl OnCallStore for RacedStore {
     ) -> Result<(), DomainError> {
         self.inner.upsert_holiday_calendar(calendar).await
     }
+    async fn claim_holiday_calendar(
+        &self,
+        calendar_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<Option<HolidayCalendarRecord>, DomainError> {
+        self.inner.claim_holiday_calendar(calendar_id, at).await
+    }
+    async fn keep_holiday_calendar_read(
+        &self,
+        calendar: &HolidayCalendarRecord,
+        read: HolidayCalendarRead,
+    ) -> Result<bool, DomainError> {
+        self.inner.keep_holiday_calendar_read(calendar, read).await
+    }
     async fn get_last_fire_drill(
         &self,
         project_id: &str,
@@ -1434,6 +1506,7 @@ ou_domain_incidents::twin_tests!(
     minutes_on_call_are_one_entry_a_person_as_the_page_lists_them,
     opening_an_acknowledge_link_acknowledges_nothing,
     a_holiday_calendar_is_read_now_as_the_refresher_reads_it,
+    a_read_is_kept_only_for_the_link_it_read,
     a_level_pages_its_people_its_teams_and_who_is_next_in_rotation,
     a_run_waits_for_the_first_schedule_to_begin_its_hours,
     a_page_waits_for_a_schedule_s_hours_and_not_for_its_person,

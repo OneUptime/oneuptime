@@ -79,7 +79,6 @@ use crate::incidents_api::{
 use crate::link_pages::{
     handle_acknowledge_post, handle_pass_on_post, render_acknowledge_page, render_pass_on_page,
 };
-use crate::live_notifications::parse_calendar_read_error;
 use crate::page_links::PAGE_LINK_TOKEN_PARAM;
 use crate::readiness::{self, PersonReadiness, ReadinessSummary, Status as ReadinessStatus};
 use crate::schedule_layers_save::{
@@ -209,8 +208,6 @@ pub(super) const OVERRIDE_WRITE_PERMS: &[&str] = &[
 /// route's is (`CommonAPI.assertResourceBelongsToProject`), so it tells nothing apart.
 pub(super) const NOT_AUTHORIZED: &str = "You are not authorized to access this project's data.";
 
-/// `HOLIDAY_CALENDAR_READ_NOW_COOLDOWN_IN_SECONDS`: a calendar is read at most this often.
-pub(super) const HOLIDAY_READ_COOLDOWN_SECS: i64 = 30;
 /// `HOLIDAY_CALENDAR_READ_TOO_SOON_MESSAGE`.
 pub(super) const HOLIDAY_READ_TOO_SOON: &str =
     "This calendar was read a moment ago. Try again in a few seconds.";

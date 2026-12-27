@@ -1,4 +1,4 @@
-//! Policies, escalation rules, schedules, overrides, teams, on-call rules, and holiday calendars.
+//! Policies, escalation rules, schedules, overrides, teams, and on-call rules.
 
 use super::rows::*;
 use super::*;
@@ -975,137 +975,6 @@ impl PgOnCallStore {
             .collect())
     }
 
-    pub(super) async fn get_holiday_calendar_impl(
-        &self,
-        calendar_id: &str,
-    ) -> Result<Option<HolidayCalendarRecord>, DomainError> {
-        let Some(id) = uuid_of(calendar_id) else {
-            return Ok(None);
-        };
-        let row = self
-            .one(
-                r#"SELECT jsonb_build_object('id', c."_id", 'projectId', c."projectId", 'name', c."name",
-                       'calendarUrl', c."calendarUrl", 'calendarHost', c."calendarHost",
-                       'lastReadAt', c."lastReadAt", 'lastReadAttemptAt', c."lastReadAttemptAt",
-                       'lastReadError', c."lastReadError", 'lastReadHttpStatus', c."lastReadHttpStatus",
-                       'nextReadAt', c."nextReadAt",
-                       'holidays', COALESCE((SELECT jsonb_agg(jsonb_build_object('name', h."name",
-                           'startsOn', h."startsOn", 'endsOn', h."endsOn") ORDER BY h."startsOn", h."_id")
-                           FROM "Holiday" h WHERE h."holidayCalendarId" = c."_id" AND h."deletedAt" IS NULL), '[]'::jsonb))
-                   FROM "HolidayCalendar" c WHERE c."_id" = $1 AND c."deletedAt" IS NULL"#,
-                id,
-            )
-            .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let row: CalendarRow = decode(row)?;
-        Ok(Some(HolidayCalendarRecord {
-            id: row.id,
-            project_id: row.project_id,
-            name: row.name,
-            calendar_url: super::super::decrypted(
-                row.calendar_url,
-                &self.encryption_secret,
-                self.previous_encryption_secret.as_deref(),
-            ),
-            calendar_host: row.calendar_host,
-            holidays: row.holidays.into_iter().filter_map(holiday_of).collect(),
-            last_read_at: row.last_read_at,
-            last_read_attempt_at: row.last_read_attempt_at,
-            last_read_error: row.last_read_error,
-            last_read_http_status: row.last_read_http_status,
-            next_read_at: row.next_read_at,
-        }))
-    }
-
-    /// Writes the calendar, its link encrypted, and its holidays as days: those it no
-    /// longer has are deleted; each new one is the link's when the calendar has a link.
-    pub(super) async fn upsert_holiday_calendar_impl(
-        &self,
-        calendar: HolidayCalendarRecord,
-    ) -> Result<(), DomainError> {
-        let id = id_to_write(&calendar.id)?;
-        let project_id = id_to_write(&calendar.project_id)?;
-        let url = calendar
-            .calendar_url
-            .as_deref()
-            .filter(|url| !url.is_empty())
-            .map(|url| ou_crypto::encrypt(url, &self.encryption_secret));
-        let mut tx = self.begin().await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO "HolidayCalendar" ("_id", "projectId", "name", "calendarUrl", "calendarHost",
-                   "lastReadAt", "lastReadAttemptAt", "lastReadError", "lastReadHttpStatus",
-                   "nextReadAt", "version", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, '{SYSTEM_ACTOR}', now(), now())
-               ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
-                   "calendarUrl" = EXCLUDED."calendarUrl", "calendarHost" = EXCLUDED."calendarHost",
-                   "lastReadAt" = EXCLUDED."lastReadAt", "lastReadAttemptAt" = EXCLUDED."lastReadAttemptAt",
-                   "lastReadError" = EXCLUDED."lastReadError",
-                   "lastReadHttpStatus" = EXCLUDED."lastReadHttpStatus",
-                   "nextReadAt" = EXCLUDED."nextReadAt",
-                   "version" = "HolidayCalendar"."version" + 1, "updatedAt" = now()"#
-        )))
-        .bind(id)
-        .bind(project_id)
-        .bind(fit(&calendar.name, 100))
-        .bind(url)
-        .bind(&calendar.calendar_host)
-        .bind(calendar.last_read_at)
-        .bind(calendar.last_read_attempt_at)
-        .bind(calendar.last_read_error.as_deref().map(|e| fit(e, 500)))
-        .bind(calendar.last_read_http_status.map(i32::from))
-        .bind(calendar.next_read_at)
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
-        let days: Vec<(String, String, String)> = calendar
-            .holidays
-            .iter()
-            .map(|holiday| {
-                let (starts, ends) = holiday_days(holiday);
-                (holiday.name.clone().unwrap_or_default(), starts, ends)
-            })
-            .collect();
-        let names: Vec<String> = days.iter().map(|d| d.0.clone()).collect();
-        let starts: Vec<String> = days.iter().map(|d| d.1.clone()).collect();
-        let ends: Vec<String> = days.iter().map(|d| d.2.clone()).collect();
-        sqlx::query(
-            r#"DELETE FROM "Holiday" h
-               WHERE h."holidayCalendarId" = $1
-                 AND h."isFromCalendarLink" = TRUE
-                 AND NOT EXISTS (
-                   SELECT 1 FROM unnest($2::text[], $3::text[], $4::text[]) AS x(name, starts, ends)
-                   WHERE x.name = h."name" AND x.starts = h."startsOn" AND x.ends = h."endsOn")"#,
-        )
-        .bind(id)
-        .bind(&names)
-        .bind(&starts)
-        .bind(&ends)
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO "Holiday" ("_id", "projectId", "holidayCalendarId", "name", "startsOn",
-                   "endsOn", "isFromCalendarLink", "version", "createdByActorType", "createdAt", "updatedAt")
-               SELECT gen_random_uuid(), $2, $1, x.name, x.starts, x.ends, $5, 1, '{SYSTEM_ACTOR}', now(), now()
-               FROM unnest($3::text[], $4::text[], $6::text[]) AS x(name, starts, ends)
-               WHERE NOT EXISTS (SELECT 1 FROM "Holiday" h WHERE h."holidayCalendarId" = $1
-                   AND h."name" = x.name AND h."startsOn" = x.starts AND h."endsOn" = x.ends
-                   AND h."deletedAt" IS NULL)"#
-        )))
-        .bind(id)
-        .bind(project_id)
-        .bind(&names)
-        .bind(&starts)
-        .bind(calendar.calendar_url.as_deref().is_some_and(|url| !url.is_empty()))
-        .bind(&ends)
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
-        tx.commit().await.map_err(failed)
-    }
-
     pub(super) async fn refresh_schedule_roster_snapshot_impl(
         &self,
         schedule_id: &str,
@@ -1159,18 +1028,6 @@ impl PgOnCallStore {
             .await
             .map_err(failed)?;
         Ok(())
-    }
-
-    pub(super) async fn mark_schedules_for_holiday_calendar_refresh_impl(
-        &self,
-        calendar_id: &str,
-    ) -> Result<u64, DomainError> {
-        let Some(cal_id) = uuid_of(calendar_id) else {
-            return Ok(0);
-        };
-        mark_schedules_off_on_holiday_calendars(&self.pool, &[cal_id])
-            .await
-            .map_err(failed)
     }
 }
 
