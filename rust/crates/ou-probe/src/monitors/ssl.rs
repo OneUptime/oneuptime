@@ -4,7 +4,7 @@
 //!   public key algorithm, self-signed detection, hostname/SAN matching)
 //! - Live TLS handshake that reads the peer's certificates even when its check of them failed.
 
-use crate::monitors::check_budget::{cap_attempt_timeout, cap_to_time_left};
+use crate::monitors::check_budget::{cap_attempt_timeout, cap_to_time_left, time_left};
 use crate::monitors::network::{
     addresses_of, connect_host, describe_attempts, probe_side_failure, strip_ipv6_brackets,
     HostConnectError, HostResolver, SystemResolver,
@@ -608,6 +608,19 @@ async fn probe_post_quantum_key_exchange(
     (Some(true), None)
 }
 
+/// The time a single post-quantum probe handshake may wait, bounded by its own 2 s limit, the
+/// caller's timeout, and whatever remains of the check's attempt budget without the 1 s floor
+/// (#13482). `None` when under [`MIN_PQC_PROBE_TIMEOUT`] remains so the probe skips instead of
+/// running past the check's time budget.
+fn pqc_handshake_timeout(timeout: Duration) -> Option<Duration> {
+    let cap = timeout.min(DEFAULT_PQC_PROBE_TIMEOUT);
+    let bounded = match time_left() {
+        Some(left) => cap.min(left),
+        None => cap,
+    };
+    (bounded >= MIN_PQC_PROBE_TIMEOUT).then_some(bounded)
+}
+
 /// Whether a server takes one of the key exchanges `groups` over TLS 1.3. `None` when it did not
 /// say, or there is no time to ask.
 async fn takes_a_group_of(
@@ -618,10 +631,7 @@ async fn takes_a_group_of(
     groups: String,
 ) -> Option<bool> {
     let host = strip_ipv6_brackets(host);
-    let timeout = cap_attempt_timeout(timeout.min(DEFAULT_PQC_PROBE_TIMEOUT), Duration::ZERO);
-    if timeout < MIN_PQC_PROBE_TIMEOUT {
-        return None;
-    }
+    let timeout = pqc_handshake_timeout(timeout)?;
     let options = Options {
         check: Check::Skipped,
         groups: Some(groups),
@@ -2460,6 +2470,100 @@ mod tests {
         for speaks in [Speaks::Group13("X25519"), Speaks::Tls12("ALL")] {
             assert_eq!(key_exchange_of(speaks).await?, (Some(false), None));
         }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pqc_handshake_timeout_respects_remaining_budget_without_one_second_floor() {
+        // Outside a check budget: capped at DEFAULT_PQC_PROBE_TIMEOUT (2 s) and skipped < 200 ms.
+        assert_eq!(
+            pqc_handshake_timeout(Duration::from_secs(5)),
+            Some(DEFAULT_PQC_PROBE_TIMEOUT)
+        );
+        assert_eq!(
+            pqc_handshake_timeout(Duration::from_millis(500)),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(pqc_handshake_timeout(Duration::from_millis(199)), None);
+
+        // Inside a check budget: shrinks below 1 s with remaining time and skips under 200 ms.
+        crate::monitors::check_budget::run(Some(Duration::from_secs(54)), async {
+            assert_eq!(
+                pqc_handshake_timeout(Duration::from_secs(5)),
+                Some(DEFAULT_PQC_PROBE_TIMEOUT)
+            );
+            tokio::time::sleep(Duration::from_millis(53_500)).await;
+            assert_eq!(
+                pqc_handshake_timeout(Duration::from_secs(5)),
+                Some(Duration::from_millis(500))
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(
+                pqc_handshake_timeout(Duration::from_secs(5)),
+                Some(Duration::from_millis(400))
+            );
+            tokio::time::sleep(Duration::from_millis(201)).await;
+            assert_eq!(pqc_handshake_timeout(Duration::from_secs(5)), None);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(pqc_handshake_timeout(Duration::from_secs(5)), None);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pqc_probe_skips_and_opens_no_connection_when_under_200ms_of_budget_remains(
+    ) -> TestResult {
+        // 1. Direct PQC probe with 150 ms left opens zero TCP connections.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&accepted);
+        let accept_task = tokio::spawn(async move {
+            while listener.accept().await.is_ok() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let direct = crate::monitors::check_budget::run(
+            Some(Duration::from_millis(150)),
+            probe_post_quantum_key_exchange(
+                &SystemResolver,
+                "127.0.0.1",
+                port,
+                Duration::from_secs(5),
+            ),
+        )
+        .await;
+        accept_task.abort();
+        assert_eq!(direct, (None, None));
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // 2. Full SSL check against a TLS 1.3 hybrid server when under 200 ms of check budget
+        //    remains keeps the certificate verdict and skips the PQC probe.
+        let root = Certificate::self_signed(Wanted::authority("Lab Root"))?;
+        let context = Speaks::Group13("X25519:SecP256r1MLKEM768")
+            .server(&root.sign(Wanted::default())?, None)?;
+        let server = Server::answering(context, "").await?;
+        let trusted = CertificateDer::from(root.der()?);
+        let checked = crate::monitors::check_budget::run(
+            Some(Duration::from_millis(150)),
+            check_certificate_with(
+                Route::Direct(&SystemResolver),
+                "127.0.0.1",
+                server.port(),
+                Duration::from_secs(5),
+                0,
+                std::slice::from_ref(&trusted),
+                None,
+            ),
+        )
+        .await;
+        assert!(checked.is_online);
+        assert_eq!(checked.ssl_response.is_valid_certificate, Some(true));
+        assert_eq!(
+            checked.ssl_response.supports_post_quantum_key_exchange,
+            None
+        );
+        assert_eq!(checked.ssl_response.post_quantum_key_exchange_group, None);
         Ok(())
     }
 

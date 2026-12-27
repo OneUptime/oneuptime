@@ -193,20 +193,30 @@ pub(crate) fn cap_attempt_timeout(timeout: Duration, reserve: Duration) -> Durat
     .unwrap_or(timeout)
 }
 
+/// What is left of the step's time for its attempts, as it is (`MonitorCheckBudget.timeLeftInMs`):
+/// `Some(Duration::ZERO)` once it is up, never raised to [`MIN_ATTEMPT_TIMEOUT`] as
+/// [`cap_to_time_left`] raises it for a wait the attempt needs. A wait that may be skipped
+/// decides on this - an SSL check's post-quantum probe, which is not started with less than it
+/// needs (#13482) - and is bounded by it. `None` outside a check, where there is no limit.
+/// Like [`cap_to_time_left`], it starts no attempt.
+pub(crate) fn time_left() -> Option<Duration> {
+    with_state(|cell| {
+        whole_ms(
+            cell.get()
+                .attempts_deadline
+                .saturating_duration_since(Instant::now()),
+        )
+    })
+}
+
 /// A wait within an attempt that has started (`MonitorCheckBudget.capToTimeLeftInMs`), such as
 /// an SSL check's second handshake or its revocation lookup: `timeout`, or what is left for the
 /// step's attempts when that is less, but never under a second. Unlike [`cap_attempt_timeout`]
 /// it starts no attempt: a retry still weighs the whole attempt.
 pub(crate) fn cap_to_time_left(timeout: Duration) -> Duration {
-    with_state(|cell| {
-        let left = whole_ms(
-            cell.get()
-                .attempts_deadline
-                .saturating_duration_since(Instant::now()),
-        );
-        timeout.min(left.max(MIN_ATTEMPT_TIMEOUT))
-    })
-    .unwrap_or(timeout)
+    time_left()
+        .map(|left| timeout.min(left.max(MIN_ATTEMPT_TIMEOUT)))
+        .unwrap_or(timeout)
 }
 
 /// Whether there is time for a retry (`MonitorCheckBudget.hasTimeForRetry`): what is left after
@@ -394,6 +404,56 @@ mod tests {
                 Duration::from_secs(380)
             );
             assert_eq!(path_trace_timeout(), Some(PATH_TRACE_TIMEOUT));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn time_left_reports_remaining_attempt_budget_without_the_one_second_floor() {
+        // Outside a check, and in a check with no budget, there is no limit.
+        assert_eq!(time_left(), None);
+        assert_eq!(
+            cap_to_time_left(Duration::from_secs(2)),
+            Duration::from_secs(2)
+        );
+        run(None, async {
+            assert_eq!(time_left(), None);
+        })
+        .await;
+
+        // Inside a check, time_left falls below 1 s and reaches 0 past the deadline, while
+        // cap_to_time_left still enforces the 1 s floor for required attempt waits.
+        run(Some(Duration::from_secs(54)), async {
+            assert_eq!(time_left(), Some(Duration::from_secs(54)));
+
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            assert_eq!(time_left(), Some(Duration::from_secs(34)));
+            assert_eq!(
+                cap_to_time_left(Duration::from_secs(60)),
+                Duration::from_secs(34)
+            );
+
+            tokio::time::sleep(Duration::from_millis(33_850)).await;
+            assert_eq!(time_left(), Some(Duration::from_millis(150)));
+            assert_eq!(cap_to_time_left(Duration::from_secs(60)), SECOND);
+
+            // Past the deadline: 0, never negative, while cap_to_time_left keeps its 1 s floor.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert_eq!(time_left(), Some(Duration::ZERO));
+            assert_eq!(cap_to_time_left(Duration::from_secs(60)), SECOND);
+        })
+        .await;
+
+        // Stops before time reserved for a path trace, and honors a step share past deadline.
+        run(Some(Duration::from_secs(40)), async {
+            start_step(2, true);
+            assert_eq!(time_left(), Some(Duration::from_secs(35)));
+            tokio::time::sleep(Duration::from_secs(35)).await;
+            assert_eq!(time_left(), Some(Duration::ZERO));
+
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            start_step(2, false);
+            assert_eq!(time_left(), Some(Duration::from_secs(20)));
         })
         .await;
     }
