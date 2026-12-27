@@ -192,7 +192,7 @@ Gli impegni generano avvisi, che chiamano tramite le policy di reperibilità com
 - **Avvisa quando l'utilizzo è inferiore a**: per cominciare 80%, degli ultimi 7 giorni di un impegno, una volta che è stato attivo una settimana. L'avviso si risolve quando il suo utilizzo torna.
 - **Avvisa quando la copertura scende sotto**: per cominciare 60%, della spesa che gli impegni di un tipo di un account potrebbero coprire, dopo averne coperta di più. Si risolve quando la copertura torna. Se è vuoto, la copertura non genera avvisi.
 
-**Avvisa sugli impegni** li disattiva tutti, e **Gravità avviso**, **Policy di reperibilità** e **Proprietari** dicono quanto sono gravi, chi viene chiamato e a chi appartengono. Ogni avviso dice cosa copre l'impegno e cosa ha pagato, e rimanda al suo piano di rinnovo. Un avviso si risolve da solo quando il suo impegno termina, si rinnova o non è più elencato. Una volta riattivati, un impegno che ha raggiunto uno di quei giorni avvisa di nuovo, e così un account la cui copertura è ancora sotto.
+**Avvisa sugli impegni** li disattiva tutti, e **Gravità avviso**, **Policy di reperibilità** e **Proprietari** dicono quanto sono gravi, chi viene chiamato e a chi appartengono. Ogni avviso dice cosa copre l'impegno e cosa ha pagato, e rimanda al suo piano di rinnovo. Un avviso si risolve da solo quando il suo impegno termina, si rinnova o non è più elencato. Anche eliminare un account cloud risolve, entro un'ora, gli avvisi dei suoi impegni e della sua copertura. Una volta riattivati, un impegno che ha raggiunto uno di quei giorni avvisa di nuovo, e così un account la cui copertura è ancora sotto.
 
 ## Realizzare i risparmi
 

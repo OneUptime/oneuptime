@@ -1968,6 +1968,89 @@ async fn an_alert_that_was_still_to_be_resolved_stays_open_when_its_reason_is_ba
     Ok(())
 }
 
+/// A savings plan of `account` that ends in 25 days, once the account's coverage has fallen to 40%
+/// too: each has its alert.
+async fn ending_commitment_and_low_coverage(
+    deps: &ExecutorDeps,
+    project: &Project,
+    account: Uuid,
+) -> TestResult<Uuid> {
+    let commitment = seed_commitment(
+        &deps.pool,
+        project.id,
+        account,
+        "web-sp",
+        "savings-plans",
+        "active",
+        25,
+        false,
+        95.0,
+    )
+    .await?;
+    for percent in [75.0, 40.0] {
+        let summary = json!({ "state": "reading", "commitments": {
+            "state": "reading", "currency": "USD", "kinds": [
+                {"kind": "savings-plans", "coveredSpend": percent, "onDemandSpend": 100.0 - percent}
+            ],
+        }});
+        sqlx::query(r#"UPDATE "CloudAccount" SET "savingsSummary" = $2 WHERE "_id" = $1"#)
+            .bind(account)
+            .bind(summary)
+            .execute(&deps.pool)
+            .await?;
+        check_commitments(deps).await?;
+    }
+    Ok(commitment)
+}
+
+/// The next check resolves the alerts of an account's commitments and of its coverage once the
+/// account is deleted, and leaves those of another account open (#20681).
+#[tokio::test]
+async fn the_alerts_of_a_cloud_account_that_is_deleted_are_resolved() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Commitments").await?;
+    let deps = deps_for(&pool, None).await?;
+    let mut accounts = Vec::new();
+    for number in ["111111111111", "222222222222"] {
+        let account = seed_account(&pool, project.id, "web", number).await?;
+        let commitment = ending_commitment_and_low_coverage(&deps, &project, account).await?;
+        accounts.push((account, commitment));
+    }
+    let open = || open_alerts_of(&pool, &project, "cloud-commitment");
+    assert_eq!(open().await?.len(), 4);
+
+    for ((account, commitment), still_open) in accounts.into_iter().zip([2, 0]) {
+        sqlx::query(r#"DELETE FROM "CloudAccount" WHERE "_id" = $1"#)
+            .bind(account)
+            .execute(&pool)
+            .await?;
+        check_commitments(&deps).await?;
+        for (name, why) in [
+            (
+                format!("cloud-commitment:{commitment}:expiry-30"),
+                "Resolved by OneUptime: the commitment is gone. Its cloud account was deleted, or its cloud no longer lists it.",
+            ),
+            (
+                format!("cloud-commitment-coverage:{account}|savings-plans"),
+                "Resolved by OneUptime: the cloud account that this alert is about was deleted.",
+            ),
+        ] {
+            for (alert, _) in alerts_of(&pool, project.id, &name).await? {
+                assert_eq!(why_resolved(&pool, &project, alert).await?.as_deref(), Some(why));
+            }
+        }
+        assert_eq!(open().await?.len(), still_open);
+    }
+    let remembered: Value = sqlx::query_scalar(
+        r#"SELECT "commitmentAlertState" FROM "CloudCostSetting" WHERE "projectId" = $1"#,
+    )
+    .bind(project.id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(remembered, json!({"coverage": {}}));
+    Ok(())
+}
+
 /// Turns the project's commitment alerts on or off, and checks its commitments.
 async fn switch_commitment_alerts(
     deps: &ExecutorDeps,
@@ -2009,31 +2092,7 @@ async fn a_commitment_and_a_low_coverage_are_told_again_once_the_alerts_are_on_a
     let project = seed_project(&pool, "Commitments").await?;
     let account = seed_account(&pool, project.id, "web", "111111111111").await?;
     let deps = deps_for(&pool, None).await?;
-    let commitment = seed_commitment(
-        &pool,
-        project.id,
-        account,
-        "web-sp",
-        "savings-plans",
-        "active",
-        25,
-        false,
-        95.0,
-    )
-    .await?;
-    for percent in [75.0, 40.0] {
-        let summary = json!({ "state": "reading", "commitments": {
-            "state": "reading", "currency": "USD", "kinds": [
-                {"kind": "savings-plans", "coveredSpend": percent, "onDemandSpend": 100.0 - percent}
-            ],
-        }});
-        sqlx::query(r#"UPDATE "CloudAccount" SET "savingsSummary" = $2 WHERE "_id" = $1"#)
-            .bind(account)
-            .bind(summary)
-            .execute(&pool)
-            .await?;
-        check_commitments(&deps).await?;
-    }
+    let commitment = ending_commitment_and_low_coverage(&deps, &project, account).await?;
     let expected = vec![
         format!("cloud-commitment-coverage:{account}|savings-plans"),
         format!("cloud-commitment:{commitment}:expiry-30"),

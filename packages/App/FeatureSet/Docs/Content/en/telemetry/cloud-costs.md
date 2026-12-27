@@ -192,7 +192,7 @@ Commitments raise alerts, paged through on-call policies as any alert is. Under 
 - **Alert When Utilization Is Below**: 80% to start with, of a commitment's last 7 days, once it has run a week. The alert resolves when its use is back.
 - **Alert When Coverage Falls Below**: 60% to start with, of the spend an account's commitments of one kind could cover, having covered more. It resolves when coverage is back. Empty, coverage raises no alert.
 
-**Alert On Commitments** turns them all off, and **Alert Severity**, **On-Call Policies** and **Owners** say how severe they are, who is paged and who owns them. Each alert says what the commitment covers and what it paid for, and points to its renewal plan. An alert resolves by itself when its commitment ends, renews or is no longer listed. Once turned on again, a commitment that has reached one of those days alerts again, and so does an account whose coverage is still below.
+**Alert On Commitments** turns them all off, and **Alert Severity**, **On-Call Policies** and **Owners** say how severe they are, who is paged and who owns them. Each alert says what the commitment covers and what it paid for, and points to its renewal plan. An alert resolves by itself when its commitment ends, renews or is no longer listed. Deleting a cloud account resolves the alerts of its commitments and of its coverage too, within the hour. Once turned on again, a commitment that has reached one of those days alerts again, and so does an account whose coverage is still below.
 
 ## Act on savings
 
