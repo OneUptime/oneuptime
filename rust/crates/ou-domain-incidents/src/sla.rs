@@ -265,16 +265,16 @@ impl IncidentSlaEngine {
             } else {
                 status = IncidentSlaStatus::ResponseBreached;
             }
-        } else if responded_at.is_some() {
-            if let Some(res_d) = resolution_deadline {
-                if is_after(now, res_d) {
-                    status = IncidentSlaStatus::ResolutionBreached;
-                } else {
-                    let total = diff_minutes_floored(res_d, sla_started_at);
-                    let elapsed = diff_minutes_floored(now, sla_started_at);
-                    if total > 0 && (elapsed as f64) / (total as f64) >= AT_RISK_SHARE {
-                        status = IncidentSlaStatus::AtRisk;
-                    }
+        } else if let Some(responded) = responded_at {
+            if resolution_deadline.is_some_and(|deadline| is_after(now, deadline)) {
+                status = IncidentSlaStatus::ResolutionBreached;
+            } else if response_deadline.is_some_and(|deadline| is_after(responded, deadline)) {
+                status = IncidentSlaStatus::ResponseBreached;
+            } else if let Some(deadline) = resolution_deadline {
+                let total = diff_minutes_floored(deadline, sla_started_at);
+                let elapsed = diff_minutes_floored(now, sla_started_at);
+                if total > 0 && (elapsed as f64) / (total as f64) >= AT_RISK_SHARE {
+                    status = IncidentSlaStatus::AtRisk;
                 }
             }
         }
