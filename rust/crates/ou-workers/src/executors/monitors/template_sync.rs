@@ -1,5 +1,6 @@
 //! Monitor template step syncing and removed-criteria auto-resolution helpers.
 
+use ou_model_hooks::monitor_template_change::kept_step_paths;
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
 
@@ -36,52 +37,6 @@ pub(super) fn worker_read_id(val: &Value) -> Option<&str> {
         .or_else(|| val.get("value").and_then(Value::as_str))
         .map(str::trim)
         .filter(|s| !s.is_empty())
-}
-
-pub(super) fn worker_expand_sync_paths(field: &str) -> Vec<String> {
-    match field {
-        "requestBody" => vec!["requestBody".to_string(), "requestBodyFormat".to_string()],
-        "tlsClientAuthentication" => vec![
-            "tlsClientCertificate".to_string(),
-            "tlsClientKey".to_string(),
-            "tlsClientKeyPassphrase".to_string(),
-        ],
-        "dnsMonitor.resolver" => vec![
-            "dnsMonitor.hostname".to_string(),
-            "dnsMonitor.port".to_string(),
-        ],
-        "sqlMonitor.connection" | "databaseMonitor.connection" => {
-            let prefix = field.split('.').next().unwrap_or(field);
-            [
-                "databaseType",
-                "host",
-                "port",
-                "databaseName",
-                "username",
-                "password",
-                "useWindowsIntegratedAuthentication",
-                "useSsl",
-                "rejectUnauthorizedSsl",
-            ]
-            .iter()
-            .map(|k| format!("{prefix}.{k}"))
-            .collect()
-        }
-        "externalStatusPageMonitor.components" => vec![
-            "externalStatusPageMonitor.componentGroupName".to_string(),
-            "externalStatusPageMonitor.componentNames".to_string(),
-            "externalStatusPageMonitor.componentName".to_string(),
-        ],
-        "kubernetesMonitor.resources" => vec![
-            "kubernetesMonitor.resourceScope".to_string(),
-            "kubernetesMonitor.resourceFilters".to_string(),
-        ],
-        "storageArrayMonitor.arrayIdentifier" => vec![
-            "storageArrayMonitor.arrayIdentifier".to_string(),
-            "storageArrayMonitor.storageSystem".to_string(),
-        ],
-        _ => vec![field.to_string()],
-    }
 }
 
 pub(super) fn worker_preserve_path(
@@ -297,7 +252,7 @@ pub fn worker_build_synced_steps(
                 return Err("Cannot preserve fields because a template step cannot be matched to an existing monitor step. Match step IDs, or use a single-step template with a single-step monitor.".to_string());
             }
             for field in &excluded {
-                for path in worker_expand_sync_paths(field) {
+                for path in kept_step_paths(field) {
                     let segs: Vec<&str> = path.split('.').collect();
                     worker_preserve_path(step_data, matching_data, &segs);
                 }

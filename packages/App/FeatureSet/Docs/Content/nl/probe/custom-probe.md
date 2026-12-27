@@ -365,7 +365,7 @@ Schrijf dezelfde image in `oneuptime-probe.yaml`, zodat die blijft staan wanneer
 Om de sonde op de versie van OneUptime te houden zonder dat iemand `update.sh` uitvoert, stelt u `ONEUPTIME_PROBE_DAILY_UPDATE=true` in wanneer u `install.sh` uitvoert: het zet `update.sh` in de crontab van de gebruiker die het uitvoert, één keer per dag.
 :::
 
-De pagina van de sonde toont onder **Sondestatus** de versie die hij draait. Een sonde ouder dan 17.1.0 kan de codes van een [geheim voor eenmalige codes](/docs/monitor/monitor-secrets#aanmelden-met-een-eenmalige-code) niet maken: zijn pagina zegt dat, en ook het formulier van een monitor die hij controleert. Hetzelfde geldt voor een sonde die te oud is om de body van het verzoek van een API-monitor te versturen die een JSON-array, één waarde of tekst is.
+De pagina van de sonde toont onder **Sondestatus** de versie die hij draait. Een sonde ouder dan 17.1.0 kan de codes van een [geheim voor eenmalige codes](/docs/monitor/monitor-secrets#aanmelden-met-een-eenmalige-code) niet maken: zijn pagina zegt dat, en ook het formulier van een monitor die hij controleert. Hetzelfde geldt voor een sonde die te oud is om de body van het verzoek van een API-monitor te versturen die een JSON-array, één waarde of tekst is, of om te vragen naar het [LDAP-antwoord](/docs/monitor/port-monitor#directoryservers) dat een poortmonitor vereist.
 
 Een sonde op een latere versie dan OneUptime, zoals een sonde die vanaf `oneuptime/probe:release` is gestart voordat een zelf gehoste OneUptime naar die versie was geüpgraded, zegt dat ook op haar pagina, met de image van de versie van OneUptime om haar vanaf te starten.
 

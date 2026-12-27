@@ -113,7 +113,7 @@ En domänkontrollant kan se frisk ut inifrån medan ingen når den. Lägg till d
 
 | Vad som ska kontrolleras | Monitor | Vad du anger |
 | --- | --- | --- |
-| Katalogen tar emot anslutningar | [Port](/docs/monitor/port-monitor) | `dc01.corp.example.com` och port `389`. Port `3268` är den globala katalogen, `88` är Kerberos |
+| Katalogen svarar | [Port](/docs/monitor/port-monitor) | `dc01.corp.example.com` och port `389`, med **Kräv ett LDAP-svar** påslaget. Port `3268` är den globala katalogen, `88` är Kerberos |
 | Dess certifikat för LDAP över TLS är giltigt och går inte snart ut | [SSL-certifikat](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`. För ett certifikat från din egen certifikatutfärdare [ändrar du kriterierna](/docs/monitor/ssl-certificate-monitor#felsökning) |
 | Datorer hittar domänkontrollanterna | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`, posttypen `SRV` och en domänkontrollant som DNS-server |
 | Dess klocka går rätt | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`. Standardkriterierna larmar vid en sekund; Kerberos nekar inloggningar vid fem minuter |

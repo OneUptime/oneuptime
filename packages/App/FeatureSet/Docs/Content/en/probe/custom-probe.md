@@ -365,7 +365,7 @@ Write the same image in `oneuptime-probe.yaml`, so that applying the file again 
 To keep the probe on OneUptime's release with nobody running `update.sh`, set `ONEUPTIME_PROBE_DAILY_UPDATE=true` when you run `install.sh`: it adds `update.sh` to the crontab of the user who runs it, once a day.
 :::
 
-The probe's page shows the release it runs, under **Probe Status**. A probe older than 17.1.0 cannot make the codes of a [one-time code secret](/docs/monitor/monitor-secrets#signing-in-with-a-one-time-code): its page says so, and so does the form of a monitor it checks. The same goes for a probe too old to send an API monitor's request body that is a JSON array, a single value or text.
+The probe's page shows the release it runs, under **Probe Status**. A probe older than 17.1.0 cannot make the codes of a [one-time code secret](/docs/monitor/monitor-secrets#signing-in-with-a-one-time-code): its page says so, and so does the form of a monitor it checks. The same goes for a probe too old to send an API monitor's request body that is a JSON array, a single value or text, or to ask for the [LDAP answer](/docs/monitor/port-monitor#directory-servers) that a Port monitor requires.
 
 A probe on a later release than OneUptime, such as one started from `oneuptime/probe:release` before a self-hosted OneUptime was upgraded to it, says so on its page too, with the image of OneUptime's release to start it from.
 

@@ -365,7 +365,7 @@ Tragen Sie dasselbe Image in `oneuptime-probe.yaml` ein, damit es beim erneuten 
 Damit die Sonde auf dem Release von OneUptime bleibt, ohne dass jemand `update.sh` ausführt, setzen Sie `ONEUPTIME_PROBE_DAILY_UPDATE=true`, wenn Sie `install.sh` ausführen: Es trägt `update.sh` in die Crontab des Benutzers ein, der es ausführt, einmal am Tag.
 :::
 
-Die Seite der Sonde zeigt unter **Sondenstatus** die Version, mit der sie läuft. Eine Sonde, die älter als 17.1.0 ist, kann die Codes eines [Einmalcode-Geheimnisses](/docs/monitor/monitor-secrets#mit-einem-einmalcode-anmelden) nicht erzeugen: Ihre Seite sagt das, und ebenso das Formular eines Monitors, den sie prüft. Dasselbe gilt für eine Sonde, die zu alt ist, um den Request-Body eines API-Monitors zu senden, der ein JSON-Array, ein einzelner Wert oder Text ist.
+Die Seite der Sonde zeigt unter **Sondenstatus** die Version, mit der sie läuft. Eine Sonde, die älter als 17.1.0 ist, kann die Codes eines [Einmalcode-Geheimnisses](/docs/monitor/monitor-secrets#mit-einem-einmalcode-anmelden) nicht erzeugen: Ihre Seite sagt das, und ebenso das Formular eines Monitors, den sie prüft. Dasselbe gilt für eine Sonde, die zu alt ist, um den Request-Body eines API-Monitors zu senden, der ein JSON-Array, ein einzelner Wert oder Text ist, oder um nach der [LDAP-Antwort](/docs/monitor/port-monitor#verzeichnisserver) zu fragen, die ein Port-Monitor verlangt.
 
 Eine Sonde auf einem neueren Release als OneUptime, etwa eine, die aus `oneuptime/probe:release` gestartet wurde, bevor ein selbst gehostetes OneUptime darauf aktualisiert wurde, meldet das ebenfalls auf ihrer Seite, mit dem Image des Releases von OneUptime, aus dem sie zu starten ist.
 

@@ -201,7 +201,7 @@ flowchart TB
 | 網站、API、Ping、IP、連接埠、SSL 憑證、NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | 僅 API | `requestHeaders`, `requestType`, `requestBody` |
 | 網站和 API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication`（用戶端憑證、金鑰和密碼短語一起） |
-| 連接埠、NTP | `monitorDestinationPort` |
+| 連接埠、NTP | `monitorDestinationPort`（連接埠監測器的連接埠及其 LDAP 檢查一起） |
 | 合成監測器、自訂 JavaScript 程式碼 | `customCode` |
 | 合成監測器 | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver`（DNS 伺服器和連接埠一起）, `dnsMonitor.timeout`, `dnsMonitor.retries` |

@@ -365,7 +365,7 @@ Escriba la misma imagen en `oneuptime-probe.yaml`, para que se conserve al volve
 Para mantener la sonda en la versión de OneUptime sin que nadie ejecute `update.sh`, establezca `ONEUPTIME_PROBE_DAILY_UPDATE=true` al ejecutar `install.sh`: añade `update.sh` al crontab del usuario que lo ejecuta, una vez al día.
 :::
 
-La página de la sonda muestra la versión que ejecuta, en **Estado de la sonda**. Una sonda anterior a 17.1.0 no puede generar los códigos de un [secreto de código de un solo uso](/docs/monitor/monitor-secrets#iniciar-sesión-con-un-código-de-un-solo-uso): su página lo indica, y también el formulario de un monitor que comprueba. Lo mismo vale para una sonda demasiado antigua para enviar el cuerpo de solicitud de un monitor de API que sea un array JSON, un único valor o texto.
+La página de la sonda muestra la versión que ejecuta, en **Estado de la sonda**. Una sonda anterior a 17.1.0 no puede generar los códigos de un [secreto de código de un solo uso](/docs/monitor/monitor-secrets#iniciar-sesión-con-un-código-de-un-solo-uso): su página lo indica, y también el formulario de un monitor que comprueba. Lo mismo vale para una sonda demasiado antigua para enviar el cuerpo de solicitud de un monitor de API que sea un array JSON, un único valor o texto, o para pedir la [respuesta LDAP](/docs/monitor/port-monitor#servidores-de-directorio) que exige un monitor de puerto.
 
 Una sonda con una versión posterior a la de OneUptime, como una iniciada desde `oneuptime/probe:release` antes de que un OneUptime autoalojado se actualizara a esa versión, también lo indica en su página, con la imagen de la versión de OneUptime desde la que iniciarla.
 

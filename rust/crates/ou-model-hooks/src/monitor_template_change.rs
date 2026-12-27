@@ -1,5 +1,6 @@
 //! A change of monitors' template: what it says of itself to the hooks of the monitors it writes,
-//! and what it leaves on the alert policy whose monitors it moved.
+//! which fields of a monitor's step it leaves as they are, and what it leaves on the alert policy
+//! whose monitors it moved.
 //!
 //! A link, an unlink and a sync of a template write a monitor's criteria, and the monitors' hooks
 //! resolve what the criteria a write takes away have opened, as for any other write of them. What
@@ -108,9 +109,94 @@ pub async fn stamp_policies_on_template(
     Ok(())
 }
 
+/// What a monitor's step keeps when its template leaves `field` alone (`doNotSyncFields`): the
+/// path of each property that the field stands for (`MonitorTemplateSyncFieldUtil.getPaths`).
+pub fn kept_step_paths(field: &str) -> Vec<String> {
+    const CONNECTION: [&str; 9] = [
+        "databaseType",
+        "host",
+        "port",
+        "databaseName",
+        "username",
+        "password",
+        "useWindowsIntegratedAuthentication",
+        "useSsl",
+        "rejectUnauthorizedSsl",
+    ];
+    let (parent, properties): (&str, &[&str]) = match field {
+        "requestBody" => ("", &["requestBody", "requestBodyFormat"]),
+        // What is asked there belongs to the port: a monitor with a port of its own has no
+        // directory (LDAP) behind it because the template's port has one.
+        "monitorDestinationPort" => ("", &["monitorDestinationPort", "requireLdapAnswer"]),
+        "tlsClientAuthentication" => (
+            "",
+            &[
+                "tlsClientCertificate",
+                "tlsClientKey",
+                "tlsClientKeyPassphrase",
+            ],
+        ),
+        "dnsMonitor.resolver" => ("dnsMonitor.", &["hostname", "port"]),
+        "sqlMonitor.connection" => ("sqlMonitor.", &CONNECTION),
+        "databaseMonitor.connection" => ("databaseMonitor.", &CONNECTION),
+        "externalStatusPageMonitor.components" => (
+            "externalStatusPageMonitor.",
+            &["componentGroupName", "componentNames", "componentName"],
+        ),
+        "kubernetesMonitor.resources" => {
+            ("kubernetesMonitor.", &["resourceScope", "resourceFilters"])
+        }
+        "storageArrayMonitor.arrayIdentifier" => (
+            "storageArrayMonitor.",
+            &["arrayIdentifier", "storageSystem"],
+        ),
+        _ => return vec![field.to_string()],
+    };
+    let paths = properties.iter();
+    paths
+        .map(|property| format!("{parent}{property}"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_is_kept_with_all_it_stands_for() {
+        for (field, kept) in [
+            ("requestHeaders", "requestHeaders"),
+            ("dnsMonitor.queryName", "dnsMonitor.queryName"),
+            ("requestBody", "requestBody requestBodyFormat"),
+            ("monitorDestinationPort", "monitorDestinationPort requireLdapAnswer"),
+            (
+                "tlsClientAuthentication",
+                "tlsClientCertificate tlsClientKey tlsClientKeyPassphrase",
+            ),
+            ("dnsMonitor.resolver", "dnsMonitor.hostname dnsMonitor.port"),
+            (
+                "externalStatusPageMonitor.components",
+                "externalStatusPageMonitor.componentGroupName externalStatusPageMonitor.componentNames externalStatusPageMonitor.componentName",
+            ),
+            (
+                "kubernetesMonitor.resources",
+                "kubernetesMonitor.resourceScope kubernetesMonitor.resourceFilters",
+            ),
+            (
+                "storageArrayMonitor.arrayIdentifier",
+                "storageArrayMonitor.arrayIdentifier storageArrayMonitor.storageSystem",
+            ),
+        ] {
+            assert_eq!(kept_step_paths(field).join(" "), kept);
+        }
+        for kind in ["sqlMonitor", "databaseMonitor"] {
+            let kept = kept_step_paths(&format!("{kind}.connection"));
+            assert_eq!(kept.len(), 9);
+            for property in ["host", "port", "password", "useSsl"] {
+                assert!(kept.contains(&format!("{kind}.{property}")), "{property}");
+            }
+        }
+    }
 
     #[tokio::test]
     async fn a_write_knows_the_change_it_belongs_to_and_is_counted_for_it() {

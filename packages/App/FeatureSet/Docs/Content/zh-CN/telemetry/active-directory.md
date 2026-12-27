@@ -113,7 +113,7 @@ auditpol /set /subcategory:"{0CCE9242-69AE-11D9-BED3-505054503030}" /failure:ena
 
 | 检查什么 | 监视器 | 输入什么 |
 | --- | --- | --- |
-| 目录接受连接 | [端口](/docs/monitor/port-monitor) | `dc01.corp.example.com` 和端口 `389`。端口 `3268` 是全局编录，`88` 是 Kerberos |
+| 目录会应答 | [端口](/docs/monitor/port-monitor) | `dc01.corp.example.com` 和端口 `389`，并打开 **要求 LDAP 应答**。端口 `3268` 是全局编录，`88` 是 Kerberos |
 | 它用于 LDAP over TLS 的证书有效且不会很快到期 | [SSL 证书](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`。对于你自己的证书颁发机构签发的证书，请[更改条件](/docs/monitor/ssl-certificate-monitor#故障排查) |
 | 计算机能找到域控制器 | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`、记录类型 `SRV`，并以一台域控制器作为 DNS 服务器 |
 | 它的时钟准确 | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`。默认条件在偏差达到一秒时发出警报；偏差达到五分钟时，Kerberos 会拒绝登录 |

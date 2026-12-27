@@ -75,6 +75,8 @@ export enum RequestFailureDescription {
   PortConnectionTimedOut = "PortConnectionTimedOut",
   PortTcpConnectionFailed = "PortTcpConnectionFailed",
   PortNetworkError = "PortNetworkError",
+  // The port is open, but no directory answered where one has to (#14359).
+  PortNoLdapAnswer = "PortNoLdapAnswer",
 
   // The NTP check's query.
   NtpLookupTimedOut = "NtpLookupTimedOut",
@@ -197,6 +199,9 @@ export const REQUEST_FAILURE_DESCRIPTIONS: Readonly<
   ),
   [RequestFailureDescription.PortNetworkError]: translationKey(
     "The port check failed because of a network error.",
+  ),
+  [RequestFailureDescription.PortNoLdapAnswer]: translationKey(
+    "The port took the connection, but the directory (LDAP) behind it did not answer as it should.",
   ),
 
   [RequestFailureDescription.NtpLookupTimedOut]: translationKey(

@@ -113,7 +113,7 @@ auditpol /set /subcategory:"{0CCE9242-69AE-11D9-BED3-505054503030}" /failure:ena
 
 | Что проверить | Монитор | Что ввести |
 | --- | --- | --- |
-| Каталог принимает соединения | [Порт](/docs/monitor/port-monitor) | `dc01.corp.example.com` и порт `389`. Порт `3268` — глобальный каталог, `88` — Kerberos |
+| Каталог отвечает | [Порт](/docs/monitor/port-monitor) | `dc01.corp.example.com` и порт `389`, с включённым параметром **Требовать ответ LDAP**. Порт `3268` — глобальный каталог, `88` — Kerberos |
 | Его сертификат для LDAP через TLS действителен и скоро не истечёт | [SSL-сертификат](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`. Для сертификата вашего собственного центра сертификации [измените критерии](/docs/monitor/ssl-certificate-monitor#устранение-неполадок) |
 | Компьютеры находят контроллеры домена | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`, тип записи `SRV` и контроллер домена в качестве DNS-сервера |
 | Его часы идут верно | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`. Критерии по умолчанию оповещают при отклонении в одну секунду; Kerberos отказывает во входе при пяти минутах |

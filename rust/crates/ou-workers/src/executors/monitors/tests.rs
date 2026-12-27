@@ -179,16 +179,6 @@ fn template_sync_helpers_cover_url_rewrite_do_not_sync_paths_and_edge_cases() {
         Some(&json!(3))
     );
 
-    // All 8 sync path expansions.
-    assert!(!worker_expand_sync_paths("requestBody").is_empty());
-    assert!(!worker_expand_sync_paths("requestHeaders").is_empty());
-    assert!(!worker_expand_sync_paths("requestType").is_empty());
-    assert!(!worker_expand_sync_paths("monitorDestination").is_empty());
-    assert!(!worker_expand_sync_paths("monitorDestinationPort").is_empty());
-    assert!(!worker_expand_sync_paths("monitorCriteria").is_empty());
-    assert!(!worker_expand_sync_paths("customCode").is_empty());
-    assert_eq!(worker_expand_sync_paths("customField"), vec!["customField"]);
-
     // URL host replacement (auth, IPv6, port, query, errors).
     assert_eq!(
         worker_replace_url_host("https://user:pw@tpl.example:8443/p?x=1#f", "10.0.0.1").as_deref(),
@@ -229,6 +219,26 @@ fn template_sync_helpers_cover_url_rewrite_do_not_sync_paths_and_edge_cases() {
         synced_api["monitorStepsInstanceArray"][0]["requestBody"],
         "{\"keep\":true}"
     );
+    // A monitor that keeps its port keeps whether a directory is asked there (#14359).
+    for (of_template, of_monitor) in [(Some(true), None), (None, Some(true))] {
+        let steps = |port: u16, asks: Option<bool>| {
+            let mut step = json!({ "id": "step-1", "monitorDestinationPort": port });
+            if let Some(asks) = asks {
+                step["requireLdapAnswer"] = json!(asks);
+            }
+            step
+        };
+        let mut template = steps(389, of_template);
+        template["doNotSyncFields"] = json!(["monitorDestinationPort"]);
+        let own = steps(8443, of_monitor);
+        let synced = worker_build_synced_steps(
+            "Port",
+            &json!({ "monitorStepsInstanceArray": [template] }),
+            Some(&json!({ "monitorStepsInstanceArray": [own.clone()] })),
+            None,
+        );
+        assert_eq!(synced, Ok(json!({ "monitorStepsInstanceArray": [own] })));
+    }
     // Step count mismatch with doNotSyncFields fails!
     let two_steps = json!({
         "monitorStepsInstanceArray": [
@@ -975,27 +985,6 @@ fn a_refused_monitor_is_left_out_and_no_words_of_the_database_are_given() {
 
 #[test]
 fn template_sync_remaining_paths_and_errors() {
-    // Remaining worker_expand_sync_paths arms.
-    assert_eq!(worker_expand_sync_paths("tlsClientAuthentication").len(), 3);
-    assert_eq!(worker_expand_sync_paths("dnsMonitor.resolver").len(), 2);
-    assert_eq!(worker_expand_sync_paths("sqlMonitor.connection").len(), 9);
-    assert_eq!(
-        worker_expand_sync_paths("databaseMonitor.connection").len(),
-        9
-    );
-    assert_eq!(
-        worker_expand_sync_paths("externalStatusPageMonitor.components").len(),
-        3
-    );
-    assert_eq!(
-        worker_expand_sync_paths("kubernetesMonitor.resources").len(),
-        2
-    );
-    assert_eq!(
-        worker_expand_sync_paths("storageArrayMonitor.arrayIdentifier").len(),
-        2
-    );
-
     // worker_preserve_path nested creation & removal when missing from source.
     let mut target = json!({ "a": 1, "dropMe": 2 });
     let source = json!({ "nested": { "k": "v" } });

@@ -400,8 +400,9 @@ const MonitorCriteriaElement: FunctionComponent<ComponentProps> = (
                         />
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center flex-wrap gap-2">
+                            {/* A name may hold an address, one long word on a phone. */}
                             <span
-                              className={`text-sm font-semibold ${
+                              className={`text-sm font-semibold [overflow-wrap:anywhere] ${
                                 isCriteriaDisabled
                                   ? "text-gray-500"
                                   : "text-gray-900"

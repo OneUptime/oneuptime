@@ -113,7 +113,7 @@ auditpol /set /subcategory:"{0CCE9242-69AE-11D9-BED3-505054503030}" /failure:ena
 
 | 檢查什麼 | 監測器 | 輸入什麼 |
 | --- | --- | --- |
-| 目錄接受連線 | [連接埠](/docs/monitor/port-monitor) | `dc01.corp.example.com` 和連接埠 `389`。連接埠 `3268` 是通用類別目錄，`88` 是 Kerberos |
+| 目錄會回應 | [連接埠](/docs/monitor/port-monitor) | `dc01.corp.example.com` 和連接埠 `389`，並開啟 **要求 LDAP 回應**。連接埠 `3268` 是通用類別目錄，`88` 是 Kerberos |
 | 它用於 LDAP over TLS 的憑證有效且不會很快到期 | [SSL 憑證](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`。對於你自己的憑證授權單位簽發的憑證，請[變更條件](/docs/monitor/ssl-certificate-monitor#疑難排解) |
 | 電腦能找到網域控制站 | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`、記錄類型 `SRV`，並以一台網域控制站作為 DNS 伺服器 |
 | 它的時鐘準確 | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`。預設條件在偏差達到一秒時發出警示；偏差達到五分鐘時，Kerberos 會拒絕登入 |

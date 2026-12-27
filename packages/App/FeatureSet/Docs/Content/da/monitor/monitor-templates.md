@@ -201,7 +201,7 @@ Udelad arrayet, eller sæt det til `[]`, for at synkronisere alle understøttede
 | Websted, API, Ping, IP, Port, SSL-certifikat, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Kun API | `requestHeaders`, `requestType`, `requestBody` |
 | Websted og API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (klientcertifikatet, nøglen og adgangsudtrykket samlet) |
-| Port, NTP | `monitorDestinationPort` |
+| Port, NTP | `monitorDestinationPort` (en port-monitors port og dens LDAP-kontrol sammen) |
 | Syntetisk monitor, Brugerdefineret JavaScript-kode | `customCode` |
 | Syntetisk monitor | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (DNS-serveren og porten samlet), `dnsMonitor.timeout`, `dnsMonitor.retries` |

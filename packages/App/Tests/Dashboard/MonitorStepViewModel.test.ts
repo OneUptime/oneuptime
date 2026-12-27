@@ -690,6 +690,45 @@ describe("MonitorStepViewModel.getRows — probe monitors", () => {
     );
   });
 
+  it("says that a directory has to answer behind the port, where the step requires it", () => {
+    const keysAndValues: (
+      monitorType: MonitorType,
+      requireLdapAnswer: boolean | undefined,
+    ) => Array<unknown> = (
+      monitorType: MonitorType,
+      requireLdapAnswer: boolean | undefined,
+    ): Array<unknown> => {
+      return MonitorStepViewModel.getRows({
+        monitorStep: buildStep({
+          monitorDestination: new Hostname("dc01.corp.example.com"),
+          monitorDestinationPort: new Port(389),
+          requireLdapAnswer,
+        }),
+        monitorType,
+      }).map((row: MonitorStepViewRow): unknown => {
+        return [row.key, row.title, row.value];
+      });
+    };
+
+    expect(keysAndValues(MonitorType.Port, true)).toContainEqual([
+      "requireLdapAnswer",
+      "Require an LDAP answer",
+      true,
+    ]);
+
+    // Every other step reads as it did: no row for what most never turn on.
+    const isShown: (rows: Array<unknown>) => boolean = (
+      rows: Array<unknown>,
+    ): boolean => {
+      return JSON.stringify(rows).includes("requireLdapAnswer");
+    };
+
+    expect(isShown(keysAndValues(MonitorType.Port, false))).toBe(false);
+    expect(isShown(keysAndValues(MonitorType.Port, undefined))).toBe(false);
+    expect(isShown(keysAndValues(MonitorType.NTP, true))).toBe(false);
+    expect(isShown(keysAndValues(MonitorType.Ping, true))).toBe(false);
+  });
+
   it("shows an NTP monitor's server, its port, timeout and retries", () => {
     expect(
       getRows(MonitorType.NTP).map((row: MonitorStepViewRow) => {

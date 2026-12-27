@@ -391,6 +391,20 @@ const TOO_OLD_FOR_REQUEST_BODY_NAMING_SERVER_RELEASE: string =
     { version: "18.3.0" },
   );
 
+/*
+ * #14359: a Port step that requires an LDAP answer, kept from a probe too
+ * old to ask for one: from a OneUptime that runs no release, and from one
+ * that does.
+ */
+const TOO_OLD_FOR_LDAP_ANSWER: string = writeProbeFailureCause(
+  ProbeFailureCause.ProbeTooOldForLdapAnswer,
+);
+const TOO_OLD_FOR_LDAP_ANSWER_NAMING_SERVER_RELEASE: string =
+  writeProbeFailureCause(
+    ProbeFailureCause.ProbeTooOldForLdapAnswerNamingServerRelease,
+    { version: "18.8.0" },
+  );
+
 const EVERY_STORED: ReadonlyArray<string> = [
   ...AS_WRITTEN_BY_HAND.map((entry: { english: string }): string => {
     return entry.english;
@@ -409,6 +423,8 @@ const EVERY_STORED: ReadonlyArray<string> = [
   TOO_OLD_FOR_REQUEST_BODY_NAMING_RELEASE,
   TOO_OLD_FOR_ONE_TIME_CODES_NAMING_SERVER_RELEASE,
   TOO_OLD_FOR_REQUEST_BODY_NAMING_SERVER_RELEASE,
+  TOO_OLD_FOR_LDAP_ANSWER,
+  TOO_OLD_FOR_LDAP_ANSWER_NAMING_SERVER_RELEASE,
 ];
 
 describe("the probe writes every cause from the table, byte for byte as it did by hand", () => {
@@ -1197,6 +1213,43 @@ describe("the other causes the checks write (#8656)", () => {
     ).toBe(
       "Diese Sonde ist zu alt, um einen Anfragetext zu senden, der ein JSON-Array, ein einzelner Wert oder Text ist, daher wurde die Prüfung nicht ausgeführt. Aktualisieren Sie die Sonde auf das neueste OneUptime-Release.",
     );
+  });
+
+  test("a Port step that requires an LDAP answer, kept from a probe too old to ask for one (#14359)", () => {
+    expect(TOO_OLD_FOR_LDAP_ANSWER).toBe(
+      "This check needs an LDAP answer, and this probe is too old to ask for one, so the check did not run. Update the probe to the latest OneUptime release.",
+    );
+    expect(TOO_OLD_FOR_LDAP_ANSWER_NAMING_SERVER_RELEASE).toBe(
+      "This check needs an LDAP answer, and this probe is too old to ask for one, so the check did not run. Update the probe to OneUptime 18.8.0, the release this OneUptime runs.",
+    );
+    expect(readProbeFailureCause(TOO_OLD_FOR_LDAP_ANSWER)).toEqual({
+      cause: ProbeFailureCause.ProbeTooOldForLdapAnswer,
+      values: {},
+    });
+    expect(
+      readProbeFailureCause(TOO_OLD_FOR_LDAP_ANSWER_NAMING_SERVER_RELEASE),
+    ).toEqual({
+      cause: ProbeFailureCause.ProbeTooOldForLdapAnswerNamingServerRelease,
+      values: { version: "18.8.0" },
+    });
+    expect(
+      wordProbeFailureCause({
+        translator: dashboardTranslator("de"),
+        failureCause: TOO_OLD_FOR_LDAP_ANSWER,
+      }),
+    ).toBe(
+      "Diese Prüfung braucht eine LDAP-Antwort, und diese Sonde ist zu alt, um danach zu fragen, daher wurde die Prüfung nicht ausgeführt. Aktualisieren Sie die Sonde auf das neueste OneUptime-Release.",
+    );
+    expect(
+      wordProbeFailureCause({
+        translator: dashboardTranslator("de"),
+        failureCause: TOO_OLD_FOR_LDAP_ANSWER_NAMING_SERVER_RELEASE,
+      }),
+    ).toContain("OneUptime 18.8.0");
+    // The sentence whole and nothing more.
+    expect(
+      readProbeFailureCause(`${TOO_OLD_FOR_LDAP_ANSWER} 18.8.0`),
+    ).toBeNull();
   });
 
   test("an attempt the server answered with an error", () => {

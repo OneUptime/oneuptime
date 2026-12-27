@@ -27,6 +27,8 @@ sequenceDiagram
 
 The probe opens TCP connections only: a service that listens on UDP alone, such as an SNMP agent, cannot be checked with a Port monitor.
 
+A directory server that hangs still accepts connections. For Active Directory, OpenLDAP and other directories, the monitor can also [require an LDAP answer](#directory-servers).
+
 When a check fails, the probe also traces the route to the host and looks up its name, and attaches what it found to the result as **Network Path at Time of Failure**, so you can see where the route broke. A probe that has lost its own network connection reports no result, so it cannot mark your service offline.
 
 ## Before you begin
@@ -68,6 +70,7 @@ Keep or change the **Probes** and the **Monitoring Interval** (it starts at **Ev
 | --- | --- | --- |
 | **Hostname or IP Address** | None | The host, such as `example.com`, `192.168.1.1` or `2001:db8::1`. Enter the host only, without `http://`. |
 | **Port** | None | The TCP port to connect to, from `1` to `65535`. |
+| **Require an LDAP answer** | Off | Whether the [directory behind the port](#directory-servers) has to answer. Shown for the ports `389`, `636`, `3268` and `3269`. |
 | **Request Timeout (seconds)** (under **More fields**) | `60` | How long one attempt may take, the DNS lookup and the TCP connection together. The maximum is 60 seconds. |
 | **Retries on Failure** (under **More fields**) | Probe default, usually `3` | How many times to retry a failed attempt. The maximum is 3. |
 
@@ -80,7 +83,9 @@ Common ports:
 | `22` | SSH |
 | `25` | SMTP |
 | `80` | HTTP |
+| `389` | LDAP |
 | `443` | HTTPS |
+| `636` | LDAP over TLS |
 | `3306` | MySQL |
 | `5432` | PostgreSQL |
 | `6379` | Redis |
@@ -88,6 +93,20 @@ Common ports:
 
 > [!NOTE]
 > Many hosting providers block outbound SMTP, and behind such a block every mail server looks as if it were down. So when a check of port `25` of a public address times out on a probe that cannot send pings, the probe tries the mail servers of Google, Microsoft and Apple. The check counts as online only if none of them answers either and the probe has reached no public mail server since it started. To check a mail server's port `25` reliably, run the monitor on a [custom probe](/docs/probe/custom-probe) that is allowed to connect to it.
+
+## Directory servers
+
+A directory server that hangs still accepts connections, so its port looks online while nobody can sign in. With **Require an LDAP answer** turned on, the port is online only once the directory behind it has answered. The checkbox shows under the port for `389` and `636`, and for `3268` and `3269`, the ports of an Active Directory's global catalog.
+
+Once the port has accepted the connection, the probe asks for the directory's root entry, which needs no sign-in. A refusal counts as an answer too, such as from a directory that shows nothing before a sign-in. The check fails when:
+
+- No answer comes within **Request Timeout (seconds)**, which covers the DNS lookup, the connection and the answer together. **Is Request Timeout** is then true as well.
+- The server closes the connection without an answer, or sends something that is not LDAP.
+- The directory answers that it is too busy or not available.
+
+On ports `636` and `3269` the probe asks over TLS 1.2 or later, and on every other port without TLS. It does not check the certificate: an [SSL Certificate monitor](/docs/monitor/ssl-certificate-monitor) does. The [connection times](#connection-timing) do not include the answer.
+
+A custom probe that is too old to ask fails the check and says so: [update it](/docs/probe/custom-probe#update-a-probe).
 
 ## Connection timing
 
@@ -108,7 +127,7 @@ Criteria decide when the port counts as online, degraded or offline, and whether
 
 | Filter | Conditions | What it checks |
 | --- | --- | --- |
-| **Is Online** | **True**, **False** | Whether the port accepted a connection. |
+| **Is Online** | **True**, **False** | Whether the port accepted a connection, and the directory behind it answered if the monitor [requires that](#directory-servers). |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** | The whole connection time, including the DNS lookup for a host name. |
 | **Port DNS Lookup Time (in ms)** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** | The DNS lookup before the first TCP attempt. It has no value when the target is an IP address. |
 | **Port TCP Connect Time (in ms)** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** | From the first TCP attempt until the connection is accepted, including IPv6 and IPv4 fallback. |

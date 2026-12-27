@@ -113,7 +113,7 @@ A domain controller can look healthy from the inside while nobody reaches it. Ad
 
 | What to check | Monitor | What to enter |
 | --- | --- | --- |
-| The directory takes connections | [Port](/docs/monitor/port-monitor) | `dc01.corp.example.com` and port `389`. Port `3268` is the global catalog, `88` is Kerberos |
+| The directory answers | [Port](/docs/monitor/port-monitor) | `dc01.corp.example.com` and port `389`, with **Require an LDAP answer** turned on. Port `3268` is the global catalog, `88` is Kerberos |
 | Its certificate for LDAP over TLS is valid and not about to expire | [SSL Certificate](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`. For a certificate of your own authority, [change the criteria](/docs/monitor/ssl-certificate-monitor#troubleshooting) |
 | Computers find the domain controllers | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`, the record type `SRV`, and a domain controller as the DNS server |
 | Its clock is right | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`. The default criteria alert at one second; Kerberos refuses sign-ins at five minutes |

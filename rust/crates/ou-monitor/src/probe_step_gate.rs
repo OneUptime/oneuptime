@@ -1,8 +1,8 @@
 //! Probe capability gating for monitor and monitor-test steps
 //! (`ProbeStepGate.ts`, `TotpProbeGate.ts`, `RequestBodyProbeGate.ts`, `ProbeStepNeeds.ts`).
 //!
-//! Keeps steps that require newer probe capabilities (`totpCodes`, `anyRequestBody`)
-//! away from older probes that do not declare them in `probeCapabilities`, generating
+//! Keeps steps that require newer probe capabilities (`totpCodes`, `anyRequestBody`,
+//! `ldapAnswer`) away from older probes that do not declare them in `probeCapabilities`, generating
 //! synthetic `ProbeMonitorResponse` failure records (`build_step_not_run`) so criteria
 //! report an actionable upgrade message instead of failing obscurely on the probe.
 
@@ -45,6 +45,8 @@ pub mod probe_capability {
     pub const HIDE_SECRET_VALUES_IN_LOGS: &str = "hideSecretValuesInLogs";
     /// Probe polls SNMPv3 devices using `contextName`.
     pub const SNMP_V3_CONTEXT: &str = "snmpV3Context";
+    /// Probe asks the directory behind a Port step's port for an LDAP answer (#14359).
+    pub const LDAP_ANSWER: &str = "ldapAnswer";
 
     /// Full capability set declared by current probes (`PROBE_CAPABILITIES`).
     pub const ALL: &[&str] = &[
@@ -60,6 +62,7 @@ pub mod probe_capability {
         ANY_REQUEST_BODY,
         HIDE_SECRET_VALUES_IN_LOGS,
         SNMP_V3_CONTEXT,
+        LDAP_ANSWER,
     ];
 }
 
@@ -77,10 +80,10 @@ pub(crate) fn release_of(version: &str) -> Option<String> {
 /// probe to: `release`, which this OneUptime runs, or the latest one where it runs none. The
 /// Dashboard knows these sentences by heart (`ProbeFailureCauses.ts`).
 fn step_not_run_message(capability: &str, release: Option<&str>) -> String {
-    let reason = if capability == probe_capability::TOTP_CODES {
-        "This check needs a one-time code, and this probe is too old to make one, so the check did not run."
-    } else {
-        "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run."
+    let reason = match capability {
+        probe_capability::TOTP_CODES => "This check needs a one-time code, and this probe is too old to make one, so the check did not run.",
+        probe_capability::LDAP_ANSWER => "This check needs an LDAP answer, and this probe is too old to ask for one, so the check did not run.",
+        _ => "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run.",
     };
     match release {
         Some(release) => format!(
@@ -158,13 +161,21 @@ pub fn is_capability_declared(request_body: &Value, capability: &str) -> bool {
 }
 
 /// Returns the capability needed by `step` that `capabilities` lacks, if any,
-/// checking the newest capability first (`PROBE_STEP_NEEDS`: `AnyRequestBody`, then `TotpCodes`).
+/// checking the newest capability first.
 pub fn missing_capability_for_step(
     step_value: &Value,
     monitor_type: Option<&str>,
     capabilities: &HashSet<String>,
 ) -> Option<&'static str> {
-    // 1. AnyRequestBody need (API monitors with non-object / text body).
+    // Without it a probe takes the open port alone for an answer.
+    if monitor_type == Some("Port")
+        && step_value.get("requireLdapAnswer") == Some(&Value::Bool(true))
+        && !capabilities.contains(probe_capability::LDAP_ANSWER)
+    {
+        return Some(probe_capability::LDAP_ANSWER);
+    }
+
+    // API monitors with a non-object or text body.
     if monitor_type == Some("API") && !capabilities.contains(probe_capability::ANY_REQUEST_BODY) {
         let body = step_value.get("requestBody").and_then(Value::as_str);
         let fmt = step_value.get("requestBodyFormat").and_then(Value::as_str);
@@ -173,7 +184,7 @@ pub fn missing_capability_for_step(
         }
     }
 
-    // 2. TotpCodes need (any step with attached totpSecrets).
+    // Any step with attached totpSecrets.
     if !capabilities.contains(probe_capability::TOTP_CODES) {
         let has_totp = step_value
             .get("totpSecrets")
@@ -467,12 +478,58 @@ mod tests {
         assert_eq!(typo.withheld_reports.len(), 2);
     }
 
+    /// #14359: an older probe takes the port that a hanging directory keeps open for an answer.
+    #[test]
+    fn a_port_step_that_needs_an_ldap_answer_waits_for_a_probe_that_asks_for_one() {
+        let withheld = |monitor_type: &str, option: Value, capabilities: Value| {
+            let step = json!({ "id": "s", "requireLdapAnswer": option });
+            let item = json!({
+                "_id": "m-1",
+                "projectId": "p-1",
+                "monitorType": monitor_type,
+                "monitorSteps": { "value": { "monitorStepsInstanceArray": [{ "value": step }] } }
+            });
+            keep_steps_from_probes_too_old(
+                vec![item],
+                "probe-1",
+                &json!({ "probeCapabilities": capabilities }),
+                ItemForProbeKind::Monitor,
+                None,
+                Utc::now(),
+            )
+        };
+        let before: Vec<&str> = (probe_capability::ALL.iter().copied())
+            .filter(|capability| *capability != "ldapAnswer")
+            .collect();
+        for old in [json!([]), Value::Null, json!(before)] {
+            let gated = withheld("Port", json!(true), old);
+            assert!(gated.items.is_empty());
+            assert_eq!(gated.withheld_reports.len(), 1);
+            let report = &gated.withheld_reports[0];
+            assert_eq!(report.capability, "ldapAnswer");
+            assert_eq!(report.response["isOnline"], false);
+        }
+        // An open port is all that these steps ask for, as ever.
+        for (monitor_type, option) in [
+            ("Port", json!(false)),
+            ("Port", Value::Null),
+            ("Port", json!("true")),
+            ("Website", json!(true)),
+        ] {
+            let gated = withheld(monitor_type, option.clone(), json!([]));
+            assert_eq!(gated.items.len(), 1, "{monitor_type}, {option}");
+        }
+        let asks = withheld("Port", json!(true), json!(probe_capability::ALL));
+        assert_eq!((asks.items.len(), asks.withheld_reports.len()), (1, 0));
+    }
+
     /// In the Dashboard's own words, which it shows in the reader's language (issue #18152).
     #[test]
     fn a_step_that_did_not_run_says_what_to_update_the_probe_to() -> std::io::Result<()> {
         let lists = ou_testkit::FailureSentences::read()?;
         let one_time_code = json!({ "id": "s", "totpSecrets": { "Mfa": { "secret": "x" } } });
         let array = json!({ "id": "s", "requestBody": "[1, 2, 3]" });
+        let directory = json!({ "id": "s", "requireLdapAnswer": true });
         for (version, form, values) in [
             (
                 "18.8.0",
@@ -489,14 +546,15 @@ mod tests {
             ("18.9.0-beta.1", "", &[]),
             ("unknown", "", &[]),
         ] {
-            for (step, name) in [
-                (&one_time_code, "ProbeTooOldForOneTimeCodes"),
-                (&array, "ProbeTooOldForRequestBody"),
+            for (monitor_type, step, name) in [
+                ("API", &one_time_code, "ProbeTooOldForOneTimeCodes"),
+                ("API", &array, "ProbeTooOldForRequestBody"),
+                ("Port", &directory, "ProbeTooOldForLdapAnswer"),
             ] {
                 let item = json!({
                     "_id": "m-1",
                     "projectId": "p-1",
-                    "monitorType": "API",
+                    "monitorType": monitor_type,
                     "monitorSteps": { "value": { "monitorStepsInstanceArray": [{ "value": step }] } }
                 });
                 let gated = keep_steps_from_probes_too_old(

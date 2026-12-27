@@ -39,6 +39,7 @@ import {
   getGlobalTranslator,
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
+import { REQUIRE_LDAP_ANSWER_COPY } from "./Form/Monitor/MonitorDestinationFieldCopy";
 import { formatMilliseconds } from "./Milliseconds";
 import MonitorStepMetricQueries, {
   MonitorStepMetricReads,
@@ -771,6 +772,14 @@ export default class MonitorStepViewModel {
         value: toText(data.monitorDestinationPort?.toString()),
         placeholder: "No port entered",
       },
+      optional({
+        key: "requireLdapAnswer",
+        title: REQUIRE_LDAP_ANSWER_COPY.title,
+        description: REQUIRE_LDAP_ANSWER_COPY.description,
+        valueType: MonitorStepViewValueType.Boolean,
+        value: data.requireLdapAnswer || undefined,
+        placeholder: "No",
+      }),
       ...MonitorStepViewModel.getTimeoutAndRetryRows(data),
     ]);
   }

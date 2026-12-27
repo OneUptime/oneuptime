@@ -161,14 +161,19 @@ impl MonitorExecutor {
                 return Some(());
             }
         };
+        let requires_ldap_answer = ctx.step.get("requireLdapAnswer") == Some(&Value::Bool(true));
+        let wanted = match self.smtp_egress_of(port) {
+            _ if requires_ldap_answer => PortAnswer::Directory,
+            Some(smtp) => PortAnswer::ConnectionOrBlockedMail(smtp),
+            None => PortAnswer::Connection,
+        };
         let out = check_port_with_resolver(
             self.target_resolver(approved_ips.as_deref()).as_ref(),
             &host,
             port,
             ctx.request_timeout,
             ctx.retries,
-            self.smtp_egress_of(port)
-                .map_or(AlsoAnswers::Nothing, AlsoAnswers::BlockedMail),
+            wanted,
         )
         .await;
         // A probe that cannot connect anywhere says nothing about the port.
@@ -245,7 +250,7 @@ impl MonitorExecutor {
                 self.icmp.fallback_port(),
                 ping_timeout,
                 ctx.retries,
-                AlsoAnswers::Refusal,
+                PortAnswer::ConnectionOrRefusal,
             )
             .await;
             if !out.is_online && !self.online_check.can_probe_port_monitors().await {

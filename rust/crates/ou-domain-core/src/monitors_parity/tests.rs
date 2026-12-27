@@ -231,6 +231,33 @@ fn build_synced_monitor_steps_preserves_nested_compound_paths() -> TestResult {
     Ok(())
 }
 
+/// #14359: whether a directory is asked for an answer belongs to the port.
+#[test]
+fn a_monitor_that_keeps_its_port_keeps_whether_a_directory_is_asked_there() -> TestResult {
+    let step = |port: u16, asks: Option<bool>, kept: Option<Value>| {
+        let mut step = json!({ "id": "step-1", "monitorDestinationPort": port });
+        if let Some(asks) = asks {
+            step["requireLdapAnswer"] = json!(asks);
+        }
+        if let Some(kept) = kept {
+            step["doNotSyncFields"] = kept;
+        }
+        json!({ "monitorStepsInstanceArray": [step] })
+    };
+    let kept = || Some(json!(["monitorDestinationPort"]));
+    for (of_template, of_monitor) in [(Some(true), None), (None, Some(true))] {
+        let own = step(8443, of_monitor, None);
+        let template = step(389, of_template, kept());
+        let synced = build_synced_monitor_steps(Some(&template), Some(&own), "Port")?;
+        assert_eq!(synced, own);
+        // Every other monitor asks what the template asks.
+        let template = step(389, of_template, None);
+        let synced = build_synced_monitor_steps(Some(&template), Some(&own), "Port")?;
+        assert_eq!(synced, template);
+    }
+    Ok(())
+}
+
 #[test]
 fn build_synced_monitor_steps_rejects_unmatched_and_unsupported_fields() {
     let multi_template = json!({

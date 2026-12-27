@@ -162,6 +162,7 @@ Each item of `monitor_steps` is one thing to check:
 | `monitor_destination` | string | Website, API, Ping, IP, Port, SSL Certificate, NTP | The URL, hostname or IP address to check. Needs `monitor_destination_type`. |
 | `monitor_destination_type` | string | the same | `URL`, `Hostname` or `IP`, as the monitor type takes: a URL for Website, API and SSL Certificate monitors; a hostname or an IP address for Ping, IP, Port and NTP monitors. |
 | `port` | number | Port, NTP | The TCP port to check, such as `443`. For NTP, the UDP port the time server answers on: `123` when not set. |
+| `require_ldap_answer` | bool | Port | Require an [LDAP answer](/docs/monitor/port-monitor#directory-servers) once the port has accepted the connection. |
 | `request_type` | string | Website, API | The HTTP method: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` or `PATCH`. The server uses `GET` when it is not set. |
 | `request_headers` | map(string) | Website, API | Headers to send: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | The request body, as text. |

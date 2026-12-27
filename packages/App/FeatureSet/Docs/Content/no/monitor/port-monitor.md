@@ -27,6 +27,8 @@ sequenceDiagram
 
 Sonden åpner bare TCP-tilkoblinger: en tjeneste som bare lytter på UDP, som en SNMP-agent, kan ikke sjekkes med en port-monitor.
 
+En katalogtjener som henger, tar fortsatt imot tilkoblinger. For Active Directory, OpenLDAP og andre kataloger kan monitoren også [kreve et LDAP-svar](#katalogtjenere).
+
 Når en sjekk feiler, sporer sonden også ruten til verten og slår opp navnet, og legger det den fant ved resultatet som **Nettverksbane på feiltidspunktet**, så du kan se hvor ruten brøt sammen. En sonde som har mistet sin egen nettverkstilkobling, rapporterer ikke noe resultat, så den kan ikke merke tjenesten din som offline.
 
 ## Før du starter
@@ -68,6 +70,7 @@ Behold eller endre **Sonder** og **Overvåkingsintervall** (det starter på **Hv
 | --- | --- | --- |
 | **Vertsnavn eller IP-adresse** | Ingen | Verten, som `example.com`, `192.168.1.1` eller `2001:db8::1`. Angi bare verten, uten `http://`. |
 | **Port** | Ingen | TCP-porten det kobles til, fra `1` til `65535`. |
+| **Krev et LDAP-svar** | Av | Om [katalogen bak porten](#katalogtjenere) må svare. Vises for portene `389`, `636`, `3268` og `3269`. |
 | **Tidsavbrudd for forespørsel (sekunder)** (under **Flere felt**) | `60` | Hvor lenge ett forsøk kan ta, DNS-oppslaget og TCP-tilkoblingen sammen. Maksimum er 60 sekunder. |
 | **Nye forsøk ved feil** (under **Flere felt**) | Sondens standard, som regel `3` | Hvor mange ganger et mislykket forsøk gjentas. Maksimum er 3. |
 
@@ -80,7 +83,9 @@ Vanlige porter:
 | `22` | SSH |
 | `25` | SMTP |
 | `80` | HTTP |
+| `389` | LDAP |
 | `443` | HTTPS |
+| `636` | LDAP over TLS |
 | `3306` | MySQL |
 | `5432` | PostgreSQL |
 | `6379` | Redis |
@@ -88,6 +93,20 @@ Vanlige porter:
 
 > [!NOTE]
 > Mange vertsleverandører blokkerer utgående SMTP, og bak en slik blokkering ser enhver e-postserver ut til å være nede. Når en sjekk av port `25` på en offentlig adresse får tidsavbrudd på en sonde som ikke kan sende ping, prøver sonden derfor e-postserverne til Google, Microsoft og Apple. Sjekken regnes bare som tilkoblet hvis heller ingen av dem svarer, og sonden ikke har nådd noen offentlig e-postserver siden den startet. For å sjekke port `25` på en e-postserver pålitelig kjører du monitoren på en [egendefinert sonde](/docs/probe/custom-probe) som får koble til den.
+
+## Katalogtjenere
+
+En katalogtjener som henger, tar fortsatt imot tilkoblinger, så porten ser tilkoblet ut mens ingen kan logge på. Med **Krev et LDAP-svar** slått på er porten først tilkoblet når katalogen bak den har svart. Avkrysningsboksen vises under porten for `389` og `636`, og for `3268` og `3269`, portene til den globale katalogen i et Active Directory.
+
+Når porten har godtatt tilkoblingen, spør sonden etter katalogens rotoppføring, noe som ikke krever pålogging. Et avslag teller også som et svar, for eksempel fra en katalog som ikke viser noe før en pålogging. Sjekken feiler når:
+
+- Det ikke kommer noe svar innen **Tidsavbrudd for forespørsel (sekunder)**, som dekker DNS-oppslaget, tilkoblingen og svaret sammen. Da er **Er tidsavbrudd for forespørsel** også sann.
+- Serveren lukker tilkoblingen uten å svare, eller sender noe som ikke er LDAP.
+- Katalogen svarer at den er for opptatt eller ikke tilgjengelig.
+
+På portene `636` og `3269` spør sonden over TLS 1.2 eller nyere, og på alle andre porter uten TLS. Den kontrollerer ikke sertifikatet: det gjør en [SSL-sertifikatmonitor](/docs/monitor/ssl-certificate-monitor). [Tilkoblingstidene](#tilkoblingstider) omfatter ikke svaret.
+
+En egendefinert sonde som er for gammel til å spørre, lar sjekken feile og sier det: [oppdater den](/docs/probe/custom-probe#oppdater-en-sonde).
 
 ## Tilkoblingstider
 
@@ -108,7 +127,7 @@ Kriterier avgjør når porten regnes som tilkoblet, redusert eller offline, og o
 
 | Filter | Betingelser | Hva det sjekker |
 | --- | --- | --- |
-| **Er tilkoblet** | **Sann**, **Usann** | Om porten godtok en tilkobling. |
+| **Er tilkoblet** | **Sann**, **Usann** | Om porten godtok en tilkobling, og katalogen bak den svarte hvis monitoren [krever det](#katalogtjenere). |
 | **Total Connection Time (DNS + TCP) (in ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Hele tilkoblingstiden, inkludert DNS-oppslaget for et vertsnavn. |
 | **DNS-oppslagstid for port (i ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | DNS-oppslaget før det første TCP-forsøket. Det har ingen verdi når målet er en IP-adresse. |
 | **TCP-tilkoblingstid for port (i ms)** | **Større enn**, **Mindre enn**, **Større enn eller lik**, **Mindre enn eller lik** | Fra det første TCP-forsøket til tilkoblingen godtas, inkludert bytte mellom IPv6 og IPv4. |

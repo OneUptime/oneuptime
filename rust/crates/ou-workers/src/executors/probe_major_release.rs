@@ -84,16 +84,19 @@ pub enum ProbeFeature {
     OneTimeCodes,
     /// An API monitor's request body that is a JSON array, a single value or text.
     AnyRequestBody,
+    /// The LDAP answer that a Port monitor needs from a directory.
+    LdapAnswer,
 }
 
 impl ProbeFeature {
-    const ALL: [Self; 2] = [Self::OneTimeCodes, Self::AnyRequestBody];
+    const ALL: [Self; 3] = [Self::OneTimeCodes, Self::AnyRequestBody, Self::LdapAnswer];
 
     /// The first release that has it (`PROBE_FEATURE_FIRST_RELEASES`).
     const fn first_release(self) -> (u64, u64, u64) {
         match self {
             Self::OneTimeCodes => FIRST_RELEASE_THAT_SAYS_ITSELF,
             Self::AnyRequestBody => (17, 2, 1),
+            Self::LdapAnswer => (18, 8, 0),
         }
     }
 
@@ -102,6 +105,7 @@ impl ProbeFeature {
         match self {
             Self::OneTimeCodes => "Too old to make one-time codes. Monitors that use a one-time code secret fail their check on this probe until it is updated.",
             Self::AnyRequestBody => "Too old to send a request body that is a JSON array, a single value or text. API monitors with such a body fail their check on this probe until it is updated.",
+            Self::LdapAnswer => "Too old to ask for an LDAP answer. Port monitors that need one fail their check on this probe until it is updated.",
         }
     }
 
@@ -109,9 +113,8 @@ impl ProbeFeature {
     const fn missed_monitors(self) -> &'static str {
         match self {
             Self::OneTimeCodes => "monitors that use a one-time code secret",
-            Self::AnyRequestBody => {
-                "API monitors whose request body is a JSON array, a single value or text"
-            }
+            Self::AnyRequestBody => "API monitors with a request body other than a JSON object",
+            Self::LdapAnswer => "Port monitors that need an LDAP answer",
         }
     }
 }
@@ -1075,15 +1078,23 @@ mod tests {
     /// `getMissedFeatures`.
     #[test]
     fn a_probe_misses_what_its_release_does_not_have() {
-        use ProbeFeature::{AnyRequestBody, OneTimeCodes};
-        assert_eq!(
-            says("16.4.0").missed_features(),
-            vec![OneTimeCodes, AnyRequestBody]
-        );
-        assert_eq!(says("17.2.0").missed_features(), vec![AnyRequestBody]);
-        assert!(says("17.2.1").missed_features().is_empty());
-        assert!(says("16.4.0-test").missed_features().is_empty());
-        assert_eq!(SILENT.missed_features(), vec![OneTimeCodes, AnyRequestBody]);
+        use ProbeFeature::{AnyRequestBody, LdapAnswer, OneTimeCodes};
+        for (probe, missed) in [
+            (
+                says("16.4.0"),
+                vec![OneTimeCodes, AnyRequestBody, LdapAnswer],
+            ),
+            (SILENT, vec![OneTimeCodes, AnyRequestBody, LdapAnswer]),
+            (says("17.2.0"), vec![AnyRequestBody, LdapAnswer]),
+            (says("17.2.1"), vec![LdapAnswer]),
+            (says("18.7.6"), vec![LdapAnswer]),
+            (says("18.8.0"), vec![]),
+            // What a build has that is no release cannot be told.
+            (says("16.4.0-test"), vec![]),
+        ] {
+            let version = probe.reported_version;
+            assert_eq!(probe.missed_features(), missed, "{version:?}");
+        }
     }
 
     /// The words of `ProbeMajorReleaseNotification`.
@@ -1096,7 +1107,11 @@ mod tests {
         );
         assert_eq!(
             notice_summary("probe-1", &two, &says("16.4.0").missed_features()),
-            "Probe probe-1 runs 16.4.0, 2 major releases behind OneUptime 18.1.0, which it reports to. Until it is updated, monitors that use a one-time code secret and API monitors whose request body is a JSON array, a single value or text fail their check on it."
+            "Probe probe-1 runs 16.4.0, 2 major releases behind OneUptime 18.1.0, which it reports to. Until it is updated, monitors that use a one-time code secret, API monitors with a request body other than a JSON object and Port monitors that need an LDAP answer fail their check on it."
+        );
+        assert!(
+            notice_summary("probe-1", &two, &says("18.7.6").missed_features())
+                .ends_with("Until it is updated, Port monitors that need an LDAP answer fail their check on it.")
         );
         let silent = lag(1, true, None);
         assert_eq!(

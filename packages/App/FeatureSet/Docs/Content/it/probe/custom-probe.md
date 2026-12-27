@@ -365,7 +365,7 @@ Scrivi la stessa immagine in `oneuptime-probe.yaml`, così che applicare di nuov
 Per mantenere la sonda sulla versione di OneUptime senza che nessuno esegua `update.sh`, imposta `ONEUPTIME_PROBE_DAILY_UPDATE=true` quando esegui `install.sh`: aggiunge `update.sh` al crontab dell'utente che lo esegue, una volta al giorno.
 :::
 
-La pagina della sonda mostra la versione che esegue, sotto **Stato della sonda**. Una sonda precedente alla 17.1.0 non può generare i codici di un [segreto di tipo codice monouso](/docs/monitor/monitor-secrets#accedere-con-un-codice-monouso): la sua pagina lo dice, e così il modulo di un monitor che controlla. Lo stesso vale per una sonda troppo vecchia per inviare il corpo della richiesta di un monitor API che sia un array JSON, un singolo valore o testo.
+La pagina della sonda mostra la versione che esegue, sotto **Stato della sonda**. Una sonda precedente alla 17.1.0 non può generare i codici di un [segreto di tipo codice monouso](/docs/monitor/monitor-secrets#accedere-con-un-codice-monouso): la sua pagina lo dice, e così il modulo di un monitor che controlla. Lo stesso vale per una sonda troppo vecchia per inviare il corpo della richiesta di un monitor API che sia un array JSON, un singolo valore o testo, o per chiedere la [risposta LDAP](/docs/monitor/port-monitor#server-di-directory) che un monitor porta richiede.
 
 Una sonda su una versione successiva a quella di OneUptime, come una avviata da `oneuptime/probe:release` prima che un OneUptime self-hosted venisse aggiornato a quella versione, lo dice anche nella sua pagina, con l'immagine della versione di OneUptime da cui avviarla.
 

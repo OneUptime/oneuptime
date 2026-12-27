@@ -3,7 +3,7 @@
 use super::*;
 use std::borrow::Cow;
 
-pub(super) fn ber_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+pub(crate) fn ber_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(content.len() + 6);
     out.push(tag);
     let len = content.len();

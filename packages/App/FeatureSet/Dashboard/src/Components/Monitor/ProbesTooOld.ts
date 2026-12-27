@@ -18,7 +18,7 @@ import {
 
 /*
  * WHICH OF A MONITOR'S PROBES ARE TOO OLD FOR WHAT ITS STEPS NEED
- * (OneUptime issues #9759, #10788), and the words that say so - kept
+ * (OneUptime issues #9759, #10788, #14359), and the words that say so - kept
  * React-free, so tests read them without the Dashboard's React.
  *
  * Some steps need a feature only a newer probe has
@@ -28,7 +28,9 @@ import {
  *     FIRST_PROBE_VERSION_WITH_TOTP_CODES cannot make (TotpProbeGate);
  *   - an API step's request body that is a JSON array, a single value or
  *     text, which a probe older than FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY
- *     cannot send (RequestBodyProbeGate).
+ *     cannot send (RequestBodyProbeGate);
+ *   - the LDAP answer that a Port step requires, for which a probe older than
+ *     FIRST_PROBE_VERSION_WITH_LDAP_ANSWER does not ask.
  *
  * OneUptime fails such a check on such a probe, with a sentence saying to
  * update it. The monitor forms say so before that happens, where the
@@ -84,6 +86,9 @@ export const PROBES_TOO_OLD_FOR_FEATURE_COPY: Readonly<
   [ProbeFeature.AnyRequestBody]: translationKey(
     "These probes are too old to send a request body that is a JSON array, a single value or text, so this monitor's check fails on them:",
   ),
+  [ProbeFeature.LdapAnswer]: translationKey(
+    "These probes are too old to ask for an LDAP answer, so this monitor's check fails on them:",
+  ),
 };
 
 // What the steps are read for here: the steps as the form holds them, and their monitor's type.
@@ -134,6 +139,19 @@ export const doStepsNeedProbeThatSendsAnyBody: (
   });
 };
 
+// Whether a Port step is up only once the directory behind its port has answered (#14359).
+const doStepsRequireLdapAnswer: (data: MonitorStepsRead) => boolean = (
+  data: MonitorStepsRead,
+): boolean => {
+  if (data.monitorType !== MonitorType.Port) {
+    return false;
+  }
+
+  return stepsOf(data).some((monitorStep: MonitorStep): boolean => {
+    return monitorStep.data?.requireLdapAnswer === true;
+  });
+};
+
 /*
  * The features the steps may need, told from the steps alone: only then is
  * it worth reading the project's probes. A step that references a secret
@@ -153,6 +171,10 @@ export const getFeaturesStepsMayNeed: (
     features.push(ProbeFeature.AnyRequestBody);
   }
 
+  if (doStepsRequireLdapAnswer(data)) {
+    features.push(ProbeFeature.LdapAnswer);
+  }
+
   return features;
 };
 
@@ -160,7 +182,8 @@ export const getFeaturesStepsMayNeed: (
  * The features the steps need, in ProbeFeature's order: a one-time code
  * when a step asks for one or references a one-time code secret among
  * these names (null: unread, so a reference alone says nothing), a body
- * only a newer probe sends when a step has one.
+ * only a newer probe sends when a step has one, an LDAP answer when a step
+ * requires one.
  */
 export const getNeededFeatures: (
   data: MonitorStepsRead & { totpSecretNames: Array<string> | null },
@@ -178,6 +201,8 @@ export const getNeededFeatures: (
           });
         case ProbeFeature.AnyRequestBody:
           return doStepsNeedProbeThatSendsAnyBody(data);
+        case ProbeFeature.LdapAnswer:
+          return doStepsRequireLdapAnswer(data);
         default:
           return false;
       }

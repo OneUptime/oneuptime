@@ -365,7 +365,7 @@ Skriv samma avbildning i `oneuptime-probe.yaml`, så att den behålls när filen
 För att hålla sonden på OneUptimes version utan att någon kör `update.sh` sätter du `ONEUPTIME_PROBE_DAILY_UPDATE=true` när du kör `install.sh`: det lägger till `update.sh` i crontab för användaren som kör det, en gång om dagen.
 :::
 
-Sondens sida visar versionen den kör, under **Sondstatus**. En sond äldre än 17.1.0 kan inte generera koderna för en [engångskodshemlighet](/docs/monitor/monitor-secrets#logga-in-med-en-engångskod): dess sida säger det, och det gör också formuläret för en monitor som den kontrollerar. Detsamma gäller en sond som är för gammal för att skicka en API-monitors begärandetext när den är en JSON-array, ett enda värde eller text.
+Sondens sida visar versionen den kör, under **Sondstatus**. En sond äldre än 17.1.0 kan inte generera koderna för en [engångskodshemlighet](/docs/monitor/monitor-secrets#logga-in-med-en-engångskod): dess sida säger det, och det gör också formuläret för en monitor som den kontrollerar. Detsamma gäller en sond som är för gammal för att skicka en API-monitors begärandetext när den är en JSON-array, ett enda värde eller text, eller för att fråga efter det [LDAP-svar](/docs/monitor/port-monitor#katalogservrar) som en portmonitor kräver.
 
 En sond med en senare version än OneUptime, till exempel en som startades från `oneuptime/probe:release` innan en självhostad OneUptime uppgraderades till den, säger det också på sin sida, med avbildningen för OneUptimes version att starta den från.
 

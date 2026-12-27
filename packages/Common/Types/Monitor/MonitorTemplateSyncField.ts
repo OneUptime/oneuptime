@@ -79,7 +79,15 @@ export default class MonitorTemplateSyncFieldUtil {
       );
     }
 
-    if ([MonitorType.Port, MonitorType.NTP].includes(monitorType)) {
+    if (monitorType === MonitorType.Port) {
+      add(
+        "monitorDestinationPort",
+        translationKey("Port"),
+        translationKey("Keep the port and its LDAP check together."),
+      );
+    }
+
+    if (monitorType === MonitorType.NTP) {
       add("monitorDestinationPort", translationKey("Port"));
     }
 
@@ -363,6 +371,10 @@ export default class MonitorTemplateSyncFieldUtil {
     // A body is read in its own format: JSON as JSON, text as text (#10736).
     if (field === "requestBody") {
       return ["requestBody", "requestBodyFormat"];
+    }
+    // Whether a directory has to answer goes with the port it is asked on (#14359).
+    if (field === "monitorDestinationPort") {
+      return ["monitorDestinationPort", "requireLdapAnswer"];
     }
     if (field === "tlsClientAuthentication") {
       return ["tlsClientCertificate", "tlsClientKey", "tlsClientKeyPassphrase"];

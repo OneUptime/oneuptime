@@ -167,6 +167,15 @@ export enum ProbeFailureCause {
    */
   ProbeTooOldForOneTimeCodesNamingServerRelease = "ProbeTooOldForOneTimeCodesNamingServerRelease",
   ProbeTooOldForRequestBodyNamingServerRelease = "ProbeTooOldForRequestBodyNamingServerRelease",
+
+  /*
+   * A Port step that requires an LDAP answer, withheld from a custom probe
+   * too old to ask for one (#14359): the probe would have said that the open
+   * port is up. The first as a OneUptime that runs no release writes it, the
+   * second as one that runs a release does.
+   */
+  ProbeTooOldForLdapAnswer = "ProbeTooOldForLdapAnswer",
+  ProbeTooOldForLdapAnswerNamingServerRelease = "ProbeTooOldForLdapAnswerNamingServerRelease",
 }
 
 /*
@@ -363,6 +372,15 @@ export const PROBE_FAILURE_CAUSES: Readonly<Record<ProbeFailureCause, string>> =
     [ProbeFailureCause.ProbeTooOldForRequestBodyNamingServerRelease]:
       translationKey(
         "This probe is too old to send a request body that is a JSON array, a single value or text, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.",
+      ),
+
+    [ProbeFailureCause.ProbeTooOldForLdapAnswer]: translationKey(
+      "This check needs an LDAP answer, and this probe is too old to ask for one, so the check did not run. Update the probe to the latest OneUptime release.",
+    ),
+
+    [ProbeFailureCause.ProbeTooOldForLdapAnswerNamingServerRelease]:
+      translationKey(
+        "This check needs an LDAP answer, and this probe is too old to ask for one, so the check did not run. Update the probe to OneUptime {{version}}, the release this OneUptime runs.",
       ),
   };
 
@@ -766,6 +784,8 @@ const READING_ORDER: ReadonlyArray<ProbeFailureCause> = [
   ProbeFailureCause.ProbeTooOldForRequestBodyNamingRelease,
   ProbeFailureCause.ProbeTooOldForOneTimeCodesNamingServerRelease,
   ProbeFailureCause.ProbeTooOldForRequestBodyNamingServerRelease,
+  ProbeFailureCause.ProbeTooOldForLdapAnswer,
+  ProbeFailureCause.ProbeTooOldForLdapAnswerNamingServerRelease,
   ...PROBE_SIDE_CAUSES,
   ...CLAUSES,
 ];

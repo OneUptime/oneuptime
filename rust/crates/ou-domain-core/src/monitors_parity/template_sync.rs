@@ -1,4 +1,5 @@
 use super::*;
+use ou_model_hooks::monitor_template_change::kept_step_paths;
 use serde::{Deserialize, Serialize};
 
 /// Validates and deduplicates a step's `doNotSyncFields` array (`MonitorTemplateSyncFieldUtil.parse`).
@@ -46,60 +47,6 @@ pub fn parse_do_not_sync_fields(
         }
     }
     Ok(Some(out))
-}
-
-/// Expands a validated sync field key into the exact step property paths it protects
-/// (`MonitorTemplateSyncFieldUtil.getPaths`).
-pub fn get_sync_field_paths(field: &str) -> Result<Vec<String>, DomainError> {
-    let probe = Value::Array(vec![Value::String(field.to_string())]);
-    parse_do_not_sync_fields(Some(&probe), None)?;
-
-    match field {
-        "requestBody" => Ok(vec![
-            "requestBody".to_string(),
-            "requestBodyFormat".to_string(),
-        ]),
-        "tlsClientAuthentication" => Ok(vec![
-            "tlsClientCertificate".to_string(),
-            "tlsClientKey".to_string(),
-            "tlsClientKeyPassphrase".to_string(),
-        ]),
-        "dnsMonitor.resolver" => Ok(vec![
-            "dnsMonitor.hostname".to_string(),
-            "dnsMonitor.port".to_string(),
-        ]),
-        "sqlMonitor.connection" | "databaseMonitor.connection" => {
-            let prefix = field.split('.').next().unwrap_or(field);
-            Ok([
-                "databaseType",
-                "host",
-                "port",
-                "databaseName",
-                "username",
-                "password",
-                "useWindowsIntegratedAuthentication",
-                "useSsl",
-                "rejectUnauthorizedSsl",
-            ]
-            .iter()
-            .map(|key| format!("{prefix}.{key}"))
-            .collect())
-        }
-        "externalStatusPageMonitor.components" => Ok(vec![
-            "externalStatusPageMonitor.componentGroupName".to_string(),
-            "externalStatusPageMonitor.componentNames".to_string(),
-            "externalStatusPageMonitor.componentName".to_string(),
-        ]),
-        "kubernetesMonitor.resources" => Ok(vec![
-            "kubernetesMonitor.resourceScope".to_string(),
-            "kubernetesMonitor.resourceFilters".to_string(),
-        ]),
-        "storageArrayMonitor.arrayIdentifier" => Ok(vec![
-            "storageArrayMonitor.arrayIdentifier".to_string(),
-            "storageArrayMonitor.storageSystem".to_string(),
-        ]),
-        _ => Ok(vec![field.to_string()]),
-    }
 }
 
 /// Returns whether any step inside `steps` configures one or more `doNotSyncFields`
@@ -283,7 +230,7 @@ pub fn build_synced_monitor_steps(
         }
 
         for field in &excluded_fields {
-            for path in get_sync_field_paths(field)? {
+            for path in kept_step_paths(field) {
                 let segments: Vec<&str> = path.split('.').collect();
                 preserve_path(step_data, matching_data, &segments);
             }
@@ -1266,62 +1213,6 @@ mod tests {
                 "tlsClientAuthentication".to_string()
             ])
         );
-
-        assert_eq!(
-            get_sync_field_paths("requestBody").ok(),
-            Some(vec![
-                "requestBody".to_string(),
-                "requestBodyFormat".to_string()
-            ])
-        );
-        assert_eq!(
-            get_sync_field_paths("tlsClientAuthentication")
-                .ok()
-                .map(|v| v.len()),
-            Some(3)
-        );
-        assert_eq!(
-            get_sync_field_paths("dnsMonitor.resolver").ok(),
-            Some(vec![
-                "dnsMonitor.hostname".to_string(),
-                "dnsMonitor.port".to_string()
-            ])
-        );
-        assert_eq!(
-            get_sync_field_paths("sqlMonitor.connection")
-                .ok()
-                .map(|v| v.len()),
-            Some(9)
-        );
-        assert_eq!(
-            get_sync_field_paths("databaseMonitor.connection")
-                .ok()
-                .map(|v| v.len()),
-            Some(9)
-        );
-        assert_eq!(
-            get_sync_field_paths("externalStatusPageMonitor.components")
-                .ok()
-                .map(|v| v.len()),
-            Some(3)
-        );
-        assert_eq!(
-            get_sync_field_paths("kubernetesMonitor.resources")
-                .ok()
-                .map(|v| v.len()),
-            Some(2)
-        );
-        assert_eq!(
-            get_sync_field_paths("storageArrayMonitor.arrayIdentifier")
-                .ok()
-                .map(|v| v.len()),
-            Some(2)
-        );
-        assert_eq!(
-            get_sync_field_paths("monitorDestination").ok(),
-            Some(vec!["monitorDestination".to_string()])
-        );
-        assert!(get_sync_field_paths("totallyUnknownField").is_err());
 
         let steps_with_excluded = json!({
             "monitorStepsInstanceArray": [

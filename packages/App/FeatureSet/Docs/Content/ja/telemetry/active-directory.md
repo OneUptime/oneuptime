@@ -113,7 +113,7 @@ auditpol /set /subcategory:"{0CCE9242-69AE-11D9-BED3-505054503030}" /failure:ena
 
 | 確認すること | モニター | 入力する内容 |
 | --- | --- | --- |
-| ディレクトリが接続を受け付ける | [ポート](/docs/monitor/port-monitor) | `dc01.corp.example.com` とポート `389`。ポート `3268` はグローバルカタログ、`88` は Kerberos です |
+| ディレクトリが応答する | [ポート](/docs/monitor/port-monitor) | `dc01.corp.example.com` とポート `389`。**LDAP の応答を必須にする** をオンにします。ポート `3268` はグローバルカタログ、`88` は Kerberos です |
 | LDAP over TLS の証明書が有効で、期限が近くない | [SSL 証明書](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`。自分の認証局の証明書では [条件を変更します](/docs/monitor/ssl-certificate-monitor#トラブルシューティング) |
 | コンピューターがドメインコントローラーを見つけられる | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`、レコードの種類 `SRV`、DNS サーバーとしてドメインコントローラー |
 | 時計が合っている | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`。既定の条件は 1 秒でアラートを開きます。Kerberos は 5 分ずれるとサインインを拒否します |

@@ -113,7 +113,7 @@ auditpol /set /subcategory:"{0CCE9242-69AE-11D9-BED3-505054503030}" /failure:ena
 
 | क्या जाँचना है | मॉनिटर | क्या लिखना है |
 | --- | --- | --- |
-| डायरेक्टरी कनेक्शन लेती है | [पोर्ट](/docs/monitor/port-monitor) | `dc01.corp.example.com` और पोर्ट `389`। पोर्ट `3268` ग्लोबल कैटलॉग है, `88` Kerberos है |
+| डायरेक्टरी जवाब देती है | [पोर्ट](/docs/monitor/port-monitor) | `dc01.corp.example.com` और पोर्ट `389`, **LDAP जवाब ज़रूरी हो** चालू करके। पोर्ट `3268` ग्लोबल कैटलॉग है, `88` Kerberos है |
 | TLS पर LDAP के लिए उसका प्रमाणपत्र मान्य है और जल्द समाप्त नहीं होगा | [SSL प्रमाणपत्र](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`। अपनी ही प्रमाणन अथॉरिटी के प्रमाणपत्र के लिए [मानदंड बदलें](/docs/monitor/ssl-certificate-monitor#समस्या-निवारण) |
 | कंप्यूटर डोमेन कंट्रोलर खोज पाते हैं | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`, रिकॉर्ड प्रकार `SRV`, और DNS सर्वर के रूप में एक डोमेन कंट्रोलर |
 | उसकी घड़ी सही है | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`। डिफ़ॉल्ट मानदंड एक सेकंड पर अलर्ट करते हैं; Kerberos पाँच मिनट पर साइन-इन मना कर देता है |

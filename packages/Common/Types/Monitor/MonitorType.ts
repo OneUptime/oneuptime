@@ -715,7 +715,20 @@ export class MonitorTypeHelper {
         title: "Port",
         description: "Whether a TCP or UDP port accepts connections.",
         icon: IconProp.Terminal,
-        keywords: ["tcp", "udp", "socket", "telnet", "open port", "connection"],
+        keywords: [
+          "tcp",
+          "udp",
+          "socket",
+          "telnet",
+          "open port",
+          "connection",
+          // It can require an answer of the directory behind the port (#14359).
+          "ldap",
+          "ldaps",
+          "active directory",
+          "openldap",
+          "freeipa",
+        ],
       },
       {
         monitorType: MonitorType.Server,

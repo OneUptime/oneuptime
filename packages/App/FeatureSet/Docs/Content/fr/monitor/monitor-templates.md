@@ -201,7 +201,7 @@ Omettez le tableau ou mettez-le à `[]` pour synchroniser chaque réglage d'éta
 | Site web, API, Ping, IP, Port, Certificat SSL, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | API seulement | `requestHeaders`, `requestType`, `requestBody` |
 | Site web et API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (le certificat client, la clé et la phrase secrète ensemble) |
-| Port, NTP | `monitorDestinationPort` |
+| Port, NTP | `monitorDestinationPort` (le port d'un moniteur de port et sa vérification LDAP ensemble) |
 | Moniteur synthétique, Code JavaScript personnalisé | `customCode` |
 | Moniteur synthétique | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (le serveur DNS et le port ensemble), `dnsMonitor.timeout`, `dnsMonitor.retries` |

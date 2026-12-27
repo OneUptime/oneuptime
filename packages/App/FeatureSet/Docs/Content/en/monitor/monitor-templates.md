@@ -201,7 +201,7 @@ Omit the array or set it to `[]` to sync every supported step setting. Unsupport
 | Website, API, Ping, IP, Port, SSL Certificate, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | API only | `requestHeaders`, `requestType`, `requestBody` |
 | Website and API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (the client certificate, key and passphrase together) |
-| Port, NTP | `monitorDestinationPort` |
+| Port, NTP | `monitorDestinationPort` (a Port monitor's port and its LDAP check together) |
 | Synthetic Monitor, Custom JavaScript Code | `customCode` |
 | Synthetic Monitor | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (the DNS server and port together), `dnsMonitor.timeout`, `dnsMonitor.retries` |

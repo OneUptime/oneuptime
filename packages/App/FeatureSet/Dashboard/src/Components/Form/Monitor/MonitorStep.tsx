@@ -234,11 +234,13 @@ import TranslatedSentence from "Common/UI/Components/TranslatedSentence/Translat
 import {
   getMonitorDestinationFieldCopy,
   getMonitorTargetAddress,
+  isLdapAnswerOffered,
   MONITOR_TYPES_WITH_ADDRESS,
   MONITOR_PORT_FIELD_DESCRIPTION,
   MonitorDestinationFieldCopy,
   NTP_PORT_FIELD_DESCRIPTION,
   NTP_PORT_FIELD_ERROR,
+  REQUIRE_LDAP_ANSWER_COPY,
 } from "../../../Utils/Form/Monitor/MonitorDestinationFieldCopy";
 import { DEFAULT_NTP_PORT } from "Common/Types/Monitor/NtpMonitor/NtpMonitorUtil";
 import {
@@ -1251,6 +1253,21 @@ return {
                     }}
                   />
                 </div>
+              )}
+
+            {props.monitorType === MonitorType.Port &&
+              isLdapAnswerOffered(monitorStep) && (
+                <CheckboxElement
+                  initialValue={monitorStep.data?.requireLdapAnswer || false}
+                  title={REQUIRE_LDAP_ANSWER_COPY.title}
+                  description={REQUIRE_LDAP_ANSWER_COPY.description}
+                  onChange={(value: boolean) => {
+                    monitorStep.setRequireLdapAnswer(value);
+                    if (props.onChange) {
+                      props.onChange(MonitorStep.clone(monitorStep));
+                    }
+                  }}
+                />
               )}
 
             {props.monitorType === MonitorType.API && (

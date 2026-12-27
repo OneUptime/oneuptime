@@ -113,7 +113,7 @@ auditpol /set /subcategory:"{0CCE9242-69AE-11D9-BED3-505054503030}" /failure:ena
 
 | چه چیزی بررسی شود | مانیتور | چه چیزی وارد کنید |
 | --- | --- | --- |
-| دایرکتوری اتصال می‌پذیرد | [پورت](/docs/monitor/port-monitor) | `dc01.corp.example.com` و پورت `389`. پورت `3268` کاتالوگ سراسری است، `88` همان Kerberos است |
+| دایرکتوری پاسخ می‌دهد | [پورت](/docs/monitor/port-monitor) | `dc01.corp.example.com` و پورت `389`، با **پاسخ LDAP لازم است** روشن. پورت `3268` کاتالوگ سراسری است، `88` همان Kerberos است |
 | گواهی آن برای LDAP روی TLS معتبر است و به‌زودی منقضی نمی‌شود | [گواهی SSL](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`. برای گواهی مرجع صدور خودتان، [معیارها را تغییر دهید](/docs/monitor/ssl-certificate-monitor#رفع-اشکال) |
 | رایانه‌ها کنترل‌کننده‌های دامنه را پیدا می‌کنند | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`، نوع رکورد `SRV`، و یک کنترل‌کننده دامنه به‌عنوان سرور DNS |
 | ساعتش درست است | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`. معیارهای پیش‌فرض از یک ثانیه هشدار می‌دهند؛ Kerberos از پنج دقیقه ورودها را رد می‌کند |

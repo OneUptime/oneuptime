@@ -365,7 +365,7 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 아무도 `update.sh`를 실행하지 않아도 프로브를 OneUptime의 릴리스에 맞춰 두려면, `install.sh`를 실행할 때 `ONEUPTIME_PROBE_DAILY_UPDATE=true`를 설정하세요. 실행한 사용자의 crontab에 하루 한 번 `update.sh`를 추가합니다.
 :::
 
-프로브 페이지의 **프로브 상태** 에 실행 중인 버전이 표시됩니다. 17.1.0보다 오래된 프로브는 [일회용 코드 시크릿](/docs/monitor/monitor-secrets#일회용-코드로-로그인)의 코드를 만들 수 없습니다. 프로브 페이지가 이를 알려 주며, 프로브가 검사하는 모니터의 양식도 마찬가지입니다. JSON 배열, 단일 값 또는 텍스트인 API 모니터의 요청 본문을 보내기에는 너무 오래된 프로브도 마찬가지입니다.
+프로브 페이지의 **프로브 상태** 에 실행 중인 버전이 표시됩니다. 17.1.0보다 오래된 프로브는 [일회용 코드 시크릿](/docs/monitor/monitor-secrets#일회용-코드로-로그인)의 코드를 만들 수 없습니다. 프로브 페이지가 이를 알려 주며, 프로브가 검사하는 모니터의 양식도 마찬가지입니다. JSON 배열, 단일 값 또는 텍스트인 API 모니터의 요청 본문을 보내거나 포트 모니터가 요구하는 [LDAP 응답](/docs/monitor/port-monitor#디렉터리-서버)을 요청하기에는 너무 오래된 프로브도 마찬가지입니다.
 
 자체 호스팅 OneUptime을 업그레이드하기 전에 `oneuptime/probe:release`에서 시작한 프로브처럼 OneUptime보다 나중 릴리스의 프로브도 페이지에 그렇게 표시되며, 다시 시작할 때 쓸 OneUptime 릴리스의 이미지가 함께 나옵니다.
 
