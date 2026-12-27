@@ -20,10 +20,11 @@
 
 use super::connection_rules::{
     as_text, check_active_tests, collect_again, fingerprint_setting, id_in, is_given, is_true,
-    normalize_fingerprint_and_interval, normalize_trimmed_text_field, presented_fingerprint,
-    project_of, read_address, read_one, refuse, select_of, text, uuid_in, wake, wake_probe_of,
-    what_moved, write_server_columns, AddressFault, Moved, SecretBinding, ServerValue,
-    COLLECTION_PROBE_KEYS, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
+    normalize_fingerprint_and_interval, normalize_trimmed_text_field, plan_collection_anew,
+    presented_fingerprint, project_of, read_address, read_one, refuse, select_of, text, uuid_in,
+    wake, wake_probe_of, what_moved, write_server_columns, AddressFault, Moved, SecretBinding,
+    ServerValue, COLLECTION_PROBE_KEYS, MAX_ACTIVE_TESTS_PER_PROJECT, NEXT_COLLECTION,
+    TOO_MANY_TESTS_MESSAGE,
 };
 use crate::probe_pending_work::feature;
 use async_trait::async_trait;
@@ -574,6 +575,7 @@ impl ModelHooks for StorageArrayConnectionHooks {
                 || saved_binding.probe != next_binding.probe
                 || saved_binding.fingerprint != next_binding.fingerprint,
         };
+        plan_collection_anew(&mut update_by);
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(change),
@@ -596,7 +598,12 @@ impl ModelHooks for StorageArrayConnectionHooks {
             return Ok(());
         };
         after_write(ctx, &change).await?;
-        if change.is_connection_changed {
+        if change.is_connection_changed
+            || on_update
+                .update_by
+                .row_write_sql
+                .contains_key(NEXT_COLLECTION)
+        {
             wake_probe_of(
                 ctx,
                 self.cache.as_ref(),

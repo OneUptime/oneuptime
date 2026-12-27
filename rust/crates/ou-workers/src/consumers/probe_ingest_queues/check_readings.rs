@@ -207,14 +207,8 @@ impl CheckReadings {
                 labels[label] = text;
                 labels
             };
-            let attempt = record.last_attempt.as_ref();
-            let is_refused = attempt.is_some_and(|run| run.status == RunStatus::Refused);
-            self.add(LIFECYCLE_REFUSED, yes(is_refused), &region);
-            // Two and a half intervals after a run nothing is known any more. It is not said to
-            // have recovered: an incident that is open stays open.
-            let speaks = |at: DateTime<Utc>| !is_refused && self.now - at <= interval * 5 / 2;
-            let verdict = record.last_verdict.as_ref();
-            let Some(run) = verdict.filter(|run| speaks(run.finished_at)) else {
+            self.add(LIFECYCLE_REFUSED, yes(record.is_refused()), &region);
+            let Some(run) = record.verdict(self.now, interval) else {
                 continue;
             };
             self.add(

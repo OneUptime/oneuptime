@@ -631,6 +631,48 @@ async fn what_the_last_run_found_is_said_with_each_report_while_it_is_of_now() -
     Ok(())
 }
 
+/// A verdict counts for two and a half intervals. One of the time when the check ran once a day
+/// counts until the run that is next now that it runs more often, and no longer.
+#[tokio::test]
+async fn a_new_interval_does_not_silence_what_the_last_run_found() -> TestResult {
+    let Some(site) = Site::new().await? else {
+        return Ok(());
+    };
+    let daily = json!({ "lifecycleCheckIntervalInMinutes": 24 * 60 });
+    let check = Check::new(&site, daily).await?;
+    let runs = ["east", "north", "south"].map(|region| run("1", region, "Failed", 120, json!({})));
+    check.report(lifecycle(runs.to_vec())).await?;
+    let mut records = check.row().await?["lifecycleRecords"].take();
+    // As a save of the new interval leaves them, just now and some time ago.
+    let ago = |minutes| json!(Utc::now() - TimeDelta::minutes(minutes));
+    records["north"]["countsFrom"] = ago(15);
+    records["south"]["countsFrom"] = ago(38);
+    let more_often = json!({ "lifecycleCheckIntervalInMinutes": 15, "lifecycleRecords": records });
+    let check = Check::new(&site, more_often).await?;
+    let said = |readings: Vec<String>| {
+        let of_runs = |line: &String| line.starts_with("openstack_check_lifecycle_success");
+        Vec::from_iter(readings.into_iter().filter(of_runs))
+    };
+    check.readings();
+    let north_fails = "openstack_check_lifecycle_success{openstack.region.name=north} 0.0";
+    check.report(token_only(&[])).await?;
+    assert_eq!(said(check.readings()), [north_fails]);
+
+    // A run that found out nothing leaves that as it is, and the next verdict is of its own time.
+    let skipped = run("2", "north", "Skipped", 0, json!({}));
+    check.report(lifecycle(vec![skipped])).await?;
+    assert_eq!(said(check.readings()), [north_fails]);
+    let known = check.row().await?["lifecycleRecords"]["north"].take();
+    assert!(known["countsFrom"].is_string(), "{known}");
+    let passed = run("3", "north", "Succeeded", 0, json!({}));
+    check.report(lifecycle(vec![passed])).await?;
+    let north_passes = "openstack_check_lifecycle_success{openstack.region.name=north} 1.0";
+    assert_eq!(said(check.readings()), [north_passes]);
+    let known = check.row().await?["lifecycleRecords"]["north"].take();
+    assert_eq!(known["countsFrom"], Value::Null, "{known}");
+    Ok(())
+}
+
 /// What a run found with former settings can be of another project, or of another credential.
 #[tokio::test]
 async fn a_report_changes_nothing_unless_its_probe_runs_the_check_and_with_these_settings(
