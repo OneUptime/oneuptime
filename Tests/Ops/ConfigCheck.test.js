@@ -154,19 +154,13 @@ describe("npm run config -- check on Docker Compose", () => {
     ]);
   });
 
-  /*
-   * Every checkout holds docker-compose.rust.yml, the Rust preview's own
-   * stack, whose ${PORT} is the port it publishes. Counted, it made PORT in
-   * config.env look like a setting OneUptime reads (#2195). It counts only
-   * when COMPOSE_FILE names it, as for an install that runs it.
-   */
-  test("the Rust preview's compose file names no install's setting, unless COMPOSE_FILE names it", () => {
+  test("composeFilesIn reads the checkout's compose files plus any COMPOSE_FILE names, and PORT is not a known setting", () => {
     const checkout = fs.mkdtempSync(path.join(folder, "checkout-"));
 
     for (const name of [
       "docker-compose.yml",
       "docker-compose.override.yml",
-      "docker-compose.rust.yml",
+      "custom-stack.yml",
     ]) {
       fs.writeFileSync(path.join(checkout, name), "services: {}\n");
     }
@@ -183,14 +177,12 @@ describe("npm run config -- check on Docker Compose", () => {
     ]);
     expect(
       namesOf(
-        new Map([
-          ["COMPOSE_FILE", "docker-compose.yml:docker-compose.rust.yml"],
-        ]),
+        new Map([["COMPOSE_FILE", "docker-compose.yml:custom-stack.yml"]]),
       ),
     ).toEqual([
       "docker-compose.override.yml",
       "docker-compose.yml",
-      "docker-compose.rust.yml",
+      "custom-stack.yml",
     ]);
     expect(knownSettingNames(REPO_ROOT, new Map()).has("PORT")).toBe(false);
   });

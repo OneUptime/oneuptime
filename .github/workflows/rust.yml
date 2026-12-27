@@ -17,7 +17,6 @@ on:
       - "Clickhouse/config.d/cluster.xml"
       # The SDK's models are `oneuptime generate ts-sdk`'s output, checked below.
       - "packages/SDK/**"
-      - "docker-compose.rust.yml"
       - ".github/workflows/rust.yml"
       # The ingress image the image-ingress-certificates job builds.
       - "packages/Nginx/Dockerfile.tpl"

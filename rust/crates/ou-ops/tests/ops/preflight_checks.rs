@@ -656,10 +656,6 @@ fn settings_names_values_agreement_and_dns_findings_cover_all_branches() -> Test
         "services:\n  app:\n    environment:\n      B: ${OVERRIDE_VAR}\n",
     )?;
     fs::write(
-        dir.path().join("docker-compose.rust.yml"),
-        "services:\n  app:\n    environment:\n      C: ${SHOULD_IGNORE_RUST_YML}\n",
-    )?;
-    fs::write(
         dir.path().join("custom.yml"),
         "services:\n  app:\n    environment:\n      D: ${CUSTOM_CF_VAR}\n",
     )?;
@@ -672,7 +668,6 @@ fn settings_names_values_agreement_and_dns_findings_cover_all_branches() -> Test
     assert!(known.contains("INTERP_VAR"));
     assert!(known.contains("OVERRIDE_VAR"));
     assert!(known.contains("CUSTOM_CF_VAR"));
-    assert!(!known.contains("SHOULD_IGNORE_RUST_YML"));
 
     // closest_name: case mismatch, NAME_HINTS, Damerau-Levenshtein transposition, none
     assert_eq!(closest_name("host", &known).as_deref(), Some("HOST"));
