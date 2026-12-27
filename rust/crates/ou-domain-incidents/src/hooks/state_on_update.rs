@@ -15,13 +15,13 @@
 //!   state already records nothing, nor does a write made in no project (OneUptime's own, which
 //!   the timeline's hooks make when they move the record).
 
-use super::records::written_by_api_key;
-use super::{columns, find_rows, id_of, object, read, refuse, table};
-use crate::state::StateTimelineRecordKind;
+use super::records::{place_in_turn, project_states_for_table, written_by_api_key};
+use super::{columns, id_of, object, read, refuse, table};
+use crate::state::{StateDefinition, StateTimelineRecordKind};
 use crate::state_timeline::{StateMoveState, StateMoveUtil};
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{DbError, HookContext, InteractionProps, PgRow, UpdateBy};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -140,46 +140,7 @@ fn normalized(id: &str) -> String {
     id.trim().to_lowercase()
 }
 
-/// A state's place in its list, as its row holds it.
-fn order_of(state: &PgRow) -> Option<i32> {
-    match state.get("order")? {
-        Value::Number(order) => order.as_i64().and_then(|order| i32::try_from(order).ok()),
-        Value::String(order) => order.trim().parse().ok(),
-        _ => None,
-    }
-}
-
 impl StateWrittenByUpdate {
-    /// The project's states, with their names and places (`getAllIncidentStates` and its
-    /// kin, read as OneUptime reads them).
-    async fn project_states(
-        &self,
-        ctx: HookContext<'_>,
-        project_id: &str,
-    ) -> Result<Vec<StateMoveState>, DbError> {
-        let query = object([("projectId", json!(project_id))]);
-        let rows = read(
-            ctx,
-            self.state_table,
-            query,
-            &["_id", "name", "order"],
-            Some(("order", "ASC")),
-        )
-        .await?;
-        Ok(rows
-            .iter()
-            .map(|row| StateMoveState {
-                id: normalized(&id_of(row, "_id")),
-                name: row
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                order: order_of(row),
-            })
-            .collect())
-    }
-
     /// Node's `StateMoveCheck.assertUpdateMovesAllowed`, asked before anything is written: the
     /// state the update writes is a move of each record it writes, from the state the record is
     /// in, refused for any of them as a new row of its timeline would be - back up the project's
@@ -202,7 +163,7 @@ impl StateWrittenByUpdate {
             .service
             .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
             .await?;
-        let mut states_of_project: HashMap<String, Vec<StateMoveState>> = HashMap::new();
+        let mut states_of_project: HashMap<String, Vec<StateDefinition>> = HashMap::new();
         for row in &rows {
             let current = normalized(&id_of(row, state_column));
             // Writing the state the record is in moves nothing.
@@ -214,26 +175,15 @@ impl StateWrittenByUpdate {
                 continue;
             }
             if !states_of_project.contains_key(&project) {
-                let states = self.project_states(ctx, &project).await?;
+                let states = project_states_for_table(ctx, self.state_table, &project).await?;
                 states_of_project.insert(project.clone(), states);
             }
             let states = states_of_project
                 .get(&project)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            // A state the list does not have has no place, and is compared by its id alone.
-            let state = |id: &str| {
-                states
-                    .iter()
-                    .find(|state| state.id == id)
-                    .cloned()
-                    .unwrap_or_else(|| StateMoveState {
-                        id: id.to_string(),
-                        name: String::new(),
-                        order: None,
-                    })
-            };
-            let (from, to) = (state(&current), state(&written));
+            let from = StateMoveState::among(states, &current);
+            let to = StateMoveState::among(states, &written);
             if let Some(refusal) =
                 StateMoveUtil::get_move_refusal(self.kind, Some(&from), &to, None, false)
             {
@@ -246,7 +196,8 @@ impl StateWrittenByUpdate {
     /// The state the update wrote, once it is saved, recorded on the state timeline of each
     /// record it wrote, as OneUptime (`changeIncidentState` and its kin): a row in the state,
     /// its owners to be told, saying why. A record whose latest row holds the state already
-    /// records nothing, nor does an update made in no project.
+    /// records nothing, nor does an update made in no project. The latest row is the one that
+    /// starts last: one that was added later can be of an earlier time.
     pub(super) async fn record_move(
         &self,
         ctx: HookContext<'_>,
@@ -268,17 +219,10 @@ impl StateWrittenByUpdate {
                 (self.record_column, json!(record)),
                 ("projectId", json!(project)),
             ]);
-            let select = columns(&["_id", self.timeline_state_column]);
-            let latest = find_rows(
-                ctx,
-                self.timeline_table,
-                query,
-                select,
-                Some(("createdAt", "DESC")),
-                1,
-            )
-            .await?;
-            let is_in_state = latest.first().is_some_and(|row| {
+            let select = [self.timeline_state_column, "startsAt", "createdAt"];
+            let rows = read(ctx, self.timeline_table, query, &select, None).await?;
+            let latest = rows.iter().max_by_key(|row| place_in_turn(row));
+            let is_in_state = latest.is_some_and(|row| {
                 normalized(&id_of(row, self.timeline_state_column)) == normalized(&state)
             });
             if is_in_state {
@@ -319,14 +263,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids_and_places_are_read_as_a_state_move_reads_them() {
+    fn an_id_is_compared_whatever_its_case_and_the_space_around_it() {
         assert_eq!(normalized("  AbC-1 "), "abc-1");
-        let state = |order: Value| object([("order", order)]);
-        assert_eq!(order_of(&state(json!(3))), Some(3));
-        assert_eq!(order_of(&state(json!(" 7 "))), Some(7));
-        assert_eq!(order_of(&state(json!(null))), None);
-        assert_eq!(order_of(&state(json!("second"))), None);
-        assert_eq!(order_of(&PgRow::new()), None);
     }
 
     /// Each record's state is held to its own list and recorded on its own timeline, naming

@@ -173,7 +173,7 @@ async fn seen(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Value> {
         r#"(SELECT jsonb_agg(jsonb_build_array(rule."name", sla."status",
                        round(extract(epoch FROM sla."responseDeadline" - sla."slaStartedAt") / 60),
                        round(extract(epoch FROM sla."resolutionDeadline" - sla."slaStartedAt") / 60),
-                       is_at(sla."respondedAt", moved."at"), is_at(sla."resolvedAt", moved."at"))
+                       is_at(sla."respondedAt", moved."since"), is_at(sla."resolvedAt", moved."since"))
                        ORDER BY sla."createdAt")
             FROM "IncidentSla" sla JOIN "IncidentSlaRule" rule ON rule."_id" = sla."incidentSlaRuleId"
             WHERE sla."incidentId" = $1 AND sla."deletedAt" IS NULL)"#
@@ -213,7 +213,7 @@ async fn seen(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Value> {
                    SELECT 1 FROM asked_calls WHERE asked_calls.record = record."_id")
                    OR (SELECT "isResolvedState" FROM "{states}" WHERE "_id" = record."{current}"))
            FROM "{table}" record, (
-               SELECT max("createdAt") AS "at" FROM "{timeline}"
+               SELECT max("createdAt") AS "at", max("startsAt") AS "since" FROM "{timeline}"
                WHERE "{record_column}" = $1 AND "deletedAt" IS NULL) moved
            WHERE record."_id" = $1"#
     )))

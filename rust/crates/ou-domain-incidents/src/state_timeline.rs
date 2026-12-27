@@ -52,6 +52,20 @@ impl From<&StateDefinition> for StateMoveState {
     }
 }
 
+impl StateMoveState {
+    /// The state `id`, with the name and the place it has among `states`, those of its project. One
+    /// that is not among them has neither, and is compared by its id alone.
+    pub(crate) fn among(states: &[StateDefinition], id: &str) -> Self {
+        let id = id.trim().to_lowercase();
+        let state = states.iter().map(Self::from).find(|state| state.id == id);
+        state.unwrap_or(Self {
+            id,
+            name: String::new(),
+            order: None,
+        })
+    }
+}
+
 /// Forward-only state move rules shared across incidents, alerts, episodes, and maintenance.
 #[derive(Debug, Default)]
 pub struct StateMoveUtil;
@@ -104,44 +118,47 @@ impl StateMoveUtil {
         }
     }
 
-    /// Exact parity with `StateMoveUtil.getMoveRefusal`:
-    /// - Rejects `to.id == from.id`: `"{subject} state cannot be same as previous state."`
-    /// - Rejects `to.order <= from.order` unless `is_grouping_rule_reopen == true`:
-    ///   `"{subject} cannot transition to {to.name} state from {from.name} state because {to.name} is before {from.name} in the order of {listName}."`
-    /// - Rejects backdated insert where `to.id == next_state_id`:
-    ///   `"{subject} state cannot be same as next state."`
+    /// Why a record cannot be in the state `to` after `from` and before `next`, the states either
+    /// side of it on its timeline, if it cannot. A record never stays in one state twice, and moves
+    /// down its list of states only: from `from` to `to`, unless a grouping rule opens an episode
+    /// again with it, and from there to `next`, unless `next` is such a step back itself.
     pub fn get_move_refusal(
         record: StateTimelineRecordKind,
         from: Option<&StateMoveState>,
         to: &StateMoveState,
-        next_state_id: Option<&str>,
+        next: Option<&StateMoveState>,
         is_grouping_rule_reopen: bool,
     ) -> Option<String> {
         let subject = Self::subject(record);
-        let list_name = Self::list_name(record);
-        let to_id = to.id.trim().to_lowercase();
+        let is_same = |one: &StateMoveState, other: &StateMoveState| {
+            let id = one.id.trim();
+            !id.is_empty() && id.eq_ignore_ascii_case(other.id.trim())
+        };
+        let goes_back = |from: &StateMoveState, to: &StateMoveState| {
+            (Self::is_after(to, from) == Some(false)).then(|| {
+                format!(
+                    "{subject} cannot transition to {to} state from {from} state because {to} is before {from} in the order of {list_name}.",
+                    to = to.name,
+                    from = from.name,
+                    list_name = Self::list_name(record),
+                )
+            })
+        };
 
-        if let Some(prev) = from {
-            let from_id = prev.id.trim().to_lowercase();
-            if !from_id.is_empty() && !to_id.is_empty() && from_id == to_id {
+        if let Some(from) = from {
+            if is_same(from, to) {
                 return Some(format!("{subject} state cannot be same as previous state."));
             }
-            if !is_grouping_rule_reopen && Self::is_after(to, prev) == Some(false) {
-                return Some(format!(
-                    "{subject} cannot transition to {} state from {} state because {} is before {} in the order of {list_name}.",
-                    to.name, prev.name, to.name, prev.name
-                ));
+            if let Some(refusal) = goes_back(from, to).filter(|_| !is_grouping_rule_reopen) {
+                return Some(refusal);
             }
         }
-
-        if let Some(next_raw) = next_state_id {
-            let next_id = next_raw.trim().to_lowercase();
-            if !next_id.is_empty() && !to_id.is_empty() && next_id == to_id {
-                return Some(format!("{subject} state cannot be same as next state."));
-            }
+        let next = next?;
+        if is_same(to, next) {
+            return Some(format!("{subject} state cannot be same as next state."));
         }
-
-        None
+        let is_next_a_step_back = from.is_some_and(|from| goes_back(from, next).is_some());
+        goes_back(to, next).filter(|_| !is_next_a_step_back)
     }
 
     /// Returns whether moving from `from_state_id` to `to_state_id` is allowed given `states`.
@@ -150,35 +167,15 @@ impl StateMoveUtil {
         from_state_id: Option<&str>,
         to_state_id: &str,
     ) -> bool {
-        let to_id = to_state_id.trim().to_lowercase();
-        if to_id.is_empty() {
+        let to = StateMoveState::among(states, to_state_id);
+        if to.id.is_empty() {
             return false;
         }
-        let to = Self::find_state(states, &to_id)
-            .map(StateMoveState::from)
-            .unwrap_or(StateMoveState {
-                id: to_id,
-                name: String::new(),
-                order: None,
-            });
-        let Some(from_raw) = from_state_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(from) = from_state_id.filter(|id| !id.trim().is_empty()) else {
             return true;
         };
-        let from_id = from_raw.to_lowercase();
-        let from = Self::find_state(states, &from_id)
-            .map(StateMoveState::from)
-            .unwrap_or(StateMoveState {
-                id: from_id,
-                name: String::new(),
-                order: None,
-            });
+        let from = StateMoveState::among(states, from);
         from.id != to.id && Self::is_after(&to, &from) != Some(false)
-    }
-
-    /// The state whose id, trimmed and lower-cased as `StateMove.ts` reads every id, is `id`
-    /// (already trimmed and lower-cased).
-    fn find_state<'a>(states: &'a [StateDefinition], id: &str) -> Option<&'a StateDefinition> {
-        states.iter().find(|s| s.id.trim().to_lowercase() == id)
     }
 
     /// Filters `states` to those a record in `current_state_id` may move to next.
@@ -214,6 +211,20 @@ pub const fn only_state_delete_message(record: StateTimelineRecordKind) -> &'sta
             "The episode's only state can't be deleted: an episode always has a state. To change it, add a new state."
         }
     }
+}
+
+/// What an update of a state timeline is refused with that gives the latest row of a record another
+/// state: the record would stay in the one it is in.
+pub(crate) fn current_state_update_message(record: StateTimelineRecordKind) -> String {
+    let it = match record {
+        StateTimelineRecordKind::Incident => "incident",
+        StateTimelineRecordKind::Alert => "alert",
+        StateTimelineRecordKind::IncidentEpisode | StateTimelineRecordKind::AlertEpisode => {
+            "episode"
+        }
+        StateTimelineRecordKind::ScheduledMaintenance => "event",
+    };
+    format!("The {it}'s current state can't be changed on its timeline. To take it back, delete it: the {it} goes back to the state before. To move the {it} on, add a new state.")
 }
 
 /// The permissions that post a state change's private note, its public note, and
@@ -679,24 +690,16 @@ impl StateTimelineEngine {
         let predecessor = existing.iter().rfind(|r| r.starts_at <= starts_at).cloned();
         let successor = existing.iter().find(|r| r.starts_at > starts_at).cloned();
 
-        let from_state: Option<StateMoveState> = predecessor.as_ref().map(|prev| {
-            states
-                .iter()
-                .find(|s| s.id.eq_ignore_ascii_case(&prev.state_id))
-                .map(StateMoveState::from)
-                .unwrap_or(StateMoveState {
-                    id: prev.state_id.clone(),
-                    name: prev.state_name.clone(),
-                    order: None,
-                })
-        });
+        let state_of = |row: &StateTimelineRow| StateMoveState::among(&states, &row.state_id);
+        let from_state = predecessor.as_ref().map(state_of);
         let to_state = StateMoveState::from(target_state);
+        let next_state = successor.as_ref().map(state_of);
 
         if let Some(refusal) = StateMoveUtil::get_move_refusal(
             req.record_kind,
             from_state.as_ref(),
             &to_state,
-            successor.as_ref().map(|s| s.state_id.as_str()),
+            next_state.as_ref(),
             is_reopen,
         ) {
             return Err(DomainError::BadData(refusal));

@@ -45,7 +45,7 @@ pub(crate) const RECORDS: [Record; 5] = [
 ];
 
 impl Record {
-    const fn table(self) -> &'static str {
+    pub(crate) const fn table(self) -> &'static str {
         match self {
             Self::Of(kind) => kind.table(),
             Self::Event => "ScheduledMaintenance",
@@ -53,7 +53,7 @@ impl Record {
     }
 
     /// The column of the state it is in.
-    const fn current(self) -> &'static str {
+    pub(crate) const fn current(self) -> &'static str {
         match self {
             Self::Of(Kind::Incident | Kind::IncidentEpisode) => "currentIncidentStateId",
             Self::Of(_) => "currentAlertStateId",
@@ -81,8 +81,9 @@ impl Record {
         }
     }
 
-    /// The writes of a change of its state: the table, the statement, and which row it is.
-    fn writes(self) -> [(&'static str, &'static str, String); 3] {
+    /// The writes of a change of its state: the table, the statement, and which row it is. They
+    /// are of the line it has from now on, of the end of the one before, and of the record.
+    pub(crate) fn writes(self) -> [(&'static str, &'static str, String); 3] {
         let timeline = self.timeline().0;
         let current = self.current();
         [
@@ -90,7 +91,7 @@ impl Record {
             (
                 timeline,
                 "UPDATE",
-                r#"OLD."endsAt" IS NULL AND NEW."endsAt" IS NOT NULL"#.to_string(),
+                r#"OLD."endsAt" IS DISTINCT FROM NEW."endsAt""#.to_string(),
             ),
             (
                 self.table(),
@@ -201,6 +202,19 @@ impl World {
         ))
     }
 
+    /// Since when an episode is resolved.
+    pub(crate) async fn resolved_at(
+        &self,
+        of: Kind,
+        episode: Uuid,
+    ) -> TestResult<Option<DateTime<Utc>>> {
+        let table = of.table();
+        let resolved_at = sqlx::query_scalar(AssertSqlSafe(format!(
+            r#"SELECT "resolvedAt" FROM "{table}" WHERE "_id" = $1"#
+        )));
+        Ok(resolved_at.bind(episode).fetch_one(&self.0.pool).await?)
+    }
+
     /// Asserts that the record went from its first state to `state`, once and whole.
     async fn assert_moved(&self, of: Record, record: Uuid, state: Uuid, what: &str) -> TestResult {
         let (current, lines) = self.stands(of, record).await?;
@@ -211,15 +225,8 @@ impl World {
         assert_eq!((first.0, second.0), (of.states().0, state), "{what}");
         assert!(second.1.is_some(), "{what}: {lines:?}");
         assert_eq!((first.2, second.2), (second.1, None), "{what}: {lines:?}");
-        if let Record::Of(Kind::IncidentEpisode | Kind::AlertEpisode) = of {
-            let table = of.table();
-            let resolved_at: Option<DateTime<Utc>> = sqlx::query_scalar(AssertSqlSafe(format!(
-                r#"SELECT "resolvedAt" FROM "{table}" WHERE "_id" = $1"#
-            )))
-            .bind(record)
-            .fetch_one(&self.0.pool)
-            .await?;
-            assert!(resolved_at.is_some(), "{what}");
+        if let Record::Of(kind @ (Kind::IncidentEpisode | Kind::AlertEpisode)) = of {
+            assert!(self.resolved_at(kind, record).await?.is_some(), "{what}");
         }
         Ok(())
     }
