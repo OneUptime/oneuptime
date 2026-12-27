@@ -48,6 +48,13 @@ pub const CLICKHOUSE_GROWTH_MINIMUM_DAYS: usize = 3;
 /// partitioned by expiry day (`RumSessionChunk`, `ProfileStack`), not write day.
 const EXPIRY_DAY_PARTITION_MS: i64 = DAY_MS / 2;
 
+/// The headers of session replays, by the day they began. One that is pinned is kept for as long
+/// as its pin, which may have no end, and says nothing about how long the others stay.
+const SESSION_REPLAY_HEADERS: &str = "RumSessionV1Local";
+
+/// The longest retention an application may give its session replays: 90 days.
+const LONGEST_SESSION_REPLAY_RETENTION_MS: i64 = 90 * DAY_MS;
+
 /// How long a fresh read of `system.parts` is reused (`PARTITIONS_FRESH_MS` = 10 min).
 pub const PARTITIONS_FRESH_MS: i64 = 10 * 60 * 1000;
 
@@ -194,7 +201,10 @@ fn read_table_days(
         if let Some(ttl_max) = partition.ttl_max {
             let ttl_ms = ttl_max.timestamp_millis();
             if ttl_ms > 0 {
-                let kept_ms = ttl_ms - (day_start + DAY_MS);
+                let mut kept_ms = ttl_ms - (day_start + DAY_MS);
+                if partition.table == SESSION_REPLAY_HEADERS {
+                    kept_ms = kept_ms.min(LONGEST_SESSION_REPLAY_RETENTION_MS);
+                }
                 if ttl_ms < late_cutoff {
                     table.is_retention_late = true;
                 }
@@ -910,6 +920,21 @@ mod tests {
         assert_eq!(growth.forecast, Growth::NotGrowing);
         let settles = growth.settles_at_in_bytes.unwrap_or(0.0);
         assert!((settles - 163.0 * GB).abs() < 1.0, "settles={settles}");
+    }
+
+    /// A pinned recording is kept until 2100: its table still settles, as its other rows go.
+    #[test]
+    fn a_pinned_session_replay_does_not_keep_the_headers_of_the_others() {
+        let now = at_utc(2026, 12, 20);
+        let mut partitions: Vec<PartitionFootprint> = (1..=5)
+            .map(|age| part("RumSessionV1Local", age, GB, Some(30), now))
+            .collect();
+        partitions.push(part("RumSessionV1Local", 0, GB, Some(26_000), now));
+        let growth = clickhouse_disk_growth(6.0 * GB, 200.0 * GB, &partitions, now, None);
+        assert_eq!(growth.forecast, Growth::NotGrowing);
+        let settles = growth.settles_at_in_bytes.unwrap_or(0.0);
+        // Today and the 90 days before it, the longest a recording without a pin is kept.
+        assert!((settles - 91.0 * GB).abs() < 1.0, "settles={settles}");
     }
 
     #[test]
