@@ -120,7 +120,10 @@ async fn receipt_ids_are_kept_and_a_failed_answer_names_no_token(
                 }
             }}),
         ),
-        Answer::new(500, "failed for 0f0e0d0c-0b0a-4000-8000-000000000002"),
+        Answer::json(
+            500,
+            &json!({ "errors": [{ "message": "failed for 0f0e0d0c-0b0a-4000-8000-000000000002" }] }),
+        ),
     ])
     .await?;
     let client = ExpoPushClient::new(&server.base, &server.base, None);

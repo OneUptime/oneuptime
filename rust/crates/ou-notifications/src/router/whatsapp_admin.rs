@@ -323,7 +323,7 @@ async fn test(
             &message.variables,
         )
         .await
-        .map_err(|error| WhatsAppSendRefusal::of(&error, &saved.access_token));
+        .map_err(|error| WhatsAppSendRefusal::of(&error));
     let outcome = match &sent {
         Ok(_) => went_out(ServerSendingChannel::WhatsApp, &to),
         Err(refusal) => refusal.outcome(&to),

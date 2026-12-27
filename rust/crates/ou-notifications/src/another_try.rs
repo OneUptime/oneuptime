@@ -9,7 +9,7 @@ use ou_db_pg::DbError;
 
 use crate::email::EmailError;
 use crate::email_service::EmailSendError;
-use crate::messaging_push::{is_whatsapp_not_now, MessagingError, SignedWebhookDelivery};
+use crate::messaging_push::{is_whatsapp_not_now_code, MessagingError, SignedWebhookDelivery};
 use crate::slack::SlackError;
 use crate::teams::TeamsError;
 use crate::tries::Failure;
@@ -177,9 +177,9 @@ impl MessagingError {
     pub fn another_try(&self) -> AnotherTry {
         match self {
             Self::Validation(_) | Self::SsrfBlocked(_) | Self::Crypto(_) => AnotherTry::Never,
-            Self::Provider {
-                provider, message, ..
-            } if provider == "WhatsApp" && is_whatsapp_not_now(message.as_bytes()) => {
+            Self::Provider { provider, code, .. }
+                if provider == "WhatsApp" && code.is_some_and(is_whatsapp_not_now_code) =>
+            {
                 AnotherTry::Soon
             }
             Self::Provider { status_code, .. } => AnotherTry::after_status(*status_code),
@@ -328,6 +328,7 @@ mod tests {
                 status_code,
                 tries: 1,
                 message: message.clone(),
+                code: None,
             };
             assert_eq!(refused.another_try(), expected, "WhatsApp {status_code}");
             let refused = SlackError::Api {
@@ -360,7 +361,8 @@ mod tests {
                 provider: "WhatsApp".to_owned(),
                 status_code: 400,
                 tries: 3,
-                message: format!(r#"{{"error":{{"code":{code}}}}}"#),
+                message: String::new(),
+                code: Some(code),
             };
             assert_eq!(refused.another_try(), expected, "{code}");
         }

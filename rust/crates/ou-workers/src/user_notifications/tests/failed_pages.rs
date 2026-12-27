@@ -2,9 +2,11 @@
 //! reason (#17196, #17197), and so does the timeline of the person on call when the provider
 //! refused it for good. One that is worth another try is left there as it is (#17752).
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::routing::any;
+use ou_notifications::messaging_push::{ExpoPlatform, UnifiedPushDeviceKeys};
 
 use super::*;
 
@@ -169,6 +171,241 @@ async fn a_page_its_provider_did_not_send_is_failed_with_the_reason(
                 .await?;
             assert_eq!(written, (status.to_owned(), line.to_owned()));
         }
+    }
+    Ok(())
+}
+
+/// A fake provider that serves raw `(status, body)` responses in turn.
+async fn raw_provider_answering(
+    answers: Vec<(u16, String)>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().fallback(any(move || {
+        let count = asked.fetch_add(1, Ordering::SeqCst);
+        let (status, body) = answers
+            .get(count)
+            .cloned()
+            .unwrap_or((500, "<html>unexpected</html>".to_owned()));
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        async move { (status, body) }
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok(base)
+}
+
+#[tokio::test]
+async fn a_refused_whatsapp_or_push_page_writes_plain_words_and_never_raw_answers(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let person = json!({ "email": "on-call-wa@example.com", "name": "On Call" });
+    let person = Uuid::parse_str(&seed_row(&pool, "", "User", person).await?)?;
+    let project = json!({
+        "name": "Acme",
+        "enableWhatsAppNotifications": true,
+    });
+    let project_id = Uuid::parse_str(&seed_row(&pool, "", "Project", project).await?)?;
+    let wa_token = "EAAG-secret-whatsapp-token-9876";
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "metaWhatsAppAccessToken" = $1, "metaWhatsAppPhoneNumberId" = '10987654321'
+           WHERE "_id" = $2"#,
+    )
+    .bind(wa_token)
+    .bind(GLOBAL_CONFIG_ID)
+    .execute(&pool)
+    .await?;
+
+    let meta_base = raw_provider_answering(vec![
+        (
+            400,
+            json!({ "error": { "code": 131_026, "message": "Message undeliverable" } }).to_string(),
+        ),
+        (
+            401,
+            json!({ "error": { "code": 190, "message": format!("Token {wa_token} expired") } })
+                .to_string(),
+        ),
+        (
+            400,
+            json!({ "error": { "code": 132_001, "type": "OAuthException" } }).to_string(),
+        ),
+        (502, "<html>Bad Gateway</html>".to_owned()),
+    ])
+    .await?;
+    let mut wa_client = WhatsAppClient::new(&meta_base);
+    wa_client.tries.most = 1;
+
+    let expo_base = raw_provider_answering(vec![
+        (400, "<html>Bad Request</html>".to_owned()),
+        (
+            400,
+            json!({
+                "errors": [{
+                    "code": "VALIDATION_ERROR",
+                    "message": "Invalid ExponentPushToken[secretToken123]"
+                }]
+            })
+            .to_string(),
+        ),
+        (
+            400,
+            json!({ "message": "internal host 10.0.0.7" }).to_string(),
+        ),
+    ])
+    .await?;
+    let expo_client = ExpoPushClient::new(
+        format!("{expo_base}/send"),
+        format!("{expo_base}/receipts"),
+        None,
+    )
+    .with_first_wait(Duration::from_millis(1));
+
+    let dispatcher = ChannelDispatcher::new(
+        pool.clone(),
+        None,
+        &EnvSource::new(),
+        false,
+        "https://oneuptime.example.com",
+    )
+    .with_whatsapp_client(wa_client)
+    .with_expo_push_client(expo_client)
+    .with_ssrf_policy(local_ssrf_policy());
+
+    let expected_undeliverable =
+        "Meta error 131026: Meta could not deliver the message to this number, for example because it does not use WhatsApp.";
+    for (expected_msg, expected_try) in [
+        (expected_undeliverable, AnotherTry::Never),
+        ("Token [redacted] expired", AnotherTry::Never),
+        ("Failed to send WhatsApp message.", AnotherTry::Never),
+        ("Failed to send WhatsApp message.", AnotherTry::Soon),
+    ] {
+        let timeline = seed_timeline(&pool, project_id, person, "Sending", "Sending").await?;
+        let about = NotificationAbout {
+            project_id: Some(project_id),
+            user_on_call_log_timeline_id: Some(timeline),
+            ..NotificationAbout::default()
+        };
+        let outcome = dispatcher
+            .send_whatsapp(
+                TO,
+                "incident_created",
+                "en",
+                "Incident",
+                &[],
+                &HashMap::new(),
+                "Incident",
+                &about,
+            )
+            .await;
+        assert!(!outcome.sent, "{expected_msg}");
+        assert_eq!(outcome.status_message, expected_msg);
+        assert_eq!(outcome.another_try, expected_try);
+        assert!(
+            !outcome.status_message.contains('{')
+                && !outcome.status_message.contains("<html")
+                && !outcome.status_message.contains(wa_token),
+            "{}",
+            outcome.status_message
+        );
+        let log_msg: String = sqlx::query_scalar(
+            r#"SELECT "statusMessage" FROM "WhatsAppLog" WHERE "userOnCallLogTimelineId" = $1"#,
+        )
+        .bind(timeline)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(log_msg, expected_msg);
+        let timeline_row: (String, String) = sqlx::query_as(
+            r#"SELECT "status", "statusMessage" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
+        )
+        .bind(timeline)
+        .fetch_one(&pool)
+        .await?;
+        if expected_try == AnotherTry::Never {
+            assert_eq!(timeline_row, ("Error".to_owned(), expected_msg.to_owned()));
+        } else {
+            assert_eq!(timeline_row, ("Sending".to_owned(), "Sending".to_owned()));
+        }
+    }
+
+    // Expo push refusals (HTML, then JSON error with token) and UnifiedPush refusal (silent body).
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let unified_sub = json!({
+        "endpoint": format!("{expo_base}/up"),
+        "keys": { "p256dh": device.p256dh, "auth": device.auth },
+    })
+    .to_string();
+    for (device_type, device_name, token, expected_msg) in [
+        (
+            "ios",
+            "Expo HTML",
+            "ExponentPushToken[ok1]",
+            "ExpoPush returned HTTP 400.",
+        ),
+        (
+            "ios",
+            "Expo JSON",
+            "ExponentPushToken[ok2]",
+            "ExpoPush returned HTTP 400: Invalid [push token]",
+        ),
+        (
+            "unifiedpush",
+            "UnifiedPush Phone",
+            unified_sub.as_str(),
+            "UnifiedPush returned HTTP 400.",
+        ),
+    ] {
+        let timeline = seed_timeline(&pool, project_id, person, "Sending", "Sending").await?;
+        let about = NotificationAbout {
+            project_id: Some(project_id),
+            user_on_call_log_timeline_id: Some(timeline),
+            ..NotificationAbout::default()
+        };
+        let outcome = dispatcher
+            .send_push(
+                ExpoPushTarget {
+                    to: token.to_owned(),
+                    title: "Incident".to_owned(),
+                    body: "API down".to_owned(),
+                    url: None,
+                    level: PushDeliveryLevel::Critical,
+                    sound_name: None,
+                    volume: None,
+                    platform: ExpoPlatform::Ios,
+                    category_id: None,
+                    data: BTreeMap::new(),
+                },
+                Some(device_type),
+                Some(device_name),
+                &about,
+            )
+            .await;
+        assert!(!outcome.sent, "{device_type}");
+        assert_eq!(outcome.status_message, expected_msg);
+        assert!(
+            !outcome.status_message.contains('{')
+                && !outcome.status_message.contains("<html")
+                && !outcome.status_message.contains("10.0.0.7")
+                && !outcome.status_message.contains("secretToken123"),
+            "{}",
+            outcome.status_message
+        );
+        let push_log_msg: String = sqlx::query_scalar(
+            r#"SELECT "statusMessage" FROM "PushNotificationLog" WHERE "projectId" = $1 AND "deviceName" = $2"#,
+        )
+        .bind(project_id)
+        .bind(device_name)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(push_log_msg, expected_msg);
+        let timeline_row: (String, String) = sqlx::query_as(
+            r#"SELECT "status", "statusMessage" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
+        )
+        .bind(timeline)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(timeline_row, ("Error".to_owned(), expected_msg.to_owned()));
     }
     Ok(())
 }

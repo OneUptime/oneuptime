@@ -126,8 +126,41 @@ async fn an_accepted_answer_that_is_no_relays_is_an_error() -> Result<(), Box<dy
         let outcome = relay_answering_with(answer).await?;
         assert!(is_relay_error(&outcome, 200), "{outcome:?}");
         let words = outcome.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(words.contains("PUSH_NOTIFICATION_RELAY_URL"), "{words}");
+        assert_eq!(
+            words,
+            "The push relay returned HTTP 200: This is not the answer of a push relay. Check PUSH_NOTIFICATION_RELAY_URL."
+        );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn relay_refusal_repeats_only_its_words_and_never_html_or_raw_json(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let html = relay_answering_with(Answer::new(410, "<html>Gone</html>")).await?;
+    assert_eq!(
+        html.err().map(|e| e.to_string()).as_deref(),
+        Some("The push relay returned HTTP 410.")
+    );
+
+    let moved = relay_answering(410, &json!({ "message": "This relay moved" })).await?;
+    assert_eq!(
+        moved.err().map(|e| e.to_string()).as_deref(),
+        Some("The push relay returned HTTP 410: This relay moved")
+    );
+
+    let err_field = relay_answering(400, &json!({ "error": "Invalid push token." })).await?;
+    assert_eq!(
+        err_field.err().map(|e| e.to_string()).as_deref(),
+        Some("The push relay returned HTTP 400: Invalid push token.")
+    );
+
+    let no_words =
+        relay_answering(422, &json!({ "details": { "error": "MessageTooBig" } })).await?;
+    assert_eq!(
+        no_words.err().map(|e| e.to_string()).as_deref(),
+        Some("The push relay returned HTTP 422.")
+    );
     Ok(())
 }
 

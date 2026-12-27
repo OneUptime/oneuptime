@@ -66,30 +66,39 @@ impl PostResult {
     }
 }
 
-/// What a refused answer says (`HTTPErrorResponse.message`): its `data`,
-/// `message` or `error`, as text.
+/// What a refused answer says in words (`HTTPErrorResponse.statedMessage`):
+/// the first text under `data`, `message` or `error` (or a `message` / `error`
+/// nested in one of them), or plain text when the answer is neither JSON nor
+/// markup (such as Slack's `no_service`). Never raw JSON or HTML.
 pub(super) fn answer_message(body: &[u8]) -> String {
-    let Ok(Value::Object(json)) = serde_json::from_slice::<Value>(body) else {
-        return String::new();
-    };
-    for key in ["data", "message", "error"] {
-        let message = match json.get(key) {
-            None | Some(Value::Null) => String::new(),
-            Some(Value::String(text)) => text.clone(),
-            Some(Value::Object(nested)) => {
-                match nested.get("message").or_else(|| nested.get("error")) {
-                    Some(Value::String(text)) if !text.is_empty() => text.clone(),
-                    _ => Value::Object(nested.clone()).to_string(),
-                }
-            }
-            Some(Value::Array(list)) => Value::Array(list.clone()).to_string(),
-            Some(other) => other.to_string(),
+    if let Ok(parsed) = serde_json::from_slice::<Value>(body) {
+        let Some(json) = parsed.as_object() else {
+            return String::new();
         };
-        if !message.is_empty() {
-            return message;
+        for key in ["data", "message", "error"] {
+            let stated = match json.get(key) {
+                Some(Value::String(text)) => Some(text.as_str()),
+                Some(Value::Object(nested)) => ["message", "error"].into_iter().find_map(|field| {
+                    nested
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                }),
+                _ => None,
+            };
+            if let Some(text) = stated.map(str::trim).filter(|text| !text.is_empty()) {
+                return text.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
         }
+        return String::new();
     }
-    String::new()
+    let text = String::from_utf8_lossy(body);
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.starts_with(['<', '{', '[']) {
+        return String::new();
+    }
+    trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// What went wrong with a request, in its own words, without its address.
@@ -650,9 +659,12 @@ impl ServerAlertDestinationSender {
         // A channel's address is its credential: never said back.
         Taken {
             took: taken.took,
-            said: taken
-                .said
-                .map(|said| mask_webhook_address_in(&said, &destination.url)),
+            said: taken.said.map(|said| {
+                mask_webhook_address_in(&said, &destination.url)
+                    .chars()
+                    .take(SAID_MAX_LENGTH)
+                    .collect()
+            }),
         }
     }
 

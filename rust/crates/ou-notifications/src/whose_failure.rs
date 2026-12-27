@@ -743,6 +743,7 @@ mod tests {
                 status_code,
                 tries: 1,
                 message: said.to_owned(),
+                code: None,
             });
             assert_eq!((failed.scope, failed.why.as_str()), (whose, said));
         }

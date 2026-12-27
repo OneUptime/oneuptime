@@ -1,5 +1,4 @@
 use super::*;
-use crate::tries::ProviderAnswer;
 use crate::webhook_address::mask_webhook_address;
 use ou_runtime::job_places::WaitsOutside;
 
@@ -56,22 +55,22 @@ pub async fn send_discord_webhook(
         ));
     }
     let fitted = fit_text_to_length(content, MAX_DISCORD_MESSAGE_LENGTH, TRUNCATED_TEXT_NOTE);
-    let resp = non_redirecting_client(Duration::from_secs(15))
-        .post(webhook_url)
-        .json(&json!({ "content": fitted }))
-        .send()
-        .outside()
+    let client = non_redirecting_client(Duration::from_secs(15));
+    let payload = json!({ "content": fitted });
+    let request = || client.post(webhook_url).json(&payload);
+    let answer = Tries::ONE
+        .answer(request, WEBHOOK_MAX_RESPONSE_BYTES, false)
         .await
-        .map_err(|error| not_answered("Discord", error))?;
-    if !resp.status().is_success() {
-        let code = resp.status().as_u16();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(MessagingError::Provider {
-            provider: "Discord".to_owned(),
-            status_code: code,
-            tries: 1,
-            message: body,
-        });
+        .map_err(|unanswered| not_answered("Discord", unanswered))?;
+    if !answer.status.is_success() {
+        return Err(ProviderRefusal {
+            provider: "Discord",
+            reason_fields: &["/message"],
+            secrets: &[webhook_url],
+            code: None,
+            scrub_push_tokens: false,
+        }
+        .read(&answer));
     }
     Ok(())
 }
@@ -417,19 +416,49 @@ const THE_RELAY: &str = "The push relay";
 
 /// What the push relay answered when it is no answer for the push or its receipts.
 fn relay_error(answer: &ProviderAnswer) -> MessagingError {
-    let said = scrub_expo_push_tokens(&String::from_utf8_lossy(&answer.body));
-    MessagingError::Provider {
-        provider: THE_RELAY.to_owned(),
-        status_code: answer.status.as_u16(),
-        tries: answer.tries,
-        message: if answer.status.is_success() {
-            format!(
-                "This is not the answer of a push relay. Check PUSH_NOTIFICATION_RELAY_URL. {said}"
-            )
-        } else {
-            said
-        },
+    if answer.status.is_success() {
+        let raw = String::from_utf8_lossy(&answer.body);
+        tracing::warn!(
+            provider = THE_RELAY,
+            status = answer.status.as_u16(),
+            tries = answer.tries,
+            answer = %scrubbed_provider_text(&scrub_expo_push_tokens(&raw), &[]),
+            "push relay returned an unexpected success answer"
+        );
+        return MessagingError::Provider {
+            provider: THE_RELAY.to_owned(),
+            status_code: answer.status.as_u16(),
+            tries: answer.tries,
+            message: "This is not the answer of a push relay. Check PUSH_NOTIFICATION_RELAY_URL."
+                .to_owned(),
+            code: None,
+        };
     }
+    ProviderRefusal {
+        provider: THE_RELAY,
+        reason_fields: &["/message", "/error"],
+        secrets: &[],
+        code: None,
+        scrub_push_tokens: true,
+    }
+    .read(answer)
+}
+
+/// What Expo answered when it refused a push or receipts request.
+fn expo_refusal(
+    provider: &str,
+    answer: &ProviderAnswer,
+    access_token: Option<&str>,
+) -> MessagingError {
+    let token = access_token.map(str::trim).unwrap_or_default();
+    ProviderRefusal {
+        provider,
+        reason_fields: &["/errors/0/message"],
+        secrets: &[token],
+        code: None,
+        scrub_push_tokens: true,
+    }
+    .read(answer)
 }
 
 /// How long the push relay may take to answer (Node `PUSH_RELAY_SEND_TIMEOUT_MS`): longer
@@ -633,23 +662,15 @@ impl ExpoPushClient {
         &self,
         ids: &Value,
     ) -> Result<Map<String, Value>, MessagingError> {
-        let mut req = self.client.post(&self.receipts_url).json(ids);
-        if let Some(tok) = &self.access_token {
-            req = req.bearer_auth(tok);
+        let answered = self.ask(&self.receipts_url, ids, Tries::ONE).await?;
+        if !answered.status.is_success() {
+            return Err(expo_refusal(
+                "ExpoReceipts",
+                &answered,
+                self.access_token.as_deref(),
+            ));
         }
-        let resp = req.send().outside().await;
-        let resp = resp.map_err(|error| not_answered("Expo", error))?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(MessagingError::Provider {
-                provider: "ExpoReceipts".to_owned(),
-                status_code: status.as_u16(),
-                tries: 1,
-                message: scrub_expo_push_tokens(&text),
-            });
-        }
-        let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let answer: Value = serde_json::from_slice(&answered.body).unwrap_or(Value::Null);
         Ok(match answer.get("data") {
             Some(Value::Object(receipts)) => receipts.clone(),
             _ => Map::new(),
@@ -675,19 +696,13 @@ impl ExpoPushClient {
         tries: Tries,
     ) -> Result<Value, MessagingError> {
         let answered = self.ask(url, body, tries).await?;
-        let text = String::from_utf8_lossy(&answered.body);
-        let refused = |message: &str| MessagingError::Provider {
-            provider: provider.to_owned(),
-            status_code: answered.status.as_u16(),
-            tries: answered.tries,
-            message: scrub_expo_push_tokens(message),
-        };
+        let refuse = || expo_refusal(provider, &answered, self.access_token.as_deref());
         if answered.status != StatusCode::OK {
-            return Err(refused(&text));
+            return Err(refuse());
         }
-        let answer: Value = serde_json::from_str(&text).map_err(|_| refused(&text))?;
+        let answer: Value = serde_json::from_slice(&answered.body).map_err(|_| refuse())?;
         if answer.get("errors").is_some_and(is_js_truthy) {
-            return Err(refused(&answer["errors"].to_string()));
+            return Err(refuse());
         }
         Ok(answer.get("data").cloned().unwrap_or(Value::Null))
     }
@@ -701,15 +716,33 @@ impl ExpoPushClient {
             .await?
         {
             Value::Array(tickets) if tickets.len() == count => Ok(tickets),
-            other => Err(MessagingError::Provider {
-                provider: "ExpoPush".to_owned(),
-                status_code: 200,
-                tries: 1,
-                message: scrub_expo_push_tokens(&format!(
-                    "Expected Expo to respond with {count} {} but got {other}",
-                    if count == 1 { "ticket" } else { "tickets" }
-                )),
-            }),
+            other => {
+                let got = match &other {
+                    Value::Array(tickets) => tickets.len().to_string(),
+                    _ => "none".to_owned(),
+                };
+                let token = self
+                    .access_token
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or_default();
+                tracing::warn!(
+                    provider = "ExpoPush",
+                    expected = count,
+                    answer = %scrubbed_provider_text(&scrub_expo_push_tokens(&other.to_string()), &[token]),
+                    "Expo returned an unexpected push tickets answer"
+                );
+                Err(MessagingError::Provider {
+                    provider: "ExpoPush".to_owned(),
+                    status_code: 200,
+                    tries: 1,
+                    message: format!(
+                        "Expected Expo to respond with {count} {} but got {got}.",
+                        if count == 1 { "ticket" } else { "tickets" }
+                    ),
+                    code: None,
+                })
+            }
         }
     }
 
@@ -737,12 +770,26 @@ impl ExpoPushClient {
             .await?
         {
             Value::Object(receipts) => Ok(receipts),
-            other => Err(MessagingError::Provider {
-                provider: "ExpoReceipts".to_owned(),
-                status_code: 200,
-                tries: 1,
-                message: format!("Expected Expo to respond with a map from receipt IDs to receipts but received {other}"),
-            }),
+            other => {
+                let token = self
+                    .access_token
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or_default();
+                tracing::warn!(
+                    provider = "ExpoReceipts",
+                    answer = %scrubbed_provider_text(&scrub_expo_push_tokens(&other.to_string()), &[token]),
+                    "Expo returned an unexpected receipts answer"
+                );
+                Err(MessagingError::Provider {
+                    provider: "ExpoReceipts".to_owned(),
+                    status_code: 200,
+                    tries: 1,
+                    message: "Expected Expo to respond with a map from receipt IDs to receipts."
+                        .to_owned(),
+                    code: None,
+                })
+            }
         }
     }
 }
@@ -857,7 +904,14 @@ pub async fn send_web_push(
             .header("ttl", "86400")
             .body(encrypted.clone())
     };
-    push_to_endpoint("WebPush", "The browser's push service", request).await
+    push_to_endpoint(
+        "WebPush",
+        "The browser's push service",
+        &["/message", "/reason", "/error/message"],
+        &[endpoint],
+        request,
+    )
+    .await
 }
 
 /// What came of the push that `request` hands to a subscription's endpoint. A message calls its
@@ -865,6 +919,8 @@ pub async fn send_web_push(
 pub(super) async fn push_to_endpoint(
     provider: &str,
     who: &str,
+    reason_fields: &[&str],
+    secrets: &[&str],
     request: impl Fn() -> RequestBuilder,
 ) -> Result<PushEndpointOutcome, MessagingError> {
     let answer = WayOut::Push
@@ -878,11 +934,13 @@ pub(super) async fn push_to_endpoint(
     } else if code == 404 || code == 410 {
         Ok(PushEndpointOutcome::UnverifySubscription(code))
     } else {
-        Err(MessagingError::Provider {
-            provider: provider.to_owned(),
-            status_code: code,
-            tries: answer.tries,
-            message: String::from_utf8_lossy(&answer.body).into_owned(),
-        })
+        Err(ProviderRefusal {
+            provider,
+            reason_fields,
+            secrets,
+            code: None,
+            scrub_push_tokens: false,
+        }
+        .read(&answer))
     }
 }
