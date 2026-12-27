@@ -24,6 +24,7 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Utc};
+use ou_config::setup::is_shipped_secret_value;
 use ou_crypto::timing_safe_equal;
 use ou_model_hooks::runner::reports_to_be_in;
 use ou_security::{ComponentKeyKind, WrongKeyRefusal};
@@ -124,7 +125,10 @@ pub(super) async fn authenticate_runner(
         .await
         .map_err(|error| storage_failed(&error, "Failed to read the Runner."))?;
     let exists = found.is_some();
-    let runner = found.filter(|runner| timing_safe_equal(&key, &runner.key));
+    // A key this repository ships is public: it proves nobody a Runner, whether or not a row
+    // holds it.
+    let is_public = is_shipped_secret_value(Some(&key));
+    let runner = found.filter(|runner| !is_public && timing_safe_equal(&key, &runner.key));
     if let Some(refusal) = wrong_keys
         .check_component_key(
             &check,

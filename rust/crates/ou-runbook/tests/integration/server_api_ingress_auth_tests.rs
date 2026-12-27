@@ -33,6 +33,23 @@ struct Ingress {
     resource_agent_id: Uuid,
 }
 
+fn runner_with_key(id: Uuid, project_id: Uuid, key: &str) -> RegisteredRunner {
+    RegisteredRunner {
+        id,
+        project_id: Some(project_id),
+        key: key.to_string(),
+        is_global_runner: false,
+        is_kubernetes_agent: false,
+        cluster_identifier: None,
+        capabilities: RunnerCapabilitySet::default(),
+        version: None,
+        host_info: json!({}),
+        takes_code_fixes: None,
+        connection_status: RunnerConnectionStatus::Connected,
+        last_alive: None,
+    }
+}
+
 impl Ingress {
     fn new() -> Self {
         let (engine, _queue) = RunbookExecutionEngine::in_memory();
@@ -42,20 +59,7 @@ impl Ingress {
         ));
         let project_id = Uuid::new_v4();
         let runner_id = Uuid::new_v4();
-        state.upsert_runner(RegisteredRunner {
-            id: runner_id,
-            project_id: Some(project_id),
-            key: "runner-key".to_string(),
-            is_global_runner: false,
-            is_kubernetes_agent: false,
-            cluster_identifier: None,
-            capabilities: RunnerCapabilitySet::default(),
-            version: None,
-            host_info: json!({}),
-            takes_code_fixes: None,
-            connection_status: RunnerConnectionStatus::Connected,
-            last_alive: None,
-        });
+        state.upsert_runner(runner_with_key(runner_id, project_id, "runner-key"));
         let k8s_agent_id = Uuid::new_v4();
         state.upsert_kubernetes_ai_agent(RegisteredKubernetesAiAgent {
             id: k8s_agent_id,
@@ -291,6 +295,26 @@ async fn a_runner_that_kept_its_old_key_is_let_in_the_moment_it_has_the_right_on
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
+    Ok(())
+}
+
+/// A key this repository ships is public. A row written before such keys were refused may still
+/// hold one: it lets nobody in.
+#[tokio::test]
+async fn a_key_the_repository_ships_proves_nobody_a_runner() -> TestResult {
+    let ingress = Ingress::new();
+    for shipped in ["secret", "please-change-this-to-random-value"] {
+        let runner = Uuid::new_v4();
+        let row = runner_with_key(runner, Uuid::new_v4(), shipped);
+        ingress.state.upsert_runner(row);
+        let sent = json!({ "agentId": runner.to_string(), "agentKey": shipped });
+        let (status, _, answer) = post(&ingress.app, "/runner-ingest/heartbeat", &[], sent).await?;
+        assert_eq!(
+            (status, answer["message"].clone()),
+            refusal(StatusCode::BAD_REQUEST, "Invalid agentId or agentKey"),
+            "{shipped}"
+        );
+    }
     Ok(())
 }
 
