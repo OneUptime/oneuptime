@@ -105,32 +105,6 @@ impl HttpClickHouseQueryClient {
         self.native = Some(client);
         self
     }
-
-    /// Parses a ClickHouse URL such as `http://default:password@127.0.0.1:58123/oneuptime`.
-    pub fn from_url(raw_url: &str, default_database: &str) -> Result<Self, String> {
-        let parsed =
-            url::Url::parse(raw_url).map_err(|e| format!("invalid ClickHouse URL: {e}"))?;
-        let username = if parsed.username().is_empty() {
-            "default".to_string()
-        } else {
-            parsed.username().to_string()
-        };
-        let password = parsed.password().unwrap_or("").to_string();
-        let db_from_path = parsed.path().trim_matches('/');
-        let database = if db_from_path.is_empty() {
-            default_database.to_string()
-        } else {
-            db_from_path.to_string()
-        };
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| "ClickHouse URL missing host".to_string())?;
-        let base_url = match parsed.port() {
-            Some(p) => format!("{}://{host}:{p}", parsed.scheme()),
-            None => format!("{}://{host}", parsed.scheme()),
-        };
-        Self::new(base_url, username, password, database)
-    }
 }
 
 #[async_trait]
@@ -282,20 +256,6 @@ pub struct EnqueuedAgentJob {
     pub target_agent_id: Uuid,
     /// Claim deadline written on the `RunnerJob`.
     pub claim_deadline_at: chrono::DateTime<Utc>,
-}
-
-/// Result of testing AI agent access for a Kubernetes cluster or infrastructure resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResourceAiAccessTestResult {
-    /// Whether a connected, recently alive AI agent is ready to serve commands.
-    pub reachable: bool,
-    /// Target agent UUID if found.
-    pub agent_id: Option<Uuid>,
-    /// Reported agent version if any.
-    pub agent_version: Option<String>,
-    /// Human-readable status or refusal message.
-    pub message: String,
 }
 
 /// Where a command an investigation reads with comes from (`RunnerJobOrigin.AiInvestigation`).
@@ -464,6 +424,7 @@ impl NewJob<'_> {
 /// enforcing the project AI kill switch, the kubectl read/write policy, the cluster's own AI
 /// settings (`command_switches`) and an investigation's limit of an hour, with a minute for the
 /// agent to take it (`#14463` Finding 3).
+#[cfg(any(test, feature = "testkit"))]
 pub async fn enqueue_kubectl_job(
     pool: &PgPool,
     req: EnqueueKubectlJobRequest,
@@ -615,96 +576,4 @@ pub(crate) async fn enqueue_resource_command_job_for(
         time,
     };
     job.queue(pool).await
-}
-
-/// Tests whether a Kubernetes cluster or infrastructure resource has a live connected AI agent
-/// ready to execute commands (exposed for `ou-domain-core` live clients / test-connection API).
-pub async fn test_resource_ai_access(
-    pool: &PgPool,
-    project_id: Uuid,
-    resource_type: &str,
-    resource_id: Uuid,
-) -> Result<ResourceAiAccessTestResult, String> {
-    let alive_cutoff = Utc::now() - ChronoDuration::minutes(5);
-    if resource_type.eq_ignore_ascii_case("KubernetesCluster") {
-        let row = sqlx::query(
-            r#"SELECT "_id", "agentVersion", "connectionStatus", "lastAliveAt"
-               FROM "KubernetesAiAgent"
-               WHERE "projectId" = $1 AND "kubernetesClusterId" = $2 AND "deletedAt" IS NULL
-               ORDER BY "lastAliveAt" DESC NULLS LAST
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(resource_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| format!("failed to check Kubernetes AI agent: {e}"))?;
-        let Some(row) = row else {
-            return Ok(ResourceAiAccessTestResult {
-                reachable: false,
-                agent_id: None,
-                agent_version: None,
-                message: "No Kubernetes AI Agent is registered for this cluster.".to_string(),
-            });
-        };
-        let id: Uuid = row.try_get("_id").map_err(|e| e.to_string())?;
-        let ver: Option<String> = row.try_get("agentVersion").map_err(|e| e.to_string())?;
-        let status: String = row.try_get("connectionStatus").map_err(|e| e.to_string())?;
-        let last_alive: Option<chrono::DateTime<Utc>> =
-            row.try_get("lastAliveAt").map_err(|e| e.to_string())?;
-        let online = status == "connected" && last_alive.is_some_and(|t| t >= alive_cutoff);
-        return Ok(ResourceAiAccessTestResult {
-            reachable: online,
-            agent_id: Some(id),
-            agent_version: ver,
-            message: if online {
-                "Kubernetes AI Agent is connected and reachable.".to_string()
-            } else {
-                "Kubernetes AI Agent is registered but currently offline.".to_string()
-            },
-        });
-    }
-
-    let row = sqlx::query(
-        r#"SELECT "_id", "agentVersion", "connectionStatus", "lastAliveAt"
-           FROM "ResourceAiAgent"
-           WHERE "projectId" = $1
-             AND "resourceId" = $2
-             AND ($3 = '' OR LOWER("resourceType") = LOWER($3))
-             AND "deletedAt" IS NULL
-           ORDER BY "lastAliveAt" DESC NULLS LAST
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(resource_id)
-    .bind(resource_type)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to check Resource AI agent: {e}"))?;
-    let Some(row) = row else {
-        return Ok(ResourceAiAccessTestResult {
-            reachable: false,
-            agent_id: None,
-            agent_version: None,
-            message: format!(
-                "No Resource AI Agent is registered for {resource_type} {resource_id}."
-            ),
-        });
-    };
-    let id: Uuid = row.try_get("_id").map_err(|e| e.to_string())?;
-    let ver: Option<String> = row.try_get("agentVersion").map_err(|e| e.to_string())?;
-    let status: String = row.try_get("connectionStatus").map_err(|e| e.to_string())?;
-    let last_alive: Option<chrono::DateTime<Utc>> =
-        row.try_get("lastAliveAt").map_err(|e| e.to_string())?;
-    let online = status == "connected" && last_alive.is_some_and(|t| t >= alive_cutoff);
-    Ok(ResourceAiAccessTestResult {
-        reachable: online,
-        agent_id: Some(id),
-        agent_version: ver,
-        message: if online {
-            format!("Resource AI Agent for {resource_type} is connected and reachable.")
-        } else {
-            format!("Resource AI Agent for {resource_type} is registered but currently offline.")
-        },
-    })
 }

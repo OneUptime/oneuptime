@@ -183,6 +183,7 @@ pub fn response_too_large_message(max_bytes: usize, subject: &str) -> String {
 
 /// Formats `LLMProviderAnswerTooLargeException` for `LlmError::AnswerTooLarge`'s Display:
 /// `"<Provider> API request failed: the answer was larger than 16\u{00A0}MB, so it was not read."`
+#[cfg(any(test, feature = "testkit"))]
 pub fn format_answer_too_large_error(llm_type: LlmType, max_bytes: usize) -> String {
     format_answer_too_large_display(Some(&provider_name(llm_type)), max_bytes)
 }
@@ -658,6 +659,7 @@ pub fn describe_empty_model_name_models_list_hint(status: u16) -> String {
 
 /// Node's `throwProviderHTTPError` message, without per-provider hints:
 /// delegates to [`describe_provider_http_error_with_hint`] with `hint: None`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn describe_provider_http_error(
     llm_type: LlmType,
     body: &[u8],

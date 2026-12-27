@@ -148,6 +148,7 @@ pub const METRIC_MISSING_METRICS: &str = "MetricMissingMetrics";
 pub const METRIC_MISSING_REQUEST_METRICS: &str = "MetricMissingRequestMetrics";
 
 /// The insight types whose detectors run on this server.
+#[cfg(any(test, feature = "testkit"))]
 pub const PORTED_INSIGHT_TYPES: [&str; 26] = [
     NEW_EXCEPTION,
     EXCEPTION_SPIKE,

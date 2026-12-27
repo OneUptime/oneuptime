@@ -53,10 +53,6 @@ pub const MAX_VALIDATION_ERRORS: usize = 20;
 pub const MIN_AGENTIC_MAX_STEPS: u32 = 1;
 /// Maximum allowed `max_steps`.
 pub const MAX_AGENTIC_MAX_STEPS: u32 = 20;
-/// Default `max_steps` when omitted.
-pub const DEFAULT_AGENTIC_MAX_STEPS: u32 = 8;
-/// Default `max_tool_calls` when omitted.
-pub const DEFAULT_AGENTIC_MAX_TOOL_CALLS: u32 = 25;
 /// Default structured output schema repair passes (`1`).
 pub const DEFAULT_SCHEMA_REPAIR_ATTEMPTS: u32 = 1;
 /// Hard ceiling on structured output schema repair passes (`2`).

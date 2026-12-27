@@ -286,6 +286,7 @@ impl CodeHosts {
 
     /// Says the server keeps out private addresses, as [`Self::guarded`] does - for a test
     /// that reaches its own servers through another transport.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_private_addresses_blocked(mut self, blocks: bool) -> Self {
         self.blocks_private_addresses = blocks;
         self

@@ -595,7 +595,13 @@ async fn a_chosen_provider_is_used_where_the_project_may_use_it(stores: &Stores)
     let own = own_provider();
     let theirs = provider("Theirs", Some(OTHER_PROJECT));
     let global = global_provider(0);
-    for provider in [&own, &theirs, &global] {
+    // The project's own, marked global: still not one OneUptime set up.
+    let marked = LlmProviderRecord {
+        is_global_llm: true,
+        request_timeout_in_seconds: Some(0),
+        ..provider("Marked global", Some(PROJECT))
+    };
+    for provider in [&own, &theirs, &global, &marked] {
         stores.add_provider(provider).await?;
     }
     let model = Model::new();
@@ -606,6 +612,7 @@ async fn a_chosen_provider_is_used_where_the_project_may_use_it(stores: &Stores)
         // Another project's is not the project's to choose.
         (Some(theirs.id), own.id),
         (Some(Uuid::new_v4()), own.id),
+        (Some(marked.id), marked.id),
     ] {
         let mut request = ask("AI Chat");
         request.llm_provider_id = chosen;
@@ -618,7 +625,13 @@ async fn a_chosen_provider_is_used_where_the_project_may_use_it(stores: &Stores)
         .iter()
         .map(|request| request.llm_provider_config.is_global_provider)
         .collect();
-    assert_eq!(private, vec![false, true, false, false]);
+    assert_eq!(private, vec![false, true, false, false, false]);
+    // A provider's own timeout is used; 0 is none.
+    let timeouts: Vec<Option<u64>> = sent
+        .iter()
+        .map(|request| request.llm_provider_config.request_timeout_in_seconds)
+        .collect();
+    assert_eq!(timeouts, vec![Some(120), None, Some(120), Some(120), None]);
 
     // `#16986`: a pinned provider is the only one that is asked, one gone since the run began too.
     for (pinned, may_use) in [

@@ -71,11 +71,6 @@ pub fn run_repository_allowance(task_context: Option<&Value>) -> CodeRepositoryA
     )
 }
 
-/// A rule's pick of an LLM provider as a run records it (`toRunLlmProviderId`): none for none.
-pub fn run_llm_provider_id(picked: &str) -> Option<Uuid> {
-    Uuid::parse_str(picked.trim()).ok()
-}
-
 /// Whether the project has AI on (`AIService.isProjectAIEnabled`): a project that is gone does
 /// not.
 pub async fn is_ai_enabled(pool: &PgPool, project_id: Uuid) -> Result<bool, DbError> {
@@ -476,7 +471,6 @@ mod tests {
         });
         assert_eq!(investigation_snapshot(Some(&blank)), None);
         assert_eq!(investigation_snapshot(None), None);
-        assert_eq!(run_llm_provider_id(""), None);
     }
 }
 

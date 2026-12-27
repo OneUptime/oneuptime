@@ -174,15 +174,6 @@ fn convention_message(message: &ChatMessage, part_limit: usize) -> ConventionMes
     }
 }
 
-/// A message in the GenAI conventions' parts shape (`toConventionMessage`): `{ role, parts:
-/// [{ type: "text", content } | { type: "tool_call", id, name, arguments } | { type:
-/// "tool_call_response", id, response }] }`. A file is a text part naming it: its content is
-/// never copied.
-pub fn to_convention_message(message: &ChatMessage) -> Value {
-    serde_json::to_value(convention_message(message, LLM_CHAT_MAX_PART_LENGTH))
-        .unwrap_or(Value::Null)
-}
-
 /// The messages as JSON text, each part cut to `part_limit` units (`messagesJsonWithin`).
 fn messages_json_within(messages: &[ChatMessage], part_limit: usize) -> String {
     let messages: Vec<ConventionMessage> = messages
@@ -312,6 +303,15 @@ mod tests {
     use super::*;
     use crate::llm_connections::chats::{parse_time, ChatPart};
     use std::collections::BTreeMap;
+
+    /// A message in the GenAI conventions' parts shape (`toConventionMessage`): `{ role, parts:
+    /// [{ type: "text", content } | { type: "tool_call", id, name, arguments } | { type:
+    /// "tool_call_response", id, response }] }`. A file is a text part naming it: its content is
+    /// never copied.
+    fn to_convention_message(message: &ChatMessage) -> Value {
+        serde_json::to_value(convention_message(message, LLM_CHAT_MAX_PART_LENGTH))
+            .unwrap_or(Value::Null)
+    }
 
     const CONNECTION_ID: &str = "33333333-3333-4333-8333-333333333333";
 

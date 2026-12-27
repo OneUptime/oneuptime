@@ -18,7 +18,6 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_db_ch::{ChParamType, Statement};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::llm_calls::{
@@ -190,20 +189,6 @@ fn normalize_sensitivity(value: f64) -> f64 {
 
 fn label(value: &str) -> String {
     sanitize_label(value, MAX_LABEL_LENGTH)
-}
-
-/// `hashToolCallSignature`: an irreversible digest of a tool call - its tool, lower case, and
-/// its arguments, white space collapsed - that never holds any of the arguments.
-pub fn hash_tool_call_signature(tool_name: &str, raw_arguments: &str) -> String {
-    let normalized_tool = js::trim(tool_name).to_lowercase();
-    let normalized_arguments = raw_arguments
-        .split(crate::llm::is_js_white_space)
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let digest = Sha256::digest(format!("{normalized_tool}\u{0}{normalized_arguments}"));
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("sig:{}", &hex[..16])
 }
 
 /// `sanitizeSignatureHash`: a digest as `sig:` and at most 16 hex digits, or none.
@@ -1324,22 +1309,7 @@ mod tests {
     }
 
     #[test]
-    fn a_calls_digest_is_stable_and_holds_none_of_its_arguments() {
-        let secret = "{\"query\": \"confidential customer question for alice@example.com\"}";
-        let first = hash_tool_call_signature("search_docs", secret);
-        let second = hash_tool_call_signature(
-            "SEARCH_DOCS",
-            "{\"query\":   \"confidential customer question for alice@example.com\"}",
-        );
-        assert_eq!(first.len(), 20);
-        assert!(first.starts_with("sig:"));
-        assert!(first[4..].bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert_eq!(first, second);
-        assert_ne!(
-            first,
-            hash_tool_call_signature("search_docs", "{\"query\": \"other topic\"}")
-        );
-        assert!(!first.contains("alice") && !first.contains("confidential"));
+    fn a_digest_is_sig_and_at_most_16_hex_digits() {
         assert_eq!(
             sanitize_signature_hash(Some(" SIG:ABCDEF0123456789FFFF ")).as_deref(),
             Some("sig:abcdef0123456789")
@@ -1355,7 +1325,7 @@ mod tests {
 
     #[test]
     fn four_identical_calls_in_a_row_loop_and_three_do_not() {
-        let sig = hash_tool_call_signature("search_docs", "{\"q\":\"pricing\"}");
+        let sig = "sig:0000000000000001".to_string();
         let three: Vec<ToolCallObservation> = (1..=3)
             .map(|n| call("search_docs", Some(&sig), true, f64::from(n) * 1000.0))
             .collect();
@@ -1375,8 +1345,7 @@ mod tests {
         // The same tool with other arguments each time is paging, not a loop.
         let pages: Vec<ToolCallObservation> = (1..=4)
             .map(|page| {
-                let hash =
-                    hash_tool_call_signature("list_tickets", &format!("{{\"page\":{page}}}"));
+                let hash = format!("sig:{page:016x}");
                 call("list_tickets", Some(&hash), true, f64::from(page) * 1000.0)
             })
             .collect();
@@ -1385,8 +1354,8 @@ mod tests {
 
     #[test]
     fn interleaved_calls_loop_only_when_their_arguments_were_recorded() {
-        let fetch = hash_tool_call_signature("fetch_order", "{\"id\":42}");
-        let format = hash_tool_call_signature("format_json", "{\"mode\":\"pretty\"}");
+        let fetch = "sig:0000000000000002".to_string();
+        let format = "sig:0000000000000003".to_string();
         let interleaved: Vec<ToolCallObservation> = (0..7)
             .map(|n| {
                 if n % 2 == 0 {
@@ -1424,7 +1393,7 @@ mod tests {
 
     #[test]
     fn calls_are_put_in_time_order_before_streaks_are_counted() {
-        let sig = hash_tool_call_signature("retry_api", "{\"x\":1}");
+        let sig = "sig:0000000000000004".to_string();
         let calls = vec![
             call("retry_api", Some(&sig), true, 40.0),
             call("other_tool", Some("sig:1111222233334444"), true, 50.0),
@@ -1475,7 +1444,7 @@ mod tests {
 
     #[test]
     fn a_loop_and_a_turns_spike_of_one_agent_are_one_high_finding() {
-        let sig = hash_tool_call_signature("search_kb", "{\"q\":\"refund\"}");
+        let sig = "sig:0000000000000005".to_string();
         let conversations = vec![ConversationToolSequenceRow {
             service_id: SERVICE_A.to_string(),
             conversation_key: "c:private-conv-alice@example.com".to_string(),

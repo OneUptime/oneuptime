@@ -14,6 +14,11 @@ use crate::policy_gateway::types::{PolicyExecutionPlane, PolicyRiskTier, PolicyT
 use crate::production_review::findings::{build_slo_error_budget_json, PullRequestMetadata};
 use crate::production_review::scope::{RumApplicationFacts, ScopeReads};
 
+/// Whether a pull request is a fix a deploy freeze lets through (`isReliabilityOrFixPullRequest`).
+fn is_reliability_or_fix_pull_request(input: &PullRequestClassificationInput<'_>) -> bool {
+    classify_pull_request(input).is_reliability_or_fix
+}
+
 const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
 const OTHER_PROJECT: &str = "22222222-2222-4222-8222-222222222222";
 const CHECKOUT: &str = "33333333-3333-4333-8333-333333333333";

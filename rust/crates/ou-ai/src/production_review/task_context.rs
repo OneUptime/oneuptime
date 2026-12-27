@@ -148,6 +148,7 @@ impl ProductionReviewTaskContext {
     }
 
     /// A review's state from its fields.
+    #[cfg(test)]
     pub fn from_map(fields: Map<String, Value>) -> Self {
         Self(fields)
     }
@@ -158,6 +159,7 @@ impl ProductionReviewTaskContext {
     }
 
     /// The JSON it is, to change.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn as_map_mut(&mut self) -> &mut Map<String, Value> {
         &mut self.0
     }
@@ -205,12 +207,6 @@ impl ProductionReviewTaskContext {
     /// The one comment the review keeps on the pull request (`commentId`).
     pub fn comment_id(&self) -> Option<i64> {
         self.number("commentId").filter(|id| *id != 0)
-    }
-
-    /// What that comment showed (`commentPosting`).
-    pub fn comment_posting(&self) -> Option<ProductionReviewPosting> {
-        self.text("commentPosting")
-            .and_then(ProductionReviewPosting::read)
     }
 
     /// GitHub only: the check run the review wrote, and the head it is on.
@@ -272,11 +268,6 @@ impl ProductionReviewTaskContext {
     /// `true`, `"action_required"` or `"failure"`.
     pub fn enforce_slo_deploy_freeze(&self) -> Option<&Value> {
         self.0.get("enforceSloDeployFreeze")
-    }
-
-    /// The login that pushed or asked (`requestedByLogin`).
-    pub fn requested_by_login(&self) -> Option<&str> {
-        self.text("requestedByLogin")
     }
 }
 
@@ -440,7 +431,7 @@ mod tests {
         );
         assert!(read.is_author_trusted());
         assert_eq!(read.comment_id(), Some(99));
-        assert_eq!(read.comment_posting(), Some(ProductionReviewPosting::Link));
+        assert_eq!(read.0.get("commentPosting"), Some(&json!("Link")));
         assert_eq!(read.check_run_id(), Some(5));
         assert_eq!(read.check_run_head_sha(), Some("abc"));
         assert_eq!(read.ai_read_day(), Some("2026-12-18"));

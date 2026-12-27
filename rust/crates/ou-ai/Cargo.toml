@@ -81,6 +81,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 # What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-cache = { workspace = true, features = ["testing"] }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 # The tests' GitHub App signs with an RSA key made when they run: no key is committed.
 aws-lc-rs.workspace = true
@@ -110,6 +111,7 @@ ou-testkit.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
 # A read of a company AI tool writes its conversations through a trace ingest whose WAL is kept
 # in a directory of the test's own (tests only).
+sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 # A test moves the clock instead of waiting for what a run does every minute.
 tokio = { workspace = true, features = ["test-util"] }

@@ -150,6 +150,7 @@ impl OfferCache {
         self.entries.insert(key, (offer, now + SCOPE_CACHE_TTL));
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
@@ -527,6 +528,7 @@ impl TelemetryScope {
     }
 
     /// Forgets every cached run offer (tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn clear_cache(&self) {
         self.offer_cache.lock().clear();
     }

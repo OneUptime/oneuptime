@@ -47,9 +47,6 @@ pub const AI_CREDIT_RECHARGE_FAILED_KIND: &str = "ai-credit-recharge-failed";
 /// 24-hour throttle window for auto-recharge failure owner notices.
 pub const BILLING_FAILURE_NOTICE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Settings page title for AI credits (`PROJECT_BALANCE_SETTINGS_PAGE[ProjectBalanceType.AI]`).
-pub const PROJECT_AI_CREDITS_SETTINGS_PAGE: &str = "Project Settings → AI → AI Credits";
-
 /// Settings route path for AI credits (`PROJECT_BALANCE_SETTINGS_PATH[ProjectBalanceType.AI]`).
 pub const PROJECT_AI_CREDITS_SETTINGS_PATH: &str = "settings/ai-credits";
 
@@ -239,6 +236,7 @@ impl AiNotificationSender for HttpOperatorSlackSender {
 }
 
 /// In-memory recording notifier for unit and integration tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct RecordingAiNotificationSender {
     emails: Mutex<Vec<OwnerEmailMessage>>,
@@ -247,6 +245,7 @@ pub struct RecordingAiNotificationSender {
     fail_slack: Mutex<Option<String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl RecordingAiNotificationSender {
     /// Creates an empty recording notifier.
     pub fn new() -> Self {
@@ -280,6 +279,7 @@ impl RecordingAiNotificationSender {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl AiNotificationSender for RecordingAiNotificationSender {
     async fn send_owner_email(&self, email: OwnerEmailMessage) -> Result<(), String> {

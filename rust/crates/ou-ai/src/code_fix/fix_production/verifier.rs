@@ -906,6 +906,7 @@ impl FixProductionVerifier {
     }
 
     /// The compare answers remembered across runs.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn known_compares(&self) -> Arc<Mutex<KnownCompares>> {
         Arc::clone(&self.known_compares)
     }

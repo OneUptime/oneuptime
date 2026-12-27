@@ -2773,9 +2773,10 @@ async fn int_batch_11e_covers_public_debug_parse_builders_and_helpers() -> TestR
         }
     })))
     .ok_or("expected task context")?;
-    assert_eq!(pr_ctx.requested_by_login(), Some("alice"));
     pr_ctx.as_map_mut().insert("extra".to_string(), json!(true));
-    assert_eq!(pr_ctx.into_value()["extra"], json!(true));
+    let context = pr_ctx.into_value();
+    assert_eq!(context["requestedByLogin"], json!("alice"));
+    assert_eq!(context["extra"], json!(true));
 
     let code_hosts = CodeHosts::guarded(Arc::clone(&db), true);
     assert!(format!("{code_hosts:?}").contains("CodeHosts"));

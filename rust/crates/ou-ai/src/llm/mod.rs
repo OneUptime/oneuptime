@@ -52,8 +52,6 @@ pub const MAX_PROVIDER_TIMEOUT_SECS: u64 = 3_600;
 pub const INTERACTIVE_AI_GENERATION_TIMEOUT_MS: u64 = 240_000;
 /// Maximum streamed tool calls reassembled from a single SSE response.
 pub const MAX_STREAMED_TOOL_CALLS: usize = 128;
-/// Maximum Anthropic `cache_control` breakpoints allowed per request.
-pub const MAX_ANTHROPIC_CACHE_BREAKPOINTS: usize = 4;
 pub(super) const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
 /// `LlmProviderEndpoint.AZURE_OPENAI_DEFAULT_API_VERSION`.
 pub(super) const DEFAULT_AZURE_API_VERSION: &str = "2024-10-21";
@@ -79,11 +77,6 @@ pub enum LlmType {
 }
 
 impl LlmType {
-    /// Default base URL for cloud providers when `base_url` is unset.
-    pub fn default_base_url(self) -> Option<&'static str> {
-        self.base_url_default().ok()
-    }
-
     /// Where a provider of this type is sent without a Base URL of its own:
     /// Node's default, or the words Node refuses the provider in (Azure
     /// OpenAI, Ollama and OpenAI-compatible servers need one).

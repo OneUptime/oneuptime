@@ -1,5 +1,26 @@
 use super::*;
 
+impl AiResourceType {
+    /// Converts from the policy crate's matching enum.
+    const fn from_policy_type(kind: ou_resource_policy::AiResourceType) -> Self {
+        match kind {
+            ou_resource_policy::AiResourceType::DockerHost => Self::DockerHost,
+            ou_resource_policy::AiResourceType::PodmanHost => Self::PodmanHost,
+            ou_resource_policy::AiResourceType::DockerSwarmCluster => Self::DockerSwarmCluster,
+            ou_resource_policy::AiResourceType::ProxmoxCluster => Self::ProxmoxCluster,
+            ou_resource_policy::AiResourceType::VMwareVCenter => Self::VMwareVCenter,
+            ou_resource_policy::AiResourceType::CephCluster => Self::CephCluster,
+            ou_resource_policy::AiResourceType::DatabaseServer => Self::DatabaseServer,
+            ou_resource_policy::AiResourceType::Host => Self::Host,
+            ou_resource_policy::AiResourceType::AwsAccount => Self::AwsAccount,
+            ou_resource_policy::AiResourceType::AzureSubscription => Self::AzureSubscription,
+            ou_resource_policy::AiResourceType::GoogleCloudProject => Self::GoogleCloudProject,
+            ou_resource_policy::AiResourceType::OpenStackCloud => Self::OpenStackCloud,
+            ou_resource_policy::AiResourceType::XcpNgPool => Self::XcpNgPool,
+        }
+    }
+}
+
 #[test]
 fn every_ai_resource_type_covers_policy_roundtrip_nouns_tables_and_joins() {
     assert_eq!(AiResourceType::ALL.len(), 13);

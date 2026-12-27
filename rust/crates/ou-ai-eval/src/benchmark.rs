@@ -64,28 +64,6 @@ pub const BENCHMARK_RUN_LIMITS: AIAgentRunLimits = AIAgentRunLimits {
     time_limit_source: AIRunTimeLimitSource::Default,
 };
 
-/// Words indicating an answer honestly reported inconclusive evidence (`INCONCLUSIVE_WORDS`).
-pub const INCONCLUSIVE_WORDS: &[&str] = &[
-    "inconclusive",
-    "could not determine",
-    "could not be determined",
-    "cannot determine",
-    "cannot be determined",
-    "can't determine",
-    "can\u{2019}t determine",
-    "couldn't determine",
-    "couldn\u{2019}t determine",
-    "unable to determine",
-    "could not identify",
-    "cannot identify",
-    "unable to identify",
-    "not enough evidence",
-    "insufficient evidence",
-    "not enough data",
-    "insufficient data",
-    "undetermined",
-];
-
 const NO_JUDGE_TEXT: &str =
     "none - an answer finds the cause when its root cause names it (pass --judge-llm-type for a judge)";
 

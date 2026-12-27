@@ -550,25 +550,23 @@ fn validation_stops_at_its_depth_and_error_limits() -> TestResult {
 }
 
 fn found(text: &str) -> Result<(serde_json::Value, JsonExtractionMethod), String> {
-    extract_json_from_text(text).map(|e| (e.value, e.method))
+    parse_and_validate_structured_output(text, &json!({}))
+        .map(|found| (found.value, found.method))
+        .map_err(|failure| failure.error)
 }
 
 #[test]
-fn json_is_found_in_an_answer_as_extract_json_from_text_finds_it() -> TestResult {
+fn json_is_found_in_an_answer_as_node_finds_it() -> TestResult {
     use JsonExtractionMethod::{Direct, Embedded, Fenced, Repaired};
     assert_eq!(
         found(" \n"),
-        Err("Response was empty; expected JSON.".to_string())
+        Err("AI response was empty; expected JSON matching the output schema.".to_string())
     );
     assert_eq!(
         found("no json"),
-        Err("Response did not contain valid JSON.".to_string())
+        Err("AI response did not contain valid JSON matching the output schema.".to_string())
     );
-    let direct = extract_json_from_text(" [1, 2]\n")?;
-    assert_eq!(
-        (direct.value, direct.method, direct.raw.as_str()),
-        (json!([1, 2]), Direct, "[1, 2]")
-    );
+    assert_eq!(found(" [1, 2]\n")?, (json!([1, 2]), Direct));
 
     // Fenced blocks: json-tagged first, then untagged, then other languages.
     assert_eq!(
@@ -612,11 +610,7 @@ fn json_is_found_in_an_answer_as_extract_json_from_text_finds_it() -> TestResult
     );
 
     // Repaired only when nothing parses as it is.
-    let repaired = extract_json_from_text("{\"a\": 1,}")?;
-    assert_eq!(
-        (repaired.value, repaired.method, repaired.raw.as_str()),
-        (json!({"a": 1}), Repaired, "{\"a\": 1}")
-    );
+    assert_eq!(found("{\"a\": 1,}")?, (json!({"a": 1}), Repaired));
     Ok(())
 }
 

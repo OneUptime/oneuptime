@@ -3,7 +3,7 @@
 //! redacted, with the data embedded in it left out, and cut; and the whole held to a size, saying
 //! what it leaves out.
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use ou_sandbox::js::date as js_date;
 use ou_sandbox::js::utf16::{utf16_len, utf16_slice};
 use ou_sandbox::js::value::{number_to_js_string, string_to_number};
@@ -164,34 +164,6 @@ pub fn parse_js_date(text: &str) -> Option<DateTime<Utc>> {
 pub struct TimeRange {
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
-}
-
-/// Reads `startTime` and `endTime` (`ToolArgs.getTimeRange`), refusing invalid timestamps.
-pub fn arg_time_range(
-    args: &Map<String, Value>,
-    now: DateTime<Utc>,
-    default_hours: i64,
-    max_days: i64,
-) -> Result<TimeRange, String> {
-    let read = |key: &str, example: &str| {
-        arg_string(args, key)
-            .map(|text| {
-                parse_js_date(text).ok_or_else(|| {
-                    format!("{key} \"{text}\" is not a valid ISO 8601 timestamp (e.g. {example}).")
-                })
-            })
-            .transpose()
-    };
-    let end = read("endTime", "2024-01-31T14:00:00Z")?.unwrap_or(now);
-    let start =
-        read("startTime", "2024-01-31T13:00:00Z")?.unwrap_or(end - Duration::hours(default_hours));
-    if start >= end {
-        return Err("startTime must be before endTime.".to_string());
-    }
-    Ok(TimeRange {
-        start: start.max(end - Duration::days(max_days)),
-        end,
-    })
 }
 
 /// `ToolArgs.getBoolean`: `true`, `"true"`, `false`, `"false"`, or `None`.

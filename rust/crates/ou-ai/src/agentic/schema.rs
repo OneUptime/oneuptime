@@ -37,17 +37,6 @@ pub enum JsonExtractionMethod {
     Repaired,
 }
 
-/// Extracted JSON payload and how it was found.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ExtractedJson {
-    /// Parsed JSON value.
-    pub value: Value,
-    /// Normalized raw JSON slice.
-    pub raw: String,
-    /// Extraction strategy used.
-    pub method: JsonExtractionMethod,
-}
-
 pub(super) const SUPPORTED_JSON_SCHEMA_TYPES: &[&str] = &[
     "object", "array", "string", "number", "integer", "boolean", "null",
 ];
@@ -506,34 +495,6 @@ pub(super) fn collect_json_candidates(trimmed: &str) -> Vec<JsonCandidate> {
             source,
         })
         .collect()
-}
-
-/// Node's `extractJsonFromText`: the first candidate that parses as it
-/// is, else the first that parses once repaired.
-pub fn extract_json_from_text(text: &str) -> Result<ExtractedJson, String> {
-    let trimmed = js_trim(text);
-    if trimmed.is_empty() {
-        return Err("Response was empty; expected JSON.".to_string());
-    }
-    let candidates = collect_json_candidates(trimmed);
-    for candidate in &candidates {
-        if let Ok(value) = serde_json::from_str::<Value>(&candidate.raw) {
-            return Ok(ExtractedJson {
-                value,
-                raw: candidate.raw.clone(),
-                method: candidate.source,
-            });
-        }
-    }
-    candidates
-        .iter()
-        .find_map(|candidate| try_repaired_parse(&candidate.raw))
-        .map(|(value, raw)| ExtractedJson {
-            value,
-            raw,
-            method: JsonExtractionMethod::Repaired,
-        })
-        .ok_or_else(|| "Response did not contain valid JSON.".to_string())
 }
 
 /// Structured output that matched its schema: Node's successful

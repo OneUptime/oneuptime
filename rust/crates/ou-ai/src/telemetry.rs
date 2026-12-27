@@ -18,7 +18,6 @@ use std::fmt;
 use ou_config::settings_list::is_switch_on;
 use ou_runtime::app_metrics::automation;
 use ou_runtime::own_telemetry::{note_all_in_span, own_telemetry_collector};
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::Span;
@@ -28,6 +27,8 @@ use crate::llm::{
     StopReason,
 };
 use crate::service::CallFailure;
+#[cfg(any(test, feature = "testkit"))]
+use parking_lot::Mutex;
 
 /// Environment variable that opts into recording prompt/answer content on GenAI spans
 /// (`CAPTURE_MESSAGE_CONTENT_ENV_VAR`).
@@ -324,6 +325,7 @@ impl GenAiTelemetrySink for TracingGenAiTelemetrySink {
 }
 
 /// One aggregated token counter entry recorded by [`InMemoryGenAiTelemetrySink`].
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedTokenUsage {
     /// `gen_ai.provider.name`
@@ -337,6 +339,7 @@ pub struct RecordedTokenUsage {
 }
 
 /// One recorded duration histogram observation in [`InMemoryGenAiTelemetrySink`].
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedOperationDuration {
     /// `gen_ai.provider.name`
@@ -353,6 +356,7 @@ pub struct RecordedOperationDuration {
 
 /// In-memory GenAI telemetry sink for unit and integration tests (merges span attributes per
 /// call and records exact operation counters, durations, and token usage).
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryGenAiTelemetrySink {
     spans: Mutex<BTreeMap<String, GenAiAttributes>>,
@@ -362,6 +366,7 @@ pub struct InMemoryGenAiTelemetrySink {
     token_usage: Mutex<Vec<RecordedTokenUsage>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryGenAiTelemetrySink {
     /// Creates an empty recording sink.
     pub fn new() -> Self {
@@ -395,6 +400,7 @@ impl InMemoryGenAiTelemetrySink {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl GenAiTelemetrySink for InMemoryGenAiTelemetrySink {
     fn record_span_attributes(&self, call_id: &str, attributes: GenAiAttributes) {
         let mut spans = self.spans.lock();

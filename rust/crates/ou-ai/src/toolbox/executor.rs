@@ -304,6 +304,7 @@ impl PgClickHouseToolExecutor {
     }
 
     /// Reads cloud accounts live through `reader` rather than the server's.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_cloud_live_reader(
         mut self,
@@ -314,6 +315,7 @@ impl PgClickHouseToolExecutor {
     }
 
     /// Reads the incidents domain (Setup Health) through `reader` rather than the server's.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_incidents_tool_reader(
         mut self,
@@ -425,6 +427,7 @@ impl PgClickHouseToolExecutor {
     }
 
     /// Searches and reads OneUptime documentation through `reader` rather than the server's.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_docs_tool_reader(
         mut self,
@@ -457,6 +460,7 @@ impl PgClickHouseToolExecutor {
 
     /// Creates the records the setup tools make through the app's `service`, as `props`, so
     /// every hook of a create runs (Node created them through each model's service).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_record_writer(
         mut self,
@@ -485,6 +489,7 @@ impl PgClickHouseToolExecutor {
     }
 
     /// Configures the public dashboard origin URL for setup actions (#16410).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_public_origin(mut self, public_origin: Option<String>) -> Self {
         self.public_origin = public_origin;
@@ -513,6 +518,7 @@ impl PgClickHouseToolExecutor {
     }
 
     /// Overrides the per-tool execution timeout (default 45 seconds).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -803,6 +809,7 @@ impl ProjectScopedToolExecutor {
     }
 
     /// Whether telemetry (logs, metrics, traces, exceptions) can be read.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn has_clickhouse(&self) -> bool {
         self.clickhouse.is_some()
     }

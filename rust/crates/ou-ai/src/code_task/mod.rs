@@ -807,28 +807,6 @@ impl CodeTaskApiState {
             .collect())
     }
 
-    /// Starts a Code task for a Data Security issue, recording `triggeredByDataSecurityIssueId`
-    /// (`DataSecurityCodeTask.requestFix` -> `CodeTaskRuns.start`).
-    pub async fn start_data_security_issue_fix(
-        &self,
-        props: &InteractionProps,
-        project_id: Uuid,
-        repository_id: Uuid,
-        issue_id: Uuid,
-        message: &str,
-    ) -> Result<(Uuid, String), DbError> {
-        writes::start_for_data_security_issue(
-            self,
-            props,
-            project_id,
-            repository_id,
-            issue_id,
-            message,
-            None,
-        )
-        .await
-    }
-
     /// Starts a Code task for a Data Security issue as OneUptime (root), optionally linked to a
     /// security case (`CodeTaskRuns.startForDataSecurityIssue`).
     pub async fn start_data_security_issue_fix_with_case(
@@ -876,24 +854,6 @@ impl CodeTaskApiState {
         .await
     }
 
-    /// Main-branch file paths of each given repository (`getRepositoryTreePaths`).
-    pub async fn read_main_branch_trees(
-        &self,
-        project_id: Uuid,
-        repositories: &[readiness::ResolvableRepository],
-    ) -> HashMap<Uuid, Vec<String>> {
-        match readiness::read_main_branch_trees(&self.db, &self.readers, project_id, repositories)
-            .await
-        {
-            Ok(Some(main_trees)) => main_trees
-                .trees
-                .into_iter()
-                .map(|(id, tree)| (id, (*tree).clone()))
-                .collect(),
-            _ => HashMap::new(),
-        }
-    }
-
     /// Starts a `FixInfrastructureCode` Code task for a group of issues, for the AI `rules` that
     /// proposed it
     /// (`DataSecurityCodeTask.requestGroupFix` -> `SubjectCodeFixRun.enqueueSubjectCodeFixRun`).
@@ -917,16 +877,6 @@ impl CodeTaskApiState {
             triggered_by_security_case_id,
         )
         .await
-    }
-
-    /// Reads the state of a Data Security issue or group's Code task for `props`.
-    pub async fn read_data_security_fix_state(
-        &self,
-        props: &InteractionProps,
-        project_id: Uuid,
-        task_id: Uuid,
-    ) -> Option<Value> {
-        group_fix::group_fix_state(&self.db, &self.pool, project_id, task_id, props).await
     }
 
     /// Reads a Data Security issue's Code task and pull request state for `props`

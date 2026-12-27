@@ -89,18 +89,6 @@ pub struct LastingGitOpsChange {
     pub target: Option<DeclaredCodeTarget>,
 }
 
-/// Whether a step may have a lasting pull request (`isLastingGitOpsKubectlCommand`): a kubectl
-/// step whose GitOps owner puts the change back, or that verification found put back.
-pub fn is_lasting_git_ops_kubectl_command(
-    is_kubectl: bool,
-    git_ops: Option<&CommandGitOps>,
-    revert_watch: Option<&RevertWatch>,
-) -> bool {
-    is_kubectl
-        && (git_ops.is_some_and(|owner| owner.puts_back)
-            || revert_watch.is_some_and(|watch| watch.put_back_at.is_some()))
-}
-
 /// The field a kubectl command changes, as the code declares it (`inferKubectlFieldAttribute`):
 /// the first verification found put back, else the first it watched, else what the command's
 /// verb sets.
@@ -932,35 +920,6 @@ mod tests {
             None
         );
         assert_eq!(change_of("not kubectl at all '"), None);
-    }
-
-    #[test]
-    fn a_step_lasts_where_its_owner_or_verification_says_it_does_not() {
-        let mut owner = argo();
-        assert!(is_lasting_git_ops_kubectl_command(true, Some(&owner), None));
-        assert!(!is_lasting_git_ops_kubectl_command(
-            false,
-            Some(&owner),
-            None
-        ));
-        owner.puts_back = false;
-        assert!(!is_lasting_git_ops_kubectl_command(
-            true,
-            Some(&owner),
-            None
-        ));
-        let mut watched = watch(vec![field("spec.replicas", Some("2"), Some("4"))]);
-        assert!(!is_lasting_git_ops_kubectl_command(
-            true,
-            Some(&owner),
-            Some(&watched)
-        ));
-        watched.put_back_at = Some("2026-12-17T08:02:10.000Z".to_string());
-        assert!(is_lasting_git_ops_kubectl_command(
-            true,
-            None,
-            Some(&watched)
-        ));
     }
 
     const INSTRUCTIONS: &str = "Instructions:\n- Locate the Kubernetes manifest, Helm chart values file (`values*.yaml`), Flux `HelmRelease`/`Kustomization`, Argo CD `Application`, or Kustomize overlay declaring this workload and environment.\n- Apply only the declared-field change corresponding to the kubectl command above, scoped to this workload and environment. Do not modify unrelated services or environments.\n- If the field is intentionally managed by an autoscaler (HPA/VPA) or ignored by the GitOps controller rather than declared in git, change nothing and explain why.";

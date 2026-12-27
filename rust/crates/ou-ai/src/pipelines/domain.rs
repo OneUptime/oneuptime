@@ -218,50 +218,6 @@ impl InvestigationSubjectLock {
     }
 }
 
-/// Auto-merge decision for AI-authored code-fix pull requests.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AutoMergeDecision {
-    /// True if all safety gates pass.
-    pub eligible: bool,
-    /// Refusal reasons when ineligible.
-    pub blockers: Vec<String>,
-}
-
-/// Evaluates whether an AI-generated PR may auto-merge (`AutoMergeEligibilityGate`).
-#[derive(Debug, Default)]
-pub struct AutoMergeEligibilityGate;
-
-impl AutoMergeEligibilityGate {
-    /// Checks CI pass, diff bounds, reproduction proof, and open-PR cap.
-    pub fn evaluate(
-        ci_passed: bool,
-        reproduction_verified: bool,
-        changed_files: usize,
-        has_security_sensitive_path: bool,
-    ) -> AutoMergeDecision {
-        let mut blockers = Vec::new();
-        if !ci_passed {
-            blockers.push("CI checks have not passed".to_string());
-        }
-        if !reproduction_verified {
-            blockers.push("Red-to-green reproduction verification is required".to_string());
-        }
-        if changed_files == 0 || changed_files > 15 {
-            blockers.push(format!(
-                "changed file count ({changed_files}) must be within 1..=15 for auto-merge"
-            ));
-        }
-        if has_security_sensitive_path {
-            blockers.push("PR modifies security-sensitive auth/crypto paths".to_string());
-        }
-        AutoMergeDecision {
-            eligible: blockers.is_empty(),
-            blockers,
-        }
-    }
-}
-
 /// What a repository's open pull request cap decides (`OpenPullRequestCapDecision`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenPullRequestCapDecision {

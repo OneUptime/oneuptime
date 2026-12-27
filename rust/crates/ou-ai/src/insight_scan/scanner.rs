@@ -607,6 +607,7 @@ impl InsightScanner {
     /// failing does not blind the others - and what they find is filed as noted. Then what is over
     /// ends ([`super::over`]), what may ask for attention does ([`super::attention`]), and what
     /// waits for a triage gets one.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn scan_project(&self, project: &ScannedProject) -> ProjectScanSummary {
         self.scan_project_in_run(project, Utc::now(), &|| false)
             .await

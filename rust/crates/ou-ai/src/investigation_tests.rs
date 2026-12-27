@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_crypto::encrypt;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::json;
@@ -17,6 +16,24 @@ use crate::llm::{LLMCompletionRequest, LLMCompletionResponse, LLMUsage, LlmError
 use crate::run_limits::AiRunLimitsSource;
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::store::{LlmLogRecord, LlmLogStatus};
+
+/// Immediately releases any active AI first-responder holds (`status = 'Waiting' AND
+/// aiHoldOutcome = 'Holding'`) on `record_id` in PostgreSQL, transitioning them to
+/// `'Scheduled'` with `aiHoldOutcome = 'Page now pressed'`, setting `pagingStartsAt = now` and
+/// recording `pagingStartedEarlyReason` (`#14463` Finding 6).
+async fn release_first_responder_holds_in_pg(
+    pool: &PgPool,
+    project_id: Uuid,
+    is_alert: bool,
+    record_id: Uuid,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<u64, String> {
+    release_first_responder_holds_in_pg_with_feed(
+        pool, project_id, is_alert, record_id, reason, now, None,
+    )
+    .await
+}
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -119,26 +136,7 @@ impl LlmCompletionBackend for StaticBackend {
 }
 
 #[test]
-fn covers_parse_llm_type_features_and_ruled_out_causes() {
-    assert_eq!(parse_llm_type("OpenAI").ok(), Some(LlmType::OpenAI));
-    assert_eq!(
-        parse_llm_type("azure_openai").ok(),
-        Some(LlmType::AzureOpenAI)
-    );
-    assert_eq!(
-        parse_llm_type("Azure OpenAI").ok(),
-        Some(LlmType::AzureOpenAI)
-    );
-    assert_eq!(parse_llm_type("anthropic").ok(), Some(LlmType::Anthropic));
-    assert_eq!(parse_llm_type("Groq").ok(), Some(LlmType::Groq));
-    assert_eq!(parse_llm_type("Mistral").ok(), Some(LlmType::Mistral));
-    assert_eq!(parse_llm_type("ollama").ok(), Some(LlmType::Ollama));
-    assert_eq!(
-        parse_llm_type("openai_compatible").ok(),
-        Some(LlmType::OpenAICompatible)
-    );
-    assert!(parse_llm_type("unknown-vendor").is_err());
-
+fn an_investigation_has_its_feature_and_its_ruled_out_causes() {
     assert_eq!(
         investigation_feature("alert"),
         AI_ALERT_INVESTIGATION_FEATURE
@@ -192,44 +190,7 @@ async fn covers_provider_resolution_encryption_and_the_release_of_held_pages() -
     .execute(&pool)
     .await?;
 
-    // 1. resolve_project_llm_provider_config: encrypted key, missing secret error, rotation decryption, preferred vs default
-    let enc_key = encrypt("sk-rotated-secret", "old-secret-123456");
-    let prov_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "LlmProvider" (
-               "_id", "version", "projectId", "name", "slug", "llmType", "apiKey",
-               "modelName", "baseUrl", "isDefault", "isGlobalLlm", "costPerMillionTokensInUSDCents"
-           )
-           VALUES ($1, 1, $2, 'Anthropic', $3, 'Anthropic', $4, 'claude-sonnet', 'https://api.anthropic.com', TRUE, FALSE, 100)"#,
-    )
-    .bind(prov_id)
-    .bind(project_id)
-    .bind(format!("anth-{}", prov_id.simple()))
-    .bind(&enc_key)
-    .execute(&pool)
-    .await?;
-
-    // Missing encryption secret -> Err
-    assert!(
-        resolve_project_llm_provider_config(&pool, project_id, Some(prov_id), None, None)
-            .await
-            .is_err()
-    );
-    // Rotation secret decrypts cleanly
-    let cfg = resolve_project_llm_provider_config(
-        &pool,
-        project_id,
-        Some(prov_id),
-        Some("new-secret-999999"),
-        Some("old-secret-123456"),
-    )
-    .await
-    .map_err(|e| format!("expected decrypted config: {e}"))?;
-    assert_eq!(cfg.llm_type, LlmType::Anthropic);
-    assert_eq!(cfg.api_key.as_deref(), Some("sk-rotated-secret"));
-    assert_eq!(cfg.model_name.as_deref(), Some("claude-sonnet"));
-
-    // 2. release_first_responder_holds_in_pg_with_feed: a held page of the incident, and not
+    // 1. release_first_responder_holds_in_pg_with_feed: a held page of the incident, and not
     // the one that is over already.
     let inc_state = Uuid::new_v4();
     let inc_sev = Uuid::new_v4();

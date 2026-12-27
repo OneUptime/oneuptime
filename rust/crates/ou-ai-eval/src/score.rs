@@ -6,7 +6,6 @@
 //! the five G3 scores + grader-vs-responder agreement separately for incidents and alerts, writes
 //! `./eval-corpus.json`, and prints the report.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -758,18 +757,6 @@ pub async fn run_score_mode(
         .map_err(|e| format!("Failed writing {}: {e}", output_path.display()))?;
     let report = compute_scores(&cases);
     Ok((cases, report))
-}
-
-/// Small helper map for grouping counts by string keys.
-pub fn count_by_key<I>(iter: I) -> HashMap<String, usize>
-where
-    I: IntoIterator<Item = String>,
-{
-    let mut map = HashMap::new();
-    for item in iter {
-        *map.entry(item).or_insert(0) += 1;
-    }
-    map
 }
 
 #[cfg(test)]

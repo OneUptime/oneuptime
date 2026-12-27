@@ -23,8 +23,7 @@ use crate::governance::AutoRechargeCharger;
 use crate::llm::{LLMProviderConfig, LLMUsage, LlmType};
 use crate::notifications::RecordingAiNotificationSender;
 use crate::pipelines::domain::{
-    opt_str, AiState, AutoMergeEligibilityGate, ClosedLoopEventNotification,
-    ClosedLoopEventPublisher, LiveAiBillingCharger,
+    opt_str, AiState, ClosedLoopEventNotification, ClosedLoopEventPublisher, LiveAiBillingCharger,
 };
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::store::memory::{InMemoryAiStore, InMemoryProject};
@@ -264,19 +263,7 @@ impl ObservabilityToolExecutor for StubObsExecutor {
 }
 
 #[test]
-fn auto_merge_gate_and_opt_str_cover_all_branches() {
-    let blocked = AutoMergeEligibilityGate::evaluate(false, false, 0, true);
-    assert!(!blocked.eligible);
-    assert_eq!(blocked.blockers.len(), 4);
-
-    let too_many = AutoMergeEligibilityGate::evaluate(true, true, 16, false);
-    assert!(!too_many.eligible);
-    assert_eq!(too_many.blockers.len(), 1);
-
-    let ok = AutoMergeEligibilityGate::evaluate(true, true, 3, false);
-    assert!(ok.eligible);
-    assert!(ok.blockers.is_empty());
-
+fn a_field_is_read_trimmed_and_only_where_it_is_text() {
     let mut map = Map::new();
     map.insert("a".to_string(), json!("  hi  "));
     map.insert("b".to_string(), json!("   "));

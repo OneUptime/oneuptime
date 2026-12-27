@@ -47,7 +47,7 @@ use crate::investigation_recording::{
 use crate::investigation_report::{
     build_report, with_lead, InfrastructureCalls, ReportCitation, AI_ROOT_CAUSE_REPORT_HEADING,
 };
-use crate::llm::{LLMMessage, LLMProviderConfig, LLMToolDefinition, LlmType};
+use crate::llm::{LLMMessage, LLMProviderConfig, LLMToolDefinition};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::PromptOmissions;
 use crate::report_text::{extract_ruled_out_causes, report_summary, with_ai_context};
@@ -61,7 +61,6 @@ use crate::service::ProjectLlm;
 use crate::toolbox::{build_full_toolbox_definitions, ClickHouseQueryClient};
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::on_call_run_feed::ON_CALL_RUN_EXECUTION_STARTED_MESSAGE;
 use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::read_audience_reader::ReadAudienceSubject;
@@ -78,118 +77,6 @@ use uuid::Uuid;
 
 /// Exact Node `OnCallPolicyAiHoldOutcome` value when a responder presses "Page now".
 pub const AI_HOLD_PAGE_NOW_PRESSED: &str = "Page now pressed";
-
-// ============================================================================
-// Project LLM Provider Resolution (with decryption)
-// ============================================================================
-
-/// Resolves the project's configured `LlmProvider` from PostgreSQL (checking
-/// `preferred_provider_id`, project default `isDefault = TRUE`, any project provider,
-/// then unowned global default `projectId IS NULL AND isGlobalLlm = TRUE`), decrypting
-/// `apiKey` with `ENCRYPTION_SECRET` rotation support.
-pub async fn resolve_project_llm_provider_config(
-    pool: &PgPool,
-    project_id: Uuid,
-    preferred_provider_id: Option<Uuid>,
-    encryption_secret: Option<&str>,
-    previous_encryption_secret: Option<&str>,
-) -> Result<LLMProviderConfig, String> {
-    let row = sqlx::query(
-        r#"SELECT "_id", "projectId", "llmType", "apiKey", "modelName", "baseUrl",
-                  "requestTimeoutInSeconds",
-                  COALESCE("isDefault", FALSE) AS "isDefault",
-                  COALESCE("isGlobalLlm", FALSE) AS "isGlobalLlm"
-           FROM "LlmProvider"
-           WHERE "deletedAt" IS NULL
-             AND (
-                 ($2::uuid IS NOT NULL AND "_id" = $2 AND ("projectId" = $1 OR ("projectId" IS NULL AND COALESCE("isGlobalLlm", FALSE) = TRUE)))
-                 OR "projectId" = $1
-                 OR ("projectId" IS NULL AND COALESCE("isGlobalLlm", FALSE) = TRUE)
-             )
-           ORDER BY
-               CASE WHEN $2::uuid IS NOT NULL AND "_id" = $2 THEN 0 ELSE 1 END ASC,
-               CASE WHEN "projectId" = $1 THEN 0 ELSE 1 END ASC,
-               CASE WHEN COALESCE("isDefault", FALSE) = TRUE THEN 0 ELSE 1 END ASC,
-               "createdAt" ASC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(preferred_provider_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to resolve LLM provider from PostgreSQL: {e}"))?;
-
-    let Some(row) = row else {
-        return Err("No LLM provider configured for this project. Please configure an LLM provider in Project Settings > AI > LLM Providers.".to_string());
-    };
-
-    let row_project_id: Option<Uuid> = row.try_get("projectId").ok().flatten();
-    let is_global: bool =
-        row_project_id.is_none() && row.try_get::<bool, _>("isGlobalLlm").unwrap_or(false);
-    let request_timeout_in_seconds: Option<u64> = row
-        .try_get::<Option<i32>, _>("requestTimeoutInSeconds")
-        .ok()
-        .flatten()
-        .filter(|&seconds| seconds > 0)
-        .and_then(|seconds| u64::try_from(seconds).ok());
-    let raw_type: String = row
-        .try_get::<Option<String>, _>("llmType")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "OpenAI".to_string());
-    let llm_type = parse_llm_type(&raw_type)?;
-    let raw_api_key: Option<String> = row.try_get("apiKey").ok().flatten();
-    let api_key = match raw_api_key {
-        Some(ref key) if key.starts_with(ENCRYPTED_VALUE_PREFIX) => {
-            let Some(secret) = encryption_secret.filter(|s| !s.is_empty()) else {
-                return Err(
-                    "LLM provider API key is encrypted but ENCRYPTION_SECRET is not configured."
-                        .to_string(),
-                );
-            };
-            Some(
-                decrypt_with_rotation(key, secret, previous_encryption_secret)
-                    .map_err(|e| format!("failed to decrypt LLM provider API key: {e}"))?,
-            )
-        }
-        other => other.filter(|s| !s.trim().is_empty()),
-    };
-    let model_name: Option<String> = row
-        .try_get::<Option<String>, _>("modelName")
-        .ok()
-        .flatten()
-        .filter(|s| !s.trim().is_empty());
-    let base_url: Option<String> = row
-        .try_get::<Option<String>, _>("baseUrl")
-        .ok()
-        .flatten()
-        .filter(|s| !s.trim().is_empty());
-
-    Ok(LLMProviderConfig {
-        llm_type,
-        api_key,
-        base_url,
-        model_name,
-        is_global_provider: is_global,
-        request_timeout_in_seconds,
-        azure_api_version: None,
-    })
-}
-
-fn parse_llm_type(raw: &str) -> Result<LlmType, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "openai" => Ok(LlmType::OpenAI),
-        "azureopenai" | "azure_openai" | "azure openai" => Ok(LlmType::AzureOpenAI),
-        "anthropic" => Ok(LlmType::Anthropic),
-        "groq" => Ok(LlmType::Groq),
-        "mistral" => Ok(LlmType::Mistral),
-        "ollama" => Ok(LlmType::Ollama),
-        "openaicompatible" | "openai_compatible" | "openai compatible" => {
-            Ok(LlmType::OpenAICompatible)
-        }
-        other => Err(format!("Unsupported LLM provider type '{other}'.")),
-    }
-}
 
 // ============================================================================
 // Real AI Investigation Engine (AgenticStepRunner + 106+ Tool Registry)
@@ -1584,24 +1471,6 @@ async fn finalize_code_fix_recommendation(
 // ============================================================================
 // AI First Responder: Immediate Hold Release (`#14463` Finding 6)
 // ============================================================================
-
-/// Immediately releases any active AI first-responder holds (`status = 'Waiting' AND
-/// aiHoldOutcome = 'Holding'`) on `record_id` in PostgreSQL, transitioning them to
-/// `'Scheduled'` with `aiHoldOutcome = 'Page now pressed'`, setting `pagingStartsAt = now` and
-/// recording `pagingStartedEarlyReason` (`#14463` Finding 6).
-pub async fn release_first_responder_holds_in_pg(
-    pool: &PgPool,
-    project_id: Uuid,
-    is_alert: bool,
-    record_id: Uuid,
-    reason: &str,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    release_first_responder_holds_in_pg_with_feed(
-        pool, project_id, is_alert, record_id, reason, now, None,
-    )
-    .await
-}
 
 /// Same as [`release_first_responder_holds_in_pg`], additionally telling each released run to
 /// `run_feed`: the record's feed says that its policy pages now, and why, and its first level is

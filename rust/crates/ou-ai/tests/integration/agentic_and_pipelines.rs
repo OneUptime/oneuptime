@@ -310,7 +310,11 @@ async fn agentic_runner_22_tools_external_mcp_paging_and_schema_repair(
     assert!(errs.len() >= 4);
 
     // Extraction from prose + comments + trailing commas
-    let ext = extract_json_from_text("Here you go:\n{\"a\": 1, // comment\n}\nthanks!")?;
+    let ext = parse_and_validate_structured_output(
+        "Here you go:\n{\"a\": 1, // comment\n}\nthanks!",
+        &json!({}),
+    )
+    .map_err(|failure| failure.error)?;
     assert_eq!(ext.method, JsonExtractionMethod::Repaired);
     assert_eq!(ext.value, json!({"a": 1}));
 
@@ -585,7 +589,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
 
-    // 4. Code-Fix Server APIs & AutoMergeEligibilityGate
+    // 4. Code-Fix Server APIs
     assert_eq!(
         send_json(
             &app,
@@ -731,9 +735,6 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .0,
         StatusCode::BAD_REQUEST
     );
-
-    let ineligible = AutoMergeEligibilityGate::evaluate(false, false, 20, true);
-    assert!(!ineligible.eligible && ineligible.blockers.len() == 4);
 
     // 5. LLM Provider / External MCP Server config APIs
     // The provider test asks a saved provider, never one described in the body.

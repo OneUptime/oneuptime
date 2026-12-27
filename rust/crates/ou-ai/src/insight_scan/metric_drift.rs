@@ -450,16 +450,6 @@ fn effective_sensitivity(sensitivity_multiplier: f64) -> f64 {
     }
 }
 
-/// Evaluates week-over-week metric drift without external catalog metadata (applying name,
-/// entity-ID, noise-floor, stddev separation, and quantile checks).
-pub fn evaluate_metric_drift(
-    rows: &[MetricDriftWindowRow],
-    sensitivity_multiplier: f64,
-) -> Vec<MetricDriftFinding> {
-    let empty: HashMap<(String, String), MetricSeriesMetadata> = HashMap::new();
-    evaluate_metric_drift_with_metadata(rows, &empty, sensitivity_multiplier)
-}
-
 /// `evaluateDrift`: each cell's two weeks paired, with enough samples in both, excluding
 /// monotonic/cumulative counters, uptime series, ephemeral container/pod entities, near-zero
 /// jitter, and high-variance bursty series whose shift is within normal variance. Returns the
@@ -1042,6 +1032,16 @@ impl InsightDetector for MetricDriftDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Evaluates week-over-week metric drift without external catalog metadata (applying name,
+    /// entity-ID, noise-floor, stddev separation, and quantile checks).
+    fn evaluate_metric_drift(
+        rows: &[MetricDriftWindowRow],
+        sensitivity_multiplier: f64,
+    ) -> Vec<MetricDriftFinding> {
+        let empty: HashMap<(String, String), MetricSeriesMetadata> = HashMap::new();
+        evaluate_metric_drift_with_metadata(rows, &empty, sensitivity_multiplier)
+    }
 
     fn row(
         name: &str,
