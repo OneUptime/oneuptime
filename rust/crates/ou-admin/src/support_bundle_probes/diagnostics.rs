@@ -505,89 +505,50 @@ pub async fn clickhouse_diagnostics(
     }
     result["connected"] = json!(true);
 
-    if let Some(rows) = ch_probe(
-        client,
-        "SELECT name, value FROM system.server_settings WHERE name IN ('max_concurrent_queries','max_concurrent_select_queries','max_server_memory_usage','background_pool_size') ORDER BY name ASC",
-        "system.server_settings",
-    )
-    .await
+    let server_settings = [
+        "max_concurrent_queries",
+        "max_concurrent_select_queries",
+        "max_server_memory_usage",
+        "background_pool_size",
+    ];
+    if let Some(settings) = read_settings(client, "system.server_settings", &server_settings).await
     {
-        result["serverSettings"] = Value::Array(
-            rows.iter()
-                .map(|r| json!({ "name": text_of(r.get("name")), "value": text_of(r.get("value")) }))
-                .collect(),
-        );
+        result["serverSettings"] = settings;
+    }
+    let session_settings = [
+        "max_threads",
+        "max_memory_usage",
+        "max_execution_time",
+        "max_bytes_before_external_group_by",
+    ];
+    if let Some(settings) = read_settings(client, "system.settings", &session_settings).await {
+        result["sessionSettings"] = settings;
     }
 
-    if let Some(rows) = ch_probe(
-        client,
-        "SELECT name, value FROM system.settings WHERE name IN ('max_threads','max_memory_usage','max_execution_time','max_bytes_before_external_group_by') ORDER BY name ASC",
-        "system.settings",
-    )
-    .await
-    {
-        result["sessionSettings"] = Value::Array(
-            rows.iter()
-                .map(|r| json!({ "name": text_of(r.get("name")), "value": text_of(r.get("value")) }))
-                .collect(),
-        );
+    if let Some(counts) = read_mutation_counts(client).await {
+        result["mutations"]["total"] = counts.total;
+        result["mutations"]["unfinished"] = counts.unfinished;
+        result["mutations"]["failed"] = counts.failed;
     }
-
-    // Mutations (NEVER selects `command` column — may contain row literals).
-    let summary_rows = ch_probe(
-        client,
-        "SELECT count() AS total, countIf(is_done = 0) AS unfinished, countIf(latest_fail_reason != '') AS failed FROM system.mutations",
-        "system.mutations summary",
-    )
-    .await;
-    let item_rows = ch_probe(
-        client,
-        "SELECT database, table, mutation_id, is_done, parts_to_do, toString(create_time) AS create_time, toString(latest_fail_time) AS latest_fail_time, latest_fail_reason FROM system.mutations WHERE is_done = 0 OR latest_fail_reason != '' ORDER BY create_time ASC LIMIT 50",
-        "system.mutations items",
-    )
-    .await;
-    if summary_rows.is_some() || item_rows.is_some() {
-        let summary = summary_rows.as_deref().and_then(|r| r.first());
-        let items: Vec<Value> = item_rows
-            .unwrap_or_default()
-            .iter()
-            .map(|row| {
-                let reason = row
-                    .get("latest_fail_reason")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| clip_chars(&scrub_secrets_from_message(s), CH_MESSAGE_MAX_LENGTH));
+    if let Some(mutations) = read_open_mutations(client).await {
+        result["mutations"]["items"] = mutations
+            .into_iter()
+            .map(|mutation| {
                 json!({
-                    "database": text_of(row.get("database")),
-                    "table": text_of(row.get("table")),
-                    "mutationId": text_of(row.get("mutation_id")),
-                    "isDone": row.get("is_done").map_or(Value::Null, to_number_or_null),
-                    "partsToDo": row.get("parts_to_do").map_or(Value::Null, to_number_or_null),
-                    "createTime": row.get("create_time").map_or(Value::Null, to_iso_or_null),
-                    "latestFailTime": row.get("latest_fail_time").map_or(Value::Null, to_iso_or_null),
-                    "latestFailReason": reason,
+                    "database": mutation.database,
+                    "table": mutation.table,
+                    "mutationId": mutation.id,
+                    "isDone": mutation.is_done,
+                    "partsToDo": mutation.parts_to_do,
+                    "createTime": mutation.created_at,
+                    "latestFailTime": mutation.failed_at,
+                    "latestFailReason": mutation.fail_reason,
                 })
             })
             .collect();
-        result["mutations"] = json!({
-            "total": summary.and_then(|s| s.get("total")).map_or(Value::Null, to_number_or_null),
-            "unfinished": summary.and_then(|s| s.get("unfinished")).map_or(Value::Null, to_number_or_null),
-            "failed": summary.and_then(|s| s.get("failed")).map_or(Value::Null, to_number_or_null),
-            "items": items,
-        });
     }
-
-    if let Some(rows) = ch_probe(
-        client,
-        "SELECT count() AS merges FROM system.merges",
-        "system.merges",
-    )
-    .await
-    {
-        result["activeMerges"] = rows
-            .first()
-            .and_then(|r| r.get("merges"))
-            .map_or(Value::Null, to_number_or_null);
+    if let Some(merges) = read_active_merges(client).await {
+        result["activeMerges"] = merges;
     }
 
     if let Some(rows) = ch_probe(

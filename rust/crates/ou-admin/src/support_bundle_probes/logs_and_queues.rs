@@ -864,7 +864,7 @@ async fn clickhouse_logs(client: Option<&ClickHouseClient>) -> Value {
 
     if let Some(rows) = ch_probe(
         client,
-        "SELECT name, code, value AS count, toString(last_error_time) AS last_error_time, substring(last_error_message, 1, 1000) AS last_error_message FROM system.errors WHERE value > 0 ORDER BY last_error_time DESC LIMIT 100",
+        "SELECT name, code, value AS count, toString(last_error_time, 'UTC') AS last_error_time, substring(last_error_message, 1, 1000) AS last_error_message FROM system.errors WHERE value > 0 ORDER BY last_error_time DESC LIMIT 100",
         "system.errors",
     )
     .await
@@ -891,7 +891,7 @@ async fn clickhouse_logs(client: Option<&ClickHouseClient>) -> Value {
 
     if let Some(rows) = ch_probe(
         client,
-        "SELECT toString(event_time) AS event_time, level, logger_name, substring(message, 1, 1000) AS message FROM system.text_log WHERE level IN ('Fatal','Critical','Error','Warning') ORDER BY event_time DESC LIMIT 200",
+        "SELECT toString(event_time, 'UTC') AS event_time, level, logger_name, substring(message, 1, 1000) AS message FROM system.text_log WHERE level IN ('Fatal','Critical','Error','Warning') ORDER BY event_time DESC LIMIT 200",
         "system.text_log",
     )
     .await
@@ -913,7 +913,7 @@ async fn clickhouse_logs(client: Option<&ClickHouseClient>) -> Value {
     // Deliberately excludes `query` text (may hold row predicates).
     if let Some(rows) = ch_probe(
         client,
-        "SELECT toString(event_time) AS event_time, query_id, type, exception_code, substring(exception, 1, 1000) AS exception FROM system.query_log WHERE exception != '' ORDER BY event_time DESC LIMIT 50",
+        "SELECT toString(event_time, 'UTC') AS event_time, query_id, type, exception_code, substring(exception, 1, 1000) AS exception FROM system.query_log WHERE exception != '' ORDER BY event_time DESC LIMIT 50",
         "system.query_log",
     )
     .await
@@ -935,7 +935,7 @@ async fn clickhouse_logs(client: Option<&ClickHouseClient>) -> Value {
 
     if let Some(rows) = ch_probe(
         client,
-        "SELECT toString(event_time) AS event_time, signal, thread_id, query_id, arrayStringConcat(trace_full, '\\n') AS trace FROM system.crash_log ORDER BY event_time DESC LIMIT 5",
+        "SELECT toString(event_time, 'UTC') AS event_time, signal, thread_id, query_id, arrayStringConcat(trace_full, '\\n') AS trace FROM system.crash_log ORDER BY event_time DESC LIMIT 5",
         "system.crash_log",
     )
     .await

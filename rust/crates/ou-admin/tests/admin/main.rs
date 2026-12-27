@@ -4,6 +4,7 @@
 mod audit_coverage;
 mod clickhouse_disk_forecast;
 mod clickhouse_insert_refusals;
+mod clickhouse_page;
 mod clickhouse_retention;
 mod custom_domain_allowed;
 mod custom_domain_renewals;

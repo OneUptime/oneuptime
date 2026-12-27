@@ -29,11 +29,15 @@ use crate::clickhouse_replica_disks::{
 use crate::clickhouse_retention::read_retention_backlog;
 use crate::AdminState;
 
+mod clickhouse_mutations;
 mod diagnostics;
 mod logs_and_queues;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use clickhouse_mutations::{
+    read_active_merges, read_mutation_counts, read_open_mutations, read_settings,
+};
 pub use diagnostics::{
     clickhouse_diagnostics, clickhouse_telemetry_ingestion, global_probes_behind_section,
     postgres_cluster_health, postgres_diagnostics, postgres_session_diagnostics,
@@ -73,7 +77,6 @@ const QUEUE_JOB_NAME_ID_MARK: &str = "<id>";
 
 /// ClickHouse diagnostic query execution cap (seconds).
 const CH_QUERY_TIMEOUT_SECONDS: u64 = 10;
-pub(crate) const CH_MESSAGE_MAX_LENGTH: usize = 500;
 
 /// Postgres server log tail caps (`PG_LOG_TAIL_BYTES`, `PG_LOG_TAIL_MAX_LINES`).
 const PG_LOG_TAIL_BYTES: i64 = 65_536;

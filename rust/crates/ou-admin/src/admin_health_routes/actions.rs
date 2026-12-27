@@ -5,9 +5,9 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Extension;
 use chrono::Utc;
+use ou_db_ch::quote_clickhouse_string;
 use ou_log_redaction::scrub_secrets_from_message;
 use ou_wire::ExceptionCode;
-use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::answers::{exception_answer, request_id};
@@ -343,11 +343,6 @@ pub(super) fn is_queue_name(queue: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
 }
 
-/// Text quoted for ClickHouse (`quoteClickhouseString`).
-pub(super) fn quote_clickhouse_string(text: &str) -> String {
-    ou_db_ch::quote_clickhouse_string(text)
-}
-
 /// The answer of a fix that ran.
 pub(super) fn action_answer(
     kind: &str,
@@ -474,21 +469,13 @@ async fn kill_clickhouse_mutation(
         ("database", database),
         ("table", table),
     ];
-    #[derive(Deserialize)]
-    struct Failing {
-        #[serde(default)]
-        failing: Value,
-    }
     let failing = ch
-        .query_json_rows::<Failing>(&format!(
-            "SELECT count() AS failing FROM system.mutations WHERE {filter} AND is_done = 0 AND latest_fail_reason != ''"
+        .query_json_rows::<Value>(&format!(
+            "SELECT mutation_id FROM system.mutations WHERE {filter} AND is_done = 0 AND latest_fail_reason != '' LIMIT 1"
         ))
         .await
-        .map_err(|err| ActionRefusal::Failed(format!("ClickHouse did not say whether the mutation is failing: {err}")))?
-        .first()
-        .map(|row| parse_u64_json(&row.failing))
-        .unwrap_or(0);
-    if failing == 0 {
+        .map_err(|err| ActionRefusal::Failed(format!("ClickHouse did not say whether the mutation is failing: {err}")))?;
+    if failing.is_empty() {
         return Ok(action_answer(
             "kill-clickhouse-mutation",
             false,

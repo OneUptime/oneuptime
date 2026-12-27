@@ -117,12 +117,6 @@ fn install_kind_from_state(state: &AdminState) -> &'static str {
     "docker-compose"
 }
 
-fn parse_u64_json(v: &Value) -> u64 {
-    v.as_u64()
-        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-        .unwrap_or(0)
-}
-
 async fn pg_table_exists(pool: &PgPool, table_name: &str) -> bool {
     sqlx::query_scalar::<_, bool>(
         r#"
