@@ -169,7 +169,7 @@ AI har først brug for tre ting: en LLM-udbyder, et forbundet lager (på GitHub,
 
 ## Find og ret nye og stigende undtagelser med AI
 
-Hvert 15. minut gennemgår OneUptime dine undtagelser for nye, for dem, der pludselig sker langt oftere, og for tjenester, hvis undtagelser ikke har noget stack trace, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request for dem, den kan rette, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
+Hvert 15. minut gennemgår OneUptime dine undtagelser for nye, for dem, der pludselig sker langt oftere, og for tjenester, hvis undtagelser ikke har noget stack trace, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt, der varer ved, og åbner en pull request for dem, den kan rette, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
 
 | Fund | Hvornår OneUptime opretter det | Pull requesten |
 | --- | --- | --- |
@@ -189,7 +189,7 @@ OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), for al den telem
 
 ### AI-regler
 
-Uden regler undersøger OneUptime AI straks hver undtagelse, den finder, og åbner en pull request for hver, den kan rette, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
+Uden regler undersøger OneUptime AI hver undtagelse, den finder, og åbner en pull request for hver, den kan rette, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
 
 | Trin | Hvad det afgør |
 | --- | --- |

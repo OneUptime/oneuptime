@@ -117,7 +117,7 @@ Beschränken Sie ihn mit der Auswahlliste neben der Zeitauswahl auf bestimmte Di
 
 ## Langsame und fehlschlagende Vorgänge mit KI finden und beheben
 
-Jede Stunde durchsucht OneUptime die Traces jedes Dienstes aus der letzten Stunde nach Vorgängen, die langsam sind, die fehlschlagen oder deren Traces nicht zeigen, warum, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet einen Pull Request, der ihn behebt, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
+Jede Stunde durchsucht OneUptime die Traces jedes Dienstes aus der letzten Stunde nach Vorgängen, die langsam sind, die fehlschlagen oder deren Traces nicht zeigen, warum, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund, der anhält, und öffnet einen Pull Request, der ihn behebt, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
 
 Ein Vorgang sind die Spans eines Dienstes mit demselben Namen, etwa `GET /orders`. OneUptime liest einen Dienst, sobald er in der letzten Stunde mindestens 100 Spans gesendet hat, und legt drei Arten von Befunden an:
 
@@ -139,7 +139,7 @@ OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), für
 
 ### KI-Regeln
 
-Ohne Regel untersucht OneUptime AI jedes Problem in Ihren Traces sofort und öffnet für jedes, das es beheben kann, einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
+Ohne Regel untersucht OneUptime AI jedes Problem in Ihren Traces und öffnet für jedes, das es beheben kann, einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
 
 | Schritt | Was er entscheidet |
 | --- | --- |

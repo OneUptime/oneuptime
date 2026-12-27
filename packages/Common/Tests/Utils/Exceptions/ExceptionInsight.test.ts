@@ -7,7 +7,6 @@
  * finding is called and says, and what OneUptime asks the AI.
  */
 
-import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
 import AIInsightType from "../../../Types/AI/AIInsightType";
 import {
   ExceptionInsightFrameEvidence,
@@ -28,7 +27,6 @@ import {
   EXCEPTION_STACK_TRACE_FINGERPRINT_PREFIX,
   EXCEPTION_STACK_TRACE_GROUPS_KEPT,
   EXCEPTION_STACK_TRACE_MAX_SERVICES,
-  EXCEPTION_STACK_TRACE_MEDIUM_OCCURRENCES,
   EXCEPTION_STACK_TRACE_MIN_OCCURRENCES,
   EXCEPTION_STACK_TRACE_WINDOW_HOURS,
   ExceptionFixKind,
@@ -49,7 +47,6 @@ import {
   getExceptionInsightKind,
   getExceptionStackTraceFingerprint,
   getExceptionStackTraceRequestTitle,
-  getExceptionStackTraceSeverity,
   getExceptionStackTraceTitle,
   getExceptionStackTraceWindow,
   getOwnCodeFrames,
@@ -586,7 +583,6 @@ describe("missing stack traces: the gates", () => {
     expect(EXCEPTION_STACK_TRACE_MIN_OCCURRENCES).toBe(20);
     expect(EXCEPTION_STACK_TRACE_MAX_SERVICES).toBe(3);
     expect(EXCEPTION_STACK_TRACE_GROUPS_KEPT).toBe(5);
-    expect(EXCEPTION_STACK_TRACE_MEDIUM_OCCURRENCES).toBe(1000);
   });
 
   test("the window is the last day", () => {
@@ -772,19 +768,6 @@ describe("missing stack traces: the gates", () => {
         }).withStackTraceCount,
       ).toBe(0);
     }
-  });
-
-  test("Low, and Medium once a thousand or more", () => {
-    expect(
-      getExceptionStackTraceSeverity(
-        stackTraceEvidence({ occurrenceCount: 999 }),
-      ),
-    ).toBe(AIInsightSeverity.Low);
-    expect(
-      getExceptionStackTraceSeverity(
-        stackTraceEvidence({ occurrenceCount: 1000 }),
-      ),
-    ).toBe(AIInsightSeverity.Medium);
   });
 });
 

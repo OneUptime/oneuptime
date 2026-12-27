@@ -337,7 +337,7 @@ Siden for et spor lenker også til profilereren for sporets tjeneste i de 15 min
 
 ## Finn og rett treg kode med KI
 
-Hver time går OneUptime gjennom profilene til hver tjeneste etter din egen kode som bruker en stor eller økende del av tjenestens tid, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som gjør koden lettere når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
+Hver time går OneUptime gjennom profilene til hver tjeneste etter din egen kode som bruker en stor eller økende del av tjenestens tid, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn som vedvarer, og åpner en pull-forespørsel som gjør koden lettere når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
 En funksjon i din egen kode registreres når tjenesten har sendt minst 500 samples den siste timen, funksjonen minst 50 av dem, og:
 
@@ -354,7 +354,7 @@ OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), for all tele
 
 ### KI-regler
 
-Uten regler undersøker OneUptime AI all treg kode den finner med en gang, og åpner en pull-forespørsel for hver mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI all treg kode den finner, og åpner en pull-forespørsel for hver mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |

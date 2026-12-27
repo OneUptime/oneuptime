@@ -337,7 +337,7 @@ Ett spårs sida länkar också till profileraren för spårets tjänst under de 
 
 ## Hitta och åtgärda långsam kod med AI
 
-Varje timme går OneUptime igenom varje tjänsts profiler efter din egen kod som tar en stor eller växande del av tjänstens tid, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som gör koden lättare när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Varje timme går OneUptime igenom varje tjänsts profiler efter din egen kod som tar en stor eller växande del av tjänstens tid, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd som håller i sig och öppnar en pull request som gör koden lättare när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 En funktion i din egen kod registreras när dess tjänst har skickat minst 500 samples den senaste timmen, funktionen minst 50 av dem, och:
 
@@ -354,7 +354,7 @@ OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), för all telem
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt all långsam kod den hittar och öppnar en pull request för varje medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI all långsam kod den hittar och öppnar en pull request för varje medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |

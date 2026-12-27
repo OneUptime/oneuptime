@@ -237,15 +237,16 @@ describe("AI insights list — order and time range", () => {
     jest.restoreAllMocks();
   });
 
-  test("opens in the order the list always had, over all time", async () => {
+  test("opens with the most severe first, over all time", async () => {
     await renderPage();
 
     expect(lastListRequest().sort).toEqual({
+      severity: SortOrder.Descending,
       lastSeenAt: SortOrder.Descending,
       _id: SortOrder.Descending,
     });
     expect(lastListRequest().query["lastSeenAt"]).toBeUndefined();
-    expect(valueOf(sortSelect())).toBe("lastSeen");
+    expect(valueOf(sortSelect())).toBe("severity");
     expect(valueOf(seenSelect())).toBe("All");
     // The defaults keep the URL clean.
     expect(urlParam("sort")).toBeNull();
@@ -266,8 +267,15 @@ describe("AI insights list — order and time range", () => {
     expect(urlParam("sort")).toBe("detections");
   });
 
-  test("first seen and oldest last seen are offered too", async () => {
+  test("last seen, first seen and oldest last seen are offered too", async () => {
     await renderPage();
+
+    await choose(sortSelect(), "lastSeen");
+    expect(lastListRequest().sort).toEqual({
+      lastSeenAt: SortOrder.Descending,
+      _id: SortOrder.Descending,
+    });
+    expect(urlParam("sort")).toBe("lastSeen");
 
     await choose(sortSelect(), "firstSeen");
     expect(lastListRequest().sort).toEqual({
@@ -390,11 +398,12 @@ describe("AI insights list — order and time range", () => {
   });
 
   test("values a link does not know are ignored rather than sent", async () => {
-    setUrl("?sort=severity&seen=2h");
+    setUrl("?sort=loudest&seen=2h");
 
     await renderPage();
 
     expect(listRequests[0]!.sort).toEqual({
+      severity: SortOrder.Descending,
       lastSeenAt: SortOrder.Descending,
       _id: SortOrder.Descending,
     });

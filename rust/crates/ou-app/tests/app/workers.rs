@@ -739,7 +739,8 @@ async fn the_server_s_ai_insight_scan_files_a_new_exception() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert_eq!(insight_type, "NewException");
-    assert_eq!(status, "ActionRequired");
+    // Found once: noted, until it lasts.
+    assert_eq!(status, "Detected");
     assert_eq!(title, "New exception: TypeError: cart is empty in checkout");
     comp.gate.begin_shutdown();
     let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;

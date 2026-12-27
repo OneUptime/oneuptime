@@ -718,7 +718,7 @@ async fn in_memory_pipeline_store_covers_remediation_code_fix_prs_agents_insight
             .await?
     );
 
-    // Insights: create, get, actions (Dismiss, Confirm/reopen, Resolve, Reopen, RecordTriage), list_open
+    // Insights: create, get, actions (Dismiss, Confirm/reopen, Resolve, Reopen, RecordTriage), list_asking
     let insight = AiInsightRecord {
         id: "ins-1".to_string(),
         project_id: "proj-1".to_string(),
@@ -777,10 +777,18 @@ async fn in_memory_pipeline_store_covers_remediation_code_fix_prs_agents_insight
         .ok_or("expected resolved insight")?;
     assert_eq!(resolved.status, "Resolved");
     let reopened = store
-        .apply_insight_action("ins-new", AiInsightAction::Reopen)
+        .apply_insight_action("ins-new", AiInsightAction::Reopen { as_noted: false })
         .await?
         .ok_or("expected reopened insight")?;
     assert_eq!(reopened.status, "ActionRequired");
+    store
+        .apply_insight_action("ins-new", AiInsightAction::Resolve { user_id: None })
+        .await?;
+    let noted_again = store
+        .apply_insight_action("ins-new", AiInsightAction::Reopen { as_noted: true })
+        .await?
+        .ok_or("expected noted insight")?;
+    assert_eq!(noted_again.status, "Detected");
     let triaged = store
         .apply_insight_action(
             "ins-1",
@@ -792,7 +800,10 @@ async fn in_memory_pipeline_store_covers_remediation_code_fix_prs_agents_insight
         .await?
         .ok_or("expected triaged insight")?;
     assert_eq!(triaged.triage_ai_run_id.as_deref(), Some("triage-1"));
-    assert_eq!(store.list_open_insights("proj-1", None, 10).await?.len(), 1);
+    assert_eq!(
+        store.list_asking_insights("proj-1", None, 10).await?.len(),
+        1
+    );
 
     // Security cases: triage, cross-project mismatch, evidence, take over, page now, actions
     let sc = store

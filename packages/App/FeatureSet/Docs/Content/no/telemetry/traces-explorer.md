@@ -117,7 +117,7 @@ Begrens den til bestemte tjenester med nedtrekkslisten ved siden av tidsvelgeren
 
 ## Finn og rett trege og feilende operasjoner med KI
 
-Hver time går OneUptime gjennom sporene fra siste time til hver tjeneste etter operasjoner som er trege, som feiler, eller der sporene ikke kan si hvorfor, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
+Hver time går OneUptime gjennom sporene fra siste time til hver tjeneste etter operasjoner som er trege, som feiler, eller der sporene ikke kan si hvorfor, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn som vedvarer, og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
 En operasjon er en tjenestes spans med samme navn, for eksempel `GET /orders`. OneUptime leser en tjeneste så snart den har sendt minst 100 spans i siste time, og registrerer tre typer funn:
 
@@ -139,7 +139,7 @@ OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), for all tele
 
 ### KI-regler
 
-Uten regler undersøker OneUptime AI hvert problem i sporene dine med en gang, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI hvert problem i sporene dine, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |

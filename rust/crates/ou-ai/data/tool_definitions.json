@@ -1014,7 +1014,7 @@
         },
         "status": {
           "type": "string",
-          "description": "Only insights in this status (optional). One of: Detected, ActionRequired, FixOpened, Resolved, Dismissed."
+          "description": "Only insights in this status (optional). One of: Detected (noted: it does not ask for attention), ActionRequired (it asks for attention), FixOpened, Resolved, Dismissed."
         },
         "lookbackDays": {
           "type": "number",

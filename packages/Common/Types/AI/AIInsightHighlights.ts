@@ -63,7 +63,7 @@ export interface AIInsightHighlightService {
 }
 
 export interface AIInsightHighlights {
-  // The open findings the caller may read (Detected, ActionRequired, FixOpened), as read.
+  // The findings that ask for attention or are being fixed (ActionRequired, FixOpened), as read.
   openCount: number;
   // The finding to look at first.
   topFinding?: AIInsightHighlightFinding | undefined;

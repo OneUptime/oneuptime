@@ -169,7 +169,7 @@ AI trenger tre ting først: en LLM-leverandør, et tilkoblet lager (på GitHub, 
 
 ## Finn og rett nye og økende unntak med AI
 
-Hvert 15. minutt går OneUptime gjennom unntakene dine etter nye, etter dem som plutselig skjer langt oftere, og etter tjenester der unntakene ikke har noen stack trace, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull request for hvert den kan rette når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull request.
+Hvert 15. minutt går OneUptime gjennom unntakene dine etter nye, etter dem som plutselig skjer langt oftere, og etter tjenester der unntakene ikke har noen stack trace, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn som vedvarer, og åpner en pull request for hvert den kan rette når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull request.
 
 | Funn | Når OneUptime registrerer det | Pull requesten |
 | --- | --- | --- |
@@ -189,7 +189,7 @@ OneUptime AI åpner selv høyst 5 pull requests per dag (UTC), for all telemetri
 
 ### AI-regler
 
-Uten regler undersøker OneUptime AI hvert unntak den finner med en gang, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI hvert unntak den finner, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |

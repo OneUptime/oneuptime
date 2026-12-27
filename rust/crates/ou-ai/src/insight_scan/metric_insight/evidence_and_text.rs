@@ -1,7 +1,6 @@
 //! Metric insight fingerprints, evidence serialization, markdown details, and fix prompts.
 
 use super::super::exception_text::{format_count, join_lines, line, plain};
-use super::super::{SEVERITY_HIGH, SEVERITY_LOW, SEVERITY_MEDIUM};
 use super::*;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Map, Value};
@@ -450,33 +449,6 @@ pub fn metric_insight_title(evidence: &MetricInsightEvidence, service_name: &str
             describe_served_protocols(&evidence.served_protocols())
         ),
         MetricInsightKind::MissingMetrics => format!("{service} sends traces but no metrics"),
-    }
-}
-
-/// `getMetricInsightSeverity`.
-pub fn metric_insight_severity(evidence: &MetricInsightEvidence) -> &'static str {
-    match evidence.kind() {
-        MetricInsightKind::HighCardinality => {
-            let high = if evidence.shape == Some(MetricCardinalityShape::Name) {
-                evidence.name_count.unwrap_or(0.0) >= METRIC_INSIGHT_HIGH_NAME_VARIANTS
-            } else {
-                // Past the SDK's own limit its numbers are wrong, not only costly.
-                evidence.has_overflow == Some(true)
-                    || evidence.attribute_value_count.unwrap_or(0.0)
-                        >= METRIC_INSIGHT_HIGH_ATTRIBUTE_VALUES
-            };
-            if high {
-                SEVERITY_HIGH
-            } else {
-                SEVERITY_MEDIUM
-            }
-        }
-        // Every chart and monitor on it reads the same number.
-        MetricInsightKind::HistogramBuckets => SEVERITY_MEDIUM,
-        // Nothing is wrong yet; what it costs is visibility.
-        MetricInsightKind::MissingRequestMetrics | MetricInsightKind::MissingMetrics => {
-            SEVERITY_LOW
-        }
     }
 }
 

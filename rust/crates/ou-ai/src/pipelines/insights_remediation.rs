@@ -269,9 +269,11 @@ pub(super) async fn ai_insight_reopen(
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let insight =
         crate::insights_api::find_accessible_insight(&state, caller.as_ref(), &body).await?;
+    // What undoes the closing of a noted insight says so: it does not come to ask for attention.
+    let as_noted = body.get("asNoted").and_then(Value::as_bool) == Some(true);
     let updated = state
         .pipeline_store
-        .apply_insight_action(&insight.id, AiInsightAction::Reopen)
+        .apply_insight_action(&insight.id, AiInsightAction::Reopen { as_noted })
         .await?;
     let status = updated.map_or(insight.status, |insight| insight.status);
     Ok(Json(json!({ "insightId": insight.id, "status": status })))

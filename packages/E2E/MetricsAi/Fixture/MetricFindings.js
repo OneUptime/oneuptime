@@ -32,6 +32,7 @@
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import AutoRemediationRule from "Common/Models/DatabaseModels/AutoRemediationRule";
 import Project from "Common/Models/DatabaseModels/Project";
+import AIInsightSeverity from "Common/Types/AI/AIInsightSeverity";
 import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
 import AIInsightType from "Common/Types/AI/AIInsightType";
 import { CodeTaskBlockerType } from "Common/Types/AI/CodeTask";
@@ -41,7 +42,6 @@ import ObjectID from "Common/Types/ObjectID";
 import {
   OTEL_DEFAULT_HISTOGRAM_BOUNDS,
   buildMetricInsightDetail,
-  getMetricInsightSeverity,
   getMetricInsightTitle,
 } from "Common/Utils/Metrics/MetricInsight";
 import {
@@ -285,7 +285,8 @@ function finding(data) {
     _id: data.id,
     title: getMetricInsightTitle({ evidence: data.evidence, serviceName }),
     insightType: data.insightType,
-    severity: getMetricInsightSeverity(data.evidence),
+    // Every one of them can wait: noted, unless its fix is on its way.
+    severity: AIInsightSeverity.Low,
     status: data.status,
     serviceName,
     telemetryServiceId: new ObjectID(data.evidence.serviceId),
@@ -313,7 +314,7 @@ export function aiInsights(now) {
     finding({
       id: AI_INSIGHT_IDS.cardinality,
       insightType: AIInsightType.MetricHighCardinality,
-      status: AIInsightStatus.ActionRequired,
+      status: AIInsightStatus.Detected,
       evidence: cardinalityEvidence(now),
       occurrenceCount: 5,
       firstSeenAt: new Date(now - 5 * HOUR),
@@ -332,7 +333,7 @@ export function aiInsights(now) {
     finding({
       id: AI_INSIGHT_IDS.names,
       insightType: AIInsightType.MetricHighCardinality,
-      status: AIInsightStatus.ActionRequired,
+      status: AIInsightStatus.Detected,
       evidence: namesEvidence(now),
       occurrenceCount: 2,
       firstSeenAt: new Date(now - 2 * HOUR),

@@ -861,24 +861,6 @@ fn what_a_finding_is_called_and_how_severe_it_is() {
         metric_insight_title(&missing_evidence(), ""),
         "A service sends traces but no metrics"
     );
-
-    let names = |count: f64| MetricInsightEvidence {
-        name_count: Some(count),
-        ..name_evidence()
-    };
-    assert_eq!(metric_insight_severity(&names(499.0)), "Medium");
-    assert_eq!(metric_insight_severity(&names(500.0)), "High");
-    let values = |count: f64, overflow: bool| MetricInsightEvidence {
-        attribute_value_count: Some(count),
-        has_overflow: Some(overflow),
-        ..attribute_evidence()
-    };
-    assert_eq!(metric_insight_severity(&values(9999.0, false)), "Medium");
-    assert_eq!(metric_insight_severity(&values(10_000.0, false)), "High");
-    assert_eq!(metric_insight_severity(&values(1000.0, true)), "High");
-    assert_eq!(metric_insight_severity(&histogram_evidence()), "Medium");
-    assert_eq!(metric_insight_severity(&missing_evidence()), "Low");
-    assert_eq!(metric_insight_severity(&request_evidence()), "Low");
 }
 
 #[test]

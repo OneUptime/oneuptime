@@ -131,6 +131,7 @@ pub(super) const COMPARE_STATUSES: [&str; 4] = ["ahead", "behind", "identical", 
 /// The insight statuses a decided fix moves its insight to, and the one it never moves.
 pub(super) const INSIGHT_RESOLVED: &str = "Resolved";
 pub(super) const INSIGHT_ACTION_REQUIRED: &str = "ActionRequired";
+pub(super) const INSIGHT_NOTED: &str = "Detected";
 pub(super) const INSIGHT_DISMISSED: &str = "Dismissed";
 
 /// The checks run every [`CHECK_EVERY_MINUTES`]: the first of each hour

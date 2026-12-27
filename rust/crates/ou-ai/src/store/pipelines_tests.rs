@@ -277,7 +277,7 @@ impl AiPipelineStore for MinimalPipelineStore {
     ) -> Result<Option<AiInsightRecord>, DbError> {
         Ok(None)
     }
-    async fn list_open_insights(
+    async fn list_asking_insights(
         &self,
         _p: &str,
         _c: Option<&ou_db_pg::InteractionProps>,

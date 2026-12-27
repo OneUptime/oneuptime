@@ -81,9 +81,6 @@ pub const LOG_INSIGHT_MIN_NOISY_PERCENT: f64 = 25.0;
 pub const LOG_INSIGHT_NOISY_SAMPLE_SIZE: u32 = 100_000;
 pub const LOG_INSIGHT_NOISY_PATTERN_ROWS: u32 = 5;
 pub const LOG_INSIGHT_MAX_NOISY_SERVICES: usize = 3;
-/// A noisy log this large is Medium; the rest Low.
-pub const LOG_INSIGHT_HIGH_NOISY_PERCENT: f64 = 50.0;
-pub const LOG_INSIGHT_HIGH_NOISY_PATTERN_LOGS: f64 = 100_000.0;
 /// How much of a message a title names, in characters.
 pub const LOG_INSIGHT_TITLE_PATTERN_LENGTH: usize = 80;
 /// The fewest words of its own a message needs - two or more letters outside the masked values
@@ -1093,15 +1090,8 @@ pub fn log_insight_severity(evidence: &LogInsightEvidence) -> &'static str {
                 SEVERITY_MEDIUM
             }
         }
-        LogInsightKind::Noisy => {
-            if evidence.noisy_percent() >= LOG_INSIGHT_HIGH_NOISY_PERCENT
-                && pattern_count >= LOG_INSIGHT_HIGH_NOISY_PATTERN_LOGS
-            {
-                SEVERITY_MEDIUM
-            } else {
-                SEVERITY_LOW
-            }
-        }
+        // It takes room, and hurts nobody.
+        LogInsightKind::Noisy => SEVERITY_LOW,
         // A failure nobody can read about costs users; the rest, visibility.
         LogInsightKind::MissingLogging => {
             if evidence.gap == Some(LogLoggingGap::SilentFailures) {

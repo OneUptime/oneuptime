@@ -2130,22 +2130,30 @@ async fn a_profile_fix_is_verified_when_its_functions_share_falls_by_a_quarter_a
         assert_eq!(body["profileTypes"], json!(["cpu"]));
     }
 
-    // 40% before, 45% since: regressed, and its insight back in front of people.
-    let slower_insight = h.insight("ProfileHotspot", evidence.clone()).await?;
-    let slower = profile_fix(slower_insight).await?;
-    let (verifier, _) = verify((40.0, 1000), (45.0, 1500));
-    h.verify(&verifier).await?;
-    let row = h.fix_row(slower).await?;
-    assert_eq!(
-        row.production_status.as_deref(),
-        Some("Regressed"),
-        "{row:?}"
-    );
-    assert!(row
-        .production_summary
-        .unwrap_or_default()
-        .starts_with("\"parse\" still takes 45% of CPU time in the "));
-    assert_eq!(h.insight_status(slower_insight).await?, "ActionRequired");
+    // 40% before, 45% since: regressed, and its insight back where it was: in front of people, or
+    // for a suggestion among what is only noted.
+    for (severity, back_to) in [("High", "ActionRequired"), ("Low", "Detected")] {
+        let slower_insight = h.insight("ProfileHotspot", evidence.clone()).await?;
+        sqlx::query(r#"UPDATE "AIInsight" SET "severity" = $2 WHERE "_id" = $1"#)
+            .bind(slower_insight)
+            .bind(severity)
+            .execute(&h.pool)
+            .await?;
+        let slower = profile_fix(slower_insight).await?;
+        let (verifier, _) = verify((40.0, 1000), (45.0, 1500));
+        h.verify(&verifier).await?;
+        let row = h.fix_row(slower).await?;
+        assert_eq!(
+            row.production_status.as_deref(),
+            Some("Regressed"),
+            "{row:?}"
+        );
+        assert!(row
+            .production_summary
+            .unwrap_or_default()
+            .starts_with("\"parse\" still takes 45% of CPU time in the "));
+        assert_eq!(h.insight_status(slower_insight).await?, back_to);
+    }
 
     // A week of 150 samples before the merge: nothing to compare with, before any deploy.
     let thin_insight = h.insight("ProfileHotspot", evidence).await?;

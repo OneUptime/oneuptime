@@ -137,7 +137,7 @@ Velg en av de største feilene for å se hva som skjedde rundt den: når den opp
 
 ## Finn og rett feillogger, manglende og støyende logger med KI
 
-Hver time går OneUptime gjennom loggene fra siste time til hver tjeneste etter feil den logger igjen og igjen, feilende forespørsler den ikke logger, og linjer som oversvømmer loggene, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
+Hver time går OneUptime gjennom loggene fra siste time til hver tjeneste etter feil den logger igjen og igjen, feilende forespørsler den ikke logger, og linjer som oversvømmer loggene, og registrerer det den finner som KI-innsikt, med bevisene. Deretter undersøker OneUptime AI hvert funn som vedvarer, og åpner en pull-forespørsel som retter det når retting er slått på. Ingenting flettes noen gang: teamet ditt gjennomgår hver pull-forespørsel.
 
 OneUptime registrerer tre typer funn:
 
@@ -161,7 +161,7 @@ OneUptime AI åpner selv høyst 5 pull-forespørsler per dag (UTC), for all tele
 
 ### KI-regler
 
-Uten regler undersøker OneUptime AI hvert problem i loggene dine med en gang, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
+Uten regler undersøker OneUptime AI hvert problem i loggene dine, og åpner en pull-forespørsel for hvert den kan rette mens retting er slått på. **AI-regler** under **Flere innstillinger** snevrer det inn, i tre trinn:
 
 | Trinn | Hva det avgjør |
 | --- | --- |

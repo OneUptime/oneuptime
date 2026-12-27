@@ -137,7 +137,7 @@ Vælg en af de største fejl for at se, hvad der skete omkring den: hvornår den
 
 ## Find og ret fejllogs, manglende og støjende logs med AI
 
-Hver time gennemgår OneUptime hver tjenestes logs fra den seneste time for fejl, den logger igen og igen, fejlende forespørgsler, den ikke logger, og linjer, der oversvømmer dens logs, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request, der retter det, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
+Hver time gennemgår OneUptime hver tjenestes logs fra den seneste time for fejl, den logger igen og igen, fejlende forespørgsler, den ikke logger, og linjer, der oversvømmer dens logs, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt, der varer ved, og åbner en pull request, der retter det, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
 
 OneUptime opretter tre slags fund:
 
@@ -161,7 +161,7 @@ OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), for al den telem
 
 ### AI-regler
 
-Uden regler undersøger OneUptime AI straks hvert problem i dine logs og åbner en pull request for hvert, den kan rette, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
+Uden regler undersøger OneUptime AI hvert problem i dine logs og åbner en pull request for hvert, den kan rette, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
 
 | Trin | Hvad det afgør |
 | --- | --- |

@@ -169,7 +169,7 @@ AI needs three things first: an LLM provider, a connected repository (on GitHub,
 
 ## Find and fix new and rising exceptions with AI
 
-Every 15 minutes OneUptime looks through your exceptions for new ones, ones that suddenly happen far more often, and services whose exceptions carry no stack trace, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request for the ones it can fix when fixing is on. Nothing is ever merged: your team reviews each pull request.
+Every 15 minutes OneUptime looks through your exceptions for new ones, ones that suddenly happen far more often, and services whose exceptions carry no stack trace, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one that lasts, and opens a pull request for the ones it can fix when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 | Finding | When OneUptime files it | The pull request |
 | --- | --- | --- |
@@ -189,7 +189,7 @@ OneUptime AI opens at most 5 pull requests on its own each day (UTC), for all th
 
 ### AI rules
 
-With no rule, OneUptime AI looks into every exception it finds right away, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into every exception it finds, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |

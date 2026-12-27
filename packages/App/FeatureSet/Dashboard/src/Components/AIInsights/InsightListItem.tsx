@@ -13,6 +13,7 @@ import {
   getSeverityTileClasses,
   getStatusElement,
 } from "./InsightPresentation";
+import { getInsightNotedReason } from "./InsightNotedReason";
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import { CodeTaskSummaryJSON } from "Common/Types/AI/CodeTask";
 import Route from "Common/Types/API/Route";
@@ -179,6 +180,12 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
     ? OneUptimeDate.getDateAsLocalFormattedString(insight.lastSeenAt)
     : undefined;
 
+  const statusElement: ReactElement = getStatusElement(
+    insight.status,
+    props.fixTask,
+    getInsightNotedReason(insight),
+  );
+
   const metaItems: Array<MetaItem> = [];
 
   if (insight.severity) {
@@ -215,10 +222,7 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
   }
 
   if (insight.status) {
-    metaItems.push({
-      element: getStatusElement(insight.status, props.fixTask),
-      isNarrowLayoutOnly: true,
-    });
+    metaItems.push({ element: statusElement, isNarrowLayoutOnly: true });
   }
 
   if (occurrenceCount > 0) {
@@ -398,7 +402,7 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
          * from the meta line above.
          */}
         <div className="max-xl:hidden w-52 flex-shrink-0 xl:block">
-          {getStatusElement(insight.status, props.fixTask)}
+          {statusElement}
         </div>
         <div className="max-xl:hidden w-24 flex-shrink-0 text-right text-sm tabular-nums text-gray-700 xl:block">
           {occurrenceCount > 0 ? (

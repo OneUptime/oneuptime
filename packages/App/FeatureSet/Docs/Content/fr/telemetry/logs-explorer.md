@@ -137,7 +137,7 @@ Sélectionnez une erreur principale pour voir ce qui se passait autour : quand e
 
 ## Trouver et corriger avec l'IA les journaux d'erreur, manquants ou bruyants
 
-Chaque heure, OneUptime parcourt les journaux de la dernière heure de chaque service à la recherche d'erreurs qu'il journalise encore et encore, d'échecs qu'il ne journalise pas et de lignes qui inondent ses journaux, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request pour la corriger lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
+Chaque heure, OneUptime parcourt les journaux de la dernière heure de chaque service à la recherche d'erreurs qu'il journalise encore et encore, d'échecs qu'il ne journalise pas et de lignes qui inondent ses journaux, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune de celles qui durent et ouvre une pull request pour la corriger lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
 
 OneUptime enregistre trois types de constats :
 
@@ -161,7 +161,7 @@ OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), pour tou
 
 ### Règles IA
 
-Sans règle, OneUptime AI examine immédiatement chaque problème dans vos journaux et ouvre une pull request pour chacun de ceux qu'il peut corriger tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
+Sans règle, OneUptime AI examine chaque problème dans vos journaux et ouvre une pull request pour chacun de ceux qu'il peut corriger tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
 
 | Étape | Ce qu'elle décide |
 | --- | --- |

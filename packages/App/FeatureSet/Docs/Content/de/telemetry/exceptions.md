@@ -169,7 +169,7 @@ Die KI braucht vorher drei Dinge: einen LLM-Anbieter, ein verbundenes Repository
 
 ## Neue und zunehmende Ausnahmen mit KI finden und beheben
 
-Alle 15 Minuten durchsucht OneUptime Ihre Ausnahmen nach neuen, nach solchen, die plötzlich weit häufiger auftreten, und nach Diensten, deren Ausnahmen keinen Stack-Trace haben, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund und öffnet für jeden, den es beheben kann, einen Pull Request, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
+Alle 15 Minuten durchsucht OneUptime Ihre Ausnahmen nach neuen, nach solchen, die plötzlich weit häufiger auftreten, und nach Diensten, deren Ausnahmen keinen Stack-Trace haben, und legt seine Befunde mit den Belegen als KI-Einblicke an. OneUptime AI untersucht dann jeden Befund, der anhält, und öffnet für jeden, den es beheben kann, einen Pull Request, wenn das Beheben eingeschaltet ist. Nichts wird je zusammengeführt: Ihr Team prüft jeden Pull Request.
 
 | Befund | Wann OneUptime ihn anlegt | Der Pull Request |
 | --- | --- | --- |
@@ -189,7 +189,7 @@ OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), für
 
 ### KI-Regeln
 
-Ohne Regel untersucht OneUptime AI jede gefundene Ausnahme sofort und öffnet für jede, die es beheben kann, einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
+Ohne Regel untersucht OneUptime AI jede gefundene Ausnahme und öffnet für jede, die es beheben kann, einen Pull Request, solange das Beheben eingeschaltet ist. Die **KI-Regeln** unter **Weitere Einstellungen** schränken das in drei Schritten ein:
 
 | Schritt | Was er entscheidet |
 | --- | --- |

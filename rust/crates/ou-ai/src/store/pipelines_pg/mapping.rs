@@ -601,9 +601,6 @@ pub(super) async fn note_pull_request_on_run(
     Ok(())
 }
 
-/// The statuses of an insight still open in the inbox (`OPEN_INSIGHT_STATUSES`).
-pub(super) const OPEN_INSIGHT_STATUSES: [&str; 3] = ["Detected", "ActionRequired", "FixOpened"];
-
 /// One open insight as `PgService::find_by` returned it (a `row_to_json` row).
 pub(super) fn highlight_row_of_json(row: &ou_db_pg::PgRow) -> Option<AiInsightHighlightRow> {
     let text = |key: &str| {

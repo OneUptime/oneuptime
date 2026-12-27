@@ -8,7 +8,6 @@
  * never copying a log line as it was logged.
  */
 
-import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
 import AIInsightType from "../../../Types/AI/AIInsightType";
 import { LogInsightEvidence } from "../../../Types/AI/AIInsightEvidence";
 import {
@@ -23,9 +22,6 @@ import {
   LOG_INSIGHT_ERROR_SEVERITIES,
   LOG_INSIGHT_FAILED_SAMPLE_SIZE,
   LOG_INSIGHT_FINGERPRINT_PREFIXES,
-  LOG_INSIGHT_HIGH_ERROR_PATTERN_COUNT,
-  LOG_INSIGHT_HIGH_NOISY_PATTERN_LOGS,
-  LOG_INSIGHT_HIGH_NOISY_PERCENT,
   LOG_INSIGHT_INGEST_GRACE_MINUTES,
   LOG_INSIGHT_MASKED_TOKEN,
   LOG_INSIGHT_MAX_ERROR_SERVICES,
@@ -62,7 +58,6 @@ import {
   describeLogSeverities,
   getLogFixRequestTitle,
   getLogInsightFingerprint,
-  getLogInsightSeverity,
   getLogInsightStackTrace,
   getLogInsightTitle,
   getLogInsightWindow,
@@ -1053,53 +1048,6 @@ describe("how a finding reads", () => {
 
     expect(title).toContain("...");
     expect(title.length).toBeLessThan(160);
-  });
-});
-
-describe("how severe a finding is", () => {
-  test("an error log is Medium; High when frequent, or at Fatal", () => {
-    expect(getLogInsightSeverity(errorEvidence({ patternCount: 999 }))).toBe(
-      AIInsightSeverity.Medium,
-    );
-    expect(
-      getLogInsightSeverity(
-        errorEvidence({ patternCount: LOG_INSIGHT_HIGH_ERROR_PATTERN_COUNT }),
-      ),
-    ).toBe(AIInsightSeverity.High);
-    expect(
-      getLogInsightSeverity(
-        errorEvidence({
-          patternCount: 25,
-          severities: [LogSeverity.Error, LogSeverity.Fatal],
-        }),
-      ),
-    ).toBe(AIInsightSeverity.High);
-  });
-
-  test("a noisy log is Low; Medium when it is half the logs and a lot of them", () => {
-    expect(getLogInsightSeverity(noisyEvidence())).toBe(AIInsightSeverity.Low);
-    expect(
-      getLogInsightSeverity(
-        noisyEvidence({
-          patternPercent: LOG_INSIGHT_HIGH_NOISY_PERCENT,
-          patternCount: LOG_INSIGHT_HIGH_NOISY_PATTERN_LOGS,
-        }),
-      ),
-    ).toBe(AIInsightSeverity.Medium);
-    expect(
-      getLogInsightSeverity(
-        noisyEvidence({ patternPercent: 90, patternCount: 50000 }),
-      ),
-    ).toBe(AIInsightSeverity.Low);
-  });
-
-  test("a failure nobody can read about is Medium; logs with no trace context Low", () => {
-    expect(getLogInsightSeverity(silentEvidence())).toBe(
-      AIInsightSeverity.Medium,
-    );
-    expect(getLogInsightSeverity(noTraceEvidence())).toBe(
-      AIInsightSeverity.Low,
-    );
   });
 });
 

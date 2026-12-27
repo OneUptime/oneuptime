@@ -51,6 +51,7 @@ use crate::closed_loop::held_levels::held_at_manual;
 use crate::code_task::access::Repository;
 use crate::code_task::telemetry_ai::{count_automatic_fixes_today, oneuptime_gate_props};
 use crate::code_task::CodeTaskApiState;
+use crate::insight_scan::attention::is_worked_on;
 use crate::insight_scan::turns::{turn_of_finding, StillFound};
 use crate::pipelines::{OpenPullRequestCap, OpenPullRequestCapDecision};
 use crate::telemetry_ai::lanes::{
@@ -350,15 +351,17 @@ struct WaitingProblem {
     service: RuleService,
 }
 
-/// The open problems of the types `$2` still being found, with no fix yet: last found since
-/// `$3`, or, those found in one of the turns `$4`, since the time at its place in `$5`.
+/// The problems of the types `$2` that OneUptime AI works on, still being found, with no fix yet:
+/// last found since `$3`, or, those found in one of the turns `$4`, since the time at its place in
+/// `$5`.
 fn without_fix() -> String {
     format!(
         r#"i."projectId" = $1 AND i."insightType" = ANY($2)
-              AND i.status IN ('ActionRequired', 'FixOpened') AND i."fixAiRunId" IS NULL
+              AND {} AND i."fixAiRunId" IS NULL
               AND i."lastSeenAt" >= COALESCE(
                     ($5::timestamptz[])[array_position($4::text[], {})], $3)
               AND i."deletedAt" IS NULL"#,
+        is_worked_on(),
         turn_of_finding()
     )
 }
@@ -505,7 +508,7 @@ async fn link_fix(
         r#"UPDATE "AIInsight" SET "status" = 'FixOpened', "fixAiRunId" = $3,
                   "version" = "version" + 1, "updatedAt" = now()
             WHERE "_id" = $1 AND "projectId" = $2 AND "fixAiRunId" IS NULL
-              AND "status" IN ('ActionRequired', 'FixOpened') AND "deletedAt" IS NULL"#,
+              AND "status" IN ('Detected', 'ActionRequired', 'FixOpened') AND "deletedAt" IS NULL"#,
     )
     .bind(insight_id)
     .bind(project_id)

@@ -71,9 +71,6 @@ pub const METRIC_INSIGHT_MAX_OTHER_ATTRIBUTES: usize = 3;
 /// value read.
 pub const METRIC_INSIGHT_VALUE_SAMPLE_SIZE: usize = 100;
 pub const METRIC_INSIGHT_MAX_VALUE_LENGTH: usize = 200;
-/// A finding this large is High; the rest Medium (missing metrics: Low).
-pub const METRIC_INSIGHT_HIGH_ATTRIBUTE_VALUES: f64 = 10_000.0;
-pub const METRIC_INSIGHT_HIGH_NAME_VARIANTS: f64 = 500.0;
 /// The attributes a service's code does not set on its data points.
 pub const METRIC_INSIGHT_IGNORED_ATTRIBUTE_PREFIXES: [&str; 3] =
     ["resource.", "scope.", "oneuptime."];

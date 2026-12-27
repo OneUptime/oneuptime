@@ -809,6 +809,11 @@ fn push_sort_items(
     Ok(())
 }
 
+/// The columns that hold one of a few words with an order of their own, the least first: a list is
+/// sorted by a word's place in it, not by its letters, which put Low between High and Medium.
+const WORDS_IN_ORDER: [(&str, &str, &str); 1] =
+    [("AIInsight", "severity", "'Low', 'Medium', 'High'")];
+
 /// What a sort item orders by, as SQL: a column of the listed row, or of the record its
 /// relations reach - each related record only while it is not deleted, as TypeORM joins one -
 /// and through a relation, only a related record `props` sees and reads the column on: any other
@@ -822,7 +827,16 @@ fn sort_value_sql(
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
     let Some((first, rest)) = relations.split_first() else {
-        return column_expr_sql(table.table_name, column, alias);
+        let value = column_expr_sql(table.table_name, column, alias)?;
+        let words = WORDS_IN_ORDER
+            .iter()
+            .find(|(of, ordered, _)| *of == table.table_name && *ordered == column);
+        return Ok(match words {
+            Some((_, _, words)) => {
+                format!("COALESCE(array_position(ARRAY[{words}], {value}::text), 0)")
+            }
+            None => value,
+        });
     };
     let unknown = || {
         DbError::BadData(format!(
@@ -3580,6 +3594,20 @@ mod tests {
         }
         assert!(refusal(json!({"title": {"direction": "SIDEWAYS"}}))
             .starts_with("Invalid sort direction"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_severity_word_sorts_by_its_place_and_not_by_its_letters(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let insight = find_pg_table("AIInsight").ok_or("AIInsight")?;
+        let sort = json!({"severity": "DESC", "title": "ASC"});
+        let keys = ["severity".to_string(), "title".to_string()];
+        let (_, sql) = compile_sort_with_order(insight, "t0", sort.as_object(), Some(&keys))?;
+        assert_eq!(
+            sql,
+            "COALESCE(array_position(ARRAY['Low', 'Medium', 'High'], t0.\"severity\"::text), 0) DESC, t0.\"title\" ASC, t0.\"_id\" ASC"
+        );
         Ok(())
     }
 

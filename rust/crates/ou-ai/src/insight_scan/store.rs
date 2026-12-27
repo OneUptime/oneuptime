@@ -1,12 +1,10 @@
-//! Where the scan's findings are filed (Node's `InsightStore.upsertCandidates` and the
-//! status writes of `InsightScanner.routeNewInsight`).
+//! Where the scan's findings are filed (Node's `InsightStore.upsertCandidates`).
 //!
 //! Before upserting, co-occurring candidates and recently active open insights
 //! are deterministically clustered into unified episodes via [`super::correlator`]:
 //!
 //! - Episode primaries are promoted within the impact-priority order so each
-//!   episode's primary survives the per-scan cap and is routed before its
-//!   secondary siblings.
+//!   episode's primary survives the per-scan cap.
 //! - If an unopened episode primary is suppressed by human cooldown or fails to
 //!   upsert, the first live sibling is promoted to primary so the episode is
 //!   never left without a coordinated fix owner.
@@ -62,9 +60,9 @@ pub const INSIGHT_LONG_TEXT_MAX_LENGTH: usize = 500;
 /// `AIInsight.traceId` (`ColumnLength.ShortText`).
 pub const INSIGHT_TRACE_ID_MAX_LENGTH: usize = 100;
 
-/// `AIInsightStatus.Detected`: a new row, before the scan routes it.
+/// `AIInsightStatus.Detected`: noted, as every finding is filed ([`super::attention`]).
 pub const STATUS_DETECTED: &str = "Detected";
-/// `AIInsightStatus.ActionRequired`.
+/// `AIInsightStatus.ActionRequired`: it asks for attention.
 pub const STATUS_ACTION_REQUIRED: &str = "ActionRequired";
 /// `AIInsightStatus.FixOpened`.
 pub const STATUS_FIX_OPENED: &str = "FixOpened";
@@ -223,8 +221,7 @@ fn extract_service_id_from_fields(
 
 /// Within each correlated episode, promote the primary candidate to the earliest
 /// index already occupied by a member of that episode so the primary survives
-/// per-scan caps and is routed before its secondary siblings, without reordering
-/// unrelated episodes relative to impact-priority order.
+/// per-scan caps, without reordering unrelated episodes relative to impact-priority order.
 pub(crate) fn promote_episode_primaries_within_order(
     candidates: Vec<InsightCandidate>,
 ) -> Vec<InsightCandidate> {
@@ -868,59 +865,6 @@ async fn got_worse(
         .map(|severity| severity_rank(severity))
         .reduce(|worst, again| again.min(worst.saturating_sub(1)));
     Ok(worst.is_some_and(|worst| severity_rank(severity) < worst))
-}
-
-/// Routes a new insight: it waits for a person, `ActionRequired` (Node's `routeNewInsight`).
-/// A row someone already moved is left as it is.
-pub async fn route_new_insight(pool: &PgPool, insight_id: Uuid) -> Result<bool, sqlx::Error> {
-    let updated = sqlx::query(
-        r#"UPDATE "AIInsight"
-           SET "status" = $2, "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "status" = $3 AND "deletedAt" IS NULL"#,
-    )
-    .bind(insight_id)
-    .bind(STATUS_ACTION_REQUIRED)
-    .bind(STATUS_DETECTED)
-    .execute(pool)
-    .await?;
-    Ok(updated.rows_affected() > 0)
-}
-
-/// Lists any insights in `project_id` left in `Detected` by a previous run
-/// (`rerouteStrandedInsights`).
-pub async fn find_stranded_detected_insights(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<Vec<Uuid>, sqlx::Error> {
-    sqlx::query_scalar::<_, Uuid>(
-        r#"SELECT "_id"
-           FROM "AIInsight"
-           WHERE "projectId" = $1 AND "status" = $2 AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC"#,
-    )
-    .bind(project_id)
-    .bind(STATUS_DETECTED)
-    .fetch_all(pool)
-    .await
-}
-
-/// Routes the project's insights an earlier scan left `Detected` - its process stopped
-/// between the insert and the routing - as new ones (Node's `rerouteStrandedInsights`).
-pub async fn reroute_stranded_insights(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<u64, sqlx::Error> {
-    let updated = sqlx::query(
-        r#"UPDATE "AIInsight"
-           SET "status" = $2, "updatedAt" = NOW()
-           WHERE "projectId" = $1 AND "status" = $3 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(STATUS_ACTION_REQUIRED)
-    .bind(STATUS_DETECTED)
-    .execute(pool)
-    .await?;
-    Ok(updated.rows_affected())
 }
 
 #[cfg(test)]

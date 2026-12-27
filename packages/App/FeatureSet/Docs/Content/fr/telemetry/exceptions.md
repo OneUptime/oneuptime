@@ -169,7 +169,7 @@ L'IA a d'abord besoin de trois choses : un fournisseur LLM, un dépôt connecté
 
 ## Trouver et corriger les exceptions nouvelles ou en hausse avec l'IA
 
-Toutes les 15 minutes, OneUptime parcourt vos exceptions à la recherche des nouvelles, de celles qui se produisent soudain bien plus souvent et des services dont les exceptions n'ont aucune stack trace, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request pour celles qu'il peut corriger lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
+Toutes les 15 minutes, OneUptime parcourt vos exceptions à la recherche des nouvelles, de celles qui se produisent soudain bien plus souvent et des services dont les exceptions n'ont aucune stack trace, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune de celles qui durent et ouvre une pull request pour celles qu'il peut corriger lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
 
 | Constat | Quand OneUptime l'enregistre | La pull request |
 | --- | --- | --- |
@@ -189,7 +189,7 @@ OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), pour tou
 
 ### Règles IA
 
-Sans règle, OneUptime AI examine immédiatement chaque exception qu'il trouve et ouvre une pull request pour chacune de celles qu'il peut corriger tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
+Sans règle, OneUptime AI examine chaque exception qu'il trouve et ouvre une pull request pour chacune de celles qu'il peut corriger tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
 
 | Étape | Ce qu'elle décide |
 | --- | --- |

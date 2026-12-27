@@ -46,13 +46,12 @@ use uuid::Uuid;
 use super::lane_look::LaneLook;
 use super::metric_insight::{
     build_metric_insight_detail, has_metric_overflow, metric_insight_fingerprint,
-    metric_insight_severity, metric_insight_title, metric_insight_window,
-    pick_exploded_name_patterns, pick_histogram_reading, pick_metrics_to_read,
-    pick_services_missing_metrics, pick_services_missing_request_metrics,
-    read_high_cardinality_attributes, read_histogram_buckets, read_served_protocols,
-    request_metric_prefixes, MetricAttributeReading, MetricCardinalityShape,
-    MetricHighCardinalityReading, MetricHistogramBucketsReading, MetricInsightEvidence,
-    MetricInsightKind, MetricInsightWindow, MetricNamePatternReading,
+    metric_insight_title, metric_insight_window, pick_exploded_name_patterns,
+    pick_histogram_reading, pick_metrics_to_read, pick_services_missing_metrics,
+    pick_services_missing_request_metrics, read_high_cardinality_attributes,
+    read_histogram_buckets, read_served_protocols, request_metric_prefixes, MetricAttributeReading,
+    MetricCardinalityShape, MetricHighCardinalityReading, MetricHistogramBucketsReading,
+    MetricInsightEvidence, MetricInsightKind, MetricInsightWindow, MetricNamePatternReading,
     MetricRequestMetricsCandidate, MetricServedProtocol, MetricServedSpansReading,
     MetricServiceTraffic, MetricShapeReading, MetricTopOperation, MetricVolumeReading,
     METRIC_INSIGHT_IGNORED_ATTRIBUTE_PREFIXES, METRIC_INSIGHT_MAX_CATALOG_READS,
@@ -68,7 +67,7 @@ use super::metric_insight::{
 use super::trace_insight::TraceInsightWindow;
 use super::traces::{ClickHouseTraceReads, ServiceSpanHealth, TraceReads};
 use super::turns::{turn_of, PastGate, Turns};
-use super::{clickhouse_time, DetectorContext, InsightCandidate};
+use super::{clickhouse_time, DetectorContext, InsightCandidate, SEVERITY_LOW};
 use crate::telemetry_ai::lanes::TelemetryAiLane;
 
 /// The rows the hour's metrics are read in, busiest first (`METRIC_INSIGHT_MAX_VOLUME_ROWS`).
@@ -259,7 +258,8 @@ pub fn metric_candidate(
         ),
         title: metric_insight_title(evidence, service_name),
         detail_markdown: build_metric_insight_detail(service_name, evidence),
-        severity: metric_insight_severity(evidence),
+        // None of its kinds hurts anybody: what they cost is visibility, or room.
+        severity: SEVERITY_LOW,
         evidence: json!({ "metric": evidence.to_json() }),
         service_name: Some(service_name.to_string()),
         resource_id: None,
@@ -1993,7 +1993,7 @@ mod tests {
         );
 
         let attribute = &found[0];
-        assert_eq!(attribute.severity, "High");
+        assert!(found.iter().all(|finding| finding.severity == "Low"));
         assert_eq!(
             attribute.fingerprint,
             format!("metric-high-cardinality:{CHECKOUT}:attribute:http.client.duration")
@@ -2017,7 +2017,6 @@ mod tests {
         assert_eq!(histogram["hasDefaultBounds"], true);
         assert_eq!(histogram["minValue"], 0.002);
         assert!(histogram.get("unit").is_none());
-        assert_eq!(found[1].severity, "Medium");
 
         let missing = &found[3].evidence["metric"];
         assert_eq!(missing["spanCount"], 9_000);
@@ -2027,7 +2026,6 @@ mod tests {
             json!([{ "name": "GET /orders", "spanCount": 2000 }])
         );
         assert_eq!(missing["sdkLanguage"], "go");
-        assert_eq!(found[3].severity, "Low");
         assert_eq!(
             found[3].fingerprint,
             format!("metric-missing-metrics:{EDGE}")

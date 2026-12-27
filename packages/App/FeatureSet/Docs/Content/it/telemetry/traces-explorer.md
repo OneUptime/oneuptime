@@ -117,7 +117,7 @@ Limitatela ad alcuni servizi con il menu a discesa accanto al selettore del temp
 
 ## Trovare e correggere le operazioni lente o che falliscono con l'IA
 
-Ogni ora OneUptime esamina le tracce dell'ultima ora di ogni servizio alla ricerca di operazioni lente, che falliscono o le cui tracce non dicono perché, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno e apre una pull request per correggerlo quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
+Ogni ora OneUptime esamina le tracce dell'ultima ora di ogni servizio alla ricerca di operazioni lente, che falliscono o le cui tracce non dicono perché, e registra ciò che trova come insight IA, con le prove. Poi OneUptime AI analizza ciascuno di quelli che persistono e apre una pull request per correggerlo quando la correzione è attiva. Non viene mai unito nulla: il vostro team revisiona ogni pull request.
 
 Un'operazione sono gli span di uno stesso nome in un servizio, come `GET /orders`. OneUptime legge un servizio non appena ha inviato almeno 100 span nell'ultima ora, e registra tre tipi di rilevamento:
 
@@ -139,7 +139,7 @@ OneUptime AI apre da solo al massimo 5 pull request al giorno (UTC), per tutta l
 
 ### Regole IA
 
-Senza regole, OneUptime AI analizza subito ogni problema nelle tue tracce e apre una pull request per ciascuno che può correggere mentre la correzione è attiva. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
+Senza regole, OneUptime AI analizza ogni problema nelle tue tracce e apre una pull request per ciascuno che può correggere mentre la correzione è attiva. Le **Regole IA** in **Altre impostazioni** lo restringono, in tre passaggi:
 
 | Passaggio | Cosa decide |
 | --- | --- |

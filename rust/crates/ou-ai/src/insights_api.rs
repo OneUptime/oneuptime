@@ -49,7 +49,7 @@ use crate::report_text::report_summary;
 use crate::store::{AiInsightHighlightRow, AiInsightRecord};
 use crate::AiError;
 
-/// The most open insights the highlights read (`AI_INSIGHT_HIGHLIGHTS_SCAN_LIMIT`).
+/// The most insights the highlights read (`AI_INSIGHT_HIGHLIGHTS_SCAN_LIMIT`).
 pub const AI_INSIGHT_HIGHLIGHTS_SCAN_LIMIT: u32 = 500;
 
 /// How recent a first sighting is "new" (`AI_INSIGHT_HIGHLIGHTS_NEW_WINDOW_IN_DAYS`).
@@ -169,7 +169,8 @@ pub(crate) async fn find_accessible_insight(
 // ============================================================================
 
 /// `POST /ai-insight/highlights` (`AIInsightAPI`): what the AI Insights inbox leads with, from
-/// the open findings the caller may read. Body: `{}`. Response: `AIInsightHighlights`.
+/// the findings in front of people that the caller may read. Body: `{}`. Response:
+/// `AIInsightHighlights`.
 pub(crate) async fn ai_insight_highlights(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -183,7 +184,7 @@ pub(crate) async fn ai_insight_highlights(
     let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
     let rows = state
         .pipeline_store
-        .list_open_insights(
+        .list_asking_insights(
             &project_id,
             caller.as_ref(),
             AI_INSIGHT_HIGHLIGHTS_SCAN_LIMIT,
@@ -314,7 +315,7 @@ fn top_service(rows: &[AiInsightHighlightRow]) -> Option<Value> {
     Some(Value::Object(service))
 }
 
-/// `InsightHighlightsBuilder.build`: the highlights of the open findings read (`rows`), as of
+/// `InsightHighlightsBuilder.build`: the highlights of the findings read (`rows`), as of
 /// `now`. `is_partial` says the read stopped at [`AI_INSIGHT_HIGHLIGHTS_SCAN_LIMIT`].
 pub fn build_insight_highlights(
     now: DateTime<Utc>,

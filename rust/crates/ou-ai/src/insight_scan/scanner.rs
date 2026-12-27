@@ -22,6 +22,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::attention::{let_ask, those_that_ask};
 use super::correlator::{is_duplicate_fix_suppressed, read_episode_key};
 use super::data_drift::{DataDriftDetector, DATA_DRIFT_LOOK};
 use super::deploy_regression_responder::respond_to_deploy_regression;
@@ -44,10 +45,7 @@ use super::profiles::ProfileHotspotDetector;
 use super::rum_frustration::RumFrustrationSpikeDetector;
 use super::rum_web_vitals::RumWebVitalsRegressionDetector;
 use super::stack_traces::ExceptionMissingStackTraceDetector;
-use super::store::{
-    find_stranded_detected_insights, route_new_insight, upsert_candidates, STATUS_DETECTED,
-    STATUS_FIX_OPENED,
-};
+use super::store::{upsert_candidates, STATUS_DETECTED, STATUS_FIX_OPENED};
 use super::traces::TraceLook;
 use super::turns::{come_first, StillFound};
 use super::{
@@ -252,8 +250,8 @@ pub struct InsightScanSummary {
     pub suppressed: u64,
     /// The new findings past a project's per-scan cap.
     pub dropped_by_cap: u64,
-    /// The insights moved from `Detected` to `ActionRequired`.
-    pub routed: u64,
+    /// The noted insights that ask for attention now.
+    pub now_asking: u64,
     /// The triages started.
     pub triages: u64,
     /// The pull requests OneUptime AI opened on its own.
@@ -269,7 +267,7 @@ impl InsightScanSummary {
         self.refreshed += project.refreshed;
         self.suppressed += project.suppressed;
         self.dropped_by_cap += project.dropped_by_cap;
-        self.routed += project.routed;
+        self.now_asking += project.now_asking;
         self.triages += project.triages;
         self.fixes += project.fixes;
     }
@@ -286,8 +284,8 @@ pub struct ProjectScanSummary {
     pub suppressed: u64,
     /// The new findings past the per-scan cap.
     pub dropped_by_cap: u64,
-    /// The insights moved from `Detected` to `ActionRequired`, stranded ones included.
-    pub routed: u64,
+    /// The noted insights that ask for attention now.
+    pub now_asking: u64,
     /// The triages started.
     pub triages: u64,
     /// The pull requests OneUptime AI opened on its own.
@@ -588,9 +586,9 @@ impl InsightScanner {
             .collect()
     }
 
-    /// One project's scan (Node's `scanProjectForInsights`): the insights an earlier scan left
-    /// `Detected` are routed first, then every detector runs on its own - one failing does not
-    /// blind the others - the new rows are routed, and what waits for a triage gets one.
+    /// One project's scan (Node's `scanProjectForInsights`): every detector runs on its own - one
+    /// failing does not blind the others - and what they find is filed as noted. Then what may ask
+    /// for attention does ([`super::attention`]), and what waits for a triage gets one.
     pub async fn scan_project(&self, project: &ScannedProject) -> ProjectScanSummary {
         self.scan_project_in_run(project, Utc::now(), &|| false)
             .await
@@ -605,6 +603,7 @@ impl InsightScanner {
         out_of_time: &(dyn Fn() -> bool + Send + Sync),
     ) -> ProjectScanSummary {
         let (mut summary, due) = self.find_insights(project, run_started_at).await;
+        self.have_them_ask(project.id, &mut summary).await;
         let still_found = match self.cache.as_deref() {
             Some(cache) => StillFound::load(cache, project.id).await,
             None => StillFound::default(),
@@ -652,7 +651,7 @@ impl InsightScanner {
         summary
     }
 
-    /// The project's findings, filed and routed, and the looks of this scan that were due.
+    /// The project's findings, filed, and the looks of this scan that were due.
     async fn find_insights(
         &self,
         project: &ScannedProject,
@@ -660,30 +659,6 @@ impl InsightScanner {
     ) -> (ProjectScanSummary, Vec<LookSchedule>) {
         let mut summary = ProjectScanSummary::default();
         let now = Utc::now();
-        let mut dispatched_fix_episodes: HashSet<String> = HashSet::new();
-        let project_flags = self.read_project_response_flags(project.id).await;
-
-        match find_stranded_detected_insights(&self.pool, project.id).await {
-            Ok(stranded_ids) => {
-                for insight_id in stranded_ids {
-                    self.route_single_insight(
-                        project.id,
-                        insight_id,
-                        project_flags,
-                        now,
-                        &mut dispatched_fix_episodes,
-                        &mut summary,
-                    )
-                    .await;
-                }
-            }
-            Err(error) => tracing::error!(
-                project_id = %project.id,
-                error = %error,
-                "AI Insights: could not route the insights an earlier scan left Detected; continuing with the scan"
-            ),
-        }
-
         let set_apart = match SetApart::read(&self.pool, project.id).await {
             Ok(set_apart) => set_apart,
             Err(error) => {
@@ -781,18 +756,39 @@ impl InsightScanner {
         if let Some(cache) = self.cache.as_deref() {
             come_first(cache, project.id, &result.past_cap).await;
         }
-        for insight_id in result.created {
-            self.route_single_insight(
-                project.id,
+        (summary, due)
+    }
+
+    /// Has the project's noted insights that may ask for attention now do so.
+    async fn have_them_ask(&self, project_id: Uuid, summary: &mut ProjectScanSummary) {
+        let insights = match those_that_ask(&self.pool, project_id).await {
+            Ok(insights) => insights,
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    error = %error,
+                    "AI Insights: could not read which of the noted insights ask for attention; the next scan does"
+                );
+                return;
+            }
+        };
+        if insights.is_empty() {
+            return;
+        }
+        let project_flags = self.read_project_response_flags(project_id).await;
+        let now = Utc::now();
+        let mut dispatched_fix_episodes: HashSet<String> = HashSet::new();
+        for insight_id in insights {
+            self.have_it_ask(
+                project_id,
                 insight_id,
                 project_flags,
                 now,
                 &mut dispatched_fix_episodes,
-                &mut summary,
+                summary,
             )
             .await;
         }
-        (summary, due)
     }
 
     async fn read_project_response_flags(&self, project_id: Uuid) -> (bool, bool) {
@@ -815,11 +811,10 @@ impl InsightScanner {
         }
     }
 
-    /// Routes one newly created or stranded `Detected` insight (Node's `routeNewInsight`):
-    /// respects correlated-episode duplicate suppression, dispatches `DeployRegressionResponder`
-    /// for `DeployRegression` insights and `route_new_latency_fix` for `TraceLatencyRegression`,
-    /// and transitions `Detected -> FixOpened` (if a fix run was queued) or `ActionRequired`.
-    async fn route_single_insight(
+    /// Has one noted insight ask for attention (Node's `routeNewInsight`). A deploy regression is
+    /// answered as it does, and a latency regression gets the fix its evidence points at, once in
+    /// an episode: with a fix on its way it is `FixOpened`, else `ActionRequired`.
+    async fn have_it_ask(
         &self,
         project_id: Uuid,
         insight_id: Uuid,
@@ -846,7 +841,7 @@ impl InsightScanner {
                     project_id = %project_id,
                     insight_id = %insight_id,
                     error = %error,
-                    "AI Insights: could not read a new insight before routing"
+                    "AI Insights: could not read an insight that asks for attention; the next scan does"
                 );
                 return;
             }
@@ -895,7 +890,7 @@ impl InsightScanner {
                 .await
                 {
                     Ok(updated) if updated.rows_affected() > 0 => {
-                        summary.routed += 1;
+                        summary.now_asking += 1;
                         summary.fixes += 1;
                         return;
                     }
@@ -913,15 +908,15 @@ impl InsightScanner {
             }
         }
 
-        match route_new_insight(&self.pool, insight_id).await {
-            Ok(true) => summary.routed += 1,
+        match let_ask(&self.pool, insight_id).await {
+            Ok(true) => summary.now_asking += 1,
             Ok(false) => return,
             Err(error) => {
                 tracing::error!(
                     project_id = %project_id,
                     insight_id = %insight_id,
                     error = %error,
-                    "AI Insights: could not route a new insight; the next scan routes it"
+                    "AI Insights: could not have an insight ask for attention; the next scan does"
                 );
                 return;
             }

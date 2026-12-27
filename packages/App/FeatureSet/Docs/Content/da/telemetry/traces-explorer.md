@@ -117,7 +117,7 @@ Begræns den til bestemte tjenester med rullelisten ved siden af tidsvælgeren. 
 
 ## Find og ret langsomme og fejlende operationer med AI
 
-Hver time gennemgår OneUptime hver tjenestes spor fra den seneste time for operationer, der er langsomme, der fejler, eller hvis spor ikke kan vise hvorfor, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request, der retter det, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
+Hver time gennemgår OneUptime hver tjenestes spor fra den seneste time for operationer, der er langsomme, der fejler, eller hvis spor ikke kan vise hvorfor, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt, der varer ved, og åbner en pull request, der retter det, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
 
 En operation er en tjenestes spans med samme navn, såsom `GET /orders`. OneUptime læser en tjeneste, så snart den har sendt mindst 100 spans i den seneste time, og opretter tre slags fund:
 
@@ -139,7 +139,7 @@ OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), for al den telem
 
 ### AI-regler
 
-Uden regler undersøger OneUptime AI straks hvert problem i dine spor og åbner en pull request for hvert, den kan rette, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
+Uden regler undersøger OneUptime AI hvert problem i dine spor og åbner en pull request for hvert, den kan rette, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
 
 | Trin | Hvad det afgør |
 | --- | --- |

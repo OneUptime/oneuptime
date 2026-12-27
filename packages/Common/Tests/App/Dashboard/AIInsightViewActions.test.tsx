@@ -107,6 +107,7 @@ import ObjectID from "../../../Types/ObjectID";
  * not persist writes would hide exactly the class of bug being tested.
  */
 interface FakeRow {
+  severity: AIInsightSeverity;
   status: AIInsightStatus;
   humanVerdict: AIInsightHumanVerdict | null;
   fixAiRunId: ObjectID | null;
@@ -121,7 +122,7 @@ const buildInsight: BuildInsightFunction = (): AIInsight => {
   insight.id = new ObjectID(INSIGHT_ID);
   insight.title = "New exception: 401 in api";
   insight.insightType = AIInsightType.NewException;
-  insight.severity = AIInsightSeverity.Medium;
+  insight.severity = row.severity;
   insight.detailMarkdown = "New exception detected";
   insight.occurrenceCount = 4;
   insight.status = row.status;
@@ -244,6 +245,7 @@ const postedRoutes: PostedRoutesFunction = (): Array<string> => {
 describe("AI insight detail — human actions", () => {
   beforeEach(() => {
     row = {
+      severity: AIInsightSeverity.Medium,
       status: AIInsightStatus.ActionRequired,
       humanVerdict: null,
       fixAiRunId: null,
@@ -276,6 +278,46 @@ describe("AI insight detail — human actions", () => {
     // Confirming does not close an open insight.
     expect(screen.getByText("Needs Attention")).toBeInTheDocument();
   });
+
+  test.each([
+    [
+      AIInsightSeverity.Low,
+      "Can wait",
+      /OneUptime noted this and does not ask for your attention: it can wait\. Confirm it/,
+    ],
+    [
+      AIInsightSeverity.Medium,
+      "Short-lived so far",
+      /OneUptime noted this and does not ask for your attention yet\. It does once this has lasted for more than an hour\. Confirm it/,
+    ],
+  ])(
+    "a noted insight of %s severity says why it does not ask, until it is closed",
+    async (severity: AIInsightSeverity, reason: string, sentence: RegExp) => {
+      row.severity = severity;
+      row.status = AIInsightStatus.Detected;
+      await renderPage();
+
+      expect(screen.getByText("Noted")).toBeInTheDocument();
+      expect(screen.getByText(reason)).toBeInTheDocument();
+      expect(screen.getByText(sentence)).toBeInTheDocument();
+      expect(screen.queryByText("Needs Attention")).not.toBeInTheDocument();
+
+      await click("Dismiss");
+
+      await waitFor(() => {
+        return expect(screen.getAllByText("Dismissed")).toHaveLength(2);
+      });
+      expect(screen.queryByText(reason)).not.toBeInTheDocument();
+      expect(screen.queryByText(/OneUptime noted this/)).toBeNull();
+
+      // Reopen is a person's word that it matters: it asks from now on.
+      await click("Reopen");
+
+      await waitFor(() => {
+        return expect(screen.getByText("Needs Attention")).toBeInTheDocument();
+      });
+    },
+  );
 
   test("a dismissed insight keeps its actions — this is the undo path", async () => {
     await renderPage();

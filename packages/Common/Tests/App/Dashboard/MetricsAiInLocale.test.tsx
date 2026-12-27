@@ -373,9 +373,12 @@ describe("Metrics → AI → Insights in German", () => {
     }
 
     // Each status where the list says it, and on the status strip.
-    for (const status of ["Handlungsbedarf", "Korrekturaufgabe", "Erkannt"]) {
+    for (const status of ["Handlungsbedarf", "Korrekturaufgabe", "Notiert"]) {
       expect(screen.getAllByText(status).length).toBeGreaterThan(0);
     }
+
+    // Why the one that is noted does not ask for attention.
+    expect(screen.getAllByText("Kann warten").length).toBeGreaterThan(0);
 
     expect(
       readDropdownOptions(
@@ -397,7 +400,8 @@ describe("Metrics → AI → Insights in German", () => {
     for (const english of [
       "Needs Attention",
       "Fix task",
-      "Detected",
+      "Noted",
+      "Can wait",
       "Seen any time",
       "Last seen: newest first",
     ]) {
