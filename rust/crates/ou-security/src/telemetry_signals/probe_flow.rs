@@ -730,6 +730,14 @@ mod tests {
             event.map(|e| signal_of(&e).to_owned()),
             Some("port-scan".to_owned())
         );
+        // When the probe's own work could not be read (`split == None`), emit a work-unread port scan.
+        let unread = build_probe_port_scan_event(&row, &window(), &office(), None);
+        assert!(unread.as_ref().is_some_and(|e| {
+            e.message
+                .contains("What the probe is set to check could not be read.")
+                && e.attributes.get(probe_flow_attributes::TRAFFIC)
+                    == Some(&Value::String(WORK_UNREAD.to_owned()))
+        }));
     }
 
     #[test]

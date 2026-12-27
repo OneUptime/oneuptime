@@ -654,4 +654,46 @@ fn entra_id_covers_risk_titles_audit_categories_and_record_predicates() {
         "status": { "errorCode": "not-a-num" }
     }));
     assert_eq!(entra::read_sign_in_error_code(&ok_si), 0);
+
+    // Microsoft 365 SharePoint site administration events (SiteCollectionAdminAdded/Removed, SharingPolicyChanged).
+    for (op, expected_activity, expected_snippet, expected_severity) in [
+        (
+            "SiteCollectionAdminAdded",
+            "Assign Privileges",
+            "made bob@contoso.example a site collection administrator of https://contoso.sharepoint.com/sites/eng",
+            "Low",
+        ),
+        (
+            "SiteCollectionAdminRemoved",
+            "Revoke Privileges",
+            "removed bob@contoso.example as a site collection administrator of https://contoso.sharepoint.com/sites/eng",
+            "Informational",
+        ),
+        (
+            "SharingPolicyChanged",
+            "SharingPolicyChanged",
+            "changed the sharing policy of https://contoso.sharepoint.com/sites/eng",
+            "Low",
+        ),
+    ] {
+        let m365 = read(&json!({
+            "Id": format!("m365-{op}"),
+            "CreationTime": "2026-10-30T10:00:00",
+            "Operation": op,
+            "UserId": "alice@contoso.example",
+            "SiteUrl": "https://contoso.sharepoint.com/sites/eng",
+            "TargetUserOrGroupName": "bob@contoso.example"
+        }));
+        let reading = read_record(&m365, "Audit.SharePoint");
+        assert!(reading.is_some(), "op {op}");
+        if let Some(reading) = reading {
+            assert_eq!(reading.activity_name, expected_activity);
+            assert_eq!(reading.severity.as_str(), expected_severity);
+            assert!(
+                reading.message.contains(expected_snippet),
+                "{}",
+                reading.message
+            );
+        }
+    }
 }

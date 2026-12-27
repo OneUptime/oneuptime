@@ -516,6 +516,39 @@ mod tests {
             read("Mon, 19 Oct 2026 10:00:00 GMT").as_deref(),
             Some("2026-10-19T10:00:00+00:00")
         );
+        // Extended 6-digit years (negative zero rejected per ECMAScript) and 24:00 end-of-day.
+        assert_eq!(
+            read("+002026-10-19T00:00:00Z").as_deref(),
+            Some("2026-10-19T00:00:00+00:00")
+        );
+        assert_eq!(read("-000000-01-01T00:00:00Z"), None);
+        assert_eq!(
+            read("-000001-01-01T00:00:00Z").as_deref(),
+            Some("-0001-01-01T00:00:00+00:00")
+        );
+        assert_eq!(
+            read("2026-10-19T24:00:00Z").as_deref(),
+            Some("2026-10-20T00:00:00+00:00")
+        );
+        // Legacy slash dates (YYYY/MM/DD and MM/DD/YYYY), GMT/UTC offsets, and 2-digit years.
+        assert_eq!(
+            read("2026/10/19 10:00:00").as_deref(),
+            Some("2026-10-19T10:00:00+00:00")
+        );
+        assert_eq!(
+            read("10/19/2026 10:00:00 GMT+0200").as_deref(),
+            Some("2026-10-19T08:00:00+00:00")
+        );
+        assert_eq!(
+            read("Mon, 19 Oct 26 10:00:00 UTC-05:30").as_deref(),
+            Some("2026-10-19T15:30:00+00:00")
+        );
+        assert_eq!(
+            read("19 Oct 99 10:00:00 +01").as_deref(),
+            Some("1999-10-19T09:00:00+00:00")
+        );
+        assert_eq!(read("2026/10"), None);
+        assert_eq!(read("19 Oct 2026 +bad"), None);
         assert_eq!(read("not a date"), None);
         assert_eq!(read(""), None);
     }
