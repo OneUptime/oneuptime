@@ -117,6 +117,30 @@ describe("the parts of Rust Test", () => {
     }
   });
 
+  // Without it those tests pass and order nothing, so only this says that they ran.
+  test("order certificates from Pebble wherever a crate's tests ask for it", () => {
+    const install = job.steps.findIndex((step) => {
+      return /echo "OU_TEST_PEBBLE=/.test(step.run || "");
+    });
+    const [, part] = /^matrix\.part == '([^']+)'$/.exec(job.steps[install].if);
+    expect(install).toBeLessThan(job.steps.indexOf(testStep));
+
+    const found = spawnSync(
+      "git",
+      ["grep", "--files-with-matches", "OU_TEST_PEBBLE", "--", "rust"],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+    const crates = found.stdout
+      .trim()
+      .split("\n")
+      .map((file) => {
+        const folder = file.split("/").slice(0, 3).join("/");
+        return /^name = "([^"]+)"/m.exec(read(`${folder}/Cargo.toml`))[1];
+      });
+    expect(crates).toContain("ou-app");
+    expect(cratesOf(part)).toEqual(expect.arrayContaining(crates));
+  });
+
   test("hand their coverage to the job that adds it up", () => {
     const kept = job.steps.find((step) => {
       return /^actions\/upload-artifact@/.test(step.uses || "");

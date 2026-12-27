@@ -268,6 +268,29 @@ jobs:
           /usr/sbin/asterisk -V
           echo "OU_TEST_ASTERISK=/usr/sbin/asterisk" >> "$GITHUB_ENV"
 
+      # Pebble, the ACME server that Let's Encrypt's makers wrote to test
+      # clients with, and its DNS server: the server's own ACME client orders
+      # and renews certificates from it before a release does so from Let's
+      # Encrypt (rust/crates/ou-app/tests/app/custom_domain_certificates/pebble.rs).
+      # Each test starts its own. A pinned release, verified against the
+      # digests GitHub records for it.
+      - name: Install Pebble for the certificate tests
+        if: matrix.part == 'server'
+        run: |
+          mkdir "$RUNNER_TEMP/pebble"
+          while read -r program digest; do
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$program.tar.gz" \
+              "https://github.com/letsencrypt/pebble/releases/download/v2.10.3/$program-linux-amd64.tar.gz"
+            echo "$digest  $RUNNER_TEMP/$program.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/$program.tar.gz" -C "$RUNNER_TEMP/pebble" --strip-components=3
+          done <<'PROGRAMS'
+          pebble 7e33cf3e426b67e9e647c44e8cc91683caa8ab331f7a99e5e27fcee291c4c7e2
+          pebble-challtestsrv 00b2c5ef525cd8ad56cda898a7cac6169a10b0fd3f2a7456fe0cec92e7b36cb6
+          PROGRAMS
+          chmod +x "$RUNNER_TEMP/pebble/"*
+          "$RUNNER_TEMP/pebble/pebble" -version
+          echo "OU_TEST_PEBBLE=$RUNNER_TEMP/pebble" >> "$GITHUB_ENV"
+
       # The tools and the downloaded crates, not the target: a part's is over
       # 10 GB, all that GitHub keeps for the whole repository.
       - name: Cache Cargo registry, git and tools

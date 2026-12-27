@@ -1,7 +1,7 @@
 //! Pure-Rust RFC 2986 PKCS#10 DER CSR builder and ACME JWS account keys
 //! (RSA RS256, ECDSA P-256 ES256, and ECDSA P-384 ES384).
 
-use crate::tls::{normalize_hostname, parse_pem_blocks, read_der_tlv, TlsError};
+use crate::tls::{encode_pem, normalize_hostname, parse_pem_blocks, read_der_tlv, TlsError};
 use aws_lc_rs::error::Unspecified;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{
@@ -9,7 +9,7 @@ use aws_lc_rs::signature::{
     ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING, RSA_PKCS1_SHA256,
 };
 use base64::alphabet;
-use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
@@ -63,17 +63,6 @@ fn der_bit_string(bytes: &[u8]) -> Vec<u8> {
     body.push(0x00);
     body.extend_from_slice(bytes);
     der_tlv(0x03, &body)
-}
-
-fn encode_pem(label: &str, der: &[u8]) -> String {
-    let b64 = BASE64_STD.encode(der);
-    let mut out = format!("-----BEGIN {label}-----\n");
-    for chunk in b64.as_bytes().chunks(64) {
-        out.push_str(&String::from_utf8_lossy(chunk));
-        out.push('\n');
-    }
-    out.push_str(&format!("-----END {label}-----\n"));
-    out
 }
 
 /// Generates a fresh ECDSA P-256 PKCS#8 key pair and returns `(pkcs8_der, pkcs8_pem)`.
@@ -393,9 +382,7 @@ impl AcmeAccountKey {
         kid: &str,
         hmac_b64: &str,
     ) -> Result<serde_json::Value, TlsError> {
-        let key_bytes = BASE64_URL
-            .decode(hmac_b64.as_bytes())
-            .map_err(|e| TlsError::Acme(format!("invalid ACME_EAB_HMAC_KEY base64url: {e}")))?;
+        let key_bytes = decode_base64_as_node(hmac_b64);
         let protected = serde_json::json!({
             "alg": "HS256",
             "kid": kid,
@@ -460,6 +447,7 @@ mod account_key_tests {
         ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_FIXED, ECDSA_P521_SHA512_FIXED_SIGNING,
         RSA_PKCS1_2048_8192_SHA256,
     };
+    use base64::engine::general_purpose::STANDARD as BASE64_STD;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -742,7 +730,7 @@ mod account_key_tests {
     }
 
     #[test]
-    fn der_tlv_large_and_rsa_and_eab_error_paths_are_covered() -> TestResult {
+    fn long_der_and_broken_rsa_public_keys() {
         // 3-byte length encoding (len > 0xffff).
         let big = vec![0u8; 70_000];
         let encoded = der_tlv(0x04, &big);
@@ -755,13 +743,54 @@ mod account_key_tests {
         assert!(rsa_canonical_jwk(&bad_mod).is_err());
         let bad_exp = der_sequence(&[der_unsigned(&[1, 2]), der_tlv(0x04, &[3])]);
         assert!(rsa_canonical_jwk(&bad_exp).is_err());
+    }
 
-        // Invalid EAB base64url key is rejected cleanly.
+    /// The key of an external account binding is read as the CA gives it: in either base64
+    /// alphabet, with its padding or without, and with the spaces of a copy around it.
+    #[test]
+    fn a_binding_is_signed_with_its_key_in_any_base64() -> TestResult {
         let (_, pem) = generate_p256_key_pair_pem()?;
         let account = AcmeAccountKey::from_pem(&pem)?;
-        assert!(account
-            .build_eab_jws_for_url("https://ca.test/new-account", "kid-1", "!!!invalid!!!")
-            .is_err());
+        let key = b"\xfb\xff the key of an account at a CA";
+        let (padded, url_safe) = (BASE64_STD.encode(key), BASE64_URL.encode(key));
+        assert!(
+            padded.starts_with("+/") && padded.ends_with('='),
+            "{padded}"
+        );
+        assert!(url_safe.starts_with("-_"), "{url_safe}");
+        for given in [
+            url_safe.clone(),
+            format!("{url_safe}="),
+            padded.clone(),
+            padded.trim_end_matches('=').to_string(),
+            format!(" {padded}\n"),
+        ] {
+            let binding =
+                account.build_eab_jws_for_url("https://ca.test/new-account", "kid-1", &given)?;
+            let part = |name: &str| binding[name].as_str().unwrap_or_default();
+            let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|error| error.to_string())?;
+            mac.update(format!("{}.{}", part("protected"), part("payload")).as_bytes());
+            assert_eq!(
+                part("signature"),
+                BASE64_URL.encode(mac.finalize().into_bytes()),
+                "{given:?}"
+            );
+            let header: serde_json::Value =
+                serde_json::from_slice(&BASE64_URL.decode(part("protected"))?)?;
+            assert_eq!(
+                header,
+                serde_json::json!({
+                    "alg": "HS256",
+                    "kid": "kid-1",
+                    "url": "https://ca.test/new-account",
+                })
+            );
+            // It binds the account's own key.
+            assert_eq!(
+                BASE64_URL.decode(part("payload"))?,
+                account.canonical_jwk_json.as_bytes()
+            );
+        }
         Ok(())
     }
 }

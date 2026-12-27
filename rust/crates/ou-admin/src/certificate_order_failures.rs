@@ -164,6 +164,7 @@ pub fn classify_detail(detail: &str, problem_type: Option<&str>) -> CertificateO
             "nxdomain",
             "servfail",
             "no valid ip addresses found",
+            "txt record",
         ],
     ) {
         return Cause::Dns;
@@ -240,6 +241,22 @@ mod tests {
                 Cause::Caa,
             ),
             ("DNS problem: NXDOMAIN looking up A", None, Cause::Dns),
+            // A name proved with its TXT record, as Let's Encrypt and Pebble refuse it.
+            (
+                "No TXT record found at _acme-challenge.example.com",
+                Some("urn:ietf:params:acme:error:unauthorized"),
+                Cause::Dns,
+            ),
+            (
+                "Incorrect TXT record \"old\" found at _acme-challenge.example.com",
+                Some("urn:ietf:params:acme:error:unauthorized"),
+                Cause::Dns,
+            ),
+            (
+                "Error retrieving TXT records for DNS challenge",
+                Some("urn:ietf:params:acme:error:unauthorized"),
+                Cause::Dns,
+            ),
             (
                 "Cannot issue for \"localhost\": Domain name does not end with a valid public suffix",
                 None,
