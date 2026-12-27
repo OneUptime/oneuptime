@@ -180,6 +180,8 @@ pub(super) fn has_one_of_contacts(row: &PgRow, contacts: &[(&str, String)]) -> b
 /// The list a subscription names its resources in, and what refusals call it.
 const SUBSCRIBED_RESOURCES: &str = "statusPageResources";
 const SUBSCRIBED_RESOURCES_TITLE: &str = "Subscribed to Resources";
+/// The list a subscription names its event types in.
+const SUBSCRIBED_EVENT_TYPES: &str = "statusPageEventTypes";
 
 /// What a subscription is refused with that names `refused`, as they were written: what is no
 /// resource of its status page, and for a visitor what the page does not show them
@@ -530,6 +532,28 @@ impl StatusPageSubscriberHooks {
             .collect();
         Self::check_resources_are_of_their_pages(ctx, &subscribers, &named).await
     }
+
+    /// The event types an update lists are ones there are, or what each of its subscribers lists
+    /// already. The subscribers are the rows the update writes, and it is held to them.
+    async fn check_event_types_on_update(
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let written = json!(update_by.data.get(SUBSCRIBED_EVENT_TYPES));
+        if check_subscribed_event_types(&written, &Value::Null).is_ok() {
+            return Ok(());
+        }
+        let select = object_of([("_id", json!(true)), (SUBSCRIBED_EVENT_TYPES, json!(true))]);
+        let subscribers = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+        for subscriber in &subscribers {
+            let held = json!(subscriber.get(SUBSCRIBED_EVENT_TYPES));
+            check_subscribed_event_types(&written, &held).map_err(DbError::BadData)?;
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -564,6 +588,8 @@ impl ModelHooks for StatusPageSubscriberHooks {
             }
         }
 
+        let event_types = json!(create_by.data.get(SUBSCRIBED_EVENT_TYPES));
+        check_subscribed_event_types(&event_types, &Value::Null).map_err(DbError::BadData)?;
         let subscriber = SubscribedResources {
             status_page_id: Some(status_page_id.to_lowercase()),
             held: HashSet::new(),
@@ -807,6 +833,7 @@ impl ModelHooks for StatusPageSubscriberHooks {
             }
         }
 
+        Self::check_event_types_on_update(ctx, &mut update_by).await?;
         Self::check_resources_on_update(ctx, &mut update_by).await?;
         self.check_webhook_on_update(ctx, &mut update_by).await?;
         Self::check_changed_contacts(ctx, &mut update_by).await?;

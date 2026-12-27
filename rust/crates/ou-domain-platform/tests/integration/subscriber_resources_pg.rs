@@ -1,5 +1,6 @@
-//! The resources that visitors pick for their subscription, on PostgreSQL (#18574): those the
-//! status page shows them. What a subscription holds already it keeps.
+//! The resources and the event types that visitors pick for their subscription, on PostgreSQL
+//! (#18574): resources the status page shows them, and event types there are. What a subscription
+//! holds already it keeps.
 
 use crate::common::{send_json, HttpResponse, TestResult};
 use crate::subscriber_contacts_pg::{page, told, Page};
@@ -204,6 +205,50 @@ async fn a_resource_the_page_does_not_show_is_refused_in_the_words_the_team_gets
     let added = page.team.create(table, cy, &root, Vec::new()).await;
     let refused = DbError::BadData(refusal(&elsewhere.to_string()));
     assert_eq!(added.err(), Some(refused));
+    Ok(())
+}
+
+/// Who hears of an event is found by the name of its type, so nobody subscribes to another one. A
+/// name saved before may stay, for the page sends the whole subscription with every save, also when
+/// a visitor leaves.
+#[tokio::test]
+async fn an_event_type_there_is_not_is_refused_and_one_saved_before_may_stay() -> TestResult {
+    let picks = ou_testkit::or_skip!(picks().await?);
+    let page = &picks.page;
+    let words =
+        "Event types must be a list of any of these: Incident, Announcement, Scheduled Event.";
+    let refused = (StatusCode::BAD_REQUEST, words.to_string(), None);
+    let all = json!(["Incident", "Announcement", "Scheduled Event"]);
+    let saved = picks.save(&json!({ "statusPageEventTypes": all })).await?;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text()?);
+    let before: [Subscription; 1] = [(Vec::new(), Some(all), false)];
+    assert_eq!(picks.subscriptions().await?, before);
+
+    let sign_up = format!("/api/status-page/subscribe/{}", page.id);
+    for event_types in [
+        json!(["Incidents"]),
+        json!(["Incident", "Scheduled Maintenance"]),
+        json!([5]),
+        json!("Incident"),
+    ] {
+        let bo =
+            json!({ "subscriberEmail": "bo@example.com", "statusPageEventTypes": event_types });
+        let signed_up = send_json(&page.router, Method::POST, &sign_up, &[], &bo).await?;
+        assert_eq!(told(&signed_up)?, refused, "a sign-up with {event_types}");
+        let change = json!({ "isUnsubscribed": true, "statusPageEventTypes": event_types });
+        let changed = picks.save(&change).await?;
+        assert_eq!(told(&changed)?, refused, "a save with {event_types}");
+    }
+    assert_eq!(picks.subscriptions().await?, before);
+
+    sqlx::query(r#"UPDATE "StatusPageSubscriber" SET "statusPageEventTypes" = '["Incidents"]'"#)
+        .execute(&page.pool)
+        .await?;
+    let leave = json!({ "isUnsubscribed": true, "statusPageEventTypes": ["Incidents"] });
+    let left = picks.save(&leave).await?;
+    assert_eq!(left.status, StatusCode::OK, "{}", left.text()?);
+    let cancelled: Subscription = (Vec::new(), Some(json!(["Incidents"])), true);
+    assert_eq!(picks.subscriptions().await?, [cancelled]);
     Ok(())
 }
 

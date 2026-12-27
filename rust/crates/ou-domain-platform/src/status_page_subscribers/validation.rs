@@ -15,7 +15,8 @@ use ou_db_pg::{
 };
 use ou_http_kit::{OutboundTarget, SsrfPolicy};
 use ou_model_hooks::resource_defaults::{
-    confirmation_link_sent_message, refused_resources_message, subscriber_phone,
+    check_subscribed_event_types, confirmation_link_sent_message, refused_resources_message,
+    subscriber_phone,
 };
 use ou_notifications::smtp_egress::{HostResolver, SystemResolver};
 use ou_security::subscriber_messages::{phone_line, webhook_address};
@@ -937,6 +938,18 @@ pub(super) async fn check_resources_picked(
         return Ok(());
     }
     Err(PlatformError::BadData(refused_resources_message(refused)))
+}
+
+/// The event types a visitor picks. Refused are those there are not, in the words the team gets;
+/// what their subscription `held` before it keeps.
+pub(super) fn read_event_types(
+    body: &Value,
+    held: &[String],
+) -> Result<Vec<String>, PlatformError> {
+    const PICKED: &str = "statusPageEventTypes";
+    check_subscribed_event_types(&json!(body.get(PICKED)), &json!(held))
+        .map_err(PlatformError::BadData)?;
+    Ok(read_resource_ids(body, PICKED))
 }
 
 pub(super) fn read_resource_ids(body: &Value, key: &str) -> Vec<String> {
