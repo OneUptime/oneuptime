@@ -1240,4 +1240,44 @@ mod tests {
             assert_eq!(asked(Some(refused)), None);
         }
     }
+
+    #[test]
+    fn json_string_value_reads_state_metric_and_promql_watch_branches() {
+        assert_eq!(json_string_value(&json!("abc")), "abc");
+        assert_eq!(json_string_value(&Value::Null), "");
+        assert_eq!(json_string_value(&json!(true)), "true");
+        assert_eq!(json_string_value(&json!(42)), "42");
+        assert_eq!(
+            json_string_value(&json!({ "_type": "ObjectID", "value": "oid-1" })),
+            "oid-1"
+        );
+        assert_eq!(json_string_value(&json!([1, 2])), "[1,2]");
+
+        let subject = subject_systemd();
+        let series = ServiceSeries::new(&subject);
+        let named_sel = VectorSelector {
+            metric_name: Some(series.state.metric_name.to_string()),
+            matchers: Vec::new(),
+            offset_ms: 0,
+        };
+        assert!(series.reads_state_metric(&named_sel));
+        let matcher_sel = VectorSelector {
+            metric_name: None,
+            matchers: vec![LabelMatcher {
+                name: "__name__".to_string(),
+                op: MatchOp::RegexEq,
+                value: format!("^{}$", series.state.canonical_promql_name),
+            }],
+            offset_ms: 0,
+        };
+        assert!(series.reads_state_metric(&matcher_sel));
+
+        assert!(read_host_service_promql_watch("   ", &subject).is_none());
+        assert!(read_host_service_promql_watch("not valid (((", &subject).is_none());
+        let expr = format!(
+            r#"{}{{unit="nginx.service",host_name="app-01"}} unless {}{{state="active"}}"#,
+            series.state.metric_name, series.state.metric_name
+        );
+        assert!(read_host_service_promql_watch(&expr, &subject).is_some());
+    }
 }

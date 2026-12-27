@@ -893,4 +893,145 @@ mod tests {
             assert_eq!(SeenFromProbes::of(seen), expected);
         }
     }
+
+    #[test]
+    fn read_step_host_handles_structured_urls_templates_and_addresses() {
+        assert_eq!(
+            read_step_host(
+                &json!({ "_type": "URL", "value": { "hostname": { "value": "api.acme.test" } } }),
+                true
+            )
+            .as_deref(),
+            Some("api.acme.test")
+        );
+        assert_eq!(
+            read_step_host(&json!({ "value": { "host": "db.acme.test" } }), true).as_deref(),
+            Some("db.acme.test")
+        );
+        assert_eq!(
+            read_step_host(
+                &json!({ "value": { "hostname": "{{secrets.host}}" } }),
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            read_step_host(&json!({ "value": { "hostname": "   " } }), true),
+            None
+        );
+        assert_eq!(
+            read_step_host(&json!({ "_type": "IP", "value": "10.0.0.9" }), false).as_deref(),
+            Some("10.0.0.9")
+        );
+        assert_eq!(read_step_host(&json!("{{ip}}"), false), None);
+        assert_eq!(read_step_host(&json!(42), true), None);
+
+        let err = std::io::Error::other("simulated db error");
+        log_tie_not_worked_out(Uuid::new_v4(), &err);
+    }
+
+    #[tokio::test]
+    async fn record_tie_change_on_feed_writes_untie_reasons_to_monitor_feed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let mid = Uuid::new_v4();
+        let status_id = Uuid::new_v4();
+        let dev_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'TieFeed', $2, 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("tiefeed-{}", &pid.to_string()[..8]))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" (
+                   "_id", "projectId", "name", "slug", "color", "priority",
+                   "isOperationalState", "isOfflineState", "isArchived", "version"
+               ) VALUES ($1, $2, 'Up', 'up-tf', '#00ff00', 1, true, false, false, 1)"#,
+        )
+        .bind(status_id)
+        .bind(pid)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Monitor" (
+                   "_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+                   "disableActiveMonitoring", "disableActiveMonitoringBecauseOfManualIncident",
+                   "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", "isArchived",
+                   "isOwnerNotifiedOfResourceCreation", "keepMonitoringDuringIncidents",
+                   "keepResponseContent", "version"
+               ) VALUES ($1, $2, 'Edge', 'edge-tf', 'Ping', $3, false, false, false, false, false, false, false, 1)"#,
+        )
+        .bind(mid)
+        .bind(pid)
+        .bind(status_id)
+        .execute(&pool)
+        .await?;
+        let svc = PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        record_tie_change_on_feed(
+            &svc,
+            &pool,
+            &ChangedTie {
+                project: pid,
+                monitor: mid,
+                change: TieChange::Untie {
+                    from_device_id: dev_id,
+                },
+                host: String::new(),
+                seen: SeenFromProbes::None,
+            },
+        )
+        .await;
+        record_tie_change_on_feed(
+            &svc,
+            &pool,
+            &ChangedTie {
+                project: pid,
+                monitor: mid,
+                change: TieChange::Untie {
+                    from_device_id: dev_id,
+                },
+                host: "10.0.0.1".to_string(),
+                seen: SeenFromProbes::Ambiguous(vec![dev_id], AmbiguousAddress::ReachUnknown),
+            },
+        )
+        .await;
+        record_tie_change_on_feed(
+            &svc,
+            &pool,
+            &ChangedTie {
+                project: pid,
+                monitor: mid,
+                change: TieChange::Untie {
+                    from_device_id: dev_id,
+                },
+                host: "10.0.0.1".to_string(),
+                seen: SeenFromProbes::None,
+            },
+        )
+        .await;
+
+        let feed_texts: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "feedInfoInMarkdown" FROM "MonitorFeed" WHERE "monitorId" = $1"#,
+        )
+        .bind(mid)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(feed_texts.len(), 3, "{feed_texts:?}");
+        assert!(feed_texts.iter().any(|t| t.contains("no single address")));
+        assert!(feed_texts
+            .iter()
+            .any(|t| t.contains("more than one device")));
+        assert!(feed_texts
+            .iter()
+            .any(|t| t.contains("no longer see that device")));
+        Ok(())
+    }
 }

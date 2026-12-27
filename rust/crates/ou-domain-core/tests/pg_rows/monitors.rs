@@ -1433,3 +1433,130 @@ async fn a_database_that_cannot_be_reached_is_said_so(pool: &PgPool) -> TestResu
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn list_global_runners_and_open_series_alerts_without_resolved_state() -> TestResult {
+    let (_db, pool) = or_skip!(pool().await?);
+    node_project(&pool).await?;
+    let project_id = Uuid::parse_str(PROJECT)?;
+    let monitor_id = Uuid::parse_str(API_MONITOR)?;
+    let up_id = Uuid::parse_str(UP)?;
+
+    // Seed global, project-scoped, and deleted runners.
+    let g_runner = Uuid::new_v4();
+    let p_runner = Uuid::new_v4();
+    let d_runner = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" (
+               "_id", "name", "slug", "key", "description", "isGlobalRunner",
+               "isProjectDefault", "canRunRunbooks", "canRunCodeFixes", "takesCodeFixes",
+               "canRunAiCommands", "agentVersion", "lastAlive", "version"
+           ) VALUES
+             ($1, 'Global Runner A', 'global-a', 'k-ga', 'Main runner', true, false, true, true, true, false, '1.2.3', now(), 1),
+             ($2, 'Local Runner', 'local-r', 'k-lr', NULL, false, false, true, false, false, false, '1.0.0', now(), 1)"#,
+    )
+    .bind(g_runner)
+    .bind(p_runner)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Runner" (
+               "_id", "name", "slug", "key", "isGlobalRunner", "isProjectDefault",
+               "canRunRunbooks", "canRunCodeFixes", "canRunAiCommands", "deletedAt", "version"
+           ) VALUES ($1, 'Deleted Global', 'del-g', 'k-dg', true, false, true, false, false, now(), 1)"#,
+    )
+    .bind(d_runner)
+    .execute(&pool)
+    .await?;
+
+    let store = PgCoreStore::new(pool.clone());
+    let globals = store.list_global_runners().await?;
+    assert_eq!(globals.len(), 1, "{globals:?}");
+    assert_eq!(globals[0].id, g_runner.to_string());
+    assert_eq!(globals[0].name, "Global Runner A");
+    assert_eq!(globals[0].description.as_deref(), Some("Main runner"));
+    assert!(globals[0].can_run_runbooks);
+    assert_eq!(globals[0].can_run_code_fixes, Some(true));
+    assert_eq!(globals[0].takes_code_fixes, Some(true));
+    assert_eq!(globals[0].agent_version.as_deref(), Some("1.2.3"));
+
+    // Seed MonitorStatus + Monitor + AlertState (WITHOUT any isResolvedState=true row) + AlertSeverity + Alert
+    // to cover fetch_open_series_alerts's no-resolved-state branch.
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (
+               "_id", "projectId", "name", "slug", "color", "priority",
+               "isOperationalState", "isOfflineState", "isArchived", "version"
+           ) VALUES ($1, $2, 'Up', 'up-sr', '#00ff00', 1, true, false, false, 1)"#,
+    )
+    .bind(up_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (
+               "_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+               "disableActiveMonitoring", "disableActiveMonitoringBecauseOfManualIncident",
+               "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", "isArchived",
+               "isOwnerNotifiedOfResourceCreation", "keepMonitoringDuringIncidents",
+               "keepResponseContent", "version"
+           ) VALUES ($1, $2, 'API', 'api-sr', 'API', $3, false, false, false, false, false, false, false, 1)"#,
+    )
+    .bind(monitor_id)
+    .bind(project_id)
+    .bind(up_id)
+    .execute(&pool)
+    .await?;
+    let state_open = Uuid::new_v4();
+    let sev_id = Uuid::new_v4();
+    let alert_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" (
+               "_id", "projectId", "name", "color", "order",
+               "isCreatedState", "isAcknowledgedState", "isResolvedState", "isArchived", "version"
+           ) VALUES ($1, $2, 'Triggered', '#ff0000', 1, true, false, false, false, 1)"#,
+    )
+    .bind(state_open)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "isArchived", "version")
+           VALUES ($1, $2, 'Sev1', 'sev1-sr', '#ff0000', 1, false, 1)"#,
+    )
+    .bind(sev_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Alert" (
+               "_id", "projectId", "monitorId", "title", "currentAlertStateId", "alertSeverityId",
+               "isCreatedAutomatically", "isOwnerNotifiedOfAlertCreation",
+               "seriesFingerprint", "rolledUpSeriesFingerprints", "alertNumber", "version"
+           ) VALUES ($1, $2, $3, 'High CPU', $4, $5, true, false, 'fp-primary', '["fp-rolled"]'::jsonb, 7, 1)"#,
+    )
+    .bind(alert_id)
+    .bind(project_id)
+    .bind(monitor_id)
+    .bind(state_open)
+    .bind(sev_id)
+    .execute(&pool)
+    .await?;
+
+    let found = store
+        .find_series_open_records(
+            PROJECT,
+            API_MONITOR,
+            "Alert",
+            &["fp-primary".to_string(), "fp-rolled".to_string()],
+            &InteractionProps::root(),
+        )
+        .await?;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].id, alert_id.to_string());
+    assert_eq!(found[0].number, 7);
+    assert_eq!(
+        found[0].fingerprints,
+        vec!["fp-primary".to_string(), "fp-rolled".to_string()]
+    );
+    Ok(())
+}
