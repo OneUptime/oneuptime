@@ -210,6 +210,9 @@ pub struct UpdateBy {
     /// `removeFromList`). Its hooks find none here: `data` holds each of these lists whole, as
     /// the entries leave it.
     pub list_changes: Option<ListChanges>,
+    /// The entries it was sent with, for the hooks of a record that goes by another list than
+    /// the one it holds.
+    pub entries_sent: ListChanges,
     /// How many of the rows to pass over.
     pub skip: u64,
     /// How many of them to update at most.
@@ -259,6 +262,7 @@ impl UpdateBy {
             query,
             data,
             list_changes: None,
+            entries_sent: ListChanges::new(),
             skip: 0,
             limit: LIMIT_MAX,
             misc_data_props: Map::new(),

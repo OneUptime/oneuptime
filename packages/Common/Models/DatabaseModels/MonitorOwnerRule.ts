@@ -272,7 +272,7 @@ export default class MonitorOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Only trigger for monitors that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for monitors that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -303,7 +303,7 @@ export default class MonitorOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the monitor name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the monitor name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorNamePattern?: string = undefined;
 
@@ -334,7 +334,7 @@ export default class MonitorOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the monitor description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the monitor description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorDescriptionPattern?: string = undefined;
 

@@ -217,7 +217,7 @@ export default class VMwareVCenterLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "vCenter Labels",
     description:
-      "Only trigger for vCenters that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for vCenters that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public vmwareVCenterLabels?: Array<Label> = undefined;
 
@@ -245,7 +245,7 @@ export default class VMwareVCenterLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "vCenter Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the vCenter name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the vCenter name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public vmwareVCenterNamePattern?: string = undefined;
 
@@ -273,7 +273,7 @@ export default class VMwareVCenterLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "vCenter Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the vCenter description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the vCenter description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public vmwareVCenterDescriptionPattern?: string = undefined;
 

@@ -220,7 +220,7 @@ export default class DockerSwarmClusterLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Docker Swarm Cluster Labels",
     description:
-      "Only trigger for Docker Swarm clusters that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for Docker Swarm clusters that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dockerSwarmClusterLabels?: Array<Label> = undefined;
 
@@ -248,7 +248,7 @@ export default class DockerSwarmClusterLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Docker Swarm Cluster Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the Docker Swarm cluster name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the Docker Swarm cluster name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dockerSwarmClusterNamePattern?: string = undefined;
 
@@ -276,7 +276,7 @@ export default class DockerSwarmClusterLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Docker Swarm Cluster Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the Docker Swarm cluster description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the Docker Swarm cluster description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dockerSwarmClusterDescriptionPattern?: string = undefined;
 

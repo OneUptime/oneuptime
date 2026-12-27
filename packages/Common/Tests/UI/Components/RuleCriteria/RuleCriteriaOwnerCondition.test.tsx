@@ -105,7 +105,7 @@ import {
   isRuleCriteriaOwnerField,
   RuleCriteriaCopy,
 } from "../../../../UI/Components/RuleCriteria/RuleCriteriaFields";
-import { applyRuleCriteriaLegacySafetyShadow } from "../../../../UI/Components/RuleCriteria/RuleCriteriaLegacyFields";
+import { keepRuleCriteriaToSend } from "../../../../UI/Components/RuleCriteria/RuleCriteriaModelForm";
 import {
   getRuleCriteriaOwnerIds,
   getRuleCriteriaOwnerPickerValue,
@@ -483,19 +483,17 @@ describe("what the form sends for an Alert Owner condition", () => {
       criteria: criteria([ownerFilter([JANE])]),
       alertOwners: [JANE],
     };
+    const valuesToSend: Record<string, unknown> = { ...values };
 
-    applyRuleCriteriaLegacySafetyShadow({
-      model: new AlertOnCallRule(),
+    keepRuleCriteriaToSend({
       fields: FIELDS,
       values: values,
+      storedValues: null,
+      valuesToSend: valuesToSend,
     });
 
-    expect(values).not.toHaveProperty("alertOwners");
-    expect((values["criteria"] as RuleCriteria).filters).toEqual([
-      ownerFilter([JANE]),
-    ]);
-    // The rule's own columns still carry what an older server reads.
-    expect(values["monitorLabels"]).toEqual([]);
-    expect(values["alertTitlePattern"]).toBe("(?!)");
+    expect(valuesToSend).toEqual({
+      criteria: criteria([ownerFilter([JANE])]),
+    });
   });
 });

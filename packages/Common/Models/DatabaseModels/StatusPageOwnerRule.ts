@@ -272,7 +272,7 @@ export default class StatusPageOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Status Page Labels",
     description:
-      "Only trigger for status pages that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for status pages that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public statusPageLabels?: Array<Label> = undefined;
 
@@ -303,7 +303,7 @@ export default class StatusPageOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Status Page Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the status page name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the status page name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public statusPageNamePattern?: string = undefined;
 
@@ -334,7 +334,7 @@ export default class StatusPageOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Status Page Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the status page description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the status page description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public statusPageDescriptionPattern?: string = undefined;
 

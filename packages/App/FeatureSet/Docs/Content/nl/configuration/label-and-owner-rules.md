@@ -132,6 +132,39 @@ Een regel die eerder met een daarvan is opgeslagen, komt nergens mee overeen tot
 
 De regels van één soort in een project delen ook een werktegoed voor elke resource die ze controleren. Het is veel groter dan echte regels nodig hebben: tienduizend eenvoudige patronen passen erin, en elke tekst die de regels lezen, zoals een lange beschrijving, vergroot het naar verhouding van zijn lengte. Een regel waarvan de patronen meer nodig hebben dan er over is, komt niet overeen met die resource, ook niet wanneer de voorwaarde is dat een tekst niet overeenkomt. Een privacyregel die niet volledig kan worden gecontroleerd, telt in plaats daarvan als overeenkomend: het incident, de waarschuwing of de episode wordt privé, en de feed ervan noemt de regels die niet konden worden gecontroleerd.
 
+## Regels die via de API of Terraform worden geschreven
+
+Het dashboard slaat waarvoor een regel geldt op als voorwaarden, in het veld `criteria` van de regel. De API, Terraform, de CLI en workflows kunnen die ook schrijven, of in plaats daarvan één instelling voor elk kenmerk waarop de regel let, zoals `hostNamePattern` of `hostLabels` bij een hostregel. Deze twee zeggen hetzelfde:
+
+```json
+{ "hostNamePattern": "^db-" }
+```
+
+```json
+{
+  "criteria": {
+    "schemaVersion": 1,
+    "filterCondition": "All",
+    "filters": [
+      {
+        "field": "hostNamePattern",
+        "operator": "MatchesPattern",
+        "value": "^db-"
+      }
+    ]
+  }
+}
+```
+
+Een regel die `criteria` heeft, volgt alleen die, en wat het laatst is geschreven telt. Dit geldt voor elke soort regel, niet alleen voor label- en eigenaarregels:
+
+- **Een instelling die naar een regel met voorwaarden wordt geschreven**, vervangt wat die erover zeiden. `criteria` wordt `null`, en de andere instellingen van de regel bevatten wat de voorwaarden zeiden.
+- **Instellingen kunnen niet alles zeggen**: bijvoorbeeld niet **Voldoet aan één** en niet **Bevat niet**. Een wijziging waarbij zo'n voorwaarde verloren zou gaan, wordt geweigerd, met een melding die zegt wat u in plaats daarvan moet sturen.
+- **`criteria` en instellingen in één verzoek** moeten hetzelfde zeggen, anders wordt het verzoek geweigerd.
+- **Om weer instellingen te volgen**, stuurt u ze samen met `criteria` als `null`.
+
+Een regel opslaan in het dashboard verandert alleen waarvoor hij geldt als u de voorwaarden verandert. Doet iemand dat bij een regel die Terraform beheert, dan toont het volgende plan het verschil en zet de volgende `terraform apply` de regel terug naar wat het bestand zegt. Wordt die geweigerd, omdat de nieuwe voorwaarden iets zeggen wat instellingen niet kunnen, zet dan `criteria` in het bestand of vervang de regel door een nieuwe: `terraform apply -replace`.
+
 ## Volgende stappen
 
 :::cards

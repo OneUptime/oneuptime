@@ -272,7 +272,7 @@ export default class AlertOwnerRule extends RuleBaseModel {
     modelType: Monitor,
     title: "Monitors",
     description:
-      "Only trigger for alerts from these monitors. Leave empty to match alerts from any monitor.",
+      "Only trigger for alerts from these monitors. Leave empty to match alerts from any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -304,7 +304,7 @@ export default class AlertOwnerRule extends RuleBaseModel {
     modelType: AlertSeverity,
     title: "Alert Severities",
     description:
-      "Only trigger for alerts with these severities. Leave empty to match alerts of any severity.",
+      "Only trigger for alerts with these severities. Leave empty to match alerts of any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 
@@ -336,7 +336,7 @@ export default class AlertOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Alert Labels",
     description:
-      "Only trigger for alerts that have at least one of these labels. Leave empty to match regardless of alert labels.",
+      "Only trigger for alerts that have at least one of these labels. Leave empty to match regardless of alert labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertLabels?: Array<Label> = undefined;
 
@@ -368,7 +368,7 @@ export default class AlertOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Only trigger for alerts from monitors that have at least one of these labels.",
+      "Only trigger for alerts from monitors that have at least one of these labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -398,7 +398,8 @@ export default class AlertOwnerRule extends RuleBaseModel {
     required: false,
     type: TableColumnType.LongText,
     title: "Alert Title Pattern",
-    description: "Regex (case-insensitive) matched against the alert title.",
+    description:
+      "Regex (case-insensitive) matched against the alert title. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertTitlePattern?: string = undefined;
 
@@ -429,7 +430,7 @@ export default class AlertOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Alert Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the alert description.",
+      "Regex (case-insensitive) matched against the alert description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertDescriptionPattern?: string = undefined;
 
@@ -460,7 +461,7 @@ export default class AlertOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the alert's monitor name.",
+      "Regex (case-insensitive) matched against the alert's monitor name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorNamePattern?: string = undefined;
 
@@ -491,7 +492,7 @@ export default class AlertOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the alert's monitor description.",
+      "Regex (case-insensitive) matched against the alert's monitor description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorDescriptionPattern?: string = undefined;
 

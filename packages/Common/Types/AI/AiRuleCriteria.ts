@@ -129,8 +129,8 @@ const PATTERN_FIELDS: ReadonlyArray<string> = [
 /*
  * Whether a write gives a criterion a value: a list of records with
  * something in it, or a pattern with text in it. A pattern that can never
- * match (isRuleCriteriaNeverMatchPattern: the filler the dashboard
- * writes in a rule's own pattern column beside its conditions) says
+ * match (isRuleCriteriaNeverMatchPattern, which a Dashboard of an older
+ * version wrote in a rule's own pattern column beside its conditions) says
  * nothing, nor does a list criterion given anything but a list.
  */
 export function hasAiRuleCriterionValue(

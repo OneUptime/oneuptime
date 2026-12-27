@@ -241,7 +241,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     modelType: Monitor,
     title: "Monitors",
     description:
-      "Only trigger for incidents from these monitors. Leave empty to match incidents from any monitor.",
+      "Only trigger for incidents from these monitors. Leave empty to match incidents from any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -273,7 +273,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     modelType: IncidentSeverity,
     title: "Incident Severities",
     description:
-      "Only trigger for incidents with these severities. Leave empty to match incidents of any severity.",
+      "Only trigger for incidents with these severities. Leave empty to match incidents of any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -305,7 +305,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     modelType: Label,
     title: "Incident Labels",
     description:
-      "Only trigger for incidents that have at least one of these labels. Leave empty to match incidents regardless of incident labels.",
+      "Only trigger for incidents that have at least one of these labels. Leave empty to match incidents regardless of incident labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentLabels?: Array<Label> = undefined;
 
@@ -337,7 +337,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Only trigger for incidents from monitors that have at least one of these labels. Leave empty to match incidents regardless of monitor labels.",
+      "Only trigger for incidents from monitors that have at least one of these labels. Leave empty to match incidents regardless of monitor labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -368,7 +368,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     type: TableColumnType.LongText,
     title: "Incident Title Pattern",
     description:
-      "Regular expression pattern to match incident titles. Leave empty to match any title. Example: 'CPU.*high' matches titles containing 'CPU' followed by 'high'.",
+      "Regular expression pattern to match incident titles. Leave empty to match any title. Example: 'CPU.*high' matches titles containing 'CPU' followed by 'high'. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentTitlePattern?: string = undefined;
 
@@ -399,7 +399,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     type: TableColumnType.LongText,
     title: "Incident Description Pattern",
     description:
-      "Regular expression pattern to match incident descriptions. Leave empty to match any description.",
+      "Regular expression pattern to match incident descriptions. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentDescriptionPattern?: string = undefined;
 
@@ -430,7 +430,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Name Pattern",
     description:
-      "Regular expression pattern to match monitor names. Leave empty to match any monitor name. Example: 'prod-.*' matches monitors starting with 'prod-'.",
+      "Regular expression pattern to match monitor names. Leave empty to match any monitor name. Example: 'prod-.*' matches monitors starting with 'prod-'. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorNamePattern?: string = undefined;
 
@@ -461,7 +461,7 @@ export default class IncidentOnCallRule extends OnCallRuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Description Pattern",
     description:
-      "Regular expression pattern to match monitor descriptions. Leave empty to match any monitor description.",
+      "Regular expression pattern to match monitor descriptions. Leave empty to match any monitor description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorDescriptionPattern?: string = undefined;
 

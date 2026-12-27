@@ -132,6 +132,39 @@ Uma regra salva antes com um deles não corresponde a nada até que você mude o
 
 As regras de um mesmo tipo de um projeto também dividem uma cota de trabalho para cada recurso que verificam. Ela é muito maior do que regras reais precisam: cabem dez mil padrões simples, e cada texto que as regras leem, como uma descrição longa, a aumenta na proporção do seu tamanho. Uma regra cujos padrões precisem de mais do que resta não corresponde a esse recurso, nem quando sua condição é que um texto não corresponda. Uma regra de privacidade que não pode ser verificada por inteiro conta, em vez disso, como correspondente: o incidente, o alerta ou o episódio fica privado, e o feed dele nomeia as regras que não puderam ser verificadas.
 
+## Regras escritas pela API ou pelo Terraform
+
+O painel salva a que uma regra se aplica como condições, no campo `criteria` da regra. A API, o Terraform, a CLI e os workflows também podem escrevê-las, ou escrever uma configuração para cada coisa que a regra verifica, como `hostNamePattern` ou `hostLabels` numa regra de hosts. Estas duas formas dizem o mesmo:
+
+```json
+{ "hostNamePattern": "^db-" }
+```
+
+```json
+{
+  "criteria": {
+    "schemaVersion": 1,
+    "filterCondition": "All",
+    "filters": [
+      {
+        "field": "hostNamePattern",
+        "operator": "MatchesPattern",
+        "value": "^db-"
+      }
+    ]
+  }
+}
+```
+
+Uma regra que tem `criteria` segue só essas condições, e vale o que foi escrito por último. Isso vale para todo tipo de regra, não só para as regras de rótulos e de proprietários:
+
+- **Uma configuração escrita numa regra com condições** substitui o que elas diziam dela. `criteria` passa a ser `null`, e as outras configurações da regra guardam o que as condições diziam.
+- **As configurações não conseguem dizer tudo**: nem **Corresponder a qualquer** nem **Não contém**, por exemplo. Uma mudança que perderia uma condição assim é recusada, com uma mensagem que diz o que enviar no lugar.
+- **`criteria` e configurações enviadas juntas** precisam dizer o mesmo, senão a solicitação é recusada.
+- **Para voltar às configurações**, envie-as junto com `criteria` como `null`.
+
+Salvar uma regra no painel só muda a que ela se aplica se você mudar as condições dela. Se alguém fizer isso e o Terraform gerenciar a regra, o próximo plano mostra a diferença e o próximo `terraform apply` devolve a regra ao que o arquivo diz. Se ele for recusado, porque as novas condições dizem o que as configurações não conseguem, coloque `criteria` no arquivo ou substitua a regra por uma nova: `terraform apply -replace`.
+
 ## Próximos passos
 
 :::cards

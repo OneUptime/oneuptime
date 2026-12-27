@@ -346,7 +346,7 @@ export default class StatusPageMonitorRule extends RuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Only match monitors that carry at least one of these labels. Leave empty to skip the label filter.",
+      "Only match monitors that carry at least one of these labels. Leave empty to skip the label filter. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -383,7 +383,7 @@ export default class StatusPageMonitorRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the monitor name. Leave empty to skip the name filter. Use .* to match every monitor.",
+      "Regex (case-insensitive) matched against the monitor name. Leave empty to skip the name filter. Use .* to match every monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorNamePattern?: string = undefined;
 
@@ -420,7 +420,7 @@ export default class StatusPageMonitorRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the monitor description. Leave empty to skip the description filter.",
+      "Regex (case-insensitive) matched against the monitor description. Leave empty to skip the description filter. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorDescriptionPattern?: string = undefined;
 

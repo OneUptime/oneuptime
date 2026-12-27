@@ -217,7 +217,7 @@ export default class PodmanHostLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Podman Host Labels",
     description:
-      "Only trigger for Podman hosts that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for Podman hosts that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public podmanHostLabels?: Array<Label> = undefined;
 
@@ -245,7 +245,7 @@ export default class PodmanHostLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Podman Host Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the Podman host name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the Podman host name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public podmanHostNamePattern?: string = undefined;
 
@@ -273,7 +273,7 @@ export default class PodmanHostLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Podman Host Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the Podman host description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the Podman host description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public podmanHostDescriptionPattern?: string = undefined;
 

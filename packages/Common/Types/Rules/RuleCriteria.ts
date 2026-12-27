@@ -5,13 +5,13 @@ type RuleCriteriaSchemaVersion = 1;
 export const RULE_CRITERIA_SCHEMA_VERSION: RuleCriteriaSchemaVersion =
   1 as const;
 
-/** A legacy regular expression that can never match any resource value. */
+/**
+ * A regular expression that never matches. A Dashboard of an older version wrote
+ * it into a rule's first pattern beside its conditions, where it says nothing.
+ */
 export const RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN: string = "(?!)";
 
-/**
- * Whether a rule's old pattern column holds that filler, which the Dashboard
- * writes there beside the rule's conditions: a condition nobody wrote.
- */
+/** Whether a rule's pattern column holds that one: a condition nobody wrote. */
 export function isRuleCriteriaNeverMatchPattern(value: unknown): boolean {
   return (
     typeof value === "string" &&
@@ -54,9 +54,8 @@ export default interface RuleCriteria {
   filters: Array<RuleCriteriaFilter>;
 
   /**
-   * Logical state carried only for relation-only rules during rolling deploys.
-   * Their legacy `isEnabled` column is deliberately sent as false so an old
-   * API cannot create an enabled match-all rule after dropping `criteria`.
+   * Whether a reminder rule is on. The server keeps it here, as the rule's own
+   * `isEnabled` was written; the conditions of other rules do not have it.
    */
   isEnabled?: boolean;
 }

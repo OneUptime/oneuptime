@@ -248,7 +248,7 @@ export default class ServiceOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Service Labels",
     description:
-      "Only trigger for services that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for services that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public serviceLabels?: Array<Label> = undefined;
 
@@ -276,7 +276,7 @@ export default class ServiceOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Service Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the service name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the service name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public serviceNamePattern?: string = undefined;
 
@@ -304,7 +304,7 @@ export default class ServiceOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Service Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the service description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the service description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public serviceDescriptionPattern?: string = undefined;
 
