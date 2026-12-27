@@ -437,12 +437,6 @@ async fn session_length_preview_validation_idle_and_sso_rules() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v, json!({ "peopleSignedOut": 2, "includesYou": true }));
 
-    // Legacy convenience helper `preview_session_length` delegates to the DB-clock query:
-    let (legacy_cnt, legacy_you) = store
-        .preview_session_length(95, &u_admin.to_string(), Utc::now())
-        .await?;
-    assert!(legacy_cnt >= 2 && legacy_you);
-
     // Exact sessionId matching via store helper:
     let (cnt, inc_yes) = store
         .preview_session_length_with_lengths(

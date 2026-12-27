@@ -35,8 +35,6 @@ use uuid::Uuid;
 
 /// The PostgreSQL health job.
 pub const POSTGRES_HEALTH_JOB: &str = "InstanceHealth:EvaluatePostgresHealth";
-/// The Valkey health job.
-pub const REDIS_HEALTH_JOB: &str = "InstanceHealth:EvaluateRedisHealth";
 /// The lease one worker holds while it evaluates PostgreSQL (`InstanceHealthLock`).
 pub const POSTGRES_HEALTH_LEASE_KEY: &str =
     "instance-health-job-lease-oneuptime:instance-health:postgres";

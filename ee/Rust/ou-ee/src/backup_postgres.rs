@@ -115,6 +115,7 @@ impl PostgresDatabases {
     }
 
     /// The same, making databases from `maintenance`: the first of them that opens (tests).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_maintenance_databases(mut self, maintenance: [&'static str; 2]) -> Self {
         self.maintenance = maintenance;
@@ -122,6 +123,7 @@ impl PostgresDatabases {
     }
 
     /// The same, with a switch that waits for `wait` at most (tests).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_switch_wait(mut self, wait: Duration) -> Self {
         self.switch_wait = wait;

@@ -308,6 +308,7 @@ impl PgMarketplaceStore {
     /// Records the purchase a marketplace resolved a buyer's token to (`recordPurchase`), and
     /// a new claim token for the buyer's browser (`issueClaimToken`): the 64-character hex
     /// token to place in the HttpOnly cookie.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn record_claim(
         &self,
         marketplace: CloudMarketplaceKind,
@@ -871,26 +872,6 @@ impl PgMarketplaceStore {
                WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
-        .execute(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-        Ok(res.rows_affected())
-    }
-
-    /// Syncs a project's plan change onto its linked marketplace subscription (`#14480` Finding 5).
-    pub async fn update_project_plan_on_marketplace(
-        &self,
-        project_id: Uuid,
-        new_plan_id: &str,
-    ) -> Result<u64, String> {
-        let res = sqlx::query(
-            r#"UPDATE "MarketplaceSubscription"
-               SET "externalPlanId" = $2,
-                   "updatedAt" = NOW()
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(new_plan_id)
         .execute(&self.pool)
         .await
         .map_err(mp_err_str)?;

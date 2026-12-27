@@ -44,19 +44,6 @@ struct LicenseNotificationContext<'a> {
 }
 
 impl PgLicenseStore {
-    /// Marks `"isLicenseEmailPending" = true` for `license_id`, returning `true` if found.
-    pub async fn mark_email_pending(&self, license_id: Uuid) -> Result<bool, sqlx::Error> {
-        let res = sqlx::query(
-            r#"UPDATE "EnterpriseLicense"
-               SET "isLicenseEmailPending" = true, "updatedAt" = NOW()
-               WHERE _id = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(license_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(res.rows_affected() > 0)
-    }
-
     /// The license email (a new license, or one a master admin sends again from the Admin
     /// Dashboard) or its renewal (Node's `LicenseCustomerEmails.sendLicenseEmail`): to the
     /// license's contacts, each with a link of their own to the license page, and for a renewal

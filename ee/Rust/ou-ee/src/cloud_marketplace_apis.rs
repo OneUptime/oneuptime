@@ -110,6 +110,7 @@ impl AwsSellerApi {
     }
 
     /// The same client, sending both services' calls to `origin` (tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
         let origin = origin.into().trim_end_matches('/').to_string();
         self.metering_origin = origin.clone();
@@ -439,6 +440,7 @@ impl AzureSaasApi {
     }
 
     /// The same client, sending to `api_origin` and asking `login_origin` for tokens (tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_origins(mut self, api_origin: &str, login_origin: &str) -> Self {
         self.api_origin = api_origin.trim_end_matches('/').to_string();
         self.login_origin = login_origin.trim_end_matches('/').to_string();

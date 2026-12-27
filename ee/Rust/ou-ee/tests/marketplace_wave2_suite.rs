@@ -1833,7 +1833,7 @@ async fn pg_marketplace_adapters_lifecycle() -> TestResult {
         .await?;
     }
 
-    // 2. Cover unlink_project_subscription and update_project_plan_on_marketplace.
+    // 2. Cover unlink_project_subscription.
     let sub_aws_linked = Uuid::new_v4();
     let sub_vercel = Uuid::new_v4();
     sqlx::query(
@@ -1850,10 +1850,6 @@ async fn pg_marketplace_adapters_lifecycle() -> TestResult {
     .execute(&pool)
     .await?;
 
-    let plan_rows = store
-        .update_project_plan_on_marketplace(proj_linked, "enterprise")
-        .await?;
-    assert!(plan_rows >= 1);
     let unlinked = store.unlink_project_subscription(proj_linked).await?;
     assert!(unlinked >= 1);
 

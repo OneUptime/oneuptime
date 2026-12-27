@@ -14,9 +14,9 @@ use crate::marketplace::{
 use crate::marketplace_api::{
     is_retryable_status, is_success, iso_millis, marketplace_http_client, number_of,
     parse_json_object, read_aws_error_type, send_aws_json_request, send_marketplace_request,
-    summarize, AwsSigningKey, GoogleCloudEndpoints, GoogleCloudMarketplaceApi,
-    GoogleCloudServiceControlError, GoogleCloudUsageOperation, GoogleServiceAccountKey,
-    MarketplaceApiError, MarketplaceHttpResponse, MARKETPLACE_HTTP_TIMEOUT,
+    summarize, AwsSigningKey, GoogleCloudMarketplaceApi, GoogleCloudServiceControlError,
+    GoogleCloudUsageOperation, GoogleServiceAccountKey, MarketplaceApiError,
+    MarketplaceHttpResponse, MARKETPLACE_HTTP_TIMEOUT,
 };
 use crate::self_hosted_billing::{
     SelfHostedUsageOutcome, SelfHostedUsageReport, SelfHostedUsageTransport,

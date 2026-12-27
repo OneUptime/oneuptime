@@ -20,7 +20,9 @@ use ou_billing::{BalanceRecharge, BalanceRecharged};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{should_block_private_addresses, EnvSource};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::PgService;
+#[cfg(any(test, feature = "testkit"))]
+use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::saas_analytics::{
     BillingInvoicePaidReport, BillingSubscriptionEndedReport, SaasAnalytics,
 };
@@ -126,6 +128,7 @@ impl NotificationBillingMailer {
 
     /// Builds a production mailer over PostgreSQL `GlobalConfig` / `GLOBAL_EMAIL_*` settings,
     /// decrypting stored email credentials with `ENCRYPTION_SECRET` / `ENCRYPTION_SECRET_PREVIOUS`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn from_env(
         pool: PgPool,
         env: &EnvSource,

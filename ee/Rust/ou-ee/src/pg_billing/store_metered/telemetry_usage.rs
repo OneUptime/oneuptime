@@ -53,18 +53,6 @@ impl UsageReport {
 }
 
 impl PgBillingStore {
-    /// Marks unreported `"TelemetryUsageBilling"` rows as reported and returns count processed
-    /// (used when no Stripe provider is configured).
-    /// Never marks `"TelemetryUsageBilling"` rows reported without a configured billing provider
-    /// (`#14484` Finding 1); use [`Self::report_telemetry_metered_plan_with_provider`] with a live
-    /// provider so usage is reported to Stripe before being marked reported.
-    pub async fn report_telemetry_metered_plan(
-        &self,
-        _now: DateTime<Utc>,
-    ) -> Result<u64, sqlx::Error> {
-        Ok(0)
-    }
-
     /// Waives unreported `"TelemetryUsageBilling"` rows by setting `totalCostInUSD = 0`
     /// (`TelemetryUsageBillingService.waiveUnreportedUsageBilling`, `#14484` #1).
     pub async fn waive_unreported_telemetry_usage(

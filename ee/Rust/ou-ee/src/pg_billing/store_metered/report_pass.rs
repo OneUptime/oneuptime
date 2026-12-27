@@ -172,6 +172,7 @@ async fn save_pass(cache: Option<&dyn CacheBackend>, pass: &MeteredReportPassSta
 
 impl PgBillingStore {
     /// `MeteredPlan:ReportTelemetryMeteredPlan` with no limit to its time.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn report_telemetry_metered_plan_with_provider(
         &self,
         billing_service: &BillingService,

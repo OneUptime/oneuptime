@@ -25,8 +25,8 @@ use ou_ee::instance_health::{
     read_valkey_health_snapshot, run_instance_health_job, HealthCheck, HealthNotification,
     HealthNotifier, NotificationOutcome, POSTGRES_CONNECTION_EVENT, POSTGRES_HEALTH_JOB,
     POSTGRES_HEALTH_LEASE_KEY, POSTGRES_REPLICATION_SLOT_EVENT, POSTGRES_STORAGE_EVENT,
-    POSTGRES_WRAPAROUND_EVENT, REDIS_CONNECTION_EVENT, REDIS_EVICTION_EVENT, REDIS_HEALTH_JOB,
-    REDIS_MEMORY_EVENT, REDIS_PERSISTENCE_EVENT,
+    POSTGRES_WRAPAROUND_EVENT, REDIS_CONNECTION_EVENT, REDIS_EVICTION_EVENT, REDIS_MEMORY_EVENT,
+    REDIS_PERSISTENCE_EVENT,
 };
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, InMemoryLicenseInputsLoader,
@@ -1159,19 +1159,7 @@ async fn the_jobs_run_licensed_by_one_worker_at_a_time() -> TestResult {
     assert_eq!(written, 0);
     assert!(summary.ends_with("nothing changed"));
 
-    let local: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
-    let without_valkey = job_context(
-        &pool,
-        license.clone(),
-        lock.clone(),
-        mailer.clone(),
-        Some(local),
-    )?;
     configure(&pool, r#""redisMemoryNotificationEnabled" = true"#).await?;
-    let (written, summary) =
-        run_instance_health_job(&without_valkey, REDIS_HEALTH_JOB, now).await?;
-    assert_eq!(written, 0);
-    assert!(summary.starts_with(REDIS_HEALTH_JOB));
     assert_eq!(rows_of(&pool, REDIS_MEMORY_EVENT).await?, 0);
 
     let closed = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new());

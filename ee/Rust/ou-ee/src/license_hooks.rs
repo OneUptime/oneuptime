@@ -33,10 +33,6 @@ use uuid::Uuid;
 /// The table these hooks are for.
 pub const ENTERPRISE_LICENSE_TABLE: &str = "EnterpriseLicense";
 
-/// How many random bytes a key the server makes holds: 256 bits, written as
-/// 64 hex characters (`ENTERPRISE_LICENSE_KEY_RANDOM_BYTES`).
-pub const ENTERPRISE_LICENSE_KEY_RANDOM_BYTES: usize = 32;
-
 /// How many other contacts a license keeps (`MAX_OTHER_LICENSE_CONTACTS`).
 pub const MAX_OTHER_LICENSE_CONTACTS: usize = 10;
 
@@ -186,6 +182,7 @@ pub fn build_license_issued_marketing_event(license: &PgRow) -> (String, Value) 
 }
 
 /// Registers `EnterpriseLicense`'s hooks into `registry`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
     register_model_hooks_with_marketing(registry, Arc::new(LicenseMarketingSinkCell::default()))
 }
@@ -205,8 +202,7 @@ pub fn register_model_hooks_with_marketing(
 }
 
 /// A key from the server's random source (`generateEnterpriseLicenseKey`):
-/// [`ENTERPRISE_LICENSE_KEY_RANDOM_BYTES`] bytes as lower-case hex, made as
-/// the server's opaque tokens are.
+/// Random bytes as lower-case hex, made as the server's opaque tokens are.
 pub fn generate_enterprise_license_key() -> String {
     ou_auth::crypto_tokens::generate_opaque_token()
 }
@@ -502,6 +498,7 @@ pub struct EnterpriseLicenseHooks {
 impl EnterpriseLicenseHooks {
     /// Hooks that keep their audit lines as well as logging them, and the
     /// lines they keep.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn kept() -> (Self, Arc<Mutex<Vec<String>>>) {
         let lines = Arc::new(Mutex::new(Vec::new()));
         let kept = Some(Arc::clone(&lines));
@@ -512,11 +509,6 @@ impl EnterpriseLicenseHooks {
             },
             lines,
         )
-    }
-
-    /// Attaches a custom marketing event sink for tests or server boot.
-    pub fn with_marketing(self, marketing: Arc<LicenseMarketingSinkCell>) -> Self {
-        Self { marketing, ..self }
     }
 
     /// Logs `line`, and keeps it when the lines are kept
@@ -679,6 +671,13 @@ impl ModelHooks for EnterpriseLicenseHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl EnterpriseLicenseHooks {
+        /// Attaches a custom marketing event sink for tests or server boot.
+        fn with_marketing(self, marketing: Arc<LicenseMarketingSinkCell>) -> Self {
+            Self { marketing, ..self }
+        }
+    }
 
     #[derive(Debug, Default)]
     struct CapturingSink(Mutex<Vec<(String, Value)>>);

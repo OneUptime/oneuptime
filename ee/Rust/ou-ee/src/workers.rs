@@ -171,6 +171,7 @@ impl EnterpriseJobContext {
     }
 
     /// Replaces the outbound self-hosted Kubernetes marketplace transport.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_self_hosted_transport(
         mut self,
         transport: Arc<dyn SelfHostedUsageTransport>,
@@ -205,12 +206,14 @@ impl EnterpriseJobContext {
     }
 
     /// Replaces the cloud marketplaces' adapters (their APIs on other origins).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_cloud_marketplace_adapters(self, adapters: CloudMarketplaceAdapters) -> Self {
         let _ = self.cloud_marketplace_adapters.set(Arc::new(adapters));
         self
     }
 
     /// Replaces Vercel's API (one on another origin).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_vercel_marketplace_api(mut self, api: VercelMarketplaceApi) -> Self {
         self.vercel_marketplace_api = api;
         self
@@ -248,6 +251,7 @@ impl EnterpriseJobContext {
     }
 
     /// Replaces the backup scheduler (tests: a shorter heartbeat).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_backup_scheduler(mut self, backups: Arc<BackupScheduler>) -> Self {
         self.backups = backups;
         self

@@ -208,89 +208,6 @@ impl EnterpriseFeature {
     }
 }
 
-/// Returns the required `EnterpriseFeature` if `table_name` is an Enterprise-gated table.
-pub fn gated_feature_for_table(table_name: &str) -> Option<EnterpriseFeature> {
-    match table_name {
-        "ProjectSCIM" | "StatusPageSCIM" => Some(EnterpriseFeature::Scim),
-        "TeamComplianceSetting" => Some(EnterpriseFeature::TeamCompliance),
-        "CustomRole" | "CustomRolePermission" | "TeamCustomRole" | "ApiKeyCustomRole" => {
-            Some(EnterpriseFeature::CustomRoles)
-        }
-        "AuditLogExport" => Some(EnterpriseFeature::AuditLogs),
-        "BackupSetting" | "BackupRun" => Some(EnterpriseFeature::Backups),
-        "CustomNotificationChannel" => Some(EnterpriseFeature::CustomNotificationChannels),
-        _ => None,
-    }
-}
-
-/// The resource tables whose telemetry retention can be overridden
-/// (`TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES` in `EnterpriseEdition.ts`). Other
-/// tables with a retention column, such as `TelemetryUsageBilling`, are not gated.
-const TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES: &[&str] = &[
-    "Service",
-    "Host",
-    "DockerHost",
-    "PodmanHost",
-    "DockerSwarmCluster",
-    "KubernetesCluster",
-    "ProxmoxCluster",
-    "OpenStackCloud",
-    "CephCluster",
-    "StorageArray",
-    "VMwareVCenter",
-    "XcpNgPool",
-    "IoTFleet",
-    "CloudResource",
-    "ServerlessFunction",
-    "DatabaseServer",
-    "RumApplication",
-];
-
-/// Returns the required `EnterpriseFeature` if setting a non-null/non-empty value on
-/// `(table_name, column_name)` requires an Enterprise feature. Clearing a column is ALWAYS allowed.
-pub fn gated_feature_for_column(
-    table_name: &str,
-    column_name: &str,
-    is_clearing_value: bool,
-) -> Option<EnterpriseFeature> {
-    if is_clearing_value {
-        return None;
-    }
-    match (table_name, column_name) {
-        ("Project", "telemetryRetentionConfig") => Some(EnterpriseFeature::TelemetryRetention),
-        (table, "retainTelemetryDataForDays" | "telemetryRetentionConfig")
-            if TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES.contains(&table) =>
-        {
-            Some(EnterpriseFeature::TelemetryRetention)
-        }
-        ("StatusPage" | "Dashboard" | "Form", "ipWhitelist") => {
-            Some(EnterpriseFeature::IpAllowlists)
-        }
-        ("StatusPage", "hidePoweredByOneUptimeBranding") => {
-            Some(EnterpriseFeature::StatusPageBranding)
-        }
-        (
-            "StatusPage",
-            "privateUserSessionLengthInHours"
-            | "limitSubscribersToPrivateUsers"
-            | "allowedSubscriberEmailDomains",
-        ) => Some(EnterpriseFeature::StatusPageAccessControls),
-        ("UserNotificationRule", "customNotificationChannelId")
-        | ("UserNotificationSetting", "alertByCustomChannel") => {
-            Some(EnterpriseFeature::CustomNotificationChannels)
-        }
-        (
-            "GlobalConfig",
-            "sessionLengthInMinutes"
-            | "sessionIdleTimeoutInMinutes"
-            | "useSeparateSsoSessionLengths"
-            | "ssoSessionLengthInMinutes"
-            | "ssoSessionIdleTimeoutInMinutes",
-        ) => Some(EnterpriseFeature::SessionLength),
-        _ => None,
-    }
-}
-
 // ============================================================================
 // Ed25519 SPKI Parsing, RFC 7638 JWK Thumbprint & Trusted Key Ring
 // ============================================================================
@@ -336,6 +253,7 @@ pub fn parse_ed25519_spki_pem(pem: &str) -> Result<[u8; 32], LicenseError> {
 }
 
 /// Encodes a raw 32-byte Ed25519 public key into a standard SPKI PEM string.
+#[cfg(any(test, feature = "testkit"))]
 pub fn encode_ed25519_spki_pem(raw_pub: &[u8; 32]) -> String {
     let mut der = Vec::with_capacity(44);
     der.extend_from_slice(ED25519_SPKI_PREFIX);
@@ -375,6 +293,7 @@ impl TrustedLicenseKeyRing {
     }
 
     /// Creates an empty key ring (for custom/test trust roots).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn empty() -> Self {
         Self {
             keys: BTreeMap::new(),
@@ -701,6 +620,7 @@ pub fn verify_license_token(
 /// Signs and issues a compact Ed25519 JWS license token using `key_pair`,
 /// returning its `kid` and the token.
 /// Omits `canBeWhiteLabelled` unless literal `true` so standard tokens never mention it.
+#[cfg(any(test, feature = "testkit"))]
 pub fn issue_license_token(
     key_pair: &Ed25519KeyPair,
     claims: LicenseTokenClaims,

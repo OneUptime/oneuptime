@@ -627,6 +627,7 @@ impl GoogleCloudMarketplaceApi {
     }
 
     /// The same client, sending to `endpoints` (tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_endpoints(mut self, endpoints: GoogleCloudEndpoints) -> Self {
         self.endpoints = endpoints;
         self

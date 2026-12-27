@@ -50,7 +50,7 @@ use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_security::ClusterKeyAuthorization;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::{FnJobHandler, HandlerError, WorkerJobHandler};
-use ou_workers::execution::{InMemoryRunRecorder, NoopBootMigrationHooks, PgCronLeaseStore};
+use ou_workers::execution::{InMemoryRunRecorder, PgCronLeaseStore};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
 use ou_workers::{PgProcessRegistry, PgQueueBackend, WorkerConfig, WorkerRuntime};
@@ -303,9 +303,7 @@ async fn booted_worker(pool: &PgPool) -> Result<Arc<WorkerRuntime>, Box<dyn std:
     runtime
         .init_catalog(DomainExecutorRegistry::ported_only())
         .await?;
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
     Ok(runtime)
 }
 

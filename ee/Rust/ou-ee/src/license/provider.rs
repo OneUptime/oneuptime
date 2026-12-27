@@ -45,11 +45,13 @@ pub trait LicenseInputsLoader: Send + Sync + fmt::Debug {
 }
 
 /// Static/in-memory `LicenseInputsLoader` useful for standalone deployments and tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug)]
 pub struct InMemoryLicenseInputsLoader {
     inputs: RwLock<Result<LicenseInputs, String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryLicenseInputsLoader {
     /// Creates a loader returning `inputs`.
     pub fn new(inputs: LicenseInputs) -> Self {
@@ -64,6 +66,7 @@ impl InMemoryLicenseInputsLoader {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl LicenseInputsLoader for InMemoryLicenseInputsLoader {
     async fn load_inputs(&self) -> Result<LicenseInputs, String> {
@@ -138,6 +141,7 @@ impl LicenseProvider {
     }
 
     /// Installs or clears a self-hosted marketplace license classification snapshot.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_marketplace_snapshot(&self, snapshot: Option<LicenseSnapshot>) {
         *self.marketplace_override.write() = snapshot;
         self.invalidate();
@@ -1047,6 +1051,7 @@ impl fmt::Debug for LicenseServerRateLimiter {
 impl LicenseServerRateLimiter {
     /// A limiter counting in `backend`, with Node's limits and every bucket's window
     /// `window_secs` long (Node's default is 900).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new<B>(backend: Arc<B>, window_secs: u64) -> Self
     where
         B: CacheBackend + DistributedLock + 'static,
@@ -1084,6 +1089,7 @@ impl LicenseServerRateLimiter {
 
     /// A limiter counting in `store`, with Node's limits and every bucket's window
     /// `window_secs` long.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn from_store(store: Arc<dyn RateLimitStore>, window_secs: u64) -> Self {
         let config = |bucket: LicenseServerRateLimitBucket| LicenseServerRateLimitConfig {
             window_seconds: window_secs.max(1),

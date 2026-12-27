@@ -43,9 +43,6 @@ pub const ACTIVITY_OFFLINE_TOKEN_ISSUED: &str = "OfflineTokenIssued";
 /// Activity type recorded when a license email is sent (`EnterpriseLicenseActivityType.LicenseEmail`).
 pub const ACTIVITY_LICENSE_EMAIL: &str = "LicenseEmail";
 
-/// Backwards-compatible alias for [`ACTIVITY_LICENSE_EMAIL`].
-pub const ACTIVITY_LICENSE_EMAIL_SENT: &str = ACTIVITY_LICENSE_EMAIL;
-
 /// Activity type recorded when a renewal email is sent (`EnterpriseLicenseActivityType.RenewalEmail`).
 pub const ACTIVITY_RENEWAL_EMAIL: &str = "RenewalEmail";
 
@@ -742,6 +739,7 @@ impl PgLicenseStore {
     }
 
     /// Stores an encrypted self-hosted online license key on `"GlobalConfig"`, clearing any offline token.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn set_client_license_key(&self, license_key: &str) -> Result<(), sqlx::Error> {
         let encrypted = self.encrypt_column(license_key.trim());
         sqlx::query(
@@ -759,6 +757,7 @@ impl PgLicenseStore {
     }
 
     /// Stores an encrypted self-hosted offline license token on `"GlobalConfig"`, clearing any online key.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn set_client_license_token(&self, license_token: &str) -> Result<(), sqlx::Error> {
         let encrypted = self.encrypt_column(license_token.trim());
         sqlx::query(
@@ -1382,6 +1381,7 @@ impl PgLicenseStore {
     }
 
     /// Finds the active `"EnterpriseLicense"` matching an unrevoked, unexpired portal access link hash.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn find_license_by_access_link_hash(
         &self,
         token_hash: &str,

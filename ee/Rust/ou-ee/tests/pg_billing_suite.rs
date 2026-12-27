@@ -144,11 +144,17 @@ async fn pg_billing_store_full_lifecycle_and_jobs() -> TestResult {
         .upsert_payment_method(p1, "cus_alpha", "pm_1", "card", "4242", false, now)
         .await?;
     assert_eq!(pm_row, pm_row2);
-    let methods = store.list_payment_methods(p1).await?;
-    assert_eq!(methods.len(), 1);
-    assert_eq!(methods[0].last4_digits, "4242");
+    let cards = || {
+        sqlx::query_scalar::<_, String>(
+            r#"SELECT "last4Digits" FROM "BillingPaymentMethod"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(p1)
+        .fetch_all(&pool)
+    };
+    assert_eq!(cards().await?, ["4242"]);
     assert!(store.detach_payment_method("pm_1", now).await?);
-    assert!(store.list_payment_methods(p1).await?.is_empty());
+    assert!(cards().await?.is_empty());
     assert!(!store.detach_payment_method("pm_missing", now).await?);
 
     // A cloud marketplace bills the other project.
@@ -199,11 +205,6 @@ async fn pg_billing_store_full_lifecycle_and_jobs() -> TestResult {
     .bind(Uuid::new_v4())
     .execute(&pool)
     .await?;
-    let promo = store
-        .find_promo_code("PROMO50")
-        .await?
-        .ok_or("missing promo")?;
-    assert!(!promo.is_used);
     assert!(store.redeem_promo_code("PROMO50", p1, now).await?);
     assert!(!store.redeem_promo_code("PROMO50", p1, now).await?);
 
@@ -235,15 +236,6 @@ async fn pg_billing_store_full_lifecycle_and_jobs() -> TestResult {
     let stripe_provider =
         StripeBillingProvider::new("sk_test_pg", Some(base))?.with_retry_scale_ms(1);
 
-    assert_eq!(store.check_subscription_statuses(None, now).await?, 1);
-    assert_eq!(
-        store
-            .check_subscription_statuses(Some(&stripe_provider), now)
-            .await?,
-        2
-    );
-    assert_eq!(store.populate_missing_plan_names().await?, 1);
-
     // Add a user + team member + active monitor + telemetry usage billing row.
     let uid = Uuid::new_v4();
     sqlx::query(
@@ -262,7 +254,6 @@ async fn pg_billing_store_full_lifecycle_and_jobs() -> TestResult {
     .execute(&pool)
     .await?;
     assert_eq!(store.update_team_members_if_null().await?, 2);
-    assert_eq!(store.process_overdue_subscriptions().await?, 1);
     assert_eq!(
         store.sync_project_seats(p1, Some(&stripe_provider)).await?,
         1
@@ -300,8 +291,6 @@ async fn pg_billing_store_full_lifecycle_and_jobs() -> TestResult {
     .bind(Uuid::new_v4())
     .execute(&pool)
     .await?;
-    // Without a Stripe provider, usage rows must NOT be marked reported (#14484 #1).
-    assert_eq!(store.report_telemetry_metered_plan(now).await?, 0);
 
     // Webhook event dispatch: invoice, payment_method attach/detach, subscription update, unknown.
     for ev in [
@@ -416,11 +405,7 @@ async fn pg_billing_store_full_lifecycle_and_jobs() -> TestResult {
             .await?,
         1
     );
-    let closed_store = PgBillingStore::new(closed_pool().await);
-    assert!(closed_store
-        .check_subscription_statuses(Some(&stripe_provider), now)
-        .await
-        .is_err());
+    PgBillingStore::new(closed_pool().await);
     Ok(())
 }
 

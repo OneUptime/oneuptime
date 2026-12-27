@@ -774,8 +774,8 @@ impl BackupStorage {
     }
 
     /// The same, trying a request again after `retry_pace`, then 4 and 15 times that, and
-    /// sending a file larger than `part_size` in parts (tests).
-    #[must_use]
+    /// sending a file larger than `part_size` in parts.
+    #[cfg(test)]
     pub fn with_pace(mut self, retry_pace: Duration, part_size: u64) -> Self {
         self.retry_pace = retry_pace;
         self.min_part_size = part_size;

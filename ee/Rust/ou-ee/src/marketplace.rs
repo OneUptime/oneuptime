@@ -17,7 +17,7 @@ use ou_auth::crypto_tokens::BuiltCookie;
 use ou_auth::HttpProtocol;
 use ou_config::EnvSource;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -66,16 +66,6 @@ pub const MARKETPLACE_PURCHASE_TTL_HOURS: i64 = 24;
 /// The header the EventBridge API destination sends the AWS events secret in
 /// (`AWS_EVENTS_SECRET_HEADER`; the operator configures it by this name).
 pub const AWS_EVENTS_SECRET_HEADER: &str = "x-oneuptime-marketplace-secret";
-
-/// Cloud marketplace worker jobs.
-pub const CLOUD_MARKETPLACE_JOBS: &[(&str, &str)] = &[
-    ("SyncMarketplacePurchases", "cron"),
-    ("ReportMarketplaceUsage", "cron"),
-    ("BillVercelMarketplace", "cron"),
-];
-
-/// Self-hosted marketplace worker job.
-pub const SELF_HOSTED_MARKETPLACE_JOB: (&str, &str) = ("EnterpriseMarketplace:ReportUsage", "cron");
 
 /// Who reads a project's marketplace usage: Project Owner, Project Admin, Manage Billing
 /// and the three billing roles (`PROJECT_USAGE_READ_PERMISSIONS`, `ProjectBilling.ts`).
@@ -204,6 +194,7 @@ pub fn verify_vercel_webhook_signature(raw_body: &[u8], presented_hex: &str, sec
 
 /// Computes Vercel's webhook signature of `raw_body`: HMAC-SHA1, lowercase hex
 /// (`VercelSignature.sign`). Never fails.
+#[cfg(any(test, feature = "testkit"))]
 pub fn sign_vercel_webhook_payload(
     raw_body: &[u8],
     secret: &str,
@@ -220,18 +211,6 @@ fn vercel_signature(raw_body: &[u8], secret: &str) -> hmac::Tag {
 // ============================================================================
 // Self-Hosted Kubernetes Marketplace Settings & License
 // ============================================================================
-
-/// Supported self-hosted Kubernetes marketplaces (Vercel explicitly excluded!).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SelfHostedMarketplaceKind {
-    /// AWS EKS Marketplace (IRSA web-identity only, compiled-in product code allowlist).
-    Aws,
-    /// Microsoft Azure AKS Marketplace.
-    Azure,
-    /// Google Cloud GKE Marketplace.
-    GoogleCloud,
-}
 
 /// Complete self-hosted Kubernetes marketplace settings (`SelfHostedMarketplaceSettings`).
 #[derive(Clone, PartialEq, Eq)]
@@ -386,6 +365,7 @@ impl SelfHostedMarketplaceConfig {
 
     /// The complete settings, `None` when no marketplace is named, or a
     /// configuration error naming every problem.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn from_env(env: &EnvSource) -> Result<Option<Self>, MarketplaceError> {
         match Self::read(env) {
             SelfHostedMarketplaceSetup::None => Ok(None),
@@ -496,21 +476,6 @@ impl SelfHostedMarketplaceConfig {
             Self::Azure { .. } => CloudMarketplaceKind::Azure,
             Self::GoogleCloud { .. } => CloudMarketplaceKind::GoogleCloud,
         }
-    }
-
-    /// Returns the GCP usage metric name (`${serviceName}/users`) when configured for GCP.
-    pub fn gcp_metric_name(&self) -> Option<String> {
-        match self {
-            Self::GoogleCloud { service_name, .. } => {
-                Some(format!("{service_name}/{SELF_HOSTED_USAGE_DIMENSION}"))
-            }
-            _ => None,
-        }
-    }
-
-    /// Returns Node's canonical `CloudMarketplace` string (`"AWS"`, `"Azure"`, `"GoogleCloud"`).
-    pub fn marketplace_name(&self) -> &'static str {
-        self.marketplace().as_db_str()
     }
 }
 
@@ -640,34 +605,6 @@ pub(crate) fn classify_marketplace_license(
 // Cloud Marketplace & Vercel Provider HTTP Routers (Per-Route Auth)
 // ============================================================================
 
-/// Stored Vercel installation state.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VercelInstallationRecord {
-    /// Vercel installation ID.
-    pub installation_id: String,
-    /// Active billing plan ID.
-    pub billing_plan_id: String,
-    /// Provisioned resources (`resource_id -> resource`).
-    pub resources: BTreeMap<String, VercelResourceRecord>,
-}
-
-/// Stored Vercel provisioned resource.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VercelResourceRecord {
-    /// Resource ID.
-    pub id: String,
-    /// Product ID / slug.
-    pub product_id: String,
-    /// Human name.
-    pub name: String,
-    /// Billing plan ID.
-    pub billing_plan_id: String,
-    /// Secret rotation counter.
-    pub secret_version: u32,
-}
-
 /// Pending buyer marketplace purchase claim stored behind HttpOnly `MarketplaceClaimToken`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -699,6 +636,7 @@ pub struct ResolvedMarketplacePurchase {
     pub status: Option<PurchaseStatus>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl ResolvedMarketplacePurchase {
     /// A purchase the marketplace named by `external_subscription_id` alone.
     pub fn new(external_subscription_id: impl Into<String>) -> Self {
@@ -982,21 +920,6 @@ mod tests {
         }
         // Node compares the stored value as it is: no other spelling is one.
         assert_eq!(CloudMarketplaceKind::from_db_str("aws"), None);
-        let gcp = SelfHostedMarketplaceConfig::GoogleCloud {
-            service_name: "s".to_string(),
-            consumer_id: "project_number:1".to_string(),
-            reporting_key: "{}".to_string(),
-            entitlement_id: None,
-        };
-        assert_eq!(gcp.marketplace_name(), "GoogleCloud");
-        assert_eq!(gcp.gcp_metric_name().as_deref(), Some("s/users"));
-        let aws = SelfHostedMarketplaceConfig::Aws {
-            product_code: "pc".to_string(),
-            region: "us-east-1".to_string(),
-            web_identity_token_file: "/t".to_string(),
-        };
-        assert_eq!(aws.gcp_metric_name(), None);
-        assert_eq!(aws.marketplace_name(), "AWS");
     }
 
     /// The administrator reads which marketplace it is, what it answered, since when it accepted no
