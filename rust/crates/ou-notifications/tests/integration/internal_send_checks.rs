@@ -851,20 +851,24 @@ async fn a_server_that_does_not_bill_neither_holds_nor_charges() -> TestResult {
 
 /// A WhatsApp or Telegram message the provider refuses is logged as an error with why, as Node's
 /// `WhatsAppService` and `TelegramService` logged it, and so is one the server has no bot or
-/// account to send with.
+/// account to send with. An answer longer than the log has room for is cut (#20949).
 #[tokio::test]
 async fn a_message_the_provider_refuses_or_none_could_send_is_logged() -> TestResult {
+    let at_length = "Add the recipient to the list and try again. ".repeat(20);
+    let of_meta = json!({ "error": {
+        "message": "(#131030) Recipient phone number not in allowed list",
+        "code": 131030,
+        "error_data": { "details": at_length },
+    }});
+    let of_telegram = json!({
+        "ok": false,
+        "error_code": 400,
+        "description": format!("Bad Request: chat not found. {at_length}"),
+    });
     let mut providers = Providers::start().await?;
-    providers.meta = FakeProvider::start(
-        StatusCode::BAD_REQUEST,
-        r#"{"error":{"message":"(#131030) Recipient phone number not in allowed list","code":131030}}"#,
-    )
-    .await?;
-    providers.telegram = FakeProvider::start(
-        StatusCode::BAD_REQUEST,
-        r#"{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}"#,
-    )
-    .await?;
+    providers.meta = FakeProvider::start(StatusCode::BAD_REQUEST, &of_meta.to_string()).await?;
+    providers.telegram =
+        FakeProvider::start(StatusCode::BAD_REQUEST, &of_telegram.to_string()).await?;
     let Some(server) = Server::start_with(
         false,
         ProjectSettings {
@@ -888,10 +892,9 @@ async fn a_message_the_provider_refuses_or_none_could_send_is_logged() -> TestRe
     ] {
         assert_eq!(logs.len(), 1, "{channel}: {logs:?}");
         assert_eq!(logs[0].0, "Error", "{channel}");
-        assert!(
-            logs[0].1.as_deref().is_some_and(|why| why.contains(said)),
-            "{channel}: {logs:?}"
-        );
+        let why = logs[0].1.as_deref().unwrap_or_default();
+        assert!(why.contains(said), "{channel}: {why}");
+        assert!(why.ends_with('…'), "{channel}: {why}");
     }
     Ok(())
 }
