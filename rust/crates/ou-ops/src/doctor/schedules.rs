@@ -227,7 +227,6 @@ pub const BACKUP_SYSTEMD_TIMER: &str = "oneuptime-backup.timer";
 pub const BACKUP_CRON_FILE: &str = "/etc/cron.d/oneuptime-backup";
 pub const DEFAULT_BACKUP_TIME: &str = "03:00";
 
-pub const DOCTOR_SCHEDULE_NAME: &str = "oneuptime-doctor";
 pub const DOCTOR_SYSTEMD_SERVICE: &str = "oneuptime-doctor.service";
 pub const DOCTOR_SYSTEMD_TIMER: &str = "oneuptime-doctor.timer";
 pub const DOCTOR_CRON_FILE: &str = "/etc/cron.d/oneuptime-doctor";

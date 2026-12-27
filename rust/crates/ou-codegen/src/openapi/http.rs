@@ -108,24 +108,6 @@ impl OpenApiHttpState {
         )
     }
 
-    /// Creates a new `OpenApiHttpState` with explicit concurrency/queue caps.
-    pub fn with_concurrency_limits(
-        api_version: impl Into<String>,
-        server_url: impl Into<String>,
-        spec_version: OpenApiVersion,
-        max_concurrent_builds: usize,
-        max_waiting_builds: usize,
-    ) -> Self {
-        Self::with_limits_and_builder(
-            api_version,
-            server_url,
-            spec_version,
-            max_concurrent_builds,
-            max_waiting_builds,
-            Arc::new(generate_openapi_spec),
-        )
-    }
-
     fn with_limits_and_builder(
         api_version: impl Into<String>,
         server_url: impl Into<String>,

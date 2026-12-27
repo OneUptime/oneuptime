@@ -595,10 +595,18 @@ async fn it_checks_docker_and_its_disk() -> TestResult {
             .contains("(spawn failed)")
     );
     assert!(doctor::docker_unavailable_message(&finished("", None)).contains("(no answer)"));
-    assert_eq!(doctor::disk_of("a\nb 1 2 3 4"), None);
-    assert_eq!(doctor::disk_of("a\nfs x 2 3 4 /"), None);
-    assert_eq!(doctor::disk_of("a\nfs 1 2 y 4 /"), None);
-    assert!(doctor::disk_findings(&FakeRunner::default(), "").is_empty());
+    assert_eq!(
+        doctor::in_container_fallback::disk_entry_of("a\nb 1 2 3 4"),
+        None
+    );
+    assert_eq!(
+        doctor::in_container_fallback::disk_entry_of("a\nfs x 2 3 4 /"),
+        None
+    );
+    assert_eq!(
+        doctor::in_container_fallback::disk_entry_of("a\nfs 1 2 y 4 /"),
+        None
+    );
     Ok(())
 }
 

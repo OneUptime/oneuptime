@@ -31,7 +31,7 @@ use crate::compose::{compose, words};
 use crate::console::listed;
 use crate::doctor::config_checks::{
     host_findings, is_ip_address, is_valid_lets_encrypt_account_key, is_valid_lets_encrypt_email,
-    split_host, DOCS_URL,
+    split_host,
 };
 use crate::doctor::finding::{Finding, Level};
 use crate::init::gigabytes;

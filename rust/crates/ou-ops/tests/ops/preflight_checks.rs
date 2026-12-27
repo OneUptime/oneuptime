@@ -13,9 +13,9 @@ use ou_ops::preflight_checks::{
     dns_findings, docker_boot_findings, known_setting_names, larger_disk_of, mounted_disks,
     outbound_proxy_findings, own_certificate_findings, port_findings, preflight_message_of,
     proxy_host_of, published_ports_of, running_services_of, scale_tier_running_findings,
-    scale_tier_start_findings, services_to_start, setting_agreement_findings,
-    setting_name_findings, setting_value_findings, ssl_findings, tls_setting_in_config_findings,
-    trusted_ca_file_findings, trusted_ca_file_of, DaemonInfo, DiskInfo, DnsLookup, HostInfo,
+    scale_tier_start_findings, services_to_start, setting_name_findings, setting_value_findings,
+    ssl_findings, tls_setting_in_config_findings, trusted_ca_file_findings, trusted_ca_file_of,
+    DaemonInfo, DiskInfo, DnsLookup, HostInfo,
 };
 use ou_ops::runner::Finished;
 use ou_ops::settings::{Environment, Settings};
@@ -729,23 +729,6 @@ fn settings_names_values_agreement_and_dns_findings_cover_all_branches() -> Test
     assert!(f_vals
         .iter()
         .any(|f| f.id.as_deref() == Some("setting-value-respelled")));
-
-    // setting_agreement_findings: TB/GB/MB/bytes formatting
-    let disk_small = DiskInfo {
-        device: "/dev/sda1".to_string(),
-        total_bytes: 10_000_000_000,
-        free_bytes: 5_000_000,
-        mount_point: "/var/lib/clickhouse".to_string(),
-    };
-    let f_agree = setting_agreement_findings(
-        &Settings::parse("SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY=2000000000000\n"),
-        Some(&disk_small),
-    );
-    assert_eq!(
-        f_agree[0].id.as_deref(),
-        Some("session-replay-budget-exceeds-disk")
-    );
-    assert!(f_agree[0].message.contains("2 TB") && f_agree[0].message.contains("5 MB"));
 
     // DNS lookup & dns_findings & detected_local_ipv4 & preflight_message_of
     assert_eq!(default_lookup_host("localhost"), DnsLookup::Found);

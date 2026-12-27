@@ -815,6 +815,7 @@ fn failed(console: &mut Console<'_>, text: &str) -> i32 {
 }
 
 /// `oneuptime init` on `args.folder` with deterministic default hooks (used by tests).
+#[cfg(any(test, feature = "testkit"))]
 pub fn run(args: &InitArgs, context: &mut InitContext<'_>, console: &mut Console<'_>) -> i32 {
     let hooks = InitHooks::default();
     run_with_hooks(args, context, &hooks, console)

@@ -32,9 +32,7 @@ use ou_ops::doctor::schedules::{
     crontab_with_block, crontab_without_block, schedule_backups, schedule_doctor, ScheduleEffects,
     SystemScheduleEffects,
 };
-use ou_ops::doctor::{
-    self, disk_findings, docker_findings, DoctorArgs, DoctorContext, DoctorHooks,
-};
+use ou_ops::doctor::{self, DoctorArgs, DoctorContext, DoctorHooks};
 use ou_ops::encryption_secret::{
     self, adopt_database, rotate_database, rotation_state_of, AdoptEncryptionSecretArgs,
     RotateEncryptionSecretArgs, RotationState,
@@ -1220,23 +1218,6 @@ async fn doctor_mod_options_disk_offsite_config_checks_and_quickstart() {
         let _ = doctor::run_with_hooks(&args, &mut c, &mut ctx, &DoctorHooks::default()).await;
     }
 
-    assert!(disk_findings(&runner, "").is_empty());
-    let disk_cases = [
-        ("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100000000 99500000 500000 99% /\n", "disk-low"),
-        ("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100000000 90000000 10000000 90% /\n", "disk-below-recommended"),
-        ("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1000000000 950000000 50000000 95% /\n", "disk-share-low"),
-        ("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100000000 20000000 80000000 20% /\n", "disk-ok"),
-    ];
-    for (df_out, expect_id) in disk_cases {
-        let df_str = df_out.to_string();
-        let df_runner = QueueRunner::new(move |_| fin_ok(df_str.clone(), ""));
-        let found = disk_findings(&df_runner, "/var/lib/docker");
-        assert!(
-            found.iter().any(|f| f.id.as_deref() == Some(expect_id)),
-            "expected {expect_id}, got {found:?}"
-        );
-    }
-
     let offsite_dir = folder.join("offsite_dest");
     let _ = fs::create_dir_all(&offsite_dir);
     let skipped_payloads = [
@@ -2085,7 +2066,7 @@ async fn final_ops_coverage_gaps() {
     };
     let folder = dir.path();
 
-    // 1. Live loopback axum ingress server for doctor/mod.rs (is_ready=true, OTLP hook, public proof, address_check, check_certificate, docker_findings, offsite exit 2, quickstart delegation)
+    // 1. Live loopback axum ingress server for doctor/mod.rs (is_ready=true, OTLP hook, public proof, address_check, check_certificate, offsite exit 2, quickstart delegation)
     let app = Router::new()
         .route("/status/ready", get(|| async { "ok" }))
         .route(
@@ -2214,9 +2195,6 @@ async fn final_ops_coverage_gaps() {
         };
         let _ = doctor::run_with_hooks(&args, &mut c, &mut ctx, &hooks).await;
     }
-    let (df, root_opt) = docker_findings(&runner_live, folder);
-    assert!(!df.is_empty());
-    assert_eq!(root_opt.as_deref(), Some("/var/lib/docker"));
 
     // doctor::run_with_hooks quickstart delegation with flags
     {

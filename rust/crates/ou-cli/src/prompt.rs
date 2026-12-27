@@ -7,9 +7,12 @@
 //! [`TerminalPrompter`] asks the process's own terminal. Tests hand the runtime a [`Prompter`]
 //! of their own.
 
+#[cfg(any(test, feature = "testkit"))]
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(any(test, feature = "testkit"))]
+use std::sync::Mutex;
 
 /// What asks the person at the terminal.
 pub trait Prompter: Send + Sync {
@@ -79,12 +82,14 @@ impl Prompter for TerminalPrompter {
 
 /// A [`Prompter`] that answers from a list, as a person would type the answers, and keeps
 /// the questions it was asked: for tests. An answer it runs out of is an empty line.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct ScriptedPrompter {
     answers: Mutex<VecDeque<String>>,
     asked: Mutex<Vec<String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl ScriptedPrompter {
     /// A prompter that gives `answers`, in order.
     pub fn new(answers: &[&str]) -> Arc<Self> {
@@ -111,6 +116,7 @@ impl ScriptedPrompter {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Prompter for ScriptedPrompter {
     fn confirm(&self, message: &str) -> bool {
         is_confirmation(&self.ask(format!("{message} [y/N] ")))

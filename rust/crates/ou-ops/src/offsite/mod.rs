@@ -18,7 +18,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
 use aws_lc_rs::pbkdf2;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -34,8 +34,11 @@ use crate::dumps::{clickhouse_folder, dated_name, day_of, human_size, names_in};
 use crate::runner::{Command, Input, Runner};
 use crate::settings::Environment;
 use crate::CONFIG_FILE;
+#[cfg(any(test, feature = "testkit"))]
+use aes::cipher::BlockDecryptMut;
 
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
+#[cfg(any(test, feature = "testkit"))]
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 
 mod local;
@@ -298,6 +301,7 @@ pub fn encrypt_config_bytes_with_salt(
 }
 
 /// Decrypts bytes produced by [`encrypt_config_bytes`] or `openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 -salt`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn decrypt_config_bytes(encrypted: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
     if encrypted.len() <= 16 || &encrypted[..8] != SALTED_HEADER {
         return Err("Encrypted config does not start with OpenSSL Salted__ header.".to_string());

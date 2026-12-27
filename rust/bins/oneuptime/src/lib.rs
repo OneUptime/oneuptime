@@ -456,36 +456,6 @@ fn startup_migrations_boot_step(env: EnvSource) -> ou_app::BootStep {
     })
 }
 
-/// Builds the Axum router for the configured `oneuptime` server role: the
-/// home role's site, or the routers `ou_app` composes for the role's
-/// feature sets on the datastores `env` names, applying the schema
-/// migrations first when `RUN_DATABASE_MIGRATIONS_ON_BOOT` asks for it.
-pub async fn build_app_router(
-    config: &AppConfig,
-    env: &EnvSource,
-    state: RuntimeState,
-    enterprise: Enterprise,
-) -> Result<Router, String> {
-    let shutdown = Arc::new(ShutdownController::new());
-    let signal = shutdown.subscribe();
-    let keep = Arc::clone(&shutdown);
-    let mut boot_router = build_app_server_with_context(
-        config,
-        env,
-        state,
-        enterprise,
-        DatastoreWait::from_env(env),
-        signal,
-        None,
-    )
-    .await
-    .map(|(router, _)| router)?;
-    // Keep the shutdown sender alive for as long as the returned router lives
-    // so non-migrating boot steps do not observe spurious cancellation.
-    boot_router = boot_router.layer(axum::Extension(keep));
-    Ok(boot_router)
-}
-
 /// How long a client has to send a request's head, as Node's `headersTimeout` gave it: 76
 /// seconds, above the 60 seconds NGINX keeps an idle upstream connection open, so the server is
 /// never the side that closes a reused connection first. A connection that sends no complete
@@ -669,27 +639,13 @@ enum ServeFailure {
     Unrecorded(String),
 }
 
+#[cfg(test)]
 impl ServeFailure {
     fn into_message(self) -> String {
         match self {
             Self::Recorded(msg) | Self::Unrecorded(msg) => msg,
         }
     }
-}
-
-/// Binds and serves the `oneuptime` HTTP server (and the native OTLP/gRPC
-/// server when `FeatureSet::Telemetry` and an OTLP gRPC port are configured)
-/// until `shutdown_signal` fires, enforcing [`HTTP_DRAIN_TIMEOUT`].
-pub async fn serve_with_shutdown(
-    config: &AppConfig,
-    env: &EnvSource,
-    state: RuntimeState,
-    shutdown_signal: ou_runtime::ShutdownSignal,
-    enterprise: Enterprise,
-) -> Result<String, String> {
-    serve_with_shutdown_inner(config, env, state, shutdown_signal, enterprise)
-        .await
-        .map_err(ServeFailure::into_message)
 }
 
 async fn serve_with_shutdown_inner(
@@ -886,33 +842,6 @@ async fn drain_auxiliary_listener(
             None
         }
     }
-}
-
-/// [`serve_with_shutdown`] with a caller-chosen bounded drain window.
-///
-/// Binds the HTTP listener immediately so `/status/live` answers `200 OK` and
-/// `/status/ready` answers `503` while connecting to Valkey/PostgreSQL and
-/// running boot checks (`#14395`). On shutdown, drains HTTP and OTLP gRPC,
-/// then awaits in-flight background worker jobs and flushes the OTLP telemetry
-/// WAL within `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` before returning (`#14396`).
-pub async fn serve_with_shutdown_and_drain(
-    config: &AppConfig,
-    env: &EnvSource,
-    state: RuntimeState,
-    shutdown_signal: ShutdownSignal,
-    enterprise: Enterprise,
-    drain_timeout: Duration,
-) -> Result<String, String> {
-    serve_with_shutdown_and_drain_inner(
-        config,
-        env,
-        state,
-        shutdown_signal,
-        enterprise,
-        drain_timeout,
-    )
-    .await
-    .map_err(ServeFailure::into_message)
 }
 
 async fn serve_with_shutdown_and_drain_inner(
@@ -1520,6 +1449,78 @@ mod tests {
     use tempfile::tempdir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
+
+    /// Builds the Axum router for the configured `oneuptime` server role: the
+    /// home role's site, or the routers `ou_app` composes for the role's
+    /// feature sets on the datastores `env` names, applying the schema
+    /// migrations first when `RUN_DATABASE_MIGRATIONS_ON_BOOT` asks for it.
+    async fn build_app_router(
+        config: &AppConfig,
+        env: &EnvSource,
+        state: RuntimeState,
+        enterprise: Enterprise,
+    ) -> Result<Router, String> {
+        let shutdown = Arc::new(ShutdownController::new());
+        let signal = shutdown.subscribe();
+        let keep = Arc::clone(&shutdown);
+        let mut boot_router = build_app_server_with_context(
+            config,
+            env,
+            state,
+            enterprise,
+            DatastoreWait::from_env(env),
+            signal,
+            None,
+        )
+        .await
+        .map(|(router, _)| router)?;
+        // Keep the shutdown sender alive for as long as the returned router lives
+        // so non-migrating boot steps do not observe spurious cancellation.
+        boot_router = boot_router.layer(axum::Extension(keep));
+        Ok(boot_router)
+    }
+
+    /// Binds and serves the `oneuptime` HTTP server (and the native OTLP/gRPC
+    /// server when `FeatureSet::Telemetry` and an OTLP gRPC port are configured)
+    /// until `shutdown_signal` fires, enforcing [`HTTP_DRAIN_TIMEOUT`].
+    async fn serve_with_shutdown(
+        config: &AppConfig,
+        env: &EnvSource,
+        state: RuntimeState,
+        shutdown_signal: ou_runtime::ShutdownSignal,
+        enterprise: Enterprise,
+    ) -> Result<String, String> {
+        serve_with_shutdown_inner(config, env, state, shutdown_signal, enterprise)
+            .await
+            .map_err(ServeFailure::into_message)
+    }
+
+    /// [`serve_with_shutdown`] with a caller-chosen bounded drain window.
+    ///
+    /// Binds the HTTP listener immediately so `/status/live` answers `200 OK` and
+    /// `/status/ready` answers `503` while connecting to Valkey/PostgreSQL and
+    /// running boot checks (`#14395`). On shutdown, drains HTTP and OTLP gRPC,
+    /// then awaits in-flight background worker jobs and flushes the OTLP telemetry
+    /// WAL within `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` before returning (`#14396`).
+    async fn serve_with_shutdown_and_drain(
+        config: &AppConfig,
+        env: &EnvSource,
+        state: RuntimeState,
+        shutdown_signal: ShutdownSignal,
+        enterprise: Enterprise,
+        drain_timeout: Duration,
+    ) -> Result<String, String> {
+        serve_with_shutdown_and_drain_inner(
+            config,
+            env,
+            state,
+            shutdown_signal,
+            enterprise,
+            drain_timeout,
+        )
+        .await
+        .map_err(ServeFailure::into_message)
+    }
 
     /// Calls itself until `bytes` of the thread's stack are in use since the first call, `from`,
     /// and answers how many are.

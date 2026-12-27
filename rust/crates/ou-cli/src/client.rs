@@ -168,6 +168,7 @@ impl ConnectionSettings {
     }
 
     /// The settings of this process's own environment.
+    #[cfg(test)]
     pub fn from_process() -> Self {
         Self::from_env(&crate::config::process_env()).0
     }
@@ -351,8 +352,10 @@ pub fn instance_origin(instance_url: &str) -> String {
 impl ApiClient {
     /// Creates a new API client for the instance at `base_url` with `api_key`: its requests
     /// go to the instance's `instance_origin`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self, CliError> {
-        Self::with_settings(base_url, api_key, &ConnectionSettings::from_process())
+        let (settings, _) = ConnectionSettings::from_env(&crate::config::process_env());
+        Self::with_settings(base_url, api_key, &settings)
     }
 
     /// [`ApiClient::new`], with the connection `settings` given.
@@ -370,6 +373,7 @@ impl ApiClient {
     }
 
     /// Returns the origin requests go to.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn base_url(&self) -> &str {
         &self.base_url
     }

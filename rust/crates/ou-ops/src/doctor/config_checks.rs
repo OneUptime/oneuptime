@@ -1126,6 +1126,7 @@ fn parse_log_level(value: &str) -> Option<&'static str> {
 
 /// LogLevel.js's `logLevelFindings`: notes when `LOG_LEVEL` or per-service
 /// `*_LOG_LEVEL` is set to `OFF` or `ERROR`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn log_level_findings(settings: &Settings) -> Vec<Finding> {
     log_level_findings_for(settings, None, None)
 }
@@ -1494,25 +1495,9 @@ pub fn value_findings(settings: &Settings) -> Vec<Finding> {
         .collect()
 }
 
-/// Doctor.js's `configFindings` without `log_level_findings` (used by `doctor::check`,
-/// which runs `log_level_findings_for` after reading active Compose services).
-pub fn config_findings_without_log_level(settings: &Settings) -> Vec<Finding> {
-    let mut findings = picked_port_findings(settings);
-    findings.extend(host_findings(settings));
-    findings.extend(proxy_protocol_findings(settings));
-    findings.extend(image_registry_findings(settings));
-    findings.extend(ssl_config_findings(settings));
-    findings.extend(placeholder_findings(settings));
-    findings.extend(cname_and_backup_findings(settings));
-    findings.extend(http2_findings(settings));
-    findings.extend(day2_config_findings(settings));
-    findings.extend(value_findings(settings));
-    findings
-}
-
-/// Doctor.js's `configFindings`: Preflight's port, host, PROXY protocol, and
-/// image registry checks; SSL, placeholder secret, CNAME/backup, day-2,
-/// HTTP/2, log-level, and value checks.
+/// Doctor.js's `configFindings`: Preflight's port, host, PROXY protocol, and image registry
+/// checks; SSL, placeholder secret, CNAME/backup, HTTP/2, day-2 and value checks. What
+/// [`log_level_findings_for`] says is asked once it is known which services run.
 pub fn config_findings(settings: &Settings) -> Vec<Finding> {
     let mut findings = picked_port_findings(settings);
     findings.extend(host_findings(settings));
@@ -1523,7 +1508,6 @@ pub fn config_findings(settings: &Settings) -> Vec<Finding> {
     findings.extend(cname_and_backup_findings(settings));
     findings.extend(http2_findings(settings));
     findings.extend(day2_config_findings(settings));
-    findings.extend(log_level_findings(settings));
     findings.extend(value_findings(settings));
     findings
 }

@@ -141,11 +141,6 @@ impl SubscriptionPlans {
         self.plans.iter().find(|plan| plan.has_plan_id(plan_id))
     }
 
-    /// Whether `plan_id` is one of the plans' prices (`isValidPlanId`).
-    pub fn is_valid_plan_id(&self, plan_id: &str) -> bool {
-        self.by_id(plan_id).is_some()
-    }
-
     /// The name of the plan `plan_id` is a price of (`getPlanType`), or
     /// Node's 400 "Plan ID is invalid".
     pub fn plan_type(&self, plan_id: &str) -> Result<&str, BillingError> {
@@ -216,30 +211,6 @@ impl SubscriptionPlans {
 
 /// Maximum active monitors allowed on the Free plan (`AllowedActiveMonitorCountInFreePlan`).
 pub const ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN: usize = 10;
-
-/// The switch column that turns a plan-gated table's record off below the plan
-/// (`PlanGatedTable.ts`).
-pub const PLAN_GATED_TABLE_SWITCH_COLUMN: &str = "isEnabled";
-
-/// Formats Node's 402 plan-upgrade refusal (`BillingPermission.ts`).
-pub fn plan_upgrade_required_message(required_plan: &str) -> String {
-    format!("Please upgrade your plan to {required_plan} to access this feature")
-}
-
-/// Returns `true` when an update payload writes at least one key and every written key is
-/// `isEnabled = false` on a table that has a boolean `isEnabled` switch column
-/// (`PlanGatedTable.isPlanGatedTableSwitchOff`).
-pub fn is_plan_gated_table_switch_off(
-    table_has_is_enabled_bool: bool,
-    written_columns: &[(String, bool)],
-) -> bool {
-    if !table_has_is_enabled_bool || written_columns.is_empty() {
-        return false;
-    }
-    written_columns
-        .iter()
-        .all(|(col, is_false)| col == PLAN_GATED_TABLE_SWITCH_COLUMN && *is_false)
-}
 
 /// Which plan sets a project's active monitor limit (`ActiveMonitorLimitKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,6 +377,13 @@ fn parse_int(text: Option<&str>) -> Option<i64> {
 mod tests {
     use super::*;
 
+    impl SubscriptionPlans {
+        /// Whether `plan_id` is one of the plans' prices (`isValidPlanId`).
+        fn is_valid_plan_id(&self, plan_id: &str) -> bool {
+            self.by_id(plan_id).is_some()
+        }
+    }
+
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     fn plans() -> SubscriptionPlans {
@@ -550,29 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_gated_table_and_active_monitor_limit_helpers_match_node() {
-        assert_eq!(
-            plan_upgrade_required_message("Scale"),
-            "Please upgrade your plan to Scale to access this feature"
-        );
-        assert!(is_plan_gated_table_switch_off(
-            true,
-            &[("isEnabled".to_string(), true)]
-        ));
-        assert!(!is_plan_gated_table_switch_off(
-            false,
-            &[("isEnabled".to_string(), true)]
-        ));
-        assert!(!is_plan_gated_table_switch_off(true, &[]));
-        assert!(!is_plan_gated_table_switch_off(
-            true,
-            &[("isEnabled".to_string(), false)]
-        ));
-        assert!(!is_plan_gated_table_switch_off(
-            true,
-            &[("isEnabled".to_string(), true), ("name".to_string(), true)]
-        ));
-
+    fn a_plans_limit_of_active_monitors_is_nodes() {
         let free = ActiveMonitorPlanLimit::resolve(None, true);
         assert_eq!(
             free,

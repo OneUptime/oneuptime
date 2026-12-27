@@ -41,8 +41,8 @@ use self::address::{
     otlp_grpc_target_of, proxy_findings, CertificateOutcome,
 };
 use self::config_checks::{
-    apply_safe_config_fixes, compose_env_file_findings, config_findings_without_log_level,
-    host_findings, is_ip_address, log_level_findings_for, not_read_findings, split_host, DOCS_URL,
+    apply_safe_config_fixes, compose_env_file_findings, config_findings, host_findings,
+    is_ip_address, log_level_findings_for, not_read_findings, split_host, DOCS_URL,
 };
 use self::container_runs::{
     changed_settings_of, container_run_findings, encryption_secret_mismatch_findings, fixes_of,
@@ -1109,7 +1109,7 @@ async fn check(
     let env_map: HashMap<String, String> = env.exported().into_iter().collect();
 
     // 2. Static config checks.
-    findings.extend(config_findings_without_log_level(&settings));
+    findings.extend(config_findings(&settings));
     findings.extend(trusted_ca_file_findings(
         &settings,
         &args.folder,
@@ -1565,18 +1565,6 @@ fn docker_findings_with_daemon(
     (vec![finding], Some((daemon, root)))
 }
 
-/// Preflight.js's `dockerFindings`, said as the doctor says them, and
-/// Docker's root folder when it answered.
-pub fn docker_findings(runner: &dyn Runner, folder: &Path) -> (Vec<Finding>, Option<String>) {
-    let (findings, daemon) = docker_findings_with_daemon(runner, folder);
-    (findings, daemon.map(|(_, root)| root))
-}
-
-/// DoctorInContainers.js's `diskOf`: (total, free) bytes from `df -Pk`.
-pub fn disk_of(output: &str) -> Option<(u64, u64)> {
-    disk_entry_of(output).map(|d| (d.total_bytes, d.free_bytes))
-}
-
 fn root_disk_findings_of(free_bytes: u64, total_bytes: u64, root: &str) -> Vec<Finding> {
     if free_bytes < MINIMUM_FREE_DISK_TO_RUN_BYTES {
         return vec![Finding::fix(
@@ -1624,18 +1612,6 @@ fn root_disk_findings_of(free_bytes: u64, total_bytes: u64, root: &str) -> Vec<F
             gigabytes(free_bytes)
         ),
     )]
-}
-
-/// Doctor.js's `diskFindings`.
-pub fn disk_findings(runner: &dyn Runner, root: &str) -> Vec<Finding> {
-    if root.is_empty() {
-        return Vec::new();
-    }
-    let df = runner.run(&Command::new("df", ["-Pk", root]).timeout(COMMAND_TIMEOUT));
-    match df.succeeded().then(|| disk_of(&df.stdout)).flatten() {
-        Some((total, free)) => root_disk_findings_of(free, total, root),
-        None => Vec::new(),
-    }
 }
 
 /// `BackupOffsiteCheck.js`: checks `BACKUP_OFFSITE_DESTINATION` when set in `config.env`.
@@ -1739,4 +1715,31 @@ pub async fn main(args: &DoctorArgs) -> i32 {
         make_secret: &mut make_secret,
     };
     run_with_hooks(args, &mut console, &mut context, &DoctorHooks::system()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_that_fills_is_said_by_what_is_free_of_it() {
+        for (sizes, id) in [
+            ("100000000 99500000 500000 99%", "disk-low"),
+            ("100000000 90000000 10000000 90%", "disk-below-recommended"),
+            ("1000000000 950000000 50000000 95%", "disk-share-low"),
+            ("100000000 20000000 80000000 20%", "disk-ok"),
+        ] {
+            let df = format!(
+                "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 {sizes} /\n"
+            );
+            let said: Vec<Option<String>> = disk_entry_of(&df)
+                .into_iter()
+                .flat_map(|disk| {
+                    root_disk_findings_of(disk.free_bytes, disk.total_bytes, "/var/lib/docker")
+                })
+                .map(|finding| finding.id)
+                .collect();
+            assert_eq!(said, [Some(id.to_string())], "{sizes}");
+        }
+    }
 }

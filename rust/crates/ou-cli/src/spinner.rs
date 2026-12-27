@@ -80,11 +80,6 @@ impl Spinner {
         }
     }
 
-    /// Whether it shows (`enabled`).
-    pub fn enabled(&self) -> bool {
-        self.line.is_some()
-    }
-
     /// Says `message` from now on, at once, with the frame last shown (`update`).
     pub fn update(&self, message: &str) {
         let Some(line) = &self.line else {
@@ -137,6 +132,13 @@ fn lock(line: &Mutex<SpinnerLine>) -> std::sync::MutexGuard<'_, SpinnerLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Spinner {
+        /// Whether it shows (`enabled`).
+        fn enabled(&self) -> bool {
+            self.line.is_some()
+        }
+    }
 
     #[test]
     fn a_spinner_turns_on_standard_error_and_clears_its_line_when_it_stops() {
