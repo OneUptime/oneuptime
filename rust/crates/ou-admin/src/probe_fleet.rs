@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, CacheStructures};
 use ou_config::setup::InstallKind;
+use ou_log_redaction::scrub_secrets_from_message;
 use ou_model_hooks::probe_disagreement::{self, ProbeDisagreement};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -233,6 +234,16 @@ fn bounded_text(value: Option<&Value>, max: usize) -> Option<String> {
     (!text.is_empty()).then(|| text.chars().take(max).collect())
 }
 
+fn scrubbed_bounded_text(value: Option<&Value>, max: usize) -> Option<String> {
+    let text = value?.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let scrubbed = scrub_secrets_from_message(text);
+    let trimmed = scrubbed.trim();
+    (!trimmed.is_empty()).then(|| trimmed.chars().take(max).collect())
+}
+
 /// A number as JavaScript's `readNonNegativeInteger` reads it: whole and not
 /// below zero, else `None`.
 fn whole(value: Option<&Value>) -> Option<u64> {
@@ -331,7 +342,7 @@ fn egress_of(value: Option<&Value>) -> Option<Egress> {
         reachable,
         has_reached,
         lost_at: time_of(record.get("lostAt")),
-        error: bounded_text(record.get("error"), MAX_ERROR_LENGTH),
+        error: scrubbed_bounded_text(record.get("error"), MAX_ERROR_LENGTH),
         holds_results: record.get("holdsResults") == Some(&Value::Bool(true)),
         held_monitor_count: held,
         checked_at,
@@ -358,8 +369,8 @@ pub fn parse_replica(raw: &Value, now: DateTime<Utc>) -> Option<ReplicaDiagnosti
     let monitoring_workers = number("monitoringWorkers");
     let monitor_fetch_limit = number("monitorFetchLimit");
     let computed_inverted = is_inverted_batching(monitoring_workers, monitor_fetch_limit);
-    let icmp_error = bounded_text(record.get("icmpError"), MAX_ERROR_LENGTH);
-    let playwright_error = bounded_text(record.get("playwrightError"), MAX_ERROR_LENGTH);
+    let icmp_error = scrubbed_bounded_text(record.get("icmpError"), MAX_ERROR_LENGTH);
+    let playwright_error = scrubbed_bounded_text(record.get("playwrightError"), MAX_ERROR_LENGTH);
     let flag = |key: &str| record.get(key).and_then(Value::as_bool);
     Some(ReplicaDiagnostics {
         hostname: bounded_text(record.get("hostname"), MAX_HOSTNAME_LENGTH)
@@ -1954,6 +1965,58 @@ mod tests {
             }
             let found = findings_of(&[report(body)], install_kind);
             assert!(found.len() >= 4, "{install_kind:?}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn probe_replica_errors_are_scrubbed_before_showing_in_findings_or_bundles() {
+        let now = Utc::now();
+        let raw = json!({
+            "instanceId": "probe-inst-sec",
+            "hostname": "probe-sec-1",
+            "icmpCapable": false,
+            "icmpError": "proxy http://probe:icmp-secret-11@proxy.internal:3128 refused",
+            "playwrightReady": false,
+            "playwrightError": "Authorization: Bearer pw-secret-22",
+            "egress": {
+                "reachable": false,
+                "hasReached": true,
+                "lostAt": (now - chrono::Duration::minutes(5)).to_rfc3339(),
+                "error": "GET https://probe:egress-secret-33@api.example.com failed",
+                "holdsResults": true,
+                "heldMonitorCount": 2,
+                "checkedAt": now.to_rfc3339()
+            }
+        });
+        let parsed = parse_replica(&raw, now);
+        assert!(parsed.is_some());
+        if let Some(replica) = parsed {
+            assert!(!replica
+                .icmp_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("icmp-secret-11"));
+            assert!(!replica
+                .playwright_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("pw-secret-22"));
+            assert!(!replica
+                .egress
+                .as_ref()
+                .and_then(|e| e.error.as_deref())
+                .unwrap_or_default()
+                .contains("egress-secret-33"));
+
+            let probe = probe_of(&[raw]);
+            let bundle = serde_json::to_string(&to_bundle_json(std::slice::from_ref(&probe)))
+                .unwrap_or_default();
+            let findings = serde_json::to_string(&probe_findings(&probe, InstallKind::Unknown))
+                .unwrap_or_default();
+            for secret in ["icmp-secret-11", "pw-secret-22", "egress-secret-33"] {
+                assert!(!bundle.contains(secret), "leaked {secret} in bundle");
+                assert!(!findings.contains(secret), "leaked {secret} in findings");
+            }
         }
     }
 }

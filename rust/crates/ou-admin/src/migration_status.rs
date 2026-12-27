@@ -536,7 +536,8 @@ impl MigrationRunSnapshot {
             migration_name: text_of(row.migration_name),
             migration_index: count(row.migration_index),
             migration_total: count(row.migration_total),
-            error_message: text_of(row.error_message),
+            error_message: text_of(row.error_message)
+                .map(|message| scrub_secrets_from_message(&message)),
             started_at: row.started_at.map(to_millis)?,
             heartbeat_at: row.heartbeat_at.map(to_millis)?,
             migration_started_at: row.migration_started_at.map(to_millis),
@@ -815,7 +816,7 @@ fn read_sync_issue(value: &Value) -> Option<Value> {
         "expectedType": text("expectedType"),
         "actualType": text("actualType"),
         "isAggregate": object.get("isAggregate") == Some(&Value::Bool(true)),
-        "reason": text("reason"),
+        "reason": text("reason").map(|reason| scrub_secrets_from_message(&reason)),
     }))
 }
 
@@ -841,7 +842,7 @@ pub fn read_clickhouse_schema_sync(
         "appVersion": app_version,
         "hostName": text_of(host_name),
         "status": status,
-        "errorMessage": text_of(error_message),
+        "errorMessage": text_of(error_message).map(|message| scrub_secrets_from_message(&message)),
         "issues": issues,
         "syncedAt": iso(synced_at),
     }))
@@ -1508,5 +1509,53 @@ mod tests {
             "each schema migration once"
         );
         assert!(data.iter().any(|name| name == "UpdateGlobalConfigFromEnv"));
+    }
+
+    #[test]
+    fn stored_migration_run_and_clickhouse_sync_errors_are_scrubbed_on_read() -> TestResult {
+        let row = MigrationRunRow {
+            app_version: Some("19.0.0".to_string()),
+            runner: Some("MigrateJob".to_string()),
+            status: Some("Failed".to_string()),
+            error_message: Some(
+                "connect failed for postgres://migrator:pg-secret-99@db.internal:5432/oneuptime"
+                    .to_string(),
+            ),
+            started_at: Some(at("2026-12-16T09:00:00Z")?),
+            heartbeat_at: Some(at("2026-12-16T09:01:00Z")?),
+            finished_at: Some(at("2026-12-16T09:01:00Z")?),
+            read_at: Some(at("2026-12-16T09:02:00Z")?),
+            ..MigrationRunRow::default()
+        };
+        let snapshot = MigrationRunSnapshot::read(row).ok_or("a run")?;
+        let error_message = snapshot.error_message.as_deref().unwrap_or_default();
+        assert!(!error_message.contains("pg-secret-99"), "{error_message}");
+        let upgrade = upgrade_from_run(&snapshot).ok_or("an upgrade")?;
+        let reason = upgrade["reason"].as_str().unwrap_or_default();
+        assert!(!reason.contains("pg-secret-99"), "{reason}");
+
+        let sync = read_clickhouse_schema_sync(
+            Some("19.0.0".to_string()),
+            Some("app-1".to_string()),
+            Some("Failed".to_string()),
+            Some("http://default:ch-secret-42@clickhouse.internal:8123 failed".to_string()),
+            Some(json!([
+                {
+                    "kind": "ViewFailed",
+                    "table": "LogItemV2",
+                    "reason": "Authorization: Bearer ch-bearer-secret-77"
+                }
+            ])),
+            Some(at("2026-12-16T09:00:00Z")?),
+        )
+        .ok_or("a sync")?;
+        let sync_err = sync["errorMessage"].as_str().unwrap_or_default();
+        assert!(!sync_err.contains("ch-secret-42"), "{sync_err}");
+        let issue_reason = sync["issues"][0]["reason"].as_str().unwrap_or_default();
+        assert!(
+            !issue_reason.contains("ch-bearer-secret-77"),
+            "{issue_reason}"
+        );
+        Ok(())
     }
 }

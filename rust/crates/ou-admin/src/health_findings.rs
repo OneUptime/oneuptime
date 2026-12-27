@@ -31,6 +31,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::ReplicaReads;
 use ou_jobs::QueueWorkerRelease;
+use ou_log_redaction::scrub_secrets_from_message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Row as _};
@@ -687,9 +688,11 @@ async fn within_deadline<T>(read: impl Future<Output = T>) -> Result<T, Unchecke
         .map_err(|_| UncheckedReason::TimedOut(READ_DEADLINE.as_secs()))
 }
 
-/// The first line of what failed, as a check that did not run says it.
+/// The first line of what failed, scrubbed of credentials, as a check or
+/// finding says it.
 fn first_line(text: &str) -> String {
-    let line = text.lines().next().unwrap_or_default().trim();
+    let scrubbed = scrub_secrets_from_message(text);
+    let line = scrubbed.lines().next().unwrap_or_default().trim();
     line.chars().take(MAX_REASON_LENGTH).collect()
 }
 
