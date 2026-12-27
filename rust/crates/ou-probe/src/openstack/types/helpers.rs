@@ -28,23 +28,7 @@ pub struct CatalogUrlRefusal {
 /// Checks whether a host literal is loopback, link-local, metadata, or reserved
 /// (`VMwareVCenterAddress.isForbiddenHost`).
 pub fn is_forbidden_host_literal(host: &str) -> bool {
-    let lower = host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_ascii_lowercase();
-    if lower.is_empty()
-        || lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower == "localhost.localdomain"
-        || lower == "metadata.google.internal"
-    {
-        return true;
-    }
-    if let Ok(ip) = lower.parse::<IpAddr>() {
-        return is_forbidden_vcenter_ip(ip);
-    }
-    false
+    is_forbidden_vcenter_host(host)
 }
 
 /// Normalizes and validates a Keystone Auth URL (`OpenStackAuthUrl.normalize`).
@@ -943,9 +927,17 @@ mod helper_coverage_tests {
             "sub.localhost",
             "localhost.localdomain",
             "metadata.google.internal",
+            "metadata.goog",
+            "host.docker.internal",
+            "gateway.docker.internal",
             "[::1]",
             "127.0.0.1",
             "169.254.169.254",
+            "168.63.129.16",
+            "192.0.0.192",
+            "fd20:ce::254",
+            "64:ff9b::169.254.169.254",
+            "fe80::1%eth0",
         ] {
             assert!(is_forbidden_host_literal(h), "expected forbidden: {h}");
         }

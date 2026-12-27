@@ -15,7 +15,7 @@ use http::{Method, Request};
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper_util::rt::TokioIo;
-use ou_http_kit::connect_to_one_of;
+use ou_http_kit::{classify_ip, connect_to_one_of, is_forbidden_hostname, AddressTier};
 use ou_tls::{Check, Connector, Options, TlsStream};
 use rustls_pki_types::ServerName;
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::ErrorKind;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq as _;
@@ -34,17 +34,9 @@ use tokio::sync::Mutex as AsyncMutex;
 #[path = "pinned_tls_coverage_tests.rs"]
 mod coverage_tests;
 
-const FORBIDDEN_HOST_NAMES: &[&str] = &[
-    "localhost",
-    "localhost.localdomain",
-    "ip6-localhost",
-    "ip6-loopback",
-    "metadata",
-    "metadata.google.internal",
-    "metadata.goog",
-    "instance-data",
-    "instance-data.ec2.internal",
-];
+/// Additional loopback aliases blocked beside [`ou_http_kit::is_forbidden_hostname`].
+const EXTRA_FORBIDDEN_HOST_NAMES: &[&str] =
+    &["localhost.localdomain", "ip6-localhost", "ip6-loopback"];
 
 /// Peer X.509 certificate details captured on trust decisions and observer callbacks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,61 +302,38 @@ pub enum PinnedHttpError {
     },
 }
 
-/// Returns `true` if `host_input` is loopback, unspecified, link-local, or cloud metadata.
-/// Permits RFC1918 / RFC4193 private LAN hosts.
+fn strip_zone_id(host: &str) -> &str {
+    host.split('%').next().unwrap_or(host)
+}
+
+/// Returns `true` if `host_input` is loopback, unspecified, link-local, cloud metadata, or
+/// otherwise forbidden by `ou_http_kit`'s SSRF rules. Permits RFC1918 / RFC4193 private LAN hosts.
 pub fn is_forbidden_collector_host(host_input: &str) -> bool {
     let mut host = host_input.trim().to_ascii_lowercase();
     if host.starts_with('[') && host.ends_with(']') {
         host = host[1..host.len() - 1].to_string();
     }
-    if host.ends_with('.') {
+    while host.ends_with('.') {
         host.pop();
     }
     if host.is_empty() {
         return true;
     }
-    if FORBIDDEN_HOST_NAMES.contains(&host.as_str()) || host.ends_with(".localhost") {
+    if is_forbidden_hostname(&host) || EXTRA_FORBIDDEN_HOST_NAMES.contains(&host.as_str()) {
         return true;
     }
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    if let Ok(ip) = strip_zone_id(&host).parse::<IpAddr>() {
         return is_forbidden_collector_ip(ip);
     }
     false
 }
 
-/// Returns `true` if `ip` belongs to a forbidden tier (loopback, unspecified, link-local,
-/// cloud metadata `169.254.0.0/16`, `100.100.100.200`, `fd00:ec2::254`, multicast, or
-/// reserved/broadcast `>= 224.0.0.0`). Permits RFC1918 / RFC4193 private LAN addresses.
+/// Returns `true` if `ip` belongs to [`AddressTier::Forbidden`] (loopback, unspecified,
+/// link-local, cloud metadata including AWS/GCP/Azure/Oracle/Alibaba, `KUBERNETES_SERVICE_HOST`,
+/// IPv6 transition/translation prefixes carrying forbidden IPv4 targets, multicast, or
+/// reserved/broadcast ranges). Permits RFC1918 / RFC4193 private LAN addresses.
 pub fn is_forbidden_collector_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_forbidden_ipv4(v4),
-        IpAddr::V6(v6) => is_forbidden_ipv6(v6),
-    }
-}
-
-fn is_forbidden_ipv4(v4: Ipv4Addr) -> bool {
-    let [a, b, c, d] = v4.octets();
-    a == 0
-        || a == 127
-        || (a == 169 && b == 254)
-        || (a == 100 && b == 100 && c == 100 && d == 200)
-        || a >= 224
-}
-
-fn is_forbidden_ipv6(v6: Ipv6Addr) -> bool {
-    if v6.is_unspecified() || v6.is_loopback() || v6.is_multicast() {
-        return true;
-    }
-    if let Some(mapped) = v6.to_ipv4_mapped() {
-        return is_forbidden_ipv4(mapped);
-    }
-    let segs = v6.segments();
-    // fe80::/10 link-local
-    if (segs[0] & 0xffc0) == 0xfe80 {
-        return true;
-    }
-    // fd00:ec2::254 (AWS IPv6 IMDS)
-    segs == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+    classify_ip(ip) == AddressTier::Forbidden
 }
 
 /// Normalizes a SHA-256 certificate fingerprint into 32 uppercase hex pairs separated by `:`.
@@ -520,14 +489,17 @@ pub async fn resolve_pinned_addresses(
         return Err(ResolveAddressError::EmptyHost);
     }
 
-    if let Ok(ip) = clean.parse::<IpAddr>() {
+    let literal_candidate = strip_zone_id(clean);
+    if let Ok(ip) = literal_candidate.parse::<IpAddr>() {
         if is_forbidden_collector_ip(ip) {
             return Err(ResolveAddressError::ForbiddenAddress {
                 host: clean.to_string(),
                 ip: Some(ip),
             });
         }
-        return Ok(vec![ip]);
+        if literal_candidate == clean {
+            return Ok(vec![ip]);
+        }
     }
 
     if is_forbidden_collector_host(clean) {
@@ -1145,19 +1117,42 @@ mod tests {
             "::1",
             "169.254.169.254",
             "100.100.100.200",
+            "168.63.129.16",
+            "192.0.0.192",
             "0.0.0.0",
             "224.0.0.1",
             "fd00:ec2::254",
+            "fd00:ec2::253",
+            "fd20:ce::254",
             "::ffff:127.0.0.1",
+            "::ffff:168.63.129.16",
+            "::ffff:0:169.254.169.254",
+            "::169.254.169.254",
+            "::127.0.0.1",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
+            "2002:a9fe:a9fe::1",
+            "2001:0000:a9fe:a9fe::1",
+            "fe80::1%eth0",
+            "[fe80::1%25eth0]",
             "localhost",
+            "localhost..",
             "api.localhost",
             "metadata.google.internal",
+            "custom.google.internal",
+            "host.docker.internal",
+            "gateway.docker.internal",
         ] {
             assert!(
                 resolve_pinned_addresses(forbidden, 443, Some(Duration::from_secs(2)))
                     .await
                     .is_err(),
                 "expected refusal for {forbidden:?}"
+            );
+            assert!(
+                is_forbidden_collector_host(forbidden),
+                "expected is_forbidden_collector_host({forbidden:?}) == true"
             );
         }
 
