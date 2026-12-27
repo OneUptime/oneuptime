@@ -189,7 +189,7 @@ Calendar apps do not deliver alarms from subscribed feeds — Google drops them,
 3. Choose how reminders reach you under **Before my on-call shift starts** on **User Settings** > **Notification Settings** (On-Call tab). Email and push are on by default.
 :::
 
-Each reminder is sent once per shift. The message names the schedule, the policies it pages through and the start time in your time zone.
+Each reminder is sent once per shift. The message names the schedule, the policies that page you on that shift and the start time in your time zone. When someone covers for you on one policy only, they are reminded of that policy, and you of the others.
 
 - A shift that lands inside one of your lead times because of a late override — someone hands you a shift 20 minutes before it starts — gets a single catch-up reminder straight away.
 - If a shift you were reminded about is handed to someone else, you get **My upcoming on-call shift is reassigned**, a separate event type so it can be silenced on its own.

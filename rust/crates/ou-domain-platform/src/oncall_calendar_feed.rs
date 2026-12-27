@@ -1668,12 +1668,7 @@ mod tests {
         let sched_id = Uuid::new_v4();
 
         // Fallback when schedule is absent from `materialized.schedules` and `layers`.
-        let empty_mat = Materialized {
-            schedules: Vec::new(),
-            shifts: Vec::new(),
-            layers: HashMap::new(),
-            people: HashMap::new(),
-        };
+        let empty_mat = Materialized::default();
         let fallback_id = sched_id.to_string();
         let fallback_proj = project_id.to_string();
         let segs = segments_from_materialized(

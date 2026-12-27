@@ -189,7 +189,7 @@ Kalenderapper leverer ikke alarmer fra abonnerte feeder — Google forkaster dem
 3. Velg hvordan påminnelser når deg under **Før vakten min starter** på **Brukerinnstillinger** > **Varslingsinnstillinger** (fanen Vakt). E-post og push er på som standard.
 :::
 
-Hver påminnelse sendes én gang per vakt. Meldingen nevner vaktplanen, policyene den varsler gjennom, og starttidspunktet i din tidssone.
+Hver påminnelse sendes én gang per vakt. Meldingen nevner vaktplanen, policyene som varsler deg på vakten, og starttidspunktet i din tidssone. Når noen dekker for deg på bare én policy, blir de påminnet om den policyen og du om de andre.
 
 - En vakt som havner innenfor en av påminnelsestidene dine på grunn av en sen overstyring — noen gir deg en vakt 20 minutter før den starter — får straks én innhentingspåminnelse.
 - Gis en vakt du har fått påminnelse om, til noen andre, får du **Min kommende vakt blir tildelt noen andre**, en egen hendelsestype, så den kan dempes for seg selv.

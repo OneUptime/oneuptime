@@ -79,7 +79,7 @@ impl Teams {
     }
 
     /// Accepts the invitation `membership`.
-    async fn accept(&self, membership: Uuid) -> TestResult {
+    pub(crate) async fn accept(&self, membership: Uuid) -> TestResult {
         let accepted = Map::from_iter([("hasAcceptedInvitation".to_string(), json!(true))]);
         let props = InteractionProps::root();
         self.0

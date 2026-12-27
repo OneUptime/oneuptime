@@ -19,16 +19,17 @@
 
 use super::handoff_posts::{Handoff, JustJoined};
 use super::policy_notices::{named, rules_in_words, PolicyNotice};
+use super::policy_rosters::Rosters;
 use super::schedule_handoff::{
     db_err, join_names, read_handoff_policies, read_members, read_policies_still_paging,
     rules_in_order, HandoffRule,
 };
-use super::schedule_roster::read_stored_roster;
 use crate::hooks::open_policy_time_log_if_needed;
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
 use ou_auth::joined_and_left::{MemberJoined, MembersLeft, RuleOfTeam};
-use sqlx::{PgPool, Row};
+use ou_model_hooks::on_call_now::ON_CALL_FOR_RULES;
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -277,49 +278,62 @@ pub(crate) async fn read_news_of_joining(
 }
 
 /// The shifts at `now` in which somebody who `joined` the project is on call, or next, one for
-/// each policy that pages the schedule (`OnCallHandoffPosts.postJoinedDuringShift`). Who is on
-/// call is read off the rosters; one whose time is over is the next hand-off's to tell.
+/// each policy that has them there (`OnCallHandoffPosts.postJoinedDuringShift`). Who is on call is
+/// read off the rosters; one whose time is over is the next hand-off's to tell.
 async fn read_shifts_joined_in(
     pool: &PgPool,
     joined: &MemberJoined,
     now: DateTime<Utc>,
 ) -> Result<Vec<Handoff>, DomainError> {
     let schedules: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "OnCallDutyPolicySchedule"
-           WHERE "projectId" = $1 AND $2 IN ("currentUserIdOnRoster", "nextUserIdOnRoster")
-             AND ("rosterHandoffAt" IS NULL OR "rosterHandoffAt" > $3) AND "deletedAt" IS NULL
-           ORDER BY "createdAt", "_id""#,
+        r#"SELECT schedule."_id" FROM "OnCallDutyPolicySchedule" schedule
+           WHERE schedule."projectId" = $1 AND schedule."deletedAt" IS NULL
+             AND ($2 IN (schedule."currentUserIdOnRoster", schedule."nextUserIdOnRoster")
+                  OR EXISTS (SELECT 1 FROM "ou_policy_rosters" own
+                             WHERE own."schedule_id" = schedule."_id"
+                               AND $2 IN (own."current_user_id", own."next_user_id")))
+           ORDER BY schedule."createdAt", schedule."_id""#,
     )
     .bind(joined.project_id)
     .bind(joined.user_id)
-    .bind(now)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
     let mut shifts = Vec::new();
     for schedule in schedules {
-        let Some(roster) = read_stored_roster(pool, schedule).await? else {
+        let Some(rosters) = Rosters::read(pool, schedule).await.map_err(db_err)? else {
             continue;
         };
         let policies = read_handoff_policies(pool, schedule)
             .await
             .map_err(db_err)?;
-        let people: Vec<Uuid> = [roster.current_user_id, roster.next_user_id]
-            .into_iter()
-            .flatten()
-            .collect();
-        let members = read_members(pool, joined.project_id, &people)
-            .await
-            .map_err(db_err)?;
-        let just_joined = if roster.current_user_id == Some(joined.user_id) {
-            JustJoined::OnCall
-        } else {
-            JustJoined::Next
-        };
-        shifts.extend(policies.iter().map(|policy| Handoff {
-            just_joined: Some(just_joined),
-            ..policy.handoff(schedule, &roster, &roster, |id| members.contains(&id))
-        }));
+        for policy in policies {
+            let roster = rosters.of(policy.policy_id);
+            let just_joined = if roster.current_user_id == Some(joined.user_id) {
+                JustJoined::OnCall
+            } else if roster.next_user_id == Some(joined.user_id) {
+                JustJoined::Next
+            } else {
+                continue;
+            };
+            if roster
+                .handoff_at
+                .is_some_and(|handoff_at| handoff_at <= now)
+            {
+                continue;
+            }
+            let people: Vec<Uuid> = [roster.current_user_id, roster.next_user_id]
+                .into_iter()
+                .flatten()
+                .collect();
+            let members = read_members(pool, joined.project_id, &people)
+                .await
+                .map_err(db_err)?;
+            shifts.push(Handoff {
+                just_joined: Some(just_joined),
+                ..policy.handoff(schedule, roster, roster, |id| members.contains(&id))
+            });
+        }
     }
     Ok(shifts)
 }
@@ -410,7 +424,7 @@ async fn read_rules_that_page(
     memberships: &[Membership],
 ) -> Result<Vec<RuleOfMember>, sqlx::Error> {
     let teams: Vec<Uuid> = memberships.iter().map(|it| it.team).collect();
-    let rows = sqlx::query(
+    let rows = sqlx::query(AssertSqlSafe(format!(
         r#"SELECT policy."_id" AS "policyId", policy."name" AS "policyName",
                   rule."_id" AS "ruleId", rule."name" AS "ruleName", rule."order" AS "ruleOrder",
                   path."teamId", path."scheduleId", path."scheduleName"
@@ -424,14 +438,9 @@ async fn read_rules_that_page(
                FROM "OnCallDutyPolicyEscalationRuleTeam"
                WHERE "projectId" = $1 AND "teamId" = ANY($3::uuid[]) AND "deletedAt" IS NULL
                UNION
-               SELECT paged."onCallDutyPolicyEscalationRuleId", NULL::uuid, schedule."_id",
-                      schedule."name"::text
-               FROM "OnCallDutyPolicyEscalationRuleSchedule" paged
-               JOIN "OnCallDutyPolicySchedule" schedule
-                 ON schedule."_id" = paged."onCallDutyPolicyScheduleId"
-                AND schedule."deletedAt" IS NULL
-               WHERE paged."projectId" = $1 AND schedule."currentUserIdOnRoster" = $2
-                 AND NOT COALESCE(paged."pageNextInRotation", FALSE) AND paged."deletedAt" IS NULL
+               SELECT on_call.rule_id, NULL::uuid, on_call.schedule_id, on_call.schedule_name::text
+               FROM ({ON_CALL_FOR_RULES}) on_call
+               WHERE on_call.project_id = $1 AND on_call.user_id = $2
            ) path
            JOIN "OnCallDutyPolicyEscalationRule" rule
              ON rule."_id" = path."ruleId" AND rule."deletedAt" IS NULL
@@ -439,8 +448,8 @@ async fn read_rules_that_page(
              ON policy."_id" = rule."onCallDutyPolicyId" AND policy."deletedAt" IS NULL
             AND NOT policy."isArchived"
            ORDER BY policy."name", policy."_id", rule."order" NULLS LAST, rule."_id",
-                    path."scheduleName""#,
-    )
+                    path."scheduleName""#
+    )))
     .bind(joined.project_id)
     .bind(joined.user_id)
     .bind(&teams)

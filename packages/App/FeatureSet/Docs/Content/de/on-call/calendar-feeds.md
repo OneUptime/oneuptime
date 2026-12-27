@@ -189,7 +189,7 @@ Kalender-Apps liefern keine Alarme aus abonnierten Feeds — Google verwirft sie
 3. Wählen Sie, wie Erinnerungen Sie erreichen, unter **Bevor meine Bereitschaftsschicht beginnt** in **Benutzereinstellungen** > **Benachrichtigungseinstellungen** (Tab Bereitschaft). E-Mail und Push sind standardmäßig an.
 :::
 
-Jede Erinnerung wird einmal pro Schicht gesendet. Die Nachricht nennt den Plan, die Richtlinien, über die er alarmiert, und die Startzeit in Ihrer Zeitzone.
+Jede Erinnerung wird einmal pro Schicht gesendet. Die Nachricht nennt den Plan, die Richtlinien, die Sie in dieser Schicht alarmieren, und die Startzeit in Ihrer Zeitzone. Springt jemand nur bei einer Richtlinie für Sie ein, wird diese Person an diese Richtlinie erinnert und Sie an die anderen.
 
 - Eine Schicht, die durch eine späte Vertretung in eine Ihrer Vorlaufzeiten fällt — jemand übergibt Ihnen eine Schicht 20 Minuten vor Beginn —, erhält sofort eine einzelne Nachhol-Erinnerung.
 - Wird eine Schicht, an die Sie erinnert wurden, an jemand anderen übergeben, erhalten Sie **Meine bevorstehende Bereitschaftsschicht wird neu zugewiesen**, ein eigener Ereignistyp, der sich separat stummschalten lässt.

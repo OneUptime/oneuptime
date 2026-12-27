@@ -10,13 +10,16 @@
 //! on-call roster" and the others), on every channel those settings turn on: email, text,
 //! call, push, WhatsApp and the chat channels.
 //!
+//! - Each policy speaks for whom it pages itself: an override of its own counts for it alone, so
+//!   two policies that page one schedule may tell two people that they are on call now.
 //! - An archived policy pages nobody: nobody is told that they are on call for it.
 //! - A rule that pages the next person in the rotation does not page whoever is on call: the
 //!   hand-off tells nobody for it.
 //! - Only a member of the project is told: nothing pages someone only invited, or who has left.
-//! - "You are no longer on-call" is said for a policy only when nothing on it pages them any
-//!   more: not while one of its rules names them, one of its teams has them, or another of
-//!   its schedules has them on call (or next in a rotation it pages that way).
+//! - "You are no longer on-call" is said for a policy only to whoever was on call for it, and only
+//!   when nothing on it pages them any more: not while one of its rules names them, one of its
+//!   teams has them, or another of its schedules has them on call (or next in a rotation it pages
+//!   that way).
 //! - A turn of active hours is told once: not "You are now on-call" again when the person
 //!   resumes their own turn after its hours closed, and not "You are no longer on-call" while
 //!   they are only between two windows of it.
@@ -26,6 +29,7 @@
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::policy_runs::chat_people::PolicyChannels;
 use crate::policy_runs::handoff_posts::{self, gap_after_off_hours, Handoff};
+use crate::policy_runs::policy_rosters::StoredRoster;
 use crate::policy_runs::rule_reach::{paged_through_schedule, read_overrides};
 use crate::policy_runs::shift_reminders::schedule_link;
 use crate::state::{DomainError, OnCallStore};
@@ -44,7 +48,7 @@ use ou_workers::user_notifications::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -252,99 +256,48 @@ pub fn handoff_rule_vars(rules: &[HandoffRule]) -> Vec<(&'static str, String)> {
     vars
 }
 
-/// A schedule's roster as it stores it (`OnCallDutyPolicySchedule`'s roster columns).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct StoredRoster {
-    /// Who is on call now.
-    pub current_user_id: Option<Uuid>,
-    /// When they hand off.
-    pub handoff_at: Option<DateTime<Utc>>,
-    /// Who is next.
-    pub next_user_id: Option<Uuid>,
-    /// When the next shift hands off.
-    pub next_handoff_at: Option<DateTime<Utc>>,
-    /// When the shift on call started.
-    pub start_at: Option<DateTime<Utc>>,
-    /// When the next shift starts.
-    pub next_start_at: Option<DateTime<Utc>>,
-    /// The turn the roster is in.
-    pub turn_key: Option<String>,
-    /// Nobody on call in the schedule's off hours, until then.
-    pub off_hours_until: Option<DateTime<Utc>>,
-}
-
-/// Whether two roster moments are the same (none and none are), to the millisecond as Node
-/// compares them (`isSameRosterTime`).
-fn is_same_moment(a: Option<DateTime<Utc>>, b: Option<DateTime<Utc>>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a.timestamp_millis() == b.timestamp_millis(),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-impl StoredRoster {
-    /// Whether `other` is the same roster - the same people, the same times, the same turn
-    /// (Node's `isSameRoster`): then nobody is told, and nothing is written.
-    pub fn is_same(&self, other: &StoredRoster) -> bool {
-        self.columns_unlike(other).is_empty()
-    }
-
-    /// The columns of `OnCallDutyPolicySchedule` in which `other` is another roster.
-    pub(super) fn columns_unlike(&self, other: &StoredRoster) -> Vec<&'static str> {
-        [
-            (
-                "currentUserIdOnRoster",
-                self.current_user_id == other.current_user_id,
-            ),
-            (
-                "rosterHandoffAt",
-                is_same_moment(self.handoff_at, other.handoff_at),
-            ),
-            (
-                "nextUserIdOnRoster",
-                self.next_user_id == other.next_user_id,
-            ),
-            (
-                "rosterNextHandoffAt",
-                is_same_moment(self.next_handoff_at, other.next_handoff_at),
-            ),
-            (
-                "rosterStartAt",
-                is_same_moment(self.start_at, other.start_at),
-            ),
-            (
-                "rosterNextStartAt",
-                is_same_moment(self.next_start_at, other.next_start_at),
-            ),
-            (
-                "rosterTurnKey",
-                self.turn_key.as_deref().filter(|key| !key.is_empty())
-                    == other.turn_key.as_deref().filter(|key| !key.is_empty()),
-            ),
-            (
-                "rosterOffHoursUntil",
-                is_same_moment(self.off_hours_until, other.off_hours_until),
-            ),
-        ]
-        .into_iter()
-        .filter(|(_, is_same)| !is_same)
-        .map(|(column, _)| column)
-        .collect()
-    }
-}
-
 /// The turn of active hours the roster moved in (Node's `OnCallHandoffTurn`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct HandoffTurn {
+pub(super) struct HandoffTurn {
     /// The person on call now resumes their own turn after its active hours closed.
-    pub is_resuming: bool,
+    pub(super) is_resuming: bool,
     /// The person who was on call is only between two windows of their turn.
-    pub is_pausing: bool,
+    pub(super) is_pausing: bool,
     /// When the turn of the shift on call now ends, when more windows of it follow.
-    pub current_turn_ends_at: Option<DateTime<Utc>>,
+    pub(super) current_turn_ends_at: Option<DateTime<Utc>>,
     /// When the turn of the next shift ends, when more windows of it follow.
-    pub next_turn_ends_at: Option<DateTime<Utc>>,
+    pub(super) next_turn_ends_at: Option<DateTime<Utc>>,
+}
+
+/// What a change of who is on call in a schedule is to one policy that pages it.
+#[derive(Debug, Clone)]
+pub(super) struct PolicyHandoff {
+    pub(super) policy: HandoffPolicy,
+    /// Whom it had on call through the schedule.
+    pub(super) previous: StoredRoster,
+    /// Whom it has now.
+    pub(super) new: StoredRoster,
+    pub(super) turn: HandoffTurn,
+}
+
+impl PolicyHandoff {
+    /// Whose shift ended.
+    fn ended(&self) -> Option<Uuid> {
+        let ended = self.previous.current_user_id;
+        ended.filter(|_| ended != self.new.current_user_id)
+    }
+
+    /// Whose shift began.
+    fn started(&self) -> Option<Uuid> {
+        let started = self.new.current_user_id;
+        started.filter(|_| started != self.previous.current_user_id)
+    }
+
+    /// Who is next now, and was not.
+    fn is_next(&self) -> Option<Uuid> {
+        let next = self.new.next_user_id;
+        next.filter(|_| next != self.previous.next_user_id)
+    }
 }
 
 /// Who a hand-off may tell (Node's `HandoffReach`).
@@ -353,8 +306,8 @@ struct HandoffReach {
     /// The members of the project among the hand-off's people; `None` when they could not
     /// be read, and then everyone counts as a member, as Node tells them.
     members: Option<HashSet<Uuid>>,
-    /// The policies that still page whoever's shift ended.
-    still_paging: HashSet<Uuid>,
+    /// Each policy with whoever it had on call and pages no more.
+    no_longer_on_call: HashSet<(Uuid, Uuid)>,
 }
 
 impl HandoffReach {
@@ -364,8 +317,8 @@ impl HandoffReach {
             .is_none_or(|members| members.contains(&user_id))
     }
 
-    fn is_still_paged_by(&self, policy_id: Uuid) -> bool {
-        self.still_paging.contains(&policy_id)
+    fn is_no_longer_on_call(&self, user_id: Uuid, policy_id: Uuid) -> bool {
+        self.no_longer_on_call.contains(&(policy_id, user_id))
     }
 }
 
@@ -645,58 +598,89 @@ pub(crate) async fn read_policies_still_paging(
     Ok(paging)
 }
 
-/// Who a hand-off may tell (Node's `EscalationRuleReach.readHandoff`): one read of who is a
-/// member, for everyone it names; the policies are read for whoever's shift ended, only when
-/// they are a member. A read that fails tells as before, and is logged.
+/// Which of `policies` had `person` on call through `schedule_id`, and page them no more: not
+/// through it, and in no other way either ([`read_policies_still_paging`]). A policy that the
+/// schedule was only just put on had nobody on call yet, so no time is logged for it.
+async fn read_policies_left(
+    deps: &HandoffDeps<'_>,
+    project_id: Uuid,
+    schedule_id: Uuid,
+    person: Uuid,
+    policies: &[Uuid],
+    now: DateTime<Utc>,
+) -> Result<Vec<Uuid>, DomainError> {
+    let mut left: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "onCallDutyPolicyId" FROM "OnCallDutyPolicyTimeLog"
+           WHERE "onCallDutyPolicyScheduleId" = $1 AND "userId" = $2
+             AND "onCallDutyPolicyId" = ANY($3::uuid[])
+             AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
+    )
+    .bind(schedule_id)
+    .bind(person)
+    .bind(policies)
+    .fetch_all(deps.pool)
+    .await
+    .map_err(db_err)?;
+    let still_paging =
+        read_policies_still_paging(deps.pool, deps.oncall_store, project_id, person, &left, now)
+            .await?;
+    left.retain(|policy| !still_paging.contains(policy));
+    Ok(left)
+}
+
+/// Who the hand-offs of `schedule_id` may tell (Node's `EscalationRuleReach.readHandoff`): one read
+/// of who is a member, for everyone they name; the policies are read for each member whose shift
+/// ended. A read that fails tells as before, and is logged.
 async fn read_handoff_reach(
     deps: &HandoffDeps<'_>,
     project_id: Uuid,
-    policy_ids: &[Uuid],
-    ended_user_id: Option<Uuid>,
-    user_ids: &[Option<Uuid>],
+    schedule_id: Uuid,
+    handoffs: &[PolicyHandoff],
     now: DateTime<Utc>,
 ) -> HandoffReach {
-    let mut people: Vec<Uuid> = Vec::new();
-    for user_id in user_ids.iter().flatten() {
-        if !people.contains(user_id) {
-            people.push(*user_id);
-        }
-    }
+    let people: BTreeSet<Uuid> = handoffs
+        .iter()
+        .flat_map(|handoff| {
+            [
+                handoff.previous.current_user_id,
+                handoff.new.current_user_id,
+                handoff.new.next_user_id,
+            ]
+        })
+        .flatten()
+        .collect();
+    let people: Vec<Uuid> = people.into_iter().collect();
     let mut reach = HandoffReach::default();
-    if !people.is_empty() {
-        match read_members(deps.pool, project_id, &people).await {
-            Ok(members) => reach.members = Some(members),
-            Err(err) => {
-                tracing::error!(
-                    project_id = %project_id,
-                    error = %err,
-                    "Could not read who a schedule's hand-off may tell; everyone it names is told as before."
-                );
-            }
+    match read_members(deps.pool, project_id, &people).await {
+        Ok(members) => reach.members = Some(members),
+        Err(err) => {
+            tracing::error!(
+                project_id = %project_id,
+                error = %err,
+                "Could not read who a schedule's hand-off may tell; everyone it names is told as before."
+            );
         }
     }
-    if let Some(ended) = ended_user_id {
-        if reach.is_member(ended) && !policy_ids.is_empty() {
-            let paging = read_policies_still_paging(
-                deps.pool,
-                deps.oncall_store,
-                project_id,
-                ended,
-                policy_ids,
-                now,
-            );
-            match paging.await {
-                Ok(paging) => reach.still_paging = paging,
-                Err(err) => {
-                    tracing::error!(
-                        project_id = %project_id,
-                        user_id = %ended,
-                        error = %err,
-                        "Could not read whether the on-call policies of a schedule still page the person whose shift ended; they are told as before."
-                    );
-                }
-            }
+    let mut ended: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+    for handoff in handoffs {
+        if let Some(person) = handoff.ended().filter(|person| reach.is_member(*person)) {
+            let policies = ended.entry(person).or_default();
+            policies.push(handoff.policy.policy_id);
         }
+    }
+    for (person, policies) in ended {
+        let left = read_policies_left(deps, project_id, schedule_id, person, &policies, now);
+        let left = left.await.unwrap_or_else(|err| {
+            tracing::error!(
+                project_id = %project_id,
+                user_id = %person,
+                error = %err,
+                "Could not read whether the on-call policies of a schedule still page the person whose shift ended; they are told as before."
+            );
+            policies
+        });
+        let left = left.into_iter().map(|policy| (policy, person));
+        reach.no_longer_on_call.extend(left);
     }
     reach
 }
@@ -930,160 +914,117 @@ async fn tell(
     Ok(())
 }
 
-/// Tells the people of a change of `schedule_id`'s roster from `previous` to `new`, once
-/// for each policy in service that pages the schedule, and tells each policy's feed and channels
-/// (Node's `sendNotificationToUserOnScheduleHandoff`). Returns the policies it spoke for.
+/// Tells the people of a change of who is on call in `schedule_id`, each for the policies whose
+/// people they are, and then each policy's feed and channels (Node's
+/// `sendNotificationToUserOnScheduleHandoff`): `handoffs` are what the change is to each policy in
+/// service that pages the schedule.
 ///
-/// It is called before the new roster is stored: a failed read or send leaves the roster
-/// as it was, so the next run tells them again - at worst twice, never not at all.
-pub async fn tell_schedule_handoff(
+/// It is called before the new rosters are stored: a failed read or send leaves them as they were,
+/// so the next run tells them again - at worst twice, never not at all.
+pub(super) async fn tell_schedule_handoff(
     deps: &HandoffDeps<'_>,
     schedule_id: Uuid,
-    previous: &StoredRoster,
-    new: &StoredRoster,
-    turn: &HandoffTurn,
+    handoffs: &[PolicyHandoff],
     now: DateTime<Utc>,
-) -> Result<Vec<HandoffPolicy>, DomainError> {
-    let attachments = read_attachments(deps.pool, schedule_id)
-        .await
-        .map_err(db_err)?;
+) -> Result<(), DomainError> {
     // Only rules that page the next person, or none: nobody to tell.
-    let policies = group_handoff_policies(&attachments);
-    let Some(project_id) = policies.first().map(|policy| policy.project_id) else {
-        return Ok(policies);
+    let Some(project_id) = handoffs.first().map(|handoff| handoff.policy.project_id) else {
+        return Ok(());
     };
-
-    let is_on_call_user_changed = previous.current_user_id != new.current_user_id;
-    let policy_ids: Vec<Uuid> = policies.iter().map(|policy| policy.policy_id).collect();
-    let reach = read_handoff_reach(
-        deps,
-        project_id,
-        &policy_ids,
-        is_on_call_user_changed
-            .then_some(previous.current_user_id)
-            .flatten(),
-        &[
-            previous.current_user_id,
-            new.current_user_id,
-            new.next_user_id,
-        ],
-        now,
-    )
-    .await;
-
-    for policy in &policies {
-        if is_on_call_user_changed {
-            if let Some(ended) = previous.current_user_id {
-                // "No longer on-call" for the policy only when nothing on it pages them any
-                // more, and not while their turn is only between two of its windows.
-                if reach.is_member(ended)
-                    && !reach.is_still_paged_by(policy.policy_id)
-                    && !turn.is_pausing
-                {
-                    // A shift that ends early - an override, a layer edited - ends now.
-                    let ended_at =
-                        previous
-                            .handoff_at
-                            .map(|handoff_at| if handoff_at > now { now } else { handoff_at });
-                    tell(
-                        deps,
-                        HandoffNotice::Ended,
-                        policy,
-                        schedule_id,
-                        ended,
-                        NoticeShift {
-                            starts_at: previous.start_at,
-                            ends_at: ended_at,
-                            turn_ends_at: None,
-                            cover_link: String::new(),
-                        },
-                    )
-                    .await?;
-                }
-            }
-
-            // "You are now on-call" only to a member of the project, and not again while they
-            // resume their own turn after its active hours closed: they were told when the turn
-            // started.
-            let started = new
-                .current_user_id
-                .filter(|started| reach.is_member(*started) && !turn.is_resuming);
-            if let Some(started) = started {
-                tell(
-                    deps,
-                    HandoffNotice::Started,
-                    policy,
-                    schedule_id,
-                    started,
-                    NoticeShift {
-                        starts_at: new.start_at,
-                        ends_at: new.handoff_at,
-                        turn_ends_at: turn.current_turn_ends_at,
-                        cover_link: String::new(),
-                    },
-                )
-                .await?;
-            }
-        }
-
-        // "You are next on-call" when who is next changed, to a member of the project.
-        if previous.next_user_id != new.next_user_id {
-            if let Some(next) = new.next_user_id.filter(|next| reach.is_member(*next)) {
-                tell(
-                    deps,
-                    HandoffNotice::Next,
-                    policy,
-                    schedule_id,
-                    next,
-                    NoticeShift {
-                        starts_at: new.next_start_at,
-                        ends_at: new.next_handoff_at,
-                        turn_ends_at: turn.next_turn_ends_at,
-                        cover_link: cover_shift_link(
-                            deps.public_base_url,
-                            policy.project_id,
-                            new.next_start_at,
-                            turn.next_turn_ends_at.or(new.next_handoff_at),
-                        ),
-                    },
-                )
-                .await?;
-            }
-        }
+    let reach = read_handoff_reach(deps, project_id, schedule_id, handoffs, now).await;
+    for handoff in handoffs {
+        tell_people(deps, schedule_id, handoff, &reach, now).await?;
     }
-
-    // Each policy's feed and channels, once.
-    for policy in &policies {
+    for handoff in handoffs {
+        let PolicyHandoff {
+            policy,
+            previous,
+            new,
+            ..
+        } = handoff;
         let handoff = policy.handoff(schedule_id, previous, new, |id| reach.is_member(id));
         handoff_posts::post(deps.channels, deps.pool, &handoff, now).await;
     }
-    Ok(policies)
+    Ok(())
 }
 
-/// The policies in service that page whoever is on call in `schedule_id`, if it is exactly one
-/// (Node's `getSingleAttachedPolicyId`): the roster is then worked out with that policy's own
-/// overrides too, as its pages are. With none or several, it follows the overrides of no policy.
-pub async fn single_attached_policy_id(
-    pool: &PgPool,
+/// Tells the people of one policy what a hand-off of `schedule_id` changes for them.
+async fn tell_people(
+    deps: &HandoffDeps<'_>,
     schedule_id: Uuid,
-) -> Result<Option<Uuid>, DomainError> {
-    let policies: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT policy."_id"
-           FROM "OnCallDutyPolicyEscalationRuleSchedule" paged
-           JOIN "OnCallDutyPolicy" policy
-             ON policy."_id" = paged."onCallDutyPolicyId" AND policy."deletedAt" IS NULL
-            AND NOT policy."isArchived"
-           WHERE paged."onCallDutyPolicyScheduleId" = $1 AND paged."deletedAt" IS NULL
-             AND COALESCE(paged."pageNextInRotation", FALSE) = FALSE"#,
-    )
-    .bind(schedule_id)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-    Ok(match policies.as_slice() {
-        [only] => Some(*only),
-        _ => None,
-    })
+    handoff: &PolicyHandoff,
+    reach: &HandoffReach,
+    now: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let PolicyHandoff {
+        policy,
+        previous,
+        new,
+        turn,
+    } = handoff;
+    // "No longer on-call" for the policy only when nothing on it pages them any more, and not
+    // while their turn is only between two of its windows.
+    let ended = handoff
+        .ended()
+        .filter(|person| reach.is_no_longer_on_call(*person, policy.policy_id) && !turn.is_pausing);
+    if let Some(ended) = ended {
+        // A shift that ends early - an override, a layer edited - ends now.
+        let shift = NoticeShift {
+            starts_at: previous.start_at,
+            ends_at: previous.handoff_at.map(|handoff_at| handoff_at.min(now)),
+            turn_ends_at: None,
+            cover_link: String::new(),
+        };
+        tell(
+            deps,
+            HandoffNotice::Ended,
+            policy,
+            schedule_id,
+            ended,
+            shift,
+        )
+        .await?;
+    }
+
+    // "You are now on-call" only to a member of the project, and not again while they resume their
+    // own turn after its active hours closed: they were told when the turn started.
+    let started = handoff
+        .started()
+        .filter(|person| reach.is_member(*person) && !turn.is_resuming);
+    if let Some(started) = started {
+        let shift = NoticeShift {
+            starts_at: new.start_at,
+            ends_at: new.handoff_at,
+            turn_ends_at: turn.current_turn_ends_at,
+            cover_link: String::new(),
+        };
+        tell(
+            deps,
+            HandoffNotice::Started,
+            policy,
+            schedule_id,
+            started,
+            shift,
+        )
+        .await?;
+    }
+
+    // "You are next on-call" when who is next changed, to a member of the project.
+    if let Some(next) = handoff.is_next().filter(|person| reach.is_member(*person)) {
+        let shift = NoticeShift {
+            starts_at: new.next_start_at,
+            ends_at: new.next_handoff_at,
+            turn_ends_at: turn.next_turn_ends_at,
+            cover_link: cover_shift_link(
+                deps.public_base_url,
+                policy.project_id,
+                new.next_start_at,
+                turn.next_turn_ends_at.or(new.next_handoff_at),
+            ),
+        };
+        tell(deps, HandoffNotice::Next, policy, schedule_id, next, shift).await?;
+    }
+    Ok(())
 }
 
 pub(crate) fn db_err(err: sqlx::Error) -> DomainError {
@@ -1300,32 +1241,5 @@ mod tests {
         );
         assert_eq!(cover_shift_link("https://x", project, ends, starts), "");
         assert_eq!(cover_shift_link("https://x", project, None, ends), "");
-    }
-
-    #[test]
-    fn a_roster_is_the_same_to_the_millisecond_and_with_no_turn_as_an_empty_one() {
-        let at = Utc.with_ymd_and_hms(2026, 12, 17, 9, 0, 0).single();
-        let roster = StoredRoster {
-            current_user_id: Some(Uuid::nil()),
-            handoff_at: at,
-            turn_key: Some(String::new()),
-            ..StoredRoster::default()
-        };
-        let same = StoredRoster {
-            handoff_at: at.map(|at| at + chrono::Duration::microseconds(300)),
-            turn_key: None,
-            ..roster.clone()
-        };
-        assert!(roster.is_same(&same));
-        let later = StoredRoster {
-            handoff_at: at.map(|at| at + chrono::Duration::seconds(1)),
-            ..roster.clone()
-        };
-        assert!(!roster.is_same(&later));
-        let other_person = StoredRoster {
-            current_user_id: Some(Uuid::new_v4()),
-            ..roster.clone()
-        };
-        assert!(!roster.is_same(&other_person));
     }
 }

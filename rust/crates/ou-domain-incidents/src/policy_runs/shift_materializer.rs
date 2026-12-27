@@ -13,7 +13,8 @@
 //!    and one rotation period each, with Node's minute-aligned seams;
 //! 4. attached to two or more policies with a policy-scoped override, each such policy's
 //!    resolution is compared with the roster's, and every shift during which that policy pages
-//!    somebody else is a shift of its own (`policyVariantOf`).
+//!    somebody else is a shift of its own (`policyVariantOf`). All of its shifts, as it pages
+//!    them, are kept beside them ([`Materialized::by_policy`]).
 //!
 //! Each person is named as the schedule's project names them: someone only invited by the
 //! name typed for them, else the address they were invited at (`PendingInviteeProfiles`).
@@ -172,18 +173,9 @@ pub struct Materialized {
     pub people: HashMap<String, ShiftPerson>,
     /// Each schedule's layers as they were worked out (`layerProps`), by schedule.
     pub layers: HashMap<Uuid, Vec<LayerInput>>,
-}
-
-impl Materialized {
-    /// The shifts `user_id` is on call for (`filterShiftsForUser`).
-    pub fn shifts_of<'a>(
-        &'a self,
-        user_id: &'a str,
-    ) -> impl Iterator<Item = &'a MaterializedShift> {
-        self.shifts
-            .iter()
-            .filter(move |shift| shift.user_id.eq_ignore_ascii_case(user_id))
-    }
+    /// Every shift as a policy with overrides of its own pages it, with that policy alone, by
+    /// schedule and policy: where others page the schedule too, and page whom the roster has.
+    pub by_policy: BTreeMap<(Uuid, Uuid), Vec<MaterializedShift>>,
 }
 
 fn db_err(err: sqlx::Error) -> DomainError {
@@ -602,6 +594,14 @@ pub async fn materialize_for_schedules(
                 let Some(attached) = attached else {
                     continue;
                 };
+                let mut rules = item.schedule.attached_policies.clone();
+                rules.retain(|rule| rule.policy_id == attached.policy_id);
+                let all = of_policy.all.iter().map(|shift| MaterializedShift {
+                    policies: rules.clone(),
+                    ..to_shift(shift, &item, &people, None)
+                });
+                let key = (item.schedule.schedule_id, attached.policy_id);
+                materialized.by_policy.insert(key, all.collect());
                 for (shift, global_user_id) in &of_policy.shifts {
                     let variant = ShiftPolicyVariant {
                         policy_id: attached.policy_id,

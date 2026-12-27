@@ -189,7 +189,7 @@ Os apps de calendário não entregam os alarmes de feeds assinados — o Google 
 3. Escolha como os lembretes chegam até você em **Antes de o meu turno de prevenção começar**, em **Configurações do usuário** > **Configurações de notificação** (aba Plantão). E-mail e push vêm ligados por padrão.
 :::
 
-Cada lembrete é enviado uma vez por turno. A mensagem cita o agendamento, as políticas pelas quais ele aciona e o horário de início no seu fuso.
+Cada lembrete é enviado uma vez por turno. A mensagem cita o agendamento, as políticas que acionam você nesse turno e o horário de início no seu fuso. Quando alguém cobre você em apenas uma política, essa pessoa é lembrada dessa política, e você, das outras.
 
 - Um turno que entra em uma das suas antecedências por causa de uma substituição tardia — alguém passa um turno para você 20 minutos antes de ele começar — recebe na hora um único lembrete de recuperação.
 - Se um turno sobre o qual você foi lembrado passar para outra pessoa, você recebe **O meu próximo turno de prevenção é reatribuído**, um tipo de evento separado para que possa ser silenciado à parte.

@@ -12,7 +12,9 @@ use crate::set_up_with_record::MembershipSetUp;
 use ou_auth::joined_and_left::TeamsLeft;
 use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
 use ou_model_hooks::account_addresses::cloud_account_refusal;
+use ou_model_hooks::on_call_now::ON_CALL_FOR_RULES;
 use ou_model_hooks::state_changes::in_background;
+use sqlx::AssertSqlSafe;
 
 /// SCIM, as a license names it (Node's `EnterpriseFeature.SCIM`).
 pub(crate) const SCIM_FEATURE: &str = "scim";
@@ -1095,22 +1097,13 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
     }
 
     // 2c. Schedule escalation rules where user is currently on roster (and !pageNextInRotation).
-    if let Ok(sched_rules) = sqlx::query_as::<_, (Uuid, Uuid, Uuid)>(
-        r#"SELECT r."onCallDutyPolicyId",
-                  r."onCallDutyPolicyEscalationRuleId",
-                  r."onCallDutyPolicyScheduleId"
-           FROM "OnCallDutyPolicyEscalationRuleSchedule" r
+    if let Ok(sched_rules) = sqlx::query_as::<_, (Uuid, Uuid, Uuid)>(AssertSqlSafe(format!(
+        r#"SELECT on_call.policy_id, on_call.rule_id, on_call.schedule_id
+           FROM ({ON_CALL_FOR_RULES}) on_call
            JOIN "OnCallDutyPolicy" p
-             ON p."_id" = r."onCallDutyPolicyId" AND NOT p."isArchived"
-           JOIN "OnCallDutyPolicySchedule" s
-             ON s."_id" = r."onCallDutyPolicyScheduleId"
-           WHERE r."projectId" = $1
-             AND s."projectId" = $1
-             AND s."currentUserIdOnRoster" = $2
-             AND COALESCE(r."pageNextInRotation", false) = false
-             AND r."deletedAt" IS NULL
-             AND s."deletedAt" IS NULL"#,
-    )
+             ON p."_id" = on_call.policy_id AND NOT p."isArchived"
+           WHERE on_call.project_id = $1 AND on_call.user_id = $2"#
+    )))
     .bind(pid)
     .bind(uid)
     .fetch_all(pool)

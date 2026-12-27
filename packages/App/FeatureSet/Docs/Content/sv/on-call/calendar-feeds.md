@@ -189,7 +189,7 @@ Kalenderappar levererar inte alarm från prenumererade flöden — Google släng
 3. Välj hur påminnelser når dig under **Innan mitt jourpass börjar** på **Användarinställningar** > **Aviseringsinställningar** (fliken Jour). E-post och push är påslagna som standard.
 :::
 
-Varje påminnelse skickas en gång per pass. Meddelandet nämner schemat, de policyer det larmar via och starttiden i din tidszon.
+Varje påminnelse skickas en gång per pass. Meddelandet nämner schemat, de policyer som larmar dig under passet och starttiden i din tidszon. När någon täcker upp för dig på bara en policy påminns den personen om den policyn och du om de andra.
 
 - Ett pass som hamnar inom en av dina påminnelsetider på grund av en sen åsidosättning — någon ger dig ett pass 20 minuter innan det börjar — får direkt en enda påminnelse i efterhand.
 - Om ett pass som du har fått en påminnelse om ges till någon annan får du **Mitt kommande jourpass tilldelas någon annan**, en separat händelsetyp, så att den kan tystas för sig.

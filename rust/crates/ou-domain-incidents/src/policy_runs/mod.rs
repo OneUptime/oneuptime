@@ -28,6 +28,7 @@
 //! `policy_notices` tells people that a policy pages them from now on, or no longer does;
 //! `joined_and_left` reads what somebody who joins the project or a team, or leaves one, is told;
 //! `rule_reach` reads whom an escalation rule pages now, and through which of its rows;
+//! `policy_rosters` keeps who is on call in a schedule, for the schedule and for each policy;
 //! `on_call_time` keeps how long people are on call.
 
 pub(crate) mod acknowledgement_clocks;
@@ -59,6 +60,7 @@ pub mod user_on_call_pending;
 pub(crate) mod joined_and_left;
 pub(crate) mod on_call_time;
 pub(crate) mod policy_notices;
+pub(crate) mod policy_rosters;
 pub(crate) mod resolved_shifts;
 pub(crate) mod rule_reach;
 

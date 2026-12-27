@@ -102,6 +102,7 @@ mod paging_feed_pg;
 mod paging_ladder_pg;
 mod pg_rows;
 mod pg_unavailable;
+mod policies_of_one_schedule_pg;
 mod postmortem_comments_pg;
 mod private_records_in_episodes_pg;
 mod public_note_approvers_pg;
