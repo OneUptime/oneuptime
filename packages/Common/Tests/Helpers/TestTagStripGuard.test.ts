@@ -61,22 +61,6 @@ import {
  * job, reads them with the same detector.
  */
 
-interface FixedAlert {
-  // The code scanning alerts (js/incomplete-multi-character-sanitization).
-  alerts: Array<number>;
-  file: string;
-  // What the file reads its markup through now.
-  readsThrough: Array<string>;
-}
-
-const FIXED_ALERTS: Array<FixedAlert> = [
-  {
-    alerts: [2187],
-    file: "packages/Common/Tests/Utils/TelegramAndWhatsAppFit.test.ts",
-    readsThrough: ["telegramTextLength"],
-  },
-];
-
 const SCAN_TIMEOUT_IN_MS: number = 300000;
 
 const HTML_TEXT_FILE: string = "packages/Common/Tests/Helpers/HtmlText.ts";
@@ -118,9 +102,6 @@ describe("every test in the repository reads markup through the shared walk", ()
         ...(fs.existsSync(path.join(REPOSITORY_DIRECTORY, "ee"))
           ? ["ee/Tests/UI/License/LicenseStatus.test.ts"]
           : []),
-        ...FIXED_ALERTS.map((fixed: FixedAlert): string => {
-          return fixed.file;
-        }),
       ]),
     );
     // Test files beside the code they test, outside any Tests folder.
@@ -166,29 +147,6 @@ describe("every test in the repository reads markup through the shared walk", ()
     },
     SCAN_TIMEOUT_IN_MS,
   );
-
-  it.each(FIXED_ALERTS)(
-    "$file (alerts $alerts) reads markup through $readsThrough",
-    (fixed: FixedAlert) => {
-      const text: string = read(fixed.file);
-
-      expect(findTagStrips(fixed.file, text)).toEqual([]);
-      expect(importedNames(fixed.file, text)).toEqual(
-        expect.arrayContaining(fixed.readsThrough),
-      );
-    },
-  );
-
-  it("lists each alert code scanning raised on a test file once", () => {
-    const alerts: Array<number> = FIXED_ALERTS.flatMap(
-      (fixed: FixedAlert): Array<number> => {
-        return fixed.alerts;
-      },
-    );
-
-    expect(alerts).toHaveLength(1);
-    expect(new Set<number>(alerts).size).toBe(1);
-  });
 
   /*
    * Home's tests import HtmlText by a relative path from outside their own

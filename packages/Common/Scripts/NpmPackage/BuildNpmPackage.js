@@ -107,8 +107,6 @@ const PINNED_LEFT_OUT = Object.freeze({
     "the workspace notification rule forms' choices, as dropdown options (UI/Utils/Dropdown)",
   "Types/Workspace/NotificationRules/NotificationRuleConditionMatch":
     "matches one condition of a workspace notification rule by the condition types NotificationRuleCondition declares; new in 16.0.0 and never published (UI/Utils/Dropdown)",
-  "Types/Workspace/NotificationRules/NotificationRuleUtil":
-    "matches workspace notification rules by the condition types NotificationRuleCondition declares (UI/Utils/Dropdown)",
   "Types/Workspace/NotificationRules/PolicyNameConditionSwitch":
     "switches an on-call rule's policy-name condition to the policies it names, with the conditions NotificationRuleCondition declares; new in 16.0.0 and never published (UI/Utils/Dropdown)",
   "Utils/Dashboard/Components/DashboardClockComponent":
