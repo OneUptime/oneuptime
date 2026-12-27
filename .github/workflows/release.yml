@@ -130,6 +130,8 @@ jobs:
             /rust/Cargo.lock
             /ee/Rust/**/Cargo.toml
             /ee/Rust/Cargo.lock
+            /Scripts/Release/CheckReleaseHistory.sh
+            /Scripts/Release/PreviousRelease.js
           sparse-checkout-cone-mode: false
       - name: Check version and verify not already released
         id: determine
@@ -233,6 +235,16 @@ jobs:
           echo "minor=${minor}" >> "$GITHUB_OUTPUT"
           echo "patch=${patch}" >> "$GITHUB_OUTPUT"
           echo "Using version: ${VERSION_RAW}"
+
+      # A server installed with git clone --depth 1 fetches everything behind
+      # this commit up to the release before it. A commit with the whole of
+      # main behind it is refused here, before anything is published (#20761).
+      - name: Verify that servers fetch only what is new
+        env:
+          VERSION: ${{ steps.determine.outputs.semver_base }}
+        run: |
+          previous="$(node ./Scripts/Release/PreviousRelease.js "$VERSION")"
+          bash ./Scripts/Release/CheckReleaseHistory.sh "$previous" "$GITHUB_SHA"
 
       # And the Rust crates' version, which the server, CLI, Runner and agent
       # report where APP_VERSION is not set (#14399).

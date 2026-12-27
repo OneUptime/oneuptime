@@ -18,6 +18,7 @@ pub mod doctor;
 pub mod dumps;
 pub mod encryption_key_check;
 pub mod encryption_secret;
+mod fetch_release;
 pub mod files;
 pub mod http;
 pub mod in_container;

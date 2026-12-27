@@ -63,6 +63,7 @@ const SCRIPT_FILES = [
   "Scripts/TerraformProvider/GenerateReleaseNotes.js",
   "Scripts/TerraformProvider/GoreleaserTargets.js",
   "Scripts/Release/GenerateReleaseNotes.js",
+  "Scripts/Release/ReleaseHistory.js",
   // What every upload to a release follows (ProviderRelease.js reads it).
   "Scripts/Release/ReleaseAssets.js",
   // The pinned release toolchain the script holds its own to (#11464).

@@ -25,7 +25,7 @@ section says how to title a change.
   `node Scripts/Install/SyncPackageVersions.js` writes them and
   `node Scripts/Install/SyncPackageVersions.js --check` (run by the commit hook
   and by the release run) fails on any drift.
-- Please mention all the PR's you're including in the release in the Release PR. 
+- Please mention all the PR's you're including in the release in the Release PR.
 - A push to the `release` branch starts the release run,
   `.github/workflows/release.yml` ("Push Release Images to Docker Hub and GitHub
   Container Registry"). It refuses a version that already has a GitHub release.
@@ -59,7 +59,6 @@ section says how to title a change.
 The example is 14.0.106; use the next patch version after the latest GitHub
 release (`gh release list --limit 1`).
 
-
 ### Decide on the release version
 
 - **Major** - only when the release ships a new product: a new entry in the
@@ -82,6 +81,10 @@ git checkout -b release-14.0.106 origin/main
 Name it `release-<version>`. (`release/<version>` cannot exist beside the
 `release` branch: git keeps `release` as a file where `release/` would be a
 folder.)
+
+A hotfix, for a fix that cannot wait for the rest of `main`, is cut from
+`release` instead (`git checkout -b release-14.0.106 origin/release`) and has
+only that fix. The other steps are the same.
 
 ### 2. Bump the version
 
@@ -219,15 +222,38 @@ push restarts the pull request's checks with all fixes so far.
   release branch never takes `main`'s new commits; whatever `main` merges after
   the cut waits for the next release.
 
-### 6. Merge the release pull request when every check is green
+### 6. Squash the release pull request when every check is green
 
 ```bash
 gh pr checks <number>          # every check passed or skipped
-gh pr merge <number> --merge   # --admin if the code-owner review is still missing
+gh pr merge <number> --squash --subject "Release 14.0.106 (#<number>)" --body ""
+                               # --admin if the code-owner review is still missing
 ```
 
-Merge it with a merge commit (not squash, not rebase): the merge's push to
-`release` starts the release run.
+Squash it, for the servers' sake. A server installed as the Docker Compose guide
+says holds one commit of `release`, and git gives its next update everything
+behind the new commit up to that one. Behind a squash is the release before.
+Behind a merge commit of a branch cut from `main` is all of `main`: 25 GB for
+each server, some with a disk of 20 GB (#20761). A branch cut from `release`, as
+a hotfix's, starts at that commit itself, so its pull request may be merged
+either way (`--merge` too).
+
+The push to `release` starts the release run. Its first job, `read-version`,
+fetches the commit as such a server would (`Scripts/Release/CheckReleaseHistory.sh`)
+and refuses it, before anything is published, when more is behind it than what
+is new. When it refuses a merge commit, put `release` back to the commit it was
+at and the branch back on GitHub, and squash it in a pull request of its own,
+whose tree is the one that passed the checks:
+
+```bash
+git fetch origin release
+git push origin 'origin/release^2:refs/heads/release-14.0.106'
+git push --force-with-lease origin 'origin/release^1:refs/heads/release'
+```
+
+Keep the subject "Release <version> (#<number>)": step 7 finds the pull request
+by it. GitHub keeps the pull request's commits, and the release notes list what
+they brought (`Scripts/Release/ReleaseHistory.js`).
 
 ### 7. Merge the release branch into `main` right away
 
@@ -239,15 +265,24 @@ bash Scripts/Release/MergeReleaseBranchIntoMain.sh release-14.0.106
 ```
 
 GitHub deletes the branch when its pull request merges, so the script finds the
-branch's last head where `release` holds it - the second parent of `release`'s
-merge commit, "Merge pull request #<n> from OneUptime/release-14.0.106" - and
-merges that, saying so (#10981). When the branch's name was merged more than
-once, it takes the latest merge. It refuses, and pushes nothing, a branch that
-is neither on GitHub nor merged into `release`: check the name with
-`git ls-remote --heads origin 'release-*'`.
+branch's last head by what `release` holds of it, and merges that, saying so
+(#10981):
 
-After the merges of step 5 this is usually only the last fixes, or nothing. Then
-`main` has the version bump and every fix the release ships, and the next
+- a squash, "Release 14.0.106 (#<n>)": the head GitHub keeps of the pull request;
+- a hotfix merged with a merge commit: the second parent of `release`'s merge
+  commit, "Merge pull request #<n> from OneUptime/release-14.0.106".
+
+When the branch's name was merged more than once, it takes the latest. It
+refuses, and pushes nothing, a branch that is neither on GitHub nor merged into
+`release`: check the name with `git ls-remote --heads origin 'release-*'`.
+
+It also records a squash in `main`, with a commit that has it as its second
+parent ("Record release-14.0.106, squashed into release, in main"). Without that
+git does not know that `main` has what the squash did, and the next release's
+pull request conflicts wherever `main` has changed since. So run it for every
+release, one after another, also when step 5 has merged the branch already.
+
+Then `main` has the version bump and every fix the release ships, and the next
 release branch starts from them.
 
 ### 8. Follow the release run until OneUptime has released
@@ -265,12 +300,14 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
 
 - A job that failed for a transient reason (a registry timeout, a runner lost):
   `gh run rerun <run id> --failed`.
-- A failure in the code, before anything was published: fix it in the release
-  branch, as in step 5 (which merges it into `main` too), and merge the branch
-  into `release` again. The version has no GitHub release yet, so the new run
-  goes ahead. If the first run published the Terraform provider, the new run
-  leaves it as it is: a published provider release is never changed, since the
-  registries keep the checksums of what they first read
+- A failure in the code, before anything was published: fix it in a release
+  branch of the same name, cut from `release` as a hotfix's is
+  (`git checkout -b release-14.0.106 origin/release`), and go through steps 3
+  to 7 with it again. The version has no GitHub release yet, so the new run
+  goes ahead, and its notes list what both pull requests brought. If the first
+  run published the Terraform provider, the new run leaves it as it is: a
+  published provider release is never changed, since the registries keep the
+  checksums of what they first read
   ([Scripts/TerraformProvider/README.md](Scripts/TerraformProvider/README.md#-publishing)).
   So it does the Helm charts and the Crossplane package (#11506):
   `helm-chart-deploy` packages only the chart versions `OneUptime/helm-chart`
@@ -377,12 +414,11 @@ Once OneUptime has released, see whether any pull request has merged into `main`
 since the release was cut:
 
 ```bash
-git fetch origin main release
-git log --oneline --no-merges origin/release..origin/main
+GH_TOKEN=$(gh auth token) node Scripts/Release/GenerateReleaseNotes.js --from 14.0.106 --to main
 ```
 
-These are the commits on `main` that `release` does not have; the merges of the
-release branch into `main` add nothing of their own, so they are not listed.
+These are the notes the next release would have now: what `main` has and
+14.0.106 does not.
 
 - Something listed: go back to step 1 with the next patch version, cut from
   `main` as it is now, and restart `PrioritizeReleaseRuns.sh` with the new

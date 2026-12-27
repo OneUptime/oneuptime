@@ -20,6 +20,7 @@ const {
   backupsFolderOf,
 } = require("./RollbackCheck");
 const { unreadableFindingOf } = require("./ConfigFileAccess");
+const { runGitCommand, succeeded } = require("./FetchRelease");
 
 /*
  * WHY
@@ -56,19 +57,6 @@ const { unreadableFindingOf } = require("./ConfigFileAccess");
  * Options are environment variables, because npm hands the arguments of
  * `npm run rollback -- ...` to the last command of its chain, npm start.
  */
-
-const succeeded = (result) => {
-  return Boolean(result) && !result.error && result.status === 0;
-};
-
-// As Update.js runs git: `inherit` puts git's own output on the terminal.
-const runGitCommand = (args, options) => {
-  return spawnSync("git", args, {
-    cwd: options.cwd,
-    encoding: "utf8",
-    stdio: options.inherit ? "inherit" : ["ignore", "pipe", "pipe"],
-  });
-};
 
 // restore.sh, on the terminal: it asks before it changes anything.
 const runRestoreCommand = (args, options) => {

@@ -401,10 +401,67 @@ gigabytes_of() {
     fi
 }
 
+# Whether a commit was made in the clone of one commit in $INSTALL_DIR. None
+# was when a fetch brought the commit it is at: its branch's upstream has it,
+# or the history held here begins at it, or it is a release's.
+has_own_commits() {
+    local tags
+
+    if git -C "$INSTALL_DIR" merge-base --is-ancestor HEAD '@{u}' ||
+        ! git -C "$INSTALL_DIR" rev-parse --verify --quiet 'HEAD^' >/dev/null; then
+        return 1
+    fi
+
+    tags=$(git -C "$INSTALL_DIR" tag --points-at HEAD)
+    ! printf '%s\n' "$tags" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'
+}
+
+# Moves a clone of one commit, as this installer makes it, to the newest
+# commit of the branch it follows, $1, and fetches that commit alone: behind
+# it can be the whole of OneUptime's history, 25 GB, which git pull would
+# bring too (Scripts/Install/FetchRelease.js, #20761). git keeps what was
+# changed by hand, or refuses.
+pull_one_commit() {
+    local upstream="$1"
+    local own_commits="false"
+
+    # Asked before the fetch: there is no history between the two commits to tell it by afterwards.
+    if has_own_commits; then
+        own_commits="true"
+    fi
+
+    git -C "$INSTALL_DIR" fetch --depth=1 "${upstream%%/*}" "+refs/heads/${upstream#*/}:refs/remotes/$upstream" ||
+        return 1
+
+    if git -C "$INSTALL_DIR" merge-base --is-ancestor '@{u}' HEAD; then
+        say "Already up to date."
+        return 0
+    fi
+
+    [ "$own_commits" = "false" ] || return 1
+
+    # git reset --keep takes a file for changed that was only copied or touched, until git looks at it.
+    git -C "$INSTALL_DIR" update-index -q --refresh || true
+    git -C "$INSTALL_DIR" reset --quiet --keep '@{u}'
+}
+
+update_checkout() {
+    local upstream
+
+    upstream=$(git -C "$INSTALL_DIR" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
+
+    if [ -n "$upstream" ] && [ "$(git -C "$INSTALL_DIR" rev-parse --is-shallow-repository)" = "true" ]; then
+        pull_one_commit "$upstream"
+    else
+        git -C "$INSTALL_DIR" pull --ff-only
+    fi
+}
+
 fetch_oneuptime() {
     if [ -d "$INSTALL_DIR/.git" ]; then
         step "Updating OneUptime in $INSTALL_DIR"
-        git -C "$INSTALL_DIR" pull --ff-only
+        update_checkout ||
+            fail "git could not update $INSTALL_DIR, so OneUptime was not updated or started. Files changed in it by hand, or commits of your own, are the usual reason (git -C $INSTALL_DIR status shows them): put them in docker-compose.override.yml or config.env instead, then run this again."
     elif [ -e "$INSTALL_DIR" ]; then
         fail "$INSTALL_DIR already exists and is not a OneUptime folder. Move it away, or set ONEUPTIME_DIR to another folder."
     else

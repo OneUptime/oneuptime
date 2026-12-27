@@ -10,6 +10,7 @@ mod doctor;
 mod doctor_deep;
 mod doctor_parity;
 mod dumps;
+mod fetch_release;
 mod image;
 mod init;
 mod kubernetes_doctor;

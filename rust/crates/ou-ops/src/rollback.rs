@@ -18,6 +18,7 @@ use crate::before_update::can_pull;
 use crate::compose::{compose, words};
 use crate::console::{Console, OK, STOP, WARN};
 use crate::dumps::{package_version, version_of};
+use crate::fetch_release::{git, release_tag_of};
 use crate::files::{not_written_reason_of, rewrite_config, unreadable_finding_of};
 use crate::install::{Context, Install};
 use crate::is_up::is_up;
@@ -27,7 +28,7 @@ use crate::runner::Output;
 use crate::settings::set_setting;
 use crate::turned_off_services::{stop_turned_off_services, stop_turned_off_valkey};
 use crate::update::{
-    git, parse_version, read_previous_version, record_version_files, release_tag_of, SemVer,
+    parse_version, read_previous_version, record_version_files, SemVer, ENTERPRISE_TAG_PREFIX,
 };
 use crate::CONFIG_FILE;
 
@@ -35,7 +36,6 @@ pub(crate) const ROLLING_BACK_URL: &str =
     "https://oneuptime.com/docs/installation/upgrading#rolling-back";
 /// What every release has that this can go back to: the first is 14.0.94.
 const OLDEST_FILE_NEEDED: &str = "Scripts/Install/WithConfig.sh";
-const ENTERPRISE_TAG_PREFIX: &str = "enterprise-";
 
 /// `oneuptime rollback` CLI options.
 #[derive(Debug, Clone, Default, Args)]
