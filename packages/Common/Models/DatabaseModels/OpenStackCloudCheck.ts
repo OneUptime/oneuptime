@@ -459,7 +459,8 @@ export default class OpenStackCloudCheck extends BaseModel {
     required: true,
     type: TableColumnType.Number,
     title: "API Check Interval In Minutes",
-    description: "How often the API checks run: every 1, 2 or 5 minutes.",
+    description:
+      "How often the API checks run: every 1, 2 or 5 minutes. A new interval counts from the last run.",
     defaultValue: DEFAULT_OPENSTACK_API_CHECK_INTERVAL_IN_MINUTES,
   })
   public apiCheckIntervalInMinutes?: number = undefined;
@@ -532,7 +533,7 @@ export default class OpenStackCloudCheck extends BaseModel {
     type: TableColumnType.Number,
     title: "Lifecycle Check Interval In Minutes",
     description:
-      "How often the lifecycle check runs: every 15 minutes to every 24 hours.",
+      "How often the lifecycle check runs: every 15 minutes to every 24 hours. A new interval counts from the last run.",
     defaultValue: DEFAULT_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES,
   })
   public lifecycleCheckIntervalInMinutes?: number = undefined;
@@ -693,7 +694,7 @@ export default class OpenStackCloudCheck extends BaseModel {
     type: TableColumnType.Number,
     title: "Settings Version",
     description:
-      "Moves on each time these settings change, so a report of older settings never overwrites what newer ones found. Written by the server.",
+      "Moves on each time what the checks do changes, so a report of older settings never overwrites what newer ones found. How often they run is no part of that. Written by the server.",
     defaultValue: 0,
   })
   public settingsVersion?: number = undefined;

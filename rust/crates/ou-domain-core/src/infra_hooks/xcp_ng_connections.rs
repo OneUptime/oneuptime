@@ -19,8 +19,8 @@
 
 use super::connection_rules::{
     as_text, collect_again, id_in, is_given, is_true, normalize_fingerprint_and_interval,
-    presented_fingerprint, project_of, refuse, select_of, text, uuid_in, wake, wake_probe_of,
-    write_server_columns, ServerValue, COLLECTION_PROBE_KEYS,
+    plan_collection_anew, presented_fingerprint, project_of, refuse, select_of, text, uuid_in,
+    wake, wake_probe_of, write_server_columns, ServerValue, COLLECTION_PROBE_KEYS, NEXT_COLLECTION,
 };
 use super::xcp_ng_connection_tests::{
     binding, normalize_address, normalize_secrets, rebind_refusal, required_secret_name,
@@ -469,6 +469,7 @@ impl ModelHooks for XcpNgConnectionHooks {
                 ))
             }
         };
+        plan_collection_anew(&mut update_by);
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(change),
@@ -490,7 +491,12 @@ impl ModelHooks for XcpNgConnectionHooks {
             return Ok(());
         };
         after_write(ctx, &change).await?;
-        if change.is_connection_changed {
+        if change.is_connection_changed
+            || on_update
+                .update_by
+                .row_write_sql
+                .contains_key(NEXT_COLLECTION)
+        {
             wake_probe_of(
                 ctx,
                 self.cache.as_ref(),

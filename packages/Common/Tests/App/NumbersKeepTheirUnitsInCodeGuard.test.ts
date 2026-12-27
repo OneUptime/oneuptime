@@ -1352,8 +1352,6 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "a cell of the capacity page's CSV export, opened in a spreadsheet",
   "packages/Common/Utils/NetworkDiscovery/UnclaimedScanDiagnosis.ts":
     "a discovery scan's status message, written by the worker and stored with the scan",
-  "packages/Common/Utils/OpenStack/OpenStackCheckFindings.ts":
-    "an OpenStack check's finding, written by the server into the alert it opens",
   "packages/Common/Utils/OpenStack/OpenStackCollectionSettings.ts":
     "the API's refusal of an OpenStack collection interval",
   "packages/Common/Utils/VMware/VMwareCollectionSettings.ts":
@@ -1394,8 +1392,6 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "an outage notification's title and body (#12788), sent to master admins by push, SMS and email and drawn on no page: a no-break space would make each SMS of it Unicode",
   "packages/Common/Types/InstanceHealth/ValkeyCounters.ts":
     "the reason a Master Admin Alert gives for Valkey's evicted keys (#12769), in the body sent to master admins by push, SMS and email and drawn on no page: a no-break space would make each SMS of it Unicode",
-  "packages/Common/Types/OpenStack/OpenStackCheck.ts":
-    "the API's refusal of an OpenStack check's interval",
   "packages/Common/Types/Retention/ResolvedRecordRetention.ts":
     "the API's refusal of how long a resolved record is kept",
   "packages/Common/Types/Telemetry/TelemetryUsage.ts":

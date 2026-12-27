@@ -483,7 +483,7 @@ export function getOpenStackLifecycleRegionViews(data: {
         const isStale: boolean = Boolean(
           verdict &&
             !isOpenStackLifecycleVerdictCurrent({
-              finishedAt: verdict.finishedAt,
+              record: record,
               intervalInMinutes:
                 data.intervalInMinutes ||
                 DEFAULT_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES,

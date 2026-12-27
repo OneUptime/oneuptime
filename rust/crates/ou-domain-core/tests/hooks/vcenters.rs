@@ -200,17 +200,19 @@ async fn a_vcenters_saved_password_stays_where_it_was_entered_for() -> TestResul
     assert!(hints.told(other_probe, "vmware").await?);
     assert!(!hints.told(probe, "vmware").await?);
 
-    // What is no collection setting, or only how often, starts nothing over.
+    // What is no collection setting, or only how often, starts nothing over. With another interval
+    // the next collection can be due, so its probe is told.
     ok(api
         .update(PATH, &id, json!({ "description": "The lab's" }))
         .await?);
+    assert!(!hints.told(other_probe, "vmware").await?);
     ok(api
         .update(PATH, &id, json!({ "collectionIntervalInMinutes": "5" }))
         .await?);
     let row = api.saved("VMwareVCenter", &id).await?;
     assert_eq!(row["collectionIntervalInMinutes"], json!(5));
     assert_eq!(row["collectionSettingsVersion"], json!(3));
-    assert!(!hints.told(other_probe, "vmware").await?);
+    assert!(hints.told(other_probe, "vmware").await?);
 
     // Switched to the agent, which has credentials of its own.
     ok(api

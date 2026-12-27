@@ -738,7 +738,7 @@ Every service can report healthy while no one can boot an instance. `oslo.middle
 
 A lifecycle run reports once every 30 minutes, and a template reads several collections. So what the last run found is said again with each minute's API check, for as long as it is the last. An incident opens within minutes of a failed run, and closes within minutes of the next run that passes, whatever the interval is. A failed run's incident names the step and the fault Nova or Cinder gave, read from what the run reported. A fault is free text, so it is not a label: a boot that fails in a different way next time is still the same incident.
 
-Silence is not recovery. A verdict older than two and a half intervals is no longer said, and neither is anything once the probe stops, so an open incident stays open rather than reading as resolved.
+Silence is not recovery. A verdict older than two and a half intervals is no longer said, and neither is anything once the probe stops, so an open incident stays open rather than reading as resolved. A new interval counts from the last run, and what that run found is said until the next one has had time to finish.
 
 While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
 

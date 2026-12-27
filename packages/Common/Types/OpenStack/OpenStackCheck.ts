@@ -1,8 +1,4 @@
 import OpenStackCollectionErrorCode from "./OpenStackCollectionError";
-import {
-  OpenStackCredential,
-  OpenStackEndpointInterface,
-} from "./OpenStackProbeCollection";
 
 /*
  * WHAT A PROBE CHECKS FROM OUTSIDE AN OPENSTACK CLOUD, AND HOW IT SAYS WHAT IT FOUND.
@@ -19,15 +15,6 @@ import {
  *                       a project of its own, with a credential of its own: create a
  *                       server, wait for ACTIVE, optionally attach a floating IP and ping
  *                       it, optionally create and attach a volume, then delete everything.
- *
- * The conversation is the collection's (OpenStackProbeCollection), over the same probe
- * routes, and for the same reasons: credentials travel only in the answer to a probe's own
- * authenticated request for work, only to the probe the check names, and the probe keeps
- * them in memory only.
- *
- *   POST /probe/openstack/checks/work  { runningApiCheckIds, runningLifecycleCheckIds }
- *                                      -> OpenStackCheckWorkResponse
- *   POST /probe/openstack/checks/report  OpenStackCheckReport
  *
  * What is stored here is read back years later, so the strings in these enums are never
  * renamed, only added to. #5750 (SLOs and status pages) reads these series by these names.
@@ -46,16 +33,6 @@ export const MAX_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES: number =
 
 export const DEFAULT_OPENSTACK_LIFECYCLE_VOLUME_SIZE_IN_GIB: number = 1;
 export const MAX_OPENSTACK_LIFECYCLE_VOLUME_SIZE_IN_GIB: number = 16;
-
-// The most API checks one probe runs at a time, and lifecycle checks.
-export const OPENSTACK_PROBE_API_CHECK_CONCURRENCY: number = 16;
-export const OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY: number = 4;
-
-/*
- * How many runs of each region a cloud's record keeps, for the page to list. The series keep
- * the rest.
- */
-export const OPENSTACK_LIFECYCLE_RUNS_KEPT: number = 20;
 
 /*
  * WHAT THE LIFECYCLE CHECK DOES, in the order it does it. Each one's duration is a metric,
@@ -102,28 +79,6 @@ export enum OpenStackLifecyclePhase {
   Cleanup = "cleanup",
 }
 
-export const OPENSTACK_LIFECYCLE_STEP_PHASE: Readonly<
-  Record<OpenStackLifecycleStep, OpenStackLifecyclePhase>
-> = {
-  [OpenStackLifecycleStep.Token]: OpenStackLifecyclePhase.Credential,
-  [OpenStackLifecycleStep.CredentialCheck]: OpenStackLifecyclePhase.Credential,
-  [OpenStackLifecycleStep.Prepare]: OpenStackLifecyclePhase.Boot,
-  [OpenStackLifecycleStep.Janitor]: OpenStackLifecyclePhase.Cleanup,
-  [OpenStackLifecycleStep.SecurityGroupCreate]:
-    OpenStackLifecyclePhase.FloatingIp,
-  [OpenStackLifecycleStep.ServerCreate]: OpenStackLifecyclePhase.Boot,
-  [OpenStackLifecycleStep.ServerActive]: OpenStackLifecyclePhase.Boot,
-  [OpenStackLifecycleStep.FloatingIpCreate]: OpenStackLifecyclePhase.FloatingIp,
-  [OpenStackLifecycleStep.Ping]: OpenStackLifecyclePhase.FloatingIp,
-  [OpenStackLifecycleStep.VolumeCreate]: OpenStackLifecyclePhase.Volume,
-  [OpenStackLifecycleStep.VolumeAttach]: OpenStackLifecyclePhase.Volume,
-  [OpenStackLifecycleStep.VolumeDetach]: OpenStackLifecyclePhase.Cleanup,
-  [OpenStackLifecycleStep.VolumeDelete]: OpenStackLifecyclePhase.Cleanup,
-  [OpenStackLifecycleStep.FloatingIpDelete]: OpenStackLifecyclePhase.Cleanup,
-  [OpenStackLifecycleStep.ServerDelete]: OpenStackLifecyclePhase.Cleanup,
-  [OpenStackLifecycleStep.SecurityGroupDelete]: OpenStackLifecyclePhase.Cleanup,
-};
-
 export const OPENSTACK_LIFECYCLE_STEP_TITLES: Readonly<
   Record<OpenStackLifecycleStep, string>
 > = {
@@ -143,16 +98,6 @@ export const OPENSTACK_LIFECYCLE_STEP_TITLES: Readonly<
   [OpenStackLifecycleStep.FloatingIpDelete]: "Delete the floating IP",
   [OpenStackLifecycleStep.ServerDelete]: "Delete the server",
   [OpenStackLifecycleStep.SecurityGroupDelete]: "Delete the security group",
-};
-
-export const OPENSTACK_LIFECYCLE_PHASE_TITLES: Readonly<
-  Record<OpenStackLifecyclePhase, string>
-> = {
-  [OpenStackLifecyclePhase.Credential]: "Credential",
-  [OpenStackLifecyclePhase.Boot]: "Instance boot",
-  [OpenStackLifecyclePhase.FloatingIp]: "Floating IP",
-  [OpenStackLifecyclePhase.Volume]: "Volume",
-  [OpenStackLifecyclePhase.Cleanup]: "Clean-up",
 };
 
 export type OpenStackLifecycleStepStatus = "Passed" | "Failed";
@@ -337,28 +282,9 @@ export interface OpenStackApiCheckResult {
 
 /*
  * ------------------------------------------------------------------
- * What a probe is handed, and what it says back
+ * What a check's row keeps
  * ------------------------------------------------------------------
  */
-
-interface OpenStackCheckJobBase {
-  openStackCloudCheckId: string;
-  openStackCloudId: string;
-  // For the probe's own log lines only.
-  cloudName: string;
-  authUrl: string;
-  // Empty: every region the catalog names.
-  regions: Array<string>;
-  endpointInterface: OpenStackEndpointInterface;
-  trustedCertificateFingerprints: Array<string>;
-  // Echoed in the report, so an old report never overwrites new settings' status.
-  settingsVersion: number;
-}
-
-export interface OpenStackApiCheckJob extends OpenStackCheckJobBase {
-  credential: OpenStackCredential;
-  intervalInMinutes: number;
-}
 
 export interface OpenStackLifecycleCheckOptions {
   // A name or an ID. Left out: the smallest that will do, chosen at each run.
@@ -373,48 +299,7 @@ export interface OpenStackLifecycleCheckOptions {
   volumeType?: string | undefined;
 }
 
-export interface OpenStackLifecycleCheckJob extends OpenStackCheckJobBase {
-  credential: OpenStackCredential;
-  intervalInMinutes: number;
-  /*
-   * What everything this check creates is named for: twelve hex characters of a hash of its
-   * own id, so two checks on one project never touch what the other made.
-   */
-  checkKey: string;
-  // The project a person said this check has to itself. A token for any other is refused.
-  expectedProjectName: string;
-  // Its id, once a run has verified it. A token for any other id is refused too.
-  pinnedProjectId?: string | undefined;
-  options: OpenStackLifecycleCheckOptions;
-  // Signs a run's writes, so a slow boot has a trace. Never reported, and never logged.
-  osProfilerKey?: string | undefined;
-  /*
-   * The check was turned off. No run, only the janitor, until nothing named for this check
-   * is left.
-   */
-  isSweepOnly?: boolean | undefined;
-}
-
-export interface OpenStackCheckWorkResponse {
-  apiChecks: Array<OpenStackApiCheckJob>;
-  lifecycleChecks: Array<OpenStackLifecycleCheckJob>;
-}
-
 export type OpenStackCheckReportKind = "api" | "lifecycle";
-
-export interface OpenStackCheckReport {
-  openStackCloudCheckId: string;
-  settingsVersion: number;
-  kind: OpenStackCheckReportKind;
-  api?: OpenStackApiCheckResult | undefined;
-  lifecycle?: Array<OpenStackLifecycleRun> | undefined;
-}
-
-/*
- * ------------------------------------------------------------------
- * What a check's row keeps
- * ------------------------------------------------------------------
- */
 
 // One run, shortly, for a region's list of what happened lately.
 export interface OpenStackLifecycleRunBrief {
@@ -434,6 +319,11 @@ export interface OpenStackLifecycleRegionRecord {
   regionName: string;
   // The newest run that reached a verdict: Succeeded or Failed. What the series say.
   lastVerdict?: OpenStackLifecycleRun | undefined;
+  /*
+   * Written when somebody changes how often the check runs: the verdict counts as one of this
+   * time, so that it lasts until the run that is next.
+   */
+  countsFrom?: string | undefined;
   // The newest attempt that reached none, since then: what the page says first.
   lastAttempt?: OpenStackLifecycleRun | undefined;
   /*
@@ -457,131 +347,26 @@ export type OpenStackLifecycleRecords = Record<
  * ------------------------------------------------------------------
  */
 
-// One run's time: nine tenths of its interval, so it is over before the next is due.
-export function getOpenStackLifecycleRunBudgetInMs(
-  intervalInMinutes: number,
-): number {
-  const minutes: number = Number.isFinite(intervalInMinutes)
-    ? Math.max(
-        intervalInMinutes,
-        MIN_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES,
-      )
-    : DEFAULT_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES;
-
-  /*
-   * Never more than this: the slowest thing a run waits for has a limit of its own, and a
-   * longer budget would only delay saying so.
-   */
-  const MAX_RUN_TIME_IN_MS: number = 40 * 60_000;
-
-  return Math.min(minutes * 60_000 * 0.9, MAX_RUN_TIME_IN_MS);
-}
-
 /*
- * What the janitor waits for before anything named for the check counts as left behind: two
- * intervals. A live run is younger than one.
- */
-export function getOpenStackJanitorAgeInMs(intervalInMinutes: number): number {
-  return (
-    Math.max(
-      Number.isFinite(intervalInMinutes)
-        ? intervalInMinutes
-        : DEFAULT_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES,
-      MIN_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES,
-    ) *
-    2 *
-    60_000
-  );
-}
-
-/*
- * Whether a verdict still says anything. A run that never reported - the probe died part way -
- * leaves the last one standing, and after two and a half intervals with no newer one it is
+ * Whether a region's last verdict still says anything. A run that never reported - the probe died
+ * part way - leaves it standing, and after two and a half intervals with no newer one it is
  * history: its series stop, and silence is not recovery, so an open incident stays open.
  */
 export function isOpenStackLifecycleVerdictCurrent(data: {
-  finishedAt: string | undefined;
+  record: OpenStackLifecycleRegionRecord;
   intervalInMinutes: number;
   now: number;
 }): boolean {
-  const finishedAt: number = data.finishedAt
-    ? Date.parse(data.finishedAt)
-    : Number.NaN;
+  const { lastVerdict, countsFrom } = data.record;
 
-  if (Number.isNaN(finishedAt)) {
+  if (!lastVerdict) {
     return false;
   }
 
-  return data.now - finishedAt <= data.intervalInMinutes * 60_000 * 2.5;
-}
+  const from: number = Math.max(
+    Date.parse(lastVerdict.finishedAt),
+    countsFrom ? Date.parse(countsFrom) : 0,
+  );
 
-// Whether a run is one the cloud's state can be read from.
-export function isOpenStackLifecycleVerdict(
-  status: OpenStackLifecycleRunStatus,
-): boolean {
-  return status === "Succeeded" || status === "Failed";
-}
-
-/*
- * Why a lifecycle interval is refused, or null when it is a whole number of minutes inside the
- * bounds.
- */
-export function getOpenStackLifecycleIntervalRefusal(
-  value: unknown,
-): string | null {
-  if (
-    typeof value !== "number" ||
-    !Number.isInteger(value) ||
-    value < MIN_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES ||
-    value > MAX_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES
-  ) {
-    return `Run the lifecycle check every ${MIN_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES} minutes to every ${
-      MAX_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES / 60
-    } hours, in whole minutes.`;
-  }
-
-  return null;
-}
-
-export function getOpenStackApiIntervalRefusal(value: unknown): string | null {
-  if (
-    typeof value !== "number" ||
-    !OPENSTACK_API_CHECK_INTERVALS_IN_MINUTES.includes(value)
-  ) {
-    return `Run the API checks every ${OPENSTACK_API_CHECK_INTERVALS_IN_MINUTES.join(", ")} minutes.`;
-  }
-
-  return null;
-}
-
-/*
- * One sentence for a run that went wrong, for a person: which step, who said what. Words a
- * service wrote are kept as they are, so whoever places this says what they are.
- */
-export function describeOpenStackLifecycleRun(
-  run: Pick<
-    OpenStackLifecycleRun,
-    "status" | "failedStep" | "fault" | "message"
-  >,
-): string {
-  if (run.status === "Succeeded") {
-    return "Every step passed.";
-  }
-
-  if (run.status !== "Failed") {
-    return run.message || "";
-  }
-
-  const step: string = run.failedStep
-    ? OPENSTACK_LIFECYCLE_STEP_TITLES[run.failedStep] || run.failedStep
-    : "A step";
-
-  if (!run.fault) {
-    return `${step} failed.`;
-  }
-
-  const source: string =
-    OPENSTACK_CHECK_FAULT_SOURCE_TITLES[run.fault.source] || run.fault.source;
-
-  return `${step} failed. ${source} said: ${run.fault.message}`;
+  return data.now - from <= data.intervalInMinutes * 60_000 * 2.5;
 }

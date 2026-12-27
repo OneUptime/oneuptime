@@ -8,7 +8,7 @@ use super::check_report::{
 };
 use super::{clip_chars, db_err, ProbeIngestQueueConsumer};
 use crate::cron::HandlerError;
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::types::Json;
@@ -36,10 +36,14 @@ pub(super) struct RegionRecord {
     region_name: String,
     /// The newest run that says whether the cloud works.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) last_verdict: Option<Run>,
+    last_verdict: Option<Run>,
+    /// Written where somebody changes how often the check runs (`OpenStackCloudCheckHooks`): the
+    /// last verdict counts as one of this time, so that it lasts until the run that is next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    counts_from: Option<DateTime<Utc>>,
     /// A newer run that does not say so.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) last_attempt: Option<Run>,
+    last_attempt: Option<Run>,
     /// What each phase last came to: passed or failed. A run that stopped early says nothing of
     /// the later ones.
     #[serde(deserialize_with = "known")]
@@ -73,7 +77,25 @@ impl RegionRecord {
             }
         }
         self.last_verdict = Some(run);
+        self.counts_from = None;
         self.last_attempt = None;
+    }
+
+    /// The last verdict, while something is known by it `now`: for two and a half `interval`s, and
+    /// not where the check is refused its credential. What is over is not said to have recovered:
+    /// an incident that is open stays open.
+    pub(super) fn verdict(&self, now: DateTime<Utc>, interval: TimeDelta) -> Option<&Run> {
+        let run = self.last_verdict.as_ref()?;
+        let from = self
+            .counts_from
+            .map_or(run.finished_at, |from| from.max(run.finished_at));
+        (!self.is_refused() && now - from <= interval * 5 / 2).then_some(run)
+    }
+
+    /// Whether the check does not write with the credential that it has.
+    pub(super) fn is_refused(&self) -> bool {
+        let attempt = self.last_attempt.as_ref();
+        attempt.is_some_and(|run| run.status == RunStatus::Refused)
     }
 }
 
