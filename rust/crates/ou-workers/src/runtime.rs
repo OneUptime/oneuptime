@@ -1062,6 +1062,73 @@ impl WorkerRuntime {
         })
     }
 
+    /// Hands back a claimed one-off job whose payload kind/type is unknown to this release
+    /// (`HandlerError::UnknownToThisRelease`), or fails it permanently once its 30-minute rolling
+    /// upgrade hand-back window has elapsed (`UnknownQueueJob.handBack`, `#5546`).
+    async fn finish_unknown_payload_job(
+        &self,
+        queue: QueueName,
+        claimed: &ClaimedJob,
+        job_name: String,
+        what: &str,
+        due_at: DateTime<Utc>,
+        mut counted: job_metrics::CountedJob,
+    ) -> Result<JobProcessOutcome, WorkerError> {
+        let action = execution::hand_back_unknown_job(
+            queue,
+            what,
+            due_at,
+            Utc::now(),
+            &self.config.app_version,
+        );
+        counted.ended(match &action {
+            UnknownJobAction::DelayedForOtherReplica { .. } => worker_metrics::Outcome::Delayed,
+            UnknownJobAction::FailedUnrecoverable { .. } => worker_metrics::Outcome::Failure,
+            UnknownJobAction::SkippedClaimedByOtherRelease { .. }
+            | UnknownJobAction::RetiredOrphanSchedule { .. }
+            | UnknownJobAction::SkippedRegistryUnavailable => worker_metrics::Outcome::Success,
+        });
+        match &action {
+            UnknownJobAction::DelayedForOtherReplica { delay } => {
+                self.tell_end(queue, claimed.id, || {
+                    self.queue_backend
+                        .move_to_delayed(claimed.id, &self.config.worker_id, *delay)
+                })
+                .await?;
+            }
+            UnknownJobAction::FailedUnrecoverable { reason } => {
+                say_job_failed(queue, &job_name, claimed.id, reason);
+                note_failure("WorkerJobError", reason, "");
+                let failure = job_failures::unrun_failure(
+                    queue,
+                    claimed,
+                    reason,
+                    (Duration::ZERO, Duration::ZERO),
+                );
+                self.tell_end(queue, claimed.id, || {
+                    self.queue_backend.fail(
+                        claimed.id,
+                        &self.config.worker_id,
+                        &failure,
+                        Duration::ZERO,
+                        Duration::ZERO,
+                    )
+                })
+                .await?;
+            }
+            UnknownJobAction::SkippedClaimedByOtherRelease { .. }
+            | UnknownJobAction::RetiredOrphanSchedule { .. }
+            | UnknownJobAction::SkippedRegistryUnavailable => {
+                self.tell_done(queue, claimed.id).await?;
+            }
+        }
+        Ok(JobProcessOutcome::Unknown {
+            job_id: claimed.id,
+            job_name,
+            action,
+        })
+    }
+
     async fn work_on_claimed_job(
         &self,
         queue: QueueName,
@@ -1082,6 +1149,7 @@ impl WorkerRuntime {
             .and_then(Value::as_str)
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|dt| dt.with_timezone(&Utc))
+            .or(claimed.created_at)
             .unwrap_or_else(Utc::now);
         let mut counted = job_metrics::CountedJob::start(queue, &job_name, &claimed);
 
@@ -1257,9 +1325,17 @@ impl WorkerRuntime {
                 }
             }
         };
+        if !lost_lease {
+            if let Err(HandlerError::UnknownToThisRelease { what }) = &res {
+                return self
+                    .finish_unknown_payload_job(queue, &claimed, job_name, what, due_at, counted)
+                    .await;
+            }
+        }
+
         match &res {
             // Its queue runs it again: that is no failure.
-            Err(HandlerError::NotItsTurn { .. }) => {
+            Err(HandlerError::NotItsTurn { .. } | HandlerError::UnknownToThisRelease { .. }) => {
                 counted.ended(worker_metrics::Outcome::Delayed);
             }
             _ => counted.ended_with(res.as_ref().err()),

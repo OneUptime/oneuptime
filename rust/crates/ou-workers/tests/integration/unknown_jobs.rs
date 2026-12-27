@@ -4,12 +4,24 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_jobs::EnqueueJob;
+use ou_workers::consumers::telemetry::TELEMETRY_HANDLER_NAME;
+use ou_workers::cron::{FnJobHandler, HandlerError};
 use ou_workers::execution::{
-    handle_unknown_worker_job, InMemoryProcessRegistry, ProcessRegistry, UnknownJobAction,
+    hand_back_unknown_job, handle_unknown_worker_job, InMemoryCronLeaseStore,
+    InMemoryProcessRegistry, InMemoryRunRecorder, ProcessRegistry, UnknownJobAction,
     UNKNOWN_JOB_WARN_EVERY_MS,
 };
+use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
+use ou_workers::{
+    InMemoryJobStatus, InMemoryQueueBackend, JobProcessOutcome, WorkerConfig, WorkerQueueBackend,
+    WorkerRuntime,
+};
 use parking_lot::Mutex;
+use serde_json::json;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -295,5 +307,147 @@ async fn a_job_handed_back_again_and_again_is_warned_of_once_in_fifteen_minutes(
     .await?;
     assert_eq!(hand_backs_of(&lines, "Other:DataJob"), 1);
     assert_eq!(hand_backs_of(&lines, "Many:5099"), 1);
+    Ok(())
+}
+
+/// An unknown telemetry `type` from a newer release (`HandlerError::UnknownToThisRelease`, #5546,
+/// #21283) is handed back to the `Telemetry` queue without burning retry attempts while within its
+/// 30-minute window, and fails permanently once that window has elapsed.
+#[tokio::test]
+async fn an_unknown_telemetry_type_is_handed_back_until_its_window_expires() -> TestResult {
+    let config = WorkerConfig::from_env(&EnvSource::from_pairs([
+        ("APP_VERSION", "18.8.0"),
+        ("WORKER_QUEUES", "Telemetry"),
+    ]));
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let runtime = WorkerRuntime::new(
+        config,
+        Arc::clone(&queue) as Arc<dyn WorkerQueueBackend>,
+        Arc::new(InMemoryCronLeaseStore::new()),
+        Arc::new(LocalCacheBackend::new(1_000)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            InMemoryOwnerProbeRunner::new(),
+        ))),
+    );
+    runtime.open_boot_gate();
+    runtime.dictionary().register_handler(
+        TELEMETRY_HANDLER_NAME,
+        None,
+        FnJobHandler::new("telemetry-unknown", |_| async {
+            Err(HandlerError::UnknownToThisRelease {
+                what: "telemetry of type \"future-signal\"".to_string(),
+            })
+        }),
+    );
+
+    // 1. Fresh unknown telemetry job is delayed (5s..60s) and NOT failed or attempt-charged.
+    let fresh_id = queue
+        .enqueue(&EnqueueJob::new(
+            QueueName::Telemetry.as_str(),
+            json!({
+                "jobName": TELEMETRY_HANDLER_NAME,
+                "data": { "type": "future-signal", "bodyKey": "staged:keep-me" },
+            }),
+        ))
+        .await?
+        .ok_or("expected fresh Telemetry job id")?;
+    let outcome = runtime
+        .process_next_job(QueueName::Telemetry)
+        .await?
+        .ok_or("expected Telemetry job to be processed")?;
+    match outcome {
+        JobProcessOutcome::Unknown {
+            job_id,
+            job_name,
+            action: UnknownJobAction::DelayedForOtherReplica { delay },
+        } => {
+            assert_eq!(job_id, fresh_id);
+            assert_eq!(job_name, TELEMETRY_HANDLER_NAME);
+            assert!(
+                delay >= Duration::from_secs(5) && delay <= Duration::from_secs(60),
+                "unexpected hand-back delay: {delay:?}"
+            );
+        }
+        other => return Err(format!("expected DelayedForOtherReplica, got {other:?}").into()),
+    }
+    let fresh_row = queue
+        .get_job(fresh_id)
+        .ok_or("handed-back Telemetry job missing")?;
+    assert_eq!(fresh_row.status, InMemoryJobStatus::Queued);
+    assert_eq!(fresh_row.attempts, 0);
+    assert!(queue.failures().is_empty());
+    assert!(queue.dead_letters().is_empty());
+
+    // 2. An unknown telemetry job past the 30-minute hand-back window fails permanently.
+    let expired_due = (Utc::now() - ChronoDuration::minutes(31)).to_rfc3339();
+    let mut expired_job = EnqueueJob::new(
+        QueueName::Telemetry.as_str(),
+        json!({
+            "jobName": TELEMETRY_HANDLER_NAME,
+            "dueAt": expired_due,
+            "data": { "type": "future-signal" },
+        }),
+    );
+    expired_job.max_attempts = 1;
+    let expired_id = queue
+        .enqueue(&expired_job)
+        .await?
+        .ok_or("expected expired Telemetry job id")?;
+    let outcome = runtime
+        .process_next_job(QueueName::Telemetry)
+        .await?
+        .ok_or("expected expired Telemetry job to be processed")?;
+    match outcome {
+        JobProcessOutcome::Unknown {
+            job_id,
+            action: UnknownJobAction::FailedUnrecoverable { reason },
+            ..
+        } => {
+            assert_eq!(job_id, expired_id);
+            assert!(
+                reason.contains("telemetry of type \"future-signal\""),
+                "{reason}"
+            );
+            assert!(reason.contains("30 minutes"), "{reason}");
+        }
+        other => return Err(format!("expected FailedUnrecoverable, got {other:?}").into()),
+    }
+    let expired_row = queue
+        .get_job(expired_id)
+        .ok_or("expired Telemetry job missing")?;
+    assert_eq!(expired_row.status, InMemoryJobStatus::DeadLetter);
+    assert_eq!(queue.failures().len(), 1);
+    assert_eq!(queue.dead_letters().len(), 1);
+
+    // 3. `hand_back_unknown_job` throttles warnings per queue + description.
+    let now = Utc::now();
+    let lines = logged_while(async {
+        hand_back_unknown_job(
+            QueueName::Telemetry,
+            "telemetry of type \"future-signal-warn\"",
+            now,
+            now,
+            "18.8.0",
+        );
+        hand_back_unknown_job(
+            QueueName::Telemetry,
+            "telemetry of type \"future-signal-warn\"",
+            now,
+            now + ChronoDuration::minutes(1),
+            "18.8.0",
+        );
+    })
+    .await?;
+    let warn_count = lines
+        .iter()
+        .filter(|line| {
+            line.contains(
+                "Handed telemetry of type \"future-signal-warn\" back to the Telemetry queue",
+            )
+        })
+        .count();
+    assert_eq!(warn_count, 1, "{lines:?}");
     Ok(())
 }

@@ -1670,6 +1670,21 @@ pub async fn handle_unknown_worker_job(
     }
 
     // One-off data job: delay/requeue up to 30m so another release's replica claims it.
+    let what = format!("a job named \"{job_name}\"");
+    hand_back_unknown_job(queue, &what, due_at, now, this_release)
+}
+
+/// Evaluates the rolling-upgrade hand-back policy for a one-off job this release cannot process
+/// (`UnknownQueueJob.handBack`, `#5546`): delays/requeues it for up to 30 minutes (`5s..60s`
+/// backoff) with throttled 15-minute warnings, and fails permanently once its 30-minute window has
+/// elapsed.
+pub fn hand_back_unknown_job(
+    queue: QueueName,
+    what: &str,
+    due_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+    this_release: &str,
+) -> UnknownJobAction {
     let waited_ms = now.signed_duration_since(due_at).num_milliseconds().max(0);
     let waited_u64 = u64::try_from(waited_ms).unwrap_or(UNKNOWN_JOB_HAND_BACK_FOR_MS);
 
@@ -1678,13 +1693,12 @@ pub async fn handle_unknown_worker_job(
     if waited_u64 >= UNKNOWN_JOB_HAND_BACK_FOR_MS {
         return UnknownJobAction::FailedUnrecoverable {
             reason: format!(
-                "No worker ran a job named \"{job_name}\" within {minutes} minutes of it falling due. This worker runs {release} and has nothing to run it with, so a server running another release of OneUptime queued it. Run the same release of OneUptime on every server (app and worker)."
+                "No worker ran {what} within {minutes} minutes of it falling due. This worker runs {release} and has nothing to run it with, so a server running another release of OneUptime queued it. Run the same release of OneUptime on every server (app and worker)."
             ),
         };
     }
 
     let delay = unknown_job_hand_back_delay(Duration::from_millis(waited_u64));
-    let what = format!("a job named \"{job_name}\"");
     if HAND_BACK_WARNED_AT
         .lock()
         .says(&format!("{queue}:{what}"), now)

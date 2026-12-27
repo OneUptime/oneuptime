@@ -228,9 +228,11 @@ impl WorkerJobHandler for TelemetryConsumer {
         };
 
         let Some(kind) = parse_telemetry_kind(telemetry_type) else {
-            return Err(HandlerError::Failed(format!(
-                "Unknown telemetry type: {telemetry_type}"
-            )));
+            // Leave any staged `bodyKey` untouched in Valkey so a worker on the newer release
+            // that understands this telemetry type can process it (`#5546`).
+            return Err(HandlerError::UnknownToThisRelease {
+                what: format!("telemetry of type \"{telemetry_type}\""),
+            });
         };
 
         let body_key = data
@@ -900,16 +902,21 @@ mod tests {
                 JobDeadline::none(),
             ))
             .await?;
-        // Unknown type -> error.
-        assert!(consumer_no_ch
+        // Unknown type -> handed back for a newer release without burning attempts (#5546).
+        let unknown_res = consumer_no_ch
             .run(WorkerJobContext::new(
                 TELEMETRY_HANDLER_NAME,
                 QueueName::Telemetry,
                 json!({ "type": "TotallyUnknown" }),
                 JobDeadline::none(),
             ))
-            .await
-            .is_err());
+            .await;
+        assert_eq!(
+            unknown_res,
+            Err(HandlerError::UnknownToThisRelease {
+                what: "telemetry of type \"TotallyUnknown\"".to_string(),
+            })
+        );
         // Known type without CH -> error + backpressure set in cache!
         assert!(consumer_no_ch
             .run(WorkerJobContext::new(
@@ -965,6 +972,36 @@ mod tests {
             .is_err());
         assert!(read_staged_body(&deps, &bad_key).await?.is_some());
         delete_staged_body(&deps, &bad_key).await;
+
+        // Unknown telemetry type -> returns UnknownToThisRelease AND keeps staged bodyKey intact!
+        let future_key = format!("test:tel:future:{}", Uuid::new_v4());
+        let _: () = vk
+            .client()
+            .set(&future_key, b"future-payload".to_vec(), None, None, false)
+            .await?;
+        assert_eq!(
+            consumer
+                .run(WorkerJobContext::new(
+                    TELEMETRY_HANDLER_NAME,
+                    QueueName::Telemetry,
+                    json!({
+                        "type": "future-signal",
+                        "projectId": project_id.to_string(),
+                        "bodyKey": future_key,
+                    }),
+                    JobDeadline::none(),
+                ))
+                .await,
+            Err(HandlerError::UnknownToThisRelease {
+                what: "telemetry of type \"future-signal\"".to_string(),
+            })
+        );
+        assert_eq!(
+            read_staged_body(&deps, &future_key).await?,
+            Some(b"future-payload".to_vec()),
+            "unknown telemetry type must keep staged bodyKey in Valkey for a newer worker"
+        );
+        delete_staged_body(&deps, &future_key).await;
 
         // Staged gzip OTLP Logs JSON -> persists to LogItemV3 and deletes staged key!
         let now_ns = Utc::now().timestamp_nanos_opt().unwrap_or(0).to_string();
