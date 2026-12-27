@@ -8,7 +8,8 @@
 //! of its monitor is open, could not run when its query failed, ...), and
 //! written to `DataCheck.health` and `healthRank` whenever what it is worked
 //! out from changes: the check runs, dbt reports its test, an alert of its
-//! monitor moves, it is turned on or off, or its alert is set up or removed.
+//! monitor opens, moves or goes, it is turned on or off, or its alert is set up
+//! or removed.
 //!
 //! Only an alert every reader may see counts (read as no one: the alerts that
 //! are not private), so a check whose open alert is private is listed as its
@@ -303,6 +304,40 @@ pub async fn refresh_checks(pool: &PgPool, check_ids: &[Uuid], project_id: Optio
         }
     }
     written
+}
+
+/// Works out again the health of the checks whose monitor raised one of the alerts `alert_ids`,
+/// which were just written. Nearly every alert is of a monitor that no check alerts through: it
+/// costs one read by index. Never fails, as [`refresh_checks`].
+pub async fn refresh_checks_of_alerts(pool: &PgPool, alert_ids: &[Uuid]) -> usize {
+    let checks = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DataCheck"
+           WHERE "deletedAt" IS NULL
+             AND "monitorId" IN (SELECT "monitorId" FROM "Alert" WHERE "_id" = ANY($1))"#,
+    );
+    let checks = checks.bind(alert_ids).fetch_all(pool).await;
+    refresh_checks(pool, &read_or_logged(checks), None).await
+}
+
+/// The checks that alert through the monitors `monitor_ids`, for [`refresh_checks`] once an alert
+/// or a monitor is gone. None when they cannot be read, which is logged.
+pub async fn checks_of_monitors(pool: &PgPool, monitor_ids: &[Uuid]) -> Vec<Uuid> {
+    if monitor_ids.is_empty() {
+        return Vec::new();
+    }
+    let checks = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DataCheck" WHERE "monitorId" = ANY($1) AND "deletedAt" IS NULL"#,
+    );
+    read_or_logged(checks.bind(monitor_ids).fetch_all(pool).await)
+}
+
+fn read_or_logged(checks: Result<Vec<Uuid>, sqlx::Error>) -> Vec<Uuid> {
+    checks.unwrap_or_else(|error| {
+        tracing::error!(
+            "Data Observability: could not read which checks alert through a monitor, so their health stays as it was: {error}"
+        );
+        Vec::new()
+    })
 }
 
 /// `DataCheckHealthSync.writeHealthOf`: works out each check's health with the
