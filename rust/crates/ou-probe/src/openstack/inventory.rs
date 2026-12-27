@@ -1360,15 +1360,6 @@ pub enum OctaviaRateScope {
     Listener,
 }
 
-impl OctaviaRateScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::LoadBalancer => "loadbalancer",
-            Self::Listener => "listener",
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct OctaviaRates {
     pub scope: OctaviaRateScope,

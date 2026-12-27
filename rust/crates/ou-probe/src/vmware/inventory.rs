@@ -1049,51 +1049,29 @@ async fn query_realtime_perf(
                         continue;
                     }
                     // Fall through to per-entity fallback if missing ref was not in batch.
-                    for entity in &batch {
-                        let single = [PerfQuery {
-                            entity: entity.clone(),
-                            counter_ids: counter_ids.clone(),
-                            interval_id: REALTIME_INTERVAL_ID,
-                            max_sample: max_sample.max(1),
-                        }];
-                        match client.query_perf(&single).await {
-                            Ok(metrics) => {
-                                for m in metrics {
-                                    results.insert(m.entity.value.clone(), m);
-                                }
-                            }
-                            Err(err) => push_warning(
-                                warnings,
-                                format!(
-                                    "Performance samples of some {kind} could not be read: {err}"
-                                ),
-                            ),
-                        }
-                    }
+                    query_perf_individually(
+                        client,
+                        &batch,
+                        &counter_ids,
+                        kind,
+                        max_sample,
+                        &mut results,
+                        warnings,
+                    )
+                    .await;
                     break;
                 }
                 Err(_) => {
-                    for entity in &batch {
-                        let single = [PerfQuery {
-                            entity: entity.clone(),
-                            counter_ids: counter_ids.clone(),
-                            interval_id: REALTIME_INTERVAL_ID,
-                            max_sample: max_sample.max(1),
-                        }];
-                        match client.query_perf(&single).await {
-                            Ok(metrics) => {
-                                for m in metrics {
-                                    results.insert(m.entity.value.clone(), m);
-                                }
-                            }
-                            Err(err) => push_warning(
-                                warnings,
-                                format!(
-                                    "Performance samples of some {kind} could not be read: {err}"
-                                ),
-                            ),
-                        }
-                    }
+                    query_perf_individually(
+                        client,
+                        &batch,
+                        &counter_ids,
+                        kind,
+                        max_sample,
+                        &mut results,
+                        warnings,
+                    )
+                    .await;
                     break;
                 }
             }
@@ -1101,6 +1079,36 @@ async fn query_realtime_perf(
     }
 
     results
+}
+
+async fn query_perf_individually(
+    client: &mut VSphereSoapClient,
+    batch: &[MoRef],
+    counter_ids: &[i64],
+    kind: &str,
+    max_sample: usize,
+    results: &mut BTreeMap<String, PerfEntityMetric>,
+    warnings: &mut Vec<String>,
+) {
+    for entity in batch {
+        let single = [PerfQuery {
+            entity: entity.clone(),
+            counter_ids: counter_ids.to_vec(),
+            interval_id: REALTIME_INTERVAL_ID,
+            max_sample: max_sample.max(1),
+        }];
+        match client.query_perf(&single).await {
+            Ok(metrics) => {
+                for m in metrics {
+                    results.insert(m.entity.value.clone(), m);
+                }
+            }
+            Err(err) => push_warning(
+                warnings,
+                format!("Performance samples of some {kind} could not be read: {err}"),
+            ),
+        }
+    }
 }
 
 async fn collect_vsan(

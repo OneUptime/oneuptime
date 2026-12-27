@@ -355,16 +355,6 @@ impl RecognitionMap {
         self.entities.get(text).map(Vec::as_slice)
     }
 
-    /// Number of texts read whole by the model.
-    pub fn len(&self) -> usize {
-        self.entities.len()
-    }
-
-    /// Whether no texts were read.
-    pub fn is_empty(&self) -> bool {
-        self.entities.is_empty()
-    }
-
     /// Whether the model found at least one entity across all texts it read.
     pub fn has_entities(&self) -> bool {
         self.entities.values().any(|list| !list.is_empty())

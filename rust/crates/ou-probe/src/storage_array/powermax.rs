@@ -204,10 +204,6 @@ struct AlertCacheState {
 }
 
 impl PowerMaxAlertCache {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn get(&self, key: &str) -> Option<JsonObj> {
         self.inner.lock().entries.get(key).cloned()
     }

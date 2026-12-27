@@ -299,11 +299,6 @@ impl ModelBudget {
             .unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Charges `milliseconds` directly to the scan budget.
-    pub fn charge(&self, milliseconds: f64) {
-        self.inner.charge(milliseconds);
-    }
-
     /// Returns the per-store budget handle for `key`, creating it on first use.
     pub fn for_store(&self, key: &str) -> ModelStoreBudget {
         let mut stores = self.inner.stores.lock().unwrap_or_else(|e| e.into_inner());
