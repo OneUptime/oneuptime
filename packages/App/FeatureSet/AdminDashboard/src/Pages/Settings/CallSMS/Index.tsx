@@ -5,6 +5,7 @@ import CallAndSmsGatewayCard from "./CallAndSmsGatewayCard";
 import ChannelProvidersCard from "./ChannelProvidersCard";
 import CallVoiceCard from "./CallVoiceCard";
 import ProjectCallVoicesCard from "./ProjectCallVoicesCard";
+import useSavedProviders, { UseSavedProvidersResult } from "./SavedProviders";
 import UnverifiedAdminPhonePolicyCard, {
   UNVERIFIED_ADMIN_PHONE_POLICY_COPY,
 } from "./UnverifiedAdminPhonePolicyCard";
@@ -101,10 +102,13 @@ const Settings: FunctionComponent = (): ReactElement => {
    */
   const twilioEnvironment: UseServerTwilioEnvironmentResult =
     useServerTwilioEnvironment();
+  // What SMS and calls go out through as saved here, for the two cards that name it.
+  const savedProviders: UseSavedProvidersResult = useSavedProviders();
 
   const onSettingsSaved: () => void = (): void => {
     // Saving the settings starts SMS and calls again at "not tested yet".
     void checklist.reload();
+    void savedProviders.reload();
   };
 
   /*
@@ -429,12 +433,14 @@ const Settings: FunctionComponent = (): ReactElement => {
       <CallAndSmsGatewayCard
         onSaveSuccess={onSettingsSaved}
         environment={twilioEnvironment}
+        saved={savedProviders}
       />
 
       {/* Independent SMS and Voice Call provider configuration (mix and match). */}
       <ChannelProvidersCard
         onSaveSuccess={onSettingsSaved}
         environment={twilioEnvironment}
+        saved={savedProviders}
       />
 
       {twilioEnvironment.isLoading ? (

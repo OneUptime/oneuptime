@@ -34,7 +34,7 @@ O gateway toma o lugar da conta do Twilio do próprio servidor em tudo o que pas
 4. Clique em **Verificar gateway**. O seu gateway deve responder com um status 2xx e não enviar nada.
 :::
 
-Para substituir o segredo, apague **Segredo de assinatura** em **Mais campos** e salve: o OneUptime cria um novo. Para voltar ao Twilio, escolha **Twilio** e salve.
+Para substituir o segredo, apague **Segredo de assinatura** em **Mais campos** e salve: o OneUptime cria um novo. Para voltar ao Twilio, escolha **Twilio** e salve. Se os SMS e as chamadas tiverem cada um o seu próprio provedor em **Provedores de SMS e chamadas**, este cartão não aparece: escolha **Custom Webhook Gateway** ali para cada um.
 
 ## O que o seu gateway recebe
 

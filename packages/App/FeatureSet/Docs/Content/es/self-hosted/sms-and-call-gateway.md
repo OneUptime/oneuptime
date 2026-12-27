@@ -34,7 +34,7 @@ La pasarela ocupa el lugar de la cuenta de Twilio propia del servidor para todo 
 4. Haz clic en **Comprobar puerta de enlace**. Tu pasarela debe responder con un estado 2xx y no enviar nada.
 :::
 
-Para sustituir el secreto, vacía **Signing Secret** en **Más campos** y guarda: OneUptime crea uno nuevo. Para volver a Twilio, elige **Twilio** y guarda.
+Para sustituir el secreto, vacía **Signing Secret** en **Más campos** y guarda: OneUptime crea uno nuevo. Para volver a Twilio, elige **Twilio** y guarda. Si los SMS y las llamadas tienen cada uno su propio proveedor en **Proveedores de SMS y llamadas**, esta tarjeta no aparece: elige allí **Custom Webhook Gateway** para cada uno.
 
 ## Qué recibe tu pasarela
 

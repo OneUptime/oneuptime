@@ -1,4 +1,4 @@
-import { CALL_PROVIDER, SMS_PROVIDER } from "../../../Utils/SetByEnvironment";
+import { UseSavedProvidersResult } from "./SavedProviders";
 import { UseServerTwilioEnvironmentResult } from "./ServerTwilioEnvironmentCard";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -8,6 +8,7 @@ import CallAndSmsProviders, {
   CALL_AND_SMS_PROVIDER_TITLE,
   CallAndSmsProvider,
 } from "Common/Types/CallAndSMS/CallAndSmsProvider";
+import CallAndSmsProviderResolver from "Common/Types/CallAndSMS/CallAndSmsProviderResolver";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -28,6 +29,7 @@ import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import { joinSentences } from "Common/UI/Utils/SentenceSeparator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 
 /*
@@ -51,10 +53,11 @@ import React, { FunctionComponent, ReactElement, useState } from "react";
  * had nothing to try (#7029). Now it says what it checks, and is offered
  * only while the server sends through its gateway.
  *
- * What GLOBAL_SMS_PROVIDER names is what SMS go out through, and what
- * GLOBAL_CALL_PROVIDER names is what calls do (#20647): with one of them set
- * the card says that it counts for the other alone, and with both, which
- * leave it nothing to count for, it is not drawn.
+ * A provider of SMS alone, or of calls alone, comes before this one: one
+ * that GLOBAL_SMS_PROVIDER or GLOBAL_CALL_PROVIDER names (#20647), or one
+ * chosen on the card below (#20732). With one of the two the card says that
+ * it counts for the other alone. With both, which leave it nothing to count
+ * for, it is not drawn.
  */
 
 export const CALL_AND_SMS_GATEWAY_CARD_TEST_ID: string =
@@ -88,10 +91,10 @@ export const CALL_AND_SMS_GATEWAY_CARD_COPY: {
     "What OneUptime sends SMS and calls through: the Twilio account below, or your own gateway. Projects with a Twilio config of their own still send through it.",
   ),
   countsForCallsOnly: translationKey(
-    "This counts for calls only: {{variable}} sets what SMS go out through.",
+    "This counts for calls only. What SMS go out through is set below.",
   ),
   countsForSmsOnly: translationKey(
-    "This counts for SMS only: {{variable}} sets what calls go out through.",
+    "This counts for SMS only. What calls go out through is set below.",
   ),
 };
 
@@ -113,16 +116,25 @@ const sendsThroughGateway: (item: GlobalConfig) => boolean = (
 };
 
 export interface ComponentProps {
-  // The provider was saved: the page reads again where SMS and calls stand.
+  /*
+   * The provider was saved: the page reads what is saved again, and where
+   * SMS and calls stand.
+   */
   onSaveSuccess?: (() => void) | undefined;
   // What the server says its variables set, the page's one reading.
   environment: UseServerTwilioEnvironmentResult;
+  /*
+   * What is saved, the page's one reading. While it cannot be read, which the
+   * card below says, this one is drawn as counting for both.
+   */
+  saved: UseSavedProvidersResult;
 }
 
 const CallAndSmsGatewayCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const { environment, saved } = props;
   // Whether the server sends through its gateway, as saved: Check Gateway is offered then.
   const [isGatewaySaved, setIsGatewaySaved] = useState<boolean>(false);
   const [isTestShown, setIsTestShown] = useState<boolean>(false);
@@ -164,8 +176,8 @@ const CallAndSmsGatewayCard: FunctionComponent<ComponentProps> = (
     setIsTesting(false);
   };
 
-  // Until the server says what the variables set: no button that may not apply.
-  if (props.environment.isLoading) {
+  // Until both are known: no button that may not apply.
+  if (environment.isLoading || (!saved.config && !saved.error)) {
     return (
       <div data-testid={CALL_AND_SMS_GATEWAY_CARD_TEST_ID}>
         <Card
@@ -178,24 +190,36 @@ const CallAndSmsGatewayCard: FunctionComponent<ComponentProps> = (
     );
   }
 
-  const isSmsSet: boolean = Boolean(props.environment.answer?.smsProvider);
-  const isCallSet: boolean = Boolean(props.environment.answer?.callProvider);
+  const areSmsApart: boolean = Boolean(
+    environment.answer?.smsProvider ||
+      CallAndSmsProviderResolver.getProviderOfItsOwn(
+        saved.config,
+        TwilioMessageKind.SMS,
+      ),
+  );
+  const areCallsApart: boolean = Boolean(
+    environment.answer?.callProvider ||
+      CallAndSmsProviderResolver.getProviderOfItsOwn(
+        saved.config,
+        TwilioMessageKind.Call,
+      ),
+  );
 
-  if (isSmsSet && isCallSet) {
+  if (areSmsApart && areCallsApart) {
     return <></>;
   }
 
   const getWhatItCountsFor: () => string = (): string => {
-    if (!isSmsSet && !isCallSet) {
+    if (!areSmsApart && !areCallsApart) {
       return "";
     }
 
-    return translator.translateTemplate(
-      isSmsSet
-        ? CALL_AND_SMS_GATEWAY_CARD_COPY.countsForCallsOnly
-        : CALL_AND_SMS_GATEWAY_CARD_COPY.countsForSmsOnly,
-      { variable: (isSmsSet ? SMS_PROVIDER : CALL_PROVIDER).variable },
-      { setsValuesApart: true },
+    return (
+      translator.translateText(
+        areSmsApart
+          ? CALL_AND_SMS_GATEWAY_CARD_COPY.countsForCallsOnly
+          : CALL_AND_SMS_GATEWAY_CARD_COPY.countsForSmsOnly,
+      ) || ""
     );
   };
 

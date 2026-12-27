@@ -34,7 +34,7 @@ La passerelle remplace le compte Twilio propre au serveur pour tout ce qui passe
 4. Cliquez sur **Vérifier la passerelle**. Votre passerelle doit répondre avec un statut 2xx et ne rien envoyer.
 :::
 
-Pour remplacer le secret, videz **Secret de signature** sous **Plus de champs** et enregistrez : OneUptime en crée un nouveau. Pour revenir à Twilio, choisissez **Twilio** et enregistrez.
+Pour remplacer le secret, videz **Secret de signature** sous **Plus de champs** et enregistrez : OneUptime en crée un nouveau. Pour revenir à Twilio, choisissez **Twilio** et enregistrez. Si les SMS et les appels ont chacun leur propre fournisseur sous **Fournisseurs SMS et d'appels**, cette carte n'est pas affichée : choisissez-y **Custom Webhook Gateway** pour chacun d'eux.
 
 ## Ce que reçoit votre passerelle
 
