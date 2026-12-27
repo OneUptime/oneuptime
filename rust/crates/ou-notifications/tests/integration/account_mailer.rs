@@ -32,7 +32,7 @@ use ou_notifications::email_settings::{
     ServerEmailSettings,
 };
 use ou_notifications::email_store::EmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::email_templates::{render_email_template, EmailRenderSettings};
 use ou_notifications::notification_records::NotificationRecords;
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::NotificationAccountMailer;
@@ -1501,5 +1501,104 @@ async fn the_owner_of_an_account_reads_of_a_sign_in_from_somewhere_new() -> Test
             assert_eq!(html.contains(place_is), !place.is_empty(), "{html}");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn existing_account_verification_set_password_and_admin_password_changed_wording() -> TestResult {
+    let service = MailService::new(
+        Arc::new(StubEmailStore::default()),
+        Arc::new(ProviderMailTransports::new(
+            Arc::new(LocalCacheBackend::new(16)),
+            EgressPolicy::new(true),
+        )),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    );
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
+
+    // 1. VerifyEmail vs SignUpWelcome
+    let (verify_tpl, verify_vars) = mailer.template_and_vars(&AccountMail {
+        kind: AccountMailKind::VerifyEmail,
+        to: "ada@example.com".to_string(),
+        subject: "Please verify email.".to_string(),
+        link: Some("https://oneuptime.test/accounts/verify-email/tok".to_string()),
+    });
+    let verify_html = render_email_template(verify_tpl, &Value::Object(verify_vars))?;
+    assert!(verify_html.contains("Verify your email address for OneUptime"));
+    assert!(verify_html.contains("Please verify your email address for your OneUptime account"));
+    assert!(!verify_html.contains("Welcome to OneUptime!"));
+    assert!(!verify_html.contains("Thank you for signing up!"));
+
+    let (welcome_tpl, welcome_vars) = mailer.template_and_vars(&AccountMail {
+        kind: AccountMailKind::SignUpWelcome,
+        to: "ada@example.com".to_string(),
+        subject: "Welcome to OneUptime. Please verify your email.".to_string(),
+        link: Some("https://oneuptime.test/accounts/verify-email/tok".to_string()),
+    });
+    let welcome_html = render_email_template(welcome_tpl, &Value::Object(welcome_vars))?;
+    assert!(welcome_html.contains("Welcome to OneUptime!"));
+    assert!(welcome_html.contains("Thank you for signing up!"));
+
+    // 2. SetPasswordForExistingAccount vs SetPassword
+    let (existing_tpl, existing_vars) = mailer.template_and_vars(&AccountMail {
+        kind: AccountMailKind::SetPasswordForExistingAccount,
+        to: "ada@example.com".to_string(),
+        subject: "Set Your Password for OneUptime".to_string(),
+        link: Some("https://oneuptime.test/accounts/set-password/tok".to_string()),
+    });
+    let existing_html = render_email_template(existing_tpl, &Value::Object(existing_vars))?;
+    assert!(existing_html.contains(
+        "An administrator sent you a link to set a password for your OneUptime account, ada@example.com."
+    ));
+    assert!(!existing_html.contains("An administrator created a"));
+
+    let (created_tpl, created_vars) = mailer.template_and_vars(&AccountMail {
+        kind: AccountMailKind::SetPassword,
+        to: "ada@example.com".to_string(),
+        subject: "Set Your Password for OneUptime".to_string(),
+        link: Some("https://oneuptime.test/accounts/set-password/tok".to_string()),
+    });
+    let created_html = render_email_template(created_tpl, &Value::Object(created_vars))?;
+    assert!(created_html
+        .contains("An administrator created a OneUptime account for you, ada@example.com."));
+
+    // 3. PasswordChangedByAdmin vs PasswordChanged
+    let admin_pw = mailer.security_email(&AccountSecurityMail {
+        to: "ada@example.com".to_string(),
+        event: AccountSecurityEvent::PasswordChangedByAdmin,
+        origin: RequestOriginEmailVars::default(),
+        language: None,
+    });
+    let admin_pw_html = render_email_template(
+        admin_pw
+            .envelope
+            .template_type
+            .as_deref()
+            .ok_or("no template")?,
+        &Value::Object(admin_pw.envelope.vars),
+    )?;
+    assert!(admin_pw_html
+        .contains("An administrator just changed the password of your OneUptime account"));
+    assert!(admin_pw_html.contains("If you were not expecting this"));
+    assert!(!admin_pw_html.contains("If this was you"));
+
+    let own_pw = mailer.security_email(&AccountSecurityMail {
+        to: "ada@example.com".to_string(),
+        event: AccountSecurityEvent::PasswordChanged,
+        origin: RequestOriginEmailVars::default(),
+        language: None,
+    });
+    let own_pw_html = render_email_template(
+        own_pw
+            .envelope
+            .template_type
+            .as_deref()
+            .ok_or("no template")?,
+        &Value::Object(own_pw.envelope.vars),
+    )?;
+    assert!(own_pw_html.contains("If this was you"));
+    assert!(!own_pw_html.contains("An administrator just changed the password"));
     Ok(())
 }

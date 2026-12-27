@@ -600,18 +600,27 @@ async fn an_administrator_emails_a_user_a_link_to_choose_their_password() -> Tes
     let mut member = user(&fx, MEMBER).await?;
     member.password_hash = Some("a-hash".to_string());
     fx.store.insert_user(member);
-    for (page, kind, subject, days) in [
+    for (page, kind, subject, days, next_verified) in [
         (
             "reset-password",
             AccountMailKind::ForgotPassword,
             "Password Reset Request for OneUptime",
             1,
+            false,
         ),
         (
             "set-password",
             AccountMailKind::SetPassword,
             "Set Your Password for OneUptime",
             7,
+            true,
+        ),
+        (
+            "set-password",
+            AccountMailKind::SetPasswordForExistingAccount,
+            "Set Your Password for OneUptime",
+            7,
+            true,
         ),
     ] {
         let reply = fx.post(&uri).by_master().send().await?;
@@ -635,12 +644,16 @@ async fn an_administrator_emails_a_user_a_link_to_choose_their_password() -> Tes
             saved.reset_password_expires_at_ms,
             Some(START_MS as i64 + days * day)
         );
-        // Next, an account with no password yet.
+        // Next: first a newly created account without a password, then an existing verified
+        // account (such as Google sign-in or cleared sign-in settings) without a password.
         let mut without = saved;
         without.password_hash = Some(String::new());
+        without.is_email_verified = next_verified;
+        without.sessions_without_sso = 0;
         fx.store.insert_user(without);
+        fx.store.end_user_sessions_without_sso(MEMBER).await?;
     }
-    assert_eq!(outbox.sent().len(), 2);
+    assert_eq!(outbox.sent().len(), 3);
 
     fx.store
         .insert_user(UserRecord::new(MEMBER, " ", "Milo Member"));
@@ -648,7 +661,7 @@ async fn an_administrator_emails_a_user_a_link_to_choose_their_password() -> Tes
         StatusCode::BAD_REQUEST,
         "This user has no email address, so a password link cannot be sent to them.",
     );
-    assert_eq!(outbox.sent().len(), 2);
+    assert_eq!(outbox.sent().len(), 3);
     Ok(())
 }
 
@@ -1346,7 +1359,7 @@ async fn an_accounts_owner_is_emailed_what_was_done_with_its_sign_in() -> TestRe
             .await?
             .assert_ok();
     }
-    expected.push(mail(AccountSecurityEvent::PasswordChanged, "", ""));
+    expected.push(mail(AccountSecurityEvent::PasswordChangedByAdmin, "", ""));
     fx.state.after_answer.wait().await;
     assert_eq!(outbox.sent_security(), expected);
     Ok(())

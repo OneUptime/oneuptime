@@ -497,7 +497,7 @@ async fn signing_in_before_verifying_mails_a_fresh_link() -> TestResult {
     );
     let sent = app.outbox().await?;
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].kind, AccountMailKind::SignUpWelcome);
+    assert_eq!(sent[0].kind, AccountMailKind::VerifyEmail);
     assert_eq!(
         (sent[0].to.as_str(), sent[0].subject.as_str()),
         ("ada@example.com", "Please verify email.")

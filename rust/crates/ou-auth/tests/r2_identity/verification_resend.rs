@@ -11,6 +11,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
+use ou_auth::account_mail::AccountMailKind;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::passkeys::{ChallengeStore, FailingChallengeStore, InMemoryChallengeStore};
 use ou_auth::router::{EmailVerificationTokenRecord, IdentityStore};
@@ -309,6 +310,7 @@ async fn an_expired_link_asks_for_another_once_a_minute() -> TestResult {
     );
     let sent = app.outbox().await?;
     assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].kind, AccountMailKind::VerifyEmail);
     assert_eq!(sent[0].to, "ada@example.com");
     assert_eq!(sent[0].subject, "Please verify email.");
     let mailed = sent[0].link.clone().unwrap_or_default();
