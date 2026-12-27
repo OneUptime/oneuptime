@@ -225,12 +225,7 @@ const whySqlBreaks = (source, version, contract) => {
   }
 
   const up = contract.statementsOf([scanned.sql]);
-  const changes = contract.contractChangesOf({
-    up: up,
-    down: [],
-    marker: null,
-    markerProblem: null,
-  });
+  const changes = contract.contractChangesOf({ up: up, down: [] });
 
   return changes.length > 0 ? `it ${changes[0].says}` : null;
 };
