@@ -12,7 +12,7 @@ use super::posture::{exposure, exposure_of, tls_version_number, Fact, Posture};
 use super::risk::{ResidencyViolation, Sensitivity, Severity};
 use crate::data_observability::data_type_catalog::DATA_TYPE_CATALOG;
 use crate::data_observability::js::js_string;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use ou_database_agent::js::{utf16_len, utf16_prefix};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -198,20 +198,6 @@ pub const NO_OWNER: &str = "no-owner";
 /// `FINDING_FRESHNESS_IN_DAYS`: how long a finding counts toward its store after a scan last
 /// saw it.
 pub const FINDING_FRESHNESS_IN_DAYS: i64 = 30;
-
-/// Since when a scan must have seen what counts toward its store at `now`: in the last thirty
-/// days. Where scans are further apart, what the last but one saw, at `before`, counts too, for as
-/// long as two of them take, so that nothing lapses while a scan is due.
-pub(super) fn counted_since(
-    now: DateTime<Utc>,
-    scan_interval: Duration,
-    before: Option<DateTime<Utc>>,
-) -> DateTime<Utc> {
-    let since = now - Duration::days(FINDING_FRESHNESS_IN_DAYS);
-    before.map_or(since, |before| {
-        since.min(before.max(now - scan_interval * 2))
-    })
-}
 
 /// The most unused identities an issue names before it counts the rest.
 const MAX_UNUSED_NAMED: usize = 5;

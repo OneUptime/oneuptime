@@ -272,7 +272,7 @@ Zet **Gemaskeerde voorbeelden bewaren** uit in de instellingen van het project o
 
 Kopieën van gegevens tussen opslagen worden gevonden via vingerafdrukken, niet via waarden: 128 getallen van 16 bits voor elk gegevenstype, gehasht met een eigen sleutel van het project (zie [Hoe vingerafdrukken privé blijven](/docs/data-security/flows-access-residency#hoe-vingerafdrukken-privé-blijven)).
 
-Een bevinding telt nog 30 dagen nadat een scan haar het laatst zag mee voor haar opslag, omdat een steekproef kan missen wat er nog steeds staat. Wordt een opslag minder vaak dan elke 15 dagen gescand, dan telt ook mee wat de laatste twee scans zagen. Een bevinding die 90 dagen niet is gezien, wordt verwijderd. Een opslag bewaart hoogstens 2.000 bevindingen.
+Een bevinding telt nog 30 dagen nadat een scan haar het laatst zag mee voor haar opslag, omdat een steekproef kan missen wat er nog steeds staat. Wordt een opslag minder vaak dan elke 15 dagen gescand, dan telt ook mee wat de laatste twee scans zagen. Een opslag die meerdere scans nodig heeft om helemaal gelezen te worden, houdt zijn bevindingen tot hij nog twee keer helemaal is gelezen zonder ze te zien. Een bevinding die 90 dagen niet is gezien, wordt verwijderd zodra ze niet meer meetelt. Een opslag bewaart hoogstens 2.000 bevindingen.
 
 ## Instellingen
 

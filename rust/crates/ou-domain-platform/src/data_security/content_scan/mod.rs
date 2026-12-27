@@ -17,6 +17,7 @@ pub mod findings;
 pub mod model_files;
 pub mod object_store;
 pub mod probe_scan;
+pub(super) mod rounds;
 pub mod runner;
 pub mod sampler;
 pub mod search_store;

@@ -272,7 +272,7 @@ Turn **Keep Masked Samples** off in the project's settings to keep counts only. 
 
 Copies of data between stores are found by fingerprints, not values: 128 numbers of 16 bits for each data type, hashed with a key of the project's own (see [How fingerprints stay private](/docs/data-security/flows-access-residency#how-fingerprints-stay-private)).
 
-A finding counts toward its store for 30 days after a scan last saw it, since a sample can miss what is still there. Where a store is scanned less often than every 15 days, what its last two scans saw counts too. One unseen for 90 days is deleted. A store keeps at most 2,000 findings.
+A finding counts toward its store for 30 days after a scan last saw it, since a sample can miss what is still there. Where a store is scanned less often than every 15 days, what its last two scans saw counts too. A store that takes several scans to read whole keeps its findings until it was read whole twice more without them. One unseen for 90 days is deleted, once it no longer counts. A store keeps at most 2,000 findings.
 
 ## Settings
 

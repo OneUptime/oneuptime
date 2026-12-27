@@ -272,7 +272,7 @@ Desactiva **Conservar muestras enmascaradas** en los ajustes del proyecto para g
 
 Las copias de datos entre almacenes se encuentran por huellas, no por valores: 128 números de 16 bits por cada tipo de datos, con un hash hecho con una clave propia del proyecto (consulta [Cómo se mantienen privadas las huellas](/docs/data-security/flows-access-residency#cómo-se-mantienen-privadas-las-huellas)).
 
-Un hallazgo cuenta para su almacén durante 30 días después de que un escaneo lo viera por última vez, ya que una muestra puede pasar por alto lo que sigue ahí. Si un almacén se escanea con menos frecuencia que cada 15 días, también cuenta lo que vieron sus dos últimos escaneos. Uno que no se ve durante 90 días se elimina. Un almacén guarda como máximo 2.000 hallazgos.
+Un hallazgo cuenta para su almacén durante 30 días después de que un escaneo lo viera por última vez, ya que una muestra puede pasar por alto lo que sigue ahí. Si un almacén se escanea con menos frecuencia que cada 15 días, también cuenta lo que vieron sus dos últimos escaneos. Un almacén que necesita varios escaneos para leerse entero conserva sus hallazgos hasta que se haya leído entero dos veces más sin ellos. Uno que no se ve durante 90 días se elimina en cuanto deja de contar. Un almacén guarda como máximo 2.000 hallazgos.
 
 ## Ajustes
 
