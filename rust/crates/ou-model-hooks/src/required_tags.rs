@@ -24,6 +24,10 @@ pub const CLOUD_REQUIRED_TAG_KEY_MAX_LENGTH: usize = 128;
 pub const CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH: usize = 256;
 /// The most allowed values a rule keeps.
 pub const CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES: usize = 100;
+/// `CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR`: said when a save's allowed values
+/// cannot all be kept, rather than keeping some of them in silence.
+pub const CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR: &str =
+    "A required tag may allow at most 100 values, each at most 256 characters of text. Empty: any value.";
 
 /// The account a rule is for, under either name a write may give it.
 const CLOUD_ACCOUNT_KEYS: [&str; 2] = ["cloudAccountId", "cloudAccount"];
@@ -52,28 +56,39 @@ pub fn normalize_cloud_tag_key(key: &str) -> String {
 }
 
 /// `parseCloudTagAllowedValues`: a list or text, one value a line or between commas, each
-/// trimmed, kept once whatever its case, the first `CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES`.
-pub fn parse_cloud_tag_allowed_values(value: Option<&Value>) -> Vec<String> {
+/// trimmed and kept once whatever its case. A save that names more values than a rule
+/// keeps, a value longer than one may be, or a value that is not text is refused whole:
+/// keeping the first hundred, cutting a value short or dropping a number would leave a
+/// rule that allows something other than what was asked - an empty list, any value at all.
+pub fn parse_cloud_tag_allowed_values(value: Option<&Value>) -> Result<Vec<String>, DbError> {
+    let refuse = || DbError::BadData(CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR.to_string());
     let entries: Vec<&str> = match value {
-        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().ok_or_else(refuse))
+            .collect::<Result<Vec<&str>, DbError>>()?,
         Some(Value::String(text)) => text.split([',', '\n']).collect(),
-        _ => Vec::new(),
+        Some(_) => return Err(refuse()),
     };
     let mut seen: Vec<String> = Vec::new();
     let mut values = Vec::new();
     for entry in entries {
-        let value = js::slice(js::trim(entry), CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH);
+        let value = js::trim(entry);
+        if js::length(value) > CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH {
+            return Err(refuse());
+        }
         let folded = value.to_lowercase();
         if value.is_empty() || seen.contains(&folded) {
             continue;
         }
         seen.push(folded);
         values.push(value.to_string());
-        if values.len() >= CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES {
-            break;
+        if values.len() > CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES {
+            return Err(refuse());
         }
     }
-    values
+    Ok(values)
 }
 
 /// One rule a key and scope: refuses `tag_key` (normalized) when another rule of the project
@@ -156,7 +171,7 @@ impl ModelHooks for CloudRequiredTagHooks {
         let data = &mut create_by.data;
         let tag_key = normalize_required_tag_key(data.get("tagKey"))?;
         data.insert("tagKey".to_string(), Value::String(tag_key.clone()));
-        let allowed = parse_cloud_tag_allowed_values(data.get("allowedValues"));
+        let allowed = parse_cloud_tag_allowed_values(data.get("allowedValues"))?;
         data.insert("allowedValues".to_string(), json!(allowed));
         let project_id = data
             .get("projectId")
@@ -180,7 +195,7 @@ impl ModelHooks for CloudRequiredTagHooks {
     ) -> Result<OnUpdate, DbError> {
         let data = &mut update_by.data;
         if data.contains_key("allowedValues") {
-            let allowed = parse_cloud_tag_allowed_values(data.get("allowedValues"));
+            let allowed = parse_cloud_tag_allowed_values(data.get("allowedValues"))?;
             data.insert("allowedValues".to_string(), json!(allowed));
         }
         let changes_key = data.get("tagKey").is_some_and(|key| !key.is_null());
@@ -278,23 +293,47 @@ mod tests {
     fn allowed_values_are_kept_once_whatever_their_case() {
         assert_eq!(
             parse_cloud_tag_allowed_values(Some(&json!("Payments, payments,\n Search ,,"))),
-            vec!["Payments", "Search"]
+            Ok(vec!["Payments".to_string(), "Search".to_string()])
         );
         assert_eq!(
-            parse_cloud_tag_allowed_values(Some(&json!(["a", 1, " b ", "A"]))),
-            vec!["a", "b"]
+            parse_cloud_tag_allowed_values(Some(&json!(["a", " b ", "A"]))),
+            Ok(vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(parse_cloud_tag_allowed_values(None), Ok(Vec::new()));
+        assert_eq!(
+            parse_cloud_tag_allowed_values(Some(&Value::Null)),
+            Ok(Vec::new())
+        );
+        let hundred: Vec<String> = (0..100).map(|n| format!("v{n}")).collect();
+        assert_eq!(
+            parse_cloud_tag_allowed_values(Some(&json!(hundred))).map(|values| values.len()),
+            Ok(100)
+        );
+    }
+
+    #[test]
+    fn allowed_values_that_cannot_all_be_kept_are_refused_not_cut() {
+        let refused = Err(DbError::BadData(
+            CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR.to_string(),
+        ));
+        // More values than a rule keeps: the rest are not dropped in silence.
+        let many: Vec<String> = (0..101).map(|n| format!("v{n}")).collect();
+        assert_eq!(parse_cloud_tag_allowed_values(Some(&json!(many))), refused);
+        // A value longer than one may be is not cut to a value that matches nothing.
+        assert_eq!(
+            parse_cloud_tag_allowed_values(Some(&json!(["x".repeat(257)]))),
+            refused
+        );
+        // A number is not dropped: a list of them must not become "any value".
+        assert_eq!(
+            parse_cloud_tag_allowed_values(Some(&json!([4711]))),
+            refused
         );
         assert_eq!(
-            parse_cloud_tag_allowed_values(Some(&json!(7))),
-            Vec::<String>::new()
+            parse_cloud_tag_allowed_values(Some(&json!(["a", 1]))),
+            refused
         );
-        assert_eq!(parse_cloud_tag_allowed_values(None), Vec::<String>::new());
-        let many: Vec<String> = (0..150).map(|n| format!("v{n}")).collect();
-        assert_eq!(
-            parse_cloud_tag_allowed_values(Some(&json!(many))).len(),
-            100
-        );
-        let long = parse_cloud_tag_allowed_values(Some(&json!(["x".repeat(300)])));
-        assert_eq!(long, vec!["x".repeat(256)]);
+        // Nor is a value that is neither a list nor text.
+        assert_eq!(parse_cloud_tag_allowed_values(Some(&json!(7))), refused);
     }
 }

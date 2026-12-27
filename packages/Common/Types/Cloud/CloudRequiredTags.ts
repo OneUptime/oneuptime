@@ -31,6 +31,10 @@ export const CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES: number = 100;
 export const CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH: number = 256;
 export const CLOUD_REQUIRED_TAG_KEY_MAX_LENGTH: number = 128;
 
+// Said when a save's allowed values cannot all be kept, rather than keeping some in silence.
+export const CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR: string =
+  "A required tag may allow at most 100 values, each at most 256 characters of text. Empty: any value.";
+
 // A required tag as the server and the pages read it (CloudRequiredTag).
 export interface CloudRequiredTagRule {
   id: string;
@@ -199,25 +203,39 @@ export function isCloudTagValueAllowed(
 /*
  * The allowed values as a person types them - "payments, search, prod-*",
  * one a line or separated by commas - kept trimmed, once each (whatever
- * the case), cut to their length and count.
+ * the case). A save that names more values than a rule keeps, a value
+ * longer than one may be, or a value that is not text throws
+ * CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR whole: keeping the first
+ * hundred, cutting a value short or dropping a number would leave a rule
+ * that allows something other than what was asked - an empty list, any
+ * value at all. Nothing (null, undefined) is the empty list: any value.
  */
 export function parseCloudTagAllowedValues(text: unknown): Array<string> {
+  if (text === null || text === undefined) {
+    return [];
+  }
+
+  if (!Array.isArray(text) && typeof text !== "string") {
+    throw new Error(CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR);
+  }
+
   const entries: Array<unknown> = Array.isArray(text)
     ? text
-    : typeof text === "string"
-      ? text.split(/[,\n]/)
-      : [];
+    : text.split(/[,\n]/);
   const seen: Set<string> = new Set();
   const values: Array<string> = [];
 
   for (const entry of entries) {
     if (typeof entry !== "string") {
-      continue;
+      throw new Error(CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR);
     }
 
-    const value: string = entry
-      .trim()
-      .slice(0, CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH);
+    const value: string = entry.trim();
+
+    if (value.length > CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH) {
+      throw new Error(CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR);
+    }
+
     const folded: string = value.toLowerCase();
 
     if (!value || seen.has(folded)) {
@@ -227,8 +245,8 @@ export function parseCloudTagAllowedValues(text: unknown): Array<string> {
     seen.add(folded);
     values.push(value);
 
-    if (values.length >= CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES) {
-      break;
+    if (values.length > CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES) {
+      throw new Error(CLOUD_REQUIRED_TAG_ALLOWED_VALUES_ERROR);
     }
   }
 
