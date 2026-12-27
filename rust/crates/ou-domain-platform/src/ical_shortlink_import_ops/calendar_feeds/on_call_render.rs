@@ -278,15 +278,6 @@ pub(super) async fn render_on_call_feed(
         return Ok(last_good_or_unavailable(state, &keys).await);
     };
     let started = std::time::Instant::now();
-    if feed.simulate_render_delay_ms > 0 {
-        tokio::time::sleep(std::time::Duration::from_millis(
-            feed.simulate_render_delay_ms,
-        ))
-        .await;
-    }
-    if feed.simulate_render_error {
-        return Ok(last_good_or_unavailable(state, &keys).await);
-    }
     match render_from_schedules(
         state,
         feed,

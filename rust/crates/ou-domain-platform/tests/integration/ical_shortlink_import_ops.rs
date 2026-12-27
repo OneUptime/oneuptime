@@ -367,49 +367,7 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
         StatusCode::NOT_FOUND
     );
 
-    // 4. Stale-while-error fallback adds `Warning: 110 - "Response is Stale"` when cached!
-    let (mut feed_row, _) = state
-        .store
-        .find_calendar_feed_by_token_hash(
-            CalendarFeedKind::OnCallUser,
-            &hash_calendar_feed_token(&tok1),
-        )
-        .await?
-        .ok_or("feed row missing")?;
-    feed_row.simulate_render_error = true;
-    state.store.upsert_calendar_feed(feed_row.clone()).await?;
-
-    // The next UTC day, the body kept for today is not read; the last good one is.
-    state.config.set_now(Some(now + Duration::days(1)));
-    let stale = send(
-        &router,
-        Method::GET,
-        &format!("/api/on-call-calendar/user/{tok1}/shifts.ics"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(stale.status, StatusCode::OK);
-    assert_eq!(stale.header("warning"), Some(STALE_WARNING_HEADER));
-
-    // Clear body cache with render error -> 503 + Retry-After!
-    state.calendar_feed_cache.clear_in_process_state();
-    let err_503 = send(
-        &router,
-        Method::GET,
-        &format!("/api/on-call-calendar/user/{tok1}/shifts.ics"),
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(err_503.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(err_503.header("retry-after").is_some());
-    state.config.set_now(Some(now));
-
-    feed_row.simulate_render_error = false;
-    state.store.upsert_calendar_feed(feed_row.clone()).await?;
-
-    // 5. Kill switch -> 503 + Retry-After
+    // 4. Kill switch -> 503 + Retry-After
     state
         .config
         .disable_on_call_calendar_feed
@@ -429,7 +387,8 @@ async fn calendar_feeds_rotation_30d_grace_kill_switch_concurrency_stale_warning
         .disable_on_call_calendar_feed
         .store(false, Ordering::SeqCst);
 
-    // 6. Render concurrency cap = 4: occupy all 4 permits -> 5th request gets 503 (or Warning 110 if cached)
+    // 6. Render concurrency cap = 4: clear cache and occupy all 4 permits -> 5th request gets 503
+    state.calendar_feed_cache.clear_in_process_state();
     let _p1 = state.calendar_render_semaphore.try_acquire()?;
     let _p2 = state.calendar_render_semaphore.try_acquire()?;
     let _p3 = state.calendar_render_semaphore.try_acquire()?;
@@ -761,7 +720,7 @@ async fn calendar_shortlink_and_tool_import_edge_branches() -> TestResult {
     let router = common::router(Arc::clone(&state));
     let auth = user_headers(user_id, &project_id);
 
-    // Mint personal feed then test disabled, below plan, removed member, and simulate_render_delay_ms
+    // Mint personal feed then test disabled, below plan and removed member
     let rot = send_json(
         &router,
         Method::POST,
@@ -828,9 +787,8 @@ async fn calendar_shortlink_and_tool_import_edge_branches() -> TestResult {
     assert!(ics_unfold(&removed.text()?)
         .contains("You are no longer a member of the project this calendar link belongs to"));
 
-    // Restore active + exercise simulate_render_delay_ms + schedule/project/maintenance fallbacks & current/rotate
+    // Restore active + schedule/project/maintenance fallbacks & current/rotate
     row.owner_is_project_member = true;
-    row.simulate_render_delay_ms = 5;
     state.store.upsert_calendar_feed(row).await?;
     assert_eq!(
         send(
@@ -1885,14 +1843,16 @@ async fn a_feed_answers_with_calendar_headers_and_falls_back_to_its_last_good_bo
     Ok(())
 }
 
-/// A maintenance feed whose render fails returns 500 with no stale warning; when the same
-/// link is turned off, it answers 200 with Node's exact `TEAM_CALENDAR_TURNED_OFF_REASON`
-/// empty calendar without invoking the renderer (maintenance feeds always use `PT1H`).
+/// A maintenance calendar whose events cannot be read is an error, with no stale warning; when
+/// the same link is turned off, it answers 200 with Node's exact
+/// `TEAM_CALENDAR_TURNED_OFF_REASON` empty calendar, for which no event is read.
 #[tokio::test]
-async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResult {
-    let (state, store) = common::platform();
+async fn a_maintenance_calendar_that_cannot_be_read_is_an_error_until_it_is_turned_off(
+) -> TestResult {
+    let store = Arc::new(common::ScriptedStore::default());
+    let state = common::state_over(Arc::clone(&store));
     let project_id = Uuid::new_v4().to_string();
-    store.seed_project_name(&project_id, "Acme Ops");
+    store.inner.seed_project_name(&project_id, "Acme Ops");
     let router = common::router(Arc::clone(&state));
     let published = send_json(
         &router,
@@ -1915,11 +1875,10 @@ async fn a_feed_with_a_broken_refresh_interval_answers_what_it_can() -> TestResu
         .find_calendar_feed_by_token_hash(CalendarFeedKind::ScheduledMaintenanceProject, &hash)
         .await?
         .ok_or("feed")?;
-    feed.simulate_render_error = true;
-    state.store.upsert_calendar_feed(feed.clone()).await?;
+    store.fail("read_team_maintenance_calendar");
 
     let enabled = send(&router, Method::GET, &url, &[], None).await?;
-    assert_eq!(enabled.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(enabled.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(enabled.header("warning").is_none());
 
     feed.is_enabled = false;
@@ -1988,7 +1947,9 @@ async fn maintenance_fetches(
 #[tokio::test]
 async fn a_maintenance_calendar_is_kept_five_minutes_and_a_regenerated_link_renders_at_once(
 ) -> TestResult {
-    let (state, store) = common::platform();
+    let scripted = Arc::new(common::ScriptedStore::default());
+    let state = common::state_over(Arc::clone(&scripted));
+    let store = &scripted.inner;
     let now = dt(2026, 3, 10, 12, 0, 0)?;
     state.config.set_now(Some(now));
     let project_id = Uuid::new_v4().to_string();
@@ -2035,20 +1996,10 @@ async fn a_maintenance_calendar_is_kept_five_minutes_and_a_regenerated_link_rend
     assert!(fresh.contains("SUMMARY:Second"), "{fresh}");
 
     // A render that fails is an error: nothing stale is served.
-    let token = regenerated.split('/').nth(4).ok_or("token")?;
-    let (mut link, _) = state
-        .store
-        .find_calendar_feed_by_token_hash(
-            CalendarFeedKind::ScheduledMaintenanceProject,
-            &hash_calendar_feed_token(token),
-        )
-        .await?
-        .ok_or("the regenerated link")?;
-    link.simulate_render_error = true;
-    state.store.upsert_calendar_feed(link).await?;
+    scripted.fail("read_team_maintenance_calendar");
     state.config.set_now(Some(now + Duration::days(1)));
     let failed = send(&router, Method::GET, &regenerated, &[], None).await?;
-    assert_eq!(failed.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(failed.header("warning").is_none());
     Ok(())
 }
@@ -2104,6 +2055,7 @@ async fn a_feed_answers_through_a_store_that_fails() -> TestResult {
     state.calendar_feed_cache.clear_in_process_state();
     let unavailable = send(&router, Method::GET, &feed, &[], None).await?;
     assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(unavailable.header("retry-after").is_some());
 
     store.fail("find_calendar_feed_by_token_hash");
     let unreachable = send(&router, Method::GET, &feed, &[], None).await?;

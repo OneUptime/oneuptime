@@ -8,13 +8,11 @@
 //! authorization checks in `BaseAPI/API/Topology.ts`. A process reads a few answers at a
 //! time, and people who open the same map share one (`reads`).
 
-mod evaluator;
 mod reads;
 mod routes;
 #[cfg(test)]
 mod tests;
 
-pub use evaluator::*;
 pub(crate) use reads::TopologyReads;
 pub(crate) use routes::topology_routes;
 pub use routes::*;
@@ -242,22 +240,9 @@ pub fn container_specificity(entity_type: &str) -> Option<i32> {
         .map(|&(_, rank)| rank)
 }
 
-/// Returns the nesting priority rank for `rel_type`, if it expresses containment.
-pub fn nesting_relationship_priority(rel_type: &str) -> Option<i32> {
-    NESTING_RELATIONSHIP_PRIORITY_ENTRIES
-        .iter()
-        .find(|&&(k, _)| k == rel_type)
-        .map(|&(_, rank)| rank)
-}
-
 /// Returns `true` if `entity_type` may nest inside a structural container.
 pub fn is_nestable_child_type(entity_type: &str) -> bool {
     NESTABLE_CHILD_TYPES.contains(&entity_type)
-}
-
-/// Returns `true` if `rel_type` is a placement relationship (`runs-on` / `hosted-on`).
-pub fn is_placement_relationship_type(rel_type: &str) -> bool {
-    PLACEMENT_RELATIONSHIP_TYPES.contains(&rel_type)
 }
 
 /// Returns `true` if `entity_type` is a structural infrastructure type.

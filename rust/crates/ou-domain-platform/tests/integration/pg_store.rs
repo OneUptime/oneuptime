@@ -2490,8 +2490,6 @@ async fn pg_calendar_feeds_all_four_kinds_rotation_and_leaving() -> TestResult {
             last_fetched_at: Some(now),
             last_fetched_client: Some("Google-Calendar".to_string()),
             last_render_truncated: false,
-            simulate_render_error: false,
-            simulate_render_delay_ms: 0,
         };
         store.upsert_calendar_feed(feed.clone()).await?;
 

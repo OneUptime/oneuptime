@@ -444,8 +444,6 @@ fn calendar_feed_of(
         last_fetched_at: row.try_get("lastFetchedAt")?,
         last_fetched_client: row.try_get("lastFetchedClient")?,
         last_render_truncated: row.try_get("lastRenderTruncated")?,
-        simulate_render_error: false,
-        simulate_render_delay_ms: 0,
     })
 }
 
@@ -1506,8 +1504,6 @@ mod tests {
             last_fetched_at: Some(now),
             last_fetched_client: Some("Apple Calendar".to_string()),
             last_render_truncated: false,
-            simulate_render_error: false,
-            simulate_render_delay_ms: 0,
         }
     }
 

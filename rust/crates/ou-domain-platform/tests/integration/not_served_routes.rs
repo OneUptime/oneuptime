@@ -12,7 +12,6 @@ use crate::common::{
 };
 use axum::http::{Method, StatusCode};
 use axum::Router;
-use chrono::{Duration, Utc};
 use ou_base_api::{ProjectAuthState, UserSessionClaims};
 use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEngine};
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
@@ -588,28 +587,21 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             json!({ "ephemeral_text": MATTERMOST_UNVERIFIED_PRESS })
         )
     );
-    // A master admin reads any project (served with empty topology for a fresh project).
-    let range_start = (Utc::now() - Duration::hours(1)).to_rfc3339();
-    let topo_resp = ask(
-        &router,
-        Method::POST,
-        "/api/telemetry/topology/service-map",
-        &master_admin_session(project)?,
-        Some(&json!({ "rangeStart": range_start })),
-    )
-    .await?;
-    match topo_resp {
-        Answer::Json(status, body) => {
-            assert_eq!(status, StatusCode::OK);
-            assert_eq!(body["formatVersion"], json!(1));
-            assert_eq!(body["entities"], json!([]));
-            assert_eq!(body["dependencies"], json!([]));
-            assert_eq!(body["runsOn"], json!([]));
-            assert_eq!(body["entityTruncation"], Value::Null);
-            assert_eq!(body["dependencyTruncation"], Value::Null);
-        }
-        other => return Err(format!("expected JSON response, got {other:?}").into()),
-    }
+    // A master admin reads any project: the request itself is looked at.
+    assert_eq!(
+        ask(
+            &router,
+            Method::POST,
+            "/api/telemetry/topology/service-map",
+            &master_admin_session(project)?,
+            None
+        )
+        .await?,
+        thrown(
+            StatusCode::BAD_REQUEST,
+            "rangeStart must be an ISO 8601 date-time"
+        )
+    );
     Ok(())
 }
 

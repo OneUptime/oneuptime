@@ -204,8 +204,6 @@ fn new_calendar_feed_record(
         last_fetched_at: None,
         last_fetched_client: None,
         last_render_truncated: false,
-        simulate_render_error: false,
-        simulate_render_delay_ms: 0,
     }
 }
 

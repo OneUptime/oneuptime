@@ -453,10 +453,6 @@ pub struct CalendarFeedRecord {
     pub last_fetched_client: Option<String>,
     /// Whether last render truncated `future_days` due to `MAX_EVENTS = 5000`.
     pub last_render_truncated: bool,
-    /// Optional simulated render error (triggers stale-while-error `Warning: 110` or 503).
-    pub simulate_render_error: bool,
-    /// Optional simulated render delay in ms (for testing concurrency cap = 4).
-    pub simulate_render_delay_ms: u64,
 }
 
 /// One schedule an on-call feed is rendered from (`ScheduleInfo`).

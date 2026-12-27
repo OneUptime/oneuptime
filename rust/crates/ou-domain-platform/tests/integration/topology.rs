@@ -1,4 +1,4 @@
-//! Integration & twin (in-memory + PostgreSQL) tests for all 8
+//! Tests over PostgreSQL for all 8
 //! `POST /api/telemetry/topology/*` routes.
 use crate::common;
 use crate::common::{member_headers, send_json, user_headers, HttpResponse, TestResult};
@@ -9,9 +9,10 @@ use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
-    TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
 };
-use ou_domain_platform::testing::TwinResult;
+use ou_domain_platform::testing::{
+    TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord, TwinResult,
+};
 use ou_domain_platform::topology::iso_ms;
 use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_runtime::{build_runtime_router, RuntimeState};
@@ -1523,7 +1524,7 @@ async fn topology_shows_the_items_that_a_role_reaches() -> TestResult {
     Ok(())
 }
 
-ou_domain_platform::twin_tests!(
+ou_domain_platform::postgres_tests!(
     a_connection_without_calls_in_the_latest_minutes_has_no_figures,
     a_map_is_kept_for_a_minute_for_all_who_may_see_it,
     empty_project_returns_exact_v1_empty_states_across_all_endpoints,
