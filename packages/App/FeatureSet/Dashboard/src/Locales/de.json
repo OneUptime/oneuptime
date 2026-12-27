@@ -898,7 +898,6 @@
   "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again. Its open incidents and alerts that are set to auto-resolve are resolved.": "Eine deaktivierte Überwachung wird nicht geprüft und eröffnet keine Vorfälle oder Warnungen, bis sie wieder aktiviert wird. Ihre offenen Vorfälle und Warnungen, die auf automatisches Beheben eingestellt sind, werden behoben.",
   "A disabled pipeline no longer transforms new logs: they are stored as they arrive.": "Eine deaktivierte Pipeline verändert neue Protokolle nicht mehr; diese werden so gespeichert, wie sie ankommen.",
   "A disabled pipeline no longer transforms new spans: they are stored as they arrive.": "Eine deaktivierte Pipeline verändert neue Spans nicht mehr; diese werden so gespeichert, wie sie ankommen.",
-  "A disabled playbook does not run on its own. It can still be run by hand from a case.": "Ein deaktiviertes Playbook läuft nicht von selbst. Es kann weiterhin von Hand aus einem Fall ausgeführt werden.",
   "A disabled playbook runs neither by itself nor by hand.": "Ein deaktiviertes Playbook läuft weder von selbst noch manuell.",
   "A disabled probe stops checking this monitor, and stays on the list to be enabled again.": "Eine deaktivierte Sonde prüft diese Überwachung nicht mehr und bleibt in der Liste, um wieder aktiviert zu werden.",
   "A disabled rule names nothing, and the next rule is tried.": "Eine deaktivierte Regel benennt nichts, und die nächste Regel wird versucht.",

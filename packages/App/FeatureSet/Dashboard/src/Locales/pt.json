@@ -898,7 +898,6 @@
   "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again. Its open incidents and alerts that are set to auto-resolve are resolved.": "Um monitor desativado não é verificado e não abre incidentes nem alertas até ser ativado novamente. Os incidentes e alertas abertos dele configurados para resolução automática são resolvidos.",
   "A disabled pipeline no longer transforms new logs: they are stored as they arrive.": "Um pipeline desativado não transforma mais os novos registros: eles são armazenados como chegam.",
   "A disabled pipeline no longer transforms new spans: they are stored as they arrive.": "Um pipeline desativado não transforma mais os novos spans: eles são armazenados como chegam.",
-  "A disabled playbook does not run on its own. It can still be run by hand from a case.": "Um playbook desativado não é executado sozinho. Ainda pode ser executado manualmente a partir de um caso.",
   "A disabled playbook runs neither by itself nor by hand.": "Um playbook desabilitado não roda nem sozinho nem manualmente.",
   "A disabled probe stops checking this monitor, and stays on the list to be enabled again.": "Uma sonda desativada deixa de verificar este monitor e permanece na lista para ser ativada novamente.",
   "A disabled rule names nothing, and the next rule is tried.": "Uma regra desativada não nomeia nada, e a regra seguinte é testada.",

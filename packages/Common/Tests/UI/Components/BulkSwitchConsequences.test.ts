@@ -344,7 +344,19 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
     expect(evaluator).toContain("if !is_enabled || is_archived {");
   });
 
-  test("a disabled playbook does not run on its own, and runs by hand from a case", () => {
+  test("a disabled playbook runs neither by itself nor by hand: Rust starts the enabled ones and turns a run of a disabled one away", () => {
+    const launches: string = readRepoSource(
+      "rust/crates/ou-domain-platform/src/security_playbook_launches.rs",
+    );
+    const runHooks: string = readRepoSource(
+      "rust/crates/ou-domain-security/src/playbook/run_hooks.rs",
+    );
+
+    expect(launches).toContain('"isEnabled" = TRUE AND "trigger" = $2');
+    expect(runHooks).toContain(
+      'if playbook.get("isEnabled") == Some(&json!(false)) {',
+    );
+
     const description: string | undefined = (
       new (modelsByTable.get("SecurityPlaybook")!)().getTableColumnMetadata(
         "isEnabled",
@@ -352,7 +364,7 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
     ).description;
 
     expect(description).toContain(
-      "A disabled playbook can still be run by hand from a case.",
+      "A disabled playbook runs neither by itself nor by hand.",
     );
   });
 

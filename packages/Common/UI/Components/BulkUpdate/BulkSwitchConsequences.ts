@@ -82,7 +82,7 @@ export const BULK_SWITCH_CONSEQUENCES: Readonly<
   SecurityPlaybook: {
     isEnabled: {
       off: translationKey(
-        "A disabled playbook does not run on its own. It can still be run by hand from a case.",
+        "A disabled playbook runs neither by itself nor by hand.",
       ),
     },
   },

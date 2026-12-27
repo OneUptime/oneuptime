@@ -898,7 +898,6 @@
   "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again. Its open incidents and alerts that are set to auto-resolve are resolved.": "अक्षम मॉनिटर की जाँच नहीं होती, और दोबारा सक्षम किए जाने तक वह कोई घटना या अलर्ट नहीं खोलता। उसकी खुली घटनाएँ और अलर्ट, जो स्वतः समाधान पर सेट हैं, सुलझा दिए जाते हैं।",
   "A disabled pipeline no longer transforms new logs: they are stored as they arrive.": "अक्षम पाइपलाइन अब नए लॉग नहीं बदलती: वे जैसे आते हैं, वैसे ही सहेजे जाते हैं।",
   "A disabled pipeline no longer transforms new spans: they are stored as they arrive.": "अक्षम पाइपलाइन अब नए स्पैन नहीं बदलती: वे जैसे आते हैं, वैसे ही सहेजे जाते हैं।",
-  "A disabled playbook does not run on its own. It can still be run by hand from a case.": "अक्षम प्लेबुक अपने आप नहीं चलती। उसे अब भी किसी केस से हाथ से चलाया जा सकता है।",
   "A disabled playbook runs neither by itself nor by hand.": "अक्षम प्लेबुक न अपने-आप चलता है, न हाथ से।",
   "A disabled probe stops checking this monitor, and stays on the list to be enabled again.": "अक्षम प्रोब इस मॉनिटर की जाँच बंद कर देता है, और दोबारा सक्षम करने के लिए सूची में बना रहता है।",
   "A disabled rule names nothing, and the next rule is tried.": "बंद नियम किसी को नाम नहीं देता, और अगला नियम आज़माया जाता है।",
