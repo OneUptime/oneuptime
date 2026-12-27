@@ -77,29 +77,40 @@ async fn a_release_git_does_not_have_stops_the_update_before_the_backup() -> Tes
     Ok(())
 }
 
-/// What the images that run now take, and 2 GB for the databases, has to be
-/// free where Docker keeps them.
-#[tokio::test]
-async fn an_update_without_room_for_the_new_images_changes_nothing() -> TestResult {
+fn disk(device: &str, free_kib: u64) -> Finished {
+    ok(&format!(
+        "Filesystem 1024-blocks Used Available Capacity Mounted\n{device} 100000000 1 {free_kib} 1% /\n"
+    ))
+}
+
+/// A server that runs 3.5 GB of OneUptime's images, with these answers.
+fn with_images(answers: &[(&str, Finished)]) -> World {
     let id = "ab".repeat(32);
     let images = format!(
         r#"[{{"Id":"sha256:{id}","Size":3000000000,"RepoTags":["oneuptime/app:18.8.0"]}},
             {{"Id":"sha256:{id}","Size":500000000,"RepoTags":["registry.example.com/oneuptime/probe:18.8.0"],"Config":{{"Labels":{{"org.opencontainers.image.vendor":"OneUptime"}}}}}},
             {{"Id":"sha256:{id}","Size":9000000000,"RepoTags":["postgres:17"]}}]"#
     );
-    let world = |free_kib: u64| {
-        World::with(&[
-            ("docker inspect --format {{.Image}}", ok(&format!("sha256:{id}\n"))),
-            ("docker inspect", runs("18.8.0")),
-            ("docker image inspect", ok(&images)),
-            ("ps --all --quiet", ok(&format!("{id}\n"))),
-            ("DockerRootDir", ok("/var/lib/docker\n")),
-            (
-                "df -Pk /var/lib/docker",
-                ok(&format!("Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/sda1 100000000 1 {free_kib} 1% /\n")),
-            ),
-        ])
-    };
+    let mut all = answers.to_vec();
+    all.extend([
+        (
+            "docker inspect --format {{.Image}}",
+            ok(&format!("sha256:{id}\n")),
+        ),
+        ("docker inspect", runs("18.8.0")),
+        ("docker image inspect", ok(&images)),
+        ("ps --all --quiet", ok(&format!("{id}\n"))),
+        ("DockerRootDir", ok("/var/lib/docker\n")),
+    ]);
+    World::with(&all)
+}
+
+/// What the images that run now take, 2 GB for the databases and the
+/// release's files have to be free, before git fetches anything (#20761).
+#[tokio::test]
+async fn an_update_without_room_for_the_release_changes_nothing() -> TestResult {
+    let world =
+        |free_kib: u64| with_images(&[("df -Pk /var/lib/docker", disk("/dev/sda1", free_kib))]);
     let folder = install(&format!(
         "ONEUPTIME_RUN_BACKUP=true\n{}",
         answering().await?
@@ -108,11 +119,17 @@ async fn an_update_without_room_for_the_new_images_changes_nothing() -> TestResu
     let (code, said) = update(&small, folder.path(), "").await;
     assert_eq!(code, 1, "{said}");
     assert!(
-        said.contains("✗ Only 4.1 GB is free at /var/lib/docker, where Docker keeps its images. The new release's images take about 3.5 GB, as the ones that run now do, and the databases need 2 GB besides while they download: free up 1.4 GB, then run oneuptime update again."),
+        said.contains("✗ Only 4.1 GB is free at /var/lib/docker, where Docker keeps its images. The new release's images take about 3.5 GB, as the ones that run now do, its files 0.5 GB, and the databases need 2 GB besides while they download: free up 1.9 GB, then run oneuptime update again."),
         "{said}"
     );
     assert!(said.contains("ONEUPTIME_SKIP_DISK_CHECK=true oneuptime update"));
-    for command in ["pg_dump", "git checkout", "compose pull", "compose up"] {
+    for command in [
+        "fetch",
+        "ls-remote",
+        "pg_dump",
+        "git checkout",
+        "compose pull",
+    ] {
         assert_eq!(small.ran(command), 0, "{command}");
     }
 
@@ -125,6 +142,42 @@ async fn an_update_without_room_for_the_new_images_changes_nothing() -> TestResu
     ))?;
     let (code, said) = update(&world(4_000_000), folder.path(), "").await;
     assert_eq!(code, 0, "{said}");
+    Ok(())
+}
+
+/// The release's files need room where the checkout is, and its images once
+/// more when the backup is made.
+#[tokio::test]
+async fn an_update_looks_at_the_checkouts_disk_and_at_dockers_again_before_it_pulls() -> TestResult
+{
+    let folder = install(&answering().await?)?;
+    let here = folder.path().display().to_string();
+    let of_the_checkout = format!("df -Pk {here}");
+    let full = with_images(&[
+        (of_the_checkout.as_str(), disk("/dev/sdb1", 300_000)),
+        ("df -Pk /var/lib/docker", disk("/dev/sda1", 5_500_000)),
+    ]);
+    let (code, said) = update(&full, folder.path(), "").await;
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said.contains(&format!("✗ Only 0.3 GB is free at {here}, where this checkout is, and a release's files take about 0.5 GB: free up that much, then run oneuptime update again. Nothing was updated or restarted")),
+        "{said}"
+    );
+    assert_eq!(full.ran("fetch") + full.ran("ls-remote"), 0);
+
+    // 5.6 GB are enough for the images and the databases, on a disk without the files, and 5.1 GB are not.
+    let filled = with_images(&[
+        (of_the_checkout.as_str(), disk("/dev/sdb1", 600_000)),
+        ("#2 df -Pk /var/lib/docker", disk("/dev/sda1", 5_000_000)),
+        ("df -Pk /var/lib/docker", disk("/dev/sda1", 5_500_000)),
+    ]);
+    let (code, said) = update(&filled, folder.path(), "").await;
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said.contains("free up 0.4 GB, then run oneuptime update again. npm run cleanup, or docker image prune --all, removes the images that no container uses. The release that ran still runs; this folder's files and config.env are the new release's now."),
+        "{said}"
+    );
+    assert_eq!(filled.ran("compose pull"), 0);
     Ok(())
 }
 

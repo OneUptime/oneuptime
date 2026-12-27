@@ -23,6 +23,7 @@ const { spawnSync } = require("child_process");
 const {
   OLD_IMAGES_FILE,
   ROOM_FOR_DATABASES_BYTES,
+  ROOM_FOR_FILES_BYTES,
   HEADING,
   SPARED,
   isOneUptimeImage,
@@ -32,6 +33,7 @@ const {
   sortOldImages,
   readOldImages,
   checkBeforeUpdate,
+  hasRoomToPull,
   removeOldImages,
 } = require("../../Scripts/Install/OldImages");
 const {
@@ -130,7 +132,8 @@ const SERVICES = {
  * inspect describes them), volumes and networks ({ project }), the
  * services Compose renders (null: it fails) and the project name it
  * renders (null: none), where it keeps its data (null: docker info fails),
- * the space free there (null: df fails), what docker image rm refuses,
+ * the space free there (null: df fails), the space free on another disk the
+ * oneuptime folder is on (`freeHere`), what docker image rm refuses,
  * whether listing the projects' labels fails (`labelsFail`), and none at
  * all (`missing`). Removing an image frees its size.
  */
@@ -144,6 +147,7 @@ function fakeDocker(given) {
     project: given.project === undefined ? PROJECT : given.project,
     root: given.root === undefined ? DOCKER_ROOT : given.root,
     free: given.free === undefined ? 40 * GB : given.free,
+    freeHere: given.freeHere,
     refuse: given.refuse || {},
     psFails: Boolean(given.psFails),
     labelsFail: Boolean(given.labelsFail),
@@ -187,6 +191,12 @@ function fakeDocker(given) {
 
     calls.push(line);
     options[line] = extra;
+
+    if (command === "df" && world.freeHere && args[1] !== world.root) {
+      return answer(
+        `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/home 101000000 60000000 ${Math.floor(world.freeHere / 1024)} 60% /home\n`,
+      );
+    }
 
     if (command === "df") {
       return world.free === null
@@ -447,23 +457,35 @@ describe("room for the new release's images (#12845)", () => {
 
   test("about as much as OneUptime's own images that run take, the datastores' left out, and 2 GB for the databases besides", () => {
     expect(ROOM_FOR_DATABASES_BYTES).toBe(2 * GB);
-    expect(roomForNewImages(described, 5 * GB)).toEqual({
+    expect(roomForNewImages(described, 5 * GB, 0)).toEqual({
       estimate: 3 * GB,
+      files: 0,
       needed: 5 * GB,
       free: 5 * GB,
       enough: true,
     });
-    expect(roomForNewImages(described, 4.9 * GB).enough).toBe(false);
+    expect(roomForNewImages(described, 4.9 * GB, 0).enough).toBe(false);
+  });
+
+  test("the release's files count with them, where git is about to write those on the same disk (#20761)", () => {
+    // Twice what one took: 192 MiB from 18.6.0 to 18.8.0.
+    expect(ROOM_FOR_FILES_BYTES).toBeGreaterThan(2 * 192 * 1024 * 1024);
+    expect(
+      roomForNewImages(described, 5 * GB, ROOM_FOR_FILES_BYTES),
+    ).toMatchObject({ needed: 5.5 * GB, enough: false });
+    expect(
+      roomForNewImages(described, 5.5 * GB, ROOM_FOR_FILES_BYTES).enough,
+    ).toBe(true);
   });
 
   test("no answer when none of OneUptime's images runs, or the free space is not known", () => {
-    expect(roomForNewImages(described.slice(2), GB)).toBeNull();
-    expect(roomForNewImages([], GB)).toBeNull();
-    expect(roomForNewImages(described, null)).toBeNull();
+    expect(roomForNewImages(described.slice(2), GB, 0)).toBeNull();
+    expect(roomForNewImages([], GB, 0)).toBeNull();
+    expect(roomForNewImages(described, null, 0)).toBeNull();
   });
 });
 
-describe("npm run update's check before it pulls (#12845)", () => {
+describe("npm run update's check before it fetches the release (#12845, #20761)", () => {
   const running = {
     images: {
       [OLD_APP]: image(OLD_APP, 2.4 * GB, ["oneuptime/app:release"]),
@@ -501,11 +523,48 @@ describe("npm run update's check before it pulls (#12845)", () => {
 
       expect(result.goesOn).toBe(false);
       expect(result.lines).toEqual([
-        "  ✗ Only 4 GB is free at /var/lib/docker, where Docker keeps its images. The new release's images take about 2.5 GB, as the ones that run now do, and the databases need 2 GB besides while they download: free up 0.5 GB, then run npm run update again. npm run cleanup removes the images of earlier releases that no container uses. Nothing was updated or restarted, and the checkout is where it was.",
+        "  ✗ Only 4 GB is free at /var/lib/docker, where Docker keeps its images. The new release's images take about 2.5 GB, as the ones that run now do, its files 0.5 GB, and the databases need 2 GB besides while they download: free up 1 GB, then run npm run update again. npm run cleanup removes the images of earlier releases that no container uses. Nothing was updated or restarted, and the checkout is where it was.",
         "    To update anyway: ONEUPTIME_SKIP_DISK_CHECK=true npm run update",
       ]);
       expect(docker.calls).toContain("df -Pk /var/lib/docker");
       expect(recordedIn(directory)).toBeNull();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("the files need room where the checkout is, on a disk of its own too", () => {
+    const directory = workspace();
+
+    try {
+      const full = check(
+        directory,
+        fakeDocker(
+          Object.assign({ free: 4.6 * GB, freeHere: 0.2 * GB }, running),
+        ),
+      );
+
+      // The images have room: the files are not on Docker's disk.
+      expect(full.goesOn).toBe(false);
+      expect(full.lines).toEqual([
+        `  ✗ Only 0.2 GB is free at ${directory}, where this checkout is, and a release's files take about 0.5 GB: free up that much, then run npm run update again. Nothing was updated or restarted, and the checkout is where it was.`,
+        "    To update anyway: ONEUPTIME_SKIP_DISK_CHECK=true npm run update",
+      ]);
+
+      const roomy = check(
+        directory,
+        fakeDocker(
+          Object.assign({ free: 4.6 * GB, freeHere: 0.6 * GB }, running),
+        ),
+      );
+
+      expect(roomy).toEqual({ goesOn: true, lines: [] });
+
+      // Nothing runs, and Docker says nothing: the files still need theirs.
+      expect(
+        check(directory, fakeDocker({ psFails: true, freeHere: 0.2 * GB }))
+          .goesOn,
+      ).toBe(false);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
@@ -592,7 +651,7 @@ describe("npm run update's check before it pulls (#12845)", () => {
     },
   );
 
-  test("nothing of this install runs: nothing to estimate from, so it goes on without asking the disk", () => {
+  test("nothing of this install runs: nothing to estimate the images from, so it asks for the files' room alone", () => {
     const directory = workspace();
     const docker = fakeDocker({
       free: 1 * GB,
@@ -605,7 +664,10 @@ describe("npm run update's check before it pulls (#12845)", () => {
 
       expect(result.goesOn).toBe(true);
       expect(result.lines).toEqual([]);
-      expect(docker.calls).toEqual(["docker compose ps --all --quiet"]);
+      expect(docker.calls).toEqual([
+        "docker compose ps --all --quiet",
+        `df -Pk ${directory}`,
+      ]);
       expect(recordedIn(directory)).toBeNull();
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -631,6 +693,60 @@ describe("npm run update's check before it pulls (#12845)", () => {
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
+  });
+});
+
+describe("another look just before the pull, as the backup since the first took room (#20761)", () => {
+  const running = {
+    images: { [OLD_APP]: image(OLD_APP, 2.5 * GB, ["oneuptime/app:release"]) },
+    containers: [{ id: "a".repeat(64), image: OLD_APP, ours: true }],
+  };
+  const look = (given, env = {}) => {
+    const directory = workspace();
+    const lines = [];
+
+    try {
+      return {
+        goesOn: hasRoomToPull({
+          cwd: directory,
+          env: env,
+          log: (line) => {
+            lines.push(line);
+          },
+          runCommand: fakeDocker(Object.assign({}, running, given)).runCommand,
+          command: "npm run upgrade",
+          stands: "OneUptime 18.8.0 still runs as it was.",
+        }),
+        lines: lines,
+      };
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  test("the files are here by then, so the images' room is enough", () => {
+    expect(look({ free: 4.6 * GB })).toEqual({ goesOn: true, lines: [] });
+  });
+
+  test("without it, it says how much to free, and where that leaves things", () => {
+    expect(look({ free: 3 * GB })).toEqual({
+      goesOn: false,
+      lines: [
+        "  ✗ Only 3 GB is free at /var/lib/docker, where Docker keeps its images. The new release's images take about 2.5 GB, as the ones that run now do, and the databases need 2 GB besides while they download: free up 1.5 GB, then run npm run upgrade again. npm run cleanup removes the images of earlier releases that no container uses. OneUptime 18.8.0 still runs as it was.",
+        "    To update anyway: ONEUPTIME_SKIP_DISK_CHECK=true npm run upgrade",
+      ],
+    });
+  });
+
+  test.each([
+    ["the check is skipped", {}, { ONEUPTIME_SKIP_DISK_CHECK: "true" }],
+    ["Docker does not answer", { psFails: true }, {}],
+    ["the disk is not known", { free: null }, {}],
+  ])("%s: it goes on in silence", (_case, given, env) => {
+    expect(look(Object.assign({ free: 1 * GB }, given), env)).toEqual({
+      goesOn: true,
+      lines: [],
+    });
   });
 });
 

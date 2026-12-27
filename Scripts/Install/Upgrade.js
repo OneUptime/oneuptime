@@ -430,6 +430,7 @@ const run = async (options) => {
       env: env,
       log: log,
       runOnTerminal: runCommand,
+      runCommand: readCommand,
       from: state.from,
       runs: Boolean(state.from),
       to: state.to,
