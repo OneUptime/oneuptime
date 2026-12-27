@@ -42,7 +42,7 @@ Nel passaggio **Delivery**, **Page everyone through this channel** è attivo. On
 
 Le persone vedono il canale in **Impostazioni utente**, poi **Metodi di notifica**, poi **Canali personalizzati**, con un pulsante **Invia test**, e lo scelgono nelle loro regole di reperibilità come `Custom Channel: CorpoApp`. Non devono configurare nulla: il tuo servizio sa per chi è ogni avviso.
 
-Per smettere di inviare senza cambiare le regole di nessuno, scegli **Disattiva** nel menu ⋯ del canale, oppure modifica il canale e disattiva **Attivato**; **Attiva** nello stesso menu lo riaccende. Gli avvisi che sarebbero andati al canale vengono annotati nel log di reperibilità come non inviati. Eliminare un canale elimina tutte le regole di reperibilità che lo usano.
+Per smettere di inviare senza cambiare le regole di nessuno, scegli **Disattiva** nel menu ⋯ del canale, oppure modifica il canale e disattiva **Attivato**; **Attiva** nello stesso menu lo riaccende. Gli avvisi che sarebbero andati al canale vengono annotati nel log di reperibilità come non inviati. Quando lo riattivi, chi è entrato in un progetto mentre era spento riceve il canale, se **Page everyone through this channel** è attivo; le regole di tutti gli altri restano come sono. Eliminare un canale elimina tutte le regole di reperibilità che lo usano.
 
 ## Cosa riceve il tuo servizio
 

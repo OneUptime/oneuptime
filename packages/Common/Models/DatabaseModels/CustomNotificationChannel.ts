@@ -419,8 +419,9 @@ class CustomNotificationChannel extends BaseModel {
    * on, pages everyone and has this null, so a run stopped part way is taken
    * up again by the next one, and a channel it finished is never swept again
    * - somebody who removed it from their rules afterwards keeps it removed.
-   * CustomNotificationChannelService clears it whenever a channel starts
-   * paging everyone; people who join later get it as they join.
+   * Turning Page Everyone on clears it, turning the channel off and on again
+   * does not. People who join later get the channel as they join, or once it
+   * is on again when it was off then.
    */
   @ColumnAccessControl({
     create: [],

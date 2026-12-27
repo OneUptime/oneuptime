@@ -424,17 +424,17 @@ impl EnterpriseJobExecutor {
                     .map_err(job_err)?;
                 let left = if run.failed > 0 {
                     format!(
-                        "; {} channel(s) failed and are tried again by the next run",
+                        "; {} failed and are tried again by the next run",
                         run.failed
                     )
                 } else {
                     String::new()
                 };
                 Ok((
-                    run.finished,
+                    run.finished + run.joined,
                     format!(
-                        "added {} custom channel(s) to everyone's on-call rules{left}",
-                        run.finished
+                        "added {} custom channel(s) to everyone's on-call rules, and those that are on again to the rules of {} people who had joined while they were off{left}",
+                        run.finished, run.joined
                     ),
                 ))
             }

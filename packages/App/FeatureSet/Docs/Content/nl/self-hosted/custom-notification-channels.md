@@ -42,7 +42,7 @@ Bij de stap **Delivery** staat **Page everyone through this channel** aan. OneUp
 
 Mensen zien het kanaal onder **Gebruikersinstellingen**, dan **Meldingsmethoden**, dan **Aangepaste kanalen**, met een knop **Test verzenden**, en kiezen het in hun bereikbaarheidsregels als `Custom Channel: CorpoApp`. Ze stellen niets in: uw dienst krijgt te horen voor wie elke oproep is.
 
-Om te stoppen met versturen zonder iemands regels te wijzigen, kiest u **Uitschakelen** in het ⋯-menu van het kanaal, of bewerkt u het kanaal en zet u **Aan** uit; **Inschakelen** in hetzelfde menu zet het weer aan. Oproepen die er anders heen waren gegaan, worden in het bereikbaarheidslogboek vastgelegd als niet verstuurd. Een kanaal verwijderen verwijdert elke bereikbaarheidsregel die het gebruikt.
+Om te stoppen met versturen zonder iemands regels te wijzigen, kiest u **Uitschakelen** in het ⋯-menu van het kanaal, of bewerkt u het kanaal en zet u **Aan** uit; **Inschakelen** in hetzelfde menu zet het weer aan. Oproepen die er anders heen waren gegaan, worden in het bereikbaarheidslogboek vastgelegd als niet verstuurd. Als u het weer inschakelt, krijgen mensen die aan een project zijn gaan deelnemen terwijl het uit stond het kanaal, als **Page everyone through this channel** aan staat; de regels van alle anderen blijven zoals ze zijn. Een kanaal verwijderen verwijdert elke bereikbaarheidsregel die het gebruikt.
 
 ## Wat uw dienst ontvangt
 

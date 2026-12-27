@@ -17,6 +17,9 @@ const MIGRATION: &str = include_str!(
     "../../../ou-db-pg/migrations/1809355000000-NotificationRulesNameTheirSeverity.sql"
 );
 
+const NOTES_WHO_JOINED: &str =
+    include_str!("../../../ou-db-pg/migrations/1809358590000-NoteWhoJoinedWhileAChannelWasOff.sql");
+
 const INCIDENT: &str = "When incident on-call policy is executed";
 const INCIDENT_EPISODE: &str = "When incident episode on-call policy is executed";
 const ALERT: &str = "When alert on-call policy is executed";
@@ -248,6 +251,29 @@ pub(super) async fn channel_paging_everyone(pool: &PgPool, name: &str) -> TestRe
     )
     .bind(name)
     .fetch_one(pool)
+    .await?)
+}
+
+/// Turns a channel off, and has people pick it themselves unless `pages_everyone`.
+async fn turn_off(pool: &PgPool, channel: Uuid, pages_everyone: bool) -> TestResult {
+    sqlx::query(
+        r#"UPDATE "CustomNotificationChannel"
+           SET "isEnabled" = false, "pageEveryoneByDefault" = $2, "updatedAt" = now()
+           WHERE "_id" = $1"#,
+    )
+    .bind(channel)
+    .bind(pages_everyone)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Who waits for which channel to be on again: the channel, the project and the person.
+async fn waiting_for_channels(pool: &PgPool) -> TestResult<Vec<(Uuid, Uuid, Uuid)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "channel_id", "project_id", "user_id" FROM "ou_joined_while_channel_off""#,
+    )
+    .fetch_all(pool)
     .await?)
 }
 
@@ -564,5 +590,57 @@ async fn a_severity_turned_off_on_purpose_stays_off() -> TestResult {
     let of_channel = [of_severities("Pager bridge", false), shifts("Pager bridge")];
     expected = all([expected, all(of_channel)]);
     assert_eq!(acme.rules(ann).await?, expected);
+    Ok(())
+}
+
+/// Who joins while a channel that pages everyone is off starts without a step that pages nowhere,
+/// and is noted for it once. A channel that people pick themselves waits for nobody.
+#[tokio::test]
+async fn who_joins_while_a_channel_is_off_waits_for_it() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Project::new(&pool, None).await?;
+    let off = channel_paging_everyone(&pool, "Pager bridge").await?;
+    turn_off(&pool, off, true).await?;
+    let picked = channel_paging_everyone(&pool, "Only for those who pick it").await?;
+    turn_off(&pool, picked, false).await?;
+    channel_paging_everyone(&pool, "Company app").await?;
+
+    let ann = acme.joined("ann@example.com").await?;
+    let expected = all([
+        in_every_severity("ann@example.com", 0),
+        shifts("ann@example.com"),
+        in_every_severity("Company app", 0),
+        shifts("Company app"),
+    ]);
+    // Her invitation to a second team is accepted at the same time, say.
+    for _ in 0..2 {
+        assert_eq!(acme.rules(ann).await?, expected);
+        assert_eq!(waiting_for_channels(&pool).await?, [(off, acme.id, ann)]);
+        seed_default_notification_settings_for_user(&pool, acme.id, ann).await?;
+    }
+    Ok(())
+}
+
+/// The release before noted nobody. Of a channel that is off as the server is upgraded, whoever
+/// joined after it was last saved is known to have joined while it was off.
+#[tokio::test]
+async fn an_upgrade_notes_who_joined_while_a_channel_was_off() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Project::new(&pool, None).await?;
+    let off = channel_paging_everyone(&pool, "Pager bridge").await?;
+    let picked = channel_paging_everyone(&pool, "Only for those who pick it").await?;
+    channel_paging_everyone(&pool, "Company app").await?;
+    acme.joined("ann@example.com").await?;
+    turn_off(&pool, off, true).await?;
+    turn_off(&pool, picked, false).await?;
+    let ben = acme.joined("ben@example.com").await?;
+    sqlx::query(r#"DELETE FROM "ou_joined_while_channel_off""#)
+        .execute(&pool)
+        .await?;
+
+    for _ in 0..2 {
+        sqlx::raw_sql(NOTES_WHO_JOINED).execute(&pool).await?;
+        assert_eq!(waiting_for_channels(&pool).await?, [(off, acme.id, ben)]);
+    }
     Ok(())
 }

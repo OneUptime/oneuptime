@@ -42,7 +42,7 @@ En el paso **Delivery**, **Page everyone through this channel** está activado. 
 
 Las personas ven el canal en **Ajustes de usuario**, luego **Métodos de notificación**, luego **Canales personalizados**, con un botón **Enviar prueba**, y lo eligen en sus reglas de guardia como `Custom Channel: CorpoApp`. No configuran nada: tu servicio sabe para quién es cada aviso.
 
-Para dejar de enviar sin cambiar las reglas de nadie, elige **Desactivar** en el menú ⋯ del canal, o edita el canal y desactiva **Activado**; **Activar** en el mismo menú lo vuelve a encender. Los avisos que habrían ido a él quedan anotados en el registro de guardia como no enviados. Eliminar un canal elimina todas las reglas de guardia que lo usan.
+Para dejar de enviar sin cambiar las reglas de nadie, elige **Desactivar** en el menú ⋯ del canal, o edita el canal y desactiva **Activado**; **Activar** en el mismo menú lo vuelve a encender. Los avisos que habrían ido a él quedan anotados en el registro de guardia como no enviados. Al activarlo, reciben el canal las personas que se unieron a un proyecto mientras estaba apagado, si **Page everyone through this channel** está activado; las reglas de los demás se quedan como están. Eliminar un canal elimina todas las reglas de guardia que lo usan.
 
 ## Qué recibe tu servicio
 

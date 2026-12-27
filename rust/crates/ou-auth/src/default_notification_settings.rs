@@ -435,15 +435,26 @@ async fn write_ways(
     }
     let mut methods = vec![VerifiedNotificationMethod::Email(address)];
     if !had_it_before {
-        let channels: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "CustomNotificationChannel"
-               WHERE "isEnabled" = TRUE AND "pageEveryoneByDefault" = TRUE AND "deletedAt" IS NULL
+        // Nobody starts with a step that pages nowhere: who joins while a channel is off is noted,
+        // and gets it once it is on again, from the job that adds channels to people's rules.
+        let channels_on: Vec<Uuid> = sqlx::query_scalar(
+            r#"WITH "channel" AS (
+                   SELECT "_id", "isEnabled", "createdAt" FROM "CustomNotificationChannel"
+                   WHERE "pageEveryoneByDefault" = TRUE AND "deletedAt" IS NULL
+               ), "off" AS (
+                   INSERT INTO "ou_joined_while_channel_off" ("channel_id", "project_id", "user_id")
+                   SELECT "_id", $1, $2 FROM "channel" WHERE "isEnabled" = FALSE
+                   ON CONFLICT DO NOTHING
+               )
+               SELECT "_id" FROM "channel" WHERE "isEnabled" = TRUE
                ORDER BY "createdAt" ASC, "_id" ASC"#,
         )
+        .bind(project_id)
+        .bind(user_id)
         .fetch_all(&mut *conn)
         .await?;
         methods.extend(
-            channels
+            channels_on
                 .into_iter()
                 .map(VerifiedNotificationMethod::CustomChannel),
         );

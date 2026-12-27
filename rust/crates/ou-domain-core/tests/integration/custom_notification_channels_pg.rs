@@ -118,6 +118,10 @@ impl Channels {
         sqlx::query(r#"UPDATE "CustomNotificationChannel" SET "addedToEveryonesRulesAt" = now()"#)
             .execute(&self.pool)
             .await?;
+        self.forget_jobs().await
+    }
+
+    async fn forget_jobs(&self) -> TestResult {
         sqlx::query(r#"DELETE FROM "ou_jobs""#)
             .execute(&self.pool)
             .await?;
@@ -135,7 +139,7 @@ impl Channels {
         .await?;
         let asked = sqlx::query_scalar(
             r#"SELECT "payload"->'data'->>'customNotificationChannelId' FROM "ou_jobs"
-               WHERE "payload"->>'jobName' = $1"#,
+               WHERE "payload"->>'jobName' = $1 ORDER BY "id""#,
         )
         .bind(ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB)
         .fetch_all(&self.pool)
@@ -322,9 +326,9 @@ async fn a_channel_no_page_would_reach_is_not_written() -> TestResult {
     Ok(())
 }
 
-/// Turning a channel on, or having it page everyone, asks for everybody's rules once more: who
-/// joined meanwhile has it in none. Saving one that pages everyone already does not, and
-/// neither does a save that leaves it off.
+/// A new channel that pages everyone is added to everybody's rules, and one that starts to do so
+/// is added again. Saving one that pages everyone already does not ask for that, and neither does
+/// a save that leaves it off.
 #[tokio::test]
 async fn a_channel_that_starts_paging_everyone_is_added_to_everybodys_rules() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -358,20 +362,77 @@ async fn a_channel_that_starts_paging_everyone_is_added_to_everybodys_rules() ->
         .await?;
     assert_eq!(channels.waiting_for_rules().await?, nobody);
 
-    for (channel, change) in [
-        (off, json!({ "isEnabled": true })),
-        (by_choice, json!({ "pageEveryoneByDefault": true })),
-    ] {
-        channels.save(channel, change.clone()).await?;
-        assert_eq!(
-            channels.waiting_for_rules().await?,
-            (vec![channel], vec![channel.to_string()])
-        );
-        channels.finish_adding_to_rules().await?;
-        // Once: it pages everyone now.
-        channels.save(channel, change).await?;
-        assert_eq!(channels.waiting_for_rules().await?, nobody);
+    let pages_everyone = json!({ "pageEveryoneByDefault": true });
+    channels.save(by_choice, pages_everyone.clone()).await?;
+    assert_eq!(
+        channels.waiting_for_rules().await?,
+        (vec![by_choice], vec![by_choice.to_string()])
+    );
+    channels.finish_adding_to_rules().await?;
+    // Once: it pages everyone now.
+    channels.save(by_choice, pages_everyone.clone()).await?;
+    assert_eq!(channels.waiting_for_rules().await?, nobody);
+
+    // Asked for while the channel is off, everybody gets it as soon as it is on.
+    channels
+        .save(
+            by_choice,
+            json!({ "isEnabled": false, "pageEveryoneByDefault": false }),
+        )
+        .await?;
+    channels.save(by_choice, pages_everyone).await?;
+    assert_eq!(
+        channels.waiting_for_rules().await?,
+        (vec![by_choice], Vec::new())
+    );
+    channels
+        .save(by_choice, json!({ "isEnabled": true }))
+        .await?;
+    assert_eq!(
+        channels.waiting_for_rules().await?,
+        (vec![by_choice], vec![by_choice.to_string()])
+    );
+    Ok(())
+}
+
+/// Turning a channel off and on again asks for nobody's rules but of those who joined meanwhile,
+/// whom the job finds: everybody else was given it, and may have taken it out. One that everybody
+/// was still to get when it was turned off, they get.
+#[tokio::test]
+async fn a_channel_that_is_on_again_is_not_added_to_everybodys_rules_again() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let channels = Channels::on(pool).await?;
+    let added = channels.create(webhook("Added to everybody's")).await?;
+    channels.finish_adding_to_rules().await?;
+    let not_yet = channels
+        .create(webhook("Its first run was stopped"))
+        .await?;
+    let mut made_off = webhook("Made while it was off");
+    made_off["isEnabled"] = json!(false);
+    let made_off = channels.create(made_off).await?;
+    for channel in [added, not_yet] {
+        channels
+            .save(channel, json!({ "isEnabled": false }))
+            .await?;
     }
+    let mut to_everybody = vec![not_yet, made_off];
+    to_everybody.sort();
+    assert_eq!(
+        channels.waiting_for_rules().await?,
+        (to_everybody.clone(), vec![not_yet.to_string()])
+    );
+
+    channels.forget_jobs().await?;
+    for channel in [added, not_yet, made_off] {
+        channels.save(channel, json!({ "isEnabled": true })).await?;
+    }
+    assert_eq!(
+        channels.waiting_for_rules().await?,
+        (
+            to_everybody,
+            [added, not_yet, made_off].map(|id| id.to_string()).to_vec()
+        )
+    );
     Ok(())
 }
 

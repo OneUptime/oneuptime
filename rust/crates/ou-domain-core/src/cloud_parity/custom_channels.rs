@@ -12,8 +12,8 @@ use ou_notifications::custom_channel::{
     MQTT_TOPIC_TEMPLATE_TOKENS,
 };
 
-/// The Enterprise job that adds a channel that pages everyone to everybody's on-call rules:
-/// queued the moment a channel starts paging everyone, and run every five minutes besides.
+/// The Enterprise job that adds a channel that pages everyone to people's on-call rules: queued
+/// the moment a channel starts paging everyone, and run every five minutes besides.
 pub const ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB: &str =
     "OnCallDutyPolicy:AddCustomChannelToEveryonesRules";
 
@@ -358,12 +358,14 @@ fn comparable(column: &str, value: Option<&Value>) -> Value {
     }
 }
 
-/// Whether a channel pages everyone right now: it is on, and adds itself to everybody's
-/// rules. What was never written is the column's default, true.
+/// Whether one of a channel's switches is on. What was never written is the column's default, true.
+fn is_on(channel: &PgRow, switch: &str) -> bool {
+    channel.get(switch).and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// Whether a channel pages everyone right now: it is on, and adds itself to everybody's rules.
 fn pages_everyone(channel: &PgRow) -> bool {
-    ["isEnabled", "pageEveryoneByDefault"]
-        .into_iter()
-        .all(|column| channel.get(column).and_then(Value::as_bool).unwrap_or(true))
+    is_on(channel, "isEnabled") && is_on(channel, "pageEveryoneByDefault")
 }
 
 fn columns(names: impl IntoIterator<Item = &'static str>) -> Map<String, Value> {
@@ -373,7 +375,7 @@ fn columns(names: impl IntoIterator<Item = &'static str>) -> Map<String, Value> 
         .collect()
 }
 
-/// Has everybody's rules given the channel now, rather than when the job next runs by itself.
+/// Has people's rules given the channel now, rather than when the job next runs by itself.
 /// Nothing is lost when it cannot be queued: that run finds the channel too.
 async fn enqueue_add_channel_to_rules(pool: &PgPool, channel_id: Uuid) {
     let mut job = EnqueueJob::new(
@@ -401,7 +403,12 @@ async fn enqueue_add_channel_to_rules(pool: &PgPool, channel_id: Uuid) {
 pub(super) struct CustomNotificationChannelHooks;
 
 /// The channels an update writes that did not page everyone before it.
-struct NotPagingEveryoneBefore(HashSet<Uuid>);
+struct NotPagingEveryoneBefore {
+    /// Those that were off.
+    off: HashSet<Uuid>,
+    /// Those that people were to add to their rules themselves, on or off.
+    by_choice: HashSet<Uuid>,
+}
 
 #[async_trait]
 impl ModelHooks for CustomNotificationChannelHooks {
@@ -461,31 +468,39 @@ impl ModelHooks for CustomNotificationChannelHooks {
                 .data
                 .insert("deliveryHealth".to_string(), Value::Null);
         }
-        let not_paging = channels
-            .iter()
-            .filter(|channel| !pages_everyone(channel))
-            .filter_map(|channel| extract_uuid_value(channel.get("_id")))
-            .collect();
+        let without = |switch: &str| {
+            channels
+                .iter()
+                .filter(|channel| !is_on(channel, switch))
+                .filter_map(|channel| extract_uuid_value(channel.get("_id")))
+                .collect()
+        };
+        let before = NotPagingEveryoneBefore {
+            off: without("isEnabled"),
+            by_choice: without("pageEveryoneByDefault"),
+        };
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(NotPagingEveryoneBefore(not_paging)),
+            CarryForward::new(before),
         ))
     }
 
-    /// A channel that starts paging everyone is added to everybody's rules again: whoever
-    /// joined while it did not has it in no rule.
+    /// Having a channel page everyone asks for everybody: it is added to all of their rules again.
+    /// Turning one on does not: whoever took it out of their rules meanwhile, or before, keeps it
+    /// out. The job gives it to those who joined while it was off.
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let Some(NotPagingEveryoneBefore(before)) = on_update.carry_forward.take() else {
+        let Some(NotPagingEveryoneBefore { off, by_choice }) = on_update.carry_forward.take()
+        else {
             return Ok(());
         };
         let candidates: Vec<&Uuid> = updated_ids
             .iter()
-            .filter(|id| before.contains(id))
+            .filter(|id| off.contains(id) || by_choice.contains(id))
             .collect();
         if candidates.is_empty() {
             return Ok(());
@@ -509,20 +524,22 @@ impl ModelHooks for CustomNotificationChannelHooks {
             )
             .await?
             .rows;
-        for channel in channels.iter().filter(|channel| pages_everyone(channel)) {
+        for channel in &channels {
             let Some(id) = extract_uuid_value(channel.get("_id")) else {
                 continue;
             };
-            ctx.service
-                .update_one_by_id(
-                    ctx.table,
-                    id,
-                    Map::from_iter([("addedToEveryonesRulesAt".to_string(), Value::Null)]),
-                    None,
-                    &InteractionProps::root_no_hooks(),
-                )
-                .await?;
-            if let Some(pool) = ctx.service.primary_pool() {
+            if by_choice.contains(&id) && is_on(channel, "pageEveryoneByDefault") {
+                ctx.service
+                    .update_one_by_id(
+                        ctx.table,
+                        id,
+                        Map::from_iter([("addedToEveryonesRulesAt".to_string(), Value::Null)]),
+                        None,
+                        &InteractionProps::root_no_hooks(),
+                    )
+                    .await?;
+            }
+            if let (true, Some(pool)) = (pages_everyone(channel), ctx.service.primary_pool()) {
                 enqueue_add_channel_to_rules(pool, id).await;
             }
         }
