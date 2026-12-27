@@ -441,7 +441,7 @@ fn is_told(edits: &Edits, column: &str) -> bool {
             .any(|picked| picked.column == column || picked.relation == column)
         || edits.lists.iter().any(|list| list.relation == column)
         || edits.custom_fields.is_some() && column == "customFields"
-        || edits.tells_monitors && matches!(column, "monitors" | "monitor")
+        || edits.tells_monitors && matches!(column, "monitors" | "monitor" | "monitorId")
         || edits.has_monitor_status
             && matches!(column, "changeMonitorStatusToId" | "changeMonitorStatusTo")
 }
