@@ -81,6 +81,7 @@ const TEST_SENDS: &[(&str, &str)] = &[
     ("POST", "/api/slack/channels/test"),
     ("POST", "/api/microsoft-teams/channels/test"),
     ("POST", "/api/microsoft-teams/chats/test"),
+    ("POST", "/api/mattermost/channels/test"),
 ];
 
 fn leak(value: String) -> &'static str {

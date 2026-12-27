@@ -2345,7 +2345,7 @@ async fn r2_t3_13_workspaces_matrix_appservice_auth_mattermost_encoding_and_db_e
         (
             Method::POST,
             "/api/mattermost/channels/test",
-            Some(json!({ "channelId": "ch-1" })),
+            Some(json!({ "channelId": "ch000000000000000000000001" })),
         ),
         (Method::GET, "/api/mattermost/account-suggestion", None),
         (Method::GET, "/api/microsoft-teams/channels?teamId=t1", None),

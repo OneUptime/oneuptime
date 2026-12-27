@@ -2676,8 +2676,6 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
         .await?;
     assert_eq!(cid, "19:newch@thread.tacv2");
     assert_eq!(cname, "inc-teams");
-    let chs = teams.list_team_channels("gtok", "team-1").await?;
-    assert_eq!(chs.len(), 2);
     let msgs = teams
         .channel_messages("gtok", "team-1", "19:std@thread.tacv2", 10, None)
         .await?;
@@ -2723,7 +2721,6 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
         .await?;
     assert_eq!(updated_id, "act-1");
     *mode.lock() = "err".to_owned();
-    assert!(teams.list_team_channels("gtok", "team-1").await.is_err());
     assert!(teams
         .channel_messages("gtok", "team-1", "19:std@thread.tacv2", 10, None)
         .await

@@ -352,7 +352,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
                     ]))
                 } else {
                     Json(json!([
-                        { "id": "mm-ch-1", "name": "alerts", "display_name": "Alerts", "type": "O" }
+                        { "id": "mmchannel00000000000000001", "name": "alerts", "display_name": "Alerts", "type": "O" }
                     ]))
                 }
             }),
@@ -370,6 +370,12 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
             }),
         )
         .route(
+            "/api/v4/channels/{channel_id}",
+            get(|Path(id): Path<String>| async move {
+                Json(json!({ "id": id, "name": "alerts", "type": "O" }))
+            }),
+        )
+        .route(
             "/api/v4/channels/direct",
             post(|| async { Json(json!({ "id": "mm-dm-chan-1" })) }),
         )
@@ -379,7 +385,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
                 let sink = Arc::clone(&mattermost_posts_hook);
                 async move {
                     sink.lock().push(body);
-                    Json(json!({ "id": "post-123" }))
+                    Json(json!({ "id": "mmpost00000000000000000001" }))
                 }
             }),
         )
@@ -754,12 +760,16 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     // plus permission-denied and failed group chats -> verify array serialization, Graph refresh,
     // and strict chat/channel ownership checks (#16568).
     let teams_misc = json!({
+        "botId": "bot-1",
         "serviceUrl": microsoft.address(),
         "installedTeams": {
-            "t1": { "id": "t1", "graphTeamId": "t1", "name": "Ops Team" }
+            "t1": { "id": "t1", "graphTeamId": "t1", "name": "Ops Team", "serviceUrl": microsoft.address() }
         },
         "availableChats": {
-            "chat-1": { "id": "chat-1", "name": "Old Name", "chatType": "groupChat", "addedAt": "2026-01-01T00:00:00Z" },
+            "chat-1": {
+                "id": "chat-1", "name": "Old Name", "chatType": "groupChat",
+                "addedAt": "2026-01-01T00:00:00Z", "serviceUrl": microsoft.address()
+            },
             "chat-unnamed": {
                 "id": "chat-unnamed", "name": "Ops", "topic": "Ops", "chatType": "groupChat",
                 "addedAt": "2026-01-01T00:00:00Z", "memberCount": 7,
@@ -846,8 +856,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         Some(json!({"chatId": "chat-1"})),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK, "{j}");
-    assert_eq!(j["activityId"], json!("activity-1"));
+    assert_eq!((st, j), (StatusCode::OK, json!({})));
     assert_eq!(microsoft.posted_in("chat-1").len(), 1);
     // The bot signs in where the server's app is, not where the project is.
     let signed_in = microsoft.sign_ins();
@@ -870,8 +879,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         Some(json!({"teamId": "t1", "channelId": "19:chan1"})),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK, "{j}");
-    assert_eq!(j["activityId"], json!("activity-2"));
+    assert_eq!((st, j), (StatusCode::OK, json!({})));
     assert_eq!(microsoft.posted_in("19:chan1").len(), 1);
     let signed_in = microsoft.sign_ins();
     assert_eq!(signed_in.last().map(String::as_str), Some(BOT_SIGN_IN));
@@ -1258,7 +1266,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         Method::POST,
         "/api/mattermost/channels/test",
         &owner_hdrs,
-        Some(json!({"channelId": "mm-ch-1"})),
+        Some(json!({"channelId": "mmchannel00000000000000001"})),
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -1365,7 +1373,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{j}");
-    assert_eq!(j["channels"][0]["id"], json!("mm-ch-1"));
+    assert_eq!(j["channels"][0]["id"], json!("mmchannel00000000000000001"));
     assert_eq!(j["channels"][0]["isPrivate"], json!(false));
     assert_eq!(j["channels"][1]["id"], json!("mm-ch-priv"));
     assert_eq!(j["channels"][1]["isPrivate"], json!(true));
@@ -1384,11 +1392,16 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         Method::POST,
         "/api/mattermost/channels/test",
         &owner_hdrs,
-        Some(json!({"channelId": "mm-ch-1"})),
+        Some(json!({"channelId": "mmchannel00000000000000001"})),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK, "{j}");
-    assert_eq!(j["postId"], json!("post-123"));
+    assert_eq!((st, j), (StatusCode::OK, json!({})));
+    let tested = mattermost_posts.lock().last().cloned().unwrap_or_default();
+    assert_eq!(
+        tested["channel_id"],
+        json!("mmchannel00000000000000001"),
+        "{tested}"
+    );
     let (st, _, j) = call_route(
         &app,
         Method::GET,

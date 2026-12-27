@@ -959,51 +959,6 @@ impl MicrosoftTeamsClient {
         })
     }
 
-    /// Lists channels in a Microsoft Teams team via Microsoft Graph.
-    pub async fn list_team_channels(
-        &self,
-        graph_token: &str,
-        team_id: &str,
-    ) -> Result<Vec<(String, String)>, TeamsError> {
-        let graph = self.graph_origin();
-        let url = format!(
-            "{graph}/v1.0/teams/{}/channels",
-            encode_uri_segment(team_id)
-        );
-        let resp = self
-            .ask(WayOut::ChatRequest, "Microsoft Graph", || {
-                self.client.get(&url).bearer_auth(graph_token)
-            })
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if status.is_success() {
-            let items = parsed
-                .get("value")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|item| {
-                            let id = item.get("id")?.as_str()?.to_owned();
-                            let name = item.get("displayName")?.as_str()?.to_owned();
-                            Some((id, name))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            return Ok(items);
-        }
-        Err(TeamsError::Api {
-            status_code: status.as_u16(),
-            code: parsed
-                .pointer("/error/code")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            message: text,
-        })
-    }
-
     /// Reads the display topic of a Microsoft Teams chat via Microsoft Graph
     /// (`GET /v1.0/chats/{chatId}?$select=id,topic,chatType`).
     /// Returns `Ok(Some(topic))` when named, `Ok(None)` when unnamed, or
@@ -1025,50 +980,6 @@ impl MicrosoftTeamsClient {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned))
-    }
-
-    /// Lists Microsoft Teams teams in the connected tenant via Microsoft Graph
-    /// (`GET /v1.0/groups?$filter=resourceProvisioningOptions/Any(x:x eq 'Team')&$select=id,displayName`).
-    pub async fn list_teams(&self, graph_token: &str) -> Result<Vec<(String, String)>, TeamsError> {
-        let graph = self.graph_origin();
-        let mut url = format!(
-            "{graph}/v1.0/groups?$filter=resourceProvisioningOptions/Any(x:x%20eq%20'Team')&$select=id,displayName"
-        );
-        let mut teams: Vec<(String, String)> = Vec::new();
-        for _ in 0..50 {
-            let page = self.graph_get(graph_token, &url).await?;
-            if let Some(arr) = page.get("value").and_then(Value::as_array) {
-                for item in arr {
-                    if let Some(id) = item
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        let name = item
-                            .get("displayName")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(id);
-                        teams.push((id.to_owned(), name.to_owned()));
-                    }
-                }
-            }
-            let next = page.get("@odata.nextLink").and_then(Value::as_str);
-            match next {
-                Some(next_url) if !next_url.trim().is_empty() => {
-                    if self.enforce_microsoft_hosts {
-                        let validated = validate_graph_next_link(next_url, self.cloud)?;
-                        url = validated.to_string();
-                    } else {
-                        url = next_url.to_owned();
-                    }
-                }
-                _ => break,
-            }
-        }
-        Ok(teams)
     }
 
     /// What was said in a channel since `oldest`, oldest first: its latest `limit` messages at
@@ -1388,15 +1299,6 @@ mod tests {
                 }),
             )
             .route(
-                "/v1.0/teams/{team}/channels",
-                any(|| async {
-                    (
-                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                        axum::Json(json!({ "error": { "code": "InternalError" } })),
-                    )
-                }),
-            )
-            .route(
                 "/v3/conversations/{conv}/activities/{act}",
                 any(|req: Request| async move {
                     if req.uri().path().contains("gone") {
@@ -1421,7 +1323,6 @@ mod tests {
         });
 
         let mut client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
-        client.graph_origin_override = Some(base.clone());
         client.retry_base_delay = Duration::ZERO;
 
         // Empty team_id returns default TeamsTeamDetails; non-empty hits 403 error
@@ -1436,7 +1337,6 @@ mod tests {
             .fetch_team_details(Some(&base), "team-1", "bot-tok")
             .await
             .is_err());
-        assert!(client.list_team_channels("tok", "team-1").await.is_err());
 
         // delete_activity: ActivityNotFoundInConversation -> Ok(()), 500 -> Err
         client
@@ -1448,12 +1348,10 @@ mod tests {
             .is_err());
 
         // Transport errors against closed port
-        client.graph_origin_override = Some("http://127.0.0.1:1".to_owned());
         assert!(client
             .fetch_team_details(Some("http://127.0.0.1:1"), "team-1", "bot-tok")
             .await
             .is_err());
-        assert!(client.list_team_channels("tok", "team-1").await.is_err());
         assert!(client
             .delete_activity("http://127.0.0.1:1", "c1", "a1", "bot-tok")
             .await

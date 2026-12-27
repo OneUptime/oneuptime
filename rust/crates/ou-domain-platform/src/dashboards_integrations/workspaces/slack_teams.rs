@@ -22,7 +22,7 @@ use ou_notifications::teams::TeamsError;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_connection::ProjectAuth;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -132,20 +132,6 @@ pub(in super::super) async fn slack_replace_channel_cache(
     slack_settings::replace_channel_cache(&state, &headers, &parse_json_body(&body)).await
 }
 
-pub(in super::super) async fn slack_test_channel(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    body: Bytes,
-) -> Response {
-    if let Some(refused) = workspace_callers::TEST_SEND
-        .refuse_caller_with_state(&state, &headers, &HashMap::new(), &Value::Null)
-        .await
-    {
-        return refused;
-    }
-    slack_settings::send_test(&state, &headers, &parse_json_body(&body)).await
-}
-
 // ---------- Microsoft Teams Connect / Settings / Channels ----------
 
 pub(in super::super) async fn teams_app_manifest(
@@ -242,15 +228,7 @@ pub(in super::super) async fn teams_list_channels(
         Ok(None) => return not_connected(),
         Err(refused) => return refused,
     };
-    let token = match posts.graph_token(project_id, &auth).await {
-        Ok(token) => token,
-        Err(why) => return json_error_response(StatusCode::BAD_REQUEST, why),
-    };
-    match posts
-        .teams_client()
-        .list_team_channels(&token, team_id)
-        .await
-    {
+    match posts.teams_channels(project_id, &auth, team_id).await {
         Ok(channels) => {
             let list: Vec<Value> = channels
                 .into_iter()
@@ -258,7 +236,7 @@ pub(in super::super) async fn teams_list_channels(
                 .collect();
             Json(json!({ "channels": list })).into_response()
         }
-        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+        Err(why) => json_error_response(StatusCode::BAD_REQUEST, why),
     }
 }
 
@@ -566,219 +544,4 @@ pub(in super::super) async fn teams_refresh_chats(
         "chatNameFailedCount": failed_count,
     }))
     .into_response()
-}
-
-/// Collects every Microsoft Teams team ID stored in `miscData.installedTeams` (both `id` and
-/// `graphTeamId` / `teamsThreadId`).
-fn installed_team_ids(misc: &Value) -> HashSet<String> {
-    let mut ids = HashSet::new();
-    let Some(obj) = misc.get("installedTeams").and_then(Value::as_object) else {
-        return ids;
-    };
-    for (key, val) in obj {
-        if !key.trim().is_empty() {
-            ids.insert(key.trim().to_owned());
-        }
-        if let Some(entry) = val.as_object() {
-            for field in ["id", "graphTeamId", "teamsThreadId"] {
-                if let Some(v) = entry
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    ids.insert(v.to_owned());
-                }
-            }
-        }
-    }
-    ids
-}
-
-/// `POST /api/microsoft-teams/chats/test`: sends a test card to a Microsoft Teams chat only
-/// after confirming that `chatId` is captured in this project's `miscData.availableChats`
-/// (preventing cross-tenant proactive sends to arbitrary conversation IDs).
-pub(in super::super) async fn teams_test_chat(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    body: Bytes,
-) -> Response {
-    if let Some(refused) = workspace_callers::TEST_SEND
-        .refuse_caller_with_state(&state, &headers, &HashMap::new(), &Value::Null)
-        .await
-    {
-        return refused;
-    }
-    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
-        Ok(ids) => ids,
-        Err(resp) => return resp,
-    };
-    let payload = parse_json_body(&body);
-    let Some(chat_id) = payload
-        .get("chatId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "chatId is required.");
-    };
-    let Some(pool) = state.store.pg_pool() else {
-        return not_connected();
-    };
-    let misc = match connection_of(&bot_posts(&state, pool), project_id).await {
-        Ok(Some(auth)) => auth.misc_data,
-        Ok(None) => return not_connected(),
-        Err(refused) => return refused,
-    };
-    let chats = available_chats_map(Some(&misc));
-    let Some(chat_entry) = chats.get(chat_id) else {
-        return json_error_response(
-            StatusCode::BAD_REQUEST,
-            "This Microsoft Teams chat is not connected to this project. Add the OneUptime app to the chat in Microsoft Teams, then try again.",
-        );
-    };
-    let service_url = chat_entry
-        .get("serviceUrl")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            misc.get("serviceUrl")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-    let client = state.teams_connect.client();
-    let bot_token = match client
-        .get_bot_access_token(&state.teams_connect.credentials)
-        .await
-    {
-        Ok(t) => t,
-        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
-    };
-    match client
-        .send_proactive_card(
-            service_url,
-            chat_id,
-            &bot_token,
-            "OneUptime Test Notification",
-            "This is a test notification from OneUptime.",
-            &[],
-        )
-        .await
-    {
-        Ok(res) => {
-            Json(json!({ "ok": true, "sent": true, "activityId": res.activity_id })).into_response()
-        }
-        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
-    }
-}
-
-/// `POST /api/microsoft-teams/channels/test`: sends a test card to a Microsoft Teams channel
-/// only after confirming that the team and channel belong to this project's connected tenant.
-pub(in super::super) async fn teams_test_channel(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    body: Bytes,
-) -> Response {
-    if let Some(refused) = workspace_callers::TEST_SEND
-        .refuse_caller_with_state(&state, &headers, &HashMap::new(), &Value::Null)
-        .await
-    {
-        return refused;
-    }
-    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
-        Ok(ids) => ids,
-        Err(resp) => return resp,
-    };
-    let payload = parse_json_body(&body);
-    let Some(channel_id) = payload
-        .get("channelId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "channelId is required.");
-    };
-    let requested_team_id = payload
-        .get("teamId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let Some(pool) = state.store.pg_pool() else {
-        return not_connected();
-    };
-    let posts = bot_posts(&state, pool);
-    let auth = match connection_of(&posts, project_id).await {
-        Ok(Some(auth)) => auth,
-        Ok(None) => return not_connected(),
-        Err(refused) => return refused,
-    };
-    let token = match posts.graph_token(project_id, &auth).await {
-        Ok(token) => token,
-        Err(why) => return json_error_response(StatusCode::BAD_REQUEST, why),
-    };
-    let client = posts.teams_client();
-
-    // Verify team & channel belong to this project's Microsoft Teams tenant before sending.
-    let mut tenant_team_ids = installed_team_ids(&auth.misc_data);
-    if let Ok(graph_teams) = client.list_teams(&token).await {
-        for (tid, _) in graph_teams {
-            tenant_team_ids.insert(tid);
-        }
-    }
-    let channel_verified = if let Some(tid) = requested_team_id {
-        if !tenant_team_ids.contains(tid) {
-            return json_error_response(
-                StatusCode::BAD_REQUEST,
-                "This Microsoft Teams team is not connected to this project.",
-            );
-        }
-        match client.list_team_channels(&token, tid).await {
-            Ok(channels) => channels.iter().any(|(id, _)| id == channel_id),
-            Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
-        }
-    } else {
-        let mut found = false;
-        for tid in &tenant_team_ids {
-            if let Ok(channels) = client.list_team_channels(&token, tid).await {
-                if channels.iter().any(|(id, _)| id == channel_id) {
-                    found = true;
-                    break;
-                }
-            }
-        }
-        found
-    };
-    if !channel_verified {
-        return json_error_response(
-            StatusCode::BAD_REQUEST,
-            "This Microsoft Teams channel was not found in the project's connected Microsoft Teams organization.",
-        );
-    }
-
-    let bot_token = match client
-        .get_bot_access_token(&state.teams_connect.credentials)
-        .await
-    {
-        Ok(t) => t,
-        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
-    };
-    let service_url = auth.misc_data.get("serviceUrl").and_then(Value::as_str);
-    match client
-        .send_proactive_card(
-            service_url,
-            channel_id,
-            &bot_token,
-            "OneUptime Test Notification",
-            "This is a test notification from OneUptime.",
-            &[],
-        )
-        .await
-    {
-        Ok(res) => {
-            Json(json!({ "ok": true, "sent": true, "activityId": res.activity_id })).into_response()
-        }
-        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
-    }
 }

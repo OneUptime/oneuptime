@@ -319,7 +319,10 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             api_key: mattermost_refused(NOT_AUTHORIZED_FOR_PROJECT),
         },
         Route::post("/api/mattermost/channels/test").answers(
-            mattermost(),
+            sent(
+                StatusCode::BAD_REQUEST,
+                "Please choose a channel or a chat to send the test notification to.",
+            ),
             sent(StatusCode::UNAUTHORIZED, AUTHENTICATION_REQUIRED),
             mattermost_refused("You do not have permission to send test notifications in this project."),
             mattermost_refused(NOT_AUTHORIZED_FOR_PROJECT),

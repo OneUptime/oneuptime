@@ -4,6 +4,7 @@
 mod matrix;
 mod mattermost;
 mod slack_teams;
+mod test_notification;
 #[cfg(test)]
 mod tests;
 mod video_call;
@@ -12,17 +13,17 @@ pub(super) use matrix::{matrix_appservice_transaction, matrix_connect, matrix_te
 pub(super) use mattermost::{
     mattermost_account_suggestion, mattermost_connect, mattermost_connected_teams,
     mattermost_dialog, mattermost_interactive, mattermost_list_channels, mattermost_list_teams,
-    mattermost_set_default_team, mattermost_test_channel, parse_mattermost_connection,
+    mattermost_set_default_team, parse_mattermost_connection,
 };
 pub(super) use slack_teams::{
     slack_app_manifest, slack_auth_callback, slack_channel_cache, slack_install_url,
     slack_list_channels, slack_list_workspaces, slack_replace_channel_cache,
-    slack_set_default_workspace, slack_sign_in_url, slack_test_channel, slack_user_auth_callback,
+    slack_set_default_workspace, slack_sign_in_url, slack_user_auth_callback,
     teams_admin_consent_callback, teams_admin_consent_url, teams_app_manifest,
     teams_connector_config, teams_list_channels, teams_list_chats, teams_list_teams,
-    teams_refresh_chats, teams_refresh_teams, teams_sign_in_url, teams_test_channel,
-    teams_test_chat, teams_user_auth_callback,
+    teams_refresh_chats, teams_refresh_teams, teams_sign_in_url, teams_user_auth_callback,
 };
+pub(super) use test_notification::{test_of, Destination};
 pub(super) use video_call::{video_call_connection_test, video_call_zoom_transcript_reconnect};
 
 use super::*;
@@ -86,8 +87,8 @@ pub(super) mod workspace_callers {
     /// `POST /matrix/test` and `POST /matrix/connect`.
     pub(super) static MATRIX_CONNECTING: CallerGuard = managing!(MATRIX_CONNECT_REFUSED);
 
-    /// `POST /slack/channels/test`, `/microsoft-teams/channels/test` and
-    /// `/microsoft-teams/chats/test`.
+    /// `POST /slack/channels/test`, `/microsoft-teams/channels/test`,
+    /// `/microsoft-teams/chats/test` and `/mattermost/channels/test`.
     pub(super) static TEST_SEND: CallerGuard = CallerGuard::sent(TEST_SEND_CHECKS);
 }
 

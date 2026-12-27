@@ -5,7 +5,6 @@ mod record_forms;
 
 use super::super::{
     dashboard_pg_service, MATTERMOST_CONNECTING, MATTERMOST_DEFAULT_TEAM, MATTERMOST_OF_A_MEMBER,
-    MATTERMOST_TEST_SEND,
 };
 use super::{
     db_error_response, decrypt_platform_secret, extract_project_and_user_from_headers,
@@ -1020,81 +1019,6 @@ pub(in super::super) async fn mattermost_list_channels(
         })
         .collect();
     Json(json!({ "channels": list })).into_response()
-}
-
-pub(in super::super) async fn mattermost_test_channel(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    body: Bytes,
-) -> Response {
-    let payload = parse_json_body(&body);
-    if let Some(refused) = MATTERMOST_TEST_SEND
-        .refuse_caller_with_state(&state, &headers, &HashMap::new(), &payload)
-        .await
-    {
-        return refused;
-    }
-    let Some(pool) = state.store.pg_pool() else {
-        return MATTERMOST_TEST_SEND.unavailable_response();
-    };
-    let (project_id, _) = match extract_project_and_user_from_headers(&headers) {
-        Ok(ids) => ids,
-        Err(resp) => return resp,
-    };
-    let Some(channel_id) = payload
-        .get("channelId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "channelId is required.");
-    };
-    let row: Option<(String, Value)> = match sqlx::query_as(
-        r#"SELECT "authToken", COALESCE("miscData", '{}'::jsonb)
-           FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost' AND "deletedAt" IS NULL
-           ORDER BY COALESCE(("miscData"->>'isDefault')::boolean, false) DESC, "createdAt" DESC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    {
-        Ok(val) => val,
-        Err(err) => {
-            return db_error_response("Failed reading Mattermost connection for test post.", &err);
-        }
-    };
-    let Some((server_url, access_token, _, _)) =
-        row.and_then(|(tok, misc)| parse_mattermost_connection(&state, &tok, &misc))
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, MATTERMOST_NOT_CONNECTED_MESSAGE);
-    };
-    let policy = webhook_ssrf_policy_from_process_env();
-    let post_body = json!({
-        "channel_id": channel_id,
-        "message": "This is a test notification from OneUptime.",
-    })
-    .to_string();
-    match pinned_json_call(
-        &policy,
-        MATTERMOST_SERVER_ADDRESS,
-        Method::POST,
-        &format!("{server_url}/api/v4/posts"),
-        Some(&access_token),
-        Some("application/json"),
-        Some(Bytes::from(post_body)),
-    )
-    .await
-    {
-        Ok((st, val)) if st.is_success() => {
-            Json(json!({ "ok": true, "sent": true, "postId": val.get("id") })).into_response()
-        }
-        Ok((st, _)) => json_error_response(
-            StatusCode::BAD_REQUEST,
-            format!("Mattermost post API returned HTTP {st}"),
-        ),
-        Err(err) => json_error_response(StatusCode::BAD_REQUEST, err),
-    }
 }
 
 pub(in super::super) async fn mattermost_account_suggestion(
