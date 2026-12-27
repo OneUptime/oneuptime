@@ -3,7 +3,7 @@
 //! the pull request's author, and recorded on each issue's timeline and its store's. They are
 //! owed it ([`FixNotApplied`]) from the moment the watch of the fix notes that they are told.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::ai::reader::{member_props, readable_data_stores};
 use super::checks::DATA_SECURITY_CHECKS;
 use super::feed::{issue_link, ORANGE_500};
 use super::fix_verification::store_configuration_watch::{standing_of, IssueStanding};
@@ -271,12 +272,14 @@ impl FixNotApplied {
         Ok(self.issues.iter().filter(is_open).cloned().collect())
     }
 
-    /// Who is to hear of `stores`: the owners of each, and the author of all of them.
+    /// Who is to hear of `stores`: the owners of each, and the author for those they are a member
+    /// of the project and may read.
     async fn readers(
         &self,
-        pool: &PgPool,
+        deps: &ExecutorDeps,
         stores: &[NotAppliedStore],
     ) -> Result<Vec<(StoreOwner, Vec<NotAppliedStore>)>, sqlx::Error> {
+        let pool = &deps.pool;
         let mut readers: BTreeMap<Uuid, (StoreOwner, Vec<NotAppliedStore>)> = BTreeMap::new();
         for store in stores {
             for owner in owners_to_notify(pool, self.project_id, store.data_store_id).await? {
@@ -288,15 +291,49 @@ impl FixNotApplied {
             }
         }
         if let Some(author_id) = self.author_user_id {
-            let author: Option<(Uuid, Option<String>)> = sqlx::query_as(
-                r#"SELECT "_id", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(author_id)
-            .fetch_optional(pool)
-            .await?;
-            if let Some((id, Some(email))) = author {
-                // The author hears of every store: they asked for the whole fix.
-                readers.insert(id, (StoreOwner { id, email }, stores.to_vec()));
+            if let Some(props) = member_props(deps, self.project_id, author_id).await {
+                let mut seen_ids = HashSet::new();
+                let store_ids: Vec<Uuid> = stores
+                    .iter()
+                    .map(|store| store.data_store_id)
+                    .filter(|id| seen_ids.insert(*id))
+                    .collect();
+                let readable =
+                    readable_data_stores(&deps.service, self.project_id, &store_ids, &props).await;
+                let author_stores: Vec<NotAppliedStore> = stores
+                    .iter()
+                    .filter(|store| readable.contains(&store.data_store_id))
+                    .cloned()
+                    .collect();
+                if !author_stores.is_empty() {
+                    let author: Option<(Uuid, Option<String>)> = sqlx::query_as(
+                        r#"SELECT "_id", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(author_id)
+                    .fetch_optional(pool)
+                    .await?;
+                    if let Some((id, Some(email))) = author {
+                        match readers.get_mut(&id) {
+                            Some((_, owned)) => {
+                                let owned_ids: HashSet<Uuid> =
+                                    owned.iter().map(|store| store.issue_id).collect();
+                                let allowed: HashSet<Uuid> =
+                                    author_stores.iter().map(|store| store.issue_id).collect();
+                                *owned = stores
+                                    .iter()
+                                    .filter(|store| {
+                                        owned_ids.contains(&store.issue_id)
+                                            || allowed.contains(&store.issue_id)
+                                    })
+                                    .cloned()
+                                    .collect();
+                            }
+                            None => {
+                                readers.insert(id, (StoreOwner { id, email }, author_stores));
+                            }
+                        }
+                    }
+                }
             }
         }
         Ok(readers
@@ -329,7 +366,7 @@ impl Notice for FixNotApplied {
         let stores = read_stores(pool, &dashboard, project_id, &issues)
             .await
             .map_err(failed)?;
-        let readers = self.readers(pool, &stores).await.map_err(failed)?;
+        let readers = self.readers(deps, &stores).await.map_err(failed)?;
         let subject = get_fix_not_applied_subject(&self.fix);
         for (StoreOwner { id, email }, stores) in &readers {
             let markdown = build_fix_not_applied_markdown(&self.fix, stores, 0);
