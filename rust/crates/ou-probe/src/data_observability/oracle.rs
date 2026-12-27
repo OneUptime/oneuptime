@@ -114,6 +114,16 @@ fn find_tns_host_spans(trimmed: &str) -> Vec<(usize, usize, String)> {
     spans
 }
 
+fn split_easy_connect_prefix(trimmed: &str) -> (&str, &str) {
+    if let Some(idx) = trimmed.find("://") {
+        (&trimmed[..idx + 3], &trimmed[idx + 3..])
+    } else if let Some(rest) = trimmed.strip_prefix("//") {
+        ("//", rest)
+    } else {
+        ("", trimmed)
+    }
+}
+
 /// Extracts every host named in an Oracle Easy Connect string or TNS `(HOST=...)` descriptor.
 pub(super) fn read_oracle_hosts(connect_string: &str) -> Vec<(String, u16)> {
     let trimmed = connect_string.trim();
@@ -135,10 +145,7 @@ pub(super) fn read_oracle_hosts(connect_string: &str) -> Vec<(String, u16)> {
         return out;
     }
 
-    let without_proto = match trimmed.find("://") {
-        Some(idx) => &trimmed[idx + 3..],
-        None => trimmed,
-    };
+    let (_, without_proto) = split_easy_connect_prefix(trimmed);
     let authority = without_proto
         .split(['/', '?'])
         .next()
@@ -201,10 +208,7 @@ pub(super) async fn pin_oracle_connect_string(
         return Ok(out);
     }
 
-    let (prefix, rest) = match trimmed.find("://") {
-        Some(idx) => (&trimmed[..idx + 3], &trimmed[idx + 3..]),
-        None => ("", trimmed),
-    };
+    let (prefix, rest) = split_easy_connect_prefix(trimmed);
     let (authority, suffix) = match rest.find(['/', '?']) {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, ""),
@@ -341,6 +345,18 @@ impl CheckQueryRunner for OracleWorker {
     }
 }
 
+#[async_trait]
+trait OracleQuery: CheckQueryRunner + Send {
+    async fn query(&mut self, sql: &str, binds: Vec<OracleBind>) -> Result<Vec<Row>, String>;
+}
+
+#[async_trait]
+impl OracleQuery for OracleWorker {
+    async fn query(&mut self, sql: &str, binds: Vec<OracleBind>) -> Result<Vec<Row>, String> {
+        OracleWorker::query(self, sql, binds).await
+    }
+}
+
 pub(super) async fn collect_oracle(
     connection_string: &str,
     work: &DataObservabilityProbeStoreWork,
@@ -350,6 +366,17 @@ pub(super) async fn collect_oracle(
     let attrs = read_oracle_connection(connection_string)?;
     let pinned_connect = pin_oracle_connect_string(&attrs.connect_string, policy).await?;
     let mut worker = OracleWorker::open(attrs.user, attrs.password, pinned_connect).await?;
+    let outcome = collect_oracle_with(&mut worker, connection_string, work, secrets).await;
+    worker.close().await;
+    outcome
+}
+
+async fn collect_oracle_with<R: OracleQuery>(
+    worker: &mut R,
+    connection_string: &str,
+    work: &DataObservabilityProbeStoreWork,
+    secrets: &[String],
+) -> Result<TableHealthSnapshot, String> {
     let collected_at = Utc::now();
     let mut warnings = Vec::new();
     let mut materialized = HashSet::new();
@@ -408,16 +435,9 @@ pub(super) async fn collect_oracle(
          FETCH FIRST :1 ROWS ONLY",
         oracle_user_join("u", "t.owner")
     );
-    let table_rows = match worker
+    let table_rows = worker
         .query(&tables_sql, vec![OracleBind::Int(work.max_tables as i64)])
-        .await
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            worker.close().await;
-            return Err(err);
-        }
-    };
+        .await?;
 
     let mut tables = Vec::new();
     for row in &table_rows {
@@ -548,9 +568,7 @@ pub(super) async fn collect_oracle(
     };
 
     let (extra_warnings, check_results, freshness_ages) =
-        execute_checks_and_freshness(work, secrets, collected_at, &mut worker).await;
-
-    worker.close().await;
+        execute_checks_and_freshness(work, secrets, collected_at, worker).await;
 
     let catalog = CatalogRead {
         tables,
@@ -570,4 +588,226 @@ pub(super) async fn collect_oracle(
         work,
         secrets,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_observability::egress::default_data_observability_ssrf_policy;
+    use std::collections::VecDeque;
+
+    struct FakeOracleRunner {
+        answers: VecDeque<Result<Vec<Row>, String>>,
+        seen_sql: Vec<String>,
+    }
+
+    impl FakeOracleRunner {
+        fn new(answers: Vec<Result<Vec<Row>, String>>) -> Self {
+            Self {
+                answers: VecDeque::from(answers),
+                seen_sql: Vec::new(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl CheckQueryRunner for FakeOracleRunner {
+        async fn run_check_query(
+            &mut self,
+            sql: &str,
+            params: &[String],
+            _max_bytes_scanned: Option<u64>,
+        ) -> Result<Vec<Row>, String> {
+            let binds = params.iter().cloned().map(OracleBind::Text).collect();
+            self.query(sql, binds).await
+        }
+    }
+
+    #[async_trait]
+    impl OracleQuery for FakeOracleRunner {
+        async fn query(&mut self, sql: &str, _binds: Vec<OracleBind>) -> Result<Vec<Row>, String> {
+            self.seen_sql.push(sql.to_string());
+            self.answers.pop_front().unwrap_or_else(|| Ok(Vec::new()))
+        }
+    }
+
+    fn row(cells: &[(&str, Cell)]) -> Row {
+        Row {
+            cells: cells
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .collect(),
+        }
+    }
+
+    fn minimal_work(lookback: u64) -> DataObservabilityProbeStoreWork {
+        DataObservabilityProbeStoreWork {
+            data_store_id: "00000000-0000-4000-8000-000000000001".to_string(),
+            engine: Some("oracle".to_string()),
+            probe_connection_variable: "ORA_CONN".to_string(),
+            max_tables: 50,
+            max_columns: 500,
+            exclusions: Vec::new(),
+            checks: Vec::new(),
+            freshness_reads: Vec::new(),
+            wait_when_busy: false,
+            query_history_lookback_in_seconds: lookback,
+            skipped_tables: None,
+            watched_tables: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn oracle_connection_json_and_easy_connect_double_slash_pinning_work(
+    ) -> Result<(), String> {
+        let from_json = read_oracle_connection(
+            r#"{"username":"scott","password":"tiger","connectionString":"//localhost:1521/ORCLPDB1"}"#,
+        )?;
+        assert_eq!(from_json.user, "scott");
+        assert_eq!(from_json.password, "tiger");
+        assert_eq!(from_json.connect_string, "//localhost:1521/ORCLPDB1");
+        assert!(format!("{from_json:?}").contains("scott"));
+        assert!(!format!("{from_json:?}").contains("tiger"));
+        assert!(read_oracle_connection("{}").is_err());
+
+        let policy = default_data_observability_ssrf_policy();
+        // Leading `//` Easy Connect and multi-host Easy Connect strings are parsed and pinned.
+        let pinned_single = pin_oracle_connect_string("//localhost:1521/ORCLPDB1", &policy).await?;
+        assert!(
+            pinned_single == "//127.0.0.1:1521/ORCLPDB1"
+                || pinned_single == "//[::1]:1521/ORCLPDB1",
+            "unexpected pinned Easy Connect: {pinned_single}"
+        );
+        let pinned_multi = pin_oracle_connect_string(
+            "//localhost:1521,127.0.0.1:1522/ORCL?connect_timeout=5",
+            &policy,
+        )
+        .await?;
+        assert!(
+            pinned_multi.starts_with("//")
+                && pinned_multi.ends_with(",127.0.0.1:1522/ORCL?connect_timeout=5"),
+            "unexpected multi-host pinned Easy Connect: {pinned_multi}"
+        );
+        let pinned_v6 = pin_oracle_connect_string("//[::1]:1521/ORCL", &policy).await?;
+        assert_eq!(pinned_v6, "//[::1]:1521/ORCL");
+        assert!(pin_oracle_connect_string("//[::1:1521/ORCL", &policy)
+            .await
+            .is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn collect_oracle_with_reads_mvs_segments_fallback_views_columns_and_lineage(
+    ) -> Result<(), String> {
+        let mut runner = FakeOracleRunner::new(vec![
+            // 1. ALL_MVIEWS
+            Ok(vec![row(&[
+                ("table_schema", Cell::Text("APP".into())),
+                ("table_name", Cell::Text("DAILY_SALES".into())),
+            ])]),
+            // 2. DBA_SEGMENTS denied -> falls back to USER_SEGMENTS
+            Err("ORA-00942: table or view does not exist".into()),
+            Ok(vec![row(&[
+                ("table_schema", Cell::Text("APP".into())),
+                ("table_name", Cell::Text("ORDERS".into())),
+                ("size_bytes", Cell::Int(8192)),
+            ])]),
+            // 3. ALL_TABLES
+            Ok(vec![
+                row(&[
+                    ("table_schema", Cell::Text("APP".into())),
+                    ("table_name", Cell::Text("ORDERS".into())),
+                    ("num_rows", Cell::Int(120)),
+                    ("write_count", Cell::Int(15)),
+                    ("seconds_since_change", Cell::Int(30)),
+                ]),
+                row(&[
+                    ("table_schema", Cell::Text("APP".into())),
+                    ("table_name", Cell::Text("DAILY_SALES".into())),
+                    ("num_rows", Cell::Int(7)),
+                ]),
+            ]),
+            // 4. ALL_VIEWS
+            Ok(vec![row(&[
+                ("table_schema", Cell::Text("APP".into())),
+                ("table_name", Cell::Text("ACTIVE_ORDERS".into())),
+            ])]),
+            // 5. ALL_TAB_COLUMNS
+            Ok(vec![row(&[
+                ("table_schema", Cell::Text("APP".into())),
+                ("table_name", Cell::Text("ORDERS".into())),
+                ("column_name", Cell::Text("ID".into())),
+                ("data_type", Cell::Text("NUMBER".into())),
+                ("is_nullable", Cell::Text("N".into())),
+                ("ordinal_position", Cell::Int(1)),
+            ])]),
+            // 6. ALL_DEPENDENCIES
+            Ok(vec![row(&[
+                ("upstream_schema", Cell::Text("APP".into())),
+                ("upstream_table", Cell::Text("ORDERS".into())),
+                ("downstream_schema", Cell::Text("APP".into())),
+                ("downstream_table", Cell::Text("ACTIVE_ORDERS".into())),
+            ])]),
+        ]);
+        let snapshot = collect_oracle_with(
+            &mut runner,
+            "oracle://scott:secret@db.internal:1521/ORCL",
+            &minimal_work(3600),
+            &["secret".to_string()],
+        )
+        .await?;
+        assert_eq!(snapshot.tables.len(), 3);
+        let orders = snapshot
+            .tables
+            .iter()
+            .find(|t| t.name == "ORDERS")
+            .ok_or("missing ORDERS")?;
+        assert_eq!(orders.kind, asset_kind::TABLE);
+        assert_eq!(orders.estimated_rows, Some(120));
+        assert_eq!(orders.size_in_bytes, Some(8192));
+        assert_eq!(orders.columns.as_ref().map(Vec::len), Some(1));
+        let mv = snapshot
+            .tables
+            .iter()
+            .find(|t| t.name == "DAILY_SALES")
+            .ok_or("missing DAILY_SALES")?;
+        assert_eq!(mv.kind, asset_kind::MATERIALIZED_VIEW);
+        let view = snapshot
+            .tables
+            .iter()
+            .find(|t| t.name == "ACTIVE_ORDERS")
+            .ok_or("missing ACTIVE_ORDERS")?;
+        assert_eq!(view.kind, asset_kind::VIEW);
+        assert_eq!(snapshot.lineage.as_ref().map(Vec::len), Some(1));
+        assert_eq!(snapshot.is_view_lineage_complete, Some(true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn collect_oracle_with_records_warnings_on_optional_view_failures() -> Result<(), String>
+    {
+        let mut runner = FakeOracleRunner::new(vec![
+            Err("no all_mviews".into()),
+            Err("no dba_segments".into()),
+            Err("no user_segments".into()),
+            Ok(vec![row(&[
+                ("table_schema", Cell::Text("APP".into())),
+                ("table_name", Cell::Text("ORDERS".into())),
+            ])]),
+            Err("no all_views".into()),
+            Err("no all_tab_columns".into()),
+            Err("no all_dependencies".into()),
+        ]);
+        let snapshot = collect_oracle_with(
+            &mut runner,
+            "oracle://scott:secret@db.internal:1521/ORCL",
+            &minimal_work(3600),
+            &["secret".to_string()],
+        )
+        .await?;
+        assert_eq!(snapshot.tables.len(), 1);
+        assert_eq!(snapshot.warnings.len(), 3);
+        assert_eq!(snapshot.is_view_lineage_complete, Some(false));
+        Ok(())
+    }
 }
