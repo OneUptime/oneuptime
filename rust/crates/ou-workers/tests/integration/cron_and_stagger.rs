@@ -1,5 +1,6 @@
 use chrono::{TimeZone, Utc};
 use ou_model_hooks::cron::CronExpression;
+use ou_workers::catalog::all_jobs;
 use ou_workers::cron::{
     cron_time, effective_cron_schedule, hash_cron_job_name, is_critical_cron_job_name,
     is_notification_cron_job_name, resolve_cron_queue_name, run_server_alerts_standby,
@@ -10,6 +11,7 @@ use ou_workers::cron::{
     SERVER_ALERTS_STANDBY_JOB_NAME,
 };
 use ou_workers::queues::{read_worker_queues, QueueName};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -522,4 +524,51 @@ fn registering_a_job_again_replaces_it_where_it_stands() {
         Some("0 8 * * *".to_string())
     );
     assert!(dict.get_scheduled("Job:C").is_none());
+}
+
+/// The jobs that run more often than every minute. Each of them runs on every install all the time,
+/// whether anything changed or not, so none comes to this list without a need for it.
+const MORE_OFTEN_THAN_EVERY_MINUTE: [&str; 4] = [
+    // Whoever is paged when a heartbeat or a daily email is missing is not to wait a minute more.
+    "IncomingEmailMonitor:CheckOnlineStatus",
+    "IncomingRequestMonitor:CheckHeartbeat",
+    // Where Telegram cannot reach OneUptime, a press on a button is answered by asking for it.
+    "Telegram:PollUpdates",
+    // A telemetry monitor may be checked more often than every minute.
+    "TelemetryMonitor:MonitorTelemetryMonitor",
+];
+
+/// No two jobs of an hour or a day begin at one moment on every install: each that is not critical
+/// starts at a second its name gives it, and at a minute too, as often as its schedule says.
+#[test]
+fn the_jobs_of_the_catalog_start_apart() -> Result<(), Box<dyn std::error::Error>> {
+    let mut often = Vec::new();
+    let mut starts = HashMap::new();
+    for spec in all_jobs(true) {
+        let Some(schedule) = spec.schedule_for(false) else {
+            continue;
+        };
+        let every = CronExpression::parse(schedule)?.interval_seconds();
+        if every < Some(60) {
+            often.push(spec.name);
+            continue;
+        }
+        let runs = effective_cron_schedule(spec.name, spec.queue, schedule, true);
+        let runs_every = CronExpression::parse(&runs)?.interval_seconds();
+        assert_eq!(runs_every, every, "{} runs at {runs}", spec.name);
+        if spec.queue == QueueName::WorkerCritical {
+            continue;
+        }
+        let at: Vec<&str> = runs.split(' ').collect();
+        let second: u8 = at[0].parse()?;
+        assert!((1..60).contains(&second), "{} runs at {runs}", spec.name);
+        if every >= Some(3600) {
+            let minute: u8 = at[1].parse()?;
+            let other = starts.insert((minute, second), spec.name);
+            assert_eq!(other, None, "{} starts with it", spec.name);
+        }
+    }
+    often.sort_unstable();
+    assert_eq!(often, MORE_OFTEN_THAN_EVERY_MINUTE);
+    Ok(())
 }
