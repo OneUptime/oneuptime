@@ -27,8 +27,7 @@ use ou_domain_incidents::escalation::{
     EscalationEngine, TriggeredRecordKind, PAGING_LEVEL_MESSAGE_START,
 };
 use ou_domain_incidents::hooks::{
-    register_model_hooks, IncidentAnalyticsMilestone, IncidentsHookDeps, MeasuredRecordKind,
-    MeasurementAndAnalyticsSink,
+    register_model_hooks, IncidentsHookDeps, MeasuredRecordKind, MeasurementAndAnalyticsSink,
 };
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
@@ -451,14 +450,6 @@ impl MeasurementAndAnalyticsSink for Measured {
     }
 
     async fn record_incident_severity_change(&self, _: Uuid, _: Uuid, _: Uuid) {}
-
-    async fn record_incident_milestone_metric(
-        &self,
-        _: Uuid,
-        _: Uuid,
-        _: IncidentAnalyticsMilestone,
-    ) {
-    }
 
     async fn tombstone_deleted_records(&self, _: MeasuredRecordKind, _: Uuid, _: &[Uuid]) {}
 }

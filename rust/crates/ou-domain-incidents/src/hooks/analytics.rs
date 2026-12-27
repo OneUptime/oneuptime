@@ -10,7 +10,6 @@
 //! by default [`NoopMeasurementAndAnalyticsSink`] is used.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use ou_db_pg::PgService;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -39,17 +38,6 @@ impl MeasuredRecordKind {
     }
 }
 
-/// One-off `Incident` milestone metric written to ClickHouse `MutableMetricItem`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum IncidentAnalyticsMilestone {
-    /// `Incident.postmortemPostedAt` was written with a timestamp
-    /// (`oneuptime.incident.postmortem-completion-time`).
-    PostmortemPosted {
-        /// Timestamp recorded in `Incident.postmortemPostedAt`.
-        posted_at: DateTime<Utc>,
-    },
-}
-
 /// Async sink invoked by incident, alert, scheduled-maintenance, and state-timeline lifecycle
 /// hooks to recompute `*MeasurementValue` rows and emit/replace/tombstone ClickHouse
 /// `MutableMetricItem` analytics points (`A4-T2-04`).
@@ -60,7 +48,8 @@ pub enum IncidentAnalyticsMilestone {
 pub trait MeasurementAndAnalyticsSink: Send + Sync + fmt::Debug {
     /// Recomputes project-defined `*MeasurementValue` rows + measurement ClickHouse metrics
     /// (`ou_telemetry::measurements::recompute`) AND refreshes built-in entity analytics metrics
-    /// (counts, MTTA, MTTR, durations, time-in-state) for `record_ids` in `project_id`.
+    /// (counts, MTTA, MTTR, durations, time-in-state, time to the postmortem) for `record_ids` in
+    /// `project_id`.
     async fn refresh_measurements_and_metrics(
         &self,
         service: &PgService,
@@ -76,15 +65,6 @@ pub trait MeasurementAndAnalyticsSink: Send + Sync + fmt::Debug {
         project_id: Uuid,
         incident_id: Uuid,
         new_severity_id: Uuid,
-    );
-
-    /// Emits a one-off incident milestone metric (`oneuptime.incident.postmortem-completion-time`,
-    /// `IncidentService.ts:7520`).
-    async fn record_incident_milestone_metric(
-        &self,
-        project_id: Uuid,
-        incident_id: Uuid,
-        milestone: IncidentAnalyticsMilestone,
     );
 
     /// Tombstones all ClickHouse `MutableMetricItem` points (both built-in entity metrics and
@@ -119,14 +99,6 @@ impl MeasurementAndAnalyticsSink for NoopMeasurementAndAnalyticsSink {
         _project_id: Uuid,
         _incident_id: Uuid,
         _new_severity_id: Uuid,
-    ) {
-    }
-
-    async fn record_incident_milestone_metric(
-        &self,
-        _project_id: Uuid,
-        _incident_id: Uuid,
-        _milestone: IncidentAnalyticsMilestone,
     ) {
     }
 

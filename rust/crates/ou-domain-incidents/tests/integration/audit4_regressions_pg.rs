@@ -47,10 +47,9 @@ use ou_db_pg::{
 use ou_domain_core::monitor_status_hooks::register_monitor_status_hooks;
 use ou_domain_incidents::custom_channel_actions::CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE;
 use ou_domain_incidents::hooks::{
-    register_model_hooks, register_monitor_pause_hooks, IncidentAnalyticsMilestone,
-    IncidentsHookDeps, MeasuredRecordKind, MeasurementAndAnalyticsSink,
-    MAINTENANCE_SUPPRESSION_NAMESPACE, MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE,
-    ON_DUTY_POLICIES_CACHE_NAMESPACE,
+    register_model_hooks, register_monitor_pause_hooks, IncidentsHookDeps, MeasuredRecordKind,
+    MeasurementAndAnalyticsSink, MAINTENANCE_SUPPRESSION_NAMESPACE,
+    MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE, ON_DUTY_POLICIES_CACHE_NAMESPACE,
 };
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
@@ -158,11 +157,6 @@ enum AnalyticsCall {
         incident_id: Uuid,
         new_severity_id: Uuid,
     },
-    Milestone {
-        project_id: Uuid,
-        incident_id: Uuid,
-        milestone: IncidentAnalyticsMilestone,
-    },
     Tombstone {
         kind: MeasuredRecordKind,
         project_id: Uuid,
@@ -211,19 +205,6 @@ impl MeasurementAndAnalyticsSink for RecordingAnalyticsSink {
             project_id,
             incident_id,
             new_severity_id,
-        });
-    }
-
-    async fn record_incident_milestone_metric(
-        &self,
-        project_id: Uuid,
-        incident_id: Uuid,
-        milestone: IncidentAnalyticsMilestone,
-    ) {
-        self.calls.lock().push(AnalyticsCall::Milestone {
-            project_id,
-            incident_id,
-            milestone,
         });
     }
 
@@ -1362,8 +1343,7 @@ async fn a4_t2_04_measurement_and_analytics_sink_lifecycle_hooks_pg() -> TestRes
     )));
     sink.clear();
 
-    // Incident update: declaredAt + severity + rootCause + postmortemPostedAt.
-    let pm_at = Utc::now();
+    // Incident update: declaredAt + severity.
     service
         .update_by(
             tbl("Incident")?,
@@ -1372,8 +1352,6 @@ async fn a4_t2_04_measurement_and_analytics_sink_lifecycle_hooks_pg() -> TestRes
                 obj(json!({
                     "declaredAt": (Utc::now() - Duration::minutes(5)).to_rfc3339(),
                     "incidentSeverityId": s.inc_sev1,
-                    "rootCause": "Connection pool leak",
-                    "postmortemPostedAt": pm_at.to_rfc3339(),
                 })),
                 root.clone(),
             ),
@@ -1390,22 +1368,6 @@ async fn a4_t2_04_measurement_and_analytics_sink_lifecycle_hooks_pg() -> TestRes
         AnalyticsCall::SeverityChange { incident_id, new_severity_id, .. }
         if *incident_id == inc_id && *new_severity_id == s.inc_sev1
     )));
-    // The postmortem alone is a milestone: a root cause somebody writes down is none (#17978).
-    let milestones: Vec<&AnalyticsCall> = inc_upd_calls
-        .iter()
-        .filter(|call| matches!(call, AnalyticsCall::Milestone { .. }))
-        .collect();
-    assert!(
-        matches!(
-            milestones[..],
-            [AnalyticsCall::Milestone {
-                incident_id,
-                milestone: IncidentAnalyticsMilestone::PostmortemPosted { .. },
-                ..
-            }] if *incident_id == inc_id
-        ),
-        "{milestones:?}"
-    );
     sink.clear();
 
     // IncidentStateTimeline create + update + delete.

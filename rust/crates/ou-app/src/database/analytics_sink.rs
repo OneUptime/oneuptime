@@ -14,7 +14,7 @@ use ou_db_ch::mutable_metric::{
 };
 use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseClient, ClickHouseError};
 use ou_db_pg::PgService;
-use ou_domain_incidents::hooks::{IncidentAnalyticsMilestone, MeasuredRecordKind};
+use ou_domain_incidents::hooks::MeasuredRecordKind;
 use ou_model_hooks::state_order::{
     reached_built_in, state_list_of_table, to_state_list_row, StateListDefinition, StateListRow,
 };
@@ -34,7 +34,7 @@ pub(super) const INCIDENT_TTR: &str = "oneuptime.incident.time-to-resolve";
 const INCIDENT_DURATION: &str = "oneuptime.incident.duration";
 pub(super) const INCIDENT_TIME_IN_STATE: &str = "oneuptime.incident.time-in-state";
 pub(super) const INCIDENT_SEVERITY_CHANGE: &str = "oneuptime.incident.severity-change";
-const INCIDENT_POSTMORTEM_TIME: &str = "oneuptime.incident.postmortem-completion-time";
+pub(super) const INCIDENT_POSTMORTEM_TIME: &str = "oneuptime.incident.postmortem-completion-time";
 pub(super) const INCIDENT_TIME_TO_RCA: &str = "oneuptime.incident.time-to-rca";
 
 const ALERT_COUNT: &str = "oneuptime.alert.count";
@@ -414,8 +414,7 @@ impl RecordMetrics {
         )
         .bind(incident_id)
         .fetch_one(&self.pool)
-        .await
-        .unwrap_or(0);
+        .await?;
         let ai_investigated = (ai_count > 0).to_string();
 
         type IncidentTimelineRow = (
@@ -923,52 +922,6 @@ impl RecordMetrics {
             let project_id = incident.project_id.to_string();
             self.list_metrics(service, &project_id, &[metric]).await;
         }
-    }
-
-    /// Writes one point for a milestone `incident` reached.
-    pub(super) async fn milestone(
-        &self,
-        incident: MeasuredRecordRef,
-        milestone: IncidentAnalyticsMilestone,
-    ) -> Result<(), MetricsError> {
-        let context = self.load_incident_base_context(incident.project_id, incident.id);
-        let Some(context) = context.await? else {
-            return Ok(());
-        };
-        let IncidentAnalyticsMilestone::PostmortemPosted { posted_at } = milestone;
-        let Some(resolved_at) = self.resolved_at(incident).await? else {
-            return Ok(());
-        };
-        let point = point(
-            INCIDENT_POSTMORTEM_TIME,
-            INCIDENT_POSTMORTEM_TIME,
-            posted_at,
-            diff_seconds(posted_at, resolved_at),
-            context.base_attributes,
-        );
-        self.write_point(incident, point).await
-    }
-
-    /// When `incident` first came to its resolved state.
-    async fn resolved_at(
-        &self,
-        incident: MeasuredRecordRef,
-    ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-        let (state_def, state_rows) = self
-            .load_state_rows("IncidentState", incident.project_id)
-            .await?;
-        let timelines: Vec<(Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
-            r#"SELECT "incidentStateId", "startsAt" FROM "IncidentStateTimeline"
-               WHERE "incidentId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "startsAt" ASC NULLS LAST, "_id" ASC"#,
-        )
-        .bind(incident.id)
-        .fetch_all(&self.pool)
-        .await?;
-        let resolved = timelines.into_iter().find(|(state, _)| {
-            state_reached(state_def, &state_rows, &state.to_string()) == Some("isResolvedState")
-        });
-        Ok(resolved.and_then(|(_, starts_at)| starts_at))
     }
 
     async fn write_point(

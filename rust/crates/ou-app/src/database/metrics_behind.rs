@@ -18,9 +18,7 @@ use ou_ai::analysis_metrics::AnalysisMetrics;
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::PgService;
-use ou_domain_incidents::hooks::{
-    IncidentAnalyticsMilestone, MeasuredRecordKind, MeasurementAndAnalyticsSink,
-};
+use ou_domain_incidents::hooks::{MeasuredRecordKind, MeasurementAndAnalyticsSink};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -59,10 +57,6 @@ enum What {
         severity_id: Uuid,
         at: DateTime<Utc>,
         point_id: Uuid,
-    },
-    /// A milestone it reached.
-    Milestone {
-        milestone: IncidentAnalyticsMilestone,
     },
     /// The first analysis of OneUptime AI, and when it was posted.
     FirstAnalysis { at: DateTime<Utc> },
@@ -310,7 +304,6 @@ impl Shared {
                         .severity_change(service, record, severity_id, at, point_id);
                 change.await
             }
-            What::Milestone { milestone } => self.metrics.milestone(record, milestone).await,
             What::FirstAnalysis { at } => self.metrics.first_analysis(service, record, at).await,
             What::Tombstone => self.metrics.tombstone(record).await,
         }
@@ -390,18 +383,6 @@ impl MeasurementAndAnalyticsSink for MetricsBehind {
             point_id: Uuid::new_v4(),
         };
         self.add(incident(project_id, incident_id), what);
-    }
-
-    async fn record_incident_milestone_metric(
-        &self,
-        project_id: Uuid,
-        incident_id: Uuid,
-        milestone: IncidentAnalyticsMilestone,
-    ) {
-        self.add(
-            incident(project_id, incident_id),
-            What::Milestone { milestone },
-        );
     }
 
     async fn tombstone_deleted_records(
