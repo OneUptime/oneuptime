@@ -1,4 +1,4 @@
-//! RunnerJob governance, AI command ceilings, kill switches, `CommandPolicy`,
+//! RunnerJob governance, AI command ceilings, kill switches,
 //! `KubectlArgvGuard`, double-redaction secret scrubbing, and runbook input
 //! validation (`ou-runbook::governance`).
 
@@ -41,10 +41,6 @@ pub const MAX_AI_INVESTIGATION_RESOURCE_COMMAND_PER_HOUR: usize = 240;
 pub const MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR: usize = 30;
 /// Hourly ceiling per project for dry-run resource commands.
 pub const MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR: usize = 60;
-
-/// Longest command `CommandPolicy` reads, in UTF-16 units (Node's
-/// `MAX_COMMAND_LENGTH_CHARS`, AiRemediationCommandPolicyVerdict.ts).
-pub const MAX_COMMAND_LENGTH_CHARS: usize = 2_000;
 
 /// Maximum runbook inputs JSON body size in bytes (64 KiB).
 pub const RUNBOOK_INPUTS_MAX_BYTES: usize = 64 * 1024;
@@ -399,9 +395,6 @@ pub enum GovernanceError {
         /// Limit per hour.
         limit: usize,
     },
-    /// Command policy refused the command.
-    #[error("command denied by policy: {0}")]
-    CommandDenied(String),
     /// The Runner refused a kubectl argv, in Node's words.
     #[error("{0}")]
     KubectlRefused(String),
@@ -544,308 +537,6 @@ impl HourlyAiQuotaTracker {
             .unwrap_or(0)
     }
 }
-
-// ============================================================================
-// CommandPolicy & AI SSH Multi-Line Refusal
-// ============================================================================
-
-/// Outcome of `CommandPolicy::evaluate`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CommandPolicyVerdict {
-    /// Hard-denied everywhere, even with human approval.
-    Denied,
-    /// Allowed only after explicit human approval.
-    RequiresApproval,
-    /// Simple command matching an operator glob allowlist.
-    AutoApproved,
-}
-
-/// Detailed verdict from `CommandPolicy`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommandPolicyResult {
-    /// Decision tier.
-    pub verdict: CommandPolicyVerdict,
-    /// Human-readable reason.
-    pub reason: String,
-}
-
-/// Policy gate for AI-composed commands (shared across Server and Runner).
-#[derive(Debug, Clone, Copy)]
-pub struct CommandPolicy;
-
-impl CommandPolicy {
-    /// The command as Node's `normalizeForInspection` reads it: whitespace
-    /// runs collapsed to one space and trimmed, then the quotes and
-    /// backslashes bash itself would read away (`rm -r"f"`, `r\m -rf`)
-    /// removed, then lowercased.
-    pub fn normalize(command: &str) -> String {
-        collapse_js_whitespace(command)
-            .chars()
-            .filter(|c| !matches!(c, '"' | '\'' | '\\'))
-            .collect::<String>()
-            .to_lowercase()
-    }
-
-    /// Checks whether a command hits the hard denylist (refused everywhere).
-    ///
-    /// Node's `getDenyReason`: a command longer than
-    /// `MAX_COMMAND_LENGTH_CHARS` (counted in UTF-16 units, as JavaScript
-    /// counts a string's length) is refused unread; otherwise the first of
-    /// `DENY_RULES` that matches the normalized command names the reason.
-    pub fn get_deny_reason(command: &str) -> Option<String> {
-        if command.encode_utf16().count() > MAX_COMMAND_LENGTH_CHARS {
-            return Some(format!(
-                "a command longer than {MAX_COMMAND_LENGTH_CHARS} characters"
-            ));
-        }
-        // JavaScript's `\b` knows only ASCII word characters: every other
-        // character reads as a non-word one, which this placeholder is.
-        let inspected: String = Self::normalize(command)
-            .chars()
-            .map(|c| if c.is_ascii() { c } else { '\u{1a}' })
-            .collect();
-        COMPILED_DENY_RULES
-            .iter()
-            .find(|(rule, _)| rule.is_match(inspected.as_str()))
-            .map(|(_, reason)| (*reason).to_string())
-    }
-
-    /// Why a command may not run unattended, or `None` when it is a single
-    /// simple command: Node's `AUTO_EXECUTION_STRUCTURAL_RULES`, checked in
-    /// its order on the raw command, so quoting hides none of them.
-    pub fn auto_execution_disqualifier(command: &str) -> Option<&'static str> {
-        AUTO_EXECUTION_STRUCTURAL_RULES
-            .iter()
-            .find(|(found, _)| found.iter().any(|text| command.contains(text)))
-            .map(|(_, reason)| *reason)
-    }
-
-    /// Node's `evaluateCommand`: the hard denylist, then the structural
-    /// guard, then the operator allowlist; anything else waits for a human.
-    pub fn evaluate(command: &str, allowlist: &[String]) -> CommandPolicyResult {
-        let (verdict, reason) = if collapse_js_whitespace(command).is_empty() {
-            (CommandPolicyVerdict::Denied, "Empty command.".to_string())
-        } else if command.encode_utf16().count() > MAX_COMMAND_LENGTH_CHARS {
-            (
-                CommandPolicyVerdict::Denied,
-                format!("Command exceeds the {MAX_COMMAND_LENGTH_CHARS}-character limit."),
-            )
-        } else if let Some(deny) = Self::get_deny_reason(command) {
-            (
-                CommandPolicyVerdict::Denied,
-                format!("Denied by the remediation command policy: {deny}. This command cannot run even with human approval."),
-            )
-        } else if let Some(structural) = Self::auto_execution_disqualifier(command) {
-            (
-                CommandPolicyVerdict::RequiresApproval,
-                format!("Requires human approval: {structural}."),
-            )
-        } else if matches_allowlist(command, allowlist) {
-            (
-                CommandPolicyVerdict::AutoApproved,
-                "Matched the rule's command allowlist.".to_string(),
-            )
-        } else {
-            (
-                CommandPolicyVerdict::RequiresApproval,
-                "Requires human approval: the command does not match the rule's command allowlist."
-                    .to_string(),
-            )
-        };
-        CommandPolicyResult { verdict, reason }
-    }
-
-    /// Enforces AI SSH command rules: raw multi-line scripts are ALWAYS refused on AI SSH,
-    /// in addition to the standard `CommandPolicy` hard denylist.
-    ///
-    /// Node's Runner applies only the denylist to an AI SSH command
-    /// (RunbookExecutor.ts). Refusing a multi-line one too is deliberate:
-    /// OneUptime AI composes one command, and several lines are a script,
-    /// which Node refuses on AI SSH jobs in their `script` field already.
-    pub fn validate_ai_ssh_command(
-        command: &str,
-        allowlist: &[String],
-    ) -> Result<CommandPolicyResult, GovernanceError> {
-        if command.contains('\n') || command.contains('\r') {
-            return Err(GovernanceError::CommandDenied(
-                "AI SSH commands refuse raw multi-line scripts".to_string(),
-            ));
-        }
-        let result = Self::evaluate(command, allowlist);
-        if result.verdict == CommandPolicyVerdict::Denied {
-            return Err(GovernanceError::CommandDenied(result.reason));
-        }
-        Ok(result)
-    }
-}
-
-/// Node's `AUTO_EXECUTION_STRUCTURAL_RULES`: any of these in a command keeps
-/// it from running unattended.
-const AUTO_EXECUTION_STRUCTURAL_RULES: &[(&[&str], &str)] = &[
-    (&["\n", "\r"], "multi-line commands cannot auto-execute"),
-    (&[";"], "command chaining with \";\" cannot auto-execute"),
-    (
-        &["&"],
-        "command chaining or backgrounding with \"&\" cannot auto-execute",
-    ),
-    (&["|"], "pipes cannot auto-execute"),
-    (&["`", "$("], "command substitution cannot auto-execute"),
-    (&["$"], "shell variable expansion cannot auto-execute"),
-    (
-        &["(", ")", "{", "}"],
-        "subshells and brace expansion cannot auto-execute",
-    ),
-    (&["\\"], "shell escape backslashes cannot auto-execute"),
-    (&[">", "<"], "redirection cannot auto-execute"),
-];
-
-/// Node's `MAX_ALLOWLIST_PATTERNS`: patterns past these are not read.
-const MAX_ALLOWLIST_PATTERNS: usize = 100;
-/// Node's `MAX_ALLOWLIST_PATTERN_LENGTH` (UTF-16 units): a longer pattern is skipped.
-const MAX_ALLOWLIST_PATTERN_LENGTH: usize = 500;
-
-/// Node's `matchesAllowlist`: the first `MAX_ALLOWLIST_PATTERNS` patterns that
-/// are not blank, whitespace runs read as one space on both sides,
-/// whole-string and case-sensitive.
-fn matches_allowlist(command: &str, allowlist: &[String]) -> bool {
-    let command = collapse_js_whitespace(command);
-    allowlist
-        .iter()
-        .filter(|pattern| !collapse_js_whitespace(pattern).is_empty())
-        .take(MAX_ALLOWLIST_PATTERNS)
-        .filter(|pattern| pattern.encode_utf16().count() <= MAX_ALLOWLIST_PATTERN_LENGTH)
-        .any(|pattern| allowlist_glob_matches(&collapse_js_whitespace(pattern), &command))
-}
-
-/// Node's `globMatches`: `*` matches any run of characters and is a
-/// wildcard even where the text holds a `*`; every other character,
-/// `?` included, matches only itself. Backtracks to the last `*` only.
-fn allowlist_glob_matches(pattern: &str, text: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let text: Vec<char> = text.chars().collect();
-    let (mut p, mut t) = (0usize, 0usize);
-    let mut last_wildcard: Option<usize> = None;
-    let mut match_after_wildcard = 0usize;
-    while t < text.len() {
-        if pattern.get(p) == Some(&'*') {
-            last_wildcard = Some(p);
-            match_after_wildcard = t;
-            p += 1;
-        } else if pattern.get(p) == Some(&text[t]) {
-            p += 1;
-            t += 1;
-        } else if let Some(wildcard) = last_wildcard {
-            p = wildcard + 1;
-            match_after_wildcard += 1;
-            t = match_after_wildcard;
-        } else {
-            return false;
-        }
-    }
-    pattern[p..].iter().all(|c| *c == '*')
-}
-
-/// JavaScript's `\s`: what Node's `collapseWhitespace` collapses and trims.
-fn is_js_whitespace(c: char) -> bool {
-    ou_config::js::is_whitespace(c)
-}
-
-/// Node's `collapseWhitespace`: trimmed, each whitespace run one space.
-fn collapse_js_whitespace(text: &str) -> String {
-    text.split(is_js_whitespace)
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Node's `DENY_RULES` (Common/Utils/AiRemediation/CommandPolicy.ts), rule
-/// for rule and in its order, matched against the normalized command.
-const DENY_RULES: &[(&str, &str)] = &[
-    (
-        r"\brm\s+(-[a-z]*\s+)*-[a-z]*[rf][a-z]*\b|\brm\s+(-[a-z]*\s+)*--force\b|\brm\s+(-[a-z]*\s+)*--recursive\b",
-        "recursive or forced file deletion",
-    ),
-    (
-        r"\bmkfs\b|\bwipefs\b|\bshred\b|\bblkdiscard\b",
-        "filesystem/device destruction",
-    ),
-    (
-        r"\bdd\b[^\n]*\bof=/dev/",
-        "writing directly to a block device",
-    ),
-    (r"\b(fdisk|parted|sgdisk|cfdisk)\b", "disk partitioning"),
-    (
-        r">\s*/dev/(sd|nvme|vd|xvd|hd)",
-        "redirecting output onto a block device",
-    ),
-    (
-        r"\b(shutdown|reboot|halt|poweroff)\b|\binit\s+[06]\b|\bsystemctl\s+(poweroff|reboot|halt|kexec|suspend|hibernate)\b",
-        "host shutdown or reboot",
-    ),
-    (r":\s*\(\s*\)\s*\{", "fork bomb"),
-    (
-        r"\b(curl|wget)\b[^\n]*\|\s*(ba|z|da|k)?sh\b",
-        "piping a network download into a shell",
-    ),
-    (
-        r"\b(ba|z|da|k)?sh\s+-c\s+[^\n]*\$\(\s*(curl|wget)\b",
-        "executing a network download",
-    ),
-    (
-        r"/etc/shadow\b|/etc/sudoers\b",
-        "touching the system credential store",
-    ),
-    (
-        r"\.ssh/(id_[a-z0-9]+|authorized_keys)\b",
-        "touching SSH keys",
-    ),
-    (
-        r"\.aws/credentials\b|\.kube/config\b",
-        "touching cloud credential files",
-    ),
-    (
-        r"\buserdel\b|\bgroupdel\b|\bdeluser\b",
-        "deleting system users",
-    ),
-    (
-        r"\bchmod\s+(-[a-z]+\s+)*777\s+/(\s|$)|\bchmod\s+(-[a-z]+\s+)*-r\b[^\n]*\s/(\s|$)",
-        "recursive or world-writable permission change on /",
-    ),
-    (
-        r"\bchown\b[^\n]*\s-r\b[^\n]*\s/(\s|$)",
-        "recursive ownership change on /",
-    ),
-    (
-        r"\bkill\s+(-9\s+|-kill\s+)?1(\s|$)|\bkillall5\b",
-        "killing PID 1",
-    ),
-    (
-        r"\biptables\s+(-[a-z]+\s+)*-f(\s|$)|\bnft\s+flush\s+ruleset\b|\bufw\s+disable\b",
-        "flushing or disabling the firewall",
-    ),
-    (r"\bcrontab\s+(-[a-z]+\s+)*-r\b", "removing all cron jobs"),
-    (
-        r"\bdrop\s+(database|table|schema)\b|\btruncate\s+table\b",
-        "destructive database statement",
-    ),
-    (
-        r"\bkubectl\s+delete\s+(ns|namespace|pv|persistentvolume|pvc|persistentvolumeclaim|crd|customresourcedefinition)s?\b",
-        "deleting cluster-level Kubernetes resources",
-    ),
-    (
-        r"\bhistory\s+-c\b|\bunset\s+histfile\b",
-        "shell history tampering",
-    ),
-];
-
-/// `DENY_RULES`, compiled once. Every rule compiles (each has a test that
-/// it refuses what it names).
-static COMPILED_DENY_RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    DENY_RULES
-        .iter()
-        .filter_map(|(pattern, reason)| Regex::new(pattern).ok().map(|rule| (rule, *reason)))
-        .collect()
-});
 
 /// Simple iterative glob matching (`*` matches 0+ chars, `?` matches 1 char).
 pub fn glob_match(pattern: &str, text: &str) -> bool {
@@ -1308,9 +999,8 @@ fn without_quotes(text: &str) -> &str {
 /// Node's `getAssignedWord`: the word after a line's first ':' or '='
 /// ("token: eyJ...", "PASSWORD=..."), or "" when it has neither.
 fn assigned_word(line: &str) -> &str {
-    line.find([':', '=']).map_or("", |at| {
-        without_quotes(line[at + 1..].trim_matches(is_js_whitespace))
-    })
+    line.find([':', '='])
+        .map_or("", |at| without_quotes(js_trim(&line[at + 1..])))
 }
 
 /// `text` as it stands in a string of JSON.
@@ -1335,13 +1025,13 @@ fn add_secret_pieces(value: &str, pieces: &mut Vec<String>) {
             }
         }
     };
-    let whole = value.trim_matches(is_js_whitespace);
+    let whole = js_trim(value);
     if utf16_len(whole) >= MIN_REDACTED_SECRET_LENGTH {
         add(whole);
     }
     if whole.contains('\n') {
         for raw_line in whole.split('\n') {
-            let line = raw_line.trim_matches(is_js_whitespace);
+            let line = js_trim(raw_line);
             for piece in [line, assigned_word(line)] {
                 if utf16_len(piece) >= MIN_REDACTED_SECRET_PIECE_LENGTH
                     && is_one_word(piece)
@@ -1374,7 +1064,7 @@ pub fn redact_secret_values(text: &str, secret_values: &[String]) -> String {
 pub fn redact_runner_own_credentials(text: &str, credentials: &[String]) -> String {
     let values: Vec<String> = credentials
         .iter()
-        .map(|credential| credential.trim_matches(is_js_whitespace).to_string())
+        .map(|credential| js_trim(credential).to_string())
         .filter(|credential| utf16_len(credential) >= MIN_REDACTED_RUNNER_CREDENTIAL_LENGTH)
         .collect();
     redact_secret_values(text, &values)

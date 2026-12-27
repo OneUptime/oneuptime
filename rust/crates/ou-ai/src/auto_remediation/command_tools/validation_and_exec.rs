@@ -11,7 +11,6 @@ use super::super::command_plan::{
     PlanExecutionStatus, PolicyVerdict, DEFAULT_COMMAND_TIMEOUT_MS, MAX_COMMAND_LENGTH_CHARS,
     MAX_COMMAND_TIMEOUT_MS, MAX_KUBECTL_TIMEOUT_MS, MIN_COMMAND_TIMEOUT_MS,
 };
-use super::super::command_policy::{evaluate_bash_command, BashPolicyVerdict};
 use super::super::git_ops_inspector;
 use super::super::iso_time;
 use super::super::resource_type::AiResourceType;
@@ -38,7 +37,7 @@ use ou_model_hooks::js;
 use ou_resource_policy::{
     evaluate_command as evaluate_resource_command,
     evaluate_for_auto_execution as evaluate_resource_auto_execution, get_write_scope_refusal,
-    AutoExecutionVerdict, ResourceCommandTier,
+    shell, AutoExecutionVerdict, ResourceCommandTier,
 };
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, Row};
@@ -118,10 +117,14 @@ impl RemediationCommandToolkit {
             return Err(format!("Runner \"{runner_name}\" is not connected."));
         }
 
-        let eval = evaluate_bash_command(&common.command_raw, &self.config.bash_allowlist);
-        if eval.verdict == BashPolicyVerdict::Denied {
-            return Err(eval.reason);
-        }
+        let judged = shell::evaluate(&common.command_raw, &self.config.bash_allowlist);
+        let policy_verdict = match judged.verdict {
+            AutoExecutionVerdict::AutoApproved => PolicyVerdict::AutoApproved,
+            AutoExecutionVerdict::RequiresApproval => PolicyVerdict::RequiresApproval,
+            AutoExecutionVerdict::Denied => {
+                return Err(format!("{} Take a different approach.", judged.reason));
+            }
+        };
         if let Some(refusal) = common
             .rollback_command
             .as_deref()
@@ -129,13 +132,6 @@ impl RemediationCommandToolkit {
         {
             return Err(refusal);
         }
-
-        let policy_verdict = match eval.verdict {
-            BashPolicyVerdict::AutoApproved => PolicyVerdict::AutoApproved,
-            BashPolicyVerdict::RequiresApproval | BashPolicyVerdict::Denied => {
-                PolicyVerdict::RequiresApproval
-            }
-        };
 
         Ok(PlanCommand {
             sequence: common.sequence,

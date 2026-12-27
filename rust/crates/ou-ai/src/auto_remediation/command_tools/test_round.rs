@@ -348,7 +348,12 @@ impl Round {
 
     /// The same in `mode`.
     pub(super) fn toolkit_in(&self, mode: ToolkitMode) -> RemediationCommandToolkit {
-        RemediationCommandToolkit::new(CommandToolkitConfig {
+        RemediationCommandToolkit::new(self.config_in(mode))
+    }
+
+    /// What that is made of.
+    fn config_in(&self, mode: ToolkitMode) -> CommandToolkitConfig {
+        CommandToolkitConfig {
             pool: self.pool.clone(),
             clickhouse: None,
             suggestion: self.fix.clone(),
@@ -364,6 +369,34 @@ impl Round {
             resources: self.resource.iter().cloned().collect(),
             held_resources: Vec::new(),
             breaker_tripped_resources: Vec::new(),
+        }
+    }
+
+    /// A Runner of the project that takes OneUptime AI's commands.
+    pub(super) async fn runner(&self) -> TestResult<Uuid> {
+        Ok(sqlx::query_scalar(
+            r#"INSERT INTO "Runner" (version, "projectId", name, slug, key, "connectionStatus", "lastAlive", "canRunAiCommands")
+               VALUES (1, $1, 'web-1', 'web-1', $2, 'connected', now(), TRUE) RETURNING "_id""#,
+        )
+        .bind(self.fix.project_id)
+        .bind(format!("key-{}", Uuid::new_v4().simple()))
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// OneUptime AI's tools in `mode` for a rule that names `runner`, and `allowlist` for what
+    /// runs there with nobody asked.
+    pub(super) fn toolkit_on(
+        &self,
+        runner: Uuid,
+        mode: ToolkitMode,
+        allowlist: &[&str],
+    ) -> RemediationCommandToolkit {
+        RemediationCommandToolkit::new(CommandToolkitConfig {
+            allow_bash: true,
+            allowed_runner_ids: HashSet::from([runner]),
+            bash_allowlist: names(allowlist),
+            ..self.config_in(mode)
         })
     }
 

@@ -57,7 +57,7 @@ use super::command_plan::{
     CommandPlan, CommandRunStatus, CommandStepType, PlanCommand, PlanExecutionStatus,
     RollbackStatus, MAX_PLAN_COMMANDS,
 };
-use super::command_policy::normalize_allowlist;
+use super::command_policy::rule_allowlist;
 use super::command_tools::{
     ClusterTarget, CommandToolkitConfig, HeldChange, RemediationCommandToolkit, ResourceTarget,
     ToolkitMode,
@@ -768,15 +768,7 @@ async fn prepare_rule_round(
     let allowlist_val: Option<Value> = rule_row
         .try_get("commandAllowlist")
         .map_err(|e| e.to_string())?;
-    let raw_allowlist: Vec<String> = allowlist_val
-        .as_ref()
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect();
-    let bash_allowlist = normalize_allowlist(&raw_allowlist);
+    let bash_allowlist = rule_allowlist(allowlist_val);
 
     let is_runbooks_every_time = remediation_action.as_deref() == Some("Runbooks");
     let is_legacy_commands_on_runners = !is_runbooks_every_time && ai_composes;

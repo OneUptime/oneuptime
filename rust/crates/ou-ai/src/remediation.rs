@@ -6,7 +6,9 @@ use crate::auto_remediation::approval::{fix_not_found, Approver};
 use crate::auto_remediation::chat_message::{
     approval_step_changed_message, read_person_name, RemediationApprovalStep,
 };
-use crate::auto_remediation::command_access::{denied, refusal_of_approval};
+use crate::auto_remediation::command_access::{
+    denied, refusal_of_approval, without_closing_full_stop,
+};
 use crate::auto_remediation::command_plan::CommandPlan;
 use crate::auto_remediation::command_tools::is_evacuation;
 use crate::auto_remediation::decision_entries::{
@@ -883,15 +885,19 @@ async fn give_approval_back(pool: &PgPool, suggestion_id: Uuid) {
 pub const RUN_APPROVED_PLAN_JOB: &str = "AutoRemediation:RunApprovedPlan";
 
 /// Why the commands of a plan may not be approved: it is none this server can run, or one of
-/// them never runs, whoever approves it.
+/// them, or its rollback, never runs, whoever approves it.
 pub(crate) fn refusal_of_plan(plan: Option<&Value>) -> Option<String> {
     let Some(plan) = CommandPlan::parse(plan) else {
         return Some("This fix's command plan is missing or cannot be run.".to_string());
     };
     plan.commands.iter().find_map(|command| {
         let number = command.sequence;
-        if let Some(reason) = denied(command, &command.command) {
-            return Some(format!("Command {number} cannot run: {reason}"));
+        let rollback = command.rollback_command.as_deref();
+        for (part, text) in [("", Some(command.command.as_str())), ("'s rollback", rollback)] {
+            if let Some(reason) = text.and_then(|text| denied(command, text)) {
+                let reason = without_closing_full_stop(&reason);
+                return Some(format!("Command {number}{part} cannot run: {reason}. Nothing ran. Dismiss the suggestion and let a new plan be composed."));
+            }
         }
         // A person approves an evacuation knowing which instances it touches and whose they are.
         // One without that was not proposed by this version, and is never approved blind.

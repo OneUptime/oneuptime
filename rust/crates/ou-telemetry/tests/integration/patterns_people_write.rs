@@ -66,11 +66,6 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the file's own patterns",
     ),
     (
-        "rust/crates/ou-ai/src/auto_remediation/command_policy.rs",
-        1,
-        "the file's own patterns",
-    ),
-    (
         "rust/crates/ou-ai/src/closed_loop/autonomy_cache.rs",
         1,
         "the file's own patterns",
@@ -211,6 +206,11 @@ const LISTED: &[(&str, usize, &str)] = &[
         "patterns the file writes from parts of its own",
     ),
     (
+        "rust/crates/ou-resource-policy/src/shell.rs",
+        1,
+        "the file's own patterns",
+    ),
+    (
         "rust/crates/ou-runbook/src/code_agent_tools.rs",
         2,
         "what the code agent searches a repository for, in the words its tool documents",
@@ -222,7 +222,7 @@ const LISTED: &[(&str, usize, &str)] = &[
     ),
     (
         "rust/crates/ou-runbook/src/governance.rs",
-        3,
+        2,
         "the file's own patterns",
     ),
     (
