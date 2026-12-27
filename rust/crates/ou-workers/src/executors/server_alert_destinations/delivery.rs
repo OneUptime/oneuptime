@@ -3,12 +3,12 @@
 use super::events::*;
 use super::*;
 use crate::executors::finding_alerts::{FindingAlertMessage, ServerAlertSubject};
-use crate::executors::support::{table, ExecutorDeps};
+use crate::executors::support::ExecutorDeps;
 use chrono::{DateTime, Utc};
 use ou_admin::health_history::iso;
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_config::EnvSource;
-use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow, PgService};
+use ou_db_pg::PgService;
 use ou_http_kit::{
     classify_ip, is_forbidden_hostname, is_private_hostname, parse_retry_after, pinned_client,
     sign_oneuptime_webhook, trusting_process_roots, AddressTier, SsrfError, SsrfPolicy,
@@ -22,14 +22,13 @@ use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_addre
 use ou_runtime::job_places::WaitsOutside;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{redirect, Client};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use url::{Host, Url};
-use uuid::Uuid;
 
 // ============================================================================
 // Posting to a destination
@@ -346,12 +345,12 @@ impl DestinationPoster {
 // Sending to a destination
 // ============================================================================
 
-/// Whether a destination took something, and what it said when it did not.
+/// Whether a destination took something, and what it said when it did not, or not all of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Taken {
     /// It took it.
     pub took: bool,
-    /// What it said.
+    /// Why it did not take it, or what it took it without.
     pub said: Option<String>,
 }
 
@@ -386,7 +385,7 @@ impl From<PostResult> for Taken {
 pub struct DestinationTestResult {
     /// It took the test.
     pub took: bool,
-    /// What it said.
+    /// Why it did not take it, or what did not go as it would have to in an outage.
     pub said: Option<String>,
 }
 
@@ -419,7 +418,7 @@ pub struct DestinationDelivery<'a> {
 pub struct DestinationOutcome {
     /// It took it.
     pub took: bool,
-    /// What it said when it did not.
+    /// Why it did not take it, or what it took it without.
     pub said: Option<String>,
     /// What it has open now.
     pub open: DestinationOpens,
@@ -444,35 +443,6 @@ impl Default for DestinationEndpoints {
     }
 }
 
-/// The alert a OneUptime project was opened, or why it was not (`ServerAlertOpened`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct AlertOpened {
-    pub(super) alert_id: Option<String>,
-    pub(super) said: Option<String>,
-}
-
-/// An id as the API writes it: text, or an `ObjectID`'s `{ value }`.
-pub(super) fn read_id(value: Option<&Value>) -> Option<String> {
-    match value? {
-        Value::String(id) if !id.is_empty() => Some(id.clone()),
-        Value::Object(object) => object
-            .get("value")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .map(str::to_string),
-        _ => None,
-    }
-}
-
-/// A list's items, as the API answers it (`readList`).
-pub(super) fn read_list(data: Option<&Value>) -> Vec<&Map<String, Value>> {
-    data.and_then(Value::as_object)
-        .and_then(|data| data.get("data"))
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(Value::as_object).collect())
-        .unwrap_or_default()
-}
-
 /// A path segment as `encodeURIComponent` writes it.
 pub(super) fn encode_uri_component(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
@@ -484,11 +454,6 @@ pub(super) fn encode_uri_component(text: &str) -> String {
         }
     }
     encoded
-}
-
-/// What a failed database read or write says.
-pub(super) fn db_said(err: impl fmt::Display) -> String {
-    err.to_string()
 }
 
 /// Sends to the destinations (`ServerAlertDestinationSender`): webhooks,
@@ -576,18 +541,22 @@ impl ServerAlertDestinationSender {
                 open,
             };
         }
-        let mut took = true;
-        let mut said: Option<String> = None;
+        let mut all = Taken::took();
         for event in delivery.events {
             let taken = self
                 .send_event(delivery.destination, event, &mut open, delivery.now)
                 .await;
-            if !taken.took {
-                took = false;
-                said = said.or(taken.said);
+            // Why it did not take one is said before what it took another without.
+            if all.said.is_none() || (all.took && !taken.took) {
+                all.said = taken.said;
             }
+            all.took &= taken.took;
         }
-        DestinationOutcome { took, said, open }
+        DestinationOutcome {
+            took: all.took,
+            said: all.said,
+            open,
+        }
     }
 
     /// What the destination did not take when it cleared, resolved again
@@ -646,26 +615,24 @@ impl ServerAlertDestinationSender {
                 now,
             })
             .await;
+        let mut said: Vec<String> = outcome.said.into_iter().collect();
         if outcome.took && opens_incidents(destination) {
             let cleared = DestinationEvent {
                 event: DestinationEventType::Cleared,
                 ..event.clone()
             };
-            let mut open = outcome.open.clone();
+            let mut open = outcome.open;
             let resolved = self.send_event(destination, &cleared, &mut open, now).await;
             if !resolved.took {
-                return DestinationTestResult {
-                    took: true,
-                    said: Some(format!(
-                        "The test was opened, but could not be resolved: {}",
-                        resolved.said.as_deref().unwrap_or(NO_REASON)
-                    )),
-                };
+                said.push(format!(
+                    "The test was opened, but could not be resolved: {}",
+                    resolved.said.as_deref().unwrap_or(NO_REASON)
+                ));
             }
         }
         DestinationTestResult {
             took: outcome.took,
-            said: if outcome.took { None } else { outcome.said },
+            said: (!said.is_empty()).then(|| said.join(" ")),
         }
     }
 
@@ -800,425 +767,13 @@ impl ServerAlertDestinationSender {
                 posted
             }
             DestinationKind::RemoteOneUptime | DestinationKind::ProjectOnThisServer => {
-                let opened = open.get(&key).cloned();
-                if opening {
-                    if let Some(alert_id) = opened.as_ref().and_then(|one| one.alert_id.clone()) {
-                        open.insert(
-                            key,
-                            DestinationOpen {
-                                opened_at: opened
-                                    .map(|one| one.opened_at)
-                                    .unwrap_or_else(|| iso(now)),
-                                alert_id: Some(alert_id),
-                                is_resolve_pending: false,
-                            },
-                        );
-                        return Taken::took();
-                    }
-                    let result = self.open_alert(destination, event).await;
-                    if let Some(alert_id) = &result.alert_id {
-                        open.insert(
-                            key,
-                            DestinationOpen {
-                                opened_at: iso(now),
-                                alert_id: Some(alert_id.clone()),
-                                is_resolve_pending: false,
-                            },
-                        );
-                    }
-                    return Taken {
-                        took: result.alert_id.is_some(),
-                        said: result.said,
-                    };
-                }
-                let Some((opened, alert_id)) =
-                    opened.and_then(|one| one.alert_id.clone().map(|id| (one, id)))
-                else {
-                    open.remove(&key);
-                    return Taken::took();
-                };
-                let resolved = self.resolve_alert(destination, &alert_id).await;
-                if resolved.took {
-                    open.remove(&key);
-                } else {
-                    open.insert(
-                        key,
-                        DestinationOpen {
-                            is_resolve_pending: true,
-                            ..opened
-                        },
-                    );
-                }
-                resolved
+                self.send_to_project(destination, event, open, now).await
             }
             DestinationKind::Slack | DestinationKind::MicrosoftTeams => Taken {
                 took: false,
                 said: None,
             },
         }
-    }
-
-    /// Opens an alert in the destination's OneUptime project.
-    pub(super) async fn open_alert(
-        &self,
-        destination: &ServerAlertDestination,
-        event: &DestinationEvent,
-    ) -> AlertOpened {
-        if destination.kind == DestinationKind::RemoteOneUptime {
-            return self.open_remote_alert(destination, event).await;
-        }
-        match self.open_alert_on_this_server(destination, event).await {
-            Ok(opened) => opened,
-            Err(said) => AlertOpened {
-                alert_id: None,
-                said: Some(said),
-            },
-        }
-    }
-
-    /// Resolves an alert of the destination's OneUptime project.
-    pub(super) async fn resolve_alert(
-        &self,
-        destination: &ServerAlertDestination,
-        alert_id: &str,
-    ) -> Taken {
-        if destination.kind == DestinationKind::RemoteOneUptime {
-            return self.resolve_remote_alert(destination, alert_id).await;
-        }
-        match self.resolve_alert_on_this_server(alert_id).await {
-            Ok(taken) => taken,
-            Err(said) => Taken::refused(said),
-        }
-    }
-
-    /// An alert in a project on this server, at the project's first
-    /// severity, labelled and paging the policy chosen
-    /// (`ProjectOnThisServerTarget.open`): created as OneUptime creates
-    /// one, so its hooks page and notify as they do for any alert.
-    pub(super) async fn open_alert_on_this_server(
-        &self,
-        destination: &ServerAlertDestination,
-        event: &DestinationEvent,
-    ) -> Result<AlertOpened, String> {
-        let project_id = Uuid::parse_str(&destination.project_id)
-            .map_err(|_| "The project to open the alert in is not an ID.".to_string())?;
-        let severity: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "AlertSeverity"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC NULLS LAST, "createdAt" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_said)?;
-        let Some(severity) = severity else {
-            return Ok(AlertOpened {
-                alert_id: None,
-                said: Some("The project has no alert severity to open the alert at.".to_string()),
-            });
-        };
-        let mut data: PgRow = Map::new();
-        data.insert("projectId".to_string(), json!(project_id.to_string()));
-        data.insert("title".to_string(), json!(alert_title(event)));
-        data.insert("description".to_string(), json!(alert_description(event)));
-        data.insert("alertSeverityId".to_string(), json!(severity.to_string()));
-        data.insert("isCreatedAutomatically".to_string(), json!(true));
-        if let Some(label) = self.label_on_this_server(project_id).await {
-            data.insert("labels".to_string(), json!([{ "_id": label.to_string() }]));
-        }
-        if let Ok(policy) = Uuid::parse_str(&destination.on_call_policy_id) {
-            data.insert(
-                "onCallDutyPolicies".to_string(),
-                json!([{ "_id": policy.to_string() }]),
-            );
-        }
-        let created = self
-            .service
-            .create_with(
-                table("Alert")?,
-                CreateBy::new(data, InteractionProps::root()),
-            )
-            .await
-            .map_err(db_said)?;
-        Ok(AlertOpened {
-            alert_id: read_id(created.record.get("_id")),
-            said: None,
-        })
-    }
-
-    /// The project's `oneuptime-server` label, made when it has none (`getLabel`).
-    pub(super) async fn label_on_this_server(&self, project_id: Uuid) -> Option<Uuid> {
-        let found: Result<Option<Uuid>, sqlx::Error> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "Label"
-               WHERE "projectId" = $1 AND "name" = $2 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(ONEUPTIME_SERVER_ALERT_LABEL)
-        .fetch_optional(&self.pool)
-        .await;
-        if let Ok(Some(found)) = found {
-            return Some(found);
-        }
-        let mut data: PgRow = Map::new();
-        data.insert("projectId".to_string(), json!(project_id.to_string()));
-        data.insert("name".to_string(), json!(ONEUPTIME_SERVER_ALERT_LABEL));
-        data.insert(
-            "color".to_string(),
-            json!(ONEUPTIME_SERVER_ALERT_LABEL_COLOR),
-        );
-        data.insert(
-            "description".to_string(),
-            json!("Alerts OneUptime opens about the server it runs on (Outage Notifications)."),
-        );
-        let created = self
-            .service
-            .create_with(
-                table("Label").ok()?,
-                CreateBy::new(data, InteractionProps::root()),
-            )
-            .await
-            .ok()?;
-        read_id(created.record.get("_id")).and_then(|id| Uuid::parse_str(&id).ok())
-    }
-
-    /// The alert resolved, by a state timeline entry of the project's
-    /// resolved state (`ProjectOnThisServerTarget.resolve`); an alert that is
-    /// gone, or resolved already, is taken.
-    pub(super) async fn resolve_alert_on_this_server(
-        &self,
-        alert_id: &str,
-    ) -> Result<Taken, String> {
-        let alert_id = Uuid::parse_str(alert_id)
-            .map_err(|_| "The alert to resolve is not an ID.".to_string())?;
-        let project_id: Option<Option<Uuid>> = sqlx::query_scalar(
-            r#"SELECT "projectId" FROM "Alert" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(alert_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_said)?;
-        let Some(project_id) = project_id.flatten() else {
-            return Ok(Taken::took());
-        };
-        let resolved: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "AlertState"
-               WHERE "projectId" = $1 AND "isResolvedState" = TRUE AND "deletedAt" IS NULL
-               ORDER BY "order" ASC NULLS LAST, "createdAt" ASC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_said)?;
-        let Some(resolved) = resolved else {
-            return Ok(Taken::refused(
-                "Resolved Alert State not found for this project",
-            ));
-        };
-        let last: Option<Option<Uuid>> = sqlx::query_scalar(
-            r#"SELECT "alertStateId" FROM "AlertStateTimeline"
-               WHERE "alertId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC
-               LIMIT 1"#,
-        )
-        .bind(alert_id)
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_said)?;
-        if last.flatten() == Some(resolved) {
-            return Ok(Taken::took());
-        }
-        let mut data: PgRow = Map::new();
-        data.insert("alertId".to_string(), json!(alert_id.to_string()));
-        data.insert("alertStateId".to_string(), json!(resolved.to_string()));
-        data.insert("projectId".to_string(), json!(project_id.to_string()));
-        data.insert("isOwnerNotified".to_string(), json!(false));
-        match self
-            .service
-            .create_with(
-                table("AlertStateTimeline")?,
-                CreateBy::new(data, InteractionProps::root()),
-            )
-            .await
-        {
-            Ok(_) => Ok(Taken::took()),
-            Err(DbError::BadData(message)) if message == SAME_STATE => Ok(Taken::took()),
-            Err(err) => Ok(Taken::refused(db_said(err))),
-        }
-    }
-
-    /// A call to the other OneUptime's API, with its project API key.
-    pub(super) async fn call_remote(
-        &self,
-        destination: &ServerAlertDestination,
-        route: &str,
-        body: &Value,
-    ) -> PostResult {
-        self.poster
-            .post(
-                &format!("{}/api{route}", destination.url.trim_end_matches('/')),
-                body,
-                &[("apikey", destination.key.clone())],
-                None,
-                None,
-            )
-            .await
-    }
-
-    /// An alert in a project on another OneUptime (`RemoteOneUptimeTarget.open`).
-    pub(super) async fn open_remote_alert(
-        &self,
-        destination: &ServerAlertDestination,
-        event: &DestinationEvent,
-    ) -> AlertOpened {
-        let severities = self
-            .call_remote(
-                destination,
-                "/alert-severity/get-list",
-                &json!({
-                    "query": {},
-                    "select": {"_id": true, "order": true},
-                    "sort": {"order": "ASC"},
-                    "limit": 1,
-                    "skip": 0,
-                }),
-            )
-            .await;
-        if !severities.took {
-            return AlertOpened {
-                alert_id: None,
-                said: severities.said,
-            };
-        }
-        let Some(severity_id) = read_list(severities.data.as_ref())
-            .first()
-            .and_then(|severity| read_id(severity.get("_id")))
-        else {
-            return AlertOpened {
-                alert_id: None,
-                said: Some("The project has no alert severity to open the alert at.".to_string()),
-            };
-        };
-        let label_id = self.remote_label_id(destination).await;
-        let mut data = Map::new();
-        data.insert("title".to_string(), json!(alert_title(event)));
-        data.insert("description".to_string(), json!(alert_description(event)));
-        data.insert("alertSeverityId".to_string(), json!(severity_id));
-        if let Some(label_id) = label_id {
-            data.insert("labels".to_string(), json!([{ "_id": label_id }]));
-        }
-        if !destination.on_call_policy_id.is_empty() {
-            data.insert(
-                "onCallDutyPolicies".to_string(),
-                json!([{ "_id": destination.on_call_policy_id }]),
-            );
-        }
-        let created = self
-            .call_remote(destination, "/alert", &json!({ "data": data }))
-            .await;
-        if !created.took {
-            return AlertOpened {
-                alert_id: None,
-                said: created.said,
-            };
-        }
-        match read_id(created.data.as_ref().and_then(|data| data.get("_id"))) {
-            Some(alert_id) => AlertOpened {
-                alert_id: Some(alert_id),
-                said: None,
-            },
-            None => AlertOpened {
-                alert_id: None,
-                said: Some("The OneUptime did not say which alert it opened.".to_string()),
-            },
-        }
-    }
-
-    /// The other OneUptime's `oneuptime-server` label, made when it has none.
-    pub(super) async fn remote_label_id(
-        &self,
-        destination: &ServerAlertDestination,
-    ) -> Option<String> {
-        let found = self
-            .call_remote(
-                destination,
-                "/label/get-list",
-                &json!({
-                    "query": {"name": ONEUPTIME_SERVER_ALERT_LABEL},
-                    "select": {"_id": true},
-                    "limit": 1,
-                    "skip": 0,
-                }),
-            )
-            .await;
-        if found.took {
-            if let Some(id) = read_list(found.data.as_ref())
-                .first()
-                .and_then(|label| read_id(label.get("_id")))
-            {
-                return Some(id);
-            }
-        }
-        let created = self
-            .call_remote(
-                destination,
-                "/label",
-                &json!({
-                    "data": {
-                        "name": ONEUPTIME_SERVER_ALERT_LABEL,
-                        "color": ONEUPTIME_SERVER_ALERT_LABEL_COLOR,
-                        "description": "Alerts OneUptime opens about a server it runs on (Outage Notifications).",
-                    },
-                }),
-            )
-            .await;
-        if !created.took {
-            return None;
-        }
-        read_id(created.data.as_ref().and_then(|data| data.get("_id")))
-    }
-
-    /// An alert of another OneUptime resolved (`RemoteOneUptimeTarget.resolve`).
-    pub(super) async fn resolve_remote_alert(
-        &self,
-        destination: &ServerAlertDestination,
-        alert_id: &str,
-    ) -> Taken {
-        let states = self
-            .call_remote(
-                destination,
-                "/alert-state/get-list",
-                &json!({
-                    "query": {"isResolvedState": true},
-                    "select": {"_id": true, "order": true},
-                    "sort": {"order": "ASC"},
-                    "limit": 1,
-                    "skip": 0,
-                }),
-            )
-            .await;
-        if !states.took {
-            return Taken {
-                took: false,
-                said: states.said,
-            };
-        }
-        let Some(state_id) = read_list(states.data.as_ref())
-            .first()
-            .and_then(|state| read_id(state.get("_id")))
-        else {
-            return Taken::refused("The project has no resolved alert state.");
-        };
-        self.call_remote(
-            destination,
-            "/alert-state-timeline",
-            &json!({ "data": { "alertId": alert_id, "alertStateId": state_id } }),
-        )
-        .await
-        .into()
     }
 }
 
@@ -1377,16 +932,20 @@ impl<'a> TellDestinations<'a> {
                 })
                 .await;
             keep(&mut self.state, &destination.id, outcome.open);
-            if outcome.took {
+            let Some(said) = outcome
+                .said
+                .or_else(|| (!outcome.took).then(|| NO_REASON.to_string()))
+            else {
                 took = true;
-            } else {
-                tracing::warn!(
-                    "The alert destination {} did not take a message about {}: {}",
-                    destination.name,
-                    subject.name(),
-                    outcome.said.as_deref().unwrap_or(NO_REASON)
-                );
-            }
+                continue;
+            };
+            // An alert without its on-call policy may page nobody, so it does not count as told.
+            tracing::warn!(
+                "The alert destination {} did not take {}a message about {}: {said}",
+                destination.name,
+                if outcome.took { "all of " } else { "" },
+                subject.name()
+            );
         }
         took
     }

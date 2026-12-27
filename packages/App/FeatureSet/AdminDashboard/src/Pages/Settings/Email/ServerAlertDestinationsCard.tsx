@@ -187,7 +187,7 @@ export const SERVER_ALERT_DESTINATIONS_COPY: {
   ),
   apiKeyTitle: translationKey("Project API Key"),
   apiKeyDescription: translationKey(
-    "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys.",
+    "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys, with the permissions Project Member and Create Label.",
   ),
   projectTitle: translationKey("Project"),
   projectDescription: translationKey(
@@ -466,17 +466,26 @@ const ServerAlertDestinationsCard: FunctionComponent = (): ReactElement => {
       return <></>;
     }
 
+    if (!result.took) {
+      return (
+        <p
+          className="mt-1 text-sm text-red-600"
+          data-testid={SERVER_ALERT_DESTINATION_TEST_RESULT_TEST_ID}
+          data-took="false"
+        >
+          {say(C.testNotTaken, { reason: say(result.said || C.testNoReason) })}
+        </p>
+      );
+    }
+
     return (
       <p
-        className={`mt-1 text-sm ${result.took ? "text-gray-600" : "text-red-600"}`}
+        className={`mt-1 text-sm ${result.said ? "text-amber-700" : "text-gray-600"}`}
         data-testid={SERVER_ALERT_DESTINATION_TEST_RESULT_TEST_ID}
-        data-took={result.took ? "true" : "false"}
+        data-took="true"
       >
-        {result.took
-          ? say(C.testTook, { name: row.name })
-          : say(C.testNotTaken, {
-              reason: say(result.said || C.testNoReason),
-            })}
+        {say(C.testTook, { name: row.name })}
+        {result.said ? ` ${say(result.said)}` : ""}
       </p>
     );
   };

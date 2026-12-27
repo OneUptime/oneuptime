@@ -59,6 +59,8 @@ use std::time::Duration as StdDuration;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod projects;
+
 const SECRET: &str = "a webhook's shared secret";
 
 // ============================================================================
@@ -456,6 +458,7 @@ async fn another_oneuptime_is_asked_through_its_api_with_the_project_s_key() -> 
             "/api/alert-severity/get-list" => json!({"data": [{"_id": "severity-1", "order": 1}]}),
             "/api/label/get-list" => json!({"data": []}),
             "/api/label" => json!({"_id": "label-1"}),
+            "/api/on-call-duty-policy/get-list" => json!({"data": [{"_id": "policy-1"}]}),
             "/api/alert" => json!({"_id": {"_type": "ObjectID", "value": "alert-1"}}),
             "/api/alert-state/get-list" => json!({"data": [{"_id": "resolved-1"}]}),
             _ => json!({"_id": "timeline-1"}),
@@ -478,6 +481,7 @@ async fn another_oneuptime_is_asked_through_its_api_with_the_project_s_key() -> 
             "/api/alert-severity/get-list",
             "/api/label/get-list",
             "/api/label",
+            "/api/on-call-duty-policy/get-list",
             "/api/alert",
             "/api/alert-state/get-list",
             "/api/alert-state-timeline",
@@ -486,8 +490,16 @@ async fn another_oneuptime_is_asked_through_its_api_with_the_project_s_key() -> 
     assert!(received
         .iter()
         .all(|one| one.header("apikey") == "project-api-key"));
+    // Only what is not archived is picked.
+    for (asked, named) in [
+        (0, json!({"isArchived": false})),
+        (1, json!({"name": "oneuptime-server", "isArchived": false})),
+        (3, json!({"_id": "policy-1", "isArchived": false})),
+    ] {
+        assert_eq!(received[asked].body["query"], named);
+    }
     assert_eq!(received[2].body["data"]["name"], "oneuptime-server");
-    let alert = &received[3].body["data"];
+    let alert = &received[4].body["data"];
     assert_eq!(
         alert["title"],
         "Test of an alert destination on status.example.com (status.example.com)"
@@ -496,7 +508,7 @@ async fn another_oneuptime_is_asked_through_its_api_with_the_project_s_key() -> 
     assert_eq!(alert["labels"], json!([{"_id": "label-1"}]));
     assert_eq!(alert["onCallDutyPolicies"], json!([{"_id": "policy-1"}]));
     assert_eq!(
-        received[5].body,
+        received[6].body,
         json!({"data": {"alertId": "alert-1", "alertStateId": "resolved-1"}})
     );
 
