@@ -391,7 +391,7 @@ impl MonitorHooks {
         // 1. Attach the default auto-enabled probes where a server that wrote a monitor's probes
         // after the monitor stopped before it had.
         if let Some(monitor_type) = extract_str(created.get("monitorType")) {
-            if is_probable_monitor(&monitor_type)
+            if is_probed_monitor_type(&monitor_type)
                 && misses_its_probes(ctx, on_create, created, &monitor_id).await
             {
                 if let Some(monitor_probe_table) = find_table("MonitorProbe") {

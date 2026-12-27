@@ -305,26 +305,6 @@ pub const MONITOR_STATUS_LOCK_TTL: Duration = Duration::from_millis(5_000);
 /// (redis-semaphore's `acquireTimeout`).
 pub const MONITOR_STATUS_LOCK_WAIT: Duration = Duration::from_millis(10_000);
 
-/// The monitor types a probe checks, as the Monitor table stores them
-/// (Node's `getProbedMonitorTypes`, `MonitorTypeHelper.isProbableMonitor`).
-pub const PROBED_MONITOR_TYPES: &[&str] = &[
-    "Website",
-    "API",
-    "Ping",
-    "IP",
-    "Port",
-    "SSL Certificate",
-    "SQL Query",
-    "Database",
-    "Synthetic Monitor",
-    "Custom JavaScript Code",
-    "DNS",
-    "DNSSEC",
-    "NTP",
-    "Domain",
-    "External Status Page",
-];
-
 /// How many monitors one statement adds a global probe to, at most
 /// (Node's `ADD_BATCH_SIZE`).
 pub const ADD_PROBE_BATCH_SIZE: u32 = 500;

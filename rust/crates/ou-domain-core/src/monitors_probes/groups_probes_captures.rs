@@ -5,6 +5,7 @@ use crate::network_parity::iso_from_ms;
 use crate::state::PacketCaptureRecord;
 use ou_base_api::wire_response::encode_row_for_wire;
 use ou_db_pg::FindBy;
+use ou_model_hooks::monitor_probe::PROBED_MONITOR_TYPES;
 
 /// `Probe` (`Models/DatabaseModels/Probe.ts`).
 const PROBE: ModelPermissions = ModelPermissions::from_ir(ou_schema_ir::table_permissions::PROBE);
@@ -1029,7 +1030,7 @@ pub(super) async fn probe_add_to_existing_monitors_preview(
     require_global_probe(&state, &probe_id, ONLY_A_GLOBAL_PROBE_IS_ADDED_MESSAGE).await?;
     let monitor_count = state
         .store
-        .count_monitors_without_probe(&probe_id, PROBED_MONITOR_TYPES)
+        .count_monitors_without_probe(&probe_id, &PROBED_MONITOR_TYPES)
         .await?;
     Ok(Json(json!({ "monitorCount": monitor_count })))
 }
@@ -1058,7 +1059,7 @@ pub(super) async fn probe_add_to_existing_monitors(
             .store
             .add_probe_to_monitors(
                 &probe_id,
-                PROBED_MONITOR_TYPES,
+                &PROBED_MONITOR_TYPES,
                 ADD_PROBE_BATCH_SIZE,
                 state.now_ms(),
                 props.user_id.as_deref(),

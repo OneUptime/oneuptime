@@ -9,6 +9,7 @@ use ou_ai::read_widgets::{Column, ReadCard, ReadWidget, Shown};
 use ou_ai::setup_actions::words::{term, text as said, Sentence};
 use ou_db_pg::PgRow;
 use ou_model_hooks::monitoring_interval::next_check_after;
+use ou_monitor_text::monitor_types::{is_probed_monitor_type, is_telemetry_monitor_type};
 use serde_json::{json, Map, Value};
 
 use super::args::Args;
@@ -92,46 +93,6 @@ fn waiting(why: &str) -> Option<(Sentence, &'static str)> {
     Some((Sentence::plain(said), color))
 }
 
-/// The types whose first result is due by a time: what probes check, and what a worker evaluates
-/// over telemetry or infrastructure (`MonitorTypeFamily`). A heartbeat, an agent, a network device
-/// and a probe's own status wait for as long as it takes.
-const CHECKED_ON_A_SCHEDULE: [&str; 34] = [
-    "API",
-    "Website",
-    "IP",
-    "Ping",
-    "Port",
-    "SSL Certificate",
-    "Synthetic Monitor",
-    "Custom JavaScript Code",
-    "DNS",
-    "DNSSEC",
-    "NTP",
-    "Domain",
-    "SQL Query",
-    "Database",
-    "External Status Page",
-    "Logs",
-    "Metrics",
-    "Traces",
-    "Exceptions",
-    "Profiles",
-    "Security Events",
-    "AI / LLM",
-    "Kubernetes",
-    "Docker",
-    "Host",
-    "Podman",
-    "Docker Swarm",
-    "Proxmox",
-    "OpenStack",
-    "VMware",
-    "XCP-ng",
-    "Ceph",
-    "Storage Array",
-    "IoT Device",
-];
-
 /// What a monitor's row is read with to know what its status is worth (`MONITOR_ROW_STATUS_SELECT`).
 fn select() -> Value {
     json!({
@@ -159,6 +120,13 @@ pub(super) fn is_off(monitor: &PgRow) -> bool {
     is_set(monitor, "disableActiveMonitoring")
 }
 
+/// Whether the first result of the type's monitors is due by a time (`MonitorTypeFamily`): those
+/// probes check, and those the server looks through telemetry for. A heartbeat, an agent, a network
+/// device and a probe's own status wait for as long as it takes.
+fn is_checked_on_a_schedule(monitor_type: &str) -> bool {
+    is_probed_monitor_type(monitor_type) || is_telemetry_monitor_type(monitor_type)
+}
+
 /// Whether a monitor's first result should have come by `now`
 /// (`MonitorFirstCheckOverdue.isFirstCheckOverdue`): it was due at the first run its schedule had
 /// after it was made, and has two more to come in, or five minutes.
@@ -166,9 +134,7 @@ fn is_first_check_overdue(monitor: &PgRow, now: DateTime<Utc>) -> bool {
     let Some(created_at) = plain(monitor, "createdAt").and_then(moment) else {
         return false;
     };
-    if !text(monitor, "monitorType")
-        .is_some_and(|kind| CHECKED_ON_A_SCHEDULE.contains(&kind.as_str()))
-    {
+    if !text(monitor, "monitorType").is_some_and(|kind| is_checked_on_a_schedule(&kind)) {
         return false;
     }
     let runs = text(monitor, "monitoringInterval").and_then(|interval| {

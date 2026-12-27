@@ -27,6 +27,7 @@ use ou_db_pg::product_usage::read_product_usage;
 pub(super) use ou_db_pg::server_products::ProductKey;
 pub(super) use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::monitor_steps::metric_names::conditions_without_query;
+use ou_monitor_text::monitor_types::{is_probed_monitor_type, is_telemetry_monitor_type};
 use ou_notifications::sending_health::ServerSendingChannel;
 use ou_notifications::sending_settings::mark_of_settings;
 pub(super) use serde_json::Value;
@@ -53,48 +54,6 @@ const TELEMETRY_MILESTONES: [&str; 5] = [
     "first_metrics_received",
     "first_exceptions_received",
     "first_profiles_received",
-];
-
-/// The monitor types whose checks run on probes (`MonitorTypeHelper.isProbableMonitor`).
-const PROBE_MONITOR_TYPES: [&str; 15] = [
-    "API",
-    "Website",
-    "IP",
-    "Ping",
-    "Port",
-    "SSL Certificate",
-    "Synthetic Monitor",
-    "Custom JavaScript Code",
-    "DNS",
-    "DNSSEC",
-    "NTP",
-    "Domain",
-    "SQL Query",
-    "Database",
-    "External Status Page",
-];
-
-/// The monitor types that watch telemetry (`MonitorTypeHelper.isTelemetryMonitor`).
-const TELEMETRY_MONITOR_TYPES: [&str; 19] = [
-    "Logs",
-    "Traces",
-    "Exceptions",
-    "Profiles",
-    "Security Events",
-    "AI / LLM",
-    "Metrics",
-    "Kubernetes",
-    "Docker",
-    "Host",
-    "Podman",
-    "Docker Swarm",
-    "Proxmox",
-    "OpenStack",
-    "VMware",
-    "XCP-ng",
-    "Ceph",
-    "Storage Array",
-    "IoT Device",
 ];
 
 /// The cache key a failed certificate order is kept under (`CertificateOrderFailures`).
@@ -254,7 +213,7 @@ async fn read_monitors(pool: &PgPool, project: Uuid) -> Result<Vec<MonitorRow>, 
                     name: text(row, "name").unwrap_or_default(),
                     is_checked_by_probes: monitor_type
                         .as_deref()
-                        .is_some_and(|kind| PROBE_MONITOR_TYPES.contains(&kind)),
+                        .is_some_and(is_probed_monitor_type),
                     is_turned_off,
                     updated_at: moment(row, "updatedAt"),
                     has_no_probe_on: flag(row, "isNoProbeEnabledOnThisMonitor").unwrap_or(false),
@@ -265,7 +224,7 @@ async fn read_monitors(pool: &PgPool, project: Uuid) -> Result<Vec<MonitorRow>, 
                     .unwrap_or(false),
                     is_telemetry_monitor: monitor_type
                         .as_deref()
-                        .is_some_and(|kind| TELEMETRY_MONITOR_TYPES.contains(&kind)),
+                        .is_some_and(is_telemetry_monitor_type),
                     condition_without_query: steps
                         .as_ref()
                         .and_then(|steps| condition_without_query(monitor_type.as_deref(), steps)),

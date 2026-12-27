@@ -10,7 +10,7 @@
 //! switched or taken off ([`tell_owners`]), and of those that OneUptime gave to a probe, or whose
 //! global probe registered again ([`tell_owners_of_given_monitors`]).
 
-use crate::monitor_probe::{PROBEABLE_MONITOR_TYPES, PROBE_DISCONNECTED};
+use crate::monitor_probe::{PROBED_MONITOR_TYPES, PROBE_DISCONNECTED};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
@@ -324,7 +324,7 @@ async fn write_flags(
                      END"#,
     )
     .bind(monitor_ids)
-    .bind(PROBEABLE_MONITOR_TYPES)
+    .bind(PROBED_MONITOR_TYPES)
     .bind(is_billing_enabled)
     .bind(PROBE_DISCONNECTED)
     .fetch_all(conn)

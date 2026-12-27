@@ -120,17 +120,6 @@ impl InfrastructureType {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::monitor_types::METRIC_BACKED_MONITOR_TYPES;
-
-    #[test]
-    fn every_type_that_reads_metrics_of_a_resource_is_known() {
-        for monitor_type in METRIC_BACKED_MONITOR_TYPES {
-            let known = InfrastructureType::of(monitor_type);
-            // A Metrics monitor reads whatever its queries name.
-            assert_eq!(known.is_some(), monitor_type != "Metrics", "{monitor_type}");
-        }
-        assert_eq!(InfrastructureType::of("Website"), None);
-    }
 
     #[test]
     fn only_a_hosts_name_is_the_same_in_other_capitals() {

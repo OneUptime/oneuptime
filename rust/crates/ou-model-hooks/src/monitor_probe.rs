@@ -34,28 +34,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
+pub use ou_monitor_text::monitor_types::{is_probed_monitor_type, PROBED_MONITOR_TYPES};
+
 /// Key prefix and TTL for probe pending-work hints (`ProbePendingWorkHints.ts`).
 pub use crate::probe_pending_work::{PROBE_PENDING_WORK_KEY_PREFIX, PROBE_PENDING_WORK_TTL};
-
-/// Probeable monitor types matching `MonitorTypeHelper.isProbableMonitor` in
-/// `packages/Common/Types/Monitor/MonitorType.ts`.
-pub const PROBEABLE_MONITOR_TYPES: &[&str] = &[
-    "API",
-    "Website",
-    "IP",
-    "Ping",
-    "Port",
-    "SSL Certificate",
-    "Synthetic Monitor",
-    "Custom JavaScript Code",
-    "DNS",
-    "DNSSEC",
-    "NTP",
-    "Domain",
-    "SQL Query",
-    "Database",
-    "External Status Page",
-];
 
 /// What marks the rows a new monitor is created with, in the `miscDataProps` of OneUptime's own
 /// create of them. They are written one by one, and what the first of them says of the monitor is
@@ -69,11 +51,6 @@ const PROBE_ALREADY_ADDED: &str = "Probe is already added to this monitor.";
 fn monitor_of(row: &PgRow) -> Option<Uuid> {
     let id = row.get("monitorId").and_then(relation_id::read)?;
     Uuid::parse_str(id.trim()).ok()
-}
-
-/// Returns `true` if `monitor_type` is probeable (`MonitorTypeHelper.isProbableMonitor`).
-pub fn is_probable_monitor(monitor_type: &str) -> bool {
-    PROBEABLE_MONITOR_TYPES.contains(&monitor_type)
 }
 
 /// A probe that a new monitor is given, and whether it checks the monitor.
@@ -208,7 +185,7 @@ async fn write_changed_probe_flags(
            GROUP BY m."_id""#,
     )
     .bind(monitor_ids)
-    .bind(PROBEABLE_MONITOR_TYPES)
+    .bind(PROBED_MONITOR_TYPES)
     .bind(PROBE_DISCONNECTED)
     .fetch_all(pool)
     .await
@@ -344,7 +321,7 @@ impl ModelHooks for MonitorProbeHooks {
                 .get("monitorType")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if !is_probable_monitor(monitor_type) {
+            if !is_probed_monitor_type(monitor_type) {
                 return Err(DbError::BadData(
                     "This monitor cannot be monitored by a probe.".to_string(),
                 ));
