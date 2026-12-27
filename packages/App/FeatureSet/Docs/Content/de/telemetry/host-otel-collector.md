@@ -517,21 +517,34 @@ receivers:
 
   windowseventlog/security:
     # Not the whole Security log: only the events Security Events reads.
-    # To read every event, put "channel: Security" in place of the query:
-    # the receiver takes one or the other, never both.
+    # To read every event, put "channel: Security" in place of the query
+    # and the operators: the receiver takes a channel or a query, never both.
     query: |
       <QueryList>
         <Query Id="0" Path="Security">
           <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='8' or Data[@Name='LogonType']='9' or Data[@Name='LogonType']='10']]</Select>
           <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12' or Data[@Name='LogonType']='13']]</Select>
-          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701)]]</Select>
-          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4702 or EventID=4719 or EventID=4720 or EventID=4722 or EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726)]]</Select>
-          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767)]]</Select>
-          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4771 or EventID=4781)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4647 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4701 or EventID=4702 or EventID=4706 or EventID=4707 or EventID=4716 or EventID=4719 or EventID=4720 or EventID=4722)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726 or EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4739 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767 or EventID=4771 or EventID=4781)]]</Select>
           <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=1102)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4662] and EventData[Data[@Name='AccessMask']='0x100' and Data[@Name='ObjectType']='%{19195a5b-6da0-11d0-afd3-00c04fd930c9}']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4769] and EventData[Data[@Name='TicketEncryptionType']='0x17']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=5136 or EventID=5137 or EventID=5141)] and EventData[Data[@Name='ObjectClass']='groupPolicyContainer' or Data[@Name='AttributeLDAPDisplayName']='gPLink']]</Select>
         </Query>
       </QueryList>
     start_at: end
+    # Copies of the domain by domain controllers and by Microsoft Entra
+    # Connect, and tickets for computers, stay on the host.
+    operators:
+      - type: filter
+        expr: >-
+          body.event_id.id == 4662
+          and (not ((body.event_data?.Properties ?? "") contains "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")
+          or (body.event_data?.SubjectUserName ?? "") matches "^MSOL_|[$]$")
+          or body.event_id.id == 4769
+          and (body.event_data?.ServiceName ?? "") matches "^krbtgt|[$]$"
 
   # Powers the Services tab (otelcol-contrib v0.155.0+).
   windows_service:
@@ -905,7 +918,7 @@ Viele Mac-Flotten kommen mit Host-Metriken und ein paar Logdateien gut aus, ohne
 
 ### Windows-Ereignisprotokolle
 
-Die Windows-Konfiguration oben abonniert die Kanäle `System` und `Application`. Aus dem Kanal `Security` liest sie mit einer `query` nur die Ereignisse, die OneUptimes [Sicherheitsereignisse](/docs/telemetry/security-events) lesen: Anmeldungen, gestartete Prozesse, Änderungen an Konten, Gruppen, Diensten, geplanten Aufgaben und der Überwachungsrichtlinie sowie das Löschen des Protokolls. Damit bleiben Netzwerk- und Dienstanmeldungen, Abmeldungen und Kerberos-Tickets draußen, der Großteil des Protokolls eines Domänencontrollers oder Dateiservers. Um den ganzen Kanal zu lesen, setzen Sie `channel: Security` an die Stelle der `query`: Der Receiver nimmt das eine oder das andere, nicht beides.
+Die Windows-Konfiguration oben abonniert die Kanäle `System` und `Application`. Aus dem Kanal `Security` liest sie mit einer `query` nur die Ereignisse, die OneUptimes [Sicherheitsereignisse](/docs/telemetry/security-events) lesen: An- und Abmeldungen, gestartete Prozesse, Änderungen an Konten, Gruppen, Diensten, geplanten Aufgaben und der Überwachungsrichtlinie sowie das Löschen des Protokolls. Von einem Domänencontroller kommen Änderungen an Gruppenrichtlinien, Vertrauensstellungen und der Kennwortrichtlinie hinzu, Kopien der Kennworthashes der Domäne sowie Kerberos-Tickets in RC4, die sich knacken lassen. Damit bleiben Netzwerk- und Dienstanmeldungen und alle übrigen Kerberos-Tickets draußen, der Großteil des Protokolls eines Domänencontrollers oder Dateiservers. Um den ganzen Kanal zu lesen, setzen Sie `channel: Security` an die Stelle der `query` und der `operators`: Der Receiver nimmt einen Kanal oder eine Abfrage, nicht beides.
 
 ```yaml
 windowseventlog/security:

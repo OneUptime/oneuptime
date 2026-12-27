@@ -1,34 +1,4 @@
 {
-  "setupTestRuleId": "acf2a37e-301a-46de-87c7-d4343f3a8445",
-  "recommendedRuleIds": [
-    "acf2a37e-301a-46de-87c7-d4343f3a8445",
-    "c6b500e1-8b3c-4be3-b303-ef90a0355345",
-    "e16d3ff9-32d3-4180-b4fc-c3c2fd4ca835",
-    "1e112332-583d-4fd9-b688-9b5d715d5896",
-    "aee4cdc7-f786-4023-a636-135397c6ff49",
-    "deeb8c3e-02d1-465e-bc88-83b49be848b5",
-    "738efe94-2259-4435-b346-f52c488409a0",
-    "bbfee430-70b5-4d88-83aa-ef34aca8a8aa",
-    "e431079d-c7d4-4ae3-9bfc-b6407f2697b8",
-    "0a8c9dcc-c2b4-46a0-8b41-8ac0c8b532a1",
-    "3d89d3d5-2b7e-4650-bee7-dac72b6704c3",
-    "388b42f9-2239-40bb-bf1a-2a476ad099c0",
-    "066bf906-3932-4e5d-9920-131825734ea0",
-    "2917bec0-2331-4e59-bdd4-a81211529156",
-    "cfdf6ad4-7138-4201-8a1c-6bf962335cee",
-    "68d61e5d-79d2-4f41-8c1b-c017f6d0bd52",
-    "866b7566-304e-442b-b1ad-ca08264af493",
-    "37aac329-ce8b-4ced-9255-4ae49d564451",
-    "fe1afb71-1434-444c-8091-baa8f5b83d1f",
-    "1ce3af71-a3d5-409a-b477-34e4a734aa83",
-    "44e60520-facd-443a-bf1f-8c741819be91",
-    "f18675fc-8708-44ff-9393-13e9c15250c0",
-    "a3d31a45-a620-48d2-895e-84b44f834b65",
-    "48612a6d-c4b3-4ffb-a5da-0bc4e1e8a45b",
-    "51a51214-ca6e-43bc-b9ba-abf06cf4a135",
-    "d281b129-d12e-44e7-9b5b-957029e9a5a8",
-    "2d9c0872-c111-4db5-8651-33621280dcff"
-  ],
   "rules": [
     {
       "id": "acf2a37e-301a-46de-87c7-d4343f3a8445",
@@ -839,6 +809,174 @@
           "id": "rdp-behind-vpn",
           "phase": "Fix",
           "text": "Put Remote Desktop behind a VPN or a gateway that requires MFA."
+        }
+      ]
+    },
+    {
+      "id": "97facb6a-5281-478e-bbfc-2888c3c3a80d",
+      "title": "Password hashes of a Windows domain requested",
+      "description": "Somebody asked a domain controller for a copy of the directory with the password hashes of every account, as domain controllers do among themselves (DCSync).",
+      "sigmaRuleYaml": "title: Password hashes of a Windows domain requested\nid: 97facb6a-5281-478e-bbfc-2888c3c3a80d\ndescription: An account that is no domain controller asked for a copy of the directory with its password hashes.\nlevel: critical\ntags:\n  - attack.credential_access\n  - attack.t1003.006\ndetection:\n  selection:\n    EventID: 4662\n    Properties|contains: 1131f6ad-9c07-11d1-f79f-00c04fc2dcd2\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 1,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-directory-copy",
+          "phase": "Confirm",
+          "text": "Check whether the account copies the directory for something you run, such as a sync to the cloud, a migration or a backup."
+        },
+        {
+          "id": "take-copy-right",
+          "phase": "Contain",
+          "text": "Take the right to replicate the directory with its secrets (Replicating Directory Changes All) from the account, and from every other that does not need it."
+        },
+        {
+          "id": "reset-domain-passwords",
+          "phase": "Fix",
+          "text": "Unless every request was refused, take every password of the domain for known: reset the one of krbtgt twice, letting it replicate in between, then those of admins and services, then everyone else's."
+        }
+      ]
+    },
+    {
+      "id": "2a65699c-0048-4ce0-b4ee-17d031da125b",
+      "title": "Crackable Kerberos tickets requested for many services",
+      "description": "One account asked for the tickets of five or more different service accounts within ten minutes, in RC4: the password of each can be cracked from its ticket (Kerberoasting).",
+      "sigmaRuleYaml": "title: Crackable Kerberos tickets requested for many services\nid: 2a65699c-0048-4ce0-b4ee-17d031da125b\ndescription: One account asked for tickets in RC4 for many different service accounts in a short time.\nlevel: high\ntags:\n  - attack.credential_access\n  - attack.t1558.003\ndetection:\n  selection:\n    EventID: 4769\n    TicketEncryptionType: '0x17'\n  condition: selection\n",
+      "evaluationIntervalInMinutes": 10,
+      "groupByField": "principalUser",
+      "distinctCountField": "targetUser",
+      "matchCountThreshold": 5,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-ticket-requests",
+          "phase": "Confirm",
+          "text": "Check whether the account uses each of these services, or whether one program asked for all their tickets."
+        },
+        {
+          "id": "change-service-passwords",
+          "phase": "Contain",
+          "text": "Change the password of every service account whose ticket was requested, to a long random one."
+        },
+        {
+          "id": "managed-service-accounts",
+          "phase": "Fix",
+          "text": "Run services with group managed service accounts, whose passwords Windows makes up, and turn off RC4 for Kerberos."
+        }
+      ]
+    },
+    {
+      "id": "93c72130-6790-4ebe-a5f3-09529006ad3b",
+      "title": "Group policy of a Windows domain changed",
+      "description": "Somebody created, changed, deleted or linked a group policy, which decides what runs and what is allowed on every machine it reaches.",
+      "sigmaRuleYaml": "title: Group policy of a Windows domain changed\nid: 93c72130-6790-4ebe-a5f3-09529006ad3b\ndescription: A group policy, or what one is linked to, was changed by an account that is no computer.\nlevel: medium\ntags:\n  - attack.privilege_escalation\n  - attack.defense_impairment\n  - attack.t1484.001\ndetection:\n  selection_event:\n    EventID:\n      - 5136\n      - 5137\n      - 5141\n  selection_policy:\n    ObjectClass: groupPolicyContainer\n  selection_link:\n    AttributeLDAPDisplayName: gPLink\n  filter_computer:\n    SubjectUserName|endswith: '$'\n  condition: selection_event and (selection_policy or selection_link) and not filter_computer\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-group-policy",
+          "phase": "Confirm",
+          "text": "Ask who changed the policy and why, and compare its settings with its last backup."
+        },
+        {
+          "id": "undo-group-policy",
+          "phase": "Contain",
+          "text": "Undo the change or unlink the policy before more machines apply it."
+        },
+        {
+          "id": "limit-group-policy",
+          "phase": "Fix",
+          "text": "Let few accounts edit and link group policies, and back the policies up."
+        }
+      ]
+    },
+    {
+      "id": "6fe2a30c-3dad-4eac-bb37-528209241f0a",
+      "title": "Windows account policy changed",
+      "description": "Somebody changed the rules for the accounts of a Windows domain or of one machine, such as how strong passwords have to be or when an account is locked.",
+      "sigmaRuleYaml": "title: Windows account policy changed\nid: 6fe2a30c-3dad-4eac-bb37-528209241f0a\ndescription: The account policy of a domain or a machine was changed by an account that is no computer.\nlevel: medium\ntags:\n  - attack.privilege_escalation\n  - attack.defense_impairment\n  - attack.t1484\ndetection:\n  selection:\n    EventID: 4739\n  filter_computer:\n    SubjectUserName|endswith: '$'\n  condition: selection and not filter_computer\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-account-policy",
+          "phase": "Confirm",
+          "text": "Check which setting was changed, and whether it was planned: net accounts /domain shows the ones in force."
+        },
+        {
+          "id": "restore-account-policy",
+          "phase": "Contain",
+          "text": "Put the settings back as they were."
+        },
+        {
+          "id": "review-admin-groups",
+          "phase": "Fix",
+          "text": "Manage the administrators groups from one place, and review who is in them every month."
+        }
+      ]
+    },
+    {
+      "id": "cd91b4ae-65af-4937-a775-77990a108c4b",
+      "title": "Trust of a Windows domain changed",
+      "description": "Somebody added, removed or changed a trust, which lets the accounts of another domain in.",
+      "sigmaRuleYaml": "title: Trust of a Windows domain changed\nid: cd91b4ae-65af-4937-a775-77990a108c4b\ndescription: A trust to another domain was added, removed or changed by a person.\nlevel: high\ntags:\n  - attack.privilege_escalation\n  - attack.defense_impairment\n  - attack.t1484.002\ndetection:\n  selection:\n    EventID:\n      - 4706\n      - 4707\n      - 4716\n  filter_system:\n    SubjectUserName|endswith: '$'\n  filter_password_renewed:\n    SubjectUserName: ANONYMOUS LOGON\n  condition: selection and not filter_system and not filter_password_renewed\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalUser",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-trust",
+          "phase": "Confirm",
+          "text": "Ask whoever runs the two domains whether the trust was planned, and check whose accounts it lets in."
+        },
+        {
+          "id": "remove-trust",
+          "phase": "Contain",
+          "text": "Remove a trust that nobody planned."
+        },
+        {
+          "id": "review-trusts",
+          "phase": "Fix",
+          "text": "Review every trust of the domain, and keep SID filtering on for those with domains you do not run."
+        }
+      ]
+    },
+    {
+      "id": "c22ed24c-6b07-42c4-b6d4-99a497c3d963",
+      "title": "Windows auditing turned off",
+      "description": "Somebody turned off some of what a Windows machine records in its Security log: what they do next may leave no trace there.",
+      "sigmaRuleYaml": "title: Windows auditing turned off\nid: c22ed24c-6b07-42c4-b6d4-99a497c3d963\ndescription: An account that is no computer turned off the auditing of successes or failures.\nlevel: high\ntags:\n  - attack.defense_impairment\n  - attack.t1685\ndetection:\n  selection:\n    EventID: 4719\n    AuditPolicyChanges|contains:\n      - '%%8448'\n      - '%%8450'\n  filter_computer:\n    SubjectUserName|endswith: '$'\n  condition: selection and not filter_computer\n",
+      "evaluationIntervalInMinutes": 5,
+      "groupByField": "principalHost",
+      "distinctCountField": null,
+      "matchCountThreshold": 1,
+      "recommended": false,
+      "responseSteps": [
+        {
+          "id": "check-auditing",
+          "phase": "Confirm",
+          "text": "Check what is no longer recorded, and what the same account did before and after."
+        },
+        {
+          "id": "restore-auditing",
+          "phase": "Contain",
+          "text": "Turn the auditing back on, so that the log shows what happens next."
+        },
+        {
+          "id": "auditing-by-policy",
+          "phase": "Fix",
+          "text": "Set what is audited with a group policy, which puts it back when somebody changes it on one machine."
         }
       ]
     },

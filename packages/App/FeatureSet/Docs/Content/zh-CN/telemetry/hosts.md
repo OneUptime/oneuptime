@@ -149,7 +149,7 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 
 主机运行列表中第一个适用于它的配置：在 **收集器配置** 中拖动行即可更改顺序。把范围最窄的配置放在前面，例如面向 `env:production` Web 服务器的配置，把范围宽的配置放在后面，例如面向所有 Linux 主机的配置。每一行都会显示有多少台主机运行该配置，以及它在其中多少台主机上失败。列表下方的 **OneUptime 默认配置** 卡片显示没有适用配置时主机运行的内容，以及有多少台主机在运行它。要为某个系统更改它，请在其默认配置上选择 **查看配置**，然后选择 **以此为基础创建配置**。
 
-OneUptime 的 Windows 默认配置只从 Security 事件日志读取[安全事件](/docs/telemetry/security-events)读取的事件：登录、启动的进程、对账户、组、服务、计划任务和审核策略的更改，以及日志被清除。网络登录和服务登录、注销以及 Kerberos 票据占域控制器或文件服务器日志的大部分，它们留在主机上。要发送整个日志，请从 Windows 默认配置创建一个配置，并在其 `windows_event_log/security` 接收器中用 `channel: Security` 代替 `query`：接收器只接受其中之一，不能两者都设。
+OneUptime 的 Windows 默认配置只从 Security 事件日志读取[安全事件](/docs/telemetry/security-events)读取的事件：登录和注销、启动的进程、对账户、组、服务、计划任务和审核策略的更改，以及日志被清除。对于域控制器，它还读取对组策略、信任关系和密码策略的更改、域密码哈希的复制，以及可被破解的 RC4 Kerberos 票据。网络登录、服务登录以及其他所有 Kerberos 票据占域控制器或文件服务器日志的大部分，它们留在主机上。要发送整个日志，请从 Windows 默认配置创建一个配置，并在其 `windows_event_log/security` 接收器中用 `channel: Security` 代替 `query` 和 `operators`：接收器只接受通道或查询之一，不能两者都设。
 
 对于域控制器，OneUptime 的 Windows 默认配置还会发送 Directory Service、DFS Replication 和 DNS Server 事件日志中的错误和警告，每条的日志和事件 ID 位于属性 `winlog.channel` 和 `winlog.event_id` 中；还会发送目录的五个数值：LDAP 会话数、每秒绑定数和搜索数、最近一次成功绑定所用的时间，以及等待中的复制操作数。其他 Windows 主机会发送这三个日志中自己有的日志，例如 DNS 服务器的日志。一个都没有的主机不会多发送任何内容，其收集器的日志会在启动时指出缺少哪些。自己创建的收集器配置保持不变：要把它们加进去，请从 Windows 默认配置的 **查看配置** 中复制这四个接收器，并在配置的管道中写上它们的名称。
 

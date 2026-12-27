@@ -39,3 +39,5 @@ mod sudo;
 mod web_attack;
 #[path = "../log_parsers/windows.rs"]
 mod windows;
+#[path = "../log_parsers/windows_security_log.rs"]
+mod windows_security_log;

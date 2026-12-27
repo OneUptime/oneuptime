@@ -3,6 +3,7 @@
 //! stores it, made a security event by the worker's own jobs, and judged by the project's rules,
 //! those that run as events arrive and the scheduled ones (#17946).
 
+use crate::common::library_rules::add_library_rule;
 use crate::common::real_time::{
     add_rule, close_queue, open_queue, stored, waiting, EVERY_EVENT, NOT_TOLD,
 };
@@ -153,23 +154,7 @@ impl Server {
             .iter()
             .filter(|entry| entry.sigma_rule_yaml.contains("data-security.store-change"))
         {
-            sqlx::query(
-                r#"INSERT INTO "DetectionRule" ("_id", "version", "projectId", "name", "sigmaRuleYaml",
-                       "isEnabled", "isRealTime", "evaluationIntervalInMinutes", "groupByField",
-                       "matchCountThreshold", "shouldCreateAlert", "shouldCreateIncident",
-                       "shouldWriteDetectionFinding", "shouldCreateCase", "createdByActorType")
-                   VALUES (gen_random_uuid(), 1, $1, $2, $3, true, $4, $5, $6, $7, true, false, true,
-                           false, 'System')"#,
-            )
-            .bind(self.project)
-            .bind(&entry.title)
-            .bind(&entry.sigma_rule_yaml)
-            .bind(is_real_time)
-            .bind(entry.evaluation_interval_in_minutes)
-            .bind(&entry.group_by_field)
-            .bind(entry.match_count_threshold)
-            .execute(&self.pool)
-            .await?;
+            add_library_rule(&self.pool, self.project, entry, is_real_time).await?;
         }
         Ok(())
     }

@@ -13,7 +13,9 @@ the host sends.
   - With the logs of a domain controller, made here under their names: their
     errors and warnings arrive, each as its message, with its log and its event
     id as attributes, and nothing else of those logs does.
-  - Of the Security log only the events that the query asks for arrive.
+  - Of the Security log only the events that the query asks for arrive. The
+    filter behind the query, tried on events of a domain controller, drops the
+    ones it writes all day and none that somebody has to hear of.
 
 It makes event logs and a user and turns auditing on, so it needs an elevated
 PowerShell 7 on a machine that is thrown away afterwards.
@@ -53,25 +55,19 @@ if ($LASTEXITCODE -ne 0) { throw 'the collector could not be unpacked' }
 $env:ONEUPTIME_URL = 'https://oneuptime.invalid'
 $env:ONEUPTIME_INGESTION_KEY = 'none'
 
-function Start-Collector([string]$Name) {
+function Start-Collector([string]$Name, [string]$Config, [string[]]$Signals = @('metrics', 'logs')) {
     $files = @{}
-    foreach ($signal in 'metrics', 'logs') { $files[$signal] = (Join-Path $Work "$Name.$signal.json").Replace('\', '/') }
+    foreach ($signal in $Signals) { $files[$signal] = (Join-Path $Work "$Name.$signal.json").Replace('\', '/') }
     $second = Join-Path $Work "$Name.yaml"
     @"
 exporters:
-  file/metrics:
-    path: $($files.metrics)
-  file/logs:
-    path: $($files.logs)
+$(($Signals | ForEach-Object { "  file/${_}:`n    path: $($files[$_])" }) -join "`n")
 service:
   telemetry:
     metrics:
       level: none
   pipelines:
-    metrics:
-      exporters: [file/metrics]
-    logs:
-      exporters: [file/logs]
+$(($Signals | ForEach-Object { "    ${_}:`n      exporters: [file/$_]" }) -join "`n")
 "@ | Set-Content $second
     $log = Join-Path $Work "$Name.log"
     $process = Start-Process -PassThru -NoNewWindow -FilePath (Join-Path $Work 'otelcol-contrib.exe') `
@@ -132,7 +128,7 @@ $Receivers = @{ 'Directory Service' = 'directory_service'; 'DFS Replication' = '
 foreach ($log in $DirectoryLogs) {
     if (Get-WinEvent -ListLog $log -ErrorAction SilentlyContinue) { throw "this machine has the log $log already" }
 }
-$collector = Start-Collector 'plain'
+$collector = Start-Collector 'plain' $Config
 Stop-Collector $collector
 $names = Read-MetricNames $collector
 # Those that the first reading has: a share of the CPU lies between two readings.
@@ -152,7 +148,7 @@ Assert-That 'and none of it is an error' ($errors.Count -eq 0) $errors
 foreach ($log in $DirectoryLogs) { [Diagnostics.EventLog]::CreateEventSource("OneUptimeTest $log", $log) }
 # User Account Management: the names of the subcategories are in the machine's language.
 & auditpol.exe /set '/subcategory:{0CCE9235-69AE-11D9-BED3-505054503030}' /success:enable | Out-Null
-$collector = Start-Collector 'directory'
+$collector = Start-Collector 'directory' $Config
 $written = @(
     @('Directory Service', 1311, 'Error'), @('Directory Service', 2042, 'Error'), @('Directory Service', 1864, 'Warning'),
     @('Directory Service', 1394, 'Information'), @('DFS Replication', 4012, 'Error'), @('DFS Replication', 2213, 'Warning'),
@@ -179,9 +175,47 @@ $changed = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4738; S
 Assert-That 'and not that it was changed, which the query does not ask for' ($changed.Count -ge 1 -and $security -notcontains '4738') $security
 Assert-That 'the collector misses no log any more' ((Read-OwnLine $collector 'warn' 'windows_event_log/(directory|dfs|dns)').Count -eq 0)
 
+'==> with the events of a domain controller that the query lets through'
+# This machine is none, so they come from a file, the one that the tests of the
+# query, of the reader and of the rules read: an event that stays on the host
+# says there whether the query or the filter keeps it.
+$events = Get-Content -Raw (Join-Path $Repository 'rust\crates\ou-security\tests\fixtures\log_parsers\windows_security_log.json') |
+    ConvertFrom-Json | Where-Object { $_.stays -ne 'query' }
+$file = Join-Path $Work 'events.json'
+$events | ForEach-Object {
+    $data = [ordered]@{}
+    foreach ($field in $_.fields) { $data[$field[0]] = $field[1] }
+    @{ event_id = @{ id = $_.id }; message = $_.name; event_data = $data } | ConvertTo-Json -Compress -Depth 4
+} | Set-Content $file
+$default = (Get-Content -Raw $Config).Replace("`r`n", "`n")
+if ($default -notmatch '(?ms)^  windows_event_log/security:\n.*?^    operators:\n(.+?)\n\n') { throw "no operators of the Security log in $Config" }
+$reader = Join-Path $Work 'reader.yaml'
+@"
+receivers:
+  file_log/events:
+    include: ['$($file.Replace('\', '/'))']
+    start_at: beginning
+    operators:
+      - type: json_parser
+        parse_to: body
+        parse_ints: true
+$($Matches[1])
+service:
+  pipelines:
+    logs:
+      receivers: [file_log/events]
+"@ | Set-Content $reader
+$collector = Start-Collector 'filter' $reader 'logs'
+Stop-Collector $collector
+$kept = @(Read-Event $collector | ForEach-Object { $_.Message })
+$expected = @($events | Where-Object { -not $_.stays } | ForEach-Object { $_.name })
+$dropped = @($events | Where-Object { $_.stays } | ForEach-Object { $_.name })
+Assert-That 'every one that somebody has to hear of is kept' ($expected.Count -gt 0 -and -not ($expected | Where-Object { $kept -notcontains $_ })) $kept
+Assert-That 'and none of the others' ($dropped.Count -gt 0 -and -not ($dropped | Where-Object { $kept -contains $_ })) $kept
+
 if ($script:Failures -gt 0) {
-    "==> $($script:Failures) failed. The collector's own log:"
-    Get-Content (Join-Path $Work 'directory.log') -Tail 40
+    "==> $($script:Failures) failed. The collector's own logs:"
+    Get-ChildItem $Work -Filter '*.log' | ForEach-Object { "--- $($_.Name)"; Get-Content $_ -Tail 20 }
     exit 1
 }
 '==> all hold'

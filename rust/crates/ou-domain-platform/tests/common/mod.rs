@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod contents;
+pub mod library_rules;
 pub mod mailbox;
 pub mod real_time;
 pub mod statements;

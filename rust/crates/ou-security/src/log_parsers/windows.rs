@@ -1,13 +1,15 @@
 //! Windows event log parser (`WindowsEventLogParser.ts`):
 //! reads security-relevant Windows events across 6 providers:
-//! - `Microsoft-Windows-Security-Auditing` (4624 interactive/RDP/explicit, 4625, 4648, 4688,
-//!   4697-4702, 4719, 4720-4781, 4771),
+//! - `Microsoft-Windows-Security-Auditing` (4624 interactive/RDP/explicit, 4625, 4647, 4648, 4688,
+//!   4697-4702, 4719, 4720-4781, 4771, and a domain controller's own: see [`directory`]),
 //! - `Microsoft-Windows-Eventlog` (1102 Security cleared, 104 System cleared),
 //! - `Service Control Manager` (7045 service installed, 7040 service disabled),
 //! - `Microsoft-Windows-Sysmon` (1-4, 6-29),
 //! - `Microsoft-Windows-Windows Defender` (1006-1008, 1015, 1116-1119, 1121-1122, 5001, 5007,
 //!   5010, 5012),
 //! - `Microsoft-Windows-PowerShell` (4104 warning/level-3 suspicious script block).
+
+mod directory;
 
 use serde_json::{Map, Value};
 
@@ -34,6 +36,8 @@ pub mod windows_providers {
 }
 
 const AUTHENTICATION: i32 = 3002;
+const AUTHORIZE_SESSION: i32 = 3003;
+const ENTITY_MANAGEMENT: i32 = 3004;
 const ACCOUNT_CHANGE: i32 = 3001;
 const GROUP_MANAGEMENT: i32 = 3006;
 const PROCESS_ACTIVITY: i32 = 1007;
@@ -284,6 +288,29 @@ fn non_machine_subject(subject: &str) -> String {
     }
 }
 
+/// Who did it, at the end of a message.
+fn by_whom(principal: &str) -> String {
+    if principal.is_empty() {
+        String::new()
+    } else {
+        format!(" by {principal}")
+    }
+}
+
+/// What the keywords of an audited event say when Windows refused what it is about: in words, and
+/// as the number that Windows, or NXLog with and without a sign, writes them as.
+const AUDIT_FAILURE: [&str; 4] = [
+    "audit failure",
+    "0x8010000000000000",
+    "9218868437227405",
+    "9227875636482146",
+];
+
+fn was_refused(record: &WindowsEventRecord) -> bool {
+    let keywords = js_lower(&record.keywords);
+    AUDIT_FAILURE.iter().any(|words| keywords.contains(words))
+}
+
 // ---------------------------------------------------------------- Security
 
 fn sign_in_success(event: &WindowsEvent<'_>) -> Option<WindowsEventReading> {
@@ -360,6 +387,28 @@ fn sign_in_failure(event: &WindowsEvent<'_>) -> WindowsEventReading {
         process: proc_path(event.field("ProcessName")),
         ..WindowsEventReading::default()
     }
+}
+
+/// 4647: a person ended their session, at the machine or over Remote Desktop.
+fn signed_out(event: &WindowsEvent<'_>) -> Option<WindowsEventReading> {
+    let user = event.field("TargetUserName");
+    if is_service_account(&user) {
+        return None;
+    }
+    Some(WindowsEventReading {
+        class_uid: AUTHENTICATION,
+        activity_name: "Logoff".to_owned(),
+        status_name: "Success".to_owned(),
+        severity: OcsfSeverity::Informational,
+        message: format!(
+            "{} signed out of {}",
+            with_domain(&user, &event.field("TargetDomainName")),
+            event.host()
+        ),
+        principal_user: user,
+        target_host: event.computer.to_owned(),
+        ..WindowsEventReading::default()
+    })
 }
 
 fn explicit_credentials(event: &WindowsEvent<'_>) -> Option<WindowsEventReading> {
@@ -526,11 +575,7 @@ fn scheduled_task(event: &WindowsEvent<'_>, activity: &str, verb: &str) -> Windo
     } else {
         format!("\"{task}\" ")
     };
-    let by = if principal.is_empty() {
-        String::new()
-    } else {
-        format!(" by {principal}")
-    };
+    let by = by_whom(&principal);
     let is_create = activity == "Create";
     WindowsEventReading {
         class_uid: SCHEDULED_JOB_ACTIVITY,
@@ -559,20 +604,35 @@ fn scheduled_task(event: &WindowsEvent<'_>, activity: &str, verb: &str) -> Windo
     }
 }
 
+/// What Windows calls a change of what it audits, by its codes.
+const AUDIT_CHANGES: [(&str, &str); 4] = [
+    ("%%8448", "successes no longer audited"),
+    ("%%8449", "successes audited"),
+    ("%%8450", "failures no longer audited"),
+    ("%%8451", "failures audited"),
+];
+
 fn audit_policy_changed(event: &WindowsEvent<'_>) -> WindowsEventReading {
     let subject = event.field("SubjectUserName");
     let principal = non_machine_subject(&subject);
-    let by = if principal.is_empty() {
+    let by = by_whom(&principal);
+    let codes = event.field("AuditPolicyChanges");
+    let changes: Vec<&str> = AUDIT_CHANGES
+        .iter()
+        .filter(|(code, _)| codes.contains(code))
+        .map(|(_, words)| *words)
+        .collect();
+    let how = if changes.is_empty() {
         String::new()
     } else {
-        format!(" by {principal}")
+        format!(": {}", changes.join(", "))
     };
     WindowsEventReading {
         class_uid: EVENT_LOG_ACTIVITY,
         activity_name: "Update".to_owned(),
         status_name: "Success".to_owned(),
         severity: OcsfSeverity::Medium,
-        message: format!("Audit policy changed on {}{by}", event.host()),
+        message: format!("Audit policy changed on {}{by}{how}", event.host()),
         principal_user: principal,
         principal_host: event.computer.to_owned(),
         target_resource: event.first_field(&["SubcategoryGuid", "CategoryId"]),
@@ -599,11 +659,7 @@ fn account_changed(
             with_domain(&target, &event.field("TargetDomainName"))
         )
     };
-    let by = if principal.is_empty() {
-        String::new()
-    } else {
-        format!(" by {principal}")
-    };
+    let by = by_whom(&principal);
     let is_create = activity == "Create";
     WindowsEventReading {
         class_uid: ACCOUNT_CHANGE,
@@ -677,11 +733,7 @@ fn group_membership(event: &WindowsEvent<'_>, added: bool) -> WindowsEventReadin
     } else {
         group.as_str()
     };
-    let by = if principal.is_empty() {
-        String::new()
-    } else {
-        format!(" by {principal}")
-    };
+    let by = by_whom(&principal);
     WindowsEventReading {
         class_uid: GROUP_MANAGEMENT,
         activity_name: if added {
@@ -1407,7 +1459,9 @@ fn dispatch_windows_event(
         "microsoft-windows-security-auditing" => match event.record.event_id {
             4624 => sign_in_success(event),
             4625 => Some(sign_in_failure(event)),
+            4647 => signed_out(event),
             4648 => explicit_credentials(event),
+            4662 => directory::directory_copied(event),
             4688 => Some(process_created(event)),
             4697 => Some(service_installed(event)),
             4698 => Some(scheduled_task(event, "Create", "created")),
@@ -1415,6 +1469,9 @@ fn dispatch_windows_event(
             4700 => Some(scheduled_task(event, "Enable", "enabled")),
             4701 => Some(scheduled_task(event, "Disable", "disabled")),
             4702 => Some(scheduled_task(event, "Update", "updated")),
+            4706 => Some(directory::trust_changed(event, "Create", "added")),
+            4707 => Some(directory::trust_changed(event, "Delete", "removed")),
+            4716 => Some(directory::trust_changed(event, "Update", "changed")),
             4719 => Some(audit_policy_changed(event)),
             4720 => Some(account_changed(
                 event,
@@ -1454,6 +1511,7 @@ fn dispatch_windows_event(
             )),
             4728 | 4732 | 4756 => Some(group_membership(event, true)),
             4729 | 4733 | 4757 => Some(group_membership(event, false)),
+            4739 => Some(directory::account_policy_changed(event)),
             4740 => Some(account_locked_out(event)),
             4767 => Some(account_changed(
                 event,
@@ -1461,6 +1519,7 @@ fn dispatch_windows_event(
                 "unlocked",
                 OcsfSeverity::Informational,
             )),
+            4769 => directory::crackable_ticket(event),
             4771 => Some(kerberos_failure(event)),
             4781 => Some(account_changed(
                 event,
@@ -1468,6 +1527,9 @@ fn dispatch_windows_event(
                 "renamed",
                 OcsfSeverity::Low,
             )),
+            5136 => directory::group_policy_changed(event, "Update", "changed"),
+            5137 => directory::group_policy_changed(event, "Create", "created"),
+            5141 => directory::group_policy_changed(event, "Delete", "deleted"),
             _ => None,
         },
         "microsoft-windows-eventlog" => match event.record.event_id {
@@ -1529,10 +1591,11 @@ pub fn logon_type_markers(logon_type: &str) -> [String; 10] {
     ]
 }
 
-const SECURITY_NON_4624_IDS: &[&str] = &[
-    "4625", "4648", "4688", "4697", "4698", "4699", "4700", "4701", "4702", "4719", "4720", "4722",
-    "4723", "4724", "4725", "4726", "4728", "4729", "4732", "4733", "4740", "4756", "4757", "4767",
-    "4771", "4781",
+/// The events of the Security log that are read whatever they hold.
+const SECURITY_IDS: &[&str] = &[
+    "4625", "4647", "4648", "4688", "4697", "4698", "4699", "4700", "4701", "4702", "4706", "4707",
+    "4716", "4719", "4720", "4722", "4723", "4724", "4725", "4726", "4728", "4729", "4732", "4733",
+    "4739", "4740", "4756", "4757", "4767", "4771", "4781",
 ];
 const EVENT_LOG_IDS: &[&str] = &["104", "1102"];
 const SCM_IDS: &[&str] = &["7040", "7045"];
@@ -1553,16 +1616,39 @@ pub fn windows_prefilter_groups() -> Vec<SecurityLogPrefilterGroup> {
     vec![
         SecurityLogPrefilterGroup {
             requires: sec.clone(),
-            any_of: owned_words(SECURITY_NON_4624_IDS),
+            any_of: owned_words(SECURITY_IDS),
             ..SecurityLogPrefilterGroup::default()
         },
         SecurityLogPrefilterGroup {
-            requires: sec,
+            requires: sec.clone(),
             any_of: vec!["4624".to_owned()],
             none_of: NOISY_LOGON_TYPES
                 .iter()
                 .flat_map(|lt| logon_type_markers(lt))
                 .collect(),
+            ..SecurityLogPrefilterGroup::default()
+        },
+        // Among a domain controller's busiest events: of the uses of the directory the copies of
+        // its secrets, of the service tickets those in RC4, and neither of a computer, which ends
+        // in `$`.
+        SecurityLogPrefilterGroup {
+            requires: sec.clone(),
+            requires_any_of: owned_words(&["4662", "4769"]),
+            any_of: vec![
+                directory::COPY_SECRETS_RIGHT.to_owned(),
+                format!("\"{}\"", directory::RC4_TICKET),
+                format!(">{}<", directory::RC4_TICKET),
+            ],
+            none_of: owned_words(&["$\"", "$<"]),
+            ..SecurityLogPrefilterGroup::default()
+        },
+        SecurityLogPrefilterGroup {
+            requires: sec,
+            requires_any_of: owned_words(&["5136", "5137", "5141"]),
+            any_of: vec![
+                js_lower(directory::GROUP_POLICY_CLASS),
+                js_lower(directory::GROUP_POLICY_LINKS),
+            ],
             ..SecurityLogPrefilterGroup::default()
         },
         SecurityLogPrefilterGroup {
@@ -1608,9 +1694,13 @@ pub fn parse(line: &SecurityLogLine) -> Vec<NormalizedEvent> {
         record: &record,
         computer: &computer,
     };
-    let Some(reading) = dispatch_windows_event(&provider_key, &event) else {
+    let Some(mut reading) = dispatch_windows_event(&provider_key, &event) else {
         return Vec::new();
     };
+    if reading.status_name == "Success" && was_refused(&record) {
+        reading.status_name = "Failure".to_owned();
+        reading.message = format!("Refused: {}", reading.message);
+    }
 
     let mut attributes = Map::new();
     attributes.insert(

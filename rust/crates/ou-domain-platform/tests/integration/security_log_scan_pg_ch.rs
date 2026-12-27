@@ -118,7 +118,7 @@ pub(crate) fn log_row(
     })
 }
 
-async fn store(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> TestResult {
+pub(crate) async fn store(ch: &ClickHouseClient, table: &str, rows: &[Value]) -> TestResult {
     let mut body = String::new();
     for row in rows {
         body.push_str(&row.to_string());

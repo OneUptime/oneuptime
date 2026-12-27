@@ -4,6 +4,7 @@
 //! (#17252, #17268), the budgets that the calls' costs use up (#17253), whose usage it was, and
 //! the tools that ran in a conversation (#17269).
 
+use crate::common::library_rules::add_library_rule;
 use crate::detection_rules_pg_ch::{hooked_service, seed_project};
 use crate::security_telemetry_scan_pg_ch::turn_on;
 use async_trait::async_trait;
@@ -807,21 +808,7 @@ async fn a_prompt_injection_in_any_question_of_a_chat_raises_an_alert() -> TestR
         .iter()
         .find(|rule| rule.title == "Prompt injection attempt")
         .ok_or("no such rule in the library")?;
-    sqlx::query(
-        r#"INSERT INTO "DetectionRule" ("_id", "version", "projectId", "name", "sigmaRuleYaml",
-               "isEnabled", "evaluationIntervalInMinutes", "groupByField", "matchCountThreshold",
-               "shouldCreateAlert", "createdByActorType")
-           VALUES ($1, 1, $2, $3, $4, true, $5, $6, $7, true, 'System')"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project)
-    .bind(&rule.title)
-    .bind(&rule.sigma_rule_yaml)
-    .bind(i32::try_from(rule.evaluation_interval_in_minutes)?)
-    .bind(rule.group_by_field.as_deref())
-    .bind(i32::try_from(rule.match_count_threshold)?)
-    .execute(&pool)
-    .await?;
+    add_library_rule(&pool, project, rule, false).await?;
 
     let deps = ExecutorDeps::new(
         pool.clone(),

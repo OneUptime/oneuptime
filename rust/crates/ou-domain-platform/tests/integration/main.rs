@@ -184,6 +184,7 @@ mod wave3_subscribers;
 mod wave3_video_call_oauth;
 mod wave3e_data_security_slo_privacy;
 mod wave3e_security_detection_cases_playbooks;
+mod windows_domain_rules_pg_ch;
 mod workspace_connections_pg;
 mod workspace_route_callers;
 mod workspace_routes;
