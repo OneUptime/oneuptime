@@ -757,4 +757,18 @@ mod tests {
             &remove
         ));
     }
+
+    #[test]
+    fn read_ch_count_parses_numbers_and_strings_and_clamps_invalid_to_zero() {
+        assert_eq!(read_ch_count(None), 0);
+        assert_eq!(read_ch_count(Some(&serde_json::json!(null))), 0);
+        assert_eq!(read_ch_count(Some(&serde_json::json!(15u64))), 15);
+        assert_eq!(read_ch_count(Some(&serde_json::json!(-4))), 0);
+        assert_eq!(read_ch_count(Some(&serde_json::json!(9.75))), 9);
+        assert_eq!(read_ch_count(Some(&serde_json::json!(" 24 "))), 24);
+        assert_eq!(read_ch_count(Some(&serde_json::json!(" 8.9 "))), 8);
+        assert_eq!(read_ch_count(Some(&serde_json::json!("-1.5"))), 0);
+        assert_eq!(read_ch_count(Some(&serde_json::json!("inf"))), 0);
+        assert_eq!(read_ch_count(Some(&serde_json::json!("bad"))), 0);
+    }
 }

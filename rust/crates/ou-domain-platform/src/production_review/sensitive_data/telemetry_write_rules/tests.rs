@@ -1765,4 +1765,10 @@ fn a_tag_is_never_who_the_user_is_and_an_unnamed_tag_is_the_tags_whole() {
             "{name}"
         );
     }
+
+    // Serializer methods (e.g., `user.toJSON()`, `customer.toObject()`) on a person's record
+    // report the whole receiver object in `walk`.
+    let serialized = only_point("src/auth.ts", &["logger.info({ profile: user.toJSON() });"]);
+    assert_eq!(serialized.sink, Some(SensitiveDataSink::Log));
+    assert_eq!(serialized.location.as_deref(), Some("attributes.profile"));
 }
