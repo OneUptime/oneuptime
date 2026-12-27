@@ -58,6 +58,7 @@ import {
 } from "../../Components/AIInsights/InsightListOrdering";
 import InsightHighlights from "../../Components/AIInsights/InsightHighlights";
 import InsightListItem from "../../Components/AIInsights/InsightListItem";
+import { countRelatedInsights } from "../../Components/AIInsights/RelatedInsights";
 import {
   applyOptimisticInsightAction,
   BulkInsightTriageProgress,
@@ -260,6 +261,10 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
     insights.map((insight: AIInsight): string | undefined => {
       return insight.fixAiRunId?.toString();
     }),
+  );
+  // How many insights wait behind each of the rows, by the row's id.
+  const [relatedCounts, setRelatedCounts] = useState<Map<string, number>>(
+    new Map(),
   );
   const [totalCount, setTotalCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -492,6 +497,7 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
               // Why it is only noted.
               classification: true,
               humanVerdictAt: true,
+              evidence: true,
               firstSeenAt: true,
               lastSeenAt: true,
               occurrenceCount: true,
@@ -546,6 +552,16 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
         });
         setError(null);
         setLoadMoreError(null);
+
+        countRelatedInsights(result.data)
+          .then((counts: Map<string, number>) => {
+            setRelatedCounts((current: Map<string, number>) => {
+              return new Map([...current, ...counts]);
+            });
+          })
+          .catch(() => {
+            // A row says nothing of what waits behind it.
+          });
       } catch (err) {
         if (generation === fetchGenerationRef.current) {
           if (options.append) {
@@ -1326,6 +1342,7 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
                         )
                       : undefined
                   }
+                  relatedCount={relatedCounts.get(itemId)}
                   viewPage={scope?.viewPage}
                   // One kind of insight here: no row says its kind.
                   isTypeShown={insightTypes.length > 1}

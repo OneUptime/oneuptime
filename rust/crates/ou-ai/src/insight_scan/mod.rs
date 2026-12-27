@@ -27,12 +27,12 @@
 //! turns ([`turns`]).
 //! Each detector runs as people's verdicts on what it filed tuned it
 //! ([`crate::adaptive_autonomy::detectors`]): to a higher bar while they keep dismissing its
-//! findings, and not at all while they dismiss nearly all. Before filing under the per-scan cap, candidate findings are ranked by
-//! business & user impact priority ([`priority_ranker`], [`impact_priority`]) and clustered into
-//! unified episodes across the same service and 1-hop Service Map neighbors ([`correlator`],
-//! [`connected_services`]) so only one coordinated triage/fix runs per episode. What a finding
-//! tells beside its own service is what everybody may read ([`set_apart`]). A finding's fix
-//! pull request opens on its own as the product's AI rules or AI Insights' fix switch say
+//! findings, and not at all while they dismiss nearly all. Before filing under the per-scan cap,
+//! candidate findings are ranked by business & user impact priority ([`priority_ranker`],
+//! [`impact_priority`]). Those that show one cause take one row, one triage and one fix: the
+//! others wait behind the one that names the cause best ([`related`]). What a finding tells beside
+//! its own service is what everybody may read ([`set_apart`]). A finding's fix pull request opens
+//! on its own as the product's AI rules or AI Insights' fix switch say
 //! ([`crate::code_fix::telemetry_ai_routing`], [`crate::code_fix::insight_fix_routing`]), and
 //! deploy regressions trigger [`deploy_regression_responder`] (offending PR resolution,
 //! deterministic Kubernetes rollback proposals via [`change_rollback`], one-click or opt-in
@@ -42,7 +42,6 @@ pub mod about;
 pub(crate) mod attention;
 pub mod change_rollback;
 pub mod connected_services;
-pub mod correlator;
 pub mod data_drift;
 pub mod deploy_regression_responder;
 pub mod deploys;
@@ -68,6 +67,7 @@ pub mod metrics;
 pub mod priority_ranker;
 pub mod product_funnel;
 pub mod profiles;
+pub mod related;
 pub mod rum_frustration;
 pub mod rum_ux;
 pub mod rum_web_vitals;
@@ -182,6 +182,16 @@ pub const SEVERITY_HIGH: &str = "High";
 pub const SEVERITY_MEDIUM: &str = "Medium";
 /// `AIInsightSeverity.Low`.
 pub const SEVERITY_LOW: &str = "Low";
+
+/// The place of a severity among the others, the worst first.
+pub(crate) fn severity_rank(severity: &str) -> u8 {
+    match severity {
+        SEVERITY_HIGH => 0,
+        SEVERITY_MEDIUM => 1,
+        SEVERITY_LOW => 2,
+        _ => 3,
+    }
+}
 
 /// What the insights of a web application's own readings are of: the clicks and pages of its
 /// visitors, and the steps of its funnels.

@@ -1,18 +1,28 @@
 //! What asks for a person's attention (`ActionRequired`), and what is only noted (`Detected`).
 //!
 //! What asks is a problem that hurts somebody and lasts. A finding is filed as noted. At the end
-//! of every scan each insight that is still noted is asked whether it may ask for attention, by
-//! one rule for all of them ([`Noted::asks`]): a detector only says how severe its finding is.
-//! What is held back stays in the list of what was noted, which says why, and is asked again on
-//! the next scan. What its triage found to be expected is noted again ([`set_aside`]).
+//! of every scan each open insight is put in its place by one rule for all of them
+//! ([`those_that_ask`]): a detector only says how severe its finding is. One cause takes one row:
+//! a problem waits behind the one it belongs with ([`super::related`]), and ends with it. What is
+//! held back stays in the list of what was noted, which says why, and is asked again on the next
+//! scan. What its triage found to be expected is noted again ([`set_aside`]).
+
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::store::{STATUS_ACTION_REQUIRED, STATUS_DETECTED, STATUS_FIX_OPENED};
-use super::{DEPLOY_REGRESSION, FEATURE_FLAG_REGRESSION, SEVERITY_HIGH, SEVERITY_LOW};
+use super::about::places;
+use super::connected_services::{read_service_graph, ServiceGraph};
+use super::related::{waiting, Problem, Says, BROKE_WITH_A_CHANGE};
+use super::store::{
+    STATUS_ACTION_REQUIRED, STATUS_DETECTED, STATUS_DISMISSED, STATUS_FIX_OPENED, STATUS_RESOLVED,
+};
+use super::{
+    severity_rank, SetApart, DEPLOY_REGRESSION, NEW_EXCEPTION, SEVERITY_HIGH, SEVERITY_LOW,
+};
 use crate::telemetry_ai::lanes::TELEMETRY_AI_LANES;
 
 /// The statuses of an insight that is in front of people: it asks for attention, or its fix is on
@@ -23,9 +33,6 @@ pub(crate) const IN_FRONT_OF_PEOPLE: [&str; 2] = [STATUS_ACTION_REQUIRED, STATUS
 /// A scan comes every 15 minutes and the looks read the last hour, so what was over within a
 /// quarter of an hour is not found for as long as this.
 const LASTS_AFTER_MINUTES: i64 = 75;
-
-/// What broke with a change that somebody just made asks at once: they can still take it back.
-const BROKE_WITH_A_CHANGE: [&str; 2] = [DEPLOY_REGRESSION, FEATURE_FLAG_REGRESSION];
 
 /// What a triage says of an error that is meant to happen: a check doing its job, or a user's own
 /// mistake.
@@ -68,63 +75,302 @@ pub(crate) fn is_worked_on() -> String {
     )
 }
 
-/// An insight that is noted, as the rule reads it.
-struct Noted {
-    id: Uuid,
-    insight_type: String,
-    severity: String,
+/// An open insight, as the rule reads it.
+struct Open {
+    /// What it says of its cause.
+    problem: Problem,
+    status: String,
     /// What its triage judged it to be.
     judged: Option<String>,
     /// Whether a person said something about it.
     answered: bool,
+    /// Whether its evidence names one that it waits behind.
+    is_linked: bool,
     first_seen_at: DateTime<Utc>,
     last_seen_at: DateTime<Utc>,
 }
 
-impl Noted {
-    fn of_row(row: &PgRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
+impl Open {
+    fn of_row(row: &PgRow, set_apart: &SetApart) -> Result<Self, sqlx::Error> {
+        let text = |column: &str| -> Result<Option<String>, sqlx::Error> {
+            let text: Option<String> = row.try_get(column)?;
+            Ok(text.filter(|text| !text.is_empty()))
+        };
+        let insight_type: String = row.try_get("insightType")?;
+        let status: String = row.try_get("status")?;
+        let answered: bool = row.try_get("answered")?;
+        let first_seen_at: DateTime<Utc> = row.try_get("firstSeenAt")?;
+        let place: Option<Uuid> = row.try_get("place")?;
+        let related_to = text("relatedTo")?;
+        let says = match (text("change")?, text("errorType")?, text("errorMessage")?) {
+            (Some(change), _, _) => Says::Change(change),
+            (None, None, None) => text("errorText")?.map_or(Says::Nothing, Says::Text),
+            (None, kind, message) => Says::Error {
+                kind: kind.unwrap_or_default(),
+                message: message.unwrap_or_default(),
+            },
+        };
+        let began = match insight_type.as_str() {
+            DEPLOY_REGRESSION => text("deployedAt")?,
+            NEW_EXCEPTION => text("raisedAt")?,
+            _ => None,
+        };
+        let problem = Problem {
             id: row.try_get("_id")?,
-            insight_type: row.try_get("insightType")?,
+            insight_type,
             severity: row.try_get("severity")?,
+            place,
+            is_set_apart: place.is_some_and(|place| set_apart.has(&place.to_string())),
+            says,
+            began: began
+                .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+                .map_or(first_seen_at, |at| at.with_timezone(&Utc)),
+            was_there_before: true,
+            keeps_its_place: answered || status == STATUS_FIX_OPENED,
+            behind: related_to.as_deref().and_then(|id| id.parse().ok()),
+        };
+        Ok(Self {
+            problem,
+            status,
             judged: row.try_get("classification")?,
-            answered: row.try_get("answered")?,
-            first_seen_at: row.try_get("firstSeenAt")?,
+            answered,
+            is_linked: related_to.is_some(),
+            first_seen_at,
             last_seen_at: row.try_get("lastSeenAt")?,
         })
     }
 
-    /// Whether it may ask for attention now.
+    fn is_only_noted(&self) -> bool {
+        is_only_noted(
+            &self.problem.severity,
+            self.judged.as_deref(),
+            self.answered,
+        )
+    }
+
+    /// What changes of it when it waits behind `first`, or behind nobody, and when its severity was
+    /// raised to that of one behind it.
+    fn moves(&self, first: Option<Uuid>, is_raised: bool) -> Option<Move> {
+        let steps_back = self.status == STATUS_ACTION_REQUIRED
+            && !self.answered
+            && (first.is_some() || self.is_only_noted());
+        let is_linked_anew = first.map_or(self.is_linked, |_| self.problem.behind != first);
+        (steps_back || is_linked_anew || is_raised).then(|| Move {
+            id: self.problem.id,
+            first,
+            steps_back,
+            severity: is_raised.then(|| self.problem.severity.clone()),
+        })
+    }
+
+    /// Whether it may ask for attention now, when it waits behind no other.
     fn asks(&self) -> bool {
         let lasted = self.last_seen_at - self.first_seen_at;
-        !is_only_noted(&self.severity, self.judged.as_deref(), self.answered)
-            && (BROKE_WITH_A_CHANGE.contains(&self.insight_type.as_str())
+        !self.is_only_noted()
+            && (BROKE_WITH_A_CHANGE.contains(&self.problem.insight_type.as_str())
                 || lasted >= ChronoDuration::minutes(LASTS_AFTER_MINUTES))
     }
 }
 
-/// The project's noted insights that may ask for attention now, the most severe first.
+/// Puts each open insight of the project in its place, and answers those that may ask for
+/// attention now, the most severe first. What waits behind another one is noted with the id of
+/// that one, which is as severe as the most severe behind it and as old as the oldest.
 pub(super) async fn those_that_ask(
     pool: &PgPool,
     project_id: Uuid,
+    set_apart: &SetApart,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "insightType", "severity", "classification",
-                  "humanVerdictAt" IS NOT NULL AS "answered", "firstSeenAt", "lastSeenAt"
-             FROM "AIInsight"
-            WHERE "projectId" = $1 AND "status" = $2 AND "deletedAt" IS NULL
-            ORDER BY "severity" = 'High' DESC, "firstSeenAt", "_id""#,
+    end_with_the_first(pool, project_id).await?;
+    let mut open = open_insights(pool, project_id, set_apart).await?;
+    let behind = those_that_wait(pool, project_id, &open).await?;
+    let raised = stand_for_those_behind(&mut open, &behind);
+    let moves: Vec<Move> = open
+        .iter()
+        .filter_map(|insight| {
+            let id = insight.problem.id;
+            insight.moves(behind.get(&id).copied(), raised.contains(&id))
+        })
+        .collect();
+    make(pool, &moves).await?;
+
+    let mut asking: Vec<&Open> = open
+        .iter()
+        .filter(|insight| insight.status == STATUS_DETECTED)
+        .filter(|insight| !behind.contains_key(&insight.problem.id) && insight.asks())
+        .collect();
+    asking.sort_by_key(|insight| {
+        (
+            severity_rank(&insight.problem.severity),
+            insight.first_seen_at,
+            insight.problem.id,
+        )
+    });
+    Ok(asking.iter().map(|insight| insight.problem.id).collect())
+}
+
+/// Those of the `open` insights that wait behind another one, each with that one. One that is only
+/// noted for a reason of its own waits behind nobody, and nobody behind it.
+async fn those_that_wait(
+    pool: &PgPool,
+    project_id: Uuid,
+    open: &[Open],
+) -> Result<HashMap<Uuid, Uuid>, sqlx::Error> {
+    let problems: Vec<&Problem> = open
+        .iter()
+        .filter(|insight| insight.status == STATUS_FIX_OPENED || !insight.is_only_noted())
+        .map(|insight| &insight.problem)
+        .collect();
+    let places: BTreeSet<Uuid> = problems.iter().filter_map(|it| it.place).collect();
+    let services = if places.len() > 1 {
+        read_service_graph(pool, project_id, places.iter().map(Uuid::to_string)).await?
+    } else {
+        ServiceGraph::default()
+    };
+    Ok(waiting(&problems, &|caller, called| {
+        services.calls(caller, called)
+    }))
+}
+
+/// Has each insight in front be as severe as the most severe behind it, found as early as the
+/// first of them and as late as the last. Answers those that are more severe than they were.
+fn stand_for_those_behind(open: &mut [Open], behind: &HashMap<Uuid, Uuid>) -> BTreeSet<Uuid> {
+    let at: HashMap<Uuid, usize> = (0..open.len())
+        .map(|index| (open[index].problem.id, index))
+        .collect();
+    let mut raised = BTreeSet::new();
+    for (waits, first) in behind {
+        let (Some(waits), Some(front)) = (at.get(waits), at.get(first)) else {
+            continue;
+        };
+        let (since, until) = (open[*waits].first_seen_at, open[*waits].last_seen_at);
+        let severity = open[*waits].problem.severity.clone();
+        let front = &mut open[*front];
+        front.first_seen_at = front.first_seen_at.min(since);
+        front.last_seen_at = front.last_seen_at.max(until);
+        if severity_rank(&severity) < severity_rank(&front.problem.severity) {
+            front.problem.severity = severity;
+            raised.insert(*first);
+        }
+    }
+    raised
+}
+
+/// Ends what waits behind an insight that was closed. Nobody judged it: what goes on is found
+/// anew a day later.
+async fn end_with_the_first(pool: &PgPool, project_id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "AIInsight" waits
+           SET "status" = $3, "updatedAt" = NOW()
+           FROM "AIInsight" first
+           WHERE waits."projectId" = $1 AND waits."status" = $2 AND waits."deletedAt" IS NULL
+             AND waits."humanVerdictAt" IS NULL
+             AND first."projectId" = $1 AND first."status" = ANY($4)
+             AND first."_id"::text = waits."evidence" ->> 'relatedTo'"#,
     )
     .bind(project_id)
     .bind(STATUS_DETECTED)
+    .bind(STATUS_RESOLVED)
+    .bind(vec![STATUS_RESOLVED, STATUS_DISMISSED])
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The project's open insights that ask for attention, or may: a suggestion never does.
+async fn open_insights(
+    pool: &PgPool,
+    project_id: Uuid,
+    set_apart: &SetApart,
+) -> Result<Vec<Open>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "insightType", "status", "severity", "classification", "firstSeenAt",
+                  "lastSeenAt", "humanVerdictAt" IS NOT NULL AS "answered",
+                  COALESCE("telemetryServiceId", NULLIF("resourceId", "projectId")) AS "place",
+                  "evidence" ->> 'relatedTo' AS "relatedTo",
+                  COALESCE("evidence" #>> '{deployRegression,commitSha}',
+                           "evidence" #>> '{featureFlagRegression,flagKey}') AS "change",
+                  COALESCE("evidence" #>> '{exception,exceptionType}',
+                           "evidence" #>> '{trace,error,exceptionType}') AS "errorType",
+                  COALESCE("evidence" #>> '{exception,exceptionMessage}',
+                           "evidence" #>> '{trace,error,exceptionMessage}') AS "errorMessage",
+                  COALESCE("evidence" #>> '{trace,error,statusMessage}',
+                           "evidence" #>> '{log,pattern}') AS "errorText",
+                  "evidence" #>> '{deployRegression,changeTime}' AS "deployedAt",
+                  "evidence" #>> '{exception,firstSeenAt}' AS "raisedAt"
+             FROM "AIInsight"
+            WHERE "projectId" = $1 AND "deletedAt" IS NULL
+              AND ("status" = ANY($2)
+                   OR ("status" = $3 AND ("severity" <> $4 OR "evidence" ? 'relatedTo')))"#,
+    )
+    .bind(project_id)
+    .bind(&IN_FRONT_OF_PEOPLE[..])
+    .bind(STATUS_DETECTED)
+    .bind(SEVERITY_LOW)
     .fetch_all(pool)
     .await?;
-    let noted: Vec<Noted> = rows.iter().map(Noted::of_row).collect::<Result<_, _>>()?;
-    Ok(noted
+    let mut open: Vec<Open> = rows
         .iter()
-        .filter(|insight| insight.asks())
-        .map(|insight| insight.id)
-        .collect())
+        .map(|row| Open::of_row(row, set_apart))
+        .collect::<Result<_, _>>()?;
+    let named: BTreeSet<Uuid> = open.iter().filter_map(|it| it.problem.place).collect();
+    let places = places(pool, project_id, &Vec::from_iter(named)).await;
+    for insight in &mut open {
+        let problem = &mut insight.problem;
+        let place = problem.place.and_then(|place| places.get(&place));
+        // A deploy says itself when it was, and a flag is compared with itself.
+        problem.was_there_before = !BROKE_WITH_A_CHANGE.contains(&problem.insight_type.as_str())
+            && place.is_none_or(|place| Problem::may_be_older(problem.began, place.known_since));
+    }
+    Ok(open)
+}
+
+/// What changes of an open insight.
+struct Move {
+    id: Uuid,
+    /// The one it waits behind from now on.
+    first: Option<Uuid>,
+    /// Whether it asks for attention no more.
+    steps_back: bool,
+    /// Its severity from now on, when that changes.
+    severity: Option<String>,
+}
+
+/// Makes the changes. One that a person closed, or said something about, meanwhile keeps its
+/// status.
+async fn make(pool: &PgPool, moves: &[Move]) -> Result<(), sqlx::Error> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        r#"UPDATE "AIInsight" i
+           SET "status" = CASE WHEN m."stepsBack" AND i."status" = $5 AND i."humanVerdictAt" IS NULL
+                               THEN $6 ELSE i."status" END,
+               "severity" = COALESCE(m."severity", i."severity"),
+               "evidence" = CASE WHEN m."first" IS NOT NULL
+                                 THEN COALESCE(i."evidence", '{}'::jsonb)
+                                      || jsonb_build_object('relatedTo', m."first")
+                                 WHEN i."evidence" ? 'relatedTo' THEN i."evidence" - 'relatedTo'
+                                 ELSE i."evidence" END,
+               "updatedAt" = NOW()
+           FROM UNNEST($1::uuid[], $2::uuid[], $3::bool[], $4::text[])
+                AS m("id", "first", "stepsBack", "severity")
+           WHERE i."_id" = m."id" AND i."status" <> ALL($7) AND i."deletedAt" IS NULL"#,
+    )
+    .bind(moves.iter().map(|it| it.id).collect::<Vec<_>>())
+    .bind(moves.iter().map(|it| it.first).collect::<Vec<_>>())
+    .bind(moves.iter().map(|it| it.steps_back).collect::<Vec<_>>())
+    .bind(
+        moves
+            .iter()
+            .map(|it| it.severity.clone())
+            .collect::<Vec<_>>(),
+    )
+    .bind(STATUS_ACTION_REQUIRED)
+    .bind(STATUS_DETECTED)
+    .bind(vec![STATUS_RESOLVED, STATUS_DISMISSED])
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Has a noted insight ask for attention. One that somebody closed meanwhile stays as it is.
@@ -160,19 +406,34 @@ pub(crate) async fn set_aside(pool: &PgPool, insight_id: Uuid) -> Result<(), sql
 }
 
 #[cfg(test)]
+#[path = "attention_related_tests.rs"]
+mod related_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::insight_scan::{PORTED_INSIGHT_TYPES, SEVERITY_MEDIUM};
     use crate::insight_triage::keep_triage;
 
-    fn noted(insight_type: &str, severity: &str, lasted: ChronoDuration) -> Noted {
+    fn noted(insight_type: &str, severity: &str, lasted: ChronoDuration) -> Open {
         let first_seen_at = DateTime::UNIX_EPOCH;
-        Noted {
-            id: Uuid::nil(),
-            insight_type: insight_type.to_string(),
-            severity: severity.to_string(),
+        Open {
+            problem: Problem {
+                id: Uuid::nil(),
+                insight_type: insight_type.to_string(),
+                severity: severity.to_string(),
+                place: None,
+                is_set_apart: false,
+                says: Says::Nothing,
+                began: first_seen_at,
+                was_there_before: false,
+                keeps_its_place: false,
+                behind: None,
+            },
+            status: STATUS_DETECTED.to_string(),
             judged: None,
             answered: false,
+            is_linked: false,
             first_seen_at,
             last_seen_at: first_seen_at + lasted,
         }
@@ -225,7 +486,7 @@ mod tests {
                 (SEVERITY_LOW, "code-fault", false, false),
                 (SEVERITY_LOW, "user-error", true, false),
             ] {
-                let insight = Noted {
+                let insight = Open {
                     judged: Some(judged.to_string()),
                     answered,
                     ..noted(insight_type, severity, long_enough)
@@ -371,7 +632,10 @@ mod tests {
         let [refused, mistaken] = set_aside[..] else {
             return Err(format!("set aside: {set_aside:?}").into());
         };
-        assert!(those_that_ask(&pool, project).await?.is_empty());
+        let nothing_set_apart = SetApart::default();
+        assert!(those_that_ask(&pool, project, &nothing_set_apart)
+            .await?
+            .is_empty());
         for (id, change) in [
             (refused, r#""severity" = 'High'"#),
             (
@@ -386,7 +650,10 @@ mod tests {
             .execute(&pool)
             .await?;
         }
-        assert_eq!(those_that_ask(&pool, project).await?, [refused, mistaken]);
+        assert_eq!(
+            those_that_ask(&pool, project, &nothing_set_apart).await?,
+            [refused, mistaken]
+        );
         Ok(())
     }
 
@@ -429,8 +696,9 @@ mod tests {
             ids.push(id);
         }
 
+        let nothing_set_apart = SetApart::default();
         assert_eq!(
-            those_that_ask(&pool, project).await?,
+            those_that_ask(&pool, project, &nothing_set_apart).await?,
             [ids[2], ids[1], ids[0]]
         );
 
@@ -438,7 +706,10 @@ mod tests {
         assert!(let_ask(&pool, ids[0]).await?);
         assert!(!let_ask(&pool, ids[0]).await?);
         assert!(!let_ask(&pool, ids[5]).await?);
-        assert_eq!(those_that_ask(&pool, project).await?, [ids[2], ids[1]]);
+        assert_eq!(
+            those_that_ask(&pool, project, &nothing_set_apart).await?,
+            [ids[2], ids[1]]
+        );
         Ok(())
     }
 }

@@ -1,5 +1,5 @@
-//! Service Map topology reads for AI Insights priority scoring and correlation
-//! (Node's `ConnectedServices.readBlastRadiusByServiceId` and
+//! Service Map topology reads for AI Insights priority scoring and for which insights belong
+//! together (Node's `ConnectedServices.readBlastRadiusByServiceId` and
 //! `readAdjacentServiceIdsByServiceId`).
 //!
 //! Reads `"InventoryItem"` rows (`"resourceType" = 'Service'`) and
@@ -36,6 +36,13 @@ pub(crate) struct ServiceGraph {
 }
 
 impl ServiceGraph {
+    /// Whether the service `caller` calls the service `called`, one of those that were asked for.
+    pub(crate) fn calls(&self, caller: Uuid, called: Uuid) -> bool {
+        self.dependents_by_service
+            .get(&called.to_string())
+            .is_some_and(|callers| callers.contains(&caller.to_string()))
+    }
+
     /// Each service's blast radius, of the services that `counts` says to count. Empty when none
     /// of them has a Service Map relationship, so projects without topology data are not
     /// penalized as isolated.

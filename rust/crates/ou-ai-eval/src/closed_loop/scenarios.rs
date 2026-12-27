@@ -14,7 +14,7 @@
 mod chaos_and_ops;
 mod core_faults;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_ai::adaptive_autonomy::detectors::Verdict;
@@ -29,11 +29,11 @@ use ou_ai::code_fix::fix_production::side_effect_guard::SideEffectGuardSignals;
 use ou_ai::code_fix::lessons::extractor::{ChangedFile, CommitSnapshot, ReviewComment};
 use ou_ai::code_fix::profile_evidence::ProfileCategory;
 use ou_ai::code_task::RevertedFile;
-use ou_ai::insight_scan::correlator::{CorrelatableInsightInput, CorrelatorSource};
 use ou_ai::insight_scan::deploy_regression_responder::DeployRegressionEvidence;
 use ou_ai::insight_scan::impact_priority::ImpactPriorityInput;
 use ou_ai::insight_scan::llm_bad_answers::{AnswerIssue, IssueBreakdown};
 use ou_ai::insight_scan::profiles::FunctionList;
+use ou_ai::insight_scan::related::{Problem, Says};
 use ou_ai::insight_scan::rum_frustration::{DominantSignal, FrustrationRouteRow};
 use ou_ai::policy_gateway::types::{
     PolicyActionCategory, PolicyDecisionEffect, PolicyEvaluationContext, PolicyEvaluationRequest,
@@ -49,6 +49,7 @@ use ou_mcp::closed_loop_events::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 use super::canary_and_agents_md::{CanaryMetricInput, CanaryVerdict};
 use super::random::{DeterministicRandom, DEFAULT_CLOSED_LOOP_NOW_ISO, DEFAULT_CLOSED_LOOP_SEED};
@@ -228,13 +229,15 @@ pub struct ClosedLoopImpactRankingSpec {
     pub min_expected_score_points: f64,
 }
 
-/// Stage 3 correlation fixture.
+/// Stage 3 correlation fixture: what one cause shows as.
 #[derive(Debug, Clone)]
 pub struct ClosedLoopCorrelationSpec {
-    pub inputs: Vec<CorrelatableInsightInput>,
-    pub connected_services: HashMap<String, HashSet<String>>,
-    pub expected_primary_fingerprint: String,
-    pub expected_suppressed_count: usize,
+    /// Each by its name.
+    pub problems: Vec<(&'static str, Problem)>,
+    /// The service that calls the others, if there are several.
+    pub caller: Option<Uuid>,
+    /// The one that all others wait behind.
+    pub in_front: &'static str,
 }
 
 /// Stage 4 CI self-repair fixture.
@@ -461,39 +464,29 @@ pub fn build_failing_rule_outcomes(count: usize, now: DateTime<Utc>) -> Vec<Rule
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn make_correlatable(
-    fingerprint: &str,
+/// One of the problems that a cause shows as, by the name that a result gives it.
+fn make_problem(
+    number: u128,
+    name: &'static str,
     insight_type: &str,
-    title: &str,
     severity: &str,
     service_id: &str,
-    service_name: &str,
-    score: f64,
-    detected_at: DateTime<Utc>,
-    commit_sha: Option<String>,
-    release_version: Option<String>,
-) -> CorrelatableInsightInput {
-    CorrelatableInsightInput {
-        fingerprint: fingerprint.to_string(),
+    began: DateTime<Utc>,
+    says: Says,
+) -> (&'static str, Problem) {
+    let problem = Problem {
+        id: Uuid::from_u128(number),
         insight_type: insight_type.to_string(),
-        title: title.to_string(),
         severity: severity.to_string(),
-        source: CorrelatorSource::Candidate,
-        insight_id: None,
-        telemetry_service_id: Some(service_id.to_string()),
-        about: vec![service_id.to_string()],
-        service_name: Some(service_name.to_string()),
-        evidence: None,
-        impact_priority_score: Some(score),
-        commit_sha,
-        release_version,
-        detected_at: Some(detected_at),
-        first_seen_at: None,
-        last_seen_at: None,
-        has_fix_dispatched: false,
-        fix_ai_run_id: None,
-    }
+        place: service_id.parse().ok(),
+        is_set_apart: false,
+        says,
+        began,
+        was_there_before: false,
+        keeps_its_place: false,
+        behind: None,
+    };
+    (name, problem)
 }
 
 fn make_details(pairs: &[(&str, Value)]) -> Map<String, Value> {

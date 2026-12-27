@@ -4,16 +4,21 @@ import ErrorClass from "Common/Types/Telemetry/ErrorClass";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
- * Why an insight is only noted and does not ask for attention. The server
- * decides it, by what the insight says of itself (ou-ai's
- * insight_scan/attention.rs): this says the same in the reader's words.
- * English, translated when drawn.
+ * Why an insight stands where no person put it. The server decides it, by
+ * what the insight says of itself (ou-ai's insight_scan/attention.rs): this
+ * says the same in the reader's words. English, translated when drawn.
  */
-export interface InsightNotedReason {
-  // Beside "Noted", in the list and on the insight's page.
-  label: string;
+export interface InsightReason {
   // On the insight's page.
   sentence: string;
+  // The id of the insight that the sentence names, as {{insight}}.
+  relatedTo?: string | undefined;
+}
+
+// Why an insight is only noted and does not ask for attention.
+export interface InsightNotedReason extends InsightReason {
+  // Beside "Noted", in the list and on the insight's page.
+  label: string;
   // Whether the insight's page offers to have it ask for attention again.
   isReopenOffered?: boolean | undefined;
 }
@@ -33,10 +38,24 @@ const EXPECTED: InsightNotedReason = {
   isReopenOffered: true,
 };
 
+const RELATED: InsightNotedReason = {
+  label: translationKey("Same cause as another"),
+  sentence: translationKey(
+    "OneUptime noted this and does not ask for your attention: it most likely has the same cause as {{insight}}. Reopen it if it is a problem of its own.",
+  ),
+  isReopenOffered: true,
+};
+
 const SHORT_LIVED: InsightNotedReason = {
   label: translationKey("Short-lived so far"),
   sentence: translationKey(
     "OneUptime noted this and does not ask for your attention yet. It does once this has lasted for more than an hour.",
+  ),
+};
+
+const CLOSED_TOGETHER: InsightReason = {
+  sentence: translationKey(
+    "OneUptime closed this together with {{insight}}, which most likely has the same cause.",
   ),
 };
 
@@ -60,5 +79,16 @@ export function getInsightNotedReason(insight: AIInsight): InsightNotedReason {
     return EXPECTED;
   }
 
-  return SHORT_LIVED;
+  const relatedTo: string | undefined = insight.evidence?.relatedTo;
+
+  return relatedTo ? { ...RELATED, relatedTo } : SHORT_LIVED;
+}
+
+// Why OneUptime closed an insight that no person closed, where it is known.
+export function getInsightClosedReason(
+  insight: AIInsight,
+): InsightReason | undefined {
+  const relatedTo: string | undefined = insight.evidence?.relatedTo;
+
+  return relatedTo ? { ...CLOSED_TOGETHER, relatedTo } : undefined;
 }

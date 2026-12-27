@@ -35,6 +35,7 @@ const RESOURCE_ID: string = "5a880000-5555-4555-8555-555555555555";
 
 interface ReadRequest {
   modelType: { new (): unknown };
+  query?: Record<string, unknown> | undefined;
   select?: Record<string, unknown> | undefined;
 }
 
@@ -195,6 +196,11 @@ beforeEach(() => {
 
   getItemMock.mockImplementation(answer);
   getListMock.mockImplementation((request: ReadRequest): Array<unknown> => {
+    // What waits behind the insight: nothing does here.
+    if (request.query?.["evidence"]) {
+      return [];
+    }
+
     if (request.modelType === AIInsight) {
       return [answer(request)];
     }

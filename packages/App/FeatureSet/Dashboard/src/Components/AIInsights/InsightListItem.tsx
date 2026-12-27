@@ -50,6 +50,8 @@ export interface ComponentProps {
    * status says where the task stands.
    */
   fixTask?: CodeTaskSummaryJSON | undefined;
+  // How many more insights most likely have its cause and wait behind it.
+  relatedCount?: number | undefined;
   /*
    * Multi-select checkbox state for bulk triage on the inbox.
    */
@@ -241,6 +243,19 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
        */
       element: <span title={lastSeenTitle}>{lastSeenLabel}</span>,
       isNarrowLayoutOnly: true,
+    });
+  }
+
+  if (props.relatedCount) {
+    metaItems.push({
+      element: (
+        <span data-testid="ai-insight-related-count">
+          {translator.translatePlural(
+            { one: "+{{count}} related", other: "+{{count}} related" },
+            props.relatedCount,
+          )}
+        </span>
+      ),
     });
   }
 

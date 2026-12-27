@@ -1,19 +1,16 @@
 //! Live PostgreSQL, ClickHouse, and mock code-host HTTP integration tests for Issue #14466:
 //!   1. `InsightPriorityRanker` (all 7 real signals + per-scan cap + missing-signal neutrality)
-//!   2. `InsightCorrelator` (1-hop Service Map episodes, primary promotion, open-insight refresh,
-//!      duplicate triage suppression, fail-safe sibling promotion when primary is cooldown-suppressed)
-//!   3. `ChangeRollback` + `DeployRegressionResponder` (Kubernetes rollout undo proposal, dedupe,
+//!   2. `ChangeRollback` + `DeployRegressionResponder` (Kubernetes rollout undo proposal, dedupe,
 //!      refusal on later deploy)
-//!   4. `DeployRegressionResponder` (non-K8s GitLab compare/PR resolution, PR comments with private
+//!   3. `DeployRegressionResponder` (non-K8s GitLab compare/PR resolution, PR comments with private
 //!      Review vs public Link-only privacy contract, open-PR cap enforcement, opt-in auto-queued
 //!      Git revert `CodeFix` `AIRun`)
-//!   5. `POST /api/ai-insight/deploy-regression-revert` live HTTP route (auth/permissions, product
+//!   4. `POST /api/ai-insight/deploy-regression-revert` live HTTP route (auth/permissions, product
 //!      switch, validation refusals, real `AIRun` creation, idempotent dedupe, hidden-task privacy)
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, Method, Request, StatusCode, Uri};
@@ -32,23 +29,20 @@ use ou_ai::insight_scan::deploy_regression_responder::respond_to_deploy_regressi
 use ou_ai::insight_scan::priority_ranker::rank_candidates_for_scan;
 use ou_ai::insight_scan::set_apart::SetApart;
 use ou_ai::insight_scan::store::upsert_candidates;
-use ou_ai::insight_scan::turns::StillFound;
 use ou_ai::insight_scan::{InsightCandidate, InsightScanner};
-use ou_ai::insight_triage::start_waiting_triages;
-use ou_ai::investigation_start::InvestigationStarter;
 use ou_ai::pipelines::{build_app_pipelines_router, AiState};
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::PgAiPipelinesStore;
 use ou_ai::usage::AiUsage;
-use ou_ai::{AiLogRequest, AiLogResponse, LLMProviderConfig, LlmType, ProjectLlm};
+use ou_ai::{LLMProviderConfig, LlmType};
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::{AtomicCacheBackend, LocalCacheBackend};
 use ou_code_host::hosts::http::UnguardedTransportForTests;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
-    UserPermission, UserTenantAccessPermission,
+    InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -87,22 +81,6 @@ fn pg_service(pool: &PgPool) -> Arc<PgService> {
 
 fn products(pool: &PgPool, starting_value: &str) -> ServerProducts {
     ServerProducts::new(pg_service(pool), starting_value, false)
-}
-
-#[derive(Debug, Default)]
-struct AiOn;
-
-#[async_trait]
-impl ProjectLlm for AiOn {
-    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
-        Ok(())
-    }
-
-    async fn execute_with_logging(&self, _request: AiLogRequest) -> Result<AiLogResponse, DbError> {
-        Err(DbError::BadData(
-            "no model is called in this test".to_string(),
-        ))
-    }
 }
 
 async fn seed_project(pool: &PgPool, enable_insight_fix_tasks: bool) -> Result<Uuid, sqlx::Error> {
@@ -886,7 +864,7 @@ async fn priority_ranker_keeps_highest_impact_findings_under_cap_with_all_real_s
 
     // Upsert all 12 ranked candidates: per-scan cap (10) drops 2 lowest-tier workers and keeps
     // both payments and orders!
-    let upsert = upsert_candidates(&pool, project_id, &ranked, now, &nothing_apart).await;
+    let upsert = upsert_candidates(&pool, project_id, &ranked, now).await;
     assert_eq!(upsert.created.len(), 10, "{upsert:?}");
     assert_eq!(upsert.dropped_by_cap, 2, "{upsert:?}");
 
@@ -974,415 +952,7 @@ async fn priority_ranker_keeps_highest_impact_findings_under_cap_with_all_real_s
     Ok(())
 }
 
-/// 2. `InsightCorrelator` in `InsightStore`: verifies 1-hop Service Map episode grouping,
-/// primary promotion even when siblings arrive first, open-insight correlation refresh,
-/// duplicate triage suppression, and fail-safe sibling promotion on dismissed primary cooldown.
-#[tokio::test]
-async fn insight_correlator_groups_1_hop_episodes_promotes_primary_refreshes_and_fails_safe_on_cooldown(
-) -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project_id = seed_project(&pool, false).await?;
-    let now = Utc::now();
-
-    let checkout_id =
-        seed_service(&pool, project_id, "checkout", Some("Tier 1 (Critical)")).await?;
-    let inventory_id = seed_service(&pool, project_id, "inventory", Some("Tier 2 (High)")).await?;
-    let analytics_id = seed_service(&pool, project_id, "analytics", Some("Tier 4 (Low)")).await?;
-
-    // Service Map: checkout depends-on inventory (1-hop); analytics is disconnected.
-    seed_inventory_service(&pool, project_id, checkout_id, "svc:checkout", "checkout").await?;
-    seed_inventory_service(
-        &pool,
-        project_id,
-        inventory_id,
-        "svc:inventory",
-        "inventory",
-    )
-    .await?;
-    seed_inventory_service(
-        &pool,
-        project_id,
-        analytics_id,
-        "svc:analytics",
-        "analytics",
-    )
-    .await?;
-    seed_depends_on_edge(&pool, project_id, "svc:checkout", "svc:inventory").await?;
-
-    // Pass secondary siblings BEFORE the DeployRegression primary!
-    let batch_1 = vec![
-        candidate(
-            "ErrorLogSpike",
-            "High",
-            "fp:inv-logs",
-            "Error log spike in inventory",
-            inventory_id,
-            "inventory",
-            json!({}),
-        ),
-        candidate(
-            "NewException",
-            "High",
-            "fp:chk-exc",
-            "New exception in checkout",
-            checkout_id,
-            "checkout",
-            json!({}),
-        ),
-        candidate(
-            "DeployRegression",
-            "High",
-            "fp:chk-deploy",
-            "Checkout regressed after deploy",
-            checkout_id,
-            "checkout",
-            json!({
-                "deployRegression": {
-                    "serviceId": checkout_id.to_string(),
-                    "changeId": "chg-1",
-                    "changeTitle": "Deploy checkout v3.0.0",
-                    "changeTime": now.to_rfc3339(),
-                    "version": "v3.0.0",
-                    "beforeWindowStart": (now - Duration::minutes(30)).to_rfc3339(),
-                    "beforeWindowEnd": now.to_rfc3339(),
-                    "afterWindowStart": now.to_rfc3339(),
-                    "afterWindowEnd": (now + Duration::minutes(30)).to_rfc3339(),
-                    "beforeSpanCount": 500,
-                    "afterSpanCount": 500,
-                    "beforeErrorRatePercent": 0.1,
-                    "afterErrorRatePercent": 12.0,
-                    "beforeP95DurationMs": 40.0,
-                    "afterP95DurationMs": 200.0,
-                    "errorRateRegressed": true,
-                    "latencyRegressed": true,
-                }
-            }),
-        ),
-        candidate(
-            "SlowOperation",
-            "Medium",
-            "fp:ana-slow",
-            "Slow operation in analytics",
-            analytics_id,
-            "analytics",
-            json!({}),
-        ),
-    ];
-
-    let nothing_apart = SetApart::default();
-    let res_1 = upsert_candidates(&pool, project_id, &batch_1, now, &nothing_apart).await;
-    assert_eq!(res_1.created.len(), 4);
-    // Primary MUST be promoted ahead of its siblings in creation order.
-    let first_created_fp: String =
-        sqlx::query_scalar(r#"SELECT "fingerprint" FROM "AIInsight" WHERE "_id" = $1"#)
-            .bind(res_1.created[0])
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(first_created_fp, "fp:chk-deploy");
-
-    let rows = sqlx::query(
-        r#"SELECT "fingerprint", "evidence" FROM "AIInsight"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(&pool)
-    .await?;
-
-    let mut by_fp = std::collections::HashMap::new();
-    for row in rows {
-        let fp: String = row.try_get("fingerprint")?;
-        let ev: Value = row.try_get("evidence")?;
-        by_fp.insert(fp, ev);
-    }
-
-    let deploy_corr = &by_fp["fp:chk-deploy"]["correlation"];
-    let exc_corr = &by_fp["fp:chk-exc"]["correlation"];
-    let logs_corr = &by_fp["fp:inv-logs"]["correlation"];
-    let ep_key = deploy_corr["episodeKey"]
-        .as_str()
-        .ok_or("missing episodeKey on primary")?;
-    assert!(ep_key.starts_with("ep-"), "{ep_key}");
-    assert_eq!(deploy_corr["isPrimary"], json!(true));
-    assert_eq!(deploy_corr["suppressDuplicateFixDispatch"], json!(false));
-    assert_eq!(deploy_corr["correlatedCount"], json!(3));
-
-    assert_eq!(exc_corr["episodeKey"], json!(ep_key));
-    assert_eq!(exc_corr["isPrimary"], json!(false));
-    assert_eq!(exc_corr["suppressDuplicateFixDispatch"], json!(true));
-    assert_eq!(exc_corr["primaryFingerprint"], json!("fp:chk-deploy"));
-
-    assert_eq!(logs_corr["episodeKey"], json!(ep_key));
-    assert_eq!(logs_corr["isPrimary"], json!(false));
-    assert_eq!(logs_corr["suppressDuplicateFixDispatch"], json!(true));
-    assert_eq!(logs_corr["primaryFingerprint"], json!("fp:chk-deploy"));
-
-    // Disconnected analytics service has NO correlation metadata.
-    assert!(by_fp["fp:ana-slow"].get("correlation").is_none());
-
-    // Part B: Second scan adds a 4th finding in the same episode -> existing open primary's
-    // correlation metadata is refreshed in PG to correlatedCount == 4!
-    let batch_2 = vec![candidate(
-        "TraceLatencyRegression",
-        "Medium",
-        "fp:chk-lat",
-        "Checkout latency regression",
-        checkout_id,
-        "checkout",
-        json!({}),
-    )];
-    let later = now + Duration::minutes(2);
-    let res_2 = upsert_candidates(&pool, project_id, &batch_2, later, &nothing_apart).await;
-    assert_eq!(res_2.created.len(), 1);
-
-    let refreshed_primary_ev: Value = sqlx::query_scalar(
-        r#"SELECT "evidence" FROM "AIInsight" WHERE "projectId" = $1 AND "fingerprint" = 'fp:chk-deploy'"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        refreshed_primary_ev["correlation"]["correlatedCount"],
-        json!(4),
-        "{refreshed_primary_ev}"
-    );
-
-    // Part C: Duplicate triage suppression — start_waiting_triages considers ActionRequired /
-    // FixOpened insights and must queue triage ONLY for the primary (fp:chk-deploy) and unrelated
-    // solo finding (fp:ana-slow), skipping the 3 correlated secondaries whose
-    // `suppressDuplicateFixDispatch` is true!
-    sqlx::query(r#"UPDATE "AIInsight" SET "status" = 'ActionRequired' WHERE "projectId" = $1"#)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-    let (_llm_id, _runner_id) = seed_llm_and_runner(&pool, project_id).await?;
-    let llm = AiOn;
-    let starter = InvestigationStarter {
-        pool: &pool,
-        project_llm: Some(&llm),
-        server_products: None,
-    };
-    let triaged = start_waiting_triages(&starter, project_id, &StillFound::default()).await?;
-    assert_eq!(
-        triaged, 2,
-        "expected only primary + solo finding to be triaged"
-    );
-
-    let triaged_fps: Vec<String> = sqlx::query_scalar(
-        r#"SELECT "fingerprint" FROM "AIInsight"
-           WHERE "projectId" = $1 AND "triageAiRunId" IS NOT NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(&pool)
-    .await?;
-    assert_eq!(triaged_fps.len(), 2, "{triaged_fps:?}");
-    assert!(triaged_fps.contains(&"fp:chk-deploy".to_string()));
-    assert!(triaged_fps.contains(&"fp:ana-slow".to_string()));
-
-    // Part D: Fail-safe sibling promotion when primary is cooldown-suppressed (dismissed).
-    let project_2 = seed_project(&pool, false).await?;
-    let svc_2 = seed_service(&pool, project_2, "billing", Some("Tier 1 (Critical)")).await?;
-    sqlx::query(
-        r#"INSERT INTO "AIInsight" (
-               "_id", "version", "projectId", "insightType", "status", "severity",
-               "fingerprint", "title", "detailMarkdown", "evidence",
-               "telemetryServiceId", "serviceName", "occurrenceCount",
-               "firstSeenAt", "lastSeenAt", "humanVerdictAt", "createdByActorType"
-           ) VALUES (
-               $1, 1, $2, 'DeployRegression', 'Dismissed', 'High',
-               'fp:bill-deploy', 'Dismissed deploy', 'Dismissed', '{}'::jsonb,
-               $3, 'billing', 1, NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour',
-               NOW() - INTERVAL '30 minutes', 'System'
-           )"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_2)
-    .bind(svc_2)
-    .execute(&pool)
-    .await?;
-
-    let cooldown_batch = vec![
-        candidate(
-            "DeployRegression",
-            "High",
-            "fp:bill-deploy",
-            "Dismissed deploy",
-            svc_2,
-            "billing",
-            json!({}),
-        ),
-        candidate(
-            "NewException",
-            "High",
-            "fp:bill-exc",
-            "Billing exception",
-            svc_2,
-            "billing",
-            json!({}),
-        ),
-        candidate(
-            "ErrorLogSpike",
-            "Medium",
-            "fp:bill-logs",
-            "Billing error logs",
-            svc_2,
-            "billing",
-            json!({}),
-        ),
-    ];
-
-    let res_cd = upsert_candidates(&pool, project_2, &cooldown_batch, now, &nothing_apart).await;
-    assert_eq!(
-        res_cd.suppressed, 1,
-        "primary should be cooldown-suppressed"
-    );
-    assert_eq!(res_cd.created.len(), 2);
-
-    let promoted_exc_ev: Value = sqlx::query_scalar(
-        r#"SELECT "evidence" FROM "AIInsight" WHERE "projectId" = $1 AND "fingerprint" = 'fp:bill-exc'"#,
-    )
-    .bind(project_2)
-    .fetch_one(&pool)
-    .await?;
-    let sibling_logs_ev: Value = sqlx::query_scalar(
-        r#"SELECT "evidence" FROM "AIInsight" WHERE "projectId" = $1 AND "fingerprint" = 'fp:bill-logs'"#,
-    )
-    .bind(project_2)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        promoted_exc_ev["correlation"]["isPrimary"],
-        json!(true),
-        "first live sibling must be promoted when primary is suppressed: {promoted_exc_ev}"
-    );
-    assert_eq!(
-        promoted_exc_ev["correlation"]["suppressDuplicateFixDispatch"],
-        json!(false)
-    );
-    assert_eq!(
-        sibling_logs_ev["correlation"]["primaryFingerprint"],
-        json!("fp:bill-exc")
-    );
-    assert_eq!(
-        sibling_logs_ev["correlation"]["suppressDuplicateFixDispatch"],
-        json!(true)
-    );
-
-    Ok(())
-}
-
-/// 2b. An insight tells of the others in its episode but for those of a service that is set apart
-/// from somebody (#18873), also of the one that leads the fix in place of a dismissed one: the
-/// episode keeps one fix.
-#[tokio::test]
-async fn an_insight_tells_of_its_episode_what_everybody_who_reads_it_may_read() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project_id = seed_project(&pool, false).await?;
-    let payroll = seed_service(&pool, project_id, "payroll", None).await?;
-    let shop = seed_service(&pool, project_id, "shop", None).await?;
-    seed_inventory_service(&pool, project_id, payroll, "svc:payroll", "payroll").await?;
-    seed_inventory_service(&pool, project_id, shop, "svc:shop", "shop").await?;
-    seed_depends_on_edge(&pool, project_id, "svc:shop", "svc:payroll").await?;
-    sqlx::query(
-        r#"INSERT INTO "AIInsight" (
-               "_id", "version", "projectId", "insightType", "status", "severity",
-               "fingerprint", "title", "detailMarkdown", "evidence",
-               "telemetryServiceId", "serviceName", "occurrenceCount",
-               "firstSeenAt", "lastSeenAt", "humanVerdictAt", "createdByActorType"
-           ) VALUES (
-               $1, 1, $2, 'DeployRegression', 'Dismissed', 'High',
-               'fp:payroll-deploy', 'Dismissed deploy', 'Dismissed', '{}'::jsonb,
-               $3, 'payroll', 1, NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour',
-               NOW() - INTERVAL '30 minutes', 'System'
-           )"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(payroll)
-    .execute(&pool)
-    .await?;
-
-    let of = |insight_type, severity, fingerprint, title, service_id, service_name| {
-        candidate(
-            insight_type,
-            severity,
-            fingerprint,
-            title,
-            service_id,
-            service_name,
-            json!({}),
-        )
-    };
-    let batch = [
-        of(
-            "DeployRegression",
-            "High",
-            "fp:payroll-deploy",
-            "Payroll got worse after a deploy",
-            payroll,
-            "payroll",
-        ),
-        of(
-            "NewException",
-            "High",
-            "fp:payroll-exc",
-            "New exception in payroll",
-            payroll,
-            "payroll",
-        ),
-        of(
-            "NewException",
-            "Medium",
-            "fp:shop-exc",
-            "New exception in shop",
-            shop,
-            "shop",
-        ),
-        of(
-            "ErrorLogSpike",
-            "Medium",
-            "fp:shop-logs",
-            "Error log spike in shop",
-            shop,
-            "shop",
-        ),
-    ];
-    let set_apart = SetApart::of([payroll.to_string()]);
-    let filed = upsert_candidates(&pool, project_id, &batch, Utc::now(), &set_apart).await;
-    assert_eq!((filed.created.len(), filed.suppressed), (3, 1), "{filed:?}");
-
-    let mut told = std::collections::HashMap::new();
-    for fingerprint in ["fp:payroll-exc", "fp:shop-exc", "fp:shop-logs"] {
-        let evidence: Value = sqlx::query_scalar(
-            r#"SELECT "evidence" FROM "AIInsight" WHERE "projectId" = $1 AND "fingerprint" = $2"#,
-        )
-        .bind(project_id)
-        .bind(fingerprint)
-        .fetch_one(&pool)
-        .await?;
-        told.insert(fingerprint, evidence["correlation"].clone());
-    }
-    let leading = &told["fp:payroll-exc"];
-    assert_eq!(leading["isPrimary"], json!(true), "{leading}");
-    assert_eq!(leading["primaryFingerprint"], json!("fp:payroll-exc"));
-    assert_eq!(leading["correlatedCount"], json!(4));
-    for fingerprint in ["fp:shop-exc", "fp:shop-logs"] {
-        let correlation = &told[fingerprint];
-        assert!(
-            !correlation.to_string().contains("payroll"),
-            "{correlation}"
-        );
-        assert_eq!(correlation["correlatedCount"], json!(2));
-        assert_eq!(correlation["correlatedServices"], json!(["shop"]));
-        assert_eq!(correlation["primaryFingerprint"], json!("fp:shop-exc"));
-        // The fix is the leading insight's.
-        assert_eq!(correlation["episodeKey"], leading["episodeKey"]);
-        assert_eq!(correlation["isPrimary"], json!(false));
-        assert_eq!(correlation["suppressDuplicateFixDispatch"], json!(true));
-    }
-    Ok(())
-}
-
-/// 3. `ChangeRollback` + `DeployRegressionResponder`: proposes deterministic `kubectl rollout undo`
+/// 2. `ChangeRollback` + `DeployRegressionResponder`: proposes deterministic `kubectl rollout undo`
 /// in `Suggest` mode (`RequiresApproval`, `wasAutoExecuted = false`), dedupes repeat runs, and
 /// refuses when a later non-failed change touched the same Deployment.
 #[tokio::test]
@@ -1777,7 +1347,7 @@ async fn mock_gitlab_handler(
         .into_response()
 }
 
-/// 4. Non-K8s `DeployRegressionResponder` against a real local mock GitLab HTTP server:
+/// 3. Non-K8s `DeployRegressionResponder` against a real local mock GitLab HTTP server:
 /// verifies offending MR resolution, private Review comment + dedupe, public repo Link-only
 /// privacy downgrade, open-PR cap enforcement, and opt-in automatic Git revert `AIRun` creation!
 #[tokio::test]
@@ -2169,7 +1739,7 @@ async fn post_json(
     Ok((status, json_val))
 }
 
-/// 5. Live HTTP route `POST /api/ai-insight/deploy-regression-revert`:
+/// 4. Live HTTP route `POST /api/ai-insight/deploy-regression-revert`:
 /// verifies auth/permissions, product toggle, validation refusals, real `CodeFix` `AIRun`
 /// creation + insight `ActionRequired -> FixOpened` transition, idempotent dedupe, and
 /// private-record hidden-task protection without leaking `runId`.

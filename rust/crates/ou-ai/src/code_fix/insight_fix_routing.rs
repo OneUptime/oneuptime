@@ -14,11 +14,9 @@
 //!
 //! A finding the Traces or Exceptions product opens its own pull requests for (its "Open pull
 //! requests automatically" on) is that product's ([`super::telemetry_ai_routing`]), never fixed
-//! twice. Each fix is OneUptime's own - no person asked - and one per finding (and per correlated
-//! episode): a fix of the same trace or exception on its way, or that did its work, is not opened
-//! again.
-
-use std::collections::HashSet;
+//! twice. Each fix is OneUptime's own - no person asked - and one per finding: a fix of the same
+//! trace or exception on its way, or that did its work, is not opened again, and what belongs with
+//! another finding waits behind that one ([`crate::insight_scan::related`]).
 
 use chrono::{DateTime, Duration, Utc};
 use ou_code_host::task_type::CodeFixTaskType;
@@ -32,7 +30,6 @@ use super::exception_insight_fix::read_exception;
 use super::fix_performance::create_from_findings;
 use super::span_tree::PerformanceFinding;
 use crate::code_task::CodeTaskApiState;
-use crate::insight_scan::correlator::{is_duplicate_fix_suppressed, read_episode_key};
 use crate::insight_scan::priority_ranker::{rank_insights_for_routing, RankableInsight};
 
 /// The kind of a latency regression (`AIInsightType.TraceLatencyRegression`).
@@ -151,9 +148,6 @@ pub async fn route_new_latency_fix(
         return Ok(None);
     };
     let evidence: Option<Value> = insight.try_get("evidence").map_err(failed)?;
-    if is_duplicate_fix_suppressed(evidence.as_ref()) {
-        return Ok(None);
-    }
     let Some((trace_id, findings, locations)) = latency_fix_of(
         insight.try_get("traceId").map_err(failed)?,
         &evidence.unwrap_or(Value::Null),
@@ -278,20 +272,9 @@ pub async fn start_waiting_code_fault_fixes(
     )
     .await;
     let root = InteractionProps::root();
-    let mut dispatched_episodes: HashSet<String> = HashSet::new();
     let mut opened = 0;
     for insight in ranked {
         let insight_id = insight.id;
-        if is_duplicate_fix_suppressed(insight.evidence.as_ref()) {
-            continue;
-        }
-        let episode_key = read_episode_key(insight.evidence.as_ref());
-        if episode_key
-            .as_deref()
-            .is_some_and(|key| dispatched_episodes.contains(key))
-        {
-            continue;
-        }
         let Some(exception_id) = insight.telemetry_exception_id else {
             continue;
         };
@@ -313,9 +296,6 @@ pub async fn start_waiting_code_fault_fixes(
             .await;
         match started {
             Ok(run_id) => {
-                if let Some(key) = episode_key {
-                    dispatched_episodes.insert(key);
-                }
                 if link_fix(code.pool(), insight_id, run_id).await? {
                     opened += 1;
                 }

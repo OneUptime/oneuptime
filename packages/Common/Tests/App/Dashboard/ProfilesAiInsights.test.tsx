@@ -49,6 +49,11 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     __esModule: true,
     default: {
       getList: async (request: ListRequest): Promise<unknown> => {
+        // How many insights wait behind each row: none does here.
+        if (request.query["evidence"]) {
+          return { data: [], count: 0, skip: 0, limit: request.limit };
+        }
+
         listRequests.push(request);
         return {
           data: rows.slice(request.skip, request.skip + request.limit),

@@ -209,6 +209,34 @@ async fn an_address_is_found_as_it_was_typed() -> TestResult {
 }
 
 #[tokio::test]
+async fn insights_are_found_by_the_one_that_their_evidence_names() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let database = Database::over(pool);
+    for (id, evidence) in [
+        (
+            FIRST,
+            json!({ "exception": { "exceptionType": "TypeError" } }),
+        ),
+        (SECOND, json!({ "log": {}, "relatedTo": FIRST })),
+        (THIRD, json!({ "trace": {}, "relatedTo": SECOND })),
+    ] {
+        let insight = json!({ "title": "An insight", "evidence": evidence });
+        database.store("AIInsight", id, insight).await?;
+    }
+    let any_of = |ids: Value| json!({ "_type": "Includes", "value": ids });
+    for (related_to, found) in [
+        (json!(FIRST), vec![SECOND]),
+        (json!(THIRD), vec![]),
+        (any_of(json!([FIRST, THIRD])), vec![SECOND]),
+        (any_of(json!([FIRST, SECOND])), vec![SECOND, THIRD]),
+    ] {
+        let filter = json!({ "evidence": { "relatedTo": related_to } });
+        assert_eq!(database.found("AIInsight", &filter).await?, found);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_search_finds_a_number_and_a_text_that_was_pasted() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let database = Database::over(pool);
