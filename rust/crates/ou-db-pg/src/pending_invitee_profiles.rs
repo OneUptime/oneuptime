@@ -87,21 +87,29 @@ pub struct MembershipRecord {
     pub created_at: Option<String>,
 }
 
-/// Whether `props` sees every profile without pending-invitee withholding or account-date blocking.
-pub fn sees_every_profile(props: &InteractionProps) -> bool {
-    props.is_root || props.is_master_admin
+/// The project a `ReadAudience` run reads for: explicitly passed, or carried on `props`.
+fn effective_audience_project(
+    props: &InteractionProps,
+    audience_project_id: Option<Uuid>,
+) -> Option<Uuid> {
+    audience_project_id.or_else(|| props.audience().map(|audience| audience.project_id))
 }
 
-/// Like [`sees_every_profile`], accounting for an AI/server `ReadAudience` run which reads as root
-/// for the readers of a specific project (`audience_project_id`).
+/// Whether `props` sees every profile without pending-invitee withholding or account-date blocking.
+///
+/// A `ReadAudience` run reads as root for a project's readers and never sees every profile
+/// (matching Node's `PendingInviteeProfiles.seesEveryProfile`).
+pub fn sees_every_profile(props: &InteractionProps) -> bool {
+    props.reads_everything()
+}
+
+/// Like [`sees_every_profile`], accounting for an explicit `audience_project_id` as well as any
+/// `ReadAudience` carried on `props`.
 pub fn sees_every_profile_for_audience(
     props: &InteractionProps,
     audience_project_id: Option<Uuid>,
 ) -> bool {
-    if audience_project_id.is_some() {
-        return false;
-    }
-    sees_every_profile(props)
+    effective_audience_project(props, audience_project_id).is_none() && sees_every_profile(props)
 }
 
 /// Whether `(table_name, column)` is one of `User`'s account date/version columns.
@@ -127,7 +135,7 @@ pub fn assert_may_read_through_relation(
 /// Returns the signed-in reader's user ID when the caller is a person (never for API keys,
 /// workflows, public callers, or `ReadAudience` runs).
 pub fn reader_user_id(props: &InteractionProps, audience_project_id: Option<Uuid>) -> Option<Uuid> {
-    if audience_project_id.is_some()
+    if effective_audience_project(props, audience_project_id).is_some()
         || matches!(
             props.user_type,
             UserType::Api | UserType::Workflow | UserType::Public
@@ -148,11 +156,13 @@ pub fn reader_project_id(
     branch_project: Option<Uuid>,
     audience_project_id: Option<Uuid>,
 ) -> Option<Uuid> {
-    audience_project_id.or(branch_project).or_else(|| {
-        props
-            .normalized_tenant_id()
-            .and_then(|id| Uuid::parse_str(&id).ok())
-    })
+    effective_audience_project(props, audience_project_id)
+        .or(branch_project)
+        .or_else(|| {
+            props
+                .normalized_tenant_id()
+                .and_then(|id| Uuid::parse_str(&id).ok())
+        })
 }
 
 /// Resolves the `ProfileReader` for pending-invitee SQL narrowing, sorting, and hydration.
@@ -487,9 +497,26 @@ mod tests {
         assert!(sees_every_profile(&root));
         assert!(sees_every_profile(&master));
         assert!(!sees_every_profile(&member));
-        // ReadAudience reads as root for a project audience and MUST NOT bypass withholding.
+        // ReadAudience reads as root for a project audience and MUST NOT bypass withholding,
+        // whether the audience project is passed explicitly or carried on `props.read_audience`.
         assert!(!sees_every_profile_for_audience(&root, Some(P1)));
         assert!(sees_every_profile_for_audience(&root, None));
+        let audience_props = crate::read_audience::ReadAudience {
+            project_id: P1,
+            ..crate::read_audience::ReadAudience::default()
+        }
+        .read_props();
+        assert!(!sees_every_profile(&audience_props));
+        assert!(!sees_every_profile_for_audience(&audience_props, None));
+        assert_eq!(reader_user_id(&audience_props, None), None);
+        assert_eq!(
+            profile_reader(&audience_props, None, None),
+            Some(ProfileReader::Project(P1))
+        );
+        assert_eq!(reader_project_id(&audience_props, None, None), Some(P1));
+        assert!(
+            assert_may_read_through_relation(user_table, "createdAt", &audience_props).is_err()
+        );
 
         for col in ACCOUNT_DATE_COLUMNS {
             assert!(is_account_date_column("User", col));
