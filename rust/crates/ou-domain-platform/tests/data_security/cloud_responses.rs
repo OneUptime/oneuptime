@@ -1318,13 +1318,13 @@ impl ObjectStoreReader for MockObjReader {
 
     async fn list_objects(
         &self,
+        _folder: Option<&str>,
         _next_token: Option<&str>,
         _max_keys: usize,
     ) -> Result<ObjectStoreListPage, String> {
         Ok(ObjectStoreListPage {
             objects: self.objects.clone(),
-            next_token: None,
-            archived: Vec::new(),
+            ..ObjectStoreListPage::default()
         })
     }
 
