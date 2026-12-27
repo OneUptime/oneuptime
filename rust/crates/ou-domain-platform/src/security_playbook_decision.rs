@@ -41,6 +41,7 @@ use ou_notifications::playbook_approval::{
     SUBMIT_APPROVE_SOME, VIEW_APPROVE_SOME,
 };
 use ou_notifications::workspace_message_time;
+use ou_wire::ExceptionCode;
 use ou_workers::executors::owner_notifications::load_user_language;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -1094,7 +1095,11 @@ impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
         {
             return match error {
                 PlatformError::NotFound(_) => refused(ApprovalAnswer::NoLongerWaiting),
-                PlatformError::NotAuthorized(msg) => PressOutcome::Refused(msg),
+                PlatformError::NotAuthorized(msg)
+                | PlatformError::Refused {
+                    code: ExceptionCode::PaymentRequiredException,
+                    message: msg,
+                } => PressOutcome::Refused(msg),
                 _ => refused(ApprovalAnswer::CouldNotCheck),
             };
         }
@@ -1203,7 +1208,13 @@ impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
                     _ => PressOutcome::Refused(message),
                 }
             }
-            Err(PlatformError::NotAuthorized(message)) => PressOutcome::Refused(message),
+            Err(
+                PlatformError::NotAuthorized(message)
+                | PlatformError::Refused {
+                    code: ExceptionCode::PaymentRequiredException,
+                    message,
+                },
+            ) => PressOutcome::Refused(message),
             Err(error) => {
                 tracing::error!(run_id = %round.run_id, error = %error, "Could not decide on a playbook step from a chat");
                 refused(ApprovalAnswer::CouldNotCheck)

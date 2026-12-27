@@ -451,10 +451,9 @@ pub(super) fn map_pg_db_error(err: DbError) -> DomainError {
             DomainError::TooManyRequests(message)
         }
         DbError::NotAuthenticated(msg) => DomainError::NotAuthenticated(msg),
-        DbError::NotAuthorized(msg)
-        | DbError::Forbidden(msg)
-        | DbError::PaymentRequired(msg)
-        | DbError::SsoRequired(msg) => DomainError::NotAuthorized(msg),
+        DbError::NotAuthorized(msg) | DbError::Forbidden(msg) | DbError::SsoRequired(msg) => {
+            DomainError::NotAuthorized(msg)
+        }
         DbError::NotFound(msg) | DbError::TenantNotFound(msg) => DomainError::NotFound(msg),
         failed => failed.into(),
     }

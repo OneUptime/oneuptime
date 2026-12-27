@@ -196,7 +196,11 @@ pub(crate) async fn post_retention(
         {
             Ok(rules) => Some(rules),
             Err(error) => match map_db_error(error) {
-                PlatformError::NotAuthorized(_) => None,
+                PlatformError::NotAuthorized(_)
+                | PlatformError::Refused {
+                    code: ExceptionCode::PaymentRequiredException,
+                    ..
+                } => None,
                 error => return Err(error),
             },
         };

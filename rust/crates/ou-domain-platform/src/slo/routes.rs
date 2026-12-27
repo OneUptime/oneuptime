@@ -844,7 +844,14 @@ pub(super) async fn bulk_recommended_policy_handler(
         let slo = match get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id).await
         {
             Ok(Some(slo)) => slo,
-            Ok(None) | Err(PlatformError::NotAuthorized(_)) => {
+            Ok(None)
+            | Err(
+                PlatformError::NotAuthorized(_)
+                | PlatformError::Refused {
+                    code: ExceptionCode::PaymentRequiredException,
+                    ..
+                },
+            ) => {
                 results.push(refused_bulk_result(&slo_id, "tiers"));
                 continue;
             }

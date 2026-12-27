@@ -134,10 +134,9 @@ pub(crate) fn map_db_error(err: DbError) -> PlatformError {
             retry_after_secs,
         },
         DbError::NotAuthenticated(msg) => PlatformError::NotAuthenticated(msg),
-        DbError::NotAuthorized(msg)
-        | DbError::Forbidden(msg)
-        | DbError::PaymentRequired(msg)
-        | DbError::SsoRequired(msg) => PlatformError::NotAuthorized(msg),
+        DbError::NotAuthorized(msg) | DbError::Forbidden(msg) | DbError::SsoRequired(msg) => {
+            PlatformError::NotAuthorized(msg)
+        }
         DbError::NotFound(msg) | DbError::TenantNotFound(msg) => PlatformError::NotFound(msg),
         DbError::Database(why) => PlatformError::Internal(why),
         said => PlatformError::Refused {

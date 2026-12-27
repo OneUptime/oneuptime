@@ -875,144 +875,6 @@ rust/crates/ou-data-classifier/src/path_pattern.rs
 rust/crates/ou-data-classifier/src/regexp/mod.rs
   Regex::is_compiled - leftover
 
-rust/crates/ou-database-agent/src/statements.rs
-  check_custom_sql - leftover
-
-rust/crates/ou-database-agent/src/work.rs
-  DATABASE_AGENT_POLL_INTERVAL_IN_MS - leftover
-
-rust/crates/ou-databases/src/container_classifier.rs
-  CONTAINER_CLASSIFIER_LABEL_KEYS - leftover
-  has_database_workload_labels - leftover
-
-rust/crates/ou-databases/src/engine_readings.rs
-  all_templates - leftover
-
-rust/crates/ou-db-ch/src/change_events.rs
-  append_change_event_to_buffer - leftover
-
-rust/crates/ou-db-ch/src/client.rs
-  ClickHouseClient::reads_elsewhere - leftover
-  TableCompatibilityReport - leftover
-
-rust/crates/ou-db-ch/src/client/deserializer.rs
-  de_i64_from_str_or_num - leftover
-
-rust/crates/ou-db-ch/src/client/wal_flush.rs
-  ClickHouseClient::flush_wal - leftover
-  ClickHouseClient::run_data_migrations - leftover
-  ClickHouseClient::verify_table_columns - leftover
-
-rust/crates/ou-db-ch/src/lib.rs
-  gzip_decompress_bounded - leftover
-
-rust/crates/ou-db-ch/src/query/mod.rs
-  AggregationInterval::is_calendar - leftover
-
-rust/crates/ou-db-ch/src/query/predicates.rs
-  StatementGenerator::to_where_or_branches - leftover
-
-rust/crates/ou-db-ch/src/schema.rs
-  BaselineObject::column_definitions - leftover
-  BaselineObject::skip_indexes - leftover
-  builtin_clickhouse_migrations - leftover
-
-rust/crates/ou-db-ch/src/statement.rs
-  Statement::with_max_hex_len - leftover
-  is_scrub_hash_token - leftover
-
-rust/crates/ou-db-ch/src/wal.rs
-  LocalDiskWal::seal_active_segment - leftover
-  WalConfig::from_env - leftover
-
-rust/crates/ou-db-ch/src/wal_claim.rs
-  WalDirClaim::taken_over_segments - leftover
-
-rust/crates/ou-db-pg/src/baseline.rs
-  PROGRESS_TABLE - leftover
-
-rust/crates/ou-db-pg/src/grant_ceiling.rs
-  api_key_allow_rows - leftover
-  assert_caller_can_take_key - leftover
-
-rust/crates/ou-db-pg/src/hooks.rs
-  PgHookRegistry::tables_with_own_hooks - leftover
-
-rust/crates/ou-db-pg/src/lib.rs
-  PgDataMigration - leftover
-  PgPoolConfig - leftover
-  connect_pool - leftover
-  run_data_migrations - leftover
-  run_data_migrations_with - leftover
-
-rust/crates/ou-db-pg/src/metadata.rs
-  NUMBERED_LIST_TABLES - leftover
-
-rust/crates/ou-db-pg/src/metadata/owners_and_billing.rs
-  BillingPlanGateRegistry::column_count - leftover
-  BillingPlanGateRegistry::register_column - leftover
-  BillingPlanGateRegistry::set_leftover_policy - leftover
-  BillingPlanGateRegistry::table_count - leftover
-
-rust/crates/ou-db-pg/src/milestones.rs
-  ProjectMilestonesRelay::filled - leftover
-
-rust/crates/ou-db-pg/src/project_references.rs
-  project_reference_tables - leftover
-
-rust/crates/ou-db-pg/src/props.rs
-  UserPermission::with_labels - leftover
-  UserPermission::with_team - leftover
-
-rust/crates/ou-db-pg/src/query.rs
-  compile_paged_find - leftover
-  compile_sort - leftover
-
-rust/crates/ou-db-pg/src/query_timeout.rs
-  CancelOnTimeoutPool::with_query_timeout - leftover
-
-rust/crates/ou-db-pg/src/rbac/engine_columns_write.rs
-  RbacEngine::check_query_columns_permission - leftover
-  RbacEngine::check_select_permission - leftover
-  RbacEngine::check_sort_permission - leftover
-
-rust/crates/ou-db-pg/src/rbac/engine_query.rs
-  RbacEngine::column_permissions - leftover
-
-rust/crates/ou-db-pg/src/read_audience.rs
-  ReadAudience::is_narrowed - leftover
-
-rust/crates/ou-db-pg/src/read_replica.rs
-  ReadReplicaRouter::marks_are_shared - leftover
-  ReadReplicaRouter::with_window - leftover
-  ReplicaReads::with_query_timeout - leftover
-
-rust/crates/ou-db-pg/src/rehash_on_use.rs
-  RehashOnUse::previous_secret - leftover
-  RehashOnUse::with_clock - leftover
-
-rust/crates/ou-db-pg/src/schema_migrations.rs
-  run_schema_migrations - leftover
-
-rust/crates/ou-db-pg/src/server_products.rs
-  ServerProducts::off_products - leftover
-
-rust/crates/ou-db-pg/src/service/emitters.rs
-  NoopPgHooks - leftover
-  PubSubRealtimeEmitter - leftover
-  can_emit_workflow_for_record - leftover
-
-rust/crates/ou-db-pg/src/service/executor.rs
-  SqlxPgExecutor::timed_pool - leftover
-  SqlxPgExecutor::with_query_timeout - leftover
-
-rust/crates/ou-db-pg/src/service/mod.rs
-  PgService::register_hooks - leftover
-  PgService::replica_router - leftover
-
-rust/crates/ou-db-pg/src/table_permission.rs
-  DECLARED_MODELS - leftover
-
 rust/crates/ou-delivery-ledger/src/dispatch.rs
   DeliveryDispatch::failure_reason - leftover
   DeliveryDispatch::is_ended - leftover
@@ -3328,14 +3190,6 @@ rust/crates/ou-sandbox/src/lib.rs
   SandboxRunner::engine_name - leftover
   SandboxRunner::with_driver - leftover
 
-rust/crates/ou-schema-ir/src/lib.rs
-  ChTableDescriptor::materialized_views - leftover
-  PgTableDescriptor::indexes - leftover
-  SchemaSummary - leftover
-  find_ch_table_by_crud_path - leftover
-  find_pg_table_by_crud_path - leftover
-  schema_summary - leftover
-
 rust/crates/ou-security-rules/src/real_time.rs
   forget_rules - leftover
 
@@ -3472,15 +3326,6 @@ rust/crates/ou-sip-gateway/src/srtp.rs
 
 rust/crates/ou-sip-gateway/src/tts.rs
   TtsEngine::preference - leftover
-
-rust/crates/ou-sqlx/src/pool.rs
-  PgPool::connect_lazy - leftover
-  PgPool::connect_lazy_with - leftover
-  PgPoolOptions::after_connect - leftover
-  PgPoolOptions::connect_lazy - leftover
-
-rust/crates/ou-sqlx/src/transaction.rs
-  PgTransaction - leftover
 
 rust/crates/ou-telemetry-jobs/src/deleted_projects.rs
   TelemetryOfDeletedProjects::with_options - leftover
@@ -3775,11 +3620,6 @@ rust/crates/ou-workers/src/executors/server_alert_test.rs
 
 rust/crates/ou-workers/src/executors/support.rs
   ExecutorDeps::with_blob_store - leftover
-
-rust/crates/ou-workers/src/not_ported.rs
-  NotPortedJob::issue_url - leftover
-  not_run - leftover
-  partial - leftover
 
 rust/crates/ou-workers/src/owner_dispatch.rs
   AllProductsEnabledGate - leftover

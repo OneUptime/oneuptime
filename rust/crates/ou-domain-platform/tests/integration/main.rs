@@ -52,6 +52,7 @@ mod mounting;
 mod network_address_names_pg;
 mod not_served_routes;
 mod openstack_alert_context_pg_ch;
+mod payment_required_status_pg;
 mod pg_store;
 mod previous_encryption_key_pg;
 mod private_pages;

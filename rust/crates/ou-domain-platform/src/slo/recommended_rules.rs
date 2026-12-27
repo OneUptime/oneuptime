@@ -29,6 +29,7 @@ use axum::extract::State;
 use axum::response::Response;
 use axum::Json;
 use ou_db_pg::{DatabaseRequestType, DbError};
+use ou_wire::ExceptionCode;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -324,7 +325,14 @@ pub(super) async fn bulk_recommended_rules_handler(
         let found = get_slo_as_caller(&state, &headers, &principal, &project_id, &slo_id).await;
         let slo = match found {
             Ok(Some(slo)) => slo,
-            Ok(None) | Err(PlatformError::NotAuthorized(_)) => {
+            Ok(None)
+            | Err(
+                PlatformError::NotAuthorized(_)
+                | PlatformError::Refused {
+                    code: ExceptionCode::PaymentRequiredException,
+                    ..
+                },
+            ) => {
                 results.push(refused_bulk_result(&slo_id, "rules"));
                 continue;
             }
