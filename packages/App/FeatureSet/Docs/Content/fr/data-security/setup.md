@@ -272,7 +272,7 @@ Désactivez **Conserver les échantillons masqués** dans les paramètres du pro
 
 Les copies de données entre magasins de données sont trouvées par empreintes, pas par valeurs : 128 nombres de 16 bits pour chaque type de données, hachés avec une clé propre au projet (voir [Comment les empreintes restent privées](/docs/data-security/flows-access-residency#comment-les-empreintes-restent-privées)).
 
-Une détection compte pour son magasin de données pendant 30 jours après la dernière analyse qui l'a vue, car un échantillon peut manquer ce qui s'y trouve encore. Si un magasin de données est analysé moins souvent que tous les 15 jours, ce que ses deux dernières analyses ont vu compte aussi. Une détection non vue depuis 90 jours est supprimée. Un magasin de données conserve au plus 2 000 détections.
+Une détection compte pour son magasin de données pendant 30 jours après la dernière analyse qui l'a vue, car un échantillon peut manquer ce qui s'y trouve encore. Si un magasin de données est analysé moins souvent que tous les 15 jours, ce que ses deux dernières analyses ont vu compte aussi. Un magasin de données qu'il faut plusieurs analyses pour lire en entier garde ses détections jusqu'à ce qu'il ait été lu en entier deux fois de plus sans elles. Une détection non vue depuis 90 jours est supprimée dès qu'elle ne compte plus. Un magasin de données conserve au plus 2 000 détections.
 
 ## Paramètres
 

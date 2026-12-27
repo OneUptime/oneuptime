@@ -272,7 +272,7 @@ Disattiva **Conserva campioni mascherati** nelle impostazioni del progetto per c
 
 Le copie di dati tra archivi si trovano tramite impronte, non valori: 128 numeri a 16 bit per ogni tipo di dati, sottoposti a hash con una chiave propria del progetto (vedi [Come le impronte restano private](/docs/data-security/flows-access-residency#come-le-impronte-restano-private)).
 
-Un risultato conta per il suo archivio per 30 giorni dopo l'ultima volta che una scansione lo ha visto, perché un campione può non cogliere ciò che c'è ancora. Se un archivio viene scansionato meno spesso di ogni 15 giorni, conta anche ciò che hanno visto le sue ultime due scansioni. Uno non visto per 90 giorni viene eliminato. Un archivio conserva al massimo 2.000 risultati.
+Un risultato conta per il suo archivio per 30 giorni dopo l'ultima volta che una scansione lo ha visto, perché un campione può non cogliere ciò che c'è ancora. Se un archivio viene scansionato meno spesso di ogni 15 giorni, conta anche ciò che hanno visto le sue ultime due scansioni. Un archivio che richiede più scansioni per essere letto per intero conserva i suoi risultati finché non è stato letto per intero altre due volte senza di essi. Uno non visto per 90 giorni viene eliminato non appena non conta più. Un archivio conserva al massimo 2.000 risultati.
 
 ## Impostazioni
 

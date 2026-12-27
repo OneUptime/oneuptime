@@ -831,6 +831,7 @@ pub fn read_probe_store_work(value: &Value) -> Option<DataSecurityProbeStoreWork
         places: ScanPlaces {
             scan: place("resumeAt"),
             model: place("modelResumeAt"),
+            part: None,
         },
         password_fields: read_strings(
             item.get("plaintextPasswordFields"),
@@ -899,7 +900,7 @@ impl ContentScanResult {
     fn before_reading(options: &CompiledScanOptions) -> Self {
         Self {
             is_complete: true,
-            next_state: next_state_at(&options.places),
+            next_state: next_state_at(&options.places.clone().unmoved()),
             plaintext_password_fields: options.password_fields.clone(),
             ..Self::default()
         }

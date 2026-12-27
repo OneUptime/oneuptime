@@ -342,19 +342,28 @@ async fn a_scan_stopped_at_its_limits_says_so_and_goes_on_there_next_time() -> T
     stopped["isComplete"] = json!(false);
     stopped["plaintextPasswordFields"] = json!(["public.users.password"]);
     stopped["nextState"] = json!({
+        "resumeAt": "public.orders",
         "model": { "resumeAt": "public.customers", "more": 1 },
+        "part": { "passed": 1, "all": 3 },
         "fingerprint": "made up",
     });
     assert_eq!(office.report(store, "result", stopped).await?, FOUND);
     let record = office.record(store).await?;
     assert_eq!(record["contentScanStatus"], "Partly succeeded");
+    let mut state = record["contentScanState"].clone();
+    let rounds = state.as_object_mut().and_then(|it| it.remove("rounds"));
     assert_eq!(
-        record["contentScanState"],
+        state,
         json!({
+            "resumeAt": "public.orders",
             "model": { "resumeAt": "public.customers" },
             "plaintextPasswordFields": ["public.users.password"],
         })
     );
+    // It read one of three tables, so the round that it began goes on.
+    let rounds = rounds.ok_or("no rounds")?;
+    assert_eq!(rounds["passed"], 1);
+    assert_eq!(rounds["whole"], json!([]));
     Ok(())
 }
 

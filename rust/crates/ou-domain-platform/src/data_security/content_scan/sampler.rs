@@ -201,9 +201,12 @@ pub struct ContentScanResult {
 impl ContentScanResult {
     /// What is known of a store before a scan reads it, and stays so when the scan cannot.
     pub(super) fn before_reading(previous_state: Option<&Map<String, Value>>) -> Self {
+        let mut state = previous_state.cloned().unwrap_or_default();
+        let places = ScanPlaces::read(previous_state).unmoved();
+        places.write_to(&mut state);
         Self {
             is_complete: true,
-            next_state: previous_state.cloned(),
+            next_state: Some(state),
             plaintext_password_fields: password_fields_of(previous_state),
             ..Self::default()
         }

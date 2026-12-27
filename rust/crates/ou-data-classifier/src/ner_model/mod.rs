@@ -43,5 +43,5 @@ pub use scan::{
     get_model_warnings, recognize_fields, recognize_texts, FieldForModel, ModelPlace,
     ModelScanContext, CONTENT_STORE_KEY,
 };
-pub use turns::{ScanPlaces, ScanTurns};
+pub use turns::{ScanPart, ScanPlaces, ScanTurns};
 pub use wordpiece::{WordPieceToken, WordPieceTokenizer};

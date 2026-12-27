@@ -272,7 +272,7 @@ Desative **Manter amostras mascaradas** nas configurações do projeto para guar
 
 As cópias de dados entre repositórios são encontradas por impressões digitais, não por valores: 128 números de 16 bits para cada tipo de dados, com hash feito com uma chave do próprio projeto (veja [Como as impressões digitais permanecem privadas](/docs/data-security/flows-access-residency#como-as-impressões-digitais-continuam-privadas)).
 
-Uma descoberta conta para o seu repositório por 30 dias depois que uma varredura a viu pela última vez, já que uma amostra pode deixar passar o que ainda está lá. Se um repositório é verificado com menos frequência do que a cada 15 dias, o que suas duas últimas varreduras viram também conta. Uma descoberta não vista por 90 dias é excluída. Um repositório guarda no máximo 2.000 descobertas.
+Uma descoberta conta para o seu repositório por 30 dias depois que uma varredura a viu pela última vez, já que uma amostra pode deixar passar o que ainda está lá. Se um repositório é verificado com menos frequência do que a cada 15 dias, o que suas duas últimas varreduras viram também conta. Um repositório que precisa de várias varreduras para ser lido por inteiro mantém suas descobertas até ser lido por inteiro mais duas vezes sem elas. Uma descoberta não vista por 90 dias é excluída assim que deixa de contar. Um repositório guarda no máximo 2.000 descobertas.
 
 ## Configurações
 
