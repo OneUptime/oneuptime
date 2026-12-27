@@ -13,7 +13,9 @@ use ou_db_pg::{
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_data::{render_blocklist_feed_for_family, BlocklistFeedFormat};
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
-use ou_domain_platform::security_protected_addresses::ProtectedAddresses;
+use ou_domain_platform::security_protected_addresses::{
+    ProtectedAddressSource, ProtectedAddresses,
+};
 use ou_domain_platform::state::{
     BlocklistFeedEntry, PlatformConfig, PlatformStore, SecurityBlocklistFeedRecord,
 };
@@ -447,5 +449,177 @@ async fn a_blocklist_feed_serves_no_address_the_project_protects_and_nothing_new
         .hold_blocklist_feed_to_protections(loaded)
         .await?;
     assert!(!readable_again.protection_check_unavailable);
+    Ok(())
+}
+
+/// Kubernetes node addresses (`kubernetes_node_protections`), Google Cloud load balancer
+/// forwarding-rule naming (`google_load_balancer_name`, skipping Private Service Connect rules
+/// with no `loadBalancingScheme`), and AWS load balancer DNS resolution (`resolve_load_balancer`).
+#[tokio::test]
+async fn kubernetes_nodes_gcp_forwarding_rules_and_aws_load_balancers_protect_addresses(
+) -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    project(&pool).await?;
+    let project_id = Uuid::parse_str(PROJECT)?;
+
+    // 1. Kubernetes node with ExternalIP 203.0.113.55.
+    let cluster_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" ("_id", "version", "projectId", "name", "slug", "clusterIdentifier")
+           VALUES ($1, 1, $2, 'prod-cluster', 'prod-cluster', 'prod-cluster')"#,
+    )
+    .bind(cluster_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesResource" (
+               "_id", "version", "projectId", "kubernetesClusterId", "kind", "name",
+               "namespaceKey", "lastSeenAt", "status"
+           ) VALUES (
+               $1, 1, $2, $3, 'Node', 'worker-node-7', '', NOW(),
+               '{"addresses":[{"type":"InternalIP","address":"10.99.0.5"},{"type":"ExternalIP","address":"203.0.113.55"}]}'::jsonb
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(cluster_id)
+    .execute(&pool)
+    .await?;
+
+    // 2. GCP CloudConnection + two ForwardingRules: one PSC (no scheme, skipped) and one LB.
+    let gcp_conn = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets")
+           VALUES ($1, 1, $2, 'GCP Prod', 'gcp', '{}'::jsonb)"#,
+    )
+    .bind(gcp_conn)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    for (name, slug, props) in [
+        ("psc-endpoint", "psc-endpoint", json!({})),
+        (
+            "public-https-lb",
+            "public-https-lb",
+            json!({ "loadBalancingScheme": "EXTERNAL_MANAGED" }),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CloudResource" (
+                   "_id", "version", "projectId", "name", "slug", "resourceIdentifier",
+                   "cloudResourceKind", "cloudProvider", "cloudAccountId", "cloudResourceType",
+                   "cloudProperties", "cloudConnectionId", "lastSeenAt", "inventoriedAt"
+               ) VALUES (
+                   $1, 1, $2, $3, $4, $4, 'resource', 'gcp', 'gcp-proj-1',
+                   'compute.googleapis.com/ForwardingRule', $5, $6, NOW(), NOW()
+               )"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(name)
+        .bind(slug)
+        .bind(props)
+        .bind(gcp_conn)
+        .execute(&pool)
+        .await?;
+    }
+
+    // 3. AWS LoadBalancer with RFC 2606 `.invalid` hostname (exercises `resolve_load_balancer`
+    //    and NXDOMAIN handling cleanly without blocking unrelated addresses).
+    let aws_conn = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets")
+           VALUES ($1, 1, $2, 'AWS Edge', 'aws', '{}'::jsonb)"#,
+    )
+    .bind(aws_conn)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" (
+               "_id", "version", "projectId", "name", "slug", "resourceIdentifier",
+               "cloudResourceKind", "cloudProvider", "cloudAccountId", "cloudResourceType",
+               "cloudEndpoints", "cloudConnectionId", "lastSeenAt", "inventoriedAt"
+           ) VALUES (
+               $1, 1, $2, 'edge-alb', 'edge-alb', 'arn:aws:elb:edge-alb', 'resource', 'aws',
+               '111122223333', 'AWS::ElasticLoadBalancingV2::LoadBalancer',
+               '["nonexistent-edge-alb.invalid"]'::jsonb, $3, NOW(), NOW()
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(aws_conn)
+    .execute(&pool)
+    .await?;
+
+    let svc = service(&pool)?;
+    let node_refusal = block(&svc, "203.0.113.55", &oneuptime()).await;
+    assert!(
+        node_refusal.contains("worker-node-7"),
+        "expected Kubernetes node name in refusal: {node_refusal}"
+    );
+    let node_ada = block(&svc, "203.0.113.55", &ada()).await;
+    assert!(
+        node_ada.contains("one of your project's own addresses"),
+        "expected redacted refusal for Ada: {node_ada}"
+    );
+
+    // Google front-end group in `list_automatic_protections` names the real LB (`public-https-lb`
+    // in `GCP Prod`) for a reader who may read cloud resources, skipping `psc-endpoint`, and stays
+    // unnamed for Ada (who cannot read cloud resources).
+    let protected = ProtectedAddresses::new(pool.clone(), IP_WHITELIST, SsrfPolicy::default());
+    let listed_root = protected
+        .list_automatic_protections(project_id, &svc, &oneuptime())
+        .await;
+    let gcp_group = listed_root
+        .iter()
+        .find(|group| group.source == ProtectedAddressSource::GoogleFrontEnd)
+        .ok_or("missing GoogleFrontEnd group")?;
+    assert!(
+        gcp_group
+            .protections
+            .iter()
+            .any(|p| { p.name == "public-https-lb" && p.location.as_deref() == Some("GCP Prod") }),
+        "expected named GCP load balancer: {:?}",
+        gcp_group.protections
+    );
+    assert!(gcp_group
+        .protections
+        .iter()
+        .all(|p| p.name != "psc-endpoint"));
+    let k8s_group = listed_root
+        .iter()
+        .find(|group| group.source == ProtectedAddressSource::KubernetesNode)
+        .ok_or("missing KubernetesNode group")?;
+    assert!(
+        k8s_group
+            .protections
+            .iter()
+            .any(|p| p.name == "worker-node-7" && p.protected_value == "203.0.113.55"),
+        "expected Kubernetes node protection: {:?}",
+        k8s_group.protections
+    );
+
+    let listed_ada = protected
+        .list_automatic_protections(project_id, &svc, &ada())
+        .await;
+    let gcp_group_ada = listed_ada
+        .iter()
+        .find(|group| group.source == ProtectedAddressSource::GoogleFrontEnd)
+        .ok_or("missing GoogleFrontEnd group for Ada")?;
+    assert!(
+        gcp_group_ada.protections.iter().all(|p| p.name.is_empty()),
+        "expected unnamed GoogleFrontEnd protections for Ada: {:?}",
+        gcp_group_ada.protections
+    );
+
+    // Unrelated public address is still blockable (confirming AWS LB NXDOMAIN resolved cleanly).
+    assert_eq!(
+        block(&svc, "203.0.113.209", &oneuptime()).await,
+        "blocked 203.0.113.209"
+    );
     Ok(())
 }
