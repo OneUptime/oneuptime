@@ -13,8 +13,9 @@ use ou_domain_platform::data_observability::reconciliation::{
     ReconciliationOutcome, ReconciliationSide, ReconciliationStatus, ToleranceType,
 };
 use ou_domain_platform::data_observability::reconciliation_compare::{
-    compare_all_reconciliations, read_side, reconciliation_metric_row, ReconciliationRow,
-    SideCheckRow, DATA_RECONCILIATION_METRICS, DELETED_CHECK_MESSAGE, RECONCILIATIONS_PER_PAGE,
+    compare_all_reconciliations, compare_for_reconciliations, find_reconciliations_by_ids,
+    read_side, reconciliation_metric_row, ReconciliationRow, SideCheckRow,
+    DATA_RECONCILIATION_METRICS, DELETED_CHECK_MESSAGE, RECONCILIATIONS_PER_PAGE,
 };
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -800,5 +801,78 @@ async fn reconciliations_are_read_two_hundred_at_a_time() -> TestResult {
     let compared =
         compare_all_reconciliations(&pool, &writer, &MonitorMetricRetention::new(), now()).await?;
     assert_eq!(compared, RECONCILIATIONS_PER_PAGE as u64 + 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn compare_for_reconciliations_compares_only_named_live_ids() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    setup(&pool).await?;
+    let (s1, t1) = checks(&pool).await?;
+    last_run(&pool, s1, "100", Some(minutes_ago(3)), "Ran", None, None).await?;
+    last_run(&pool, t1, "100", Some(minutes_ago(2)), "Ran", None, None).await?;
+    let wanted = Uuid::new_v4();
+    reconciliation(
+        &pool,
+        wanted,
+        (Some(s1), Some(t1)),
+        "1",
+        "2026-10-01T00:00:00Z",
+    )
+    .await?;
+
+    let (s2, t2) = checks(&pool).await?;
+    last_run(&pool, s2, "100", Some(minutes_ago(3)), "Ran", None, None).await?;
+    last_run(&pool, t2, "50", Some(minutes_ago(2)), "Ran", None, None).await?;
+    let untouched = Uuid::new_v4();
+    reconciliation(
+        &pool,
+        untouched,
+        (Some(s2), Some(t2)),
+        "1",
+        "2026-10-02T00:00:00Z",
+    )
+    .await?;
+
+    let deleted = Uuid::new_v4();
+    reconciliation(
+        &pool,
+        deleted,
+        (Some(s1), Some(t1)),
+        "1",
+        "2026-10-03T00:00:00Z",
+    )
+    .await?;
+    run(
+        &pool,
+        &format!(
+            r#"UPDATE "DataReconciliation" SET "deletedAt" = NOW() WHERE "_id" = '{deleted}'"#
+        ),
+    )
+    .await?;
+
+    let found = find_reconciliations_by_ids(&pool, &[wanted, deleted, Uuid::new_v4()]).await?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, wanted);
+
+    let writer = RecordingWriter::default();
+    assert_eq!(
+        compare_for_reconciliations(&pool, &writer, &MonitorMetricRetention::new(), &[], now())
+            .await?,
+        0
+    );
+    let compared = compare_for_reconciliations(
+        &pool,
+        &writer,
+        &MonitorMetricRetention::new(),
+        &[wanted, deleted],
+        now(),
+    )
+    .await?;
+    assert_eq!(compared, 1);
+    assert_eq!(kept(&pool, wanted).await?[0].as_deref(), Some("In Step"));
+    assert_eq!(kept(&pool, untouched).await?[0].as_deref(), None);
     Ok(())
 }

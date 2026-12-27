@@ -339,5 +339,10 @@ mod tests {
                 ("public.users.email", "2025-12-31T00:00:00.000Z"),
             ]
         );
+        assert_eq!(sensitivity_rank("Public"), 0);
+        assert_eq!(sensitivity_rank("Internal"), 1);
+        assert_eq!(sensitivity_rank("Confidential"), 2);
+        assert_eq!(sensitivity_rank("Restricted"), 3);
+        assert_eq!(sensitivity_rank("Unknown"), -1);
     }
 }
