@@ -7,7 +7,8 @@
 //! Speedscope, and standard pprof tools.
 
 use ou_db_ch::{
-    gzip_compress, to_array_text, ChParamType, ClickHouseClient, QuerySettings, Statement,
+    gzip_compress, to_array_text, ChParamType, ClickHouseClient, ClickHouseError, QuerySettings,
+    Statement,
 };
 use ou_telemetry::profile_frames::ProfileFrame;
 use serde_json::{Map, Value};
@@ -256,12 +257,13 @@ const MAX_STACKS_PER_LOOKUP: usize = 500;
 /// keyed by `(projectId, stacktraceHash)` (`ProfileSampleService.giveFramesBack`, #12728).
 ///
 /// Samples that already carry non-empty `stacktrace` frames or have no `stacktraceHash`
-/// are left untouched; missing hashes keep their empty array.
+/// are left untouched; missing hashes keep their empty array. A lookup that fails is an error:
+/// without it a sample would be shown as one that has no frames.
 pub async fn hydrate_profile_sample_rows(
     client: &ClickHouseClient,
     default_project_id: Option<&str>,
     rows: &mut [Value],
-) {
+) -> Result<(), ClickHouseError> {
     let mut hashes_by_project: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut frameless_indices: Vec<(usize, String, String)> = Vec::new();
 
@@ -301,7 +303,7 @@ pub async fn hydrate_profile_sample_rows(
     }
 
     if frameless_indices.is_empty() {
-        return;
+        return Ok(());
     }
 
     let mut resolved: HashMap<(String, String), Vec<Value>> = HashMap::new();
@@ -317,32 +319,20 @@ pub async fn hydrate_profile_sample_rows(
             stmt.push_param(ChParamType::ArrayString, to_array_text(chunk));
             stmt.push_sql(" GROUP BY stacktraceHash");
 
-            match client
+            let stack_rows = client
                 .query_statement_json_values(&stmt, &QuerySettings::interactive())
-                .await
-            {
-                Ok(stack_rows) => {
-                    for srow in stack_rows {
-                        let Some(sobj) = srow.as_object() else {
-                            continue;
-                        };
-                        let Some(h) = sobj.get("stacktraceHash").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        if let Some(frames) = sobj.get("stacktrace").and_then(Value::as_array) {
-                            if !frames.is_empty() {
-                                resolved
-                                    .insert((project_id.clone(), h.to_string()), frames.clone());
-                            }
-                        }
+                .await?;
+            for srow in stack_rows {
+                let Some(sobj) = srow.as_object() else {
+                    continue;
+                };
+                let Some(h) = sobj.get("stacktraceHash").and_then(Value::as_str) else {
+                    continue;
+                };
+                if let Some(frames) = sobj.get("stacktrace").and_then(Value::as_array) {
+                    if !frames.is_empty() {
+                        resolved.insert((project_id.clone(), h.to_string()), frames.clone());
                     }
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        project_id = %project_id,
-                        "ProfileStackV1 hydration lookup failed; leaving frameless samples empty"
-                    );
                 }
             }
         }
@@ -355,6 +345,7 @@ pub async fn hydrate_profile_sample_rows(
             }
         }
     }
+    Ok(())
 }
 
 fn encode_varint(buf: &mut Vec<u8>, mut val: u64) {

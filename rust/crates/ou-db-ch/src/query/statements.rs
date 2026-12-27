@@ -636,7 +636,10 @@ impl<'a> StatementGenerator<'a> {
 
         let where_stmt = self.to_where_statement(&req.query, None)?;
         let read_filter = self.read_filter_sql(None);
-        let page_bound = self.to_sort_key_page_bound(req, &base_sort, has_group_by)?;
+        let sorted_by = base_sort.iter().map(|(column, _)| column);
+        let named: Vec<&str> = sorted_by.chain(&req.group_by).map(String::as_str).collect();
+        let rows = self.rows_for(&req.query, &where_stmt, &named)?;
+        let page_bound = self.to_sort_key_page_bound(req, &base_sort, has_group_by, &rows)?;
 
         let mut stmt = Statement::new();
         if let Some((ref with_clause, _, _)) = page_bound {
@@ -651,9 +654,7 @@ impl<'a> StatementGenerator<'a> {
             stmt.push_identifier(col_name);
         }
         stmt.push_sql(" FROM ");
-        stmt.push_identifier(&self.database);
-        stmt.push_sql(".");
-        stmt.push_identifier(self.table.table_name);
+        stmt.append(&rows);
         stmt.push_sql(" WHERE TRUE");
         stmt.append(&where_stmt);
         stmt.push_sql(&read_filter);
@@ -710,6 +711,7 @@ impl<'a> StatementGenerator<'a> {
         req: &FindRequest,
         base_sort: &[(String, SortOrder)],
         has_group_by: bool,
+        rows: &Statement,
     ) -> Result<Option<(Statement, Statement, Statement)>, ClickHouseError> {
         if has_group_by || req.limit == 0 || req.query.contains_key("_id") {
             return Ok(None);
@@ -753,9 +755,7 @@ impl<'a> StatementGenerator<'a> {
         with_clause.push_sql(&format!(")) AS {SORT_KEY_PAGE_VALUES_ALIAS} FROM (SELECT "));
         with_clause.push_identifier(leading_key);
         with_clause.push_sql(" FROM ");
-        with_clause.push_identifier(&self.database);
-        with_clause.push_sql(".");
-        with_clause.push_identifier(self.table.table_name);
+        with_clause.append(rows);
         with_clause.push_sql(" WHERE TRUE");
         with_clause.append(&narrow_where);
         with_clause.push_sql(&read_filter);
@@ -787,6 +787,8 @@ impl<'a> StatementGenerator<'a> {
     pub fn to_count_statement(&self, req: &CountRequest) -> Result<CompiledQuery, ClickHouseError> {
         let where_stmt = self.to_where_statement(&req.query, None)?;
         let read_filter = self.read_filter_sql(None);
+        let groups: Vec<&str> = req.group_by.iter().map(String::as_str).collect();
+        let rows = self.rows_for(&req.query, &where_stmt, &groups)?;
 
         let mut stmt = Statement::new();
         if let Some(first_group) = req.group_by.first() {
@@ -804,9 +806,7 @@ impl<'a> StatementGenerator<'a> {
         stmt.push_sql(&format!(" AS {COUNT_RESULT}"));
 
         stmt.push_sql(" FROM ");
-        stmt.push_identifier(&self.database);
-        stmt.push_sql(".");
-        stmt.push_identifier(self.table.table_name);
+        stmt.append(&rows);
         stmt.push_sql(" WHERE TRUE");
         stmt.append(&where_stmt);
         stmt.push_sql(&read_filter);
@@ -903,8 +903,13 @@ impl<'a> StatementGenerator<'a> {
             req.aggregation_interval,
         );
         let where_stmt = self.to_where_statement(&req.query, Some(self.table.table_name))?;
-        let read_filter = self.read_filter_sql(Some(self.table.table_name));
-        let source = self.aggregate_source(req, &[agg_col], &where_stmt, &read_filter);
+        let mut named: Vec<&str> = req.group_by.iter().map(String::as_str).collect();
+        named.push(agg_col);
+        let mut rows = self.rows_for(&req.query, &where_stmt, &named)?;
+        rows.push_sql(" WHERE TRUE");
+        rows.append(&where_stmt);
+        rows.push_sql(&self.read_filter_sql(Some(self.table.table_name)));
+        let source = self.source_of_rows(req, &[agg_col], &rows);
         self.to_grouped_statement(AggregateShape {
             req,
             interval,
@@ -912,24 +917,6 @@ impl<'a> StatementGenerator<'a> {
             source: &source,
             ranks_by_column: true,
         })
-    }
-
-    /// ` FROM` the rows an aggregate is over: the table's that pass its filters.
-    pub(crate) fn aggregate_source(
-        &self,
-        req: &AggregateRequest,
-        columns: &[&str],
-        where_stmt: &Statement,
-        read_filter: &str,
-    ) -> Statement {
-        let mut rows = Statement::new();
-        rows.push_identifier(&self.database);
-        rows.push_sql(".");
-        rows.push_identifier(self.table.table_name);
-        rows.push_sql(" WHERE TRUE");
-        rows.append(where_stmt);
-        rows.push_sql(read_filter);
-        self.source_of_rows(req, columns, &rows)
     }
 
     /// ` FROM` `rows`, a table or a read of one with its filters, `columns` being what the
@@ -1090,9 +1077,7 @@ impl<'a> StatementGenerator<'a> {
         let read_filter = self.read_filter_sql(None);
 
         let mut stmt = Statement::from_sql("SELECT 1 as existsFlag FROM ");
-        stmt.push_identifier(&self.database);
-        stmt.push_sql(".");
-        stmt.push_identifier(self.table.table_name);
+        stmt.append(&self.rows_for(query, &where_stmt, &[])?);
         stmt.push_sql(" WHERE TRUE");
         stmt.append(&where_stmt);
         stmt.push_sql(&read_filter);

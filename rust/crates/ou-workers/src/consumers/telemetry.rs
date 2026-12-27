@@ -148,6 +148,7 @@ impl TelemetryPipelineDeps {
     }
 
     fn build_otlp_service(&self, wal_writer: Arc<WalBatchWriter>) -> OtlpIngestService {
+        self.service_resolver.hear_of_stacks_from(&wal_writer);
         OtlpIngestService {
             switch: Arc::clone(&self.switch),
             key_lookup: Arc::clone(&self.key_lookup),

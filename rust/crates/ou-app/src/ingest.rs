@@ -346,7 +346,7 @@ fn build_otlp_runtime_parts(
         runtime
             .service
             .wal_writer
-            .set_flush_observer(Arc::new(RealtimeWalFlushObserver(emitter)));
+            .add_flush_observer(Arc::new(RealtimeWalFlushObserver(emitter)));
     }
     count_dropped_records(&datastores.postgres);
     Ok(runtime)

@@ -336,6 +336,7 @@ pub fn build_production_otlp_router(
         WalBatchWriter::open(config.wal_config)?.with_backpressure(Arc::clone(&backpressure));
     let wal_writer = Arc::new(wal_writer);
     shedder.attach_wal_writer(Arc::clone(&wal_writer));
+    service_resolver.hear_of_stacks_from(&wal_writer);
     set_log_exception_extraction_enabled(config.log_exception_extraction_enabled);
     crate::decode_budget::configure(config.decode_max_inflight_bytes);
     snapshot_throttle::configure(config.snapshot_throttle_ms, valkey);

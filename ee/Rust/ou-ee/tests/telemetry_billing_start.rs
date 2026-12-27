@@ -50,13 +50,14 @@ const PLANS: [(&str, &str); 2] = [
 ];
 
 /// The tables usage is counted from.
-const TELEMETRY_TABLES: [&str; 8] = [
+const TELEMETRY_TABLES: [&str; 9] = [
     "LogItemV3",
     "SpanItemV3",
     "MetricItemV3",
     "ExceptionItemV3",
     "ProfileItemV3",
     "ProfileSampleItemV3",
+    "ProfileStackV1",
     "RumSessionV1",
     "SecurityEventItemV1",
 ];

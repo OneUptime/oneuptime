@@ -36,6 +36,7 @@ const TELEMETRY_TABLES: &[&str] = &[
     "SecurityEventItemV1",
     "ProfileItemV3",
     "ProfileSampleItemV3",
+    "ProfileStackV1",
     "RumSessionV1",
 ];
 

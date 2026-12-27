@@ -660,6 +660,12 @@ impl Statement {
         self
     }
 
+    /// Whether it refers to `column`.
+    pub(crate) fn names(&self, column: &str) -> bool {
+        let mut params = self.params.iter().filter(|(_, value)| *value == column);
+        params.any(|(key, _)| self.sql.contains(&format!("{{{key}:Identifier}}")))
+    }
+
     /// Appends a column reference, qualified when `table_alias` is `Some`.
     pub fn push_column_ref(&mut self, column: &str, table_alias: Option<&str>) -> &mut Self {
         match table_alias {

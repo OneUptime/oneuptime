@@ -2,6 +2,7 @@
 //! `packages/Common/Server/Utils/AnalyticsDatabase/QuerySettingsHelper.ts`.
 
 use ou_config::{ConfigWarning, EnvSource};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -629,6 +630,10 @@ pub struct ClickHouseInsertSettings {
 /// as they are made.
 pub const METRIC_TABLE: &str = "MetricItemV3";
 
+/// The table the call stacks of profiles are kept in. Their samples go without the frames of a
+/// stack once an insert into it is answered.
+const PROFILE_STACK_TABLE: &str = "ProfileStackV1";
+
 impl Default for ClickHouseInsertSettings {
     fn default() -> Self {
         Self {
@@ -724,9 +729,14 @@ impl ClickHouseInsertSettings {
 
     /// The ClickHouse HTTP query parameters of an insert into `table`: these
     /// settings, and `distributed_foreground_insert = 1` for the metric table
-    /// when `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` asks for it.
+    /// when `TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT` asks for it. An
+    /// insert of call stacks always waits: its answer says that they are stored.
     pub fn http_query_pairs_for(&self, table: &str) -> Vec<(String, String)> {
-        let mut pairs = self.to_http_query_pairs();
+        let mut settings = Cow::Borrowed(self);
+        if table == PROFILE_STACK_TABLE {
+            settings.to_mut().wait_for_async_insert = true;
+        }
+        let mut pairs = settings.to_http_query_pairs();
         if self.metrics_distributed_foreground_insert && table == METRIC_TABLE {
             pairs.push(("distributed_foreground_insert".to_string(), "1".to_string()));
         }
@@ -819,6 +829,23 @@ mod tests {
         assert!(!pairs(&off, METRIC_TABLE));
         assert!(ou_config::invalid_settings()
             .contains(&"TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT".to_string()));
+    }
+
+    /// A sample goes without its frames once the insert of its stack is answered.
+    #[test]
+    fn an_insert_of_call_stacks_waits_until_they_are_stored() {
+        let settings = ClickHouseInsertSettings::from_env(&EnvSource::from_pairs([(
+            "TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT",
+            "false",
+        )]));
+        let waits = |table: &str| {
+            let mut pairs = settings.http_query_pairs_for(table).into_iter();
+            let pair = pairs.find(|(key, _)| key == "wait_for_async_insert");
+            pair.map(|(_, value)| value)
+        };
+        assert_eq!(waits("ProfileStackV1").as_deref(), Some("1"));
+        assert_eq!(waits("ProfileSampleItemV3").as_deref(), Some("0"));
+        assert!(!settings.wait_for_async_insert);
     }
 
     #[test]

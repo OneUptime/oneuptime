@@ -710,6 +710,7 @@ mod attributes;
 mod exception_spans;
 mod map_key;
 mod predicates;
+mod profile_frames;
 mod statements;
 
 pub use attributes::*;
