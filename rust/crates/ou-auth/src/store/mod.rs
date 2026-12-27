@@ -26,10 +26,11 @@ use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,
     is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
 };
+use crate::sso_hooks::{DEFAULT_OIDC_EMAIL_CLAIM, DEFAULT_OIDC_SCOPES};
 use crate::AuthError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_config::EnvSource;
+use ou_config::{js, EnvSource};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -525,9 +526,10 @@ pub struct OidcProviderConfig {
     pub client_id: String,
     /// OAuth Client Secret.
     pub client_secret: String,
-    /// Scopes string (default `"openid email profile"`).
+    /// Its scopes as they are saved, maybe empty: a sign-in asks for `asked_scopes`.
     pub scopes: String,
-    /// Email claim name (default `"email"`).
+    /// The claim of the email address as it is saved, maybe empty: a sign-in reads
+    /// `email_claim_name`.
     pub email_claim: String,
     /// Default teams (Project OIDC).
     pub default_team_ids: Vec<String>,
@@ -539,6 +541,27 @@ pub struct OidcProviderConfig {
     pub sign_out_of_identity_provider: bool,
     /// Global OIDC attached projects.
     pub global_attachments: Vec<GlobalSsoAttachment>,
+}
+
+impl OidcProviderConfig {
+    /// The scopes a sign-in asks the provider for.
+    pub(crate) fn asked_scopes(&self) -> &str {
+        usual_when_empty(&self.scopes, DEFAULT_OIDC_SCOPES)
+    }
+
+    /// The claim that holds a person's email address.
+    pub(crate) fn email_claim_name(&self) -> &str {
+        usual_when_empty(&self.email_claim, DEFAULT_OIDC_EMAIL_CLAIM)
+    }
+}
+
+/// What a provider's `setting` stands for: left empty, for its `usual` value, which its form shows
+/// in its place.
+fn usual_when_empty<'a>(setting: &'a str, usual: &'a str) -> &'a str {
+    match js::trim(setting) {
+        "" => usual,
+        setting => setting,
+    }
 }
 
 /// The client secret is not printed.

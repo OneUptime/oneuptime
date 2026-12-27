@@ -1682,6 +1682,8 @@ pub(crate) fn register_with_lock(
     )?;
     // When a provider is turned off, its dashboard and form defaults, and its teams.
     crate::sso_provider_writes::register_sso_provider_write_hooks(registry)?;
+    // An OpenID Connect provider asks for `openid`.
+    crate::oidc_scopes::register_oidc_scopes_check(registry)?;
     // An OpenID Connect provider set to sign people out of itself too can.
     crate::oidc_sign_out_check::register_oidc_sign_out_checks(registry)?;
     Ok(())

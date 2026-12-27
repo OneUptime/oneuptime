@@ -23,6 +23,7 @@ pub mod member_set_up;
 pub mod message_limits;
 pub mod message_page;
 pub mod oidc;
+mod oidc_scopes;
 pub mod oidc_sign_out_check;
 pub mod passkeys;
 pub mod password_rule;

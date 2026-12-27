@@ -52,7 +52,7 @@ pub(super) async fn start_oidc_redirect(
         &endpoint,
         &provider.client_id,
         redirect_uri,
-        &provider.scopes,
+        provider.asked_scopes(),
         &params,
         is_again,
     )?;
@@ -161,7 +161,7 @@ pub(super) async fn exchange_oidc_code(
         code,
         &stored.code_verifier,
         &stored.nonce,
-        &provider.email_claim,
+        provider.email_claim_name(),
         name_claim.as_deref(),
         None,
     )
