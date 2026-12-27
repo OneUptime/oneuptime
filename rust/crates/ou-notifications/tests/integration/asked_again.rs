@@ -5,14 +5,14 @@ use crate::support::{hang_up_server, refused_url, Answer, FakeServer, TestResult
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
-use ou_notifications::another_try::NotSent;
+use ou_notifications::another_try::{AnotherTry, NotSent};
 use ou_notifications::{
     build_expo_message_json, send_unified_push, send_web_push, ExpoPlatform, ExpoPushClient,
     ExpoPushTarget, ExpoPushTicket, MessagingError, PushDeliveryLevel, PushEndpointOutcome,
     TelegramClient, TelephonyError, TwilioClient, TwimlStep, UnifiedPushDeviceKeys,
     UnifiedPushSubscription, WhatsAppClient,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
@@ -383,9 +383,32 @@ async fn a_page_that_nobody_took_says_how_often_it_was_tried_and_the_last_answer
                 Answer::new(503, "<html>down</html>"),
                 "Twilio returned HTTP 503 (tried 3 times).",
             ),
-            _ => (
-                Answer::new(503, "down for a while"),
-                "returned HTTP 503 (tried 3 times): ",
+            Telegram => (
+                Answer::new(503, "<html>down</html>"),
+                "Telegram returned HTTP 503 (tried 3 times): Failed to send Telegram message.",
+            ),
+            PushRelay => (
+                Answer::json(503, &json!({ "message": "down for a while" })),
+                "The push relay returned HTTP 503 (tried 3 times): down for a while",
+            ),
+            OwnExpoToken | RelayToExpo => (
+                Answer::json(
+                    503,
+                    &json!({ "errors": [{ "message": "down for a while" }] }),
+                ),
+                "ExpoPush returned HTTP 503 (tried 3 times): down for a while",
+            ),
+            BrowserPush => (
+                Answer::json(503, &json!({ "message": "down for a while" })),
+                "WebPush returned HTTP 503 (tried 3 times): down for a while",
+            ),
+            WhatsApp => (
+                Answer::json(503, &json!({ "error": { "message": "down for a while" } })),
+                "WhatsApp returned HTTP 503 (tried 3 times): down for a while",
+            ),
+            UnifiedPush => (
+                Answer::json(503, &json!({ "message": "down for a while" })),
+                "UnifiedPush returned HTTP 503 (tried 3 times).",
             ),
         };
         let server = provider(vec![
@@ -400,6 +423,10 @@ async fn a_page_that_nobody_took_says_how_often_it_was_tried_and_the_last_answer
             .err()
             .unwrap_or_default();
         assert!(said.contains(words), "{way:?}: {said}");
+        assert!(
+            !said.contains('{') && !said.contains("<html"),
+            "{way:?}: {said}"
+        );
         assert_eq!(server.hits(), 3, "{way:?}");
 
         let nobody = refused_url().await.map_err(|error| error.to_string())?;
@@ -436,10 +463,30 @@ async fn whatsapp_says_by_its_code_that_it_takes_a_message_later() -> TestResult
         assert_eq!(sent.is_ok(), is_taken, "{code}: {sent:?}");
     }
     let server = FakeServer::start(vec![refusal(130_429)]).await?;
-    let said = WhatsApp.send(&server.base, AT_ONCE).await.err();
-    let said = said.unwrap_or_default();
-    assert!(said.contains("HTTP 400 (tried 3 times): "), "{said}");
-    let answer: Value = serde_json::from_str(said.split_once("): ").ok_or("no answer")?.1)?;
-    assert_eq!(answer["error"]["code"], 130_429);
+    let mut client = WhatsAppClient::new(&server.base);
+    client.tries.first_wait = AT_ONCE;
+    let error = client
+        .send_template_message("t", "1", "+1555", "page", "en", "", &[], &HashMap::new())
+        .await
+        .err()
+        .ok_or("refused")?;
+    assert!(
+        matches!(
+            &error,
+            MessagingError::Provider {
+                provider,
+                status_code: 400,
+                tries: 3,
+                message,
+                code: Some(130_429),
+            } if provider == "WhatsApp" && message.is_empty()
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.another_try(), AnotherTry::Soon);
+    assert_eq!(
+        error.to_string(),
+        "WhatsApp returned HTTP 400 (tried 3 times)."
+    );
     Ok(())
 }

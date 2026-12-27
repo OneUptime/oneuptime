@@ -416,26 +416,20 @@ pub struct WhatsAppSendRefusal {
 }
 
 impl WhatsAppSendRefusal {
-    /// The refusal `answer`, the body of an error Meta answered a send made with `access_token`
-    /// with.
-    pub fn read(answer: &str, access_token: &str) -> Self {
-        let body: Value = serde_json::from_str(answer).unwrap_or(Value::Null);
-        let words = error_words(&body, access_token);
-        Self {
-            words: if words.is_empty() {
-                "Failed to send WhatsApp message.".to_owned()
-            } else {
-                words
-            },
-            code: error_number(&body, "code").filter(|code| *code > 0),
-        }
-    }
-
-    /// Why a message sent with `access_token` failed with `error`: Meta refused it, or was not
-    /// reached.
-    pub fn of(error: &MessagingError, access_token: &str) -> Self {
+    /// Why a message failed with `error`: Meta refused it, or was not reached.
+    pub fn of(error: &MessagingError) -> Self {
         match error {
-            MessagingError::Provider { message, .. } => Self::read(message, access_token),
+            MessagingError::Provider { message, code, .. } => {
+                let words = message.trim();
+                Self {
+                    words: if words.is_empty() {
+                        "Failed to send WhatsApp message.".to_owned()
+                    } else {
+                        words.to_owned()
+                    },
+                    code: code.filter(|code| *code > 0),
+                }
+            }
             _ => Self {
                 words: error.to_string(),
                 code: None,
@@ -594,8 +588,14 @@ mod tests {
     #[test]
     fn a_refused_message_is_kept_as_whose_it_is() {
         let outcome = |code: i64| {
-            let answer = json!({ "error": { "message": "(#1) No", "code": code } }).to_string();
-            WhatsAppSendRefusal::read(&answer, TOKEN).outcome("+14155550100")
+            let error = MessagingError::Provider {
+                provider: "WhatsApp".to_owned(),
+                status_code: 400,
+                tries: 1,
+                message: "(#1) No".to_owned(),
+                code: Some(code),
+            };
+            WhatsAppSendRefusal::of(&error).outcome("+14155550100")
         };
         let recipients = outcome(131_026);
         assert_eq!(recipients.scope, ServerSendingFailureScope::Recipient);
@@ -615,7 +615,13 @@ mod tests {
             assert_eq!(servers.recipient, None);
             assert_eq!(servers.failure_reason.as_deref(), Some("(#1) No"));
         }
-        let unread = WhatsAppSendRefusal::read("<html>", TOKEN);
+        let unread = WhatsAppSendRefusal::of(&MessagingError::Provider {
+            provider: "WhatsApp".to_owned(),
+            status_code: 502,
+            tries: 1,
+            message: String::new(),
+            code: None,
+        });
         assert_eq!(unread.words, "Failed to send WhatsApp message.");
         assert_eq!(unread.code, None);
     }

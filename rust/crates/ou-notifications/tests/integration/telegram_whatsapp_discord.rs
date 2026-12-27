@@ -4,6 +4,7 @@
 use crate::support::{hang_up_server, refused_url, Answer, FakeServer, TestResult};
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_markdown::{utf16_len, MAX_DISCORD_MESSAGE_LENGTH, TRUNCATED_TEXT_NOTE};
+use ou_notifications::messaging_push::whatsapp_failure_reason;
 use ou_notifications::tries::{Failure, Tries};
 use ou_notifications::{
     is_valid_discord_webhook_url, is_valid_telegram_secret_token, scrub_telegram_bot_token,
@@ -366,7 +367,7 @@ async fn whatsapp_variables_are_fitted_to_the_template_limit() -> TestResult {
 async fn whatsapp_refusal_is_a_provider_error_with_metas_answer() -> TestResult {
     let server = FakeServer::start(vec![Answer::json(
         400,
-        &json!({ "error": { "message": "Template name does not exist" } }),
+        &json!({ "error": { "code": 132_001, "message": "Template name does not exist" } }),
     )])
     .await?;
     let error = whatsapp(&server.base)
@@ -374,9 +375,77 @@ async fn whatsapp_refusal_is_a_provider_error_with_metas_answer() -> TestResult 
         .await
         .err()
         .ok_or("refused")?;
-    let (provider, status, message) = provider_error(&error).ok_or("provider error")?;
-    assert_eq!((provider, status), ("WhatsApp", 400));
-    assert!(message.contains("Template name does not exist"));
+    assert!(
+        matches!(
+            &error,
+            MessagingError::Provider {
+                provider,
+                status_code: 400,
+                tries: 1,
+                message,
+                code: Some(132_001),
+            } if provider == "WhatsApp" && message == "Template name does not exist"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "WhatsApp returned HTTP 400: Template name does not exist"
+    );
+    assert_eq!(
+        whatsapp_failure_reason(&error).as_deref(),
+        Some("meta:132001")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn whatsapp_refusal_never_repeats_html_raw_json_or_access_token() -> TestResult {
+    let token = "EAAG-secret-whatsapp-token-1234";
+    let server = FakeServer::start(vec![
+        Answer::new(502, "<html><body>502 Bad Gateway</body></html>"),
+        Answer::new(502, "<html><body>502 Bad Gateway</body></html>"),
+        Answer::new(502, "<html><body>502 Bad Gateway</body></html>"),
+        Answer::json(400, &json!({ "error": { "code": 132_001 } })),
+        Answer::json(
+            401,
+            &json!({ "error": { "code": 190, "message": format!("Invalid token {token}") } }),
+        ),
+    ])
+    .await?;
+    let client = whatsapp(&server.base);
+    let empty = HashMap::new();
+    let send = || client.send_template_message(token, "1", "+1555", "nope", "en", "", &[], &empty);
+
+    let html = send().await.err().ok_or("html refusal")?;
+    assert_eq!(provider_error(&html), Some(("WhatsApp", 502, "")));
+    assert_eq!(
+        html.to_string(),
+        "WhatsApp returned HTTP 502 (tried 3 times)."
+    );
+    assert_eq!(whatsapp_failure_reason(&html).as_deref(), Some("http:502"));
+
+    let no_words = send().await.err().ok_or("json without words")?;
+    assert!(
+        matches!(
+            &no_words,
+            MessagingError::Provider {
+                status_code: 400,
+                message,
+                code: Some(132_001),
+                ..
+            } if message.is_empty()
+        ),
+        "{no_words:?}"
+    );
+    assert_eq!(no_words.to_string(), "WhatsApp returned HTTP 400.");
+
+    let echoed = send().await.err().ok_or("token echoed")?;
+    assert_eq!(
+        provider_error(&echoed),
+        Some(("WhatsApp", 401, "Invalid token [redacted]"))
+    );
+    assert!(!echoed.to_string().contains(token), "{echoed}");
     Ok(())
 }
 
@@ -468,15 +537,34 @@ async fn discord_message_is_posted_as_content_fitted_to_2000_characters() -> Tes
 
 #[tokio::test]
 async fn discord_refusal_is_a_provider_error() -> TestResult {
-    let server = FakeServer::start(vec![Answer::new(404, "Unknown Webhook")]).await?;
-    let error = send_discord_webhook(&server.base, "hi", false)
+    let server = FakeServer::start(vec![
+        Answer::json(404, &json!({ "message": "Unknown Webhook", "code": 10015 })),
+        Answer::new(502, "<html>Bad Gateway</html>"),
+        Answer::json(400, &json!({ "code": 50006 })),
+    ])
+    .await?;
+    let json_err = send_discord_webhook(&server.base, "hi", false)
         .await
         .err()
         .ok_or("refused")?;
     assert_eq!(
-        provider_error(&error),
+        provider_error(&json_err),
         Some(("Discord", 404, "Unknown Webhook"))
     );
+
+    let html_err = send_discord_webhook(&server.base, "hi", false)
+        .await
+        .err()
+        .ok_or("html refused")?;
+    assert_eq!(provider_error(&html_err), Some(("Discord", 502, "")));
+    assert_eq!(html_err.to_string(), "Discord returned HTTP 502.");
+
+    let no_words = send_discord_webhook(&server.base, "hi", false)
+        .await
+        .err()
+        .ok_or("json without words")?;
+    assert_eq!(provider_error(&no_words), Some(("Discord", 400, "")));
+    assert_eq!(no_words.to_string(), "Discord returned HTTP 400.");
     Ok(())
 }
 

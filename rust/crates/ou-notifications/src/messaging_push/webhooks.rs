@@ -347,7 +347,14 @@ pub async fn send_unified_push(
             .header("urgency", urgency)
             .body(ciphertext.clone())
     };
-    push_to_endpoint("UnifiedPush", who, request).await
+    push_to_endpoint(
+        "UnifiedPush",
+        who,
+        &[],
+        &[subscription.endpoint.as_str()],
+        request,
+    )
+    .await
 }
 
 // ============================================================================

@@ -516,10 +516,21 @@ fn what_pagerduty_has_open_is_kept_until_it_takes_the_resolve() -> TestResult {
 fn a_refused_answer_says_what_its_body_says() {
     assert_eq!(answer_message(br#"{"message":"Bad key"}"#), "Bad key");
     assert_eq!(answer_message(br#"{"error":{"message":"Nope"}}"#), "Nope");
-    assert_eq!(answer_message(br#"{"data":{"x":1}}"#), r#"{"x":1}"#);
-    assert_eq!(answer_message(br#"{"data":[1,2]}"#), "[1,2]");
-    assert_eq!(answer_message(br#"{"data":42}"#), "42");
-    assert_eq!(answer_message(b"no_service"), "");
+    assert_eq!(
+        answer_message(br#"{"error":{"message":"","error":"Fallback"}}"#),
+        "Fallback"
+    );
+    assert_eq!(answer_message(br#"{"data":{"x":1}}"#), "");
+    assert_eq!(answer_message(br#"{"data":[1,2]}"#), "");
+    assert_eq!(answer_message(br#"{"data":42}"#), "");
+    assert_eq!(answer_message(b"no_service"), "no_service");
+    assert_eq!(
+        answer_message(b"  channel_is_archived \n"),
+        "channel_is_archived"
+    );
+    assert_eq!(answer_message(b"<html>502 Bad Gateway</html>"), "");
+    assert_eq!(answer_message(b"{\"broken"), "");
+    assert_eq!(answer_message(b"[1, 2]"), "");
 }
 
 #[derive(Clone, Default)]
@@ -582,6 +593,14 @@ async fn start_mock_dest_server() -> Result<(String, MockDestState), Box<dyn std
         .route(
             "/chat-err-empty",
             post(|| async { (StatusCode::BAD_REQUEST, "") }),
+        )
+        .route(
+            "/chat-err-plain",
+            post(|| async { (StatusCode::NOT_FOUND, "no_service") }),
+        )
+        .route(
+            "/chat-err-html",
+            post(|| async { (StatusCode::BAD_GATEWAY, "<html>502 Bad Gateway</html>") }),
         )
         .route(
             "/pd-ok",
@@ -791,6 +810,19 @@ async fn chats_pagerduty_and_opsgenie_are_told_and_what_is_open_is_resolved_agai
         t.url = format!("{base}{path}");
         assert!(!sender.send_chat(&t, "hi").await.took);
     }
+    let mut slack_plain = slack_dest.clone();
+    slack_plain.url = format!("{base}/chat-err-plain");
+    let plain_taken = sender.send_chat(&slack_plain, "hi").await;
+    assert!(!plain_taken.took);
+    assert_eq!(plain_taken.said.as_deref(), Some("no_service"));
+    let mut slack_html = slack_dest.clone();
+    slack_html.url = format!("{base}/chat-err-html");
+    let html_taken = sender.send_chat(&slack_html, "hi").await;
+    assert!(!html_taken.took);
+    assert_eq!(
+        html_taken.said.as_deref(),
+        Some("The receiver answered 502.")
+    );
     let ev = test_event("srv.example.com", &links(), now);
     assert!(
         !sender

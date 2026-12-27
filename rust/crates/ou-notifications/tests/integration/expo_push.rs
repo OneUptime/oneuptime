@@ -212,21 +212,20 @@ async fn tickets_carry_expos_status_id_code_and_words() -> TestResult {
 #[tokio::test]
 async fn an_answer_without_a_ticket_for_each_push_is_an_error() -> TestResult {
     let ticket = json!({ "status": "ok", "id": "t-1" });
-    for (answer, said) in [
-        (json!({}), "null"),
-        (
-            json!({ "data": [ticket] }),
-            r#"[{"id":"t-1","status":"ok"}]"#,
-        ),
-    ] {
+    for (answer, got) in [(json!({}), "none"), (json!({ "data": [ticket] }), "1")] {
         let server = FakeServer::start(vec![Answer::json(200, &answer)]).await?;
         let client = ExpoPushClient::new(&server.base, &server.base, None);
         let pushes = [(); 2].map(|()| target(PushDeliveryLevel::Standard));
         let error = client.send_batch(&pushes).await.err().ok_or("no error")?;
         assert!(
             matches!(&error, MessagingError::Provider { message, .. }
-                if *message == format!("Expected Expo to respond with 2 tickets but got {said}")),
+                if *message == format!("Expected Expo to respond with 2 tickets but got {got}.")),
             "{error}"
+        );
+        let displayed = error.to_string();
+        assert!(
+            !displayed.contains('{') && !displayed.contains('['),
+            "{displayed}"
         );
     }
     Ok(())
@@ -282,18 +281,82 @@ async fn a_push_that_expo_refuses_is_not_sent_again() -> TestResult {
 
 #[tokio::test]
 async fn a_failed_send_is_a_provider_error_without_tokens() -> TestResult {
-    let server =
-        FakeServer::start(vec![Answer::new(500, format!("Server Error for {TOKEN}"))]).await?;
+    let server = FakeServer::start(vec![Answer::json(
+        500,
+        &json!({ "errors": [{ "code": "INTERNAL", "message": format!("Server Error for {TOKEN}") }] }),
+    )])
+    .await?;
     let error = patient_client(&server)
         .send_batch(&[target(PushDeliveryLevel::Standard)])
         .await
         .err()
         .ok_or("failed")?;
-    assert!(matches!(
-        &error,
-        MessagingError::Provider { provider, status_code: 500, tries: 3, message }
-            if provider == "ExpoPush" && message.starts_with("Server Error for ") && !message.contains("abcDEF123")
-    ));
+    assert!(
+        matches!(
+            &error,
+            MessagingError::Provider { provider, status_code: 500, tries: 3, message, .. }
+                if provider == "ExpoPush" && message == "Server Error for [push token]"
+        ),
+        "{error:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn expo_refusal_never_repeats_html_raw_json_or_access_token() -> TestResult {
+    let access_token = "expo-secret-access-token-1234";
+    let server = FakeServer::start(vec![
+        Answer::new(400, "<html><body>Bad Request</body></html>"),
+        Answer::json(
+            200,
+            &json!({
+                "errors": [{
+                    "code": "VALIDATION_ERROR",
+                    "message": format!("Invalid {TOKEN} with {access_token}")
+                }]
+            }),
+        ),
+        Answer::json(200, &json!({ "errors": [{ "code": "VALIDATION_ERROR" }] })),
+        Answer::new(200, "<html>Welcome</html>"),
+        Answer::json(200, &json!({ "data": ["unexpected"] })),
+    ])
+    .await?;
+    let client = ExpoPushClient::new(&server.base, &server.base, Some(access_token.to_owned()))
+        .with_first_wait(Duration::from_millis(1));
+    let one = [target(PushDeliveryLevel::Standard)];
+
+    let html = client.send_batch(&one).await.err().ok_or("html error")?;
+    assert_eq!(html.to_string(), "ExpoPush returned HTTP 400.");
+
+    let words = client
+        .send_batch(&one)
+        .await
+        .err()
+        .ok_or("errors with message")?;
+    assert_eq!(
+        words.to_string(),
+        "ExpoPush returned HTTP 200: Invalid [push token] with [redacted]"
+    );
+
+    let no_words = client
+        .send_batch(&one)
+        .await
+        .err()
+        .ok_or("errors without message")?;
+    assert_eq!(no_words.to_string(), "ExpoPush returned HTTP 200.");
+
+    let html_ok = client.send_batch(&one).await.err().ok_or("200 html")?;
+    assert_eq!(html_ok.to_string(), "ExpoPush returned HTTP 200.");
+
+    let bad_receipts = client
+        .fetch_receipts(&["r-1".to_owned()])
+        .await
+        .err()
+        .ok_or("bad receipts shape")?;
+    assert_eq!(
+        bad_receipts.to_string(),
+        "ExpoReceipts returned HTTP 200: Expected Expo to respond with a map from receipt IDs to receipts."
+    );
     Ok(())
 }
 
@@ -361,19 +424,36 @@ async fn receipts_are_asked_for_300_ids_at_a_time() -> TestResult {
 
 #[tokio::test]
 async fn a_failed_receipt_request_is_a_provider_error_without_tokens() -> TestResult {
-    let server = FakeServer::start(vec![Answer::new(503, format!("unavailable: {TOKEN}"))]).await?;
+    let server = FakeServer::start(vec![
+        Answer::json(
+            503,
+            &json!({ "errors": [{ "message": format!("unavailable: {TOKEN}") }] }),
+        ),
+        Answer::new(503, "<html>Service Unavailable</html>"),
+    ])
+    .await?;
     let client = ExpoPushClient::new(&server.base, &server.base, None);
     let error = client
         .poll_receipts(&["r-1".to_owned()])
         .await
         .err()
         .ok_or("failed")?;
-    assert!(matches!(
-        &error,
-        MessagingError::Provider { provider, status_code: 503, tries: 1, message }
-            if provider == "ExpoReceipts" && !message.contains("abcDEF123")
-    ));
+    assert!(
+        matches!(
+            &error,
+            MessagingError::Provider { provider, status_code: 503, tries: 1, message, .. }
+                if provider == "ExpoReceipts" && message == "unavailable: [push token]"
+        ),
+        "{error:?}"
+    );
     assert!(server.request(0)?.header("authorization").is_empty());
+
+    let html = client
+        .poll_receipts(&["r-1".to_owned()])
+        .await
+        .err()
+        .ok_or("html failed")?;
+    assert_eq!(html.to_string(), "ExpoReceipts returned HTTP 503.");
     Ok(())
 }
 

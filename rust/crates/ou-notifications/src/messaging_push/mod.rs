@@ -3,11 +3,14 @@
 //! RFC 8291 + RFC 8188 `aes128gcm` encryption/decryption, and DNS-pinned
 //! Outgoing Signed Webhooks.
 
+use crate::email_providers::encode_uri_component;
 use crate::no_answer::not_reached;
 use crate::tries::{tried, NoAnswer, Tries, WayOut};
 use ou_runtime::job_places::WaitsOutside;
 
 pub(super) use crate::rules::is_js_truthy;
+pub(super) use crate::tries::ProviderAnswer;
+pub(super) use crate::voice_sms::scrubbed_provider_text;
 pub(super) use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
 pub(super) use aws_lc_rs::agreement::{
     agree, agree_ephemeral, EphemeralPrivateKey, PrivateKey, UnparsedPublicKey, ECDH_P256,
@@ -96,7 +99,7 @@ pub enum MessagingError {
     #[error("outbound target blocked by SSRF policy: {0}")]
     SsrfBlocked(String),
     /// Provider API returned an error response.
-    #[error("{}: {message}", tried(&format!("{provider} returned HTTP {status_code}"), *tries))]
+    #[error("{}", provider_error_display(provider, *status_code, *tries, message))]
     Provider {
         /// Provider display name.
         provider: String,
@@ -104,8 +107,10 @@ pub enum MessagingError {
         status_code: u16,
         /// How often it was asked.
         tries: u32,
-        /// Scrubbed error detail.
+        /// Scrubbed reason in words; empty when the provider gave none.
         message: String,
+        /// Numeric provider error code when the provider gave one (such as Meta's).
+        code: Option<i64>,
     },
     /// Cryptographic encryption/decryption/signing failure.
     #[error("crypto error: {0}")]
@@ -116,6 +121,75 @@ pub enum MessagingError {
     /// A request went out and got no answer, or not a whole one: it may have been taken.
     #[error("{0}")]
     Transport(String),
+}
+
+fn provider_error_display(provider: &str, status_code: u16, tries: u32, message: &str) -> String {
+    let head = tried(&format!("{provider} returned HTTP {status_code}"), tries);
+    if message.trim().is_empty() {
+        format!("{head}.")
+    } else {
+        format!("{head}: {message}")
+    }
+}
+
+/// Reads the first non-empty string at any of `fields` (JSON pointers) in `body`.
+fn reason_in_json(body: &[u8], fields: &[&str]) -> Option<String> {
+    if fields.is_empty() {
+        return None;
+    }
+    let parsed: Value = serde_json::from_slice(body).ok()?;
+    fields.iter().find_map(|field| {
+        parsed
+            .pointer(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+/// How a provider's refusal answer is read into a [`MessagingError::Provider`]: the whole raw
+/// answer (scrubbed of secrets) goes only to the server's log, while `message` keeps only the
+/// first stated reason under `reason_fields` (empty when `reason_fields` is empty or the answer
+/// states no words there).
+pub(super) struct ProviderRefusal<'a> {
+    pub(super) provider: &'a str,
+    pub(super) reason_fields: &'a [&'a str],
+    pub(super) secrets: &'a [&'a str],
+    pub(super) code: Option<i64>,
+    pub(super) scrub_push_tokens: bool,
+}
+
+impl ProviderRefusal<'_> {
+    pub(super) fn read(self, answer: &ProviderAnswer) -> MessagingError {
+        let scrub = |text: &str| {
+            if self.scrub_push_tokens {
+                let text = scrub_expo_push_tokens(text);
+                scrubbed_provider_text(&text, self.secrets)
+            } else {
+                scrubbed_provider_text(text, self.secrets)
+            }
+        };
+        let raw = String::from_utf8_lossy(&answer.body);
+        let status_code = answer.status.as_u16();
+        tracing::warn!(
+            provider = self.provider,
+            status = status_code,
+            tries = answer.tries,
+            answer = %scrub(&raw),
+            "a messaging or push provider refused a request"
+        );
+        let message = reason_in_json(&answer.body, self.reason_fields)
+            .map(|words| scrub(&words))
+            .unwrap_or_default();
+        MessagingError::Provider {
+            provider: self.provider.to_owned(),
+            status_code,
+            tries: answer.tries,
+            message,
+            code: self.code,
+        }
+    }
 }
 
 /// Meta's codes for a WhatsApp message that it does not take now: it is busy, or fails itself. It
@@ -130,11 +204,17 @@ fn meta_error_code(answer: &[u8]) -> Option<i64> {
         .ok()?
         .pointer("/error/code")?
         .as_i64()
+        .filter(|code| *code > 0)
+}
+
+/// Whether Meta's error `code` says it takes the WhatsApp message another time.
+pub(crate) fn is_whatsapp_not_now_code(code: i64) -> bool {
+    WHATSAPP_NOT_NOW.contains(&code)
 }
 
 /// Whether Meta's `answer` to a WhatsApp message says that it takes it another time.
-pub(crate) fn is_whatsapp_not_now(answer: &[u8]) -> bool {
-    meta_error_code(answer).is_some_and(|code| WHATSAPP_NOT_NOW.contains(&code))
+fn is_whatsapp_not_now(answer: &[u8]) -> bool {
+    meta_error_code(answer).is_some_and(is_whatsapp_not_now_code)
 }
 
 /// Why a WhatsApp message failed, as OneUptime Health > Delivery counts it: Meta's error code
@@ -142,15 +222,12 @@ pub(crate) fn is_whatsapp_not_now(answer: &[u8]) -> bool {
 /// answered. `None` when it says neither.
 pub fn whatsapp_failure_reason(error: &MessagingError) -> Option<String> {
     let MessagingError::Provider {
-        status_code,
-        message,
-        ..
+        status_code, code, ..
     } = error
     else {
         return None;
     };
-    meta_error_code(message.as_bytes())
-        .and_then(|code| ou_delivery_ledger::reason::of_number(ReasonSource::Meta, code))
+    code.and_then(|code| ou_delivery_ledger::reason::of_number(ReasonSource::Meta, code))
         .or_else(|| ou_delivery_ledger::reason::of_http_status(*status_code))
 }
 
@@ -345,6 +422,7 @@ impl TelegramClient {
                 .and_then(Value::as_str)
                 .unwrap_or(unsaid)
                 .to_owned(),
+            code: None,
         };
         if !answer.status.is_success() {
             return Err(refused("Failed to send Telegram message."));
@@ -885,12 +963,16 @@ impl WhatsAppClient {
             .await
             .map_err(|unanswered| not_answered("WhatsApp", unanswered))?;
         if !answer.status.is_success() {
-            return Err(MessagingError::Provider {
-                provider: "WhatsApp".to_owned(),
-                status_code: answer.status.as_u16(),
-                tries: answer.tries,
-                message: String::from_utf8_lossy(&answer.body).into_owned(),
-            });
+            let trimmed_token = access_token.trim();
+            let encoded_token = encode_uri_component(trimmed_token);
+            return Err(ProviderRefusal {
+                provider: "WhatsApp",
+                reason_fields: &["/error/message"],
+                secrets: &[trimmed_token, encoded_token.as_str()],
+                code: meta_error_code(&answer.body),
+                scrub_push_tokens: false,
+            }
+            .read(&answer));
         }
         let parsed: Value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
         Ok(parsed

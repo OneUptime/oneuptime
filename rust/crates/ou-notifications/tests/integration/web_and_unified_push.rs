@@ -436,22 +436,42 @@ async fn a_gone_browser_subscription_is_to_be_removed() -> TestResult {
             "HTTP {status}"
         );
     }
-    let server = FakeServer::start(vec![Answer::new(413, "Payload Too Large")]).await?;
-    let refused = send_web_push(
-        &server.base,
-        &device.p256dh,
-        &device.auth,
-        b"x",
-        "mailto:a@b.c",
-        &key,
-        false,
-    )
-    .await;
-    assert!(matches!(
-        refused,
-        Err(MessagingError::Provider { provider, status_code: 413, tries: 1, message })
-            if provider == "WebPush" && message == "Payload Too Large"
-    ));
+    let server = FakeServer::start(vec![
+        Answer::json(413, &json!({ "message": "Payload Too Large" })),
+        Answer::json(400, &json!({ "reason": "BadDeviceToken" })),
+        Answer::new(400, "<html>Bad Request</html>"),
+        Answer::json(400, &json!({ "errno": 104 })),
+    ])
+    .await?;
+    let send = || {
+        send_web_push(
+            &server.base,
+            &device.p256dh,
+            &device.auth,
+            b"x",
+            "mailto:a@b.c",
+            &key,
+            false,
+        )
+    };
+    let refused = send().await;
+    assert!(
+        matches!(
+            &refused,
+            Err(MessagingError::Provider { provider, status_code: 413, tries: 1, message, .. })
+                if provider == "WebPush" && message == "Payload Too Large"
+        ),
+        "{refused:?}"
+    );
+    let reason = send().await.err().ok_or("reason refusal")?;
+    assert_eq!(
+        reason.to_string(),
+        "WebPush returned HTTP 400: BadDeviceToken"
+    );
+    let html = send().await.err().ok_or("html refusal")?;
+    assert_eq!(html.to_string(), "WebPush returned HTTP 400.");
+    let no_words = send().await.err().ok_or("json without words")?;
+    assert_eq!(no_words.to_string(), "WebPush returned HTTP 400.");
     Ok(())
 }
 
@@ -575,18 +595,38 @@ async fn unified_push_answers_are_read_as_web_pushs() -> TestResult {
         .await?,
         PushEndpointOutcome::UnverifySubscription(410)
     );
-    let failing = FakeServer::start(vec![Answer::new(500, "distributor down")]).await?;
-    assert!(matches!(
-        send_unified_push(
-            &policy,
-            &subscription_at(failing.base.clone()),
-            loopback.clone(),
-            b"x",
-            "normal",
-        )
-        .await,
-        Err(MessagingError::Provider { provider, status_code: 500, .. }) if provider == "UnifiedPush"
-    ));
+    let failing = FakeServer::start(vec![
+        Answer::json(400, &json!({ "message": "internal host 10.0.0.7" })),
+        Answer::new(500, "distributor down"),
+    ])
+    .await?;
+    let refused_json = send_unified_push(
+        &policy,
+        &subscription_at(failing.base.clone()),
+        loopback.clone(),
+        b"x",
+        "normal",
+    )
+    .await
+    .err()
+    .ok_or("unified push refusal")?;
+    assert_eq!(refused_json.to_string(), "UnifiedPush returned HTTP 400.");
+    let refused_500 = send_unified_push(
+        &policy,
+        &subscription_at(failing.base.clone()),
+        loopback.clone(),
+        b"x",
+        "normal",
+    )
+    .await;
+    assert!(
+        matches!(
+            &refused_500,
+            Err(MessagingError::Provider { provider, status_code: 500, message, .. })
+                if provider == "UnifiedPush" && message.is_empty()
+        ),
+        "{refused_500:?}"
+    );
     assert!(matches!(
         send_unified_push(
             &policy,
@@ -609,11 +649,11 @@ async fn unified_push_answers_are_read_as_web_pushs() -> TestResult {
     Ok(())
 }
 
-/// Why a push was refused is read to its first megabyte.
+/// A user-chosen UnifiedPush server's refusal body is read up to a megabyte and never repeated.
 #[tokio::test]
 async fn unified_push_reads_no_more_than_the_first_megabyte_of_an_answer() -> TestResult {
     let megabyte = 1024 * 1024;
-    let server = FakeServer::start(vec![Answer::new(500, "x".repeat(2 * megabyte))]).await?;
+    let server = FakeServer::start(vec![Answer::new(400, "x".repeat(2 * megabyte))]).await?;
     let device = UnifiedPushDeviceKeys::generate()?;
     let subscription = parse_unified_push_subscription(
         &subscription_json(&format!("{}/up/abc", server.base), &device).to_string(),
@@ -626,10 +666,17 @@ async fn unified_push_reads_no_more_than_the_first_megabyte_of_an_answer() -> Te
         "high",
     )
     .await;
-    let Err(MessagingError::Provider { message, .. }) = refused else {
+    let Err(MessagingError::Provider {
+        provider,
+        status_code: 400,
+        message,
+        ..
+    }) = refused
+    else {
         return Err("the distributor's refusal was not told".into());
     };
-    assert_eq!(message.len(), megabyte);
+    assert_eq!(provider, "UnifiedPush");
+    assert!(message.is_empty(), "{message}");
     Ok(())
 }
 

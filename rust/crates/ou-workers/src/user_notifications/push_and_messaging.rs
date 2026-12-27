@@ -410,9 +410,12 @@ impl ChannelDispatcher {
             }
             Err(err) => {
                 delivery.set_failure_reason(whatsapp_failure_reason(&err));
-                let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
-                let failed = WhatsAppSendRefusal::of(&err, &access_token).outcome(to_number);
-                let _ = record_server_sending_outcome(&self.pool, &failed).await;
+                let refusal = WhatsAppSendRefusal::of(&err).outcome(to_number);
+                let msg = clip_text(
+                    refusal.failure_reason.as_deref().unwrap_or_default(),
+                    MAX_STATUS_MSG_LEN,
+                );
+                let _ = record_server_sending_outcome(&self.pool, &refusal).await;
                 let failed = WhatBecame::failed(&msg);
                 self.write_what_became(MessageLog::WhatsApp, log_id, failed, about)
                     .await;
