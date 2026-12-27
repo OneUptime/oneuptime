@@ -876,8 +876,7 @@ pub(super) async fn switch_off_rules_limited_only_to_deleted_records(
         .await
         .map_err(error_text)?;
     tracing::info!(
-        "SwitchOffRulesLimitedOnlyToDeletedRecords: switched off/noted {} rule(s) whose lists held only deleted records.",
-        noted.len()
+        "SwitchOffRulesLimitedOnlyToDeletedRecords: switched off or noted {noted} rule(s) whose lists held only deleted records."
     );
     Ok(())
 }

@@ -626,13 +626,6 @@ pub struct EmptiedLimitsOfDelete {
     noted: Vec<RuleNotedByDelete>,
 }
 
-impl EmptiedLimitsOfDelete {
-    /// The rules the delete switched off or noted so far.
-    pub fn noted(&self) -> &[RuleNotedByDelete] {
-        &self.noted
-    }
-}
-
 /// A rule the reads found, as it is.
 #[derive(Debug, Clone)]
 struct RuleState {
@@ -932,10 +925,10 @@ pub async fn clear_after_switch_on(pool: &PgPool, rule_table: &str, rule_ids: &[
 /// (`RuleEmptiedLimits.switchOffRulesLimitedOnlyToDeletedRecords`, `#9066`).
 ///
 /// A list already in a rule's note is left as it is, so this is idempotent and safe to run any
-/// number of times. Returns every rule noted/switched off.
+/// number of times. Returns how many rules it noted or switched off.
 pub async fn switch_off_rules_limited_only_to_deleted_records(
     pool: &PgPool,
-) -> Result<Vec<RuleNotedByDelete>, DbError> {
+) -> Result<usize, DbError> {
     let mut to_note: Vec<RuleToNote> = Vec::new();
     for list in rule_limit_lists() {
         let has_name =
@@ -998,14 +991,7 @@ pub async fn switch_off_rules_limited_only_to_deleted_records(
             add_entry(&mut to_note, list.rule_table, state, entry);
         }
     }
-    let noted = write_notes(pool, to_note).await?;
-    if !noted.is_empty() {
-        tracing::info!(
-            "Switched off {} rules whose lists held only deleted records (#9066).",
-            noted.len()
-        );
-    }
-    Ok(noted)
+    Ok(write_notes(pool, to_note).await?.len())
 }
 
 /// The rules whose list holds one of the records, with the ones each holds.
