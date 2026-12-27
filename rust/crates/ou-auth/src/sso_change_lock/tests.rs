@@ -27,8 +27,8 @@ use uuid::Uuid;
 type Error = Box<dyn std::error::Error>;
 type TestResult<T = ()> = Result<T, Error>;
 
-/// Acme has two providers, Okta and Keycloak. Beta has one, Entra. The server has one that signs
-/// people in to every project. Ada is in none of the projects.
+/// Acme has two providers, Okta and Keycloak. Beta has one, Entra. The server has one, Google, that
+/// signs people in to every project, and is attached to both. Ada is in none of the projects.
 const RECORDS: &str = r#"
     INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isEmailVerified")
     VALUES ('00000000-0000-0000-0000-0000000000a1', 1, 'Ada', 'ada@example.com', 'ada', true);
@@ -63,13 +63,19 @@ const RECORDS: &str = r#"
     VALUES ('00000000-0000-0000-0000-000000000000', 1) ON CONFLICT ("_id") DO NOTHING;
 "#;
 
-/// Acme requires single sign-on, and the projects' providers are on.
+/// Acme requires single sign-on, the projects' providers are on, and Google is attached to both.
 const AT_FIRST: &str = r#"
     UPDATE "Project" SET "requireSsoForLogin" = ("name" = 'Acme');
     UPDATE "ProjectSSO" SET "isEnabled" = true, "deletedAt" = NULL;
     UPDATE "ProjectOIDC" SET "isEnabled" = true, "deletedAt" = NULL;
-    UPDATE "GlobalSSO" SET "isEnabled" = false;
+    UPDATE "GlobalSSO" SET "isEnabled" = false, "restrictToAttachedProjects" = false;
     UPDATE "GlobalConfig" SET "requireSsoForLogin" = false;
+    DELETE FROM "GlobalSSOProject";
+    INSERT INTO "GlobalSSOProject" ("_id", "version", "globalSsoId", "projectId")
+    VALUES ('00000000-0000-0000-0000-000000000015', 1, '00000000-0000-0000-0000-000000000014',
+            '00000000-0000-0000-0000-000000000001'),
+           ('00000000-0000-0000-0000-000000000016', 1, '00000000-0000-0000-0000-000000000014',
+            '00000000-0000-0000-0000-000000000002');
 "#;
 
 const ADA: Uuid = Uuid::from_u128(0xa1);
@@ -111,6 +117,11 @@ const KEYCLOAK_DELETED: Change = Change {
     ..KEYCLOAK_OFF
 };
 const GOOGLE_OFF: Change = Change::turns_off("GlobalSSO", 0x14);
+const GOOGLE_OFF_FOR_BETA: Change = Change::turns_off("GlobalSSOProject", 0x16);
+const GOOGLE_TAKEN_FROM_BETA: Change = Change {
+    switch: None,
+    ..GOOGLE_OFF_FOR_BETA
+};
 const SSO_FOR_BETA: Change = Change::requires_sso("Project", 2);
 const SSO_FOR_EVERYBODY: Change = Change::requires_sso("GlobalConfig", 0);
 
@@ -173,19 +184,22 @@ impl Installation {
         sqlx::raw_sql(AssertSqlSafe(record))
             .execute(&mut *elsewhere)
             .await?;
-        let meanwhile = async {
-            self.somebody_waits_for("transactionid").await?;
-            let let_go = async {
-                self.somebody_waits_for("advisory").await?;
-                elsewhere.rollback().await?;
-                Ok::<_, Error>(())
-            };
-            let (told, let_go) = tokio::join!(meanwhile, let_go);
-            let_go?;
-            Ok::<_, Error>(told)
+        let saving = save(&self.servers[0], change);
+        tokio::pin!(saving);
+        tokio::select! {
+            told = &mut saving => {
+                return Err(format!("{change:?} did not wait to be written: {told:?}").into())
+            }
+            waits = self.somebody_waits_for("transactionid") => waits?,
+        }
+        let let_go = async {
+            self.somebody_waits_for("advisory").await?;
+            elsewhere.rollback().await?;
+            Ok::<_, Error>(())
         };
-        let (told, meanwhile) = tokio::join!(save(&self.servers[0], change), meanwhile);
-        Ok((told, meanwhile?))
+        let (told, meanwhile, let_go) = tokio::join!(saving, meanwhile, let_go);
+        let_go?;
+        Ok((told, meanwhile))
     }
 
     /// Waits until a statement in this database waits for a lock of this kind.
@@ -314,22 +328,43 @@ async fn the_last_provider_is_not_taken_away_as_it_starts_to_be_needed() -> Test
     Ok(())
 }
 
-/// Nor are a project's own provider and the server's.
+/// Nor are a project's own provider and the server's, whether the server's is turned off or no
+/// longer attached to the project.
 #[tokio::test]
 async fn a_projects_provider_and_the_servers_are_not_taken_away_at_once() -> TestResult {
     let installation = or_skip!(Installation::new(LONGEST_WAIT).await?);
     let nobody_in_beta = r#"This change would leave the project "Beta" with no SSO provider people can sign in with, and it requires SSO. Turn on another SSO provider for it first, or turn off Require SSO to Sign In there."#;
-    for (first, second, words) in [
-        (GOOGLE_OFF, ENTRA_OFF, LAST_SSO_PROVIDER_MESSAGE),
-        (ENTRA_OFF, GOOGLE_OFF, nobody_in_beta),
+    let for_all = r#"UPDATE "GlobalSSO" SET "isEnabled" = true"#;
+    let for_attached =
+        r#"UPDATE "GlobalSSO" SET "isEnabled" = true, "restrictToAttachedProjects" = true"#;
+    for (google, first, second, words) in [
+        (for_all, GOOGLE_OFF, ENTRA_OFF, LAST_SSO_PROVIDER_MESSAGE),
+        (for_all, ENTRA_OFF, GOOGLE_OFF, nobody_in_beta),
+        (
+            for_attached,
+            GOOGLE_OFF_FOR_BETA,
+            ENTRA_OFF,
+            LAST_SSO_PROVIDER_MESSAGE,
+        ),
+        (for_attached, ENTRA_OFF, GOOGLE_OFF_FOR_BETA, nobody_in_beta),
+        (
+            for_attached,
+            GOOGLE_TAKEN_FROM_BETA,
+            ENTRA_OFF,
+            LAST_SSO_PROVIDER_MESSAGE,
+        ),
+        (
+            for_attached,
+            ENTRA_OFF,
+            GOOGLE_TAKEN_FROM_BETA,
+            nobody_in_beta,
+        ),
     ] {
         installation.run(AT_FIRST).await?;
         installation
-            .run(
-                r#"UPDATE "Project" SET "requireSsoForLogin" = true;
-                   UPDATE "GlobalSSO" SET "isEnabled" = true"#,
-            )
+            .run(r#"UPDATE "Project" SET "requireSsoForLogin" = true"#)
             .await?;
+        installation.run(google).await?;
         let told = installation.save_at_once(first, second).await?;
         assert_eq!(told, [Ok(1), Err(refusal(words))], "{first:?}, {second:?}");
     }
