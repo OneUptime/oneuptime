@@ -9,6 +9,8 @@
 //!   with (`redactErrorBody`): the JSON body read as JavaScript reads it, redacted, and
 //!   written again as `JSON.stringify` writes it; any other body as text.
 //! - [`is_sensitive_log_key`], [`normalize_log_key`]: Node's key rules.
+//! - [`scrub_secrets_from_text`], [`scrub_secrets_from_message`], [`redact_default_expression`],
+//!   [`is_secret_setting_name`]: what every support bundle hides.
 //! - [`HiddenSecretValues`]: values known beforehand, such as a monitor's secrets, however a text
 //!   writes them.
 //!
@@ -20,11 +22,16 @@ mod escapes;
 mod json;
 pub mod private_key_blocks;
 mod secret_values;
+mod support_bundle;
 mod text;
 
 use serde_json::{Map, Value};
 
 pub use secret_values::HiddenSecretValues;
+pub use support_bundle::{
+    is_secret_setting_name, redact_default_expression, scrub_secrets_from_message,
+    scrub_secrets_from_text,
+};
 pub use text::{redact_log_string, redact_strict_text};
 
 /// What a redacted value is replaced with (`REDACTED`).

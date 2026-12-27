@@ -22,8 +22,7 @@ use ou_cache::CacheError;
 use ou_db_ch::ClickHouseError;
 use ou_db_pg::pooler::{is_prepared_statement_lost, KEEPS_NO_PREPARED_STATEMENTS};
 use ou_db_pg::tls::tls_error;
-
-use crate::text::scrub_message;
+use ou_log_redaction::scrub_secrets_from_message;
 
 /// At most this much of an error is said: the log has the rest.
 const MAX_LINE_CHARS: usize = 300;
@@ -938,7 +937,7 @@ fn first_line(message: &str) -> String {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or_default();
-    let scrubbed = scrub_message(line);
+    let scrubbed = scrub_secrets_from_message(line);
     if scrubbed.chars().count() > MAX_LINE_CHARS {
         let short: String = scrubbed.chars().take(MAX_LINE_CHARS - 1).collect();
         format!("{short}\u{2026}")

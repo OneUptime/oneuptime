@@ -26,9 +26,7 @@ use ou_ops::doctor::config_checks::{
 };
 use ou_ops::doctor::finding::Level;
 use ou_ops::doctor::kubernetes::{self, KubernetesDoctorArgs};
-use ou_ops::doctor::logs_and_bundle::{
-    logs_section_of, redacted_config_of, scrub_bundle_text, scrubbed_json_of,
-};
+use ou_ops::doctor::logs_and_bundle::{logs_section_of, redacted_config_of, scrubbed_json_of};
 use ou_ops::doctor::quickstart::{self, ProbeError};
 use ou_ops::doctor::schedules::{
     crontab_with_block, crontab_without_block, schedule_backups, schedule_doctor, ScheduleEffects,
@@ -2244,26 +2242,15 @@ async fn final_ops_coverage_gaps() {
     }
     server_task.abort();
 
-    // 2. doctor/logs_and_bundle.rs DDL, AWS/Azure, single/double-quoted & export secret redaction
-    let raw_ddl = concat!(
-        "CREATE USER alice IDENTIFIED WITH plaintext_password BY 'super-secret-pw';\n",
-        "CREATE TABLE t ENGINE = PostgreSQL('pg:5432', 'db', 'tbl', 'user', 'pg-secret-pw');\n",
-        "SELECT * FROM s3('https://b.s3.amazonaws.com/k', 'AKIAIOSFODNN7EXAMPLE', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY');\n",
-        "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=abc1234567890==;EndpointSuffix=core.windows.net\n",
-        "SECRET_SINGLE='my-secret-single'\n",
-        "SECRET_DOUBLE=\"my-secret-double\"\n",
-        "DATABASE_PASSWORD=raw-db-pw\n",
-    );
-    let scrubbed = scrub_bundle_text(raw_ddl, &["extra-hidden".to_string()]);
-    assert!(!scrubbed.contains("super-secret-pw"));
-    assert!(!scrubbed.contains("pg-secret-pw"));
-    assert!(!scrubbed.contains("AKIAIOSFODNN7EXAMPLE"));
-    assert!(!scrubbed.contains("abc1234567890=="));
-    let scrubbed_val = scrubbed_json_of(
-        &json!({"k": raw_ddl, "arr": ["extra-hidden"]}),
+    // 2. doctor/logs_and_bundle.rs: JSON and config.env
+    let told = scrubbed_json_of(
+        &json!({ "log": "PASSWORD 'hunter2'", "of extra-hidden": ["extra-hidden", 7, null] }),
         &["extra-hidden".to_string()],
     );
-    assert!(scrubbed_val.is_object());
+    assert_eq!(
+        told,
+        json!({ "log": "PASSWORD '***REDACTED***'", "of [redacted]": ["[redacted]", 7, null] })
+    );
     let cfg_redacted = redacted_config_of(
         "# export DATABASE_PASSWORD=abc\n  export ONEUPTIME_SECRET='xyz'\n123BADKEY=val\nPLAIN=hello\n",
         &[],
@@ -2653,16 +2640,7 @@ async fn push_ops_past_95_percent() {
     };
     let folder = dir.path();
 
-    // 1. doctor/logs_and_bundle.rs: hide_list_secret, hide_database_engine_secret, quoted secrets, logs_section_of with stderr
-    let ddl2 = concat!(
-        "CREATE USER bob IDENTIFIED WITH sha256_password BY 'pw1', BY 'pw2';\n",
-        "CREATE DATABASE ext ENGINE = MySQL('db.internal:3306', 'app', 'u', 'my-db-secret');\n",
-        "MY_SECRET='unclosed-or-quoted'\n",
-        "MY_TOKEN=\"double-quoted-tok\"\n",
-    );
-    let scrubbed2 = scrub_bundle_text(ddl2, &[]);
-    assert!(!scrubbed2.contains("pw2"));
-    assert!(!scrubbed2.contains("my-db-secret"));
+    // 1. doctor/logs_and_bundle.rs: logs_section_of with stderr
     let err_logs_runner = QueueRunner::new(|_| fin_err(1, "", "docker daemon unreachable"));
     let log_env = Environment::new(Settings::parse(""), HashMap::new());
     let logs_out = logs_section_of(&err_logs_runner, folder, &log_env, "1h", None);

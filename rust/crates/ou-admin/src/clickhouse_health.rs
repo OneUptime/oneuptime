@@ -21,6 +21,7 @@ use std::fmt::Display;
 use ou_cache::CacheBackend;
 use ou_config::setup::InstallKind;
 use ou_db_ch::ClickHouseClient;
+use ou_log_redaction::scrub_secrets_from_message;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -31,7 +32,6 @@ use crate::clickhouse_retention::{
 };
 use crate::health_catalogue::{catalogue, finding, format_bytes, FindingBuilder, HealthFinding};
 use crate::status_health::InstallationHealthLevel;
-use crate::text::scrub_message;
 
 /// The check's `InstallationHealthCheck`.
 pub const CLICKHOUSE_HEALTH_CHECK: &str = "clickhouse-health";
@@ -377,7 +377,10 @@ fn read_or_say<T, E: Display>(
     unread: &mut Vec<String>,
 ) -> Option<T> {
     read.map_err(|err| {
-        unread.push(format!("{what}: {}", scrub_message(&err.to_string())));
+        unread.push(format!(
+            "{what}: {}",
+            scrub_secrets_from_message(&err.to_string())
+        ));
     })
     .ok()
 }

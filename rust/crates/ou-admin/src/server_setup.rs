@@ -28,11 +28,11 @@ use std::fmt::Debug;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::setup::InstallKind;
+use ou_log_redaction::scrub_secrets_from_message;
 use serde_json::Value;
 
 use crate::health_catalogue::{catalogue, finding, format_time, HealthFinding};
 use crate::status_health::InstallationHealthLevel;
-use crate::text::scrub_message;
 
 /// The check: the server setup checklist.
 pub const SERVER_SETUP_CHECK: &str = "server-setup";
@@ -82,11 +82,14 @@ pub fn unreadable_of(answer: &Value) -> Option<String> {
 /// channels' last failures.
 pub fn with_scrubbed_reasons(mut answer: Value) -> Value {
     for step in answer["checks"].as_array_mut().into_iter().flatten() {
-        if let Some(reason) = step["reason"].as_str().map(scrub_message) {
+        if let Some(reason) = step["reason"].as_str().map(scrub_secrets_from_message) {
             step["reason"] = Value::String(reason);
         }
         for channel in step["channels"].as_array_mut().into_iter().flatten() {
-            if let Some(failure) = channel["lastFailure"].as_str().map(scrub_message) {
+            if let Some(failure) = channel["lastFailure"]
+                .as_str()
+                .map(scrub_secrets_from_message)
+            {
                 channel["lastFailure"] = Value::String(failure);
             }
         }

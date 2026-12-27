@@ -25,11 +25,11 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ou_cache::{CacheBackend, CacheError, CacheStructures};
+use ou_log_redaction::scrub_secrets_from_message;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
-use crate::admin_configuration::redact_url_credentials;
 use crate::migration_status::iso;
 use crate::AdminState;
 
@@ -378,15 +378,6 @@ pub fn server_release(info: &str) -> Option<Value> {
     Some(json!({ "engine": engine, "version": version }))
 }
 
-/// Why Valkey could not be read, without the credentials a URL can carry.
-fn scrubbed(reason: &str) -> String {
-    reason
-        .split(' ')
-        .map(redact_url_credentials)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// The global Runners, as their last check-ins left them: those that
 /// checked in in the last day, by the host their `hostInfo` names.
 pub async fn read_global_runners(pool: &PgPool) -> Vec<FleetProcess> {
@@ -448,7 +439,7 @@ pub fn running_processes_answer(reading: FleetReading, now: DateTime<Utc>) -> Va
             reading.own.into_iter().collect(),
             now,
             SOURCE_THIS_PROCESS,
-            Some(scrubbed(&reason)),
+            Some(scrub_secrets_from_message(&reason)),
         ),
     };
     let mut value = serde_json::to_value(answer).unwrap_or_else(|_| json!({}));

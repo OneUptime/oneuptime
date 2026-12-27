@@ -544,7 +544,7 @@ async fn read_postgres_lock_waits(pool: &PgPool) -> Result<Vec<Value>, sqlx::Err
                     .filter(|text| !text.trim().is_empty()))
             };
             let statement = |name: &str| -> Result<Option<String>, sqlx::Error> {
-                Ok(text(name)?.map(|query| ou_log_redaction::redact_log_string(&query)))
+                Ok(text(name)?.map(|query| ou_log_redaction::scrub_secrets_from_text(&query)))
             };
             Ok(json!({
                 "waitingPid": row.try_get::<i32, _>("waiting_pid")?,

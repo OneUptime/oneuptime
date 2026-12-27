@@ -395,12 +395,8 @@ async fn a_job_that_failed_in_the_queue_answers_its_causes_log_and_options() -> 
         .filter(|line| line.starts_with("Caused by: "))
         .collect();
     assert_eq!(causes.len(), 2, "{stack}");
-    assert!(
-        causes
-            .iter()
-            .all(|cause| cause
-                .starts_with("Caused by: connection refused by 10.0.0.7:443 (password="))
-    );
+    assert!(causes.iter().all(|cause| cause
+        .starts_with("Caused by: connection refused by 10.0.0.7:443 (password = [REDACTED])")));
     // The lines the worker wrote of both attempts.
     let logs: Vec<&str> = failed["logs"]
         .as_array()

@@ -26,7 +26,6 @@ use ou_config::settings_list::{
 use ou_config::setup::InstallKind;
 use ou_config::{js, EnvSource};
 use serde::Serialize;
-use url::Url;
 
 use crate::AdminState;
 
@@ -484,17 +483,6 @@ fn write_yaml(nodes: &[(String, YamlNode)], indent: &str, lines: &mut Vec<String
             YamlNode::Value(value) => lines.push(format!("{indent}{key}: {value}")),
         }
     }
-}
-
-/// Strips embedded password credentials from URL values (e.g. `postgres://u:pw@h/db` -> `postgres://u:***@h/db`).
-pub fn redact_url_credentials(raw: &str) -> String {
-    if let Ok(mut parsed) = Url::parse(raw) {
-        if parsed.password().is_some() {
-            let _ = parsed.set_password(Some("***"));
-            return parsed.to_string();
-        }
-    }
-    raw.to_string()
 }
 
 /// What each server process says it runs with, from the process registry:

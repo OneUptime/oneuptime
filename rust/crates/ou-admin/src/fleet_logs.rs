@@ -4,12 +4,12 @@
 
 use crate::fleet_processes::{fleet_process_field, within_time};
 use crate::support_bundle_probes::{
-    scrub_secrets_from_message, truncate_fleet_text, FLEET_LOG_KEPT_FOR_HOURS,
-    FLEET_LOG_MAX_MESSAGE_LENGTH, FLEET_LOG_RAISED_STREAM_PREFIX, FLEET_LOG_REPLICAS_KEY,
-    FLEET_LOG_STREAM_PREFIX,
+    truncate_fleet_text, FLEET_LOG_KEPT_FOR_HOURS, FLEET_LOG_MAX_MESSAGE_LENGTH,
+    FLEET_LOG_RAISED_STREAM_PREFIX, FLEET_LOG_REPLICAS_KEY, FLEET_LOG_STREAM_PREFIX,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::ValkeyCacheBackend;
+use ou_log_redaction::scrub_secrets_from_message;
 use ou_runtime::fleet_logs::{
     FleetLogs, Line, NotKept, MOST_LINES, MOST_RAISED_LINES, MOST_WAITING,
 };

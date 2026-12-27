@@ -15,6 +15,9 @@ use ou_db_ch::ClickHouseClient;
 use ou_jobs::{
     queue_of, PgJobQueue, QueueLivenessSnapshot, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_OF_SQL,
 };
+use ou_log_redaction::{
+    redact_default_expression, scrub_secrets_from_message, scrub_secrets_from_text,
+};
 use regex_automata::meta::Regex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -234,254 +237,6 @@ fn pg_iso(row: &PgRow, column: &str) -> Value {
         .map_or(Value::Null, |at| to_iso_or_null(&Value::String(iso(at))))
 }
 
-// ---------------------------------------------------------------------------
-// Secret scrubbing (Node's `redactDefaultExpression`, `redactDdlSecrets`,
-// `scrubSecretsFromText`, `scrubSecretsFromMessage`, `scrubClickhouseDiskPath`)
-// ---------------------------------------------------------------------------
-
-struct RedactionPatterns {
-    single_quoted_literal: Regex,
-    user_password: Regex,
-    user_password_in_list: Regex,
-    s3_secret_key: Regex,
-    s3_session_token: Regex,
-    azure_account_key: Regex,
-    table_function_password: Regex,
-    database_engine_password: Regex,
-    remote_password: Regex,
-    credential_setting: Regex,
-    credential_name_setting: Regex,
-    credential_name_value: Regex,
-    aws_access_key: Regex,
-    azure_conn_key: Regex,
-}
-
-static REDACTION_PATTERNS: LazyLock<Option<RedactionPatterns>> = LazyLock::new(|| {
-    const KW: &str = "password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential";
-    const ARG: &str = r"(?:'(?:[^']|'')*'|`[^`]*`|[^\s,()'`]+)";
-    const QUOTED_OR_UNCLOSED: &str = r"(?:'(?:[^']|'')*'|'[^\s,)]*)";
-    const NON_ALNUM_QUOTED: &str =
-        r"(?:'[A-Za-z0-9]*(?:[^A-Za-z0-9']|'')(?:[^']|'')*'|'(?:[^'\n]|'')*$)";
-    const VAL: &str = r#"(?:'(?:[^']|'')*'|"[^"]*"|`[^`]*`|[^\s,)]+)"#;
-
-    Some(RedactionPatterns {
-        single_quoted_literal: Regex::new(r"'(?:[^']|'')*'").ok()?,
-        user_password: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:identified(?:\s+with\s+[a-z0-9_]+)?|[a-z0-9_]+_(?:password|hash))\s+by)(\s*){QUOTED_OR_UNCLOSED}"
-        ))
-        .ok()?,
-        user_password_in_list: Regex::new(&format!(
-            r"(?i)(,\s*by)(\s*){QUOTED_OR_UNCLOSED}"
-        ))
-        .ok()?,
-        s3_secret_key: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:(?:s3|s3queue|gcs|cosn|oss|icebergs3|iceberg|deltalake|hudi)\s*\(\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,|(?:s3cluster|icebergs3cluster|deltalakecluster|hudicluster)\s*\(\s*(?:'(?:[^']|'')*'|[^\s,()']+)\s*,\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,))(\s*){QUOTED_OR_UNCLOSED}"
-        ))
-        .ok()?,
-        s3_session_token: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:(?:s3|s3queue|gcs|cosn|oss|icebergs3|iceberg|deltalake|hudi)\s*\(\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,|(?:s3cluster|icebergs3cluster|deltalakecluster|hudicluster)\s*\(\s*(?:'(?:[^']|'')*'|[^\s,()']+)\s*,\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,))(\s*){NON_ALNUM_QUOTED}"
-        ))
-        .ok()?,
-        azure_account_key: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:(?:azureblobstorage|azurequeue|icebergazure|deltalakeazure)\s*\(\s*(?:{ARG}\s*,\s*){{3}}{ARG}\s*,|(?:azureblobstoragecluster|icebergazurecluster|deltalakeazurecluster)\s*\(\s*(?:{ARG}\s*,\s*){{4}}{ARG}\s*,))(\s*){NON_ALNUM_QUOTED}"
-        ))
-        .ok()?,
-        table_function_password: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:database\s+(?:if\s+not\s+exists\s+)?{ARG}(?:\s+on\s+cluster\s+{ARG})?\s+engine\s*=\s*(?:mysql|materializedmysql|postgresql|materializedpostgresql)\s*\(\s*(?:{ARG}\s*,\s*){{2}}{ARG}\s*,|engine\s*=\s*redis\s*\(\s*(?:{ARG}\s*,\s*){{1}}{ARG}\s*,|externaldistributed\s*\(\s*(?:{ARG}\s*,\s*){{4}}{ARG}\s*,|(?:mysql|postgresql|materializedpostgresql|mongodb|redis)\s*\(\s*(?:{ARG}\s*,\s*){{3}}{ARG}\s*,))(\s*){QUOTED_OR_UNCLOSED}"
-        ))
-        .ok()?,
-        database_engine_password: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:mysql|materializedmysql|postgresql|materializedpostgresql)\s*\(\s*(?:{ARG}\s*,\s*){{2}}{ARG}\s*,)(\s*)'(?:[^']|'')*'(\s*\))"
-        ))
-        .ok()?,
-        remote_password: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])(remote(?:secure)?\s*\(\s*{ARG}\s*,\s*(?:'(?:[^'.]|'')*\.(?:[^']|'')*'|[^\s,()'.]*\.[^\s,()']*|[^\s,()']+\s*\([^()]*\)|(?:'(?:[^'.]|'')*'|`[^`.]*`|[^\s,()'`.]+)\s*,\s*{ARG})\s*,\s*{ARG}\s*,)(\s*){QUOTED_OR_UNCLOSED}"
-        ))
-        .ok()?,
-        credential_setting: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])({KW})((?:\s*=\s*|\s+)(?:(?:{KW})(?:\s*=\s*|\s+))*){VAL}"
-        ))
-        .ok()?,
-        credential_name_setting: Regex::new(&format!(
-            r"(?i)([A-Za-z0-9_])({KW})(\s*=\s*(?:(?:{KW})(?:\s*=\s*|\s+))*){VAL}"
-        ))
-        .ok()?,
-        credential_name_value: Regex::new(&format!(
-            r#"(?i)([A-Za-z0-9_])({KW})(\s+(?:(?:{KW})(?:\s*=\s*|\s+))*)(?:'(?:[^']|'')*'|"[^"]*"|`[^`]*`|[^b=\s,)][^\s,)]*|b[^y\s,)][^\s,)]*|by[^\s,)]+)"#
-        ))
-        .ok()?,
-        aws_access_key: Regex::new(r"\bAKIA[0-9A-Z]{16}\b").ok()?,
-        azure_conn_key: Regex::new(
-            r"(?i)((?:accountkey|sharedaccesssignature|sharedaccesskey)\s*=\s*)[^\s;'\x22,)]+",
-        )
-        .ok()?,
-    })
-});
-
-fn replace_all(regex: &Regex, text: &str, with: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for found in regex.find_iter(text) {
-        out.push_str(&text[last..found.start()]);
-        out.push_str(with);
-        last = found.end();
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-/// Replaces matches of `(prefix)(kept)(separator)<secret>` with
-/// `<prefix><kept><" = " if sep has '=' else " ">'***REDACTED***'`.
-fn hide_prefixed_secret(regex: &Regex, text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for caps in regex.captures_iter(text) {
-        let Some(whole) = caps.get_match() else {
-            continue;
-        };
-        let prefix = caps.get_group(1).map_or("", |s| &text[s.start..s.end]);
-        let kept = caps.get_group(2).map_or("", |s| &text[s.start..s.end]);
-        let sep = caps.get_group(3).map_or("", |s| &text[s.start..s.end]);
-        let joiner = if sep.contains('=') { " = " } else { " " };
-        out.push_str(&text[last..whole.start()]);
-        out.push_str(prefix);
-        out.push_str(kept);
-        out.push_str(joiner);
-        out.push_str("'***REDACTED***'");
-        last = whole.end();
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-/// Replaces matches of `(kept)(separator)<secret>` with `<kept> '***REDACTED***'`.
-fn hide_list_secret(regex: &Regex, text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for caps in regex.captures_iter(text) {
-        let Some(whole) = caps.get_match() else {
-            continue;
-        };
-        let kept = caps.get_group(1).map_or("", |s| &text[s.start..s.end]);
-        let sep = caps.get_group(2).map_or("", |s| &text[s.start..s.end]);
-        let joiner = if sep.contains('=') { " = " } else { " " };
-        out.push_str(&text[last..whole.start()]);
-        out.push_str(kept);
-        out.push_str(joiner);
-        out.push_str("'***REDACTED***'");
-        last = whole.end();
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-/// Replaces matches of `(prefix)(kept)(separator)'secret'(closing)` keeping closing paren.
-fn hide_database_engine_secret(regex: &Regex, text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for caps in regex.captures_iter(text) {
-        let Some(whole) = caps.get_match() else {
-            continue;
-        };
-        let prefix = caps.get_group(1).map_or("", |s| &text[s.start..s.end]);
-        let kept = caps.get_group(2).map_or("", |s| &text[s.start..s.end]);
-        let closing = caps.get_group(4).map_or(")", |s| &text[s.start..s.end]);
-        out.push_str(&text[last..whole.start()]);
-        out.push_str(prefix);
-        out.push_str(kept);
-        out.push_str(" '***REDACTED***'");
-        out.push_str(closing);
-        last = whole.end();
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-/// Replaces single-quoted literals in a PostgreSQL column default expression
-/// (`redactDefaultExpression` in `AdminHealth.ts`).
-pub fn redact_default_expression(value: Option<&str>) -> Option<String> {
-    let raw = value?;
-    Some(match REDACTION_PATTERNS.as_ref() {
-        Some(patterns) => replace_all(&patterns.single_quoted_literal, raw, "'***'"),
-        None => raw.to_string(),
-    })
-}
-
-/// Scrubs inline credentials from ClickHouse DDL / SQL statements
-/// (`redactDdlSecrets` in `AdminHealthProbes.ts`).
-pub fn redact_ddl_secrets(ddl: &str) -> String {
-    if ddl.is_empty() {
-        return String::new();
-    }
-    let Some(p) = REDACTION_PATTERNS.as_ref() else {
-        return ou_log_redaction::redact_log_string(ddl);
-    };
-    let mut s = ddl.to_string();
-    s = hide_prefixed_secret(&p.user_password, &s);
-    s = hide_list_secret(&p.user_password_in_list, &s);
-    s = hide_prefixed_secret(&p.s3_secret_key, &s);
-    s = hide_prefixed_secret(&p.s3_session_token, &s);
-    s = hide_prefixed_secret(&p.azure_account_key, &s);
-    s = hide_prefixed_secret(&p.table_function_password, &s);
-    s = hide_database_engine_secret(&p.database_engine_password, &s);
-    s = hide_prefixed_secret(&p.remote_password, &s);
-    s = hide_prefixed_secret(&p.credential_setting, &s);
-    s = hide_prefixed_secret(&p.credential_name_setting, &s);
-    s = hide_prefixed_secret(&p.credential_name_value, &s);
-    s = replace_all(&p.aws_access_key, &s, "***REDACTED***");
-
-    let mut azure_out = String::with_capacity(s.len());
-    let mut last = 0;
-    for caps in p.azure_conn_key.captures_iter(&s) {
-        let Some(whole) = caps.get_match() else {
-            continue;
-        };
-        let keep = caps
-            .get_group(1)
-            .map_or("", |span| &s[span.start..span.end]);
-        azure_out.push_str(&s[last..whole.start()]);
-        azure_out.push_str(keep);
-        azure_out.push_str("***REDACTED***");
-        last = whole.end();
-    }
-    azure_out.push_str(&s[last..]);
-    azure_out
-}
-
-/// Scrubs credentials from free-form diagnostic text (server logs, slowlogs,
-/// traces, job bodies): runs DDL statement scrubbing plus `ou_log_redaction`.
-pub fn scrub_secrets_from_text(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    ou_log_redaction::redact_log_string(&redact_ddl_secrets(text))
-}
-
-/// Scrubs credentials from a human-readable error/log message while keeping
-/// plain English words intact (`scrubSecretsFromMessage`).
-pub fn scrub_secrets_from_message(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    let after_statements = match REDACTION_PATTERNS.as_ref() {
-        Some(p) => {
-            let mut s = text.to_string();
-            s = hide_prefixed_secret(&p.user_password, &s);
-            s = hide_list_secret(&p.user_password_in_list, &s);
-            s = hide_prefixed_secret(&p.s3_secret_key, &s);
-            s = hide_prefixed_secret(&p.s3_session_token, &s);
-            s = hide_prefixed_secret(&p.azure_account_key, &s);
-            s = hide_prefixed_secret(&p.table_function_password, &s);
-            s = hide_database_engine_secret(&p.database_engine_password, &s);
-            s = hide_prefixed_secret(&p.remote_password, &s);
-            s = replace_all(&p.aws_access_key, &s, "***REDACTED***");
-            s
-        }
-        None => text.to_string(),
-    };
-    ou_log_redaction::redact_log_string(&after_statements)
-}
-
 /// Scrubs credentials from ClickHouse disk paths / object-storage endpoints
 /// (`scrubClickhouseDiskPath`).
 pub fn scrub_clickhouse_disk_path(raw: &str) -> String {
@@ -562,7 +317,7 @@ pub async fn postgres_schema(pool: Option<&PgPool>) -> Value {
                     "name": column_name,
                     "type": data_type,
                     "nullable": is_nullable == "YES",
-                    "default": redact_default_expression(column_default.as_deref()),
+                    "default": column_default.as_deref().map(redact_default_expression),
                     "maxLength": max_length,
                 }));
             }
@@ -657,7 +412,7 @@ pub async fn clickhouse_schema(client: Option<&ClickHouseClient>, default_db: &s
                     json!({
                         "name": text_of(row.get("name")),
                         "engine": text_of(row.get("engine")),
-                        "createTableQuery": redact_ddl_secrets(&text_of(row.get("create_table_query"))),
+                        "createTableQuery": scrub_secrets_from_text(&text_of(row.get("create_table_query"))),
                     })
                 })
                 .collect();
@@ -1063,6 +818,18 @@ static JOB_NAME_PATTERNS: LazyLock<Option<JobNamePatterns>> = LazyLock::new(|| {
         long_id: Regex::new(r"(?i)[0-9a-f]{16,}|\d{6,}").ok()?,
     })
 });
+
+fn replace_all(pattern: &Regex, text: &str, with: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for found in pattern.find_iter(text) {
+        out.push_str(&text[last..found.start()]);
+        out.push_str(with);
+        last = found.end();
+    }
+    out.push_str(&text[last..]);
+    out
+}
 
 pub(crate) fn job_group_name(job_name: &str) -> String {
     let named = JOB_NAME_PATTERNS.as_ref().map_or_else(

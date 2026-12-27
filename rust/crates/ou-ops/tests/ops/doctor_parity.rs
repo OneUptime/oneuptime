@@ -40,10 +40,9 @@ use ou_ops::doctor::in_container_fallback::{
     ClickhouseAnswer, PostgresAnswer, ValkeyAnswer, VolumeDisk,
 };
 use ou_ops::doctor::logs_and_bundle::{
-    archive_name_of, compose_log_line_of, hidden_values_of, is_secret_setting_name,
-    logs_section_of, redacted_config_of, reference_of, scrub_bundle_text, secret_values_of,
-    settings_hidden_in, shown_line_of, since_of, tar_of, window_words_of, write_support_bundle,
-    BundleInputs,
+    archive_name_of, compose_log_line_of, hidden_values_of, logs_section_of, redacted_config_of,
+    reference_of, scrub_bundle_text, secret_values_of, settings_hidden_in, shown_line_of, since_of,
+    tar_of, window_words_of, write_support_bundle, BundleInputs,
 };
 use ou_ops::doctor::schedules::{
     awaits_host_reports, backup_schedule_settings_of, describe_host_checks_answer,
@@ -1473,6 +1472,36 @@ async fn host_checks_body_and_live_report_post() -> TestResult {
 // 5. Logs, Reference Search, Support Bundle Archive & Secret Scrubbing
 // ============================================================================
 
+/// The lines that every support bundle hides the credentials of, and a private key, which stands
+/// on lines of its own.
+#[test]
+fn a_bundles_text_holds_no_credential() -> TestResult {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../Tests/Ops/Fixtures/SecretPatternsCorpus.json");
+    let corpus: Value = serde_json::from_str(&fs::read_to_string(corpus)?)?;
+    let hidden: Vec<String> = serde_json::from_value(corpus["hidden"].clone())?;
+    let hidden = hidden_values_of(&hidden);
+    let mut left = Vec::new();
+    for line in corpus["lines"].as_array().ok_or("no lines")? {
+        let text = scrub_bundle_text(line["text"].as_str().ok_or("no text")?, &hidden);
+        for secret in line["secrets"].as_array().ok_or("no secrets")? {
+            if text.contains(secret.as_str().ok_or("no secret")?) {
+                left.push(text.clone());
+            }
+        }
+    }
+    assert_eq!(left, Vec::<String>::new());
+
+    let key = "key: -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n";
+    let whole = format!("{key}-----END PRIVATE KEY-----\nthe next line");
+    assert_eq!(
+        scrub_bundle_text(&whole, &[]),
+        "key: [redacted]\nthe next line"
+    );
+    assert_eq!(scrub_bundle_text(key, &[]).trim_end(), "key: [redacted]");
+    Ok(())
+}
+
 #[tokio::test]
 async fn logs_reference_search_and_support_bundle_archive_scrub_every_secret() -> TestResult {
     // Log parser & window wording.
@@ -1535,11 +1564,7 @@ async fn logs_reference_search_and_support_bundle_archive_scrub_every_secret() -
         }
     }
 
-    // Secret scrubbing patterns (env secrets, `*_FILE`, AWS, Azure, SQL, Bearer, JWT).
-    assert!(is_secret_setting_name("DATABASE_PASSWORD"));
-    assert!(!is_secret_setting_name("DISABLE_MCP_OAUTH"));
-    assert!(!is_secret_setting_name("HOST"));
-
+    // What the settings hold, also in a file of its own, is hidden wherever it stands.
     let secret_file_path = dir.path().join("my-enc-secret.txt");
     fs::write(&secret_file_path, "super-file-secret-value-9999\n")?;
     let raw_cfg = format!(
@@ -1551,19 +1576,8 @@ async fn logs_reference_search_and_support_bundle_archive_scrub_every_secret() -
     let hidden = hidden_values_of(&secret_values_of(&settings, dir.path()));
     assert!(hidden.iter().any(|v| v == "super-file-secret-value-9999"));
 
-    let dirty = "leaked=super-file-secret-value-9999 \
-                 aws=AKIAIOSFODNN7EXAMPLE \
-                 azure=AccountKey=TopSecretAzureKey123==; \
-                 sql=CREATE USER u IDENTIFIED BY 'sqlSecretPass' \
-                 auth=Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc123xyz \
-                 API_KEY=plain-api-secret";
-    let clean = scrub_bundle_text(dirty, &hidden);
-    assert!(!clean.contains("super-file-secret-value-9999"), "{clean}");
-    assert!(!clean.contains("AKIAIOSFODNN7EXAMPLE"), "{clean}");
-    assert!(!clean.contains("TopSecretAzureKey123"), "{clean}");
-    assert!(!clean.contains("sqlSecretPass"), "{clean}");
-    assert!(!clean.contains("eyJhbGciOiJIUzI1NiJ9"), "{clean}");
-    assert!(!clean.contains("plain-api-secret"), "{clean}");
+    let clean = scrub_bundle_text("leaked: super-file-secret-value-9999", &hidden);
+    assert_eq!(clean, "leaked: [redacted]");
 
     assert!(settings_hidden_in("DATABASE_PASSWORD=mysecret").contains("[redacted]"));
     let redacted_cfg = redacted_config_of(&raw_cfg, &hidden);

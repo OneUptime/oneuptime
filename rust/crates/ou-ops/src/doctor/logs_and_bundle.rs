@@ -5,14 +5,14 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
-use regex_automata::meta::Regex;
+use ou_log_redaction::private_key_blocks::replace_private_key_blocks_including_truncated;
+use ou_log_redaction::{is_secret_setting_name, scrub_secrets_from_text};
 use serde_json::{Map, Value};
 
 use super::in_container_fallback::APP_SERVICE;
@@ -637,46 +637,6 @@ const APP_BUNDLE_COMMAND_TIMEOUT: Duration = Duration::from_secs(150);
 
 const INSPECT_FORMAT: &str = "{{.Name}} state={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} exit-code={{.State.ExitCode}} oom-killed={{.State.OOMKilled}} restarts={{.RestartCount}} started={{.State.StartedAt}} finished={{.State.FinishedAt}} image={{.Config.Image}} image-id={{.Image}} error={{.State.Error}}";
 
-/// Exact alternatives from `packages/Common/Utils/SecretPatterns.json`.
-const SECRET_SETTING_NAME_ALTERNATIVES: &[&str] = &[
-    "PASSWORD",
-    "PASSPHRASE",
-    "SECRET",
-    "TOKEN",
-    "PRIVATE",
-    "CREDENTIAL",
-    "APIKEY",
-    "_KEY",
-    "HEADERS",
-    "CERT",
-    "_CA$",
-    "_SSL",
-    "AUTH",
-    "WEBHOOK",
-    "HEARTBEAT_URL",
-    "CONNECTION_STRING",
-];
-
-const SECRET_SETTING_NAME_EXCEPTIONS: &[&str] = &[
-    "ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW",
-    "DISABLE_MCP_OAUTH",
-    "DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS",
-];
-
-/// Whether a setting name matches `SecretPatterns.json::secretSettingNames`.
-pub fn is_secret_setting_name(name: &str) -> bool {
-    if SECRET_SETTING_NAME_EXCEPTIONS.contains(&name) {
-        return false;
-    }
-    let upper = name.to_ascii_uppercase();
-    SECRET_SETTING_NAME_ALTERNATIVES
-        .iter()
-        .any(|alt| match alt.strip_suffix('$') {
-            Some(suffix) => upper.ends_with(suffix),
-            None => upper.contains(alt),
-        })
-}
-
 /// Values to hide wherever they appear in bundle text, sorted longest-first (`hiddenValuesOf`).
 pub fn hidden_values_of(values: &[String]) -> Vec<String> {
     let mut hidden: Vec<String> = Vec::new();
@@ -819,206 +779,18 @@ pub fn settings_hidden_in(text: &str) -> String {
     out
 }
 
-struct BundleSecretPatterns {
-    user_password: Regex,
-    user_password_in_list: Regex,
-    s3_secret_key: Regex,
-    s3_session_token: Regex,
-    azure_account_key: Regex,
-    table_function_password: Regex,
-    database_engine_password: Regex,
-    remote_password: Regex,
-    credential_setting: Regex,
-    credential_name_setting: Regex,
-    credential_name_value: Regex,
-    aws_access_key: Regex,
-    azure_conn_key: Regex,
-}
-
-static BUNDLE_SECRET_PATTERNS: LazyLock<Option<BundleSecretPatterns>> = LazyLock::new(|| {
-    const KW: &str = "password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential";
-    const ARG: &str = r"(?:'(?:[^']|'')*'|`[^`]*`|[^\s,()'`]+)";
-    const QUOTED_OR_UNCLOSED: &str = r"(?:'(?:[^']|'')*'|'[^\s,)]*)";
-    const NON_ALNUM_QUOTED: &str =
-        r"(?:'[A-Za-z0-9]*(?:[^A-Za-z0-9']|'')(?:[^']|'')*'|'(?:[^'\n]|'')*$)";
-    const VAL: &str = r#"(?:'(?:[^']|'')*'|"[^"]*"|`[^`]*`|[^\s,)]+)"#;
-
-    Some(BundleSecretPatterns {
-        user_password: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:identified(?:\s+with\s+[a-z0-9_]+)?|[a-z0-9_]+_(?:password|hash))\s+by)(\s*){QUOTED_OR_UNCLOSED}"
-        ))
-        .ok()?,
-        user_password_in_list: Regex::new(&format!(r"(?i)(,\s*by)(\s*){QUOTED_OR_UNCLOSED}")).ok()?,
-        s3_secret_key: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:(?:s3|s3queue|gcs|cosn|oss|icebergs3|iceberg|deltalake|hudi)\s*\(\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,|(?:s3cluster|icebergs3cluster|deltalakecluster|hudicluster)\s*\(\s*(?:'(?:[^']|'')*'|[^\s,()']+)\s*,\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,))(\s*){QUOTED_OR_UNCLOSED}"
-        ))
-        .ok()?,
-        s3_session_token: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:(?:s3|s3queue|gcs|cosn|oss|icebergs3|iceberg|deltalake|hudi)\s*\(\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,|(?:s3cluster|icebergs3cluster|deltalakecluster|hudicluster)\s*\(\s*(?:'(?:[^']|'')*'|[^\s,()']+)\s*,\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,\s*'(?:[^']|'')*'\s*,))(\s*){NON_ALNUM_QUOTED}"
-        ))
-        .ok()?,
-        azure_account_key: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:(?:azureblobstorage|azurequeue|icebergazure|deltalakeazure)\s*\(\s*(?:{ARG}\s*,\s*){{3}}{ARG}\s*,|(?:azureblobstoragecluster|icebergazurecluster|deltalakeazurecluster)\s*\(\s*(?:{ARG}\s*,\s*){{4}}{ARG}\s*,))(\s*){NON_ALNUM_QUOTED}"
-        ))
-        .ok()?,
-        table_function_password: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:database\s+(?:if\s+not\s+exists\s+)?{ARG}(?:\s+on\s+cluster\s+{ARG})?\s+engine\s*=\s*(?:mysql|materializedmysql|postgresql|materializedpostgresql)\s*\(\s*(?:{ARG}\s*,\s*){{2}}{ARG}\s*,|engine\s*=\s*redis\s*\(\s*(?:{ARG}\s*,\s*){{1}}{ARG}\s*,|externaldistributed\s*\(\s*(?:{ARG}\s*,\s*){{4}}{ARG}\s*,|(?:mysql|postgresql|materializedpostgresql|mongodb|redis)\s*\(\s*(?:{ARG}\s*,\s*){{3}}{ARG}\s*,))(\s*){QUOTED_OR_UNCLOSED}"
-        ))
-        .ok()?,
-        database_engine_password: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])((?:mysql|materializedmysql|postgresql|materializedpostgresql)\s*\(\s*(?:{ARG}\s*,\s*){{2}}{ARG}\s*,)(\s*)'(?:[^']|'')*'(\s*\))"
-        ))
-        .ok()?,
-        remote_password: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])(remote(?:secure)?\s*\(\s*{ARG}\s*,\s*(?:'(?:[^'.]|'')*\.(?:[^']|'')*'|[^\s,()'.]*\.[^\s,()']*|[^\s,()']+\s*\([^()]*\)|(?:'(?:[^'.]|'')*'|`[^`.]*`|[^\s,()'`.]+)\s*,\s*{ARG})\s*,\s*{ARG}\s*,)(\s*){QUOTED_OR_UNCLOSED}"
-        ))
-        .ok()?,
-        credential_setting: Regex::new(&format!(
-            r"(?i)(^|[^A-Za-z0-9_])({KW})((?:\s*=\s*|\s+)(?:(?:{KW})(?:\s*=\s*|\s+))*){VAL}"
-        ))
-        .ok()?,
-        credential_name_setting: Regex::new(&format!(
-            r"(?i)([A-Za-z0-9_])({KW})(\s*=\s*(?:(?:{KW})(?:\s*=\s*|\s+))*){VAL}"
-        ))
-        .ok()?,
-        credential_name_value: Regex::new(&format!(
-            r#"(?i)([A-Za-z0-9_])({KW})(\s+(?:(?:{KW})(?:\s*=\s*|\s+))*)(?:'(?:[^']|'')*'|"[^"]*"|`[^`]*`|[^b=\s,)][^\s,)]*|b[^y\s,)][^\s,)]*|by[^\s,)]+)"#
-        ))
-        .ok()?,
-        aws_access_key: Regex::new(r"\bAKIA[0-9A-Z]{16}\b").ok()?,
-        azure_conn_key: Regex::new(
-            r"(?i)((?:accountkey|sharedaccesssignature|sharedaccesskey)\s*=\s*)[^\s;'\x22,)]+",
-        )
-        .ok()?,
-    })
-});
-
-fn replace_all_regex(regex: &Regex, text: &str, with: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for found in regex.find_iter(text) {
-        out.push_str(&text[last..found.start()]);
-        out.push_str(with);
-        last = found.end();
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-fn hide_prefixed_secret(regex: &Regex, text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for caps in regex.captures_iter(text) {
-        let Some(whole) = caps.get_match() else {
-            continue;
-        };
-        let prefix = caps.get_group(1).map_or("", |s| &text[s.start..s.end]);
-        let kept = caps.get_group(2).map_or("", |s| &text[s.start..s.end]);
-        let sep = caps.get_group(3).map_or("", |s| &text[s.start..s.end]);
-        let joiner = if sep.contains('=') { " = " } else { " " };
-        out.push_str(&text[last..whole.start()]);
-        out.push_str(prefix);
-        out.push_str(kept);
-        out.push_str(joiner);
-        out.push_str("'***REDACTED***'");
-        last = whole.end();
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-fn hide_list_secret(regex: &Regex, text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for caps in regex.captures_iter(text) {
-        let Some(whole) = caps.get_match() else {
-            continue;
-        };
-        let kept = caps.get_group(1).map_or("", |s| &text[s.start..s.end]);
-        let sep = caps.get_group(2).map_or("", |s| &text[s.start..s.end]);
-        let joiner = if sep.contains('=') { " = " } else { " " };
-        out.push_str(&text[last..whole.start()]);
-        out.push_str(kept);
-        out.push_str(joiner);
-        out.push_str("'***REDACTED***'");
-        last = whole.end();
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-fn hide_database_engine_secret(regex: &Regex, text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for caps in regex.captures_iter(text) {
-        let Some(whole) = caps.get_match() else {
-            continue;
-        };
-        let prefix = caps.get_group(1).map_or("", |s| &text[s.start..s.end]);
-        let kept = caps.get_group(2).map_or("", |s| &text[s.start..s.end]);
-        let closing = caps.get_group(4).map_or(")", |s| &text[s.start..s.end]);
-        out.push_str(&text[last..whole.start()]);
-        out.push_str(prefix);
-        out.push_str(kept);
-        out.push_str(" '***REDACTED***'");
-        out.push_str(closing);
-        last = whole.end();
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-fn scrub_ddl_and_provider_secrets(line: &str) -> String {
-    let Some(p) = BUNDLE_SECRET_PATTERNS.as_ref() else {
-        return line.to_string();
-    };
-    let mut s = line.to_string();
-    s = hide_prefixed_secret(&p.user_password, &s);
-    s = hide_list_secret(&p.user_password_in_list, &s);
-    s = hide_prefixed_secret(&p.s3_secret_key, &s);
-    s = hide_prefixed_secret(&p.s3_session_token, &s);
-    s = hide_prefixed_secret(&p.azure_account_key, &s);
-    s = hide_prefixed_secret(&p.table_function_password, &s);
-    s = hide_database_engine_secret(&p.database_engine_password, &s);
-    s = hide_prefixed_secret(&p.remote_password, &s);
-    s = hide_prefixed_secret(&p.credential_setting, &s);
-    s = hide_prefixed_secret(&p.credential_name_setting, &s);
-    s = hide_prefixed_secret(&p.credential_name_value, &s);
-    s = replace_all_regex(&p.aws_access_key, &s, "***REDACTED***");
-
-    let mut azure_out = String::with_capacity(s.len());
-    let mut last = 0;
-    for caps in p.azure_conn_key.captures_iter(&s) {
-        let Some(whole) = caps.get_match() else {
-            continue;
-        };
-        let keep = caps
-            .get_group(1)
-            .map_or("", |span| &s[span.start..span.end]);
-        azure_out.push_str(&s[last..whole.start()]);
-        azure_out.push_str(keep);
-        azure_out.push_str("***REDACTED***");
-        last = whole.end();
-    }
-    azure_out.push_str(&s[last..]);
-    azure_out
-}
-
-/// Scrubs hidden values, credential/token patterns, and secret env assignments from text.
+/// `text` without the hidden values and, a line at a time, without what every support bundle
+/// hides and the value of each setting whose name says that it is secret.
 pub fn scrub_bundle_text(text: &str, hidden_values: &[String]) -> String {
-    let mut scrubbed = text.to_string();
-    for val in hidden_values {
-        if !val.is_empty() {
-            scrubbed = scrubbed.replace(val.as_str(), REDACTED);
-        }
-    }
-    scrubbed
+    let known = hidden_values.iter().filter(|value| !value.is_empty());
+    let text = known.fold(text.to_string(), |text, value| {
+        text.replace(value.as_str(), REDACTED)
+    });
+    // A private key stands on several lines, and the last ones may be missing.
+    replace_private_key_blocks_including_truncated(&text, REDACTED)
+        .text
         .split('\n')
-        .map(|line| {
-            let ddl_clean = scrub_ddl_and_provider_secrets(line);
-            let clean = ou_log_redaction::redact_log_string(&ddl_clean);
-            settings_hidden_in(&clean)
-        })
+        .map(|line| settings_hidden_in(&scrub_secrets_from_text(line)))
         .collect::<Vec<_>>()
         .join("\n")
 }

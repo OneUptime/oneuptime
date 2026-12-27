@@ -16,12 +16,12 @@ use std::fmt::Debug;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_config::setup::InstallKind;
+use ou_log_redaction::scrub_secrets_from_message;
 use serde_json::{json, Value};
 
 use crate::health_catalogue::{catalogue, finding, FindingBuilder, HealthFinding};
 use crate::health_history::iso;
 use crate::status_health::InstallationHealthLevel;
-use crate::text::scrub_message;
 
 /// The check's `InstallationHealthCheck`.
 pub const SCHEDULED_JOBS_CHECK: &str = "scheduled-jobs";
@@ -230,7 +230,7 @@ pub fn scheduled_jobs_answer(
                 "durationMs": record.duration_ms,
                 "succeededAt": at(record.succeeded_at),
                 "failedAt": at(record.failed_at),
-                "error": record.error.as_deref().map(scrub_message),
+                "error": record.error.as_deref().map(scrub_secrets_from_message),
                 "failuresInARow": record.failures_in_a_row,
                 "skipsInARow": record.skips_in_a_row,
             })),
@@ -355,7 +355,7 @@ pub fn scheduled_job_findings(
             .record
             .as_ref()
             .and_then(|record| record.error.as_deref())
-            .map(|error| scrub_message(error.trim()))
+            .map(|error| scrub_secrets_from_message(error.trim()))
             .filter(|error| !error.is_empty())
             .unwrap_or_else(|| "-".to_string());
         findings.push(

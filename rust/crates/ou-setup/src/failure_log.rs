@@ -2,17 +2,13 @@
 //! (`MigrationFailure`), and what an error says before it is written
 //! anywhere (`Server/Utils/Database/MigrationFailureLog.ts`).
 
-use crate::{regex, Pattern, JS_SPACE};
 use chrono::Utc;
 use ou_config::js;
-use regex_automata::meta::Regex;
+use ou_log_redaction::scrub_secrets_from_message;
 use sqlx::PgPool;
 
 /// The longest error message a failure keeps.
 const MAX_ERROR_MESSAGE_LENGTH: usize = crate::MAX_ERROR_MESSAGE_LENGTH;
-
-static CONNECTION_STRING: Pattern = Pattern::new();
-static KEYWORD: Pattern = Pattern::new();
 
 /// What kind of migration failed (`MigrationFailureType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,74 +32,10 @@ impl MigrationFailureType {
     }
 }
 
-/// `scheme://user:password@`, whose password is taken out.
-fn connection_string_pattern() -> Option<&'static Regex> {
-    regex(
-        &CONNECTION_STRING,
-        &format!(r"(?i)([a-z][a-z0-9+.-]*://[^:@{JS_SPACE}/]+):[^{JS_SPACE}/]+@"),
-    )
-}
-
-/// `password=...`, `token: "..."` and the like, whose value is taken out.
-fn keyword_pattern() -> Option<&'static Regex> {
-    regex(
-        &KEYWORD,
-        &format!(
-            r#"(?i)(password|secret|token|api[_-]?key|apikey|credential|private[_-]?key|auth[_-]?token|access[_-]?key)([{JS_SPACE}]*[:=][{JS_SPACE}]*)('(?:[^']|'')*'|"[^"]*"|[^{JS_SPACE},)]+)"#
-        ),
-    )
-}
-
-/// `text` with every match of `pattern` written as `replace` says, from the
-/// match's first two groups.
-fn replace_all(text: &str, pattern: &Regex, replace: fn(&str, &str) -> String) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    // Every match has its first group: each pattern's starts it.
-    let matches = pattern
-        .captures_iter(text)
-        .filter_map(|caps| Some((caps.get_match()?, caps.get_group(1)?, caps.get_group(2))));
-    for (whole, first, second) in matches {
-        let second = second.map_or("", |span| &text[span.start..span.end]);
-        out.push_str(&text[last..whole.start()]);
-        out.push_str(&replace(&text[first.start..first.end], second));
-        last = whole.end();
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-fn redact_connection_string(prefix: &str, _: &str) -> String {
-    format!("{prefix}:***REDACTED***@")
-}
-
-fn redact_keyword(keyword: &str, separator: &str) -> String {
-    format!("{keyword}{separator}***REDACTED***")
-}
-
-/// `text` without the credentials an error can carry: a connection
-/// string's password and a `password=`, `token:` or `api_key=` value
-/// (`scrubMigrationErrorText`).
-pub fn scrub_migration_error_text(text: &str) -> String {
-    let scrubbed = scrub(
-        text.to_string(),
-        connection_string_pattern(),
-        redact_connection_string,
-    );
-    scrub(scrubbed, keyword_pattern(), redact_keyword)
-}
-
-/// `text` with what `pattern` matches redacted; as it is without one.
-fn scrub(text: String, pattern: Option<&Regex>, redact: fn(&str, &str) -> String) -> String {
-    match pattern {
-        Some(pattern) => replace_all(&text, pattern, redact),
-        None => text,
-    }
-}
-
-/// What an error says in a record: scrubbed, and cut to `max` characters.
+/// What an error says in a record: without the credentials it may hold, and cut to `max`
+/// characters.
 pub fn describe_error(message: &str, max: usize) -> String {
-    js::substring(&scrub_migration_error_text(message), max)
+    js::substring(&scrub_secrets_from_message(message), max)
 }
 
 /// Records that the migration `name` failed with `message`, as
@@ -186,7 +118,7 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(row["migrationType"], "StartupMigration");
-        assert_eq!(row["errorMessage"], "it broke: password=***REDACTED***");
+        assert_eq!(row["errorMessage"], "it broke: password = [REDACTED]");
         assert_eq!(row["errorStack"], Value::Null);
         assert_eq!(row["appVersion"], "18.8.0");
         assert_eq!(row["hostName"], crate::host_name());
@@ -230,33 +162,12 @@ mod tests {
     }
 
     #[test]
-    fn credentials_are_taken_out_of_errors_as_the_node_release_takes_them() {
-        assert_eq!(
-            scrub_migration_error_text(
-                "connect to postgres://oneuptime:hunter2@db:5432/oneuptimedb failed"
-            ),
-            "connect to postgres://oneuptime:***REDACTED***@db:5432/oneuptimedb failed"
-        );
-        assert_eq!(
-            scrub_migration_error_text(
-                "Code: 516. Authentication failed: password=hunter2 is incorrect"
-            ),
-            "Code: 516. Authentication failed: password=***REDACTED*** is incorrect"
-        );
-        assert_eq!(
-            scrub_migration_error_text("API_KEY : 'a b''c', Token=\"x y\", secret=z)"),
-            "API_KEY : ***REDACTED***, Token=***REDACTED***, secret=***REDACTED***)"
-        );
-        assert_eq!(scrub_migration_error_text(""), "");
-        assert_eq!(
-            scrub_migration_error_text("nothing to hide"),
-            "nothing to hide"
-        );
-        assert_eq!(describe_error("password=x yz", 12), "password=***");
-        assert_eq!(
-            scrub("password=x".to_string(), None, redact_keyword),
-            "password=x"
-        );
+    fn a_record_says_why_a_migration_failed_and_holds_no_credential() {
+        let error = "connect to postgres://oneuptime:hunter2@db:5432/x failed: password=x is wrong";
+        let told = "connect to postgres://oneuptime:[REDACTED]@db:5432/x failed: password = [REDACTED] is wrong";
+        assert_eq!(describe_error(error, 200), told);
+        assert_eq!(describe_error(error, 7), "connect");
+        assert_eq!(describe_error("", 200), "");
         assert_eq!(
             MigrationFailureType::PostgresSchema.as_str(),
             "PostgresSchema"

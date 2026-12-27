@@ -35,6 +35,7 @@ use ou_http_kit::{
     connect_to_one_of, node_tls_config_with, tls_failure_code, CertificateCheck,
     PresentedCertificate, TrustRoots,
 };
+use ou_log_redaction::scrub_secrets_from_message;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -47,7 +48,7 @@ use crate::certificates::is_internal_record_domain;
 use crate::health_catalogue::{catalogue, finding, HealthFinding};
 use crate::ingress_certificates::strip_port;
 use crate::status_health::InstallationHealthLevel;
-use crate::text::{js_trim, scrub_message};
+use crate::text::js_trim;
 
 /// The check (`InstallationHealthCheck.TlsCertificates`).
 pub const TLS_CERTIFICATES_CHECK: &str = "tls-certificates";
@@ -809,7 +810,7 @@ async fn latest_certificate_of(
 /// Why an order failed, as a finding may show it: its secrets hidden
 /// (`scrubSecretsFromMessage`), never empty.
 fn scrubbed(error: &str) -> Option<String> {
-    (!error.is_empty()).then(|| scrub_message(error))
+    (!error.is_empty()).then(|| scrub_secrets_from_message(error))
 }
 
 /// HOST's certificate OneUptime orders, when it needs a look

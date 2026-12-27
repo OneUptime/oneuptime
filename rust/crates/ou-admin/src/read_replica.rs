@@ -9,11 +9,11 @@ use std::time::Duration;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_config::setup::InstallKind;
 use ou_db_pg::ReplicaReads;
+use ou_log_redaction::scrub_secrets_from_message;
 use serde_json::{json, Value};
 
 use crate::health_catalogue::{catalogue, finding, HealthFinding};
 use crate::status_health::InstallationHealthLevel;
-use crate::text::scrub_message;
 
 /// The finding's id (`InstallationHealthFindingId.PostgresReadReplica`).
 pub(crate) const POSTGRES_READ_REPLICA: &str = "postgres-read-replica";
@@ -25,7 +25,7 @@ const PING_DEADLINE: Duration = Duration::from_secs(3);
 async fn ping(replica: &ReplicaReads) -> Result<(), String> {
     match tokio::time::timeout(PING_DEADLINE, replica.ping()).await {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(error)) => Err(scrub_message(&error.to_string())),
+        Ok(Err(error)) => Err(scrub_secrets_from_message(&error.to_string())),
         Err(_) => Err(format!(
             "The read replica did not answer SELECT 1 within {} s.",
             PING_DEADLINE.as_secs()
@@ -78,7 +78,7 @@ pub(crate) async fn read_replica_diagnostics(replica: Option<&ReplicaReads>) -> 
         "error": error,
         "fallbacks": {
             "fallbackCount": fallbacks.count,
-            "lastError": fallbacks.last_error.as_deref().map(scrub_message),
+            "lastError": fallbacks.last_error.as_deref().map(scrub_secrets_from_message),
             "lastFallbackAt": fallbacks.last_at.map(when),
         },
         "routing": {
