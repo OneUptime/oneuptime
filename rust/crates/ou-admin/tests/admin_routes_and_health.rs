@@ -17,6 +17,7 @@ use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use flate2::read::GzDecoder;
 use http_body_util::BodyExt as _;
+use ou_admin::address_check::AddressCheckOptions;
 use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::admin_log_level::{
     DynamicLogLevelController, LogLevelSwitch, RaisedLogLevel, RaisedLogsOf,
@@ -1923,6 +1924,11 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
     let state = base_admin_state(pool.clone())
         .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
         .with_config_snapshot(AdminConfigSnapshot::from_env(&env))
+        .with_address_check_options(AddressCheckOptions::new(
+            true,
+            "admin.example.test",
+            Arc::new(|_| "a proof of this installation".to_string()),
+        ))
         .with_pg_installation_health(HealthThresholds::default());
     let router = build_admin_router(state);
 
@@ -1956,7 +1962,7 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
     )
     .await?;
     assert_eq!(st_ok, StatusCode::OK, "POST doctor failed: {doc_body}");
-    assert!(doc_body["addressProof"].is_string());
+    assert_eq!(doc_body["addressProof"], "a proof of this installation");
     assert!(doc_body["checked"].is_array());
     assert!(doc_body["unchecked"].is_array());
     assert_eq!(doc_body["postgres"]["reachable"], true);
@@ -2195,8 +2201,11 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
 
     // 5. POST /api/admin/health/address-check: a process the server did not tell how to
     // open its address says it cannot run the check, rather than answer one it did not make.
+    let untold = build_admin_router(
+        base_admin_state(pool.clone()).with_pg_installation_health(HealthThresholds::default()),
+    );
     let (st_addr, _, addr_body) = send(
-        &router,
+        &untold,
         Method::POST,
         "/api/admin/health/address-check",
         &[("clusterkey", "test-cluster-key")],
@@ -2208,6 +2217,17 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
         addr_body["error"],
         "The address check cannot run in this process."
     );
+    // Nor does it give the doctors a proof that OneUptime would not answer.
+    let (st_doctor, _, doctor) = send(
+        &untold,
+        Method::POST,
+        "/api/admin/health/doctor",
+        &[("clusterkey", "test-cluster-key")],
+        None,
+    )
+    .await?;
+    assert_eq!(st_doctor, StatusCode::OK, "{doctor}");
+    assert!(doctor["addressProof"].is_null());
 
     Ok(())
 }
@@ -4928,9 +4948,9 @@ async fn the_address_check_opens_host_as_a_visitor_does_and_the_page_reads_it() 
     })?;
     let auth_hdr = format!("Bearer {master_jwt}");
     let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
-    let options = ou_admin::address_check::AddressCheckOptions {
+    let options = AddressCheckOptions {
         allow_loopback: true,
-        ..ou_admin::address_check::AddressCheckOptions::new(
+        ..AddressCheckOptions::new(
             false,
             &format!("127.0.0.1:{port}"),
             Arc::new(|_| "0123456789abcdef0123456789abcdef.ab".to_string()),
