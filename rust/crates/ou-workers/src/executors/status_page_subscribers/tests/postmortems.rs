@@ -8,6 +8,7 @@ use ou_model_hooks::resource_defaults::{
     register_subscriber_notification_hooks, POSTMORTEM_HIDDEN_INCIDENT_MESSAGE,
     POSTMORTEM_NOT_SHOWN_MESSAGE, POSTMORTEM_NO_NOTE_MESSAGE,
 };
+use ou_testkit::until_a_statement_waits;
 
 const PUBLISHED: SubscriberNotificationJobKind =
     SubscriberNotificationJobKind::IncidentPostmortemPublished;
@@ -240,23 +241,6 @@ async fn a_postmortem_that_is_off_or_has_no_note_does_not_wait_for_its_incident(
         }
     }
     Ok(())
-}
-
-/// Waits until a statement of the database waits for a lock.
-async fn until_a_statement_waits(pool: &PgPool) -> TestResult {
-    for _ in 0..500 {
-        let waiting: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM pg_stat_activity
-               WHERE datname = current_database() AND wait_event_type = 'Lock'"#,
-        )
-        .fetch_one(pool)
-        .await?;
-        if waiting > 0 {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    Err("no statement waited for a lock".into())
 }
 
 #[tokio::test]

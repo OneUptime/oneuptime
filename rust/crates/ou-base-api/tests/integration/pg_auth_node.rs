@@ -47,7 +47,7 @@ use ou_db_pg::{
     DbError, InteractionProps, PermissionRefreshRelay, PermissionRefresher, UserPermission,
     UserType,
 };
-use ou_testkit::TestPgDatabase;
+use ou_testkit::{until_a_statement_waits, TestPgDatabase};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use sqlx::postgres::PgPoolOptions;
@@ -1389,21 +1389,7 @@ async fn sessions_and_accounts_another_server_changes_are_read_again_here() -> T
         let token = erin_elsewhere.clone();
         tokio::spawn(async move { resolver.resolve_user_session(&token).await.is_ok() })
     };
-    tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity
-                WHERE datname = current_database() AND wait_event_type = 'Lock'",
-            )
-            .fetch_one(&pool)
-            .await?;
-            if waiting > 0 {
-                return Ok::<(), sqlx::Error>(());
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await??;
+    until_a_statement_waits(&pool).await?;
     assert!(resolver.apply_access_change(&announced(
         json!({ "kind": "SessionsEnded", "sessionIds": [session_id(7).to_uppercase()] })
     )));

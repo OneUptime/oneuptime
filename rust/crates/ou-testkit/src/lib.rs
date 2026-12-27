@@ -98,6 +98,9 @@ pub enum TestkitError {
     /// ClickHouse refused a statement or could not be reached.
     #[error("clickhouse: {0}")]
     ClickHouse(String),
+    /// [`until_a_statement_waits`] waited in vain.
+    #[error("no statement waits for another transaction")]
+    NothingWaits,
 }
 
 /// Whether a missing service fails a test (`OU_TEST_REQUIRE_SERVICES`).
@@ -315,6 +318,25 @@ pub async fn execute_admin(admin_url: &str, statement: &str) -> Result<(), Testk
         .await?;
     conn.close().await?;
     Ok(())
+}
+
+/// Returns once a statement on the test's database waits for what another transaction holds, a row
+/// that it has changed say: for the tests of two changes at the same moment.
+pub async fn until_a_statement_waits(pool: &PgPool) -> Result<(), TestkitError> {
+    for _ in 0..600 {
+        let waits: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                 SELECT 1 FROM pg_stat_activity
+                 WHERE "datname" = current_database() AND "wait_event_type" = 'Lock')"#,
+        )
+        .fetch_one(pool)
+        .await?;
+        if waits {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(TestkitError::NothingWaits)
 }
 
 /// `CREATE DATABASE ... TEMPLATE` fails while another session copies the same

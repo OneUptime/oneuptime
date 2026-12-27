@@ -22,6 +22,7 @@ mod release_migrations;
 mod restore;
 mod rollback_check;
 mod roundtrip;
+mod rows_in_use_while_rotated;
 mod schedules;
 mod shared;
 mod trust_roots;
