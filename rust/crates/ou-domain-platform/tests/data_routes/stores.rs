@@ -552,6 +552,67 @@ async fn every_database_that_something_reads_is_listed() -> TestResult {
     Ok(())
 }
 
+/// A database is said to have as many alerts as monitors that watch it: none that is turned off,
+/// archived or deleted.
+#[tokio::test]
+async fn a_database_has_the_alerts_that_watch_it() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("ProjectAdmin").await?;
+    let (watched, left) = (Uuid::new_v4(), Uuid::new_v4());
+    let steps = |store: Uuid| {
+        json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [{
+            "_type": "MonitorStep", "value": { "metricMonitor": { "metricViewConfig": { "queryConfigs": [{
+                "metricQueryData": { "filterData": {
+                    "metricName": "oneuptime.data.table.hours.since.update",
+                    "attributes": { "oneuptime.data.store.id": store.to_string() }
+                } }
+            }] } } }
+        }] } })
+    };
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "connectionString")
+                   VALUES ('{watched}', 1, '{{project}}', 'orders', 'orders', 'PostgreSQL', 'kept'),
+                          ('{left}', 1, '{{project}}', 'refunds', 'refunds', 'PostgreSQL', 'kept')"#
+            ),
+            r##"INSERT INTO "MonitorStatus" ("version", "projectId", "name", "slug", "color", "priority")
+               VALUES (1, '{project}', 'Up', 'up', '#22c55e', 1)"##,
+            &format!(
+                r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+                                          "monitorSteps", "disableActiveMonitoring", "isArchived", "deletedAt")
+                   SELECT 1, '{{project}}', made."name", made."name", 'Metrics', status."_id", made."steps"::jsonb,
+                          made."isOff", made."isArchived", made."deletedAt"::timestamptz
+                   FROM "MonitorStatus" status, (VALUES
+                       ('on', '{of_watched}', false, false, NULL),
+                       ('off', '{of_left}', true, false, NULL),
+                       ('archived', '{of_left}', false, true, NULL),
+                       ('deleted', '{of_left}', false, false, '2026-12-17T10:00:00Z')
+                   ) made ("name", "steps", "isOff", "isArchived", "deletedAt")
+                   WHERE status."projectId" = '{{project}}'"#,
+                of_watched = steps(watched),
+                of_left = steps(left),
+            ),
+        ])
+        .await?;
+    let listed = platform.ask(&ada, "/stores", json!({})).await?;
+    let alerts: Vec<(&str, u64)> = listed["stores"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|store| {
+            Some((
+                store["name"].as_str()?,
+                store["alertMonitorCount"].as_u64()?,
+            ))
+        })
+        .collect();
+    assert_eq!(alerts, [("orders", 1), ("refunds", 0)]);
+    Ok(())
+}
+
 /// The databases a cloud has are suggested, however many buckets it has besides.
 #[tokio::test]
 async fn a_database_is_suggested_among_thousands_of_buckets() -> TestResult {
