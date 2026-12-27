@@ -261,5 +261,54 @@ async fn publish_and_add_monitors_to_status_page_cover_prepare_check_and_execute
         "{}",
         already_only.text_for_llm
     );
+
+    // Long project name + " Status" and long explicit name both clip to StatusPage.name varchar(100).
+    let long_project = "Acme Global Platform ".repeat(5);
+    let long_project_100: String = long_project.chars().take(98).collect();
+    sqlx::query(r#"UPDATE "Project" SET "name" = $2 WHERE "_id" = $1"#)
+        .bind(project_id)
+        .bind(&long_project_100)
+        .execute(&ctx.pool)
+        .await?;
+    let default_long_prep = pub_action
+        .prepare(obj(json!({ "monitors": ["API"] })), &ctx)
+        .await;
+    let default_long_name = default_long_prep
+        .arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        default_long_name.encode_utf16().count() <= 100 && default_long_name.ends_with(" Status"),
+        "unexpected clipped default status page name: {default_long_name}"
+    );
+    assert!(pub_action
+        .check(&default_long_prep.arguments, &ctx)
+        .await
+        .is_none());
+    let default_long_exec = pub_action
+        .execute(&default_long_prep.arguments, &ctx)
+        .await
+        .map_err(|e| format!("long default status page execute: {e:?}"))?;
+    assert_eq!(default_long_exec.row_count, 1);
+
+    let explicit_long_exec = pub_action
+        .execute(
+            &obj(json!({ "name": "S".repeat(130), "monitors": ["API"] })),
+            &ctx,
+        )
+        .await
+        .map_err(|e| format!("long explicit status page execute: {e:?}"))?;
+    assert_eq!(explicit_long_exec.row_count, 1);
+    assert_eq!(
+        explicit_long_exec
+            .card
+            .as_ref()
+            .map(|card| card.heading.as_str())
+            .unwrap_or_default()
+            .encode_utf16()
+            .count(),
+        100
+    );
     Ok(())
 }

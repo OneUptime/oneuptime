@@ -16,6 +16,8 @@ use ou_model_hooks::monitor_fingerprint::{monitor_steps, step_fingerprint};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::monitor_records::{fit_name_with_suffix, utf16_prefix, MONITOR_NAME_MAX_LENGTH};
+
 /// The Service catalog's templates, as `buildServiceMonitorPlan` made them, their service and
 /// ids left as placeholders.
 const SERVICE_MONITOR_TEMPLATES: &str = include_str!("fixtures/service_monitor_templates.json");
@@ -166,9 +168,12 @@ pub struct ServiceMonitorDefaults {
 pub fn monitor_name(recommendation: &ServiceRecommendation, service_name: &str) -> String {
     let service = service_name.trim();
     if service.is_empty() {
-        return recommendation.name.clone();
+        return utf16_prefix(&recommendation.name, MONITOR_NAME_MAX_LENGTH)
+            .trim_end()
+            .to_string();
     }
-    format!("{service} - {}", recommendation.name)
+    let suffix = format!(" - {}", recommendation.name);
+    fit_name_with_suffix(service, &suffix, MONITOR_NAME_MAX_LENGTH)
 }
 
 /// `template` with the service and the ids filled in, each id of the record a new one.
