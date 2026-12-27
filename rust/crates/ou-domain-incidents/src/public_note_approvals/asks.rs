@@ -163,7 +163,7 @@ impl Ask {
             url: notes_url.clone(),
         });
         OwnerPush::generic(&push_title, &push_body, Some(notes_url))
-            .with_tag("public-note-approval-requested")
+            .with_tag(format!("public-note-approval-requested-{}", note.id))
             .with_require_interaction(true)
             .carry_data_in(&mut vars);
         SendUserNotificationRequest {
@@ -568,6 +568,7 @@ impl PublicNoteAsks {
 pub(super) mod tests {
     use super::super::waiting::{ApprovalColumns, NoteState};
     use super::*;
+    use ou_workers::owner_words::PUSH_TAG_VAR;
 
     const ALEX: Uuid = Uuid::from_u128(9);
 
@@ -664,6 +665,11 @@ pub(super) mod tests {
         assert_eq!(
             request.push_url.as_deref(),
             Some("https://app.example.com/i/3/public-notes")
+        );
+        // In a browser, another note of the incident's that waits is shown beside it.
+        assert_eq!(
+            said(PUSH_TAG_VAR),
+            format!("public-note-approval-requested-{}", new.id)
         );
         assert_eq!(request.about.incident_id, Some(Uuid::from_u128(3)));
         assert_eq!(request.about.scheduled_maintenance_id, None);

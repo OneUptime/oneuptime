@@ -11,6 +11,7 @@ use crate::executors::owner_notifications::{
     OWNERS_TOLD_AT_ONCE,
 };
 use crate::executors::support::ExecutorDeps;
+use crate::owner_words::PUSH_TAG_VAR;
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
@@ -21,6 +22,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
@@ -158,7 +160,7 @@ async fn start_telling_of_monitors(
         project_id: message.project_id,
         kind: noted_as.kind,
         resource_id: noted_as.resource_id,
-        event_id: noted_as.change_id,
+        event_id: project_change_id(noted_as.change_id, message.project_id),
         occurrence: 1,
         user_id: message.user_id,
         is_project_owner,
@@ -166,6 +168,22 @@ async fn start_telling_of_monitors(
         now: Utc::now(),
     };
     Ok(start_telling_owner(&deps.pool, service, &row, &message).await)
+}
+
+/// The delivery event id for one `(change_id, project_id)` pair: `OwnerNotificationDelivery`
+/// keeps `(kind, eventId, occurrence, userId)` unique across projects, so a global probe or
+/// hourly sweep telling one person about monitors in more than one project needs one event id per
+/// project that stays the same on retry.
+fn project_change_id(change_id: Uuid, project_id: Uuid) -> Uuid {
+    let mut digest = Sha256::new();
+    digest.update(change_id.as_bytes());
+    digest.update(project_id.as_bytes());
+    let hash = digest.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
 }
 
 /// The projects of `monitor_ids`, each with those of them that are its own.
@@ -398,6 +416,10 @@ fn message(
     set("remainingCount", json!(remaining.to_string()));
     set("viewMonitorsLink", json!(list_link));
     set("ownership", json!(recipient.ownership));
+    // In a browser, that the probe is back takes the place of its being gone, whichever page the
+    // two open. OneUptime's own probes check monitors in more than one project of a person's.
+    let tag = format!("monitors-probe-status-{project_id}-{}", probe.id);
+    set(PUSH_TAG_VAR, json!(tag));
     if recipient.ownership == "MonitorOwner" {
         set("isOwner", json!("true"));
     }

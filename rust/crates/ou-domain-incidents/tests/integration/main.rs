@@ -94,6 +94,7 @@ mod page_links_pg;
 mod page_voice_pg;
 mod page_words_pg;
 mod pages_cut_short_pg;
+mod pages_in_a_browser_pg;
 mod pages_side_by_side_pg;
 mod paging_feed_pg;
 mod paging_ladder_pg;

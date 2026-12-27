@@ -1,6 +1,7 @@
 //! A browser puts a notification in the place of the last one with the same tag, and keeps it on
-//! the screen until it is closed when the notification asks for that (#19228). Here somebody is
-//! told by push alone, and what their device was sent is read as it reads it.
+//! the screen until it is closed when the notification asks for that (#19228). So what is said of
+//! one record takes only the place of what was said of it before (#20915). Here somebody is told
+//! by push alone, and what their device was sent is read as it reads it.
 
 use super::fixtures::{deps, has_been_up, run_job, run_waiting_jobs, TestResult};
 use super::probe_major_release::{owned_by, person, probe, team};
@@ -10,8 +11,10 @@ use axum::http::StatusCode;
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
+use ou_jobs::PgJobQueue;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::UnifiedPushDeviceKeys;
+use ou_notifications::missed_calls::{CallEnd, TELL_OWNERS_OF_MISSED_CALL_JOB};
 use ou_notifications::push_support::generate_vapid_key_pair;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::ai_agent_status::{
@@ -25,7 +28,8 @@ use ou_workers::executors::runner_status::{
 use ou_workers::owner_words::PUSH_TAG_VAR;
 use ou_workers::user_notifications::{
     ChannelDispatcher, NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
-    UserNotificationService,
+    UserNotificationService, EVENT_INCIDENT_CREATED_OWNER, EVENT_INCOMING_CALL_MISSED,
+    EVENT_MONITOR_STATUS_CHANGED,
 };
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
@@ -37,6 +41,7 @@ use uuid::Uuid;
 
 const PROBE_STATUS_CHANGED: &str =
     "Send probe status changed notification when I am the owner of the probe";
+const MONITORS_OF_A_PROBE: &str = "Send monitor notification when probe status changes";
 
 type AnyError = Box<dyn std::error::Error>;
 
@@ -54,6 +59,8 @@ struct World {
     deps: ExecutorDeps,
     project: Uuid,
     user: Uuid,
+    /// The status of a monitor that is well.
+    operational: Uuid,
     keys: UnifiedPushDeviceKeys,
     pushed: Pushed,
 }
@@ -79,6 +86,7 @@ impl World {
         ]);
         let deps = deps(pool, Vec::new()).0.with_env(env);
         has_been_up(&deps).await?;
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
         let project: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Acme', 'acme') RETURNING _id"#,
         )
@@ -113,14 +121,82 @@ impl World {
             .execute(pool)
             .await?;
         }
+        let operational: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", priority)
+               VALUES (1, $1, 'Operational', 'operational', '#00ff00', TRUE, 1) RETURNING _id"#,
+        )
+        .bind(project)
+        .fetch_one(pool)
+        .await?;
         Ok(Self {
             pool: pool.clone(),
             deps,
             project,
             user,
+            operational,
             keys,
             pushed,
         })
+    }
+
+    /// Writes a row of the project's with these `columns`, and answers its id.
+    async fn write(&self, table: &str, columns: Value) -> Result<Uuid, AnyError> {
+        let mut row = json!({ "_id": Uuid::new_v4(), "version": 1, "projectId": self.project });
+        for (column, value) in columns.as_object().ok_or("a row is an object")? {
+            row[column] = value.clone();
+        }
+        let columns = row.as_object().ok_or("a row is an object")?.keys();
+        let names: Vec<String> = columns.map(|column| format!(r#""{column}""#)).collect();
+        let names = names.join(", ");
+        let insert = format!(
+            r#"INSERT INTO "{table}" ({names})
+               SELECT {names} FROM jsonb_populate_record(NULL::"{table}", $1) RETURNING "_id""#
+        );
+        let id = sqlx::query_scalar(sqlx::AssertSqlSafe(insert)).bind(row);
+        Ok(id.fetch_one(&self.pool).await?)
+    }
+
+    /// A monitor of the person's in `project`; `probe` alone checks it.
+    async fn monitor(
+        &self,
+        project: Uuid,
+        name: &str,
+        probe: Option<Uuid>,
+    ) -> Result<Uuid, AnyError> {
+        let monitor = json!({
+            "projectId": project, "name": name, "slug": Uuid::new_v4(), "monitorType": "Website",
+            "currentMonitorStatusId": self.operational,
+        });
+        let monitor = self.write("Monitor", monitor).await?;
+        let owner = json!({ "projectId": project, "monitorId": monitor, "userId": self.user });
+        self.write("MonitorOwnerUser", owner).await?;
+        if let Some(probe) = probe {
+            let check = json!({
+                "projectId": project, "monitorId": monitor, "probeId": probe, "isEnabled": true,
+            });
+            self.write("MonitorProbe", check).await?;
+        }
+        Ok(monitor)
+    }
+
+    /// The monitor's status is this one from now on, and its owner is told.
+    async fn monitor_becomes(&self, monitor: Uuid, status: Uuid) -> TestResult {
+        let change = json!({
+            "monitorId": monitor, "monitorStatusId": status, "startsAt": Utc::now(),
+            "isOwnerNotified": false,
+        });
+        self.write("MonitorStatusTimeline", change).await?;
+        let tell = "MonitorOwner:SendStatusChangeEmail";
+        run_job(&self.deps, tell, JobDeadline::none()).await?;
+        Ok(())
+    }
+
+    /// The titles that the screen shows by now, sorted.
+    fn shown(&self) -> Result<Vec<String>, AnyError> {
+        let shown = self.on_the_screen()?.into_iter();
+        let mut titles: Vec<String> = shown.map(|(title, _)| title).collect();
+        titles.sort();
+        Ok(titles)
     }
 
     /// The titles that the screen shows by now, in the order they came: each notification in the
@@ -215,9 +291,9 @@ async fn a_notice_takes_only_the_place_of_its_own_kind_in_a_browser() -> TestRes
     Ok(())
 }
 
-/// A phone that is told through UnifiedPush is sent what a browser is.
+/// Two of each. A phone that is told through UnifiedPush is sent what a browser is.
 #[tokio::test]
-async fn news_of_a_probe_an_agent_and_two_runners_stand_side_by_side() -> TestResult {
+async fn news_of_probes_agents_and_runners_stand_side_by_side() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let kinds = [
         PROBE_STATUS_CHANGED,
@@ -227,50 +303,36 @@ async fn news_of_a_probe_an_agent_and_two_runners_stand_side_by_side() -> TestRe
     let world = World::new(&pool, "UnifiedPush", &kinds).await?;
     let (project, user) = (world.project, world.user);
 
-    let edge = probe(&pool, project, "Edge", None).await?;
-    owned_by(&pool, project, edge, user).await?;
-    world.probe_heard_from(edge, 15).await?;
+    let mut probes = Vec::new();
+    for name in ["Edge", "Harbor"] {
+        let probe = probe(&pool, project, name, None).await?;
+        owned_by(&pool, project, probe, user).await?;
+        world.probe_heard_from(probe, 15).await?;
+        probes.push(probe);
+    }
 
     let now = Utc::now();
     let silent_since = now - ChronoDuration::minutes(10);
-    let agent: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AIAgent" (version, key, name, slug, "aiAgentVersion", "projectId", "lastAlive", "connectionStatus", "isGlobalAIAgent")
-           VALUES (1, 'builder', 'Builder', 'builder', '1.0.0', $1, $2, 'connected', FALSE) RETURNING _id"#,
-    )
-    .bind(project)
-    .bind(silent_since)
-    .fetch_one(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "AIAgentOwnerUser" (version, "projectId", "aiAgentId", "userId") VALUES (1, $1, $2, $3)"#,
-    )
-    .bind(project)
-    .bind(agent)
-    .bind(user)
-    .execute(&pool)
-    .await?;
+    for name in ["Builder", "Reviewer"] {
+        let agent = json!({
+            "key": name, "name": name, "slug": name, "aiAgentVersion": "1.0.0",
+            "lastAlive": silent_since, "connectionStatus": "connected", "isGlobalAIAgent": false,
+        });
+        let agent = world.write("AIAgent", agent).await?;
+        let owner = json!({ "aiAgentId": agent, "userId": user });
+        world.write("AIAgentOwnerUser", owner).await?;
+    }
     update_ai_agent_connection_status_at(&world.deps, &JobDeadline::none(), now).await?;
     world.tell(AI_AGENT_STATUS_NOTICE_JOB_NAME).await?;
 
     for name in ["linux", "windows"] {
-        let runner: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "Runner" (version, "projectId", key, name, slug, "connectionStatus", "lastAlive", "isGlobalRunner")
-               VALUES (1, $1, $2, $2, $2, 'connected', $3, FALSE) RETURNING _id"#,
-        )
-        .bind(project)
-        .bind(name)
-        .bind(silent_since)
-        .fetch_one(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "RunnerOwnerUser" (version, "projectId", "runnerId", "userId")
-               VALUES (1, $1, $2, $3)"#,
-        )
-        .bind(project)
-        .bind(runner)
-        .bind(user)
-        .execute(&pool)
-        .await?;
+        let runner = json!({
+            "key": name, "name": name, "slug": name, "lastAlive": silent_since,
+            "connectionStatus": "connected", "isGlobalRunner": false,
+        });
+        let runner = world.write("Runner", runner).await?;
+        let owner = json!({ "runnerId": runner, "userId": user });
+        world.write("RunnerOwnerUser", owner).await?;
     }
     update_runner_live_status_at(&world.deps, &JobDeadline::none(), now).await?;
     world.tell(RUNNER_CONNECTION_NOTICE_JOB_NAME).await?;
@@ -283,23 +345,26 @@ async fn news_of_a_probe_an_agent_and_two_runners_stand_side_by_side() -> TestRe
         shown,
         [
             stays("AI Agent Disconnected: Builder"),
+            stays("AI Agent Disconnected: Reviewer"),
             stays("Probe Disconnected: Edge"),
+            stays("Probe Disconnected: Harbor"),
             goes("linux is offline"),
             goes("windows is offline"),
         ]
     );
 
-    // The probe and one Runner are back: that takes the place of their being gone, and of nothing
-    // else.
-    world.probe_heard_from(edge, 0).await?;
+    // One of each is back: that takes the place of its being gone, and of nothing else.
+    world.probe_heard_from(probes[0], 0).await?;
     let back_at = now + ChronoDuration::minutes(7);
-    sqlx::query(
+    for is_back in [
+        r#"UPDATE "AIAgent" SET "lastAlive" = $1 WHERE name = 'Builder'"#,
         r#"UPDATE "Runner" SET "lastAlive" = $1, "connectionStatus" = 'connected' WHERE name = 'linux'"#,
-    )
-    .bind(back_at)
-    .execute(&pool)
-    .await?;
+    ] {
+        sqlx::query(is_back).bind(back_at).execute(&pool).await?;
+    }
     let next_look = back_at + ChronoDuration::seconds(30);
+    update_ai_agent_connection_status_at(&world.deps, &JobDeadline::none(), next_look).await?;
+    world.tell(AI_AGENT_STATUS_NOTICE_JOB_NAME).await?;
     update_runner_live_status_at(&world.deps, &JobDeadline::none(), next_look).await?;
     world.tell(RUNNER_CONNECTION_NOTICE_JOB_NAME).await?;
     let mut shown = world.on_the_screen()?;
@@ -307,11 +372,161 @@ async fn news_of_a_probe_an_agent_and_two_runners_stand_side_by_side() -> TestRe
     assert_eq!(
         shown,
         [
-            stays("AI Agent Disconnected: Builder"),
+            stays("AI Agent Connected: Builder"),
+            stays("AI Agent Disconnected: Reviewer"),
             stays("Probe Connected: Edge"),
+            stays("Probe Disconnected: Harbor"),
             goes("linux is back online"),
             goes("windows is offline"),
         ]
     );
+    Ok(())
+}
+
+/// Two incidents at once, and what becomes of two monitors: that one is well again says nothing
+/// of the other, which is still offline.
+#[tokio::test]
+async fn news_of_a_record_takes_no_place_of_another_records() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let events = [EVENT_INCIDENT_CREATED_OWNER, EVENT_MONITOR_STATUS_CHANGED];
+    let world = World::new(&pool, "UnifiedPush", &events).await?;
+    let state = json!({
+        "name": "Open", "slug": "open", "color": "#ff0000", "order": 1, "isCreatedState": true,
+    });
+    let state = world.write("IncidentState", state).await?;
+    let severity =
+        json!({ "name": "Critical", "slug": "critical", "color": "#ff0000", "order": 1 });
+    let severity = world.write("IncidentSeverity", severity).await?;
+    for title in ["Checkout is down", "Search is down"] {
+        let incident = json!({
+            "title": title, "slug": title, "currentIncidentStateId": state,
+            "incidentSeverityId": severity,
+            // For the first minute a page may still reach the owner, which tells them too.
+            "createdAt": Utc::now() - ChronoDuration::minutes(2),
+        });
+        let incident = world.write("Incident", incident).await?;
+        let owner = json!({ "incidentId": incident, "userId": world.user });
+        world.write("IncidentOwnerUser", owner).await?;
+    }
+    let tell = "IncidentOwner:SendCreatedResourceEmail";
+    run_job(&world.deps, tell, JobDeadline::none()).await?;
+    let incidents = [
+        "New Incident: Checkout is down",
+        "New Incident: Search is down",
+    ];
+    assert_eq!(world.shown()?, incidents);
+
+    let offline = json!({
+        "name": "Offline", "slug": "offline", "color": "#ff0000", "priority": 2,
+        "isOfflineState": true,
+    });
+    let offline = world.write("MonitorStatus", offline).await?;
+    let operational = world.operational;
+    let api = world.monitor(world.project, "API", None).await?;
+    let website = world.monitor(world.project, "Website", None).await?;
+    for (monitor, becomes, says) in [
+        (api, offline, ["Monitor Offline: API"].as_slice()),
+        (
+            website,
+            offline,
+            &["Monitor Offline: API", "Monitor Offline: Website"],
+        ),
+        (
+            website,
+            operational,
+            &["Monitor Offline: API", "Monitor Operational: Website"],
+        ),
+        (
+            api,
+            operational,
+            &["Monitor Operational: API", "Monitor Operational: Website"],
+        ),
+    ] {
+        world.monitor_becomes(monitor, becomes).await?;
+        assert_eq!(world.shown()?, [says, &incidents].concat());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_missed_calls_are_two_notifications() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(&pool, "UnifiedPush", &[EVENT_INCOMING_CALL_MISSED]).await?;
+    let hotline = json!({
+        "name": "Hotline", "slug": "hotline", "routingPhoneNumber": "+14155550102",
+        "isEnabled": true,
+    });
+    let policy = world.write("IncomingCallPolicy", hotline).await?;
+    let owner = json!({ "incomingCallPolicyId": policy, "userId": world.user });
+    world.write("IncomingCallPolicyOwnerUser", owner).await?;
+    for call in ["call-1", "call-2"] {
+        let rings = json!({
+            "incomingCallPolicyId": policy, "callerPhoneNumber": "+14155550199",
+            "routingPhoneNumber": "+14155550102", "callProviderCallId": call, "status": "Ringing",
+            "currentEscalationRuleOrder": 1, "repeatCount": 0, "startedAt": Utc::now(),
+        });
+        world.write("IncomingCallLog", rings).await?;
+        let hangs_up = CallEnd {
+            incoming_call_policy_id: policy,
+            call_provider_call_id: call.to_string(),
+            ended_at: Utc::now(),
+        };
+        assert_eq!(hangs_up.write(&pool).await?, 1);
+    }
+    world.tell(TELL_OWNERS_OF_MISSED_CALL_JOB).await?;
+    assert_eq!(world.shown()?, ["Missed call to Hotline"; 2]);
+    Ok(())
+}
+
+/// Two of the server's own probes check monitors in two projects of the same person. That a probe
+/// is back takes the place of its being gone in each project, though it opens another page.
+#[tokio::test]
+async fn what_a_probe_means_for_the_monitors_of_each_project_is_said_apart() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(&pool, "UnifiedPush", &[MONITORS_OF_A_PROBE]).await?;
+    let user = world.user;
+    let globex: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Globex', 'globex') RETURNING _id"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let theirs = team(&pool, globex, "Theirs").await?;
+    let joins = format!(
+        r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, '{globex}', '{theirs}', '{user}', TRUE);
+           INSERT INTO "UserPush" (version, "projectId", "userId", "deviceToken", "deviceType", "deviceName", "isVerified")
+           SELECT 1, '{globex}', "userId", "deviceToken", "deviceType", "deviceName", TRUE FROM "UserPush";
+           INSERT INTO "UserNotificationSetting" (version, "projectId", "userId", "eventType", "alertByEmail", "alertByPush")
+           SELECT 1, '{globex}', "userId", "eventType", "alertByEmail", "alertByPush" FROM "UserNotificationSetting";"#
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(joins))
+        .execute(&pool)
+        .await?;
+    let mut probes = Vec::new();
+    for name in ["Frankfurt", "Virginia"] {
+        let probe = probe(&pool, world.project, name, None).await?;
+        for project in [world.project, globex] {
+            for monitor in ["API", "Website"] {
+                let monitor = format!("{monitor} from {name}");
+                world.monitor(project, &monitor, Some(probe)).await?;
+            }
+        }
+        probes.push(probe);
+    }
+    sqlx::query(r#"UPDATE "Probe" SET "isGlobalProbe" = TRUE, "projectId" = NULL"#)
+        .execute(&pool)
+        .await?;
+
+    for probe in &probes {
+        world.probe_heard_from(*probe, 15).await?;
+    }
+    let (frankfurt, virginia) = (
+        "Probe Disconnected: Frankfurt",
+        "Probe Disconnected: Virginia",
+    );
+    assert_eq!(world.shown()?, [frankfurt, frankfurt, virginia, virginia]);
+    world.probe_heard_from(probes[0], 0).await?;
+    let is_back = "Probe Connected: Frankfurt";
+    assert_eq!(world.shown()?, [is_back, is_back, virginia, virginia]);
     Ok(())
 }

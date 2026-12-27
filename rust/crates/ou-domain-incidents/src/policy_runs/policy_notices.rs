@@ -213,6 +213,10 @@ impl PolicyNotice {
             ("onCallPolicyName", policy.to_string()),
             ("reason", self.reason.clone()),
             ("onCallPolicyViewLink", link.clone()),
+            (
+                owner_words::PUSH_TAG_VAR,
+                format!("{event_type}-{}", self.policy_id),
+            ),
         ]) {
             vars.insert(name.to_string(), Value::String(value));
         }
@@ -802,6 +806,8 @@ mod tests {
                 "escalationRuleOrder": "1",
                 "reason": "You have been added to the on-call policy escalation rule because you are a member of the team SRE.",
                 "onCallPolicyViewLink": link,
+                // In a browser, that of another policy is shown beside it.
+                "pushTag": format!("{EVENT_ADDED}-{POLICY}"),
             })
         );
         let sentence = "You have been added to the on-call policy Payments for team SRE and escalation rule First line with order 1.";

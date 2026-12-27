@@ -2,7 +2,7 @@
 //! its own provider, and none waits for another's (Node hands them all over and waits for none).
 
 use super::methods::NoticeMethods;
-use super::service::{derive_push_entity_data, webhook_summary};
+use super::service::{derive_push_entity_data, push_tag, webhook_summary};
 use super::settings_tab::tab_query;
 use super::{
     escape_html_basic, ChannelDeliveryOutcome, ChannelDispatcher, NotificationAbout,
@@ -262,6 +262,10 @@ impl Notice {
         } else {
             ExpoPlatform::Android
         };
+        let data = derive_push_entity_data(req, &self.about);
+        let mut presentation = PushPresentation::from_email_vars(&req.email_envelope.vars);
+        let tag = push_tag(presentation.tag.take(), req, &self.about, &data);
+        presentation.tag = Some(tag);
         let target = ExpoPushTarget {
             to: token,
             title: req.push_title.clone(),
@@ -272,14 +276,8 @@ impl Notice {
             volume: None,
             platform,
             category_id: None,
-            data: derive_push_entity_data(req, &self.about),
+            data,
         };
-        let mut presentation = PushPresentation::from_email_vars(&req.email_envelope.vars);
-        // A browser puts a push in the place of the last one with the same tag: one kind of
-        // notice never in the place of another kind's.
-        if presentation.tag.is_none() {
-            presentation.tag = Some(req.event_type.clone());
-        }
         Some(
             self.dispatcher
                 .send_push_with_presentation(
