@@ -44,7 +44,7 @@ use super::{
     MAX_MESSAGE_LENGTH,
 };
 use crate::code_fix::ci_log::redact_ci_text;
-use crate::code_fix::rule_notes::rules_named_in;
+use crate::code_fix::rule_notes::{rules_named_in, StartedByRules};
 use crate::governance::untrusted_line;
 use crate::production_review::composer::text::github_safe_text;
 use crate::production_review::host::{
@@ -308,6 +308,17 @@ pub(super) struct OriginalRun {
     /// The AI rules that started it.
     pub(super) ai_rule_ids: Vec<Uuid>,
     pub(super) task_context: Option<Value>,
+}
+
+impl OriginalRun {
+    /// This run, as one that `rules` started where it names none.
+    pub(super) fn or_started_by(mut self, rules: StartedByRules) -> Self {
+        if self.ai_rule_ids.is_empty() {
+            self.llm_provider_id = self.llm_provider_id.or(rules.llm_provider_id);
+            self.ai_rule_ids = rules.rule_ids;
+        }
+        self
+    }
 }
 
 /// The incidents and alerts a run's request context names (`CarriedRecords.ofTaskContext`).
