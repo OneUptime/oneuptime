@@ -258,7 +258,7 @@ async fn seed_workspace_project(
     sqlx::query(
         r#"INSERT INTO "WorkspaceProjectAuthToken"
            ("_id", "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'MicrosoftTeams', $3, 'graph-proj-tok', $4, NOW(), NOW(), 1)"#,
+           VALUES ($1, $2, 'MicrosoftTeams', $3, 'graph.proj.tok', $4, NOW(), NOW(), 1)"#,
     )
     .bind(Uuid::new_v4())
     .bind(project_id)

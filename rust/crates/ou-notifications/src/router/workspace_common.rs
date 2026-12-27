@@ -133,25 +133,20 @@ pub(super) fn record_forms_of<'a>(
     })
 }
 
-/// The bot token of `project_id`'s connection to `workspace_type`, else the server's own.
-pub(super) async fn bot_token_of(
+/// The bot token of `project_id`'s connection to Slack, else the server's own.
+pub(super) async fn slack_bot_token_of(
     state: &NotificationRouterState,
     project_id: Uuid,
-    workspace_type: &str,
 ) -> Option<String> {
     if let Some(store) = &state.data_store {
         if let Ok(Some(rec)) = store
-            .find_workspace_auth_token(&project_id.to_string(), workspace_type)
+            .find_workspace_auth_token(&project_id.to_string(), "Slack")
             .await
         {
             return Some(rec.auth_token);
         }
     }
-    if workspace_type == "Slack" {
-        state.slack_bot_token.clone()
-    } else {
-        state.teams_bot_token.clone()
-    }
+    state.slack_bot_token.clone()
 }
 
 /// The bot token of the project connected to the Slack workspace/organization last, for an answer
@@ -163,7 +158,7 @@ pub(super) async fn slack_bot_token_for_workspace(
 ) -> Option<String> {
     let projects = connected_projects(pool, workspace).await.ok()?;
     match projects.first() {
-        Some(project_id) => bot_token_of(state, *project_id, "Slack").await,
+        Some(project_id) => slack_bot_token_of(state, *project_id).await,
         None => None,
     }
 }
@@ -634,7 +629,7 @@ pub(super) async fn remediation_approval_submitted(
     {
         if let Some(channel_id) = meta.channel_id.as_deref() {
             let bot_token = match project_id {
-                Some(pid) => bot_token_of(state, pid, "Slack").await,
+                Some(pid) => slack_bot_token_of(state, pid).await,
                 None => slack_bot_token_for_workspace(pool, state, workspace).await,
             };
             if let Some(token) = bot_token {

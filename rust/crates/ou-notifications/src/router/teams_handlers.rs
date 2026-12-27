@@ -37,6 +37,7 @@ use crate::workflow_approval::{is_workflow_approval_action, WorkflowApprovalChat
 use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
 use crate::workspace_app_outcomes::{self};
 use crate::workspace_bot_posts::app_api_url;
+use crate::workspace_connection::read_project_auth;
 
 use super::workspace_common::*;
 
@@ -678,7 +679,7 @@ async fn capture_chat_from_bot_activity(
     let topic = match said("/conversation/name") {
         Some(name) => ChatTopic::Named(name.to_owned()),
         None if is_personal => ChatTopic::NotRead,
-        None => group_chat_topic(state, tenant_id, chat_id).await,
+        None => group_chat_topic(state, pool, tenant_id, chat_id).await,
     };
     let people = people_in_chat(state, activity, chat_id, service_url).await;
     let heard = HeardChat {
@@ -728,25 +729,43 @@ fn stored_chat<'a>(misc: &'a Value, chat_id: &str) -> Option<&'a Map<String, Val
     misc.get("availableChats")?.get(chat_id)?.as_object()
 }
 
+/// The token Microsoft Graph is read with for a project. None when it has none: the log says why.
+async fn graph_token_of(
+    state: &NotificationRouterState,
+    teams: &MicrosoftTeamsClient,
+    project_id: Uuid,
+) -> Option<String> {
+    let (_, service) = database_of(state)?;
+    let project = project_id.to_string();
+    let auth = read_project_auth(service, &project, "MicrosoftTeams").await;
+    let auth = auth.inspect_err(
+        |error| tracing::error!(%project_id, %error, "A project's connection to Microsoft Teams could not be read."),
+    );
+    let connection = auth.ok()??.teams_connection(&project);
+    let token = teams.graph_token(&state.teams_app, service, &connection);
+    token.await.ok()
+}
+
 /// The name of a group chat, which Teams does not reliably send with what happens in it
 /// (`MicrosoftTeamsUtil.getGroupChatTopicFromGraph`).
 async fn group_chat_topic(
     state: &NotificationRouterState,
+    pool: &PgPool,
     tenant_id: &str,
     chat_id: &str,
 ) -> ChatTopic {
-    let (Some(teams), Some((client_id, client_secret))) =
-        (state.teams_client.as_deref(), state.teams_app.client())
-    else {
+    let Some(teams) = state.teams_client.as_deref() else {
         return ChatTopic::NotRead;
     };
-    let read = async {
-        let token = teams
-            .get_graph_access_token(tenant_id, client_id, client_secret)
-            .await?;
-        teams.get_chat_topic(&token, chat_id).await
+    let tenant = ChatWorkspace::MicrosoftTeams(tenant_id);
+    let projects = connected_projects(pool, tenant).await.unwrap_or_default();
+    let Some(project_id) = projects.first() else {
+        return ChatTopic::NotRead;
     };
-    match read.await {
+    let Some(token) = graph_token_of(state, teams, *project_id).await else {
+        return ChatTopic::NotRead;
+    };
+    match teams.get_chat_topic(&token, chat_id).await {
         Ok(Some(topic)) => ChatTopic::Named(topic),
         Ok(None) => ChatTopic::Unnamed,
         Err(error) => {

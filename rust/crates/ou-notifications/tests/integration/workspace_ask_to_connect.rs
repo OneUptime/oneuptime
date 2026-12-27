@@ -5,7 +5,8 @@
 //! bot's direct message with a Connect button to their own settings; whoever
 //! is not found is named; the run is kept under Node's cache keys as it goes,
 //! and its lock is given back; a second ask while one runs is refused, and so
-//! is an ask of a workspace the project is not connected to.
+//! is an ask of a workspace the project is not connected to, which a database
+//! that cannot be read does not say.
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -398,6 +399,24 @@ async fn an_ask_while_one_runs_or_of_a_workspace_not_connected_is_refused() -> T
     assert!(run.is_none());
     assert_eq!(status.to_json()["run"]["state"], json!("done"));
     assert_eq!(local.get(&format!("{LOCK_NAMESPACE}-{key}")).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ask_that_cannot_read_the_connection_does_not_say_that_there_is_none() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = service_of(&pool);
+    let project = project(&pool).await?;
+    let admin = member(&pool, &project, "Ada Admin", "ada@example.com").await?;
+    connect(&service, &project, "Slack", "T0123", json!({})).await?;
+    let (cache, atomic, _) = caches();
+    let asker = WorkspaceAskToConnect::new(pool.clone(), service, cache, atomic);
+
+    sqlx::query(r#"ALTER TABLE "WorkspaceProjectAuthToken" RENAME TO "Elsewhere""#)
+        .execute(&pool)
+        .await?;
+    let asked = asker.start(project.id, AskWorkspace::Slack, admin).await;
+    assert!(matches!(asked, Err(AskError::Failed(_))), "{asked:?}");
     Ok(())
 }
 

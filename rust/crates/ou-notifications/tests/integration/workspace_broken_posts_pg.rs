@@ -36,10 +36,13 @@ use uuid::Uuid;
 
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const TENANT: &str = "11111111-2222-4333-8444-555555555555";
+/// The organization the project is connected to.
+pub(crate) const TENANT: &str = "11111111-2222-4333-8444-555555555555";
 /// The organization the server's app is registered in, which is not the project's.
 const APP_TENANT: &str = "99999999-2222-4333-8444-555555555555";
 pub(crate) const TEAM: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+/// The token Entra ID gives for Microsoft Graph.
+pub(crate) const NEW_GRAPH_TOKEN: &str = "new.graph.token";
 const MM_TEAM: &str = "mmteamaaaaaaaaaaaaaaaaaaaa";
 const DASHBOARD: &str = "https://ou.test/dashboard";
 
@@ -62,7 +65,7 @@ pub(crate) struct Workspaces {
 
 type Shared = Arc<Mutex<Workspaces>>;
 
-fn refuse(shared: &Shared, words: &[&str], status: u16, answer: Value) {
+pub(crate) fn refuse(shared: &Shared, words: &[&str], status: u16, answer: Value) {
     shared.lock().refusals.push((
         words.iter().map(ToString::to_string).collect(),
         status,
@@ -70,7 +73,7 @@ fn refuse(shared: &Shared, words: &[&str], status: u16, answer: Value) {
     ));
 }
 
-fn stop_refusing(shared: &Shared) {
+pub(crate) fn stop_refusing(shared: &Shared) {
     shared.lock().refusals.clear();
 }
 
@@ -163,7 +166,13 @@ async fn answer(
             ok(json!({ "ok": true }))
         }
         ("POST", token) if token.ends_with("/oauth2/v2.0/token") => {
-            ok(json!({ "access_token": "fresh", "expires_in": 3599 }))
+            let is_for_graph = body["scope"] == "https://graph.microsoft.com/.default";
+            let token = if is_for_graph {
+                NEW_GRAPH_TOKEN
+            } else {
+                "fresh"
+            };
+            ok(json!({ "access_token": token, "expires_in": 3599 }))
         }
         ("GET", channels) if channels == format!("/v1.0/teams/{TEAM}/channels") => {
             ok(json!({ "value": [
@@ -304,7 +313,7 @@ impl World {
         teams
     }
 
-    fn teams_app() -> TeamsAppCredentials {
+    pub(crate) fn teams_app() -> TeamsAppCredentials {
         TeamsAppCredentials::from_settings(|name| {
             Some(
                 match name {

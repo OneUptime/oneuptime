@@ -600,10 +600,6 @@ async fn teams_four_cloud_table_ssrf_jwks_rs256_and_card_retry_ladder() -> TestR
     let bot_tok2 = teams.get_bot_access_token(&app_of("tenant-1")).await?;
     assert_eq!(bot_tok, "ms-access-tok");
     assert_eq!(bot_tok2, "ms-access-tok");
-    let graph_tok = teams
-        .get_graph_access_token("tenant-1", "app-1", "sec-1")
-        .await?;
-    assert_eq!(graph_tok, "ms-access-tok");
 
     // Long enough that the 20 KiB rung's card is cut shorter than the refused
     // 40 KiB one: a rung whose card is the one just refused is skipped.

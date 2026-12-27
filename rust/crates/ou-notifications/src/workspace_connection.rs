@@ -247,7 +247,7 @@ fn bot_token(token: Option<&Value>, auth_token: &str) -> Option<String> {
 }
 
 /// A Mattermost server's address, its bot's token and the connection's default team.
-pub(crate) fn mattermost_credentials(
+fn mattermost_credentials(
     auth_token: &str,
     misc_data: &Value,
 ) -> Option<(String, String, Option<String>)> {
@@ -265,7 +265,7 @@ pub(crate) fn mattermost_credentials(
 }
 
 /// A Matrix homeserver's address and its bot's token.
-pub(crate) fn matrix_credentials(auth_token: &str, misc_data: &Value) -> Option<(String, String)> {
+fn matrix_credentials(auth_token: &str, misc_data: &Value) -> Option<(String, String)> {
     let token = serde_json::from_str::<Value>(auth_token).ok();
     let server = credential(token.as_ref(), misc_data, "homeserverUrl")
         .or_else(|| credential(None, misc_data, "serverUrl"))?;

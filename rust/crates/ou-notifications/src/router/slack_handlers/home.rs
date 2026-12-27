@@ -20,7 +20,7 @@ use crate::chat_commands::{parse, ChatCommand, CommandInput, CommandStyle, SLACK
 use crate::chat_home::connect_blocks;
 use crate::chat_members::{connected_projects, member_in_workspace, ChatRefusal, ChatWorkspace};
 use crate::router::workspace_common::{
-    bot_token_of, database_of, product_name_of, slack_bot_token_for_workspace,
+    database_of, product_name_of, slack_bot_token_for_workspace, slack_bot_token_of,
     slack_client_for_state,
 };
 use crate::router::NotificationRouterState;
@@ -112,7 +112,7 @@ async fn draw(
     let Some(tab) = reader.home_tab(workspace, slack_user_id, chosen).await else {
         return;
     };
-    let Some(bot_token) = bot_token_of(state, tab.project_id, "Slack").await else {
+    let Some(bot_token) = slack_bot_token_of(state, tab.project_id).await else {
         return;
     };
     let slack = slack_client_for_state(state);
@@ -189,7 +189,7 @@ async fn say_welcome(
         Err(ChatRefusal::Unavailable(_)) => return false,
     }
     let project_id = member.map_or(*first, |member| member.project_id);
-    let Some(bot_token) = bot_token_of(state, project_id, "Slack").await else {
+    let Some(bot_token) = slack_bot_token_of(state, project_id).await else {
         return false;
     };
     let text = format!(
@@ -289,7 +289,7 @@ async fn say_hello(
     if !is_the_app {
         return;
     }
-    let Some(bot_token) = bot_token_of(state, *first, "Slack").await else {
+    let Some(bot_token) = slack_bot_token_of(state, *first).await else {
         return;
     };
     let key = key_of("slack-channel-welcome", &workspace.team_id, channel_id);

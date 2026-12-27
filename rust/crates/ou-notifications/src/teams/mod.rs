@@ -32,11 +32,7 @@ pub(super) use thiserror::Error;
 pub(super) use url::Url;
 
 use crate::no_answer::not_reached;
-pub(super) use crate::workspace_app_health::{
-    entra_not_answered, read_entra_token_answer, MicrosoftTeamsIncomingOutcome,
-    MicrosoftTeamsSignInOutcome, WorkspaceAppProblem,
-};
-pub(super) use crate::workspace_app_outcomes;
+pub(super) use crate::workspace_app_health::{MicrosoftTeamsIncomingOutcome, WorkspaceAppProblem};
 pub(super) use crate::workspace_messaging::{ChannelMessage, MAX_CHANNEL_HISTORY_PAGES};
 
 pub(crate) mod answer_card;
@@ -48,6 +44,7 @@ pub mod chats;
 mod client;
 #[cfg(any(test, feature = "testkit"))]
 pub mod fake_microsoft;
+mod sign_in;
 #[cfg(any(test, feature = "testkit"))]
 pub mod signed_bot;
 pub(crate) mod time_zone;
@@ -56,11 +53,10 @@ pub(crate) mod typed_text;
 pub use cards::*;
 pub use client::*;
 pub use ou_model_hooks::is_valid_teams_incoming_webhook_url;
+pub use sign_in::NoGraphToken;
 
 /// Clock skew tolerance for Azure Bot Service JWT validation (`±300s`).
 pub const BOT_JWT_CLOCK_TOLERANCE_SECS: i64 = 300;
-/// Proactive token refresh buffer (`300s` before expiry).
-pub const TOKEN_REFRESH_BUFFER_SECS: u64 = 300;
 /// JWKS normal cache lifetime (`24h`).
 pub const JWKS_CACHE_TTL: Duration = Duration::from_secs(24 * 3_600);
 /// Minimum interval between forced unknown-`kid` JWKS refreshes (`1h`).

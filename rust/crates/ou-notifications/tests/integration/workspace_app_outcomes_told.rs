@@ -27,6 +27,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::Utc;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
@@ -37,9 +38,11 @@ use ou_notifications::workspace_app_health::{
 use ou_notifications::workspace_app_outcomes::{
     register, slack_request_checked, WorkspaceAppOutcome, WorkspaceAppOutcomeRecorder,
 };
+use ou_notifications::workspace_user_groups::teams::TeamsConnection;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -97,6 +100,63 @@ async fn serve(app: Router) -> Result<String, Box<dyn std::error::Error>> {
     Ok(origin)
 }
 
+/// A client that signs in at `fake`, and asks once.
+async fn signing_in_at(
+    fake: &Arc<FakeEntra>,
+) -> Result<MicrosoftTeamsClient, Box<dyn std::error::Error>> {
+    let origin = serve(
+        Router::new()
+            .route("/{tenant}/oauth2/v2.0/token", post(token))
+            .with_state(Arc::clone(fake)),
+    )
+    .await?;
+    let mut client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    client.sign_in_origin_override = Some(origin);
+    client.retry_max_attempts = 0;
+    Ok(client)
+}
+
+/// An organization that does not let the app in says nothing of the app: its bot signs in where
+/// the app is registered.
+#[tokio::test]
+async fn what_a_projects_organization_answers_the_app_is_not_told_of_the_bot() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let _turn = REGISTRY.lock().await;
+    let collected = Arc::new(Collected::default());
+    register(Some(collected.clone()));
+    let fake = Arc::new(FakeEntra::default());
+    let client = signing_in_at(&fake).await?;
+    let executor = Arc::new(SqlxPgExecutor::new(pool, None));
+    let service = PgService::new(executor, PgServiceConfig::default());
+    let connection = TeamsConnection {
+        project_id: Uuid::new_v4().to_string(),
+        tenant_id: "the-projects".to_owned(),
+        auth_token: String::new(),
+        auth_token_expires_at: None,
+        misc_data: json!({}),
+    };
+    let app = app_of("the-apps");
+    let not_found = json!({
+        "error": "unauthorized_client",
+        "error_description": "AADSTS700016: Application 'app-1' was not found in the directory.",
+    });
+    *fake.answer.lock() = Some((StatusCode::BAD_REQUEST, not_found));
+    let refused = client.graph_token(&app, &service, &connection).await;
+    assert!(refused.is_err());
+    *fake.answer.lock() = None;
+    client.graph_token(&app, &service, &connection).await?;
+
+    client.get_bot_access_token(&app).await?;
+    assert_eq!(
+        collected.after(1).await,
+        vec![WorkspaceAppOutcome::MicrosoftTeamsSignIn(
+            MicrosoftTeamsSignInOutcome::SignedIn
+        )]
+    );
+    register(None);
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_teams_client_tells_each_bot_token_request_it_makes_and_never_a_kept_token(
 ) -> TestResult {
@@ -104,23 +164,11 @@ async fn the_teams_client_tells_each_bot_token_request_it_makes_and_never_a_kept
     let collected = Arc::new(Collected::default());
     register(Some(collected.clone()));
     let fake = Arc::new(FakeEntra::default());
-    let origin = serve(
-        Router::new()
-            .route("/{tenant}/oauth2/v2.0/token", post(token))
-            .with_state(Arc::clone(&fake)),
-    )
-    .await?;
-    let mut client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
-    client.sign_in_origin_override = Some(origin);
-    client.retry_max_attempts = 0;
+    let client = signing_in_at(&fake).await?;
 
     // A token Entra gave: told. The same token again, kept: not told.
     client.get_bot_access_token(&app_of("tenant")).await?;
     client.get_bot_access_token(&app_of("tenant")).await?;
-    // A Graph token says nothing of the bot.
-    client
-        .get_graph_access_token("tenant", "app", "secret")
-        .await?;
     assert_eq!(
         collected.after(1).await,
         vec![WorkspaceAppOutcome::MicrosoftTeamsSignIn(

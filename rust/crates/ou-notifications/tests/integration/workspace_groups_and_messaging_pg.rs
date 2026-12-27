@@ -1,6 +1,6 @@
 //! Integration coverage for `workspace_user_groups::manager`, `workspace_user_groups::engine`,
 //! `playbook_approval`, `workspace_messaging` (`channel_messages`, playbook approval rendering,
-//! posting & refreshing, `refresh_kept_message_blocks`, `DecryptedWorkspaceAuth`), and
+//! posting & refreshing, `refresh_kept_message_blocks`), and
 //! `record_channels::{card_lines, live}` against live PostgreSQL and local Slack/Teams mocks.
 
 use std::sync::Arc;
@@ -31,7 +31,7 @@ use ou_notifications::playbook_approval::{
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use ou_notifications::workspace_messaging::{DecryptedWorkspaceAuth, LiveWorkspaceMessaging};
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_notifications::workspace_user_groups::manager::{
     parse_object_id, ConnectRequest, ManagerError, WorkspaceUserGroupManager,
 };
@@ -414,33 +414,6 @@ fn playbook_approval_wording_modals_cards_and_decrypted_auth_helpers() {
     assert!(!is_teams_box_ticked(teams_data.get(&f1)));
     assert_eq!(teams_ticked_fields(&teams_data), vec![f0]);
 
-    // DecryptedWorkspaceAuth helper methods.
-    let auth_teams = DecryptedWorkspaceAuth {
-        workspace_type: WorkspaceType::MicrosoftTeams,
-        workspace_project_id: TENANT_ID.into(),
-        auth_token: "t".into(),
-        misc_data: json!({ "serviceUrl": "https://smba.trafficmanager.net/amer/" }),
-    };
-    assert_eq!(
-        auth_teams.teams_service_url().as_deref(),
-        Some("https://smba.trafficmanager.net/amer/")
-    );
-    let auth_mm = DecryptedWorkspaceAuth {
-        workspace_type: WorkspaceType::Mattermost,
-        workspace_project_id: "t1".into(),
-        auth_token: json!({ "serverUrl": "https://mm.test", "botToken": "b1", "teamId": "t1" })
-            .to_string(),
-        misc_data: json!({}),
-    };
-    assert!(auth_mm.mattermost_credentials().is_some());
-    let auth_mx = DecryptedWorkspaceAuth {
-        workspace_type: WorkspaceType::Matrix,
-        workspace_project_id: "https://mx.test".into(),
-        auth_token: json!({ "homeserverUrl": "https://mx.test", "accessToken": "a1" }).to_string(),
-        misc_data: json!({}),
-    };
-    assert!(auth_mx.matrix_credentials().is_some());
-
     // Manager error text mappings across Slack & Teams error codes.
     assert!(parse_object_id("not-a-uuid").is_none());
     assert_eq!(ManagerError::BadData("bad".into()).to_string(), "bad");
@@ -731,7 +704,7 @@ async fn workspace_user_group_manager_full_lifecycle_and_channel_history_and_pla
         .await?
         .is_none());
 
-    // 4. LiveWorkspaceMessaging: channel_messages (Slack & Teams), load_project_workspace_auths,
+    // 4. LiveWorkspaceMessaging: channel_messages (Slack & Teams), connected_workspaces,
     // render_playbook_approval, post_playbook_approval, refresh_playbook_approvals,
     // refresh_kept_message_blocks, post_message with CreatedCard on Incident.
     let messaging = LiveWorkspaceMessaging::new(pool.clone(), service, "https://oneuptime.test")
@@ -742,10 +715,12 @@ async fn workspace_user_group_manager_full_lifecycle_and_channel_history_and_pla
         .with_topic_settle_time(Duration::from_millis(10));
     assert!(format!("{messaging:?}").contains("LiveWorkspaceMessaging"));
 
-    let auths = messaging
-        .load_project_workspace_auths(&project_id.to_string())
-        .await;
-    assert_eq!(auths.len(), 2);
+    assert_eq!(
+        messaging
+            .connected_workspaces(&project_id.to_string())
+            .await,
+        [WorkspaceType::Slack, WorkspaceType::MicrosoftTeams]
+    );
 
     let slack_hist = messaging
         .channel_messages(

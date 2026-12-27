@@ -260,7 +260,7 @@ pub(crate) fn json_error_response(status: StatusCode, message: impl Into<String>
     (status, Json(json!({ "message": message.into() }))).into_response()
 }
 
-pub(super) fn db_error_response(context: &str, err: &sqlx::Error) -> Response {
+pub(super) fn db_error_response(context: &str, err: &impl std::fmt::Display) -> Response {
     answer_unexplained(format!("{context} {err}"), ErrorField::Message)
 }
 

@@ -316,7 +316,12 @@ pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
 /// the server's client ID is no GUID Teams takes.
 pub(crate) async fn app_package(state: &PlatformDomainState) -> Response {
     let app = &state.teams_connect;
-    let Some(client_id) = app.client_id.as_deref().filter(|id| is_app_guid(id)) else {
+    let Some(client_id) = app
+        .credentials
+        .client_id
+        .as_deref()
+        .filter(|id| is_app_guid(id))
+    else {
         return json_error_response(StatusCode::BAD_REQUEST, CLIENT_ID_NOT_A_GUID);
     };
     let product_name = crate::dashboards_integrations::product_name(state).await;

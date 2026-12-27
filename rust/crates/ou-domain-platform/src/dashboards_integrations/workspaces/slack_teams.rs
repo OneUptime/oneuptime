@@ -9,14 +9,18 @@ use crate::slack_settings;
 use crate::state::PlatformDomainState;
 use crate::teams_app;
 use crate::teams_connect;
+use crate::workspace_routes::bot_posts;
 use crate::RequestHeaders;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_notifications::teams::chats::group_chat_name;
 use ou_notifications::teams::TeamsError;
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
+use ou_notifications::workspace_connection::ProjectAuth;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -232,30 +236,21 @@ pub(in super::super) async fn teams_list_channels(
     let Some(pool) = state.store.pg_pool() else {
         return Json(json!({ "channels": [] })).into_response();
     };
-    let tenant_id: Option<String> = match sqlx::query_scalar(
-        r#"SELECT "workspaceProjectId" FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
+    let posts = bot_posts(&state, pool);
+    let auth = match connection_of(&posts, project_id).await {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return not_connected(),
+        Err(refused) => return refused,
+    };
+    let token = match posts.graph_token(project_id, &auth).await {
+        Ok(token) => token,
+        Err(why) => return json_error_response(StatusCode::BAD_REQUEST, why),
+    };
+    match posts
+        .teams_client()
+        .list_team_channels(&token, team_id)
+        .await
     {
-        Ok(val) => val,
-        Err(err) => {
-            return db_error_response("Failed reading Microsoft Teams tenant connection.", &err);
-        }
-    };
-    let (Some(tid), Some((cid, csec))) = (tenant_id, state.teams_connect.credentials.client())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
-    };
-    let client = state.teams_connect.client();
-    let token = match client.get_graph_access_token(&tid, cid, csec).await {
-        Ok(t) => t,
-        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
-    };
-    match client.list_team_channels(&token, team_id).await {
         Ok(channels) => {
             let list: Vec<Value> = channels
                 .into_iter()
@@ -265,6 +260,24 @@ pub(in super::super) async fn teams_list_channels(
         }
         Err(err) => json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
     }
+}
+
+/// The project's connection to Microsoft Teams; none without one.
+async fn connection_of(
+    posts: &WorkspaceBotPosts,
+    project_id: Uuid,
+) -> Result<Option<ProjectAuth>, Response> {
+    let auth = posts.project_auth(project_id, WorkspaceType::MicrosoftTeams);
+    auth.await.map_err(|error| {
+        db_error_response(
+            "Failed reading the project's connection to Microsoft Teams.",
+            &error,
+        )
+    })
+}
+
+fn not_connected() -> Response {
+    json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.")
 }
 
 /// Normalizes `miscData.availableChats` (whether stored as a `Record<chatId, Chat>` object or
@@ -388,19 +401,12 @@ pub(in super::super) async fn teams_list_chats(
     let Some(pool) = state.store.pg_pool() else {
         return Json(json!({ "chats": [] })).into_response();
     };
-    let misc: Option<Value> = match sqlx::query_scalar(
-        r#"SELECT "miscData" FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    {
-        Ok(val) => val,
-        Err(err) => return db_error_response("Failed reading Microsoft Teams chats.", &err),
+    let auth = match connection_of(&bot_posts(&state, pool), project_id).await {
+        Ok(auth) => auth,
+        Err(refused) => return refused,
     };
-    let chats = serialize_teams_chats(&available_chats_map(misc.as_ref()));
+    let misc = auth.as_ref().map(|auth| &auth.misc_data);
+    let chats = serialize_teams_chats(&available_chats_map(misc));
     Json(json!({ "chats": chats })).into_response()
 }
 
@@ -428,20 +434,12 @@ pub(in super::super) async fn teams_refresh_chats(
         }))
         .into_response();
     };
-    let row: Option<(String, Value)> = match sqlx::query_as(
-        r#"SELECT "workspaceProjectId", COALESCE("miscData", '{}'::jsonb)
-           FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    {
-        Ok(val) => val,
-        Err(err) => return db_error_response("Failed reading Microsoft Teams chats.", &err),
+    let posts = bot_posts(&state, pool);
+    let auth = match connection_of(&posts, project_id).await {
+        Ok(auth) => auth,
+        Err(refused) => return refused,
     };
-    let Some((tenant_id, misc)) = row else {
+    let Some(auth) = auth else {
         return Json(json!({
             "chats": [],
             "chatNamePermissionDeniedChatIds": [],
@@ -452,7 +450,7 @@ pub(in super::super) async fn teams_refresh_chats(
         .into_response();
     };
 
-    let mut chats_map = available_chats_map(Some(&misc));
+    let mut chats_map = available_chats_map(Some(&auth.misc_data));
     let group_chat_ids: Vec<String> = chats_map
         .iter()
         .filter_map(|(id, entry)| {
@@ -468,21 +466,14 @@ pub(in super::super) async fn teams_refresh_chats(
     let mut failed_ids: Vec<String> = Vec::new();
     let mut renamed: HashMap<String, (String, Option<String>)> = HashMap::new();
 
-    if !tenant_id.trim().is_empty() && !group_chat_ids.is_empty() {
-        let Some((cid, csec)) = state.teams_connect.credentials.client() else {
-            return json_error_response(
-                StatusCode::BAD_REQUEST,
-                "Microsoft Teams app credentials are not configured.",
-            );
-        };
-        let client = state.teams_connect.client();
-        let graph_token = match client.get_graph_access_token(&tenant_id, cid, csec).await {
-            Ok(tok) => tok,
-            Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+    if !group_chat_ids.is_empty() {
+        let token = match posts.graph_token(project_id, &auth).await {
+            Ok(token) => token,
+            Err(why) => return json_error_response(StatusCode::BAD_REQUEST, why),
         };
 
         for chat_id in &group_chat_ids {
-            match client.get_chat_topic(&graph_token, chat_id).await {
+            match posts.teams_client().get_chat_topic(&token, chat_id).await {
                 Ok(topic) => {
                     let Some(Value::Object(entry)) = chats_map.get_mut(chat_id) else {
                         continue;
@@ -521,7 +512,7 @@ pub(in super::super) async fn teams_refresh_chats(
                  AND "workspaceProjectId" = $1
                  AND "deletedAt" IS NULL"#,
         )
-        .bind(&tenant_id)
+        .bind(&auth.workspace_project_id)
         .fetch_all(pool)
         .await
         .unwrap_or_default();
@@ -632,28 +623,12 @@ pub(in super::super) async fn teams_test_chat(
         return json_error_response(StatusCode::BAD_REQUEST, "chatId is required.");
     };
     let Some(pool) = state.store.pg_pool() else {
-        return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
+        return not_connected();
     };
-    let misc: Option<Value> = match sqlx::query_scalar(
-        r#"SELECT COALESCE("miscData", '{}'::jsonb)
-           FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    {
-        Ok(val) => val,
-        Err(err) => {
-            return db_error_response(
-                "Failed reading Microsoft Teams connection for chat test.",
-                &err,
-            );
-        }
-    };
-    let Some(misc) = misc else {
-        return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
+    let misc = match connection_of(&bot_posts(&state, pool), project_id).await {
+        Ok(Some(auth)) => auth.misc_data,
+        Ok(None) => return not_connected(),
+        Err(refused) => return refused,
     };
     let chats = available_chats_map(Some(&misc));
     let Some(chat_entry) = chats.get(chat_id) else {
@@ -731,37 +706,23 @@ pub(in super::super) async fn teams_test_channel(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let Some(pool) = state.store.pg_pool() else {
-        return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
+        return not_connected();
     };
-    let row: Option<(String, Value)> = match sqlx::query_as(
-        r#"SELECT "workspaceProjectId", COALESCE("miscData", '{}'::jsonb)
-           FROM "WorkspaceProjectAuthToken"
-           WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    {
-        Ok(val) => val,
-        Err(err) => {
-            return db_error_response("Failed reading Microsoft Teams connection for test.", &err);
-        }
+    let posts = bot_posts(&state, pool);
+    let auth = match connection_of(&posts, project_id).await {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return not_connected(),
+        Err(refused) => return refused,
     };
-    let (Some((tenant_id, misc)), Some((cid, csec))) =
-        (row, state.teams_connect.credentials.client())
-    else {
-        return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
+    let token = match posts.graph_token(project_id, &auth).await {
+        Ok(token) => token,
+        Err(why) => return json_error_response(StatusCode::BAD_REQUEST, why),
     };
-    let client = state.teams_connect.client();
-    let graph_token = match client.get_graph_access_token(&tenant_id, cid, csec).await {
-        Ok(t) => t,
-        Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
-    };
+    let client = posts.teams_client();
 
     // Verify team & channel belong to this project's Microsoft Teams tenant before sending.
-    let mut tenant_team_ids = installed_team_ids(&misc);
-    if let Ok(graph_teams) = client.list_teams(&graph_token).await {
+    let mut tenant_team_ids = installed_team_ids(&auth.misc_data);
+    if let Ok(graph_teams) = client.list_teams(&token).await {
         for (tid, _) in graph_teams {
             tenant_team_ids.insert(tid);
         }
@@ -773,14 +734,14 @@ pub(in super::super) async fn teams_test_channel(
                 "This Microsoft Teams team is not connected to this project.",
             );
         }
-        match client.list_team_channels(&graph_token, tid).await {
+        match client.list_team_channels(&token, tid).await {
             Ok(channels) => channels.iter().any(|(id, _)| id == channel_id),
             Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
         }
     } else {
         let mut found = false;
         for tid in &tenant_team_ids {
-            if let Ok(channels) = client.list_team_channels(&graph_token, tid).await {
+            if let Ok(channels) = client.list_team_channels(&token, tid).await {
                 if channels.iter().any(|(id, _)| id == channel_id) {
                     found = true;
                     break;
@@ -803,7 +764,7 @@ pub(in super::super) async fn teams_test_channel(
         Ok(t) => t,
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
     };
-    let service_url = misc.get("serviceUrl").and_then(Value::as_str);
+    let service_url = auth.misc_data.get("serviceUrl").and_then(Value::as_str);
     match client
         .send_proactive_card(
             service_url,

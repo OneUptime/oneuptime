@@ -16,8 +16,8 @@ use crate::connect_requests::{
     WorkspaceConnectRequestSlackPlace,
 };
 use crate::router::workspace_common::{
-    bot_token_of, database_of, name_of_one_of, product_name_of, slack_bot_token_for_workspace,
-    slack_client_for_state,
+    database_of, name_of_one_of, product_name_of, slack_bot_token_for_workspace,
+    slack_bot_token_of, slack_client_for_state,
 };
 use crate::router::NotificationRouterState;
 use crate::slack::{escape_slack_text, BuiltSlackBlocks, SlackClient, SlackError};
@@ -146,7 +146,7 @@ impl SlackPlace {
     ) -> Self {
         let workspace = ChatWorkspace::SlackRequest(&sender.workspace);
         let bot_token = match (project_id, database_of(state)) {
-            (Some(project_id), _) => bot_token_of(state, project_id, "Slack").await,
+            (Some(project_id), _) => slack_bot_token_of(state, project_id).await,
             (None, Some((pool, _))) => slack_bot_token_for_workspace(pool, state, workspace).await,
             (None, None) => None,
         };

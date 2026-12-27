@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde_json::json;
 use uuid::Uuid;
 
+use super::graph_token_of;
 use super::messages::TeamsMessage;
 use super::place::TeamsPlace;
 use super::which_project::ask_elsewhere;
@@ -16,30 +17,9 @@ use crate::chat_ai::{
     TEAMS_AI_FAILED_TEXT, TEAMS_ANSWER_PROJECT_TTL_SECS,
 };
 use crate::chat_members::ChatMember;
-use crate::router::workspace_common::{bot_token_of, product_name_of, CHAT_AI_NOT_AVAILABLE};
+use crate::router::workspace_common::{product_name_of, CHAT_AI_NOT_AVAILABLE};
 use crate::router::NotificationRouterState;
 use crate::teams::MicrosoftTeamsClient;
-
-/// Acquires a Microsoft Graph access token for reading Teams chat/channel history: first via
-/// the app's client credentials for `tenant_id`, else the project's stored auth token.
-async fn teams_graph_token_for_project(
-    state: &NotificationRouterState,
-    teams: &MicrosoftTeamsClient,
-    project_id: Uuid,
-    tenant_id: &str,
-) -> Option<String> {
-    if let (Some((client_id, client_secret)), false) =
-        (state.teams_app.client(), tenant_id.trim().is_empty())
-    {
-        if let Ok(token) = teams
-            .get_graph_access_token(tenant_id.trim(), client_id, client_secret)
-            .await
-        {
-            return Some(token);
-        }
-    }
-    bot_token_of(state, project_id, "MicrosoftTeams").await
-}
 
 /// A question, and who asks it.
 pub(super) struct Question {
@@ -210,9 +190,7 @@ async fn gather_teams_history(
     project_id: Uuid,
 ) -> Vec<ChatAiTurn> {
     let conversation_id = message.conversation_id();
-    let Some(graph_token) =
-        teams_graph_token_for_project(state, teams, project_id, message.tenant_id()).await
-    else {
+    let Some(graph_token) = graph_token_of(state, teams, project_id).await else {
         return Vec::new();
     };
     let current_message_id = message.text_at("/id").unwrap_or_default();

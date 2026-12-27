@@ -35,6 +35,9 @@ pub const BOT_SIGN_IN: &str =
 /// The token it is given there.
 pub const BOT_TOKEN: &str = "token-of-the-bot";
 
+/// What the token begins with that an organization is read with, before its tenant.
+pub const GRAPH_TOKEN: &str = "graph.token.of-";
+
 /// Microsoft, as the server reaches it.
 #[derive(Debug, Clone)]
 pub struct FakeMicrosoft {
@@ -154,7 +157,7 @@ impl FakeMicrosoft {
         let token = if is_for_the_bot {
             BOT_TOKEN.to_owned()
         } else {
-            format!("graph-token-of-{tenant}")
+            format!("{GRAPH_TOKEN}{tenant}")
         };
         let given = json!({ "access_token": token, "expires_in": 3_599 });
         (StatusCode::OK, given)
@@ -182,7 +185,7 @@ async fn answer(
         .and_then(|value| value.strip_prefix("Bearer "));
     let is_let_in = match token {
         Some(BOT_TOKEN) => path.starts_with("/v3/"),
-        Some(token) => path.starts_with("/v1.0/") && token.starts_with("graph-token-of-"),
+        Some(token) => path.starts_with("/v1.0/") && token.starts_with(GRAPH_TOKEN),
         None => false,
     };
     if !is_let_in {

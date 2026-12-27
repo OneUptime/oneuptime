@@ -11,6 +11,8 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use ou_notifications::router::NotificationRouterState;
+use ou_notifications::teams::fake_microsoft::FakeMicrosoft;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -156,6 +158,13 @@ impl Teams {
 
 async fn teams() -> Result<Option<(ou_testkit::TestPgDatabase, Teams)>, Box<dyn std::error::Error>>
 {
+    teams_on_a_server(|state| state).await
+}
+
+/// The same, on a server that is set up as `set_up` says.
+async fn teams_on_a_server(
+    set_up: impl FnOnce(NotificationRouterState) -> NotificationRouterState,
+) -> Result<Option<(ou_testkit::TestPgDatabase, Teams)>, Box<dyn std::error::Error>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
@@ -172,7 +181,7 @@ async fn teams() -> Result<Option<(ou_testkit::TestPgDatabase, Teams)>, Box<dyn 
     let world = world(pool.clone()).await?;
     let keys = bot_keys().await?;
     let teams = Teams {
-        app: router(teams_state(&world, &keys)),
+        app: router(set_up(teams_state(&world, &keys))),
         keys,
         pool,
         people,
@@ -221,6 +230,34 @@ async fn chats_without_a_name_are_listed_by_the_people_in_them() -> TestResult {
     assert_eq!(seven["memberNames"], json!(SEVEN[..3]));
     assert_eq!(seven["memberCount"], 7);
     assert_eq!(w.times_asked("19:seven@thread.v2"), 2, "two pages");
+    Ok(())
+}
+
+/// Teams does not always say what a group chat is called when it tells of one: Microsoft Graph
+/// does. The token it is asked with is kept on the project's connection for the next time.
+#[tokio::test]
+async fn a_group_chat_is_listed_by_its_name_in_teams() -> TestResult {
+    let microsoft = FakeMicrosoft::start().await?;
+    let server = teams_on_a_server(|state| NotificationRouterState {
+        teams_client: Some(Arc::new(microsoft.client())),
+        teams_app: FakeMicrosoft::app(),
+        ..state
+    });
+    let (_db, w) = ou_testkit::or_skip!(server.await?);
+    for (chat, name) in [
+        ("19:payments@thread.v2", "Payments on call"),
+        ("19:search@thread.v2", "Search on call"),
+    ] {
+        let named = json!({ "id": chat, "topic": name, "chatType": "group" });
+        microsoft.answers(&format!("/v1.0/chats/{chat}"), named);
+        w.tells(chat, &["Ben Kim", "Dan Roth"]);
+        w.is_added_to(chat, "groupChat").await?;
+        assert_eq!(w.kept().await?[chat]["name"], name);
+    }
+    let of_the_project = format!("/{TEAMS_TENANT}/oauth2/v2.0/token for ");
+    let mut sign_ins = microsoft.sign_ins();
+    sign_ins.retain(|asked| asked.starts_with(&of_the_project));
+    assert_eq!(sign_ins.len(), 1, "{sign_ins:?}");
     Ok(())
 }
 

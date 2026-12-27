@@ -26,8 +26,8 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_db_pg::{find_table, InteractionProps, PgService};
+use chrono::{DateTime, Utc};
+use ou_db_pg::PgService;
 use ou_runtime::job_places::WaitsOutside;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::{Client, Method};
@@ -39,8 +39,9 @@ use super::{
     SyncState, Target, UserGroupError, MICROSOFT_TEAMS_TAG_MAX_MEMBERS,
     MICROSOFT_TEAMS_TAG_MAX_MEMBERS_ON_CREATE, MICROSOFT_TEAMS_TAG_NAME_MAX_LENGTH,
 };
-use crate::teams::MicrosoftTeamsClient;
+use crate::teams::{MicrosoftTeamsClient, NoGraphToken, TeamsError};
 use crate::tries::WayOut;
+use crate::workspace_app_health::aadsts_code_in;
 
 /// JavaScript's `encodeURIComponent`: what it leaves as it is.
 const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -65,9 +66,6 @@ const MAX_ROSTER_MEMBERS: usize = 10_000;
 
 /// A page of a team's roster, as the Bot Connector is asked for it.
 const ROSTER_PAGE_SIZE: usize = 500;
-
-/// A Graph app token is refreshed when it runs out within five minutes.
-const TOKEN_REFRESH_BUFFER_SECONDS: i64 = 300;
 
 /// What a new tag says about itself in Microsoft Teams
 /// (`MICROSOFT_TEAMS_TAG_DESCRIPTION`).
@@ -531,125 +529,13 @@ impl MicrosoftTeamsTags {
         is_graph.then(|| parsed.to_string())
     }
 
-    /// A Microsoft Graph token for the project's tenant
-    /// (`MicrosoftTeamsUtil.getValidAccessToken`): the one the connection
-    /// keeps while it lasts five more minutes, else a new one (kept on the
-    /// connection), else the kept one while it may still work. None while this
-    /// server's cloud is not known.
+    /// The project's Microsoft Graph token ([`MicrosoftTeamsClient::graph_token`]).
     pub async fn access_token(
         &self,
         connection: &TeamsConnection,
     ) -> Result<String, UserGroupError> {
-        self.teams.check_cloud().map_err(|no_cloud| {
-            // The card and the forms end the sentence themselves.
-            let why = no_cloud.to_string();
-            UserGroupError::with_detail(Problem::Refused, why.trim_end_matches('.'))
-        })?;
-        let not_connected = || UserGroupError::new(Problem::NotConnected);
-        if connection.misc_data.is_null() {
-            return Err(not_connected());
-        }
-        let tenant_id = connection.tenant_id.trim();
-        if tenant_id.is_empty() {
-            return Err(not_connected());
-        }
-        let cached = connection.auth_token.as_str();
-        let has_cached = cached.contains('.');
-        let now = Utc::now();
-        let mut is_expired = false;
-        if let (true, Some(expires_at)) = (has_cached, connection.auth_token_expires_at) {
-            is_expired = now > expires_at;
-            if !is_expired && (expires_at - now).num_seconds() > TOKEN_REFRESH_BUFFER_SECONDS {
-                return Ok(cached.to_string());
-            }
-        }
-        if let Some(token) = self.refresh_access_token(connection, tenant_id).await {
-            return Ok(token);
-        }
-        // A token known to have run out is useless; one that may still work is not.
-        if has_cached && !is_expired {
-            return Ok(cached.to_string());
-        }
-        Err(not_connected())
-    }
-
-    /// A new app token from the sign-in of this server's cloud, kept on the
-    /// project's connection (`MicrosoftTeamsUtil.refreshAccessToken`); none
-    /// when there is no app to ask with, the sign-in refuses, or it cannot be
-    /// kept.
-    async fn refresh_access_token(
-        &self,
-        connection: &TeamsConnection,
-        tenant_id: &str,
-    ) -> Option<String> {
-        let Some((client_id, client_secret)) = self.app.client() else {
-            tracing::error!("Microsoft Teams app client credentials are not configured.");
-            return None;
-        };
-        let url = format!(
-            "{}/{}/oauth2/v2.0/token",
-            self.teams.sign_in_origin(),
-            encode(tenant_id)
-        );
-        let scope = format!("{}/.default", self.teams.cloud.hosts().graph_origin);
-        let form = [
-            ("client_id", client_id),
-            ("client_secret", client_secret),
-            ("grant_type", "client_credentials"),
-            ("scope", scope.as_str()),
-        ];
-        let response = self
-            .teams
-            .ask(WayOut::ChatRequest, "Microsoft Entra ID", || {
-                self.http
-                    .post(&url)
-                    .header(reqwest::header::ACCEPT, "application/json")
-                    .form(&form)
-            })
-            .await
-            .map_err(|err| tracing::error!(error = %err, "Could not refresh the Microsoft Teams access token."))
-            .ok()?;
-        if !response.status().is_success() {
-            tracing::error!(
-                status = response.status().as_u16(),
-                "Could not refresh the Microsoft Teams access token."
-            );
-            return None;
-        }
-        let answer: Value = response.json().await.ok()?;
-        let token = answer
-            .get("access_token")
-            .and_then(Value::as_str)
-            .filter(|token| !token.is_empty())?
-            .to_string();
-        let expires_in = answer
-            .get("expires_in")
-            .and_then(Value::as_i64)
-            .unwrap_or(3_600);
-        let expires_at =
-            Utc::now() + ChronoDuration::seconds(expires_in - TOKEN_REFRESH_BUFFER_SECONDS);
-        // Only the token columns are written: miscData is readable by every
-        // project Viewer, so the token never goes there.
-        let table = find_table("WorkspaceProjectAuthToken")?;
-        let mut query = Map::new();
-        query.insert("projectId".into(), json!(connection.project_id));
-        query.insert("workspaceType".into(), json!("MicrosoftTeams"));
-        query.insert("workspaceProjectId".into(), json!(tenant_id));
-        let mut data = Map::new();
-        data.insert("authToken".into(), json!(token));
-        data.insert(
-            "authTokenExpiresAt".into(),
-            json!(super::iso_time(expires_at)),
-        );
-        if let Err(err) = self
-            .service
-            .update_one_by(table, query, data, &InteractionProps::root())
-            .await
-        {
-            tracing::error!(error = %err, "Could not keep the refreshed Microsoft Teams access token.");
-            return None;
-        }
-        Some(token)
+        let token = self.teams.graph_token(&self.app, &self.service, connection);
+        token.await.map_err(UserGroupError::from)
     }
 
     /// The people of a team OneUptime's app is installed in, as the Bot
@@ -903,6 +789,26 @@ impl MicrosoftTeamsTags {
             name: Some(tag.name),
             ..ProviderResult::default()
         })
+    }
+}
+
+/// What it means for the card that the project has no Graph token.
+impl From<NoGraphToken> for UserGroupError {
+    fn from(none: NoGraphToken) -> Self {
+        let NoGraphToken::NotSignedIn(error) = none else {
+            return Self::new(Problem::NotConnected);
+        };
+        let problem = match error {
+            TeamsError::SignInNotReached(_) | TeamsError::SignInNotAnswered(_) => {
+                Problem::Unavailable
+            }
+            _ => Problem::Refused,
+        };
+        // Entra ID's answer names the app and the request: only its code is said. The card and the
+        // forms end the sentence themselves.
+        let said = error.to_string();
+        let said = aadsts_code_in(&said).unwrap_or(said);
+        Self::with_detail(problem, said.trim_end_matches('.'))
     }
 }
 
@@ -1290,7 +1196,7 @@ mod tests {
         };
         assert_eq!(tags.access_token(&cached_ok).await?, "still.good.jwt");
 
-        // Expired token + unconfigured app credentials -> NotConnected
+        // A server without an app says so, and not that the project is not connected.
         let unconf_tags = MicrosoftTeamsTags::new(
             ou_http_kit::trusting_process_roots(Client::builder()).build()?,
             teams_client.clone(),
@@ -1304,14 +1210,11 @@ mod tests {
             misc_data: json!({}),
             ..null_conn.clone()
         };
-        assert_eq!(
-            unconf_tags
-                .access_token(&expired)
-                .await
-                .err()
-                .map(|e| e.problem),
-            Some(Problem::NotConnected)
-        );
+        let refused = unconf_tags.access_token(&expired).await.err();
+        let refused = refused.ok_or("a token without an app")?;
+        assert_eq!(refused.problem, Problem::Refused);
+        let why = TeamsError::NoApp.to_string();
+        assert_eq!(refused.detail.as_deref(), why.strip_suffix('.'));
 
         // create with 2 members triggers add_member for 2nd member; remove_member 404 -> Ok(())
         mode.store(0, Ordering::SeqCst);

@@ -275,7 +275,7 @@ async fn press_of_another_kind(
             RemediationPressed::Dialog { project_id, dialog } => {
                 if let (Some(trigger), Some(bot_token)) = (
                     ctx.trigger_id,
-                    bot_token_of(ctx.state, project_id, "Slack").await,
+                    slack_bot_token_of(ctx.state, project_id).await,
                 ) {
                     let view = build_remediation_approval_modal(&dialog, channel_id, thread_ts);
                     let _ = ctx.slack.views_open(&bot_token, trigger, &view).await;
@@ -309,7 +309,7 @@ async fn press_of_another_kind(
                 if let (Some(trigger), Some(key), Some(bot_token)) = (
                     ctx.trigger_id,
                     ctx.state.token_signing_key.as_deref(),
-                    bot_token_of(ctx.state, form.round.project_id, "Slack").await,
+                    slack_bot_token_of(ctx.state, form.round.project_id).await,
                 ) {
                     let view = approve_some_modal(&form, key);
                     let _ = ctx.slack.views_open(&bot_token, trigger, &view).await;
@@ -341,7 +341,7 @@ async fn press_of_another_kind(
             } => {
                 if let (Some(trigger), Some(bot_token)) = (
                     ctx.trigger_id,
-                    bot_token_of(ctx.state, project_id, "Slack").await,
+                    slack_bot_token_of(ctx.state, project_id).await,
                 ) {
                     let channel_id = ctx.payload.pointer("/channel/id").and_then(Value::as_str);
                     let view = build_slack_reject_public_note_modal(&encode_slack_modal_metadata(
