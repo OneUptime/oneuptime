@@ -1166,11 +1166,12 @@ impl XcpNgPoolEventsStore for PgXcpNgPoolEventsStore {
         for line in lines {
             if let Err(err) = sqlx::query(
                 r#"INSERT INTO "XcpNgPoolFeed"
-                     ("projectId", "xcpNgPoolId", "xcpNgPoolFeedEventType",
+                     ("_id", "projectId", "xcpNgPoolId", "xcpNgPoolFeedEventType",
                       "displayColor", "feedInfoInMarkdown", "postedAt",
                       "version", "createdByActorType")
-                   VALUES ($1, $2, $3, $4, $5, $6, 1, 'System')"#,
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, 1, 'System')"#,
             )
+            .bind(Uuid::now_v7())
             .bind(project_id)
             .bind(xcp_ng_pool_id)
             .bind(line.event_type)

@@ -784,7 +784,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                        ("_id", "version", "projectId", "aiRunId", "eventType", "createdByActorType")
                        VALUES ($1, 1, $2, $3, 'RunStarted', 'System')"#,
                 )
-                .bind(Uuid::new_v4())
+                .bind(Uuid::now_v7())
                 .bind(run.project_id)
                 .bind(rid)
                 .execute(&self.pool)

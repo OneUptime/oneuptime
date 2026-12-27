@@ -801,7 +801,7 @@ impl CaseUpdate {
 
         change.closes = moves.closes;
         change.status_line = Some(StatusLine {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             markdown: status_changed(
                 name_on_timeline(values.and_then(|values| values.status(old_status))),
                 name_on_timeline(values.and_then(|values| values.status(new_status))),

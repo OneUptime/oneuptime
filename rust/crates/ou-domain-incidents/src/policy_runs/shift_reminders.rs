@@ -682,7 +682,7 @@ pub(crate) async fn claim(
         }
         return Ok(Claim::Reclaimed(existing.id));
     }
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     let inserted: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO "UserOnCallShiftReminderLog"
                ("_id", "version", "projectId", "userId", "onCallDutyPolicyScheduleId",

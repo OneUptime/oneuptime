@@ -74,6 +74,7 @@ mod service_live;
 mod sources;
 mod statements;
 mod switches_as_stored;
+mod time_ordered_ids;
 mod tls;
 mod typed_columns;
 mod unique_names;

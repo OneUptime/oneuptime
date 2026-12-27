@@ -942,7 +942,7 @@ impl EscalationEngine {
                 line_id.clone()
             }
             None => {
-                let line_id = Uuid::new_v4().to_string();
+                let line_id = Uuid::now_v7().to_string();
                 let through = &person.target.through;
                 self.oncall_store
                     .add_execution_log_timeline(ExecutionLogTimelineRecord {
@@ -966,7 +966,7 @@ impl EscalationEngine {
                 line_id
             }
         };
-        let page_id = Uuid::new_v4().to_string();
+        let page_id = Uuid::now_v7().to_string();
         self.oncall_store
             .upsert_user_on_call_log(UserOnCallLogRecord {
                 id: page_id.clone(),
@@ -1099,7 +1099,7 @@ impl EscalationEngine {
     ) -> Result<(), DomainError> {
         self.oncall_store
             .add_execution_log_timeline(ExecutionLogTimelineRecord {
-                id: Uuid::new_v4().to_string(),
+                id: Uuid::now_v7().to_string(),
                 execution_log_id: log.id.clone(),
                 project_id: log.project_id.clone(),
                 on_call_duty_policy_id: log.on_call_duty_policy_id.clone(),

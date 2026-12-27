@@ -432,7 +432,7 @@ async fn new_call(
         ASKS_AGAIN_FOR
     };
     let new_log = NewIncomingCallLog {
-        id: Uuid::new_v4(),
+        id: Uuid::now_v7(),
         project_id: policy.project_id.clone(),
         incoming_call_policy_id: policy.id.clone(),
         caller_phone_number: caller_phone,

@@ -714,7 +714,7 @@ impl StateTimelineEngine {
         }
 
         let new_row = StateTimelineRow {
-            id: Uuid::new_v4().to_string(),
+            id: Uuid::now_v7().to_string(),
             project_id: req.project_id.to_lowercase(),
             record_kind: req.record_kind,
             record_id: req.record_id.to_lowercase(),

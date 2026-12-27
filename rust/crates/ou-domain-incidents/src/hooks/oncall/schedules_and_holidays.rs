@@ -1716,7 +1716,7 @@ pub(crate) async fn open_policy_time_log_if_needed(
     if needs_none {
         return;
     }
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     match sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicyTimeLog" (
                "_id", "version", "projectId", "onCallDutyPolicyId",

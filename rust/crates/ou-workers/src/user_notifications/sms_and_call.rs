@@ -632,7 +632,7 @@ impl ChannelDispatcher {
             return Ok(Uuid::nil());
         };
         let sms_text = logged_text(sms_text, about);
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         sqlx::query(
             r#"INSERT INTO "SmsLog" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
@@ -980,7 +980,7 @@ impl ChannelDispatcher {
         } else {
             call_data
         };
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         sqlx::query(
             r#"INSERT INTO "CallLog" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",

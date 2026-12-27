@@ -39,13 +39,8 @@ pub(super) async fn keep_time_of_schedule(
     .fetch_all(pool)
     .await?;
     announce_update(TIMES, &ended, &["endsAt"]).await;
-    let started: Vec<Uuid> = sqlx::query_scalar(
-        r#"INSERT INTO "OnCallDutyPolicyTimeLog"
-               ("_id", "version", "projectId", "onCallDutyPolicyId",
-                "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId", "userId",
-                "startsAt", "createdByActorType", "createdAt", "updatedAt")
-           SELECT gen_random_uuid(), 1, policy."projectId", policy."_id", rule."_id", $1,
-                  on_call.person, $4, 'System', NOW(), NOW()
+    let candidates: Vec<(Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT policy."projectId", policy."_id", rule."_id", on_call.person
            FROM unnest($2::uuid[], $3::uuid[]) AS on_call(policy, person)
            JOIN "OnCallDutyPolicy" policy
              ON policy."_id" = on_call.policy AND policy."deletedAt" IS NULL
@@ -67,13 +62,52 @@ pub(super) async fn keep_time_of_schedule(
                                AND log."onCallDutyPolicyScheduleId" = $1
                                AND log."userId" = on_call.person
                                AND log."teamId" IS NULL AND log."endsAt" IS NULL
-                               AND log."deletedAt" IS NULL)
-           RETURNING "_id""#,
+                               AND log."deletedAt" IS NULL)"#,
     )
     .bind(schedule_id)
     .bind(&policies)
     .bind(&people)
+    .fetch_all(pool)
+    .await?;
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let mut ids = Vec::with_capacity(candidates.len());
+    let mut project_ids = Vec::with_capacity(candidates.len());
+    let mut policy_ids = Vec::with_capacity(candidates.len());
+    let mut rule_ids = Vec::with_capacity(candidates.len());
+    let mut user_ids = Vec::with_capacity(candidates.len());
+    for (project_id, policy_id, rule_id, user_id) in candidates {
+        ids.push(Uuid::now_v7());
+        project_ids.push(project_id);
+        policy_ids.push(policy_id);
+        rule_ids.push(rule_id);
+        user_ids.push(user_id);
+    }
+    let started: Vec<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO "OnCallDutyPolicyTimeLog"
+               ("_id", "version", "projectId", "onCallDutyPolicyId",
+                "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId", "userId",
+                "startsAt", "createdByActorType", "createdAt", "updatedAt")
+           SELECT row.id, 1, row.project_id, row.policy_id, row.rule_id, $1,
+                  row.user_id, $2, 'System', NOW(), NOW()
+           FROM unnest($3::uuid[], $4::uuid[], $5::uuid[], $6::uuid[], $7::uuid[])
+             AS row(id, project_id, policy_id, rule_id, user_id)
+           WHERE NOT EXISTS (SELECT 1 FROM "OnCallDutyPolicyTimeLog" log
+                             WHERE log."onCallDutyPolicyEscalationRuleId" = row.rule_id
+                               AND log."onCallDutyPolicyScheduleId" = $1
+                               AND log."userId" = row.user_id
+                               AND log."teamId" IS NULL AND log."endsAt" IS NULL
+                               AND log."deletedAt" IS NULL)
+           RETURNING "_id""#,
+    )
+    .bind(schedule_id)
     .bind(now)
+    .bind(&ids)
+    .bind(&project_ids)
+    .bind(&policy_ids)
+    .bind(&rule_ids)
+    .bind(&user_ids)
     .fetch_all(pool)
     .await?;
     announce_insert(TIMES, &started).await;
@@ -99,13 +133,10 @@ pub(crate) async fn end_time_on(pool: &PgPool, policies: &[Uuid]) -> Result<(), 
 /// a rule names, the members of its teams, and whoever is on call in its schedules, as their hand-offs
 /// keep it.
 pub(crate) async fn start_time_on(pool: &PgPool, policies: &[Uuid]) -> Result<(), sqlx::Error> {
-    let started: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
-        r#"INSERT INTO "OnCallDutyPolicyTimeLog"
-               ("_id", "version", "projectId", "onCallDutyPolicyId",
-                "onCallDutyPolicyEscalationRuleId", "teamId", "onCallDutyPolicyScheduleId",
-                "userId", "startsAt", "createdByActorType", "createdAt", "updatedAt")
-           SELECT gen_random_uuid(), 1, policy."projectId", policy."_id", rule."_id",
-                  path."teamId", path."scheduleId", path."userId", NOW(), 'System', NOW(), NOW()
+    type Candidate = (Uuid, Uuid, Uuid, Option<Uuid>, Option<Uuid>, Uuid);
+    let candidates: Vec<Candidate> = sqlx::query_as(AssertSqlSafe(format!(
+        r#"SELECT policy."projectId", policy."_id", rule."_id",
+                  path."teamId", path."scheduleId", path."userId"
            FROM (
                SELECT "onCallDutyPolicyEscalationRuleId" AS "ruleId", NULL::uuid AS "teamId",
                       NULL::uuid AS "scheduleId", "userId"
@@ -140,10 +171,55 @@ pub(crate) async fn start_time_on(pool: &PgPool, policies: &[Uuid]) -> Result<()
                                AND log."teamId" IS NOT DISTINCT FROM path."teamId"
                                AND log."onCallDutyPolicyScheduleId"
                                    IS NOT DISTINCT FROM path."scheduleId"
-                               AND log."endsAt" IS NULL AND log."deletedAt" IS NULL)
-           RETURNING "_id""#
+                               AND log."endsAt" IS NULL AND log."deletedAt" IS NULL)"#
     )))
     .bind(policies)
+    .fetch_all(pool)
+    .await?;
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let mut ids = Vec::with_capacity(candidates.len());
+    let mut project_ids = Vec::with_capacity(candidates.len());
+    let mut policy_ids = Vec::with_capacity(candidates.len());
+    let mut rule_ids = Vec::with_capacity(candidates.len());
+    let mut team_ids = Vec::with_capacity(candidates.len());
+    let mut schedule_ids = Vec::with_capacity(candidates.len());
+    let mut user_ids = Vec::with_capacity(candidates.len());
+    for (project_id, policy_id, rule_id, team_id, schedule_id, user_id) in candidates {
+        ids.push(Uuid::now_v7());
+        project_ids.push(project_id);
+        policy_ids.push(policy_id);
+        rule_ids.push(rule_id);
+        team_ids.push(team_id);
+        schedule_ids.push(schedule_id);
+        user_ids.push(user_id);
+    }
+    let started: Vec<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO "OnCallDutyPolicyTimeLog"
+               ("_id", "version", "projectId", "onCallDutyPolicyId",
+                "onCallDutyPolicyEscalationRuleId", "teamId", "onCallDutyPolicyScheduleId",
+                "userId", "startsAt", "createdByActorType", "createdAt", "updatedAt")
+           SELECT row.id, 1, row.project_id, row.policy_id, row.rule_id,
+                  row.team_id, row.schedule_id, row.user_id, NOW(), 'System', NOW(), NOW()
+           FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], $6::uuid[], $7::uuid[])
+             AS row(id, project_id, policy_id, rule_id, team_id, schedule_id, user_id)
+           WHERE NOT EXISTS (SELECT 1 FROM "OnCallDutyPolicyTimeLog" log
+                             WHERE log."onCallDutyPolicyEscalationRuleId" = row.rule_id
+                               AND log."userId" = row.user_id
+                               AND log."teamId" IS NOT DISTINCT FROM row.team_id
+                               AND log."onCallDutyPolicyScheduleId"
+                                   IS NOT DISTINCT FROM row.schedule_id
+                               AND log."endsAt" IS NULL AND log."deletedAt" IS NULL)
+           RETURNING "_id""#,
+    )
+    .bind(&ids)
+    .bind(&project_ids)
+    .bind(&policy_ids)
+    .bind(&rule_ids)
+    .bind(&team_ids)
+    .bind(&schedule_ids)
+    .bind(&user_ids)
     .fetch_all(pool)
     .await?;
     announce_insert(TIMES, &started).await;

@@ -298,7 +298,7 @@ impl EscalationEngine {
         // Paging as it is written, from now: how long it has waited for somebody to acknowledge
         // is counted from here.
         let mut run = ExecutionLogRecord {
-            id: Uuid::new_v4().to_string(),
+            id: Uuid::now_v7().to_string(),
             project_id: request.project_id.to_lowercase(),
             on_call_duty_policy_id: String::new(),
             record_kind,

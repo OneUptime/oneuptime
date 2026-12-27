@@ -518,7 +518,7 @@ async fn page_again(
 
     // Step 3: Create the new page-again run row in PostgreSQL. Its start is kept before it, for
     // whoever finds the run without a level to start it from there (#8514).
-    let new_run_id = Uuid::new_v4();
+    let new_run_id = Uuid::now_v7();
     let new_run_id_str = new_run_id.to_string();
     let start = claim.start_in_flight(now);
     keep_level_in_flight(deps.cache, &new_run_id_str, &start).await;
