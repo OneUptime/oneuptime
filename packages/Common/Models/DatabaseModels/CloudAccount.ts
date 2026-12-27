@@ -187,7 +187,7 @@ export default class CloudAccount extends BaseModel {
     allowedValues: Object.values(CloudResourceEnvironment),
     title: "Environment",
     description:
-      "Whether the account holds production: Production, NonProduction or Unknown. A resource of a non-production account is non-production unless its own tags say production; off-hours schedules stop only non-production resources, and no AI rule acts on production without a person.",
+      "Whether the account holds production: Production, NonProduction or Unknown. A resource of a non-production account is non-production unless its own tags say production. Off-hours schedules stop only non-production resources, and AI rules for savings change production only once a person approves it. Fixes of incidents and alerts do not ask it: they run as aiRemediationMode says.",
     defaultValue: CloudResourceEnvironment.Unknown,
     isDefaultValueColumn: true,
     example: "NonProduction",
