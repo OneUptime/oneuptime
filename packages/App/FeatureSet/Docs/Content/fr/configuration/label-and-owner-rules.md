@@ -132,6 +132,39 @@ Une règle enregistrée plus tôt avec l'un d'eux ne correspond à rien tant que
 
 Les règles d'un même type d'un projet partagent aussi une réserve de travail pour chaque ressource qu'elles vérifient. Elle dépasse de loin ce dont de vraies règles ont besoin : dix mille modèles simples y tiennent, et chaque texte que lisent les règles, comme une longue description, l'augmente à la mesure de sa longueur. Une règle dont les modèles demandent plus que ce qui reste ne correspond pas à cette ressource, même quand sa condition est qu'un texte ne corresponde pas. Une règle de confidentialité qui ne peut pas être vérifiée entièrement compte au contraire comme correspondante : l'incident, l'alerte ou l'épisode devient privé, et son fil d'activité nomme les règles qui n'ont pas pu être vérifiées.
 
+## Règles écrites par l'API ou Terraform
+
+Le tableau de bord enregistre ce à quoi une règle s'applique sous forme de conditions, dans le champ `criteria` de la règle. L'API, Terraform, la CLI et les flux de travail peuvent aussi les écrire, ou écrire un réglage pour chaque chose que la règle vérifie, comme `hostNamePattern` ou `hostLabels` pour une règle d'hôte. Ces deux écritures disent la même chose :
+
+```json
+{ "hostNamePattern": "^db-" }
+```
+
+```json
+{
+  "criteria": {
+    "schemaVersion": 1,
+    "filterCondition": "All",
+    "filters": [
+      {
+        "field": "hostNamePattern",
+        "operator": "MatchesPattern",
+        "value": "^db-"
+      }
+    ]
+  }
+}
+```
+
+Une règle qui a des `criteria` ne suit qu'elles, et c'est ce qui a été écrit en dernier qui compte. Cela vaut pour toute sorte de règle, pas seulement les règles d'étiquettes et de propriétaires :
+
+- **Un réglage écrit dans une règle qui a des conditions** remplace ce qu'elles en disaient. `criteria` devient `null`, et les autres réglages de la règle reprennent ce que disaient les conditions.
+- **Les réglages ne peuvent pas tout dire** : ni **Au moins une requise** ni **Ne contient pas**, par exemple. Une modification qui perdrait une telle condition est refusée, avec un message qui indique quoi envoyer à la place.
+- **`criteria` et des réglages envoyés ensemble** doivent dire la même chose, sinon la requête est refusée.
+- **Pour revenir aux réglages**, envoyez-les avec `criteria` à `null`.
+
+Enregistrer une règle dans le tableau de bord ne change ce à quoi elle s'applique que si vous changez ses conditions. Si quelqu'un le fait et que Terraform gère la règle, le plan suivant montre la différence, et le `terraform apply` suivant remet la règle à ce que dit le fichier. S'il est refusé, parce que les nouvelles conditions disent ce que les réglages ne peuvent pas dire, mettez `criteria` dans le fichier ou remplacez la règle par une nouvelle : `terraform apply -replace`.
+
 ## Étapes suivantes
 
 :::cards

@@ -376,7 +376,7 @@ export default class ScheduledMaintenanceReminderRule extends RelationOnlyRuleBa
     modelType: Label,
     title: "Labels",
     description:
-      "Only apply this reminder rule to maintenance events with these labels. Leave empty to match all events.",
+      "Only apply this reminder rule to maintenance events with these labels. Leave empty to match all events. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public labels?: Array<Label> = undefined;
 

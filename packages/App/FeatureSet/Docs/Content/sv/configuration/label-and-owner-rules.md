@@ -132,6 +132,39 @@ En regel som sparats tidigare med ett av dem matchar ingenting förrän du ändr
 
 Ett projekts regler av ett slag delar också en arbetskvot för varje resurs de kontrollerar. Den är långt större än verkliga regler behöver: tiotusen enkla mönster ryms i den, och varje text som reglerna läser, till exempel en lång beskrivning, ökar den i förhållande till sin längd. En regel vars mönster behöver mer än det som finns kvar matchar inte den resursen, inte ens när dess villkor är att en text inte matchar. En sekretessregel som inte kan kontrolleras helt räknas i stället som en träff: incidenten, larmet eller episoden blir privat, och dess flöde nämner de regler som inte kunde kontrolleras.
 
+## Regler som skrivs via API:t eller Terraform
+
+Instrumentpanelen sparar vad en regel gäller för som villkor, i regelns fält `criteria`. API:t, Terraform, CLI:t och arbetsflöden kan också skriva dem, eller skriva en inställning för varje sak som regeln tittar på, som `hostNamePattern` eller `hostLabels` i en värdregel. De här två säger samma sak:
+
+```json
+{ "hostNamePattern": "^db-" }
+```
+
+```json
+{
+  "criteria": {
+    "schemaVersion": 1,
+    "filterCondition": "All",
+    "filters": [
+      {
+        "field": "hostNamePattern",
+        "operator": "MatchesPattern",
+        "value": "^db-"
+      }
+    ]
+  }
+}
+```
+
+En regel som har `criteria` följer bara dem, och det som skrevs sist gäller. Så är det för alla sorters regler, inte bara etikett- och ägarregler:
+
+- **En inställning som skrivs till en regel med villkor** ersätter det de sade om den. `criteria` blir `null`, och regelns andra inställningar innehåller det villkoren sade.
+- **Inställningar kan inte säga allt**: till exempel varken **Matcha något** eller **Innehåller inte**. En ändring som skulle förlora ett sådant villkor avvisas, med ett meddelande som säger vad du ska skicka i stället.
+- **`criteria` och inställningar som skickas tillsammans** måste säga samma sak, annars avvisas förfrågan.
+- **För att följa inställningar igen** skickar du dem tillsammans med `criteria` som `null`.
+
+Att spara en regel i instrumentpanelen ändrar bara vad den gäller för om du ändrar dess villkor. Gör någon det, och Terraform hanterar regeln, visar nästa plan skillnaden och nästa `terraform apply` återställer regeln till det som filen säger. Om den avvisas, för att de nya villkoren säger något som inställningar inte kan, lägger du `criteria` i filen eller ersätter regeln med en ny: `terraform apply -replace`.
+
 ## Nästa steg
 
 :::cards

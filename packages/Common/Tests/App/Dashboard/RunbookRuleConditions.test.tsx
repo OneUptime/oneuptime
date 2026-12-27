@@ -163,7 +163,6 @@ import RunbookRule from "../../../Models/DatabaseModels/RunbookRule";
 import FilterCondition from "../../../Types/Filter/FilterCondition";
 import Permission from "../../../Types/Permission";
 import {
-  RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN,
   RULE_CRITERIA_SCHEMA_VERSION,
   RuleCriteriaOperator,
 } from "../../../Types/Rules/RuleCriteria";
@@ -533,17 +532,11 @@ describe("Create New Runbook Rule - Match Criteria", () => {
       ],
     });
 
-    // Old API pods still read the columns: they see a rule that matches nothing.
-    expect(rule.titlePattern).toBe(RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN);
-    expect(rule.descriptionPattern).toBeFalsy();
-    expect(rule.monitorNamePattern).toBeFalsy();
-    expect(rule.monitorDescriptionPattern).toBeFalsy();
-    expect(rule.monitors).toEqual([]);
-    expect(rule.incidentSeverities).toEqual([]);
-    expect(rule.labels).toEqual([]);
-    expect(rule.monitorLabels).toEqual([]);
-    // An incident rule never writes the alert severities.
-    expect(rule.alertSeverities).toBeUndefined();
+    // The conditions alone: the server keeps the settings in step.
+    expect(rule.titlePattern).toBeUndefined();
+    expect(rule.monitors).toBeUndefined();
+    expect(rule.incidentSeverities).toBeUndefined();
+    expect(rule.monitorLabels).toBeUndefined();
   });
 
   test("an alert rule picks alert severities and the alert's own labels", async () => {
@@ -592,7 +585,7 @@ describe("Create New Runbook Rule - Match Criteria", () => {
         },
       ],
     });
-    expect(rule.alertSeverities).toEqual([]);
+    expect(rule.alertSeverities).toBeUndefined();
     expect(rule.incidentSeverities).toBeUndefined();
   });
 

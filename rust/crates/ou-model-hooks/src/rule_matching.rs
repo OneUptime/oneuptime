@@ -12,9 +12,6 @@ use ou_db_pg::PgRow;
 use rule_criteria::operator;
 use serde_json::{json, Value};
 
-/// A pattern that never matches (`RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN`).
-const NEVER_MATCH_PATTERN: &str = "(?!)";
-
 /// What a rule asks of a record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleQuestions(Asks);
@@ -179,53 +176,14 @@ pub fn text_pattern(op: &str, value: &Value) -> Option<(String, bool)> {
         operator::DOES_NOT_CONTAIN => (literal, true),
         operator::STARTS_WITH => (format!("^{literal}"), false),
         operator::ENDS_WITH => (format!("{literal}$"), false),
-        operator::MATCHES_PATTERN | operator::DOES_NOT_MATCH_PATTERN => (
-            legacy_pattern(&text)?,
-            op == operator::DOES_NOT_MATCH_PATTERN,
-        ),
-        _ => (NEVER_MATCH_PATTERN.to_string(), false),
+        operator::MATCHES_PATTERN | operator::DOES_NOT_MATCH_PATTERN => {
+            if !rule_patterns::is_supported_pattern(&text) {
+                return None;
+            }
+            (text, op == operator::DOES_NOT_MATCH_PATTERN)
+        }
+        _ => return None,
     })
-}
-
-/// `toLegacyPattern`: the regular expression a "matches pattern" condition's value is matched by -
-/// the value itself when it is a regular expression, a `*` wildcard as one of the whole value -
-/// or `None` for a value that is neither.
-pub fn legacy_pattern(value: &str) -> Option<String> {
-    if rule_patterns::is_valid_regex(value) {
-        Some(value.to_string())
-    } else if rule_patterns::is_glob_pattern(value) {
-        Some(wildcard_as_regex(value))
-    } else {
-        None
-    }
-}
-
-/// `toSafeLegacyGlobPattern`: a wildcard as a regular expression of the whole value, each `*` a
-/// run of any text. Runs are written `{0,}`, so a matcher that reads `*` as a wildcard does not
-/// read this one as another.
-fn wildcard_as_regex(wildcard: &str) -> String {
-    let literals: Vec<String> = wildcard
-        .split('*')
-        .filter(|part| !part.is_empty())
-        .map(escape_reg_exp)
-        .collect();
-    let mut pattern = "^".to_string();
-    if !wildcard.starts_with('*') {
-        pattern.push_str(literals.first().map_or("", String::as_str));
-    }
-    let led = usize::from(!wildcard.starts_with('*'));
-    let is_open = wildcard.ends_with('*');
-    let last = literals.len().saturating_sub(usize::from(!is_open));
-    for literal in literals.iter().take(last).skip(led) {
-        pattern.push_str("[\\s\\S]{0,}?");
-        pattern.push_str(literal);
-    }
-    pattern.push_str("[\\s\\S]{0,}");
-    if !is_open {
-        pattern.push_str(literals.last().map_or("", String::as_str));
-    }
-    pattern.push('$');
-    pattern
 }
 
 #[cfg(test)]
@@ -326,14 +284,5 @@ mod tests {
             matches_checkout(json!({ "criteria": { "schemaVersion": 2 } })),
             Some(false)
         );
-    }
-
-    #[test]
-    fn a_wildcard_is_the_whole_value_with_runs_of_any_text() {
-        assert_eq!(wildcard_as_regex("*"), "^[\\s\\S]{0,}$");
-        assert_eq!(wildcard_as_regex("ware*"), "^ware[\\s\\S]{0,}$");
-        assert_eq!(wildcard_as_regex("*.house"), "^[\\s\\S]{0,}\\.house$");
-        assert_eq!(wildcard_as_regex("a*b*c"), "^a[\\s\\S]{0,}?b[\\s\\S]{0,}c$");
-        assert_eq!(escape_reg_exp("a.b(c)"), "a\\.b\\(c\\)");
     }
 }

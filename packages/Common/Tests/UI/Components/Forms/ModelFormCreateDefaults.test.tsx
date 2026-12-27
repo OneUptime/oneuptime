@@ -684,12 +684,11 @@ describe("an Edit form's folded More fields section", () => {
 
 describe("a reminder rule created without its Enabled switch", () => {
   /*
-   * A reminder rule keeps whether it is on inside its criteria, and shows old
-   * API pods a rule that is off (RuleCriteriaModelForm's safety shadow). Its
-   * create form leaves the Enabled switch out, so the form has no value for
-   * it at all: the rule must still start on.
+   * Its create form leaves the Enabled switch out, so the form has no value
+   * for it at all. It says nothing of it either: the server starts a rule on
+   * that nobody switched off (reminder_rule_switch_pg.rs).
    */
-  test("starts on, inside its criteria too", async () => {
+  test("is not sent as one that is off", async () => {
     await renderForm<IncidentReminderRule>({
       modelType: IncidentReminderRule,
       fields: [
@@ -720,8 +719,11 @@ describe("a reminder rule created without its Enabled switch", () => {
     await typeName();
     const model: JSONObject = await submit();
 
-    expect(model["criteria"]).toMatchObject({ isEnabled: true });
-    // What old API pods read: off, so they leave the rule alone.
-    expect(model["isEnabled"]).toBe(false);
+    expect(model["criteria"]).toEqual({
+      schemaVersion: 1,
+      filterCondition: "All",
+      filters: [],
+    });
+    expect(model["isEnabled"]).toBeUndefined();
   });
 });

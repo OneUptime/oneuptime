@@ -326,7 +326,7 @@ export default class AlertGroupingRule extends RuleBaseModel {
     modelType: Monitor,
     title: "Monitors",
     description:
-      "Only group alerts from these monitors. Leave empty to match alerts from any monitor.",
+      "Only group alerts from these monitors. Leave empty to match alerts from any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -358,7 +358,7 @@ export default class AlertGroupingRule extends RuleBaseModel {
     modelType: AlertSeverity,
     title: "Alert Severities",
     description:
-      "Only group alerts with these severities. Leave empty to match alerts of any severity.",
+      "Only group alerts with these severities. Leave empty to match alerts of any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 
@@ -390,7 +390,7 @@ export default class AlertGroupingRule extends RuleBaseModel {
     modelType: Label,
     title: "Alert Labels",
     description:
-      "Only group alerts that have at least one of these labels. Leave empty to match alerts regardless of alert labels.",
+      "Only group alerts that have at least one of these labels. Leave empty to match alerts regardless of alert labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertLabels?: Array<Label> = undefined;
 
@@ -422,7 +422,7 @@ export default class AlertGroupingRule extends RuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Only group alerts from monitors that have at least one of these labels. Leave empty to match alerts regardless of monitor labels.",
+      "Only group alerts from monitors that have at least one of these labels. Leave empty to match alerts regardless of monitor labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -453,7 +453,7 @@ export default class AlertGroupingRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Alert Title Pattern",
     description:
-      "Regular expression pattern to match alert titles. Leave empty to match any title. Example: 'CPU.*high' matches titles containing 'CPU' followed by 'high'.",
+      "Regular expression pattern to match alert titles. Leave empty to match any title. Example: 'CPU.*high' matches titles containing 'CPU' followed by 'high'. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertTitlePattern?: string = undefined;
 
@@ -484,7 +484,7 @@ export default class AlertGroupingRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Alert Description Pattern",
     description:
-      "Regular expression pattern to match alert descriptions. Leave empty to match any description.",
+      "Regular expression pattern to match alert descriptions. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertDescriptionPattern?: string = undefined;
 
@@ -515,7 +515,7 @@ export default class AlertGroupingRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Name Pattern",
     description:
-      "Regular expression pattern to match monitor names. Leave empty to match any monitor name. Example: 'prod-.*' matches monitors starting with 'prod-'.",
+      "Regular expression pattern to match monitor names. Leave empty to match any monitor name. Example: 'prod-.*' matches monitors starting with 'prod-'. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorNamePattern?: string = undefined;
 
@@ -546,7 +546,7 @@ export default class AlertGroupingRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Description Pattern",
     description:
-      "Regular expression pattern to match monitor descriptions. Leave empty to match any monitor description.",
+      "Regular expression pattern to match monitor descriptions. Leave empty to match any monitor description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorDescriptionPattern?: string = undefined;
 
@@ -577,7 +577,7 @@ export default class AlertGroupingRule extends RuleBaseModel {
     type: TableColumnType.MonitorType,
     title: "Monitor Type",
     description:
-      "Only match alerts from monitors of this type (for example, Network Device or Ping). Leave empty to match alerts from any monitor type.",
+      "Only match alerts from monitors of this type (for example, Network Device or Ping). Leave empty to match alerts from any monitor type. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorType?: MonitorType = undefined;
 

@@ -347,7 +347,7 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     modelType: Label,
     title: "Monitor Group Labels",
     description:
-      "Only match monitor groups that carry at least one of these labels. Leave empty to skip the label filter.",
+      "Only match monitor groups that carry at least one of these labels. Leave empty to skip the label filter. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorGroupLabels?: Array<Label> = undefined;
 
@@ -384,7 +384,7 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Group Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the monitor group name. Leave empty to skip the name filter. Use .* to match every monitor group.",
+      "Regex (case-insensitive) matched against the monitor group name. Leave empty to skip the name filter. Use .* to match every monitor group. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorGroupNamePattern?: string = undefined;
 

@@ -237,7 +237,7 @@ export default class IncidentEpisodeLabelRule extends RuleBaseModel {
     modelType: IncidentSeverity,
     title: "Incident Severities",
     description:
-      "Only trigger for episodes with these severities. Leave empty to match any severity.",
+      "Only trigger for episodes with these severities. Leave empty to match any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -269,7 +269,7 @@ export default class IncidentEpisodeLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Episode Labels",
     description:
-      "Only trigger for episodes that already have at least one of these labels.",
+      "Only trigger for episodes that already have at least one of these labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public episodeLabels?: Array<Label> = undefined;
 
@@ -299,7 +299,8 @@ export default class IncidentEpisodeLabelRule extends RuleBaseModel {
     required: false,
     type: TableColumnType.LongText,
     title: "Episode Title Pattern",
-    description: "Regex (case-insensitive) matched against the episode title.",
+    description:
+      "Regex (case-insensitive) matched against the episode title. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public episodeTitlePattern?: string = undefined;
 
@@ -330,7 +331,7 @@ export default class IncidentEpisodeLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Episode Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the episode description.",
+      "Regex (case-insensitive) matched against the episode description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public episodeDescriptionPattern?: string = undefined;
 

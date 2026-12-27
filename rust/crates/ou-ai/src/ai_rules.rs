@@ -14,8 +14,8 @@
 //!
 //! The patterns are read as every rule of the server reads them, as Node's
 //! `RulePatternMatchUtil` did (`ou_model_hooks::rule_patterns`): JavaScript's regular
-//! expressions, without regard to case, on the linear-time matcher. A pattern it cannot run
-//! matches nothing. A rule whose pattern gave no answer ([`RuleEvaluation`]) does nothing, but for
+//! expressions, without regard to case, on the linear-time matcher, or `*` wildcards. A pattern
+//! that is neither matches nothing. A rule whose pattern gave no answer ([`RuleEvaluation`]) does nothing, but for
 //! what it may restrict: what it may keep out stays out, and what it may have asked first is.
 
 use std::collections::HashSet;
@@ -25,7 +25,7 @@ use ou_code_host::allowance::{
     NO_CODE_REPOSITORY,
 };
 use ou_model_hooks::rule_evaluation::{answered, RuleEvaluation};
-use ou_model_hooks::{rule_matching, rule_patterns};
+use ou_model_hooks::rule_patterns::{is_supported_pattern, test_pattern};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -329,13 +329,12 @@ impl RuleConditions {
     }
 }
 
-/// Whether `text` holds the rule's pattern, a regular expression
-/// (`RulePatternMatchUtil.testRegex`); an empty pattern is no condition, and no text holds
-/// none.
+/// Whether `text` matches the rule's pattern; an empty pattern is no condition, and an empty text
+/// matches none.
 fn holds_pattern(pattern: Option<&str>, text: &str) -> bool {
     match pattern.filter(|pattern| !pattern.is_empty()) {
         None => true,
-        Some(pattern) => !text.is_empty() && rule_patterns::test_regex(pattern, text) == Some(true),
+        Some(pattern) => !text.is_empty() && test_pattern(pattern, text) == Some(true),
     }
 }
 
@@ -433,12 +432,6 @@ impl<'a> Condition<'a> {
             expected,
         })
     }
-}
-
-/// Whether a condition's pattern is one a rule may hold (`isSupportedPattern`): a regular
-/// expression, or a `*` wildcard.
-fn is_supported_pattern(pattern: &str) -> bool {
-    rule_patterns::is_supported_pattern(pattern)
 }
 
 /// The conditions of valid criteria and whether all of them must hold, or `None`
@@ -619,10 +612,7 @@ fn holds(condition: &Condition<'_>, fields: &dyn Fields) -> bool {
 /// Whether `text` answers the positive form of a text operator, without regard to case.
 fn text_matches(operator: &str, text: &str, expected: &str) -> bool {
     if matches!(operator, "MatchesPattern" | "DoesNotMatchPattern") {
-        // A regular expression as it is, a wildcard as one of the whole text
-        // (`RuleCriteriaMatcher.toLegacyPattern`).
-        return rule_matching::legacy_pattern(expected)
-            .is_some_and(|pattern| rule_patterns::test_regex(&pattern, text) == Some(true));
+        return test_pattern(expected, text) == Some(true);
     }
     let text = text.to_lowercase();
     let expected = expected.to_lowercase();

@@ -240,7 +240,7 @@ export default class AlertPrivacyRule extends RuleBaseModel {
     modelType: Monitor,
     title: "Monitors",
     description:
-      "Only trigger for alerts from these monitors. Leave empty to match alerts from any monitor.",
+      "Only trigger for alerts from these monitors. Leave empty to match alerts from any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -272,7 +272,7 @@ export default class AlertPrivacyRule extends RuleBaseModel {
     modelType: AlertSeverity,
     title: "Alert Severities",
     description:
-      "Only trigger for alerts with these severities. Leave empty to match alerts of any severity.",
+      "Only trigger for alerts with these severities. Leave empty to match alerts of any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 
@@ -304,7 +304,7 @@ export default class AlertPrivacyRule extends RuleBaseModel {
     modelType: Label,
     title: "Alert Labels",
     description:
-      "Only trigger for alerts that have at least one of these labels. Leave empty to match regardless of alert labels.",
+      "Only trigger for alerts that have at least one of these labels. Leave empty to match regardless of alert labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertLabels?: Array<Label> = undefined;
 
@@ -336,7 +336,7 @@ export default class AlertPrivacyRule extends RuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Only trigger for alerts from monitors that have at least one of these labels. Leave empty to match regardless of monitor labels.",
+      "Only trigger for alerts from monitors that have at least one of these labels. Leave empty to match regardless of monitor labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -367,7 +367,7 @@ export default class AlertPrivacyRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Alert Title Pattern",
     description:
-      "Regex (case-insensitive) matched against the alert title. Leave empty to match any title.",
+      "Regex (case-insensitive) matched against the alert title. Leave empty to match any title. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertTitlePattern?: string = undefined;
 
@@ -398,7 +398,7 @@ export default class AlertPrivacyRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Alert Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the alert description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the alert description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertDescriptionPattern?: string = undefined;
 
@@ -429,7 +429,7 @@ export default class AlertPrivacyRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the alert's monitor name. Leave empty to match any monitor.",
+      "Regex (case-insensitive) matched against the alert's monitor name. Leave empty to match any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorNamePattern?: string = undefined;
 
@@ -460,7 +460,7 @@ export default class AlertPrivacyRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the alert's monitor description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the alert's monitor description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorDescriptionPattern?: string = undefined;
 

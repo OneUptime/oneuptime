@@ -217,7 +217,7 @@ export default class XcpNgPoolLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "XCP-ng Pool Labels",
     description:
-      "Only trigger for XCP-ng pools that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for XCP-ng pools that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public xcpNgPoolLabels?: Array<Label> = undefined;
 
@@ -245,7 +245,7 @@ export default class XcpNgPoolLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "XCP-ng Pool Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the XCP-ng pool name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the XCP-ng pool name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public xcpNgPoolNamePattern?: string = undefined;
 
@@ -273,7 +273,7 @@ export default class XcpNgPoolLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "XCP-ng Pool Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the XCP-ng pool description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the XCP-ng pool description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public xcpNgPoolDescriptionPattern?: string = undefined;
 

@@ -47,7 +47,7 @@ AlertOwnerRule	criteria	"text"	update		Rule criteria must be an object.
 AlertOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 AlertPrivacyRule	criteria	"text"	create+update		Rule criteria must be an object.	
 AlertPrivacyRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
-AlertReminderRule	criteria	null	update		Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.	
+AlertReminderRule	criteria	null	update		Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.	a rule without conditions has none to clear, so nothing changes (#20648)
 AlertReminderRule	criteria	"text"	create+update		Rule criteria must be an object.	
 AlertReminderRule	criteria	{}	create		Rule criteria schemaVersion must be 1.	
 AlertReminderRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
@@ -165,7 +165,7 @@ IncidentPostmortemStatus	isCompletedStatus	true	update		A postmortem is started,
 IncidentPostmortemStatus	isDraftStatus	true	update		A postmortem is started, drafted and then completed, so the draft status ("old name") has to stay below the not started status ("Not Started").	
 IncidentPrivacyRule	criteria	"text"	create+update		Rule criteria must be an object.	
 IncidentPrivacyRule	criteria	{}	create+update		Rule criteria schemaVersion must be 1.	
-IncidentReminderRule	criteria	null	update		Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.	
+IncidentReminderRule	criteria	null	update		Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.	a rule without conditions has none to clear, so nothing changes (#20648)
 IncidentReminderRule	criteria	"text"	create+update		Rule criteria must be an object.	
 IncidentReminderRule	criteria	{}	create		Rule criteria schemaVersion must be 1.	
 IncidentReminderRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
@@ -325,7 +325,7 @@ ScheduledMaintenanceLabelRule	criteria	{}	update		Rule criteria schemaVersion mu
 ScheduledMaintenanceOwnerRule	criteria	"text"	update		Rule criteria must be an object.	
 ScheduledMaintenanceOwnerRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 ScheduledMaintenanceReminderRule	(any create)		create		This reminder rule would never send a reminder: Remind While Event is Scheduled is off, so it waits for the event to start, and Stop Reminders When is Ongoing, so it stops when the event starts. Turn on Remind While Event is Sched	
-ScheduledMaintenanceReminderRule	criteria	null	update		Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.	
+ScheduledMaintenanceReminderRule	criteria	null	update		Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.	a rule without conditions has none to clear, so nothing changes (#20648)
 ScheduledMaintenanceReminderRule	criteria	"text"	update		Rule criteria must be an object.	
 ScheduledMaintenanceReminderRule	criteria	{}	update		Rule criteria schemaVersion must be 1.	
 ScheduledMaintenanceTemplate	customFields	"text"	update		Invalid Rotation	the row the audit wrote to held a repetition that is none, so nothing else of it could be saved

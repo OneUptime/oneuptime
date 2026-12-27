@@ -248,7 +248,7 @@ export default class NetworkDeviceOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Network Device Labels",
     description:
-      "Only trigger for network devices that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only devices with one of these labels. Empty means any. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public networkDeviceLabels?: Array<Label> = undefined;
 
@@ -276,7 +276,7 @@ export default class NetworkDeviceOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Network Device Name Pattern",
     description:
-      "Regex or * wildcard pattern (case-insensitive) matched against the network device name. Leave empty to match any name.",
+      "Case-insensitive regex or * wildcard. Empty means any. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public networkDeviceNamePattern?: string = undefined;
 
@@ -304,7 +304,7 @@ export default class NetworkDeviceOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Network Device Description Pattern",
     description:
-      "Regex or * wildcard pattern (case-insensitive) matched against the network device description. Leave empty to match any description.",
+      "Case-insensitive regex or * wildcard. Empty means any. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public networkDeviceDescriptionPattern?: string = undefined;
 

@@ -284,7 +284,7 @@ export default class RunbookRule extends RuleBaseModel {
     modelType: Monitor,
     title: "Monitors",
     description:
-      "Only match incidents and maintenance events that affect, and alerts raised by, at least one of these monitors. Leave empty to match any monitor.",
+      "Only match incidents and maintenance events that affect, and alerts raised by, at least one of these monitors. Leave empty to match any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -318,7 +318,7 @@ export default class RunbookRule extends RuleBaseModel {
     modelType: IncidentSeverity,
     title: "Incident Severities",
     description:
-      "Only match incidents with one of these severities. Incident rules only. Leave empty to match any severity.",
+      "Only match incidents with one of these severities. Incident rules only. Leave empty to match any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -352,7 +352,7 @@ export default class RunbookRule extends RuleBaseModel {
     modelType: AlertSeverity,
     title: "Alert Severities",
     description:
-      "Only match alerts with one of these severities. Alert rules only. Leave empty to match any severity.",
+      "Only match alerts with one of these severities. Alert rules only. Leave empty to match any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 
@@ -386,7 +386,7 @@ export default class RunbookRule extends RuleBaseModel {
     modelType: Label,
     title: "Labels",
     description:
-      "Only match incidents, alerts or maintenance events that carry at least one of these labels. Leave empty to match regardless of their labels.",
+      "Only match incidents, alerts or maintenance events that carry at least one of these labels. Leave empty to match regardless of their labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public labels?: Array<Label> = undefined;
 
@@ -420,7 +420,7 @@ export default class RunbookRule extends RuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Only match when a monitor of the incident, alert or maintenance event carries at least one of these labels. Leave empty to match regardless of monitor labels.",
+      "Only match when a monitor of the incident, alert or maintenance event carries at least one of these labels. Leave empty to match regardless of monitor labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -453,7 +453,7 @@ export default class RunbookRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Title Pattern",
     description:
-      "Case-insensitive regex matched against the entity's title. Leave empty to match any title.",
+      "Case-insensitive regex matched against the entity's title. Leave empty to match any title. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public titlePattern?: string = undefined;
 
@@ -486,7 +486,7 @@ export default class RunbookRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Description Pattern",
     description:
-      "Case-insensitive regex matched against the entity's description. Leave empty to match any description.",
+      "Case-insensitive regex matched against the entity's description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public descriptionPattern?: string = undefined;
 
@@ -519,7 +519,7 @@ export default class RunbookRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Name Pattern",
     description:
-      "Case-insensitive regex matched against the names of the monitors of the incident, alert or maintenance event. Leave empty to match any monitor name.",
+      "Case-insensitive regex matched against the names of the monitors of the incident, alert or maintenance event. Leave empty to match any monitor name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorNamePattern?: string = undefined;
 
@@ -552,7 +552,7 @@ export default class RunbookRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Monitor Description Pattern",
     description:
-      "Case-insensitive regex matched against the descriptions of the monitors of the incident, alert or maintenance event. Leave empty to match any monitor description.",
+      "Case-insensitive regex matched against the descriptions of the monitors of the incident, alert or maintenance event. Leave empty to match any monitor description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorDescriptionPattern?: string = undefined;
 

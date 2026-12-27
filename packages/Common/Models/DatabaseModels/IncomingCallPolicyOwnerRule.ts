@@ -270,7 +270,7 @@ export default class IncomingCallPolicyOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Incoming Call Policy Labels",
     description:
-      "Only trigger for incoming call policies that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for incoming call policies that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incomingCallPolicyLabels?: Array<Label> = undefined;
 
@@ -301,7 +301,7 @@ export default class IncomingCallPolicyOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Incoming Call Policy Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the incoming call policy name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the incoming call policy name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incomingCallPolicyNamePattern?: string = undefined;
 
@@ -332,7 +332,7 @@ export default class IncomingCallPolicyOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Incoming Call Policy Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the incoming call policy description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the incoming call policy description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incomingCallPolicyDescriptionPattern?: string = undefined;
 

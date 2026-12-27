@@ -193,7 +193,7 @@ export default class AIPostmortemRule extends RuleBaseModel {
     modelType: Monitor,
     title: "Monitors",
     description:
-      "Match only incidents from these monitors. Leave empty to match any monitor.",
+      "Match only incidents from these monitors. Leave empty to match any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -213,7 +213,7 @@ export default class AIPostmortemRule extends RuleBaseModel {
     modelType: IncidentSeverity,
     title: "Incident Severities",
     description:
-      "Match only incidents with these severities. Leave empty to match any severity.",
+      "Match only incidents with these severities. Leave empty to match any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -233,7 +233,7 @@ export default class AIPostmortemRule extends RuleBaseModel {
     modelType: Label,
     title: "Labels",
     description:
-      "Match only incidents that carry at least one of these labels. Leave empty to match any label.",
+      "Match only incidents that carry at least one of these labels. Leave empty to match any label. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public labels?: Array<Label> = undefined;
 
@@ -253,7 +253,7 @@ export default class AIPostmortemRule extends RuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Match only when one of the incident's monitors carries at least one of these labels - the natural way to scope rules to environments (e.g. staging vs production). Leave empty to match any monitor label.",
+      "Match only when one of the incident's monitors carries at least one of these labels - the natural way to scope rules to environments (e.g. staging vs production). Leave empty to match any monitor label. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -272,7 +272,7 @@ export default class AIPostmortemRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Title Pattern",
     description:
-      "Case-insensitive regex matched against the incident's title. Leave empty to match any title.",
+      "Case-insensitive regex matched against the incident's title. Leave empty to match any title. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public titlePattern?: string = undefined;
 
@@ -291,7 +291,7 @@ export default class AIPostmortemRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Description Pattern",
     description:
-      "Case-insensitive regex matched against the incident's description. Leave empty to match any description.",
+      "Case-insensitive regex matched against the incident's description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public descriptionPattern?: string = undefined;
 

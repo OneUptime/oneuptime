@@ -595,7 +595,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     modelType: Monitor,
     title: "Monitors",
     description:
-      "Only trigger for incidents/alerts from these monitors. Leave empty to match any monitor.",
+      "Only trigger for incidents/alerts from these monitors. Leave empty to match any monitor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -624,7 +624,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     modelType: IncidentSeverity,
     title: "Incident Severities",
     description:
-      "Only trigger for incidents with these severities (incident rules only). Leave empty to match any severity.",
+      "Only trigger for incidents with these severities (incident rules only). Leave empty to match any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -653,7 +653,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     modelType: AlertSeverity,
     title: "Alert Severities",
     description:
-      "Only trigger for alerts with these severities (alert rules only). Leave empty to match any severity.",
+      "Only trigger for alerts with these severities (alert rules only). Leave empty to match any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 
@@ -682,7 +682,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     modelType: Label,
     title: "Labels",
     description:
-      "Only trigger for incidents/alerts that carry at least one of these labels. Leave empty to match any label.",
+      "Only trigger for incidents/alerts that carry at least one of these labels. Leave empty to match any label. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public labels?: Array<Label> = undefined;
 
@@ -711,7 +711,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     modelType: Label,
     title: "Monitor Labels",
     description:
-      "Only trigger when the incident/alert's monitor carries at least one of these labels — the natural way to scope rules to environments (e.g. staging vs production). Leave empty to match any monitor label.",
+      "Only trigger when the incident/alert's monitor carries at least one of these labels — the natural way to scope rules to environments (e.g. staging vs production). Leave empty to match any monitor label. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorLabels?: Array<Label> = undefined;
 
@@ -739,7 +739,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Title Pattern",
     description:
-      "Case-insensitive regex matched against the entity's title. Leave empty to match any title.",
+      "Case-insensitive regex matched against the entity's title. Leave empty to match any title. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public titlePattern?: string = undefined;
 
@@ -767,7 +767,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Description Pattern",
     description:
-      "Case-insensitive regex matched against the entity's description. Leave empty to match any description.",
+      "Case-insensitive regex matched against the entity's description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public descriptionPattern?: string = undefined;
 
@@ -803,7 +803,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     modelType: Service,
     title: "Services",
     description:
-      "Profile, Trace, Exception, Log, Metric and Data Security AI rules only: match what OneUptime found in one of these services - for a Data Security issue, on a store that is the service's telemetry. Leave empty to match any service.",
+      "Profile, Trace, Exception, Log, Metric and Data Security AI rules only: match what OneUptime found in one of these services - for a Data Security issue, on a store that is the service's telemetry. Leave empty to match any service. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public services?: Array<Service> = undefined;
 
@@ -832,7 +832,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     modelType: Label,
     title: "Service Labels",
     description:
-      "Profile, Trace, Exception, Log, Metric and Data Security AI rules only: match what OneUptime found in a service that carries at least one of these labels. Leave empty to match any label.",
+      "Profile, Trace, Exception, Log, Metric and Data Security AI rules only: match what OneUptime found in a service that carries at least one of these labels. Leave empty to match any label. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public serviceLabels?: Array<Label> = undefined;
 
@@ -860,7 +860,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Service Name Pattern",
     description:
-      "Profile, Trace, Exception, Log, Metric and Data Security AI rules only: case-insensitive regex matched against the name of the service OneUptime found the problem in. Leave empty to match any name.",
+      "Profile, Trace, Exception, Log, Metric and Data Security AI rules only: case-insensitive regex matched against the name of the service OneUptime found the problem in. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public serviceNamePattern?: string = undefined;
 
@@ -1031,7 +1031,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Data Security Checks",
     description:
-      "Data Security AI rules only: match issues of these checks, by their ids (public-read, secrets-in-telemetry). Leave empty to match any check.",
+      "Data Security AI rules only: match issues of these checks, by their ids (public-read, secrets-in-telemetry). Leave empty to match any check. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dataSecurityChecks?: Array<string> = undefined;
 
@@ -1059,7 +1059,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Data Security Check Groups",
     description:
-      "Data Security AI rules only: match issues of checks in these groups: Exposure, Encryption, Recovery, Visibility, Access, Data hygiene, Telemetry, Residency or AI. Leave empty to match any group.",
+      "Data Security AI rules only: match issues of checks in these groups: Exposure, Encryption, Recovery, Visibility, Access, Data hygiene, Telemetry, Residency or AI. Leave empty to match any group. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dataSecurityCheckGroups?: Array<string> = undefined;
 
@@ -1087,7 +1087,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Data Security Severities",
     description:
-      "Data Security AI rules only: match issues of these severities: Critical, High, Medium or Low. Leave empty to match any severity.",
+      "Data Security AI rules only: match issues of these severities: Critical, High, Medium or Low. Leave empty to match any severity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dataSecuritySeverities?: Array<string> = undefined;
 
@@ -1115,7 +1115,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Data Store Sensitivities",
     description:
-      "Data Security AI rules only: match issues on stores of these sensitivities: Restricted, Confidential, Internal or Public. Leave empty to match any sensitivity.",
+      "Data Security AI rules only: match issues on stores of these sensitivities: Restricted, Confidential, Internal or Public. Leave empty to match any sensitivity. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dataStoreSensitivities?: Array<string> = undefined;
 
@@ -1143,7 +1143,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Data Store Kinds",
     description:
-      "Data Security AI rules only: match issues on stores of these kinds (AWS S3 Bucket, Logs). Leave empty to match any kind.",
+      "Data Security AI rules only: match issues on stores of these kinds (AWS S3 Bucket, Logs). Leave empty to match any kind. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dataStoreKinds?: Array<string> = undefined;
 
@@ -1171,7 +1171,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Data Store Providers",
     description:
-      "Data Security AI rules only: match issues on stores of these providers: aws, azure, gcp, self-managed or oneuptime. Leave empty to match any provider.",
+      "Data Security AI rules only: match issues on stores of these providers: aws, azure, gcp, self-managed or oneuptime. Leave empty to match any provider. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dataStoreProviders?: Array<string> = undefined;
 
@@ -1199,7 +1199,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Data Store Environments",
     description:
-      "Data Security AI rules only: match issues on stores that serve these environments: Production, Staging, Development, Test or Unknown. Leave empty to match any environment.",
+      "Data Security AI rules only: match issues on stores that serve these environments: Production, Staging, Development, Test or Unknown. Leave empty to match any environment. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dataStoreEnvironments?: Array<string> = undefined;
 
@@ -1228,7 +1228,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     modelType: Label,
     title: "Data Store Labels",
     description:
-      "Data Security AI rules only: match issues on stores that carry at least one of these labels. Leave empty to match any label.",
+      "Data Security AI rules only: match issues on stores that carry at least one of these labels. Leave empty to match any label. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dataStoreLabels?: Array<Label> = undefined;
 
@@ -1256,7 +1256,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     type: TableColumnType.JSON,
     title: "Data Categories",
     description:
-      "Data Security AI rules only: match issues whose data types are of at least one of these categories: Contact and identity, Government ID, Financial, Health, Secrets and credentials, Special category or Business confidential. Leave empty to match any data.",
+      "Data Security AI rules only: match issues whose data types are of at least one of these categories: Contact and identity, Government ID, Financial, Health, Secrets and credentials, Special category or Business confidential. Leave empty to match any data. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dataCategories?: Array<string> = undefined;
 
@@ -1343,7 +1343,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     required: false,
     title: "Cloud Saving: Changes",
     description:
-      "Savings AI rules only: match savings whose change is one of these: Stop (idle instances and databases), ChangeVolumeType (gp2 to gp3), Resize (instances and databases), DeleteVolume (unattached disks, after a final snapshot). Leave empty to match every change.",
+      "Savings AI rules only: match savings whose change is one of these: Stop (idle instances and databases), ChangeVolumeType (gp2 to gp3), Resize (instances and databases), DeleteVolume (unattached disks, after a final snapshot). Leave empty to match every change. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public cloudSavingActionGroups?: Array<string> = undefined;
 
@@ -1371,7 +1371,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     required: false,
     title: "Cloud Saving: Environments",
     description:
-      "Savings AI rules only: match savings on resources in these environments: Production, NonProduction or Unknown, as their tags, their account and their labels say. Leave empty to match any environment.",
+      "Savings AI rules only: match savings on resources in these environments: Production, NonProduction or Unknown, as their tags, their account and their labels say. Leave empty to match any environment. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public cloudSavingEnvironments?: Array<string> = undefined;
 
@@ -1399,7 +1399,7 @@ export default class AutoRemediationRule extends RuleBaseModel {
     required: false,
     title: "Cloud Saving: Clouds",
     description:
-      "Savings AI rules only: match savings in these clouds: aws, azure or gcp. Leave empty to match every cloud.",
+      "Savings AI rules only: match savings in these clouds: aws, azure or gcp. Leave empty to match every cloud. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public cloudSavingProviders?: Array<string> = undefined;
 

@@ -248,7 +248,7 @@ export default class IoTFleetOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "IoT Fleet Labels",
     description:
-      "Only trigger for IoT fleets that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for IoT fleets that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public iotFleetLabels?: Array<Label> = undefined;
 
@@ -276,7 +276,7 @@ export default class IoTFleetOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "IoT Fleet Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the IoT fleet name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the IoT fleet name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public iotFleetNamePattern?: string = undefined;
 
@@ -304,7 +304,7 @@ export default class IoTFleetOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "IoT Fleet Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the IoT fleet description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the IoT fleet description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public iotFleetDescriptionPattern?: string = undefined;
 

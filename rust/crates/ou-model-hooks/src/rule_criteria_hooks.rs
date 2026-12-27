@@ -3,17 +3,18 @@
 //! Node does it in the one place every write of a rule passes
 //! (`DatabaseService.sanitizeCreateOrUpdate` of a `RuleBaseModel`). Conditions nothing can read
 //! match nothing: a rule saved with them would page nobody, hide nothing and own nothing, and
-//! nothing would say so.
+//! nothing would say so. Before that, its conditions and its settings are settled with each other
+//! ([`crate::rule_settings`]).
 
 use crate::feed::is_uuid;
 use crate::monitor_rules::slos::type_condition_problem;
 use crate::rule_criteria::{self, operator};
-use crate::wave4_defaults_and_checks::REMINDER_RULE_TABLES;
-use crate::{js, rule_patterns};
+use crate::{js, rule_patterns, rule_settings};
 use async_trait::async_trait;
 use ou_db_pg::metadata::find_column;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, PgHookRegistry, PgRow, UpdateBy,
+    REMINDER_RULE_TABLES,
 };
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use serde_json::Value;
@@ -40,6 +41,13 @@ pub(crate) fn rule_tables() -> impl Iterator<Item = &'static str> {
     FIELDS_BY_RULE.keys().copied()
 }
 
+/// The settings of a rule of `table`: what it can match a record by, each in a column of its own.
+pub(crate) fn fields_of(table: &PgTableDescriptor) -> &'static [&'static str] {
+    FIELDS_BY_RULE
+        .get(table.table_name)
+        .map_or(&[], Vec::as_slice)
+}
+
 /// Registers the check for every kind of rule.
 pub(crate) fn register_rule_criteria_hooks(
     registry: &mut PgHookRegistry,
@@ -53,6 +61,22 @@ struct RuleCriteriaHooks;
 
 #[async_trait]
 impl ModelHooks for RuleCriteriaHooks {
+    async fn check_create_before_references(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        rule_settings::settle_create(ctx, create_by).await
+    }
+
+    async fn check_update_before_references(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        rule_settings::settle_update(ctx, update_by).await
+    }
+
     async fn on_before_create_unique_check(
         &self,
         ctx: HookContext<'_>,
@@ -173,13 +197,14 @@ fn pattern_problem(table: &PgTableDescriptor, written: &PgRow) -> Option<String>
         })
 }
 
-fn is_pattern(field: &str) -> bool {
+/// Whether `field` is read as a regular expression.
+pub(crate) fn is_pattern(field: &str) -> bool {
     let name = field.to_ascii_lowercase();
     (name.contains("pattern") || name.contains("regex")) && !READ_AS_WILDCARDS.contains(&field)
 }
 
 /// Whether `column` can hold `text`. One that is too long is refused for that.
-fn fits(column: &PgColumnDescriptor, text: &str) -> bool {
+pub(crate) fn fits(column: &PgColumnDescriptor, text: &str) -> bool {
     column
         .length
         .and_then(|length| length.parse::<usize>().ok())

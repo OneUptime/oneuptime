@@ -225,7 +225,7 @@ export default class ServiceLevelObjectiveLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "SLO Labels",
     description:
-      "Only trigger for SLOs that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for SLOs that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public serviceLevelObjectiveLabels?: Array<Label> = undefined;
 
@@ -253,7 +253,7 @@ export default class ServiceLevelObjectiveLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "SLO Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the SLO name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the SLO name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public serviceLevelObjectiveNamePattern?: string = undefined;
 
@@ -281,7 +281,7 @@ export default class ServiceLevelObjectiveLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "SLO Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the SLO description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the SLO description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public serviceLevelObjectiveDescriptionPattern?: string = undefined;
 

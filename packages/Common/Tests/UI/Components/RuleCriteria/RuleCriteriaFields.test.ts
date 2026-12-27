@@ -442,9 +442,9 @@ describe("rules saved before conditions existed", () => {
   });
 
   /*
-   * A save in the Dashboard empties the columns and leaves a pattern that
-   * matches nothing in one of them, beside the conditions. Where the
-   * conditions are gone it is nobody's condition: it is still to fill in,
+   * A save in a Dashboard of an older version emptied the columns and left a
+   * pattern that matches nothing in one of them, beside the conditions. Where
+   * the conditions are gone it is nobody's condition: it is still to fill in,
    * and never none at all, which would match everything.
    */
   test("a pattern the Dashboard left there is one to fill in, not a condition", () => {

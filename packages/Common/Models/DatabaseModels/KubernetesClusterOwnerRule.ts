@@ -248,7 +248,7 @@ export default class KubernetesClusterOwnerRule extends RuleBaseModel {
     modelType: Label,
     title: "Kubernetes Cluster Labels",
     description:
-      "Only trigger for Kubernetes clusters that have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for Kubernetes clusters that have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public kubernetesClusterLabels?: Array<Label> = undefined;
 
@@ -276,7 +276,7 @@ export default class KubernetesClusterOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Kubernetes Cluster Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the Kubernetes cluster name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the Kubernetes cluster name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public kubernetesClusterNamePattern?: string = undefined;
 
@@ -304,7 +304,7 @@ export default class KubernetesClusterOwnerRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Kubernetes Cluster Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the Kubernetes cluster description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the Kubernetes cluster description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public kubernetesClusterDescriptionPattern?: string = undefined;
 

@@ -132,6 +132,39 @@ En regel, der tidligere er gemt med et af dem, matcher intet, indtil du ændrer 
 
 Et projekts regler af én slags deler også en arbejdskvote for hver ressource, de tjekker. Den er langt større, end rigtige regler har brug for: ti tusind enkle mønstre kan være i den, og hver tekst, som reglerne læser, f.eks. en lang beskrivelse, øger den i forhold til sin længde. En regel, hvis mønstre kræver mere, end der er tilbage, matcher ikke den ressource, heller ikke når dens betingelse er, at en tekst ikke matcher. En privatlivsregel, der ikke kan tjekkes helt, tæller i stedet som et match: hændelsen, advarslen eller episoden gøres privat, og dens feed nævner de regler, der ikke kunne tjekkes.
 
+## Regler skrevet via API'et eller Terraform
+
+Dashboardet gemmer, hvad en regel gælder for, som betingelser i reglens felt `criteria`. API'et, Terraform, CLI'en og arbejdsgange kan også skrive dem, eller skrive én indstilling for hver ting, reglen ser på, som `hostNamePattern` eller `hostLabels` i en værtsregel. Disse to siger det samme:
+
+```json
+{ "hostNamePattern": "^db-" }
+```
+
+```json
+{
+  "criteria": {
+    "schemaVersion": 1,
+    "filterCondition": "All",
+    "filters": [
+      {
+        "field": "hostNamePattern",
+        "operator": "MatchesPattern",
+        "value": "^db-"
+      }
+    ]
+  }
+}
+```
+
+En regel, der har `criteria`, følger kun dem, og det, der blev skrevet sidst, gælder. Sådan er det for alle slags regler, ikke kun etiket- og ejerregler:
+
+- **En indstilling, der skrives til en regel med betingelser**, erstatter det, de sagde om den. `criteria` bliver `null`, og reglens andre indstillinger rummer det, betingelserne sagde.
+- **Indstillinger kan ikke sige alt**: for eksempel hverken **Én skal matche** eller **Indeholder ikke**. En ændring, der ville miste sådan en betingelse, afvises med en besked, der siger, hvad du skal sende i stedet.
+- **`criteria` og indstillinger sendt sammen** skal sige det samme, ellers afvises anmodningen.
+- **For at følge indstillinger igen** sender du dem sammen med `criteria` som `null`.
+
+At gemme en regel i dashboardet ændrer kun, hvad den gælder for, hvis du ændrer dens betingelser. Gør nogen det, og Terraform styrer reglen, viser den næste plan forskellen, og den næste `terraform apply` sætter reglen tilbage til det, filen siger. Afvises den, fordi de nye betingelser siger noget, indstillinger ikke kan, så sæt `criteria` i filen, eller erstat reglen med en ny: `terraform apply -replace`.
+
 ## Næste trin
 
 :::cards

@@ -217,7 +217,7 @@ export default class DockerHostLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "Docker Host Labels",
     description:
-      "Only trigger for Docker hosts that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for Docker hosts that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dockerHostLabels?: Array<Label> = undefined;
 
@@ -245,7 +245,7 @@ export default class DockerHostLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Docker Host Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the Docker host name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the Docker host name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dockerHostNamePattern?: string = undefined;
 
@@ -273,7 +273,7 @@ export default class DockerHostLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Docker Host Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the Docker host description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the Docker host description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public dockerHostDescriptionPattern?: string = undefined;
 

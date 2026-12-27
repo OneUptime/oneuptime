@@ -236,7 +236,7 @@ export default class OnCallDutyPolicyScheduleLabelRule extends RuleBaseModel {
     modelType: Label,
     title: "On-Call Schedule Labels",
     description:
-      "Only trigger for on-call schedules that already have at least one of these labels. Leave empty to match regardless of labels.",
+      "Only trigger for on-call schedules that already have at least one of these labels. Leave empty to match regardless of labels. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public onCallDutyPolicyScheduleLabels?: Array<Label> = undefined;
 
@@ -267,7 +267,7 @@ export default class OnCallDutyPolicyScheduleLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "On-Call Schedule Name Pattern",
     description:
-      "Regex (case-insensitive) matched against the on-call schedule name. Leave empty to match any name.",
+      "Regex (case-insensitive) matched against the on-call schedule name. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public onCallDutyPolicyScheduleNamePattern?: string = undefined;
 
@@ -298,7 +298,7 @@ export default class OnCallDutyPolicyScheduleLabelRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "On-Call Schedule Description Pattern",
     description:
-      "Regex (case-insensitive) matched against the on-call schedule description. Leave empty to match any description.",
+      "Regex (case-insensitive) matched against the on-call schedule description. Leave empty to match any description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public onCallDutyPolicyScheduleDescriptionPattern?: string = undefined;
 

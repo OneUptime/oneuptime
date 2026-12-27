@@ -142,12 +142,11 @@ fn a_rule_matches_by_its_labels_and_patterns() {
     assert!(!matches_rule(host, &described, &web));
     // A rule that asks nothing matches every host.
     assert!(matches_rule(host, &row(json!({})), &web));
-    // Not a wildcard here.
-    assert!(!matches_rule(
-        host,
-        &row(json!({ "hostNamePattern": "*-1" })),
-        &web
-    ));
+    // One that is no regular expression is a wildcard of the whole name.
+    for (wildcard, is_it) in [("*-1", true), ("web*", true), ("*-", false)] {
+        let named = row(json!({ "hostNamePattern": wildcard }));
+        assert_eq!(matches_rule(host, &named, &web), is_it, "{wildcard}");
+    }
     let slo = kind("ServiceLevelObjective");
     let checkout = row(json!({ "name": "checkout-api" }));
     let wildcard = row(json!({ "serviceLevelObjectiveNamePattern": "checkout-*" }));

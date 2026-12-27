@@ -188,6 +188,7 @@ import RuleCriteria, {
   RULE_CRITERIA_SCHEMA_VERSION,
   RuleCriteriaOperator,
 } from "../../../Types/Rules/RuleCriteria";
+import { getRuleCriteriaFieldsForModel } from "../../../Types/Rules/RuleCriteriaFieldRegistry";
 import { DetectionRuleResponsePhase } from "../../../Types/SecurityEvent/DetectionRuleResponseSteps";
 
 const RULE_ID: string = "11111111-1111-4111-8111-111111111111";
@@ -409,12 +410,13 @@ function getSettings(model: BaseModel): Array<string> {
 }
 
 /*
- * How a rule says what it matches, by who saved it. The Dashboard empties
- * the columns rules matched by before they had conditions, and leaves a
- * pattern that matches nothing in one of them.
+ * How a rule says what it matches, by who saved it. The columns rules
+ * matched by before they had conditions are empty beside them, but for a
+ * pattern that matches nothing, which a Dashboard of an older version left
+ * in one of them.
  */
 enum SavedBy {
-  Dashboard = "saved in the Dashboard",
+  OlderDashboard = "saved in a Dashboard of an older version",
   Api = "written over the API",
   BeforeConditions = "from before rules had conditions",
 }
@@ -426,7 +428,7 @@ enum SavedBy {
  */
 function getOriginal(
   list: RuleList,
-  savedBy: SavedBy = SavedBy.Dashboard,
+  savedBy: SavedBy = SavedBy.OlderDashboard,
 ): Dictionary<unknown> {
   const model: BaseModel = new list.modelType();
   const record: Dictionary<unknown> = { _id: RULE_ID };
@@ -486,7 +488,7 @@ function getMatchColumns(
   return {
     criteria: getCriteria(list, FilterCondition.Any, "Contains", "shop"),
     [pattern]:
-      savedBy === SavedBy.Dashboard
+      savedBy === SavedBy.OlderDashboard
         ? RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN
         : null,
   };
@@ -530,24 +532,12 @@ function getCriteria(
   };
 }
 
+// Whether rules of the list matched by the column before they had conditions.
 function isOldMatchColumn(column: string, list: RuleList): boolean {
-  return (
-    Boolean(list.conditions) &&
-    (column.endsWith("Pattern") || OLD_MATCH_COLUMNS.has(column))
-  );
-}
+  const tableName: string = new list.modelType().tableName!;
 
-// The relations rules matched by before they had conditions.
-const OLD_MATCH_COLUMNS: ReadonlySet<string> = new Set<string>([
-  "monitors",
-  "monitorLabels",
-  "incidentLabels",
-  "alertLabels",
-  "episodeLabels",
-  "incidentSeverities",
-  "alertSeverities",
-  "monitorType",
-]);
+  return Boolean(getRuleCriteriaFieldsForModel(tableName)?.includes(column));
+}
 
 // A value as it is compared: a record by its id, however it is held.
 function toComparable(value: unknown): unknown {
@@ -679,10 +669,11 @@ function getSavedSettings(list: RuleList): Dictionary<unknown> {
   );
 }
 
+// Of what a rule matches, its copy is saved with the conditions alone.
 function getHeldSettings(list: RuleList): Dictionary<unknown> {
   return Object.fromEntries(
     getComparedSettings(list).map((column: string): [string, unknown] => {
-      return [column, getHeld(column)];
+      return [column, isOldMatchColumn(column, list) ? null : getHeld(column)];
     }),
   );
 }
@@ -705,7 +696,7 @@ describe("Duplicate, saved as its form opens", () => {
   test.each(RULE_LISTS)(
     "makes the same $title, under a name of its own",
     async (list: RuleList) => {
-      setOriginal(list, SavedBy.Dashboard);
+      setOriginal(list, SavedBy.OlderDashboard);
 
       const dialog: HTMLElement = await openCopy(list);
       expect(

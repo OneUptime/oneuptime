@@ -209,7 +209,7 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     type: TableColumnType.ShortText,
     title: "IP Address",
     description:
-      "Only devices whose IP address is in this range: a CIDR such as 10.48.145.0/24, or octet ranges such as 10.0-255.0-255.150-159, where * is any number (10.*.*.51). Leave empty to match any address.",
+      "Only devices whose IP address is in this range: a CIDR such as 10.48.145.0/24, or octet ranges such as 10.0-255.0-255.150-159, where * is any number (10.*.*.51). Leave empty to match any address. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
     example: "10.*.*.51",
   })
   public ipMatchTarget?: string = undefined;
@@ -224,7 +224,7 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Discovered Name",
     description:
-      "Regex or * wildcard pattern (case-insensitive) matched against the name discovery found for the device. Leave empty to match any name.",
+      "Regex or * wildcard pattern (case-insensitive) matched against the name discovery found for the device. Leave empty to match any name. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
     example: "dmb-*",
   })
   public discoveredNamePattern?: string = undefined;
@@ -239,7 +239,7 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "MAC Address",
     description:
-      "Regex or * wildcard pattern (case-insensitive) matched against the device's MAC address, in any spelling: 00:05:0b*, 00-05-0B* and 00050b* match the same devices. Leave empty to match any MAC address.",
+      "Regex or * wildcard pattern (case-insensitive) matched against the device's MAC address, in any spelling: 00:05:0b*, 00-05-0B* and 00050b* match the same devices. Leave empty to match any MAC address. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
     example: "00:05:0b*",
   })
   public macAddressPattern?: string = undefined;
@@ -254,7 +254,7 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     type: TableColumnType.LongText,
     title: "Vendor",
     description:
-      "Regex or * wildcard pattern (case-insensitive) matched against who made the device. Leave empty to match any vendor.",
+      "Regex or * wildcard pattern (case-insensitive) matched against who made the device. Leave empty to match any vendor. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
     example: "Samsung*",
   })
   public vendorPattern?: string = undefined;
@@ -270,7 +270,7 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     modelType: NetworkSite,
     title: "Site",
     description:
-      "Only devices in one of these sites, or in a site below one of them. Leave empty to match devices in any site, or in none.",
+      "Only devices in one of these sites, or in a site below one of them. Leave empty to match devices in any site, or in none. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public sites?: Array<NetworkSite> = undefined;
 

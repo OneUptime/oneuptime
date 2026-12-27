@@ -260,7 +260,9 @@ impl Logged {
 mod tests {
     use super::*;
     use crate::rule_matching::RuleQuestions;
-    use crate::rule_patterns::{ask_regex, is_supported_pattern, matches, test_regex, NoAnswer};
+    use crate::rule_patterns::{
+        ask_pattern, is_supported_pattern, matches, test_pattern, NoAnswer,
+    };
     use ou_db_pg::PgRow;
     use serde_json::{json, Value};
 
@@ -284,7 +286,7 @@ mod tests {
         // Another pattern takes nothing from it.
         let (pattern, text) = slow();
         assert_eq!(
-            evaluation.ask(|| answered(|| test_regex(pattern, &text) == Some(true))),
+            evaluation.ask(|| answered(|| test_pattern(pattern, &text) == Some(true))),
             None
         );
         assert_eq!(left_out(&evaluation), 1);
@@ -304,15 +306,17 @@ mod tests {
         assert!(evaluation.matches(|| true));
         assert_eq!(evaluation.ask(|| answered(|| false)), Some(false));
         evaluation.matches(|| {
-            assert_eq!(ask_regex("api", "api"), Err(NoAnswer::NotAsked));
+            assert_eq!(ask_pattern("api", "api"), Err(NoAnswer::NotAsked));
             // It is not known to be wrong, so that its rule is left out and not read as wrong.
             assert!(is_supported_pattern("[unclosed"));
             true
         });
         assert_eq!(left_out(&evaluation), 3);
         // The next one has its own time, and so has a question outside any.
-        assert!(RuleEvaluation::of(RULES, None).matches(|| test_regex("api", "api") == Some(true)));
-        assert_eq!(ask_regex("api", "api"), Ok(true));
+        assert!(
+            RuleEvaluation::of(RULES, None).matches(|| test_pattern("api", "api") == Some(true))
+        );
+        assert_eq!(ask_pattern("api", "api"), Ok(true));
         assert!(!is_supported_pattern("[unclosed"));
     }
 
@@ -323,11 +327,11 @@ mod tests {
         let (pattern, text) = slow();
         assert!(evaluation.matches(|| {
             while has_time(None) {
-                let _ = test_regex(pattern, &text);
+                let _ = test_pattern(pattern, &text);
             }
             true
         }));
-        assert!(!evaluation.matches(|| test_regex("api", "api") == Some(true)));
+        assert!(!evaluation.matches(|| test_pattern("api", "api") == Some(true)));
         assert_eq!(left_out(&evaluation), 1);
     }
 
