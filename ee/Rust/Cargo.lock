@@ -4535,6 +4535,7 @@ dependencies = [
  "ou-db-pg",
  "ou-domain-platform",
  "ou-http-kit",
+ "ou-i18n",
  "ou-notifications",
  "ou-runtime",
  "ou-schema-ir",

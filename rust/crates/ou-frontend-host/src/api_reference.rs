@@ -338,8 +338,7 @@ fn node_header(headers: &HeaderMap, name: header::HeaderName) -> String {
         .join(", ")
 }
 
-/// Index.ts's pickLanguage for an address that names no language: the first language of
-/// Accept-Language whose primary subtag the reference has, whatever its weight; else English.
+/// The language of an address that names none: the one `Accept-Language` wants most, else English.
 fn pick_language(headers: &HeaderMap) -> &'static str {
     pick_docs_language(None, Some(&node_header(headers, header::ACCEPT_LANGUAGE)))
 }
