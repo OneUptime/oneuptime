@@ -184,7 +184,7 @@ OneUptime AI trækker sig aldrig stille tilbage. Den overdrager sagen til person
 - et trin, den udførte, ikke holder, et trin, den startede, ikke blev færdigt, eller en person afviste eller fortrød et trin, den udførte;
 - den ikke kan afgøre, hvad den skal gøre nu, eller alt, hvad der er tilbage på sagen, skal gøres af en person.
 
-Personerne på sagen hører om det med det samme, eller, når ingen er på sagen, de personer, der får besked om sager med dens prioritet: **OneUptime AI overdrog en sikkerhedssag til personer** under **Brugerindstillinger → Notifikationsindstillinger**. En notifikationsregel for arbejdsområdet for sikkerhedssager slår det op i sin Slack- eller Microsoft Teams-kanal under **Overdraget til personer af OneUptime AI**. **Overtag** overdrager sagen uden at give nogen besked, da den person, der trykkede på den, har sagen.
+Personerne på sagen hører om det med det samme, eller, når ingen er på sagen, eller ingen på den kan se den, de personer, der får besked om sager med dens prioritet: **OneUptime AI overdrog en sikkerhedssag til personer** under **Brugerindstillinger → Notifikationsindstillinger**. En notifikationsregel for arbejdsområdet for sikkerhedssager slår det op i sin Slack- eller Microsoft Teams-kanal under **Overdraget til personer af OneUptime AI**. **Overtag** overdrager sagen uden at give nogen besked, da den person, der trykkede på den, har sagen.
 
 Kan OneUptime AI ikke gå i gang med en sag efter vurderingen, fordi databasen ikke svarer i lang tid, siger sagens **Tidslinje** også det: se selv på sagen, eller start den med **Reagér med AI**.
 

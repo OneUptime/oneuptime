@@ -184,7 +184,7 @@ O OneUptime AI nunca se retira em silêncio. Ele entrega o caso às pessoas, diz
 - uma etapa que ele realizou não se sustenta, uma etapa que ele iniciou não terminou, ou uma pessoa recusou ou desfez uma etapa que ele realizou;
 - ele não consegue determinar o que fazer em seguida, ou tudo o que resta no caso cabe a uma pessoa.
 
-As pessoas no caso ficam sabendo na hora, ou, quando ninguém está no caso, as pessoas avisadas sobre os casos na prioridade dele: **O OneUptime AI entregou um caso de segurança às pessoas**, em **Configurações do usuário → Configurações de notificação**. Uma regra de notificação do espaço de trabalho para casos de segurança publica o aviso no canal do Slack ou do Microsoft Teams dela, em **Entregue às pessoas pelo OneUptime AI**. **Assumir** passa o caso adiante sem avisar ninguém, já que a pessoa que clicou fica com ele.
+As pessoas no caso ficam sabendo na hora, ou, quando ninguém está no caso ou nenhuma dessas pessoas pode vê-lo, as pessoas avisadas sobre os casos na prioridade dele: **O OneUptime AI entregou um caso de segurança às pessoas**, em **Configurações do usuário → Configurações de notificação**. Uma regra de notificação do espaço de trabalho para casos de segurança publica o aviso no canal do Slack ou do Microsoft Teams dela, em **Entregue às pessoas pelo OneUptime AI**. **Assumir** passa o caso adiante sem avisar ninguém, já que a pessoa que clicou fica com ele.
 
 Se o OneUptime AI não conseguir assumir um caso depois da classificação, porque o banco de dados fica muito tempo sem responder, a **Linha do tempo** do caso também diz isso: veja você mesmo o caso, ou inicie-o com **Responder com IA**.
 

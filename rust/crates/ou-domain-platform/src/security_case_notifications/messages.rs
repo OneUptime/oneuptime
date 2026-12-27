@@ -366,11 +366,47 @@ pub(super) fn assigned_message(
     }
 }
 
+/// Why somebody hears what the people on a case are to know.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum WhyTold {
+    /// They are on the case.
+    OnCase,
+    /// Nobody is, and they are told about cases at its priority.
+    NobodyOnCase,
+    /// Nobody it is assigned to can see it, and they are told about cases at its priority.
+    NobodyOnCaseSeesIt,
+}
+
+const NOBODY_ON_CASE_SEES_IT: &str = "Nobody this case is assigned to can see it";
+
+/// Why a case goes to somebody who is not on it: `nobody` else hears of it, and they are told
+/// about cases from `minimum` on.
+fn told_by_priority(nobody: &str, minimum: Option<&NotificationChoice>) -> String {
+    match minimum {
+        Some(minimum) => format!(
+            "{nobody}, and you are told about cases at your chosen priority: {}. {SETTINGS_SENTENCE}",
+            minimum.describe()
+        ),
+        None => {
+            format!("{nobody}, and you are told about cases at its priority. {SETTINGS_SENTENCE}")
+        }
+    }
+}
+
+/// Why somebody hears that a case was handed over, or that a step of it does not hold.
+fn reason_on_case(why: WhyTold) -> String {
+    match why {
+        WhyTold::OnCase => format!("You are on this case. {SETTINGS_SENTENCE}"),
+        WhyTold::NobodyOnCase => told_by_priority("Nobody is on this case", None),
+        WhyTold::NobodyOnCaseSeesIt => told_by_priority(NOBODY_ON_CASE_SEES_IT, None),
+    }
+}
+
 /// Why a person hears about a target: on the case, or watching its priority
 /// (`SecurityCaseTargetAudience`).
 #[derive(Debug, Clone)]
 pub(super) struct TargetAudience {
-    pub(super) is_on_case: bool,
+    pub(super) why: WhyTold,
     pub(super) team_name: Option<String>,
     pub(super) minimum: Option<NotificationChoice>,
 }
@@ -430,23 +466,14 @@ pub(super) fn target_alert_message(
             "This {priority} security case is not contained yet, and its contain target is due in {time_left}."
         ),
     };
-    let reason = if audience.is_on_case {
-        match &audience.team_name {
-            Some(team) => {
-                format!("You are on {team}, the team this case is assigned to. {SETTINGS_SENTENCE}")
-            }
-            None => format!("This case is assigned to you. {SETTINGS_SENTENCE}"),
+    let minimum = audience.minimum.as_ref();
+    let reason = match (audience.why, &audience.team_name) {
+        (WhyTold::OnCase, Some(team)) => {
+            format!("You are on {team}, the team this case is assigned to. {SETTINGS_SENTENCE}")
         }
-    } else {
-        match &audience.minimum {
-            Some(minimum) => format!(
-                "Nobody is on this case yet, and you are told about cases at your chosen priority: {}. {SETTINGS_SENTENCE}",
-                minimum.describe()
-            ),
-            None => format!(
-                "Nobody is on this case yet, and you are told about cases at its priority. {SETTINGS_SENTENCE}"
-            ),
-        }
+        (WhyTold::OnCase, None) => format!("This case is assigned to you. {SETTINGS_SENTENCE}"),
+        (WhyTold::NobodyOnCase, _) => told_by_priority("Nobody is on this case yet", minimum),
+        (WhyTold::NobodyOnCaseSeesIt, _) => told_by_priority(NOBODY_ON_CASE_SEES_IT, minimum),
     };
     let zones: Vec<&str> = recipient.timezone.as_deref().into_iter().collect();
     let due_time = ou_workers::node_dates::dates_in_timezones(
@@ -558,7 +585,7 @@ pub(super) fn step_regressed_message(
     facts: &Facts,
     line: &str,
     step_title: &str,
-    is_on_case: bool,
+    why: WhyTold,
 ) -> Message {
     let (number, priority) = (&facts.number, &facts.priority);
     let mut vars = case_email_vars(facts);
@@ -572,16 +599,7 @@ pub(super) fn step_regressed_message(
             "A step of this {priority} security case's Response Plan that OneUptime saw done is not holding any more."
         )),
     );
-    vars.insert(
-        "reasonSentence".into(),
-        json!(if is_on_case {
-            format!("You are on this case. {SETTINGS_SENTENCE}")
-        } else {
-            format!(
-                "Nobody is on this case, and you are told about cases at its priority. {SETTINGS_SENTENCE}"
-            )
-        }),
-    );
+    vars.insert("reasonSentence".into(), json!(reason_on_case(why)));
     vars.insert("evidenceLine".into(), json!(line));
     vars.insert("stepTitle".into(), json!(step_title));
     Message {
@@ -728,12 +746,11 @@ pub(super) fn approval_requested_message(
     }
 }
 
-/// What the people on a case - or, with nobody on it, those told about cases at its priority -
-/// are told when OneUptime AI hands it to them (`buildAiHandedOffMessage`).
+/// What people are told when OneUptime AI hands a case to them (`buildAiHandedOffMessage`).
 pub(super) fn ai_handed_off_message(
     facts: &Facts,
     reason: &str,
-    is_on_case: bool,
+    why: WhyTold,
     ai_name: &str,
 ) -> Message {
     let (number, priority) = (&facts.number, &facts.priority);
@@ -748,16 +765,7 @@ pub(super) fn ai_handed_off_message(
             "{ai_name} was working this {priority} security case, and now a person has to."
         )),
     );
-    vars.insert(
-        "reasonSentence".into(),
-        json!(if is_on_case {
-            format!("You are on this case. {SETTINGS_SENTENCE}")
-        } else {
-            format!(
-                "Nobody is on this case, and you are told about cases at its priority. {SETTINGS_SENTENCE}"
-            )
-        }),
-    );
+    vars.insert("reasonSentence".into(), json!(reason_on_case(why)));
     vars.insert("handOffReason".into(), json!(reason));
     Message {
         event_type: EVENT_SECURITY_CASE_AI_HANDED_OFF,

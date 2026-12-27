@@ -184,7 +184,7 @@ OneUptime AI nunca se retira en silencio. Deriva el caso a personas, y dice por 
 - un paso que dio no se sostiene, un paso que inició no terminó, o una persona rechazó o deshizo un paso que dio;
 - no puede determinar qué hacer a continuación, o todo lo que queda en el caso le toca hacerlo a una persona.
 
-Las personas del caso se enteran enseguida o, cuando nadie está en él, las personas a las que se avisa de los casos de su prioridad: **OneUptime AI derivó un caso de seguridad a personas**, en **Ajustes de usuario → Ajustes de notificaciones**. Una regla de notificación del espacio de trabajo para casos de seguridad lo publica en su canal de Slack o Microsoft Teams en **Casos derivados a personas por OneUptime AI**. **Tomar el control** pasa el caso sin avisar a nadie, ya que la persona que lo pulsó se queda con él.
+Las personas del caso se enteran enseguida o, cuando nadie está en él o ninguna de esas personas puede verlo, las personas a las que se avisa de los casos de su prioridad: **OneUptime AI derivó un caso de seguridad a personas**, en **Ajustes de usuario → Ajustes de notificaciones**. Una regla de notificación del espacio de trabajo para casos de seguridad lo publica en su canal de Slack o Microsoft Teams en **Casos derivados a personas por OneUptime AI**. **Tomar el control** pasa el caso sin avisar a nadie, ya que la persona que lo pulsó se queda con él.
 
 Si OneUptime AI no puede hacerse cargo de un caso después de su clasificación, porque la base de datos no responde durante mucho tiempo, la **Cronología** del caso también lo dice: revisa tú el caso, o inícialo con **Responder con IA**.
 

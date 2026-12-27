@@ -15,7 +15,7 @@ use sqlx::{raw_sql, AssertSqlSafe};
 
 /// What the connections of a server that is stopped are called.
 const STOPPED_SERVER: &str = "a server that is stopped";
-const STEP: &str = "contain:block-ip:35.205.11.131";
+pub(super) const STEP: &str = "contain:block-ip:35.205.11.131";
 
 /// What somebody hears of.
 #[derive(Debug, Clone, Copy)]
@@ -215,7 +215,7 @@ impl World {
     }
 
     /// The case's block no longer holds, as its check found.
-    async fn step_stops_holding(&self, case: Uuid) -> TestResult {
+    pub(super) async fn step_stops_holding(&self, case: Uuid) -> TestResult {
         sqlx::query(
             r#"INSERT INTO "SecurityCaseStepCheck" ("_id", "createdAt", "updatedAt", "version",
                    "projectId", "securityCaseId", "stepKey", "state", "evidence", "checkedAt", "stateSince")
@@ -280,7 +280,7 @@ impl World {
     }
 
     /// Has the worker try the notice that waits once: whether all of it was done.
-    async fn try_once(&self) -> TestResult<bool> {
+    pub(super) async fn try_once(&self) -> TestResult<bool> {
         let ended = self.worker.run_next(SECURITY_CASE_NOTIFICATION_JOB).await?;
         notices_on_their_way::finish().await;
         Ok(ended.ok_or("no notice waits")?.is_ok())
@@ -385,29 +385,29 @@ impl World {
         Ok(())
     }
 
-    /// Has the database not say which teams `person` is in, until [`Self::says_all_again`].
-    async fn says_nothing_of(&self, person: Uuid) -> TestResult {
-        rename(&self.pool, "TeamMember", "TeamMemberKept").await?;
+    /// Has the database fail when it is asked for the rows of `table` whose `column` is `id`,
+    /// until [`Self::says_all_again`].
+    pub(super) async fn says_nothing_of(&self, table: &str, column: &str, id: Uuid) -> TestResult {
+        rename(&self.pool, table, "Kept").await?;
         let hides = format!(
-            r#"CREATE FUNCTION "is_said_of"(person uuid) RETURNS boolean LANGUAGE plpgsql AS $$
+            r#"CREATE FUNCTION "is_said_of"(asked uuid) RETURNS boolean LANGUAGE plpgsql AS $$
                BEGIN
-                 IF person = '{person}' THEN
+                 IF asked = '{id}' THEN
                    RAISE EXCEPTION 'the connection was lost';
                  END IF;
                  RETURN TRUE;
                END $$;
-               CREATE VIEW "TeamMember" AS
-                 SELECT * FROM "TeamMemberKept" WHERE "is_said_of"("userId");"#
+               CREATE VIEW "{table}" AS
+                 SELECT * FROM "Kept" WHERE "is_said_of"("{column}");"#
         );
         raw_sql(AssertSqlSafe(hides)).execute(&self.pool).await?;
         Ok(())
     }
 
-    async fn says_all_again(&self) -> TestResult {
-        raw_sql(r#"DROP VIEW "TeamMember"; DROP FUNCTION "is_said_of"(uuid);"#)
-            .execute(&self.pool)
-            .await?;
-        rename(&self.pool, "TeamMemberKept", "TeamMember").await
+    pub(super) async fn says_all_again(&self, table: &str) -> TestResult {
+        let shows = format!(r#"DROP VIEW "{table}"; DROP FUNCTION "is_said_of"(uuid);"#);
+        raw_sql(AssertSqlSafe(shows)).execute(&self.pool).await?;
+        rename(&self.pool, "Kept", table).await
     }
 }
 
@@ -488,9 +488,9 @@ async fn a_person_the_database_says_nothing_of_is_asked_about_again() -> TestRes
         .update_one_by_id(cases, case, assigned, None, &InteractionProps::root())
         .await?;
 
-    w.says_nothing_of(w.ana).await?;
+    w.says_nothing_of("TeamMember", "userId", w.ana).await?;
     let is_done = w.try_once().await?;
-    w.says_all_again().await?;
+    w.says_all_again("TeamMember").await?;
     assert!(!is_done);
     assert_eq!(recipients(&w.mailbox.take()), to(&["ben", "eve", "fay"]));
 

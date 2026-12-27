@@ -124,7 +124,7 @@ fn a_target_alert_says_which_target_when_it_is_due_and_why_they_are_told() {
         language: None,
     };
     let audience = TargetAudience {
-        is_on_case: false,
+        why: WhyTold::NobodyOnCase,
         team_name: None,
         minimum: Some(high_and_above()),
     };
@@ -163,7 +163,7 @@ fn a_target_alert_says_which_target_when_it_is_due_and_why_they_are_told() {
         ..target
     };
     let on_team = TargetAudience {
-        is_on_case: true,
+        why: WhyTold::OnCase,
         team_name: Some("SOC".to_string()),
         minimum: None,
     };
@@ -176,6 +176,31 @@ fn a_target_alert_says_which_target_when_it_is_due_and_why_they_are_told() {
         message.call,
         "This is a message from OneUptime. Security case CASE-7, priority High, missed its contain target: Brute force on *ssh*. Open OneUptime to work it. To change these calls go to User Settings in the OneUptime Dashboard. Good bye."
     );
+}
+
+#[test]
+fn a_notice_says_that_nobody_is_on_a_case_only_when_that_is_so() {
+    for (why, reason) in [
+        (WhyTold::OnCase, "You are on this case."),
+        (WhyTold::NobodyOnCase, "Nobody is on this case, and you"),
+        (
+            WhyTold::NobodyOnCaseSeesIt,
+            "Nobody this case is assigned to can see it, and you",
+        ),
+    ] {
+        let facts = facts();
+        for message in [
+            ai_handed_off_message(&facts, "A person has to look at it.", why, "OneUptime AI"),
+            step_regressed_message(&facts, "It got through again.", "Block it", why),
+        ] {
+            let said = message.email_vars["reasonSentence"].as_str();
+            assert!(
+                said.is_some_and(|said| said.starts_with(reason)),
+                "{why:?}, {}: {said:?}",
+                message.event_type
+            );
+        }
+    }
 }
 
 #[test]

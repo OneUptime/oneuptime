@@ -184,7 +184,7 @@ OneUptime AI drar sig aldrig tillbaka i tysthet. Den lämnar över ärendet till
 - ett steg som den utförde inte håller, ett steg som den startade inte slutfördes, eller en person avböjde eller ångrade ett steg som den utförde;
 - den inte kan avgöra vad den ska göra härnäst, eller allt som återstår i ärendet måste göras av en person.
 
-Personerna på ärendet får veta det direkt, eller, när ingen är på ärendet, de personer som aviseras om ärenden med dess prioritet: **OneUptime AI lämnade över ett säkerhetsärende till personer**, under **Användarinställningar → Aviseringsinställningar**. En aviseringsregel för arbetsytan för säkerhetsärenden postar det i sin Slack- eller Microsoft Teams-kanal under **Överlämnat till personer av OneUptime AI**. **Ta över** lämnar över ärendet utan att meddela någon, eftersom personen som tryckte på den har ärendet.
+Personerna på ärendet får veta det direkt, eller, när ingen är på ärendet, eller ingen på det kan se det, de personer som aviseras om ärenden med dess prioritet: **OneUptime AI lämnade över ett säkerhetsärende till personer**, under **Användarinställningar → Aviseringsinställningar**. En aviseringsregel för arbetsytan för säkerhetsärenden postar det i sin Slack- eller Microsoft Teams-kanal under **Överlämnat till personer av OneUptime AI**. **Ta över** lämnar över ärendet utan att meddela någon, eftersom personen som tryckte på den har ärendet.
 
 Om OneUptime AI inte kan ta sig an ett ärende efter bedömningen, för att databasen inte svarar på länge, står även det på ärendets **Tidslinje**: titta på ärendet själv, eller starta det med **Agera med AI**.
 
