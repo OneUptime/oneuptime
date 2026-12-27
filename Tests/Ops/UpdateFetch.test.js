@@ -333,7 +333,7 @@ const installAgain = (installed) => {
   return after(installed, () => {
     return spawnSync(
       "bash",
-      ["-c", `${script.join("\n")}\nfetch_oneuptime\n`],
+      ["--norc", "-c", `${script.join("\n")}\nfetch_oneuptime\n`],
       {
         cwd: installed.directory,
         env: Object.assign(gitEnvironment(), {
@@ -628,9 +628,14 @@ describe("a clone of one commit moved another way", () => {
       appTag: "18.7.6",
     });
 
-    // As npm run update says to follow the latest release again.
+    // As npm run update says to follow the latest release again: switch
+    // back to the release branch and unpin APP_TAG (#13098 / APP_TAG guard).
     git(installed.folder, ["checkout", "--quiet", "release"]);
     installed.running = "18.7.6";
+    fs.writeFileSync(
+      path.join(installed.folder, "config.env"),
+      "APP_TAG=release\n",
+    );
 
     expect(npmRun(installed)).toMatchObject({
       status: 0,

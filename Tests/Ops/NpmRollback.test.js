@@ -818,8 +818,11 @@ describe("npm run update going back to an older release (#12887)", () => {
           env: { ONEUPTIME_SKIP_BACKUP: "true" },
         });
 
-        expect(newer.code).toBe(0);
+        // APP_TAG=18.4.0 differs from the 18.3.0 branch, so update stops for
+        // the tag/branch mismatch rather than treating it as a rollback.
+        expect(newer.code).toBe(1);
         expect(newer.out.text()).not.toContain("goes back");
+        expect(newer.out.text()).toContain("APP_TAG in config.env is 18.4.0");
         expect(appTagIn(directory)).toBe("18.4.0");
       },
     );

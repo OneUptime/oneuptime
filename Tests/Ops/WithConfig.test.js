@@ -456,11 +456,14 @@ describe("every root script that reads config.env reads it through the loader", 
       "pull",
       "run-probes",
     ]) {
+      const expectedStep =
+        name === "start"
+          ? `${LOADER_STEP}sh ./Scripts/Install/StartBeside.sh docker compose `
+          : `${LOADER_STEP}docker compose `;
+
       expect({
         name,
-        throughLoader: ROOT_PACKAGE.scripts[name].includes(
-          `${LOADER_STEP}docker compose `,
-        ),
+        throughLoader: ROOT_PACKAGE.scripts[name].includes(expectedStep),
       }).toEqual({ name, throughLoader: true });
     }
     // npm run update's and npm run rollback's pull, which Update.js runs (PullImages.js, #13109).

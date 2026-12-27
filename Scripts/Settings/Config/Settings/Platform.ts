@@ -139,6 +139,29 @@ const PlatformSettings: SettingGroupDefinition = {
       owner: SettingOwner.Platform,
     },
     {
+      name: "AZURE_CLIENT_ID",
+      type: SettingType.String,
+      isSecret: false,
+      owner: SettingOwner.Platform,
+    },
+    {
+      name: "AZURE_CLIENT_SECRET",
+      type: SettingType.Secret,
+      owner: SettingOwner.Platform,
+    },
+    {
+      name: "AZURE_FEDERATED_TOKEN_FILE",
+      type: SettingType.String,
+      isSecret: false,
+      owner: SettingOwner.Platform,
+    },
+    {
+      name: "AZURE_TENANT_ID",
+      type: SettingType.String,
+      isSecret: false,
+      owner: SettingOwner.Platform,
+    },
+    {
       name: "BACKUP_POSTGRES_BIN_DIR",
       type: SettingType.String,
       owner: SettingOwner.Platform,
@@ -178,6 +201,11 @@ const PlatformSettings: SettingGroupDefinition = {
     {
       name: "HOSTNAME",
       type: SettingType.String,
+      owner: SettingOwner.Platform,
+    },
+    {
+      name: "IDENTITY_HEADER",
+      type: SettingType.Secret,
       owner: SettingOwner.Platform,
     },
     {
