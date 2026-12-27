@@ -138,7 +138,7 @@ pub(super) async fn packet_capture_list(
         ProbeSchedulingLane::Work,
         &probe.id,
         &Value::Null,
-        "RetryAllWorkWhenBusy",
+        probe_capability::RETRY_ALL_WORK_WHEN_BUSY,
         stops_only,
     )
     .await?;
@@ -796,7 +796,7 @@ async fn hand_out_collections(
         ProbeSchedulingLane::Work,
         &probe.id,
         &data,
-        "RetryAllWorkWhenBusy",
+        probe_capability::RETRY_ALL_WORK_WHEN_BUSY,
         empty.clone(),
     )
     .await?;
@@ -977,7 +977,7 @@ pub(super) async fn openstack_checks_work(
         ProbeSchedulingLane::Work,
         &probe.id,
         &data,
-        "RetryAllWorkWhenBusy",
+        probe_capability::RETRY_ALL_WORK_WHEN_BUSY,
         empty.clone(),
     )
     .await?;
@@ -1062,7 +1062,7 @@ pub(super) async fn data_security_work(
         ProbeSchedulingLane::Work,
         &probe.id,
         &data,
-        "RetryAllWorkWhenBusy",
+        probe_capability::RETRY_ALL_WORK_WHEN_BUSY,
         empty.clone(),
     )
     .await?;
@@ -1072,7 +1072,7 @@ pub(super) async fn data_security_work(
     let poll_started_at = Utc::now();
     // Matches Node's `DataSecurity.ts`: a probe that does not declare `dataSecurityScan`
     // is handed nothing and claims nothing; search clusters require `dataSecuritySearchScan`.
-    if !probe_has_capability(&data, "dataSecurityScan") {
+    if !is_capability_declared(&data, probe_capability::DATA_SECURITY_SCAN) {
         record_pending_work_hint(
             &state,
             &probe.id,
@@ -1084,7 +1084,8 @@ pub(super) async fn data_security_work(
         .await;
         return Ok((StatusCode::OK, Json(empty)).into_response());
     }
-    let reads_search_clusters = probe_has_capability(&data, "dataSecuritySearchScan");
+    let reads_search_clusters =
+        is_capability_declared(&data, probe_capability::DATA_SECURITY_SEARCH_SCAN);
     let stores = work
         .claim_data_security_work(&probe.id, poll_started_at, reads_search_clusters)
         .await

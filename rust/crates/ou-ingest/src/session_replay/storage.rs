@@ -48,6 +48,7 @@ pub enum FrameOutcome {
     Dropped(&'static str),
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl FrameOutcome {
     fn stored(self) -> Result<StoredChunkRecord, String> {
         match self {
@@ -251,6 +252,7 @@ impl SessionReplayChunkStorage {
     }
 
     /// Overrides the per-project per-minute chunk cap (defaults to `20_000`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_max_chunks_per_minute(mut self, max_chunks: i64) -> Self {
         self.max_chunks_per_minute = max_chunks.max(1);
         self
@@ -259,6 +261,7 @@ impl SessionReplayChunkStorage {
     /// Stores a parsed frame using default fallback policy (7-day retention,
     /// `MaskSensitiveInputsOnly`). Prefer [`Self::store_frame_with_policy`] on
     /// the authenticated HTTP ingest path.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn store_frame(
         &self,
         project_id: &str,
@@ -290,6 +293,7 @@ impl SessionReplayChunkStorage {
     /// with valid `retentionDate` and `primaryEntityId`. The header's
     /// `countryCode` is `country_code` where the application captures the
     /// visitor's country (`captureGeo`), else empty.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn store_frame_with_policy(
         &self,
         project_id: &str,
@@ -865,6 +869,7 @@ impl SessionReplayChunkStorage {
 
     /// Reads chunk payload bytes transparently from `ou-blob`, falling back to
     /// legacy inline ClickHouse base64 payloads if `blob_key` is absent or missing.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn read_chunk_payload(
         &self,
         record: &StoredChunkRecord,

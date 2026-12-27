@@ -571,7 +571,7 @@ pub(super) async fn monitor_list(
         ProbeSchedulingLane::MonitorList,
         &probe.id,
         &data,
-        "RetryWhenBusy",
+        probe_capability::RETRY_WHEN_BUSY,
         entity_list(Vec::new()),
     )
     .await?;
@@ -666,7 +666,7 @@ pub(super) async fn monitor_test_list(
         ProbeSchedulingLane::MonitorTest,
         &probe.id,
         &data,
-        "RetryWhenBusy",
+        probe_capability::RETRY_WHEN_BUSY,
         entity_list(Vec::new()),
     )
     .await?;
@@ -726,7 +726,7 @@ pub(super) async fn network_device_list(
         ProbeSchedulingLane::NetworkDevices,
         &probe.id,
         &data,
-        "RetryWhenBusy",
+        probe_capability::RETRY_WHEN_BUSY,
         json!({ "devices": [] }),
     )
     .await?;
@@ -885,7 +885,7 @@ pub(super) async fn network_device_diagnostic_list(
         ProbeSchedulingLane::Work,
         &probe.id,
         &data,
-        "RetryAllWorkWhenBusy",
+        probe_capability::RETRY_ALL_WORK_WHEN_BUSY,
         json!({ "diagnostics": [] }),
     )
     .await?;
@@ -979,7 +979,7 @@ pub(super) async fn discovery_scan_list(
         ProbeSchedulingLane::Work,
         &probe.id,
         &data,
-        "RetryAllWorkWhenBusy",
+        probe_capability::RETRY_ALL_WORK_WHEN_BUSY,
         empty_answer.clone(),
     )
     .await?;

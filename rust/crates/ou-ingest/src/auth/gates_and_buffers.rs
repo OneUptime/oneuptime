@@ -12,9 +12,15 @@ use crate::telemetry_writer::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_cache::{CacheBackend, LocalCacheBackend, ServerCache};
-use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
-use ou_jobs::{list_job, EnqueueJob, JobError, ListItems, PgJobQueue};
+#[cfg(any(test, feature = "testkit"))]
+use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, ServerCache};
+use ou_db_ch::IngestBuffer;
+#[cfg(any(test, feature = "testkit"))]
+use ou_db_ch::{ClickHouseError, WalRecord};
+#[cfg(any(test, feature = "testkit"))]
+use ou_jobs::list_job;
+use ou_jobs::{EnqueueJob, JobError, ListItems, PgJobQueue};
 use ou_monitor::snmp_trap_queue::SNMP_TRAP_LISTS_QUEUE;
 use ou_telemetry::auth::{BudgetSignal, IngestionBudgetGate, QueueShedder};
 use ou_telemetry::ingest_refusals::{
@@ -25,9 +31,12 @@ use ou_telemetry::otlp_http::OtlpIngestService;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(any(test, feature = "testkit"))]
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+#[cfg(any(test, feature = "testkit"))]
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::Semaphore;
@@ -158,6 +167,7 @@ impl SheddingController {
     }
 
     /// Builder variant of [`Self::set_queue_shedder`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_queue_shedder(self, shedder: Arc<dyn QueueShedder>) -> Self {
         self.set_queue_shedder(Some(shedder));
         self
@@ -174,6 +184,7 @@ impl SheddingController {
     }
 
     /// Enables or clears load shedding for `signal` with a `Retry-After` duration.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_shed(&self, signal: IngestSignal, retry_after_secs: Option<u64>) {
         let mut guard = self.shed_signals.write();
         match retry_after_secs {
@@ -426,6 +437,7 @@ fn not_queued(error: JobError) -> JobEnqueueError {
 }
 
 /// Thread-safe in-memory `JobEnqueuer` for unit/integration tests and single-node fallback.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct MemoryJobEnqueuer {
     jobs: Mutex<Vec<EnqueueJob>>,
@@ -435,6 +447,7 @@ pub struct MemoryJobEnqueuer {
     fail_enqueue: AtomicBool,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl MemoryJobEnqueuer {
     /// Creates an empty in-memory job queue.
     pub fn new() -> Self {
@@ -472,6 +485,7 @@ impl MemoryJobEnqueuer {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl JobEnqueuer for MemoryJobEnqueuer {
     async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, JobEnqueueError> {
@@ -556,6 +570,7 @@ impl JobEnqueuer for MemoryJobEnqueuer {
 // ============================================================================
 
 /// Thread-safe in-memory implementation of `ou_db_ch::IngestBuffer`.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct MemoryIngestBuffer {
     records: Mutex<Vec<WalRecord>>,
@@ -563,6 +578,7 @@ pub struct MemoryIngestBuffer {
     backpressure_status: Mutex<Option<u16>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl MemoryIngestBuffer {
     /// Creates an empty `MemoryIngestBuffer`.
     pub fn new() -> Self {
@@ -597,6 +613,7 @@ impl MemoryIngestBuffer {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl IngestBuffer for MemoryIngestBuffer {
     async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
@@ -712,6 +729,7 @@ pub struct SideEffectRecord {
 
 impl TelemetryState {
     /// Constructs a `TelemetryState` backed by in-memory stores for tests or local dev.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory() -> (
         Self,
         Arc<InMemoryTelemetryKeyStore>,

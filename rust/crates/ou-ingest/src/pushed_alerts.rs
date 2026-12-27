@@ -17,8 +17,6 @@ use ou_security::normalized_event::NormalizedEvent;
 use serde_json::Value;
 use uuid::Uuid;
 
-/// The query parameter a request names its connection with (`PUSHED_CONNECTION_QUERY_PARAM`).
-pub const PUSHED_CONNECTION_QUERY_PARAM: &str = "connection";
 /// The header a request names its connection with (`PUSHED_CONNECTION_HEADER`).
 pub const PUSHED_CONNECTION_HEADER: &str = "x-oneuptime-security-connection";
 

@@ -871,6 +871,7 @@ impl MqttBroker {
     }
 
     /// Overrides the timeout for completing an initial MQTT `CONNECT` handshake.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout.max(Duration::from_millis(1));
         self
@@ -885,6 +886,7 @@ impl MqttBroker {
     }
 
     /// Overrides how long a session over WebSocket with `keep_alive == 0` may be quiet.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_idle_timeout(mut self, timeout: Duration) -> Self {
         self.idle_timeout = timeout.max(Duration::from_millis(1));
         self
@@ -963,6 +965,7 @@ impl MqttBroker {
     }
 
     /// How many clients have signed in and are connected.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn active_connections(&self) -> usize {
         self.over_tcp.count_signed_in() + self.over_websocket.count_signed_in()
     }

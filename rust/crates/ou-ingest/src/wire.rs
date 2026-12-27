@@ -13,7 +13,9 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+#[cfg(any(test, feature = "testkit"))]
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
+#[cfg(any(test, feature = "testkit"))]
 use base64::Engine as _;
 use brotli::Decompressor as BrotliDecompressor;
 use flate2::read::ZlibDecoder;
@@ -39,7 +41,6 @@ use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 use thiserror::Error;
-use uuid::Uuid;
 
 /// Header name carrying the caller's or ingress's request identifier
 /// (`ou_wire::HEADER_REQUEST_ID`).
@@ -419,6 +420,7 @@ fn snappy_apply_copy(
 
 /// Encodes raw bytes into a valid Snappy block (literal chunks) — useful for
 /// wire-format round trips and protocol tests.
+#[cfg(any(test, feature = "testkit"))]
 pub fn snappy_compress_block(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len() + 16);
     // Write 32-bit varint uncompressed length
@@ -746,20 +748,9 @@ impl<'a> ProtoReader<'a> {
         self.read_packed(Self::read_sint64)
     }
 
-    /// Reads a packed repeated `sint32` field (`wire_type == 2`).
-    pub fn read_packed_sint32(&mut self) -> Result<Vec<i32>, WireCodecError> {
-        self.read_packed(Self::read_sint32)
-    }
-
     /// Reads a packed repeated `double` (`f64`) field (`wire_type == 2`).
     pub fn read_packed_f64(&mut self) -> Result<Vec<f64>, WireCodecError> {
         self.read_packed(Self::read_f64)
-    }
-
-    /// Reads a 32-bit IEEE-754 little-endian float (`wire_type == 5`).
-    pub fn read_f32(&mut self) -> Result<f32, WireCodecError> {
-        let slice = self.read_exact_slice(4)?;
-        Ok(f32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
     }
 
     /// Reads a 64-bit IEEE-754 little-endian double (`wire_type == 1`).
@@ -776,12 +767,6 @@ impl<'a> ProtoReader<'a> {
         Ok(u64::from_le_bytes([
             slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
         ]))
-    }
-
-    /// Reads a 32-bit unsigned fixed integer (`wire_type == 5`).
-    pub fn read_fixed32(&mut self) -> Result<u32, WireCodecError> {
-        let slice = self.read_exact_slice(4)?;
-        Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
     }
 
     /// Reads a length-delimited byte slice (`wire_type == 2`).
@@ -906,6 +891,7 @@ impl ProtoWriter {
     }
 
     /// Appends a double field (`wire_type = 1`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn write_f64_field(&mut self, field_number: u32, value: f64) {
         self.write_tag(field_number, 1);
         self.buf.extend_from_slice(&value.to_le_bytes());
@@ -1281,6 +1267,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 // the helpers below have no separate path for a key it refuses.
 
 /// Lowercase hex-encoded HMAC-SHA1 of `payload` keyed by `secret`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn hmac_sha1_hex(secret: &[u8], payload: &[u8]) -> String {
     Hmac::<Sha1>::new_from_slice(secret)
         .map(|mac| hex::encode(mac.chain_update(payload).finalize().into_bytes()))
@@ -1340,6 +1327,7 @@ fn token_after_scheme(headers: &HeaderMap, scheme: &str) -> Option<String> {
 }
 
 /// Extracts `(username, password)` from `Authorization: Basic <base64>`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn extract_basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
     let encoded = token_after_scheme(headers, "basic ")?;
     let decoded = BASE64_STD.decode(encoded).ok()?;
@@ -1349,13 +1337,9 @@ pub fn extract_basic_credentials(headers: &HeaderMap) -> Option<(String, String)
 }
 
 /// Extracts a token from `Authorization: Splunk <token>`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn extract_splunk_token(headers: &HeaderMap) -> Option<String> {
     token_after_scheme(headers, "splunk ")
-}
-
-/// Validates whether `s` is a well-formed RFC 4122 UUID.
-pub fn is_valid_uuid(s: &str) -> bool {
-    Uuid::parse_str(s.trim()).is_ok()
 }
 
 /// Writes `rows` as ClickHouse `JSONEachRow` NDJSON into an `ou_db_ch::IngestBuffer`.
@@ -1403,24 +1387,6 @@ pub fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
     let req_id = current_request_id();
     let body = build_json_error_body("message", status, message.into(), req_id.as_deref());
     (status, Json(body)).into_response()
-}
-
-/// Builds a JSON `{ "message": ... }` unexplained 500 response carrying `request_id`'s
-/// support reference when valid (falling back to the request-scoped `X-Request-Id`).
-pub fn unexplained_error_response(request_id: Option<&str>) -> Response {
-    let scoped = if request_id.is_some() {
-        None
-    } else {
-        current_request_id()
-    };
-    let effective = request_id.or(scoped.as_deref());
-    let body = build_json_error_body(
-        "message",
-        StatusCode::INTERNAL_SERVER_ERROR,
-        UNEXPLAINED_SERVER_ERROR_MESSAGE.to_string(),
-        effective,
-    );
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
 /// Builds a JSON `{ "message": ... }` error response with a `Retry-After` header.
@@ -1763,15 +1729,15 @@ mod tests {
         assert_eq!(r.read_tag().ok(), Some((1, 2)));
         assert_eq!(r.read_packed_sint64().ok(), Some(vec![-1, 2]));
         assert_eq!(r.read_tag().ok(), Some((2, 2)));
-        assert_eq!(r.read_packed_sint32().ok(), Some(vec![-2, 3]));
+        assert!(r.skip_field(2).is_ok());
         assert_eq!(r.read_tag().ok(), Some((3, 2)));
         assert_eq!(r.read_packed_f64().ok(), Some(vec![1.25, -2.5]));
         assert_eq!(r.read_tag().ok(), Some((4, 5)));
-        assert_eq!(r.read_f32().ok(), Some(3.5));
+        assert!(r.skip_field(5).is_ok());
         assert_eq!(r.read_tag().ok(), Some((5, 1)));
         assert_eq!(r.read_fixed64().ok(), Some(0x1122_3344_5566_7788));
         assert_eq!(r.read_tag().ok(), Some((6, 5)));
-        assert_eq!(r.read_fixed32().ok(), Some(0xdead_beef));
+        assert!(r.skip_field(5).is_ok());
         for expected in [(7, 0), (8, 1), (9, 2), (10, 5)] {
             let (f, wt) = r.read_tag().unwrap_or((0, 99));
             assert_eq!((f, wt), expected);
@@ -1779,11 +1745,6 @@ mod tests {
         }
         assert!(r.skip_field(3).is_err());
 
-        // Error helpers: unexplained_error_response, unexplained_refusal_response, map_wire_codec_error
-        let r1 = unexplained_error_response(Some("req-123"));
-        assert_eq!(r1.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let r2 = unexplained_error_response(None);
-        assert_eq!(r2.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let r3 = unexplained_refusal_response(Some("req-456"));
         assert_eq!(r3.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let r4 = unexplained_refusal_response(None);

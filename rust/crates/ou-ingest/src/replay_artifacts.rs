@@ -19,6 +19,7 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Where the image puts the BrowserRecorder's public files.
+#[cfg(any(test, feature = "testkit"))]
 pub const DEFAULT_RECORDER_PUBLIC_DIR: &str = "/usr/src/app/FeatureSet/BrowserRecorder/public";
 /// The only recorder version a build publishes (`LATEST_RECORDER_VERSION`).
 pub const LATEST_RECORDER_VERSION: &str = "latest";

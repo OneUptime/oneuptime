@@ -39,6 +39,7 @@ impl ReplicaReports {
     }
 
     /// The reports of the probe's copies that still count, the last heard first.
+    #[cfg(test)]
     pub(super) async fn all(&self, probe_id: &str, now: DateTime<Utc>) -> Vec<Value> {
         let key = key_of(self.key_prefix, probe_id);
         let mut reports: Vec<Value> = in_time(self.cache.hash_entries(&key))

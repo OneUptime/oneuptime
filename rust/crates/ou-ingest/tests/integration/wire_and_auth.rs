@@ -15,10 +15,10 @@ use ou_ingest::auth::{
 use ou_ingest::wire::{
     ct_eq_bytes, decode_body_http, decode_http_body, extract_basic_credentials,
     extract_bearer_token, extract_multipart_boundary, extract_splunk_token, gunzip_bounded,
-    hmac_sha1_hex, hmac_sha256_hex, inflate_bounded, is_gzip_magic, is_valid_uuid,
-    json_error_with_retry_after, map_wire_codec_error, parse_multipart_form, sha256_hex,
-    snappy_compress_block, snappy_decompress, verify_hmac_sha1_hex, verify_hmac_sha256_hex,
-    write_ch_rows, write_rows_http, ProtoReader, ProtoWriter, WireCodecError,
+    hmac_sha1_hex, hmac_sha256_hex, inflate_bounded, is_gzip_magic, json_error_with_retry_after,
+    map_wire_codec_error, parse_multipart_form, sha256_hex, snappy_compress_block,
+    snappy_decompress, verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows,
+    write_rows_http, ProtoReader, ProtoWriter, WireCodecError,
 };
 use ou_jobs::EnqueueJob;
 use ou_telemetry::auth::{
@@ -137,7 +137,7 @@ fn protobuf_reader_writer_and_depth_guard() -> TestResult {
     assert_eq!(r.read_tag()?, (4, 0));
     assert_eq!(r.read_sint64()?, -7);
     assert_eq!(r.read_tag()?, (5, 5));
-    assert_eq!(r.read_fixed32()?, 0x1234_5678);
+    r.skip_field(5)?;
 
     while r.has_remaining() {
         let (_, wt) = r.read_tag()?;
@@ -352,8 +352,6 @@ fn compression_multipart_crypto_and_header_helpers() -> TestResult {
         extract_basic_credentials(&auth_h),
         Some(("user".to_string(), "pass".to_string()))
     );
-    assert!(is_valid_uuid("11111111-1111-4111-8111-111111111111"));
-    assert!(!is_valid_uuid("not-a-uuid"));
     Ok(())
 }
 

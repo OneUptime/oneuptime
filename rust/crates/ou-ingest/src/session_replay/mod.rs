@@ -24,24 +24,29 @@ pub(super) use crate::auth::{
     TelemetryKeyPolicy, TelemetryKeyStore,
 };
 pub(super) use crate::product_analytics::product_analytics_events;
+#[cfg(any(test, feature = "testkit"))]
+pub(super) use crate::replay_artifacts::DEFAULT_RECORDER_PUBLIC_DIR;
 pub(super) use crate::replay_artifacts::{
     not_found_no_store, requested_recorder_hash, send_artifact, RecorderArtifacts,
-    DEFAULT_RECORDER_PUBLIC_DIR, IMMUTABLE_RECORDER_CACHE_CONTROL, LOADER_CACHE_CONTROL,
-    RECORDER_CACHE_CONTROL,
+    IMMUTABLE_RECORDER_CACHE_CONTROL, LOADER_CACHE_CONTROL, RECORDER_CACHE_CONTROL,
 };
-pub(super) use crate::replay_liveness::{
-    ApplicationLiveness, InMemoryApplicationLiveness, ReplayMark,
-};
+#[cfg(any(test, feature = "testkit"))]
+pub(super) use crate::replay_liveness::InMemoryApplicationLiveness;
+pub(super) use crate::replay_liveness::{ApplicationLiveness, ReplayMark};
+#[cfg(any(test, feature = "testkit"))]
+pub(super) use crate::replay_policy::InMemorySessionReplayPolicySource;
 pub(super) use crate::replay_policy::{
     frustration_signals_config, is_origin_allowed, is_sampled, normalize_frustration_settings,
-    FrustrationSignalsConfig, InMemorySessionReplayPolicySource, SessionReplayGate,
-    SessionReplayGatePolicy, SessionReplayPageRules, SessionReplayPolicyRefusal,
+    FrustrationSignalsConfig, SessionReplayGate, SessionReplayGatePolicy, SessionReplayPageRules,
+    SessionReplayPolicyRefusal,
 };
 use crate::replay_string_map::{string_map, TAG_LIMITS, TRAIT_LIMITS};
+#[cfg(any(test, feature = "testkit"))]
+pub(super) use crate::replay_valkey::InMemoryReplayValkey;
 pub(super) use crate::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, is_session_erased,
     is_usable_user_ref, monthly_application_byte_key, read_byte_counter, record_health_drop,
-    record_health_refusal, ChargeError, InMemoryReplayValkey, ReplayCounter, ReplayValkey,
+    record_health_refusal, ChargeError, ReplayCounter, ReplayValkey,
     UNRESOLVED_APPLICATION_COUNTER_SCOPE,
 };
 pub(super) use crate::rum_metrics::{
@@ -68,7 +73,9 @@ pub(super) use chrono::{
 };
 pub(super) use hmac::{Hmac, Mac};
 pub(super) use http_body_util::BodyExt;
-pub(super) use ou_blob::{BlobError, BlobStore};
+#[cfg(any(test, feature = "testkit"))]
+pub(super) use ou_blob::BlobError;
+pub(super) use ou_blob::BlobStore;
 pub(super) use ou_config::{js_json, ConfigWarning, EnvSource};
 pub(super) use ou_db_ch::IngestBuffer;
 use ou_model_hooks::rum_application::replay_settings::parse_masking_mode;
@@ -88,6 +95,7 @@ pub(super) use ou_telemetry::pipelines::{
     replay_scrub_rules, CompiledScrubRule, LogScrubRuleService, ScrubRuleStore,
     ScrubRulesUnreadableError,
 };
+#[cfg(any(test, feature = "testkit"))]
 pub(super) use ou_telemetry::ttl_cache::SystemClock;
 pub(super) use ou_telemetry::unpacked::Unpacked;
 pub(super) use ou_tz::later;
@@ -152,6 +160,7 @@ pub(super) const MAX_REMEMBERED_IN_PROCESS: u64 = 4_000;
 /// (`SESSION_START_KEY_PREFIX`).
 pub const SESSION_START_KEY_PREFIX: &str = "replay:session-start:";
 /// Default retention days when `store_frame` is invoked without a policy.
+#[cfg(any(test, feature = "testkit"))]
 pub(super) const FALLBACK_RETENTION_DAYS: i64 = 7;
 
 /// Vary header attached to `GET /session-replay/v1/config`.
@@ -1200,6 +1209,7 @@ impl SessionReplayState {
     /// The routes over in-memory policies, liveness and Valkey, with Node's
     /// default settings, and the recorder where the image puts it; the
     /// policies and liveness are returned to be filled and read.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory(
         key_store: Arc<dyn TelemetryKeyStore>,
         chunk_storage: SessionReplayChunkStorage,

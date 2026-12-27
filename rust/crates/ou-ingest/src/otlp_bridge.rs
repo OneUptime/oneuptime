@@ -58,30 +58,6 @@ pub fn kv_str(key: impl Into<String>, value: impl Into<String>) -> KeyValue {
     }
 }
 
-/// Converts a `KeyValue` integer attribute cleanly.
-pub fn kv_int(key: impl Into<String>, value: i64) -> KeyValue {
-    KeyValue {
-        key: key.into(),
-        value: AnyValue::Int(value),
-    }
-}
-
-/// Converts a `KeyValue` floating-point attribute cleanly.
-pub fn kv_double(key: impl Into<String>, value: f64) -> KeyValue {
-    KeyValue {
-        key: key.into(),
-        value: AnyValue::Double(value),
-    }
-}
-
-/// Converts a `KeyValue` boolean attribute cleanly.
-pub fn kv_bool(key: impl Into<String>, value: bool) -> KeyValue {
-    KeyValue {
-        key: key.into(),
-        value: AnyValue::Bool(value),
-    }
-}
-
 /// Converts a `DateTime<Utc>` into unsigned Unix nanoseconds (clamped at 0).
 pub fn datetime_to_unix_nano(dt: DateTime<Utc>) -> u64 {
     dt.timestamp_nanos_opt()
@@ -876,10 +852,6 @@ mod tests {
 
     #[tokio::test]
     async fn otlp_bridge_helpers_budget_gates_error_mapping_and_materializers_work() {
-        assert_eq!(kv_int("i", 5).key, "i");
-        assert_eq!(kv_double("d", 1.5).key, "d");
-        assert_eq!(kv_bool("b", true).key, "b");
-
         let now = Utc::now();
         assert_eq!(format_ch_retention_date(now, 0).len(), 19);
         assert_eq!(format_ch_retention_date(now, 99_999).len(), 19);

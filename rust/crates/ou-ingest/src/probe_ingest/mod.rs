@@ -3,7 +3,9 @@
 //! `ProbeSchedulingLimiter`, All 19 `ProbeIngest/*` Route Groups, and
 //! `POST /incoming-email/sendgrid/{secret}`.
 
-use crate::auth::{ingestion_disabled_ok_response, JobEnqueuer, MemoryJobEnqueuer, REDACTED};
+#[cfg(any(test, feature = "testkit"))]
+use crate::auth::MemoryJobEnqueuer;
+use crate::auth::{ingestion_disabled_ok_response, JobEnqueuer, REDACTED};
 use crate::probe_heartbeat::ProbeHeartbeatStores;
 use crate::probe_scheduling::{
     hold_until_answered, while_answering, PROBE_SCHEDULING_BUSY_MESSAGE,
@@ -60,6 +62,7 @@ use ou_monitor::probe_flow_syslog::{
     insert_syslog_rows_clickhouse, ProbeSyslogLog,
 };
 use ou_monitor::probe_refusal_alarm::SchedulingOutcome;
+use ou_monitor::probe_step_gate::{is_capability_declared, probe_capability};
 use ou_monitor::probe_store::{
     claim_limit, monitors_due_header, read_synthetic_limit, reported_version_of,
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
@@ -736,6 +739,7 @@ impl ProbeIngestState {
 
     /// Whether a heartbeat of this probe was written (or is being written)
     /// within the last 30 seconds, so the next one is not.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn is_last_alive_throttled(&self, probe_id: &str) -> bool {
         self.last_alive_stamps
             .lock()
@@ -744,6 +748,7 @@ impl ProbeIngestState {
     }
 
     /// Creates an in-memory `ProbeIngestState` for tests.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory() -> (
         Self,
         Arc<MemoryJobEnqueuer>,
@@ -756,6 +761,7 @@ impl ProbeIngestState {
     }
 
     /// Inserts or replaces a probe record.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn register_probe(&self, mut probe: ProbeRecord) {
         probe.id = probe.id.trim().to_ascii_lowercase();
         self.probes.write().insert(probe.id.clone(), probe);
@@ -1424,16 +1430,6 @@ async fn enqueue_batch_or_503(state: &ProbeIngestState, jobs: &[EnqueueJob]) -> 
     }
 }
 
-fn probe_has_capability(body: &Value, cap: &str) -> bool {
-    body.get("probeCapabilities")
-        .and_then(Value::as_array)
-        .is_some_and(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .any(|c| c.eq_ignore_ascii_case(cap))
-        })
-}
-
 /// Reads the probe requests running in each lane of `limiter`, and those waiting for a slot,
 /// as OneUptime's own metrics (`probe.scheduling.running` and `.waiting`).
 fn observe_scheduling_lanes(limiter: &Arc<ProbeSchedulingLimiter>) {
@@ -1527,7 +1523,7 @@ async fn scheduling_slot(
                 Some(probe_id),
             );
             state.scheduling_limiter.note_busy(lane);
-            if probe_has_capability(body, required_capability) {
+            if is_capability_declared(body, required_capability) {
                 return Err(json_error_with_retry_after(
                     StatusCode::TOO_MANY_REQUESTS,
                     PROBE_SCHEDULING_BUSY_MESSAGE,

@@ -12,7 +12,7 @@ use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use fred::interfaces::{KeysInterface, LuaInterface};
 use http_body_util::BodyExt;
-use ou_cache::{ServerCache, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, ServerCache, ValkeyCacheBackend};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::probe_heartbeat::{
@@ -584,9 +584,9 @@ async fn handoff_14055_wires_monitor_secrets_step_gate_auth_cache_and_scheduling
         },
     );
     let cache = Arc::new(ou_cache::LocalCacheBackend::new(1024));
-    let store =
-        PgProbeStore::new(pool.clone(), Arc::new(service), test_secret(), None).with_cache(cache);
-    let auth_cache = store.auth_cache().cloned();
+    let store = PgProbeStore::new(pool.clone(), Arc::new(service), test_secret(), None)
+        .with_cache(Arc::clone(&cache));
+    assert!(store.auth_cache().is_some());
     let scheduling_metrics = ProbeSchedulingMetrics::new("test-replica-14055");
 
     let (base_state, jobs, _) = ProbeIngestState::in_memory();
@@ -756,9 +756,13 @@ async fn handoff_14055_wires_monitor_secrets_step_gate_auth_cache_and_scheduling
     assert!(snap.lanes.contains_key("monitor-list"));
 
     // Verify ProbeAuthCache invalidation immediately revokes cached credentials.
-    if let Some(ref ac) = auth_cache {
-        ac.revoke(&probe_id.to_string()).await;
-    }
+    cache
+        .set(
+            &ou_model_hooks::resource_defaults::probe_auth_cache_key(&probe_id.to_string()),
+            ou_model_hooks::resource_defaults::PROBE_AUTH_KEY_REVOKED_SENTINEL.to_string(),
+            ou_model_hooks::resource_defaults::PROBE_AUTH_KEY_HASH_CACHE_TTL,
+        )
+        .await?;
     sqlx::query(r#"UPDATE "Probe" SET "deletedAt" = now() WHERE "_id" = $1"#)
         .bind(probe_id)
         .execute(&pool)

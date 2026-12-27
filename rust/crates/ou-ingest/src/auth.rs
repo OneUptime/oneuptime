@@ -132,6 +132,7 @@ impl TelemetryKeyPolicy {
     }
 
     /// Constructs a default enabled Browser key policy.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn browser(
         id: impl Into<String>,
         project_id: impl Into<String>,
@@ -172,6 +173,7 @@ pub struct IoTDeviceCredential {
     pub enabled: bool,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl IoTDeviceCredential {
     /// Constructs an enabled device credential by hashing `raw_secret`.
     pub fn new(
@@ -209,6 +211,7 @@ pub struct CloudStreamConnection {
     pub enabled: bool,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl CloudStreamConnection {
     /// Creates an enabled AWS Firehose connection record for `raw_access_key`.
     pub fn aws(
@@ -443,12 +446,14 @@ pub trait GcpOidcVerifier: Send + Sync + std::fmt::Debug {
 
 /// Default OIDC verifier that parses an unsigned/test JWT payload when no
 /// external JWKS verifier is configured, rejecting malformed tokens.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct BasicJwtOidcVerifier {
     /// Optional required bearer prefix or shared HMAC secret for strict verification.
     pub accepted_tokens: RwLock<HashMap<String, OidcClaims>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl BasicJwtOidcVerifier {
     /// Creates a new `BasicJwtOidcVerifier`.
     pub fn new() -> Self {
@@ -461,6 +466,7 @@ impl BasicJwtOidcVerifier {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl GcpOidcVerifier for BasicJwtOidcVerifier {
     async fn verify(&self, token: &str) -> Result<OidcClaims, String> {
@@ -688,7 +694,6 @@ pub struct InMemoryTelemetryKeyStore {
     cluster_key: StoreClusterKey,
     blocked_projects: RwLock<HashSet<String>>,
     unpaid_projects: RwLock<HashSet<String>>,
-    disallowed_telemetry_projects: RwLock<HashSet<String>>,
     cloud_stream_services: RwLock<HashMap<String, String>>,
     cloud_stream_refusals: Mutex<Vec<(String, CloudStreamRefusalReason)>>,
     cloud_stream_deliveries: Mutex<Vec<(String, Vec<CloudStreamSighting>)>>,
@@ -722,6 +727,7 @@ impl InMemoryTelemetryKeyStore {
     }
 
     /// Inserts or replaces an IoT device credential.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn upsert_iot_device(&self, cred: IoTDeviceCredential) {
         self.iot_devices
             .write()
@@ -729,11 +735,13 @@ impl InMemoryTelemetryKeyStore {
     }
 
     /// Removes the telemetry ingestion key with this id, as deleting it does.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn remove_key(&self, id: &str) {
         self.keys.write().retain(|k| k.id != id);
     }
 
     /// Removes an IoT device credential, as deleting it does.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn remove_iot_device(&self, credential_id: &str) {
         self.iot_devices
             .write()
@@ -741,6 +749,7 @@ impl InMemoryTelemetryKeyStore {
     }
 
     /// Inserts or replaces a cloud stream connection.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn upsert_cloud_stream(&self, conn: CloudStreamConnection) {
         let mut guard = self.cloud_streams.write();
         guard.retain(|c| c.connection_id != conn.connection_id);
@@ -748,35 +757,25 @@ impl InMemoryTelemetryKeyStore {
     }
 
     /// Sets the installation's cluster key, which the routers made of the store afterwards take.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_cluster_key(&self, key: &str) {
         *self.cluster_key.0.write() = ClusterKeyAuthorization::in_memory(Some(key), "unused");
     }
 
-    /// Marks `project_id`'s plan as excluding telemetry (reseller plan without telemetry).
-    pub fn disallow_telemetry_plan(&self, project_id: &str) {
-        self.disallowed_telemetry_projects
-            .write()
-            .insert(project_id.to_ascii_lowercase());
-    }
-
-    /// Sets the telemetry service name for cloud stream `connection_id`.
-    pub fn set_cloud_stream_service(&self, connection_id: &str, service_name: impl Into<String>) {
-        self.cloud_stream_services
-            .write()
-            .insert(connection_id.to_ascii_lowercase(), service_name.into());
-    }
-
     /// Returns all cloud stream refusals recorded in order.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn cloud_stream_refusals(&self) -> Vec<(String, CloudStreamRefusalReason)> {
         self.cloud_stream_refusals.lock().clone()
     }
 
     /// Returns all cloud stream deliveries recorded in order.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn cloud_stream_deliveries(&self) -> Vec<(String, Vec<CloudStreamSighting>)> {
         self.cloud_stream_deliveries.lock().clone()
     }
 
     /// Blocks a project, as a master admin does.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn block_project(&self, project_id: &str) {
         self.blocked_projects
             .write()
@@ -784,6 +783,7 @@ impl InMemoryTelemetryKeyStore {
     }
 
     /// Has pay-as-you-go billing refuse a project.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn refuse_payment(&self, project_id: &str) {
         self.unpaid_projects
             .write()
@@ -791,16 +791,19 @@ impl InMemoryTelemetryKeyStore {
     }
 
     /// The ids of the keys requests were taken with, in order.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn used_keys(&self) -> Vec<String> {
         self.used_keys.lock().clone()
     }
 
     /// The credentials devices connected with, in order.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn connected_devices(&self) -> Vec<String> {
         self.connected_devices.lock().clone()
     }
 
     /// Counts the keys' requests with `limiter` from now on.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_rate_limiter(&self, limiter: Arc<dyn RpmRateLimiter>) {
         *self.rate_limiter.0.write() = limiter;
     }
@@ -916,16 +919,6 @@ impl TelemetryKeyStore for InMemoryTelemetryKeyStore {
             }
         }
         Ok(CloudStreamLookup::NotFound)
-    }
-
-    async fn is_project_telemetry_allowed(
-        &self,
-        project_id: &str,
-    ) -> Result<bool, IngestionKeyError> {
-        Ok(!self
-            .disallowed_telemetry_projects
-            .read()
-            .contains(&project_id.to_ascii_lowercase()))
     }
 
     async fn ensure_cloud_stream_service(
@@ -1235,6 +1228,7 @@ pub async fn stamp_key_use(
 /// (`TelemetryIngestShedding`'s queue-full refusal, answered by
 /// `sendTelemetryIngestionBudgetRefusal` on a surface that is not OTLP):
 /// 429 with a Retry-After, and `{ error, message, resetsAt, retryAfterSeconds }`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn shed_refusal(signal: IngestSignal, retry_after_seconds: u64) -> Response {
     let retry_after_seconds = retry_after_seconds.max(1);
     shed_refusal_with_message(
@@ -1276,6 +1270,7 @@ pub fn shed_message(signal: IngestSignal, retry_after_seconds: u64) -> String {
 }
 
 /// Refuses a request carrying `signal` while it is being shed ([`shed_refusal`]).
+#[cfg(any(test, feature = "testkit"))]
 pub fn check_signal_shed_429(
     shedding: &SheddingController,
     signal: IngestSignal,

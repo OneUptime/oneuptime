@@ -7,7 +7,6 @@
 
 use super::*;
 use async_trait::async_trait;
-use ou_monitor::probe_step_gate::probe_capability::DATA_OBSERVABILITY_COLLECT;
 
 /// What hands a probe the databases it collects.
 #[async_trait]
@@ -46,7 +45,7 @@ pub(super) async fn data_observability_work(
         ProbeSchedulingLane::Work,
         &probe.id,
         &data,
-        "RetryAllWorkWhenBusy",
+        probe_capability::RETRY_ALL_WORK_WHEN_BUSY,
         empty.clone(),
     )
     .await?;
@@ -56,7 +55,7 @@ pub(super) async fn data_observability_work(
     };
     let poll_started_at = Utc::now();
     // A probe that cannot collect is handed nothing, and nothing is claimed for it.
-    let can_collect = probe_has_capability(&data, DATA_OBSERVABILITY_COLLECT);
+    let can_collect = is_capability_declared(&data, probe_capability::DATA_OBSERVABILITY_COLLECT);
     let work = if can_collect {
         stores
             .work(probe_id, poll_started_at)

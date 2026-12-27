@@ -585,6 +585,7 @@ impl PgTelemetryKeyStore {
     /// Starts a new generation of each of the credentials `credential_ids`,
     /// so every process reads them again: what Node's service does after a
     /// credential is changed or deleted.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn forget_iot_devices(&self, credential_ids: &[String]) {
         let keys: Vec<String> = credential_ids
             .iter()
@@ -594,6 +595,7 @@ impl PgTelemetryKeyStore {
     }
 
     /// Forgets cached `is_project_telemetry_allowed` verdicts for `project_id`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn forget_project_telemetry_allowed(&self, project_id: &str) {
         self.telemetry_allowed
             .lock()

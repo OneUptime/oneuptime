@@ -198,14 +198,6 @@ pub fn allowed_component_type(kind: ComponentKind, component_type: &str) -> Opti
         .and_then(|names| names.first().copied())
 }
 
-/// Every allowed component of a kind, by its 0.161.0 name.
-pub fn allowed_component_names(kind: ComponentKind) -> Vec<&'static str> {
-    kind.catalog()
-        .iter()
-        .filter_map(|names| names.first().copied())
-        .collect()
-}
-
 /// Settings of an allowed component (by its 0.161.0 type) that would let a config run a
 /// program or reach outside what the component is for (`FORBIDDEN_COMPONENT_SETTINGS`).
 pub fn forbidden_component_settings(component_type: &str) -> &'static [&'static str] {
@@ -236,6 +228,14 @@ pub fn is_forbidden_file_setting(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every allowed component of a kind, by its 0.161.0 name.
+    fn allowed_component_names(kind: ComponentKind) -> Vec<&'static str> {
+        kind.catalog()
+            .iter()
+            .filter_map(|names| names.first().copied())
+            .collect()
+    }
 
     #[test]
     fn both_spellings_of_an_allowed_component_stand_for_its_new_name() {

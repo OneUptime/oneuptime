@@ -660,6 +660,7 @@ impl DsymUploadWorker {
 /// Reads the upload and keeps each binary it names, as Node's
 /// `DsymIngestService.uploadDsyms` does, and gives the answer:
 /// `{ appName, dsyms: [{ _id, debugId, architecture, binaryName, symbolCount }] }`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn upload_dsyms(
     store: &DsymStore,
     key: &TelemetryKeyPolicy,
@@ -714,6 +715,7 @@ pub fn upload_dsyms(
 
 /// Async variant of [`upload_dsyms`] persisting uploaded symbol files to any
 /// [`DsymStoreBackend`] (such as [`PgDsymStore`]) using a default worker.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn upload_dsyms_async(
     store: &dyn DsymStoreBackend,
     key: &TelemetryKeyPolicy,
