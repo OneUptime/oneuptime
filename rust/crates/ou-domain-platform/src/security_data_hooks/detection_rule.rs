@@ -224,6 +224,15 @@ async fn check_real_time_update(
     Ok(())
 }
 
+/// Whether the events of each rule of `definition` can be asked for.
+fn check_compiles(definition: &DetectionRuleDefinition) -> Result<(), DbError> {
+    definition
+        .rules()
+        .into_iter()
+        .try_for_each(|rule| check_read_fits(&compile(rule)?))
+        .map_err(bad_data)
+}
+
 /// The rule's YAML, read whole for each project it is in (`validateSigmaRule`).
 async fn check_yaml(
     ctx: &HookContext<'_>,
@@ -259,13 +268,6 @@ async fn check_yaml(
                 .map_err(bad_data)?;
         }
     }
-    let check_compiles = |definition: &DetectionRuleDefinition| {
-        definition
-            .rules()
-            .into_iter()
-            .try_for_each(|rule| check_read_fits(&compile(rule)?))
-            .map_err(bad_data)
-    };
     if definition_references(&definition).is_empty() {
         check_compiles(&definition)?;
         return Ok(definition);
@@ -497,6 +499,42 @@ impl ModelHooks for DetectionRuleHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security_rule_library::{all_library_rules, build_detection_rule_from_library};
+
+    /// A rule that OneUptime offers can be added with one click, so it passes what a rule that
+    /// somebody writes has to, in a project without any other rule or watchlist.
+    #[test]
+    fn every_rule_of_the_library_is_saved_as_it_is() -> Result<(), DbError> {
+        let mut names = BTreeSet::new();
+        for entry in all_library_rules() {
+            let title = &entry.title;
+            let wrong = |error: DbError| bad_data(format!("{title}: {error}"));
+            let offered = build_detection_rule_from_library(Uuid::nil(), entry);
+            let mut saved = offered.clone();
+            check_numbers(&saved).map_err(wrong)?;
+            tidy(&mut saved).map_err(wrong)?;
+            assert_eq!(saved, offered);
+
+            let name = text_of(&saved, "name").unwrap_or_default();
+            assert_eq!(name_of(name), name);
+            assert!(names.insert(name.to_lowercase()), "{title} is there twice");
+
+            let yaml = text_of(&saved, "sigmaRuleYaml").unwrap_or_default();
+            let definition =
+                parse_definition(yaml, None).map_err(|error| wrong(bad_data(error)))?;
+            check_compiles(&definition).map_err(wrong)?;
+            assert!(definition_references(&definition).is_empty(), "{title}");
+            if let DetectionRuleDefinition::Correlation {
+                unresolved_references,
+                ..
+            } = &definition
+            {
+                assert!(unresolved_references.is_empty(), "{title}");
+            }
+        }
+        assert!(!names.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn response_steps_are_tidied_and_wrong_ones_refused() {
