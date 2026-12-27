@@ -490,7 +490,7 @@ pub(super) async fn write_case_feed_pg(
            )
            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, '#3b82f6', NOW(), $6, 'System')"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(project_id)
     .bind(case_id)
     .bind(markdown)

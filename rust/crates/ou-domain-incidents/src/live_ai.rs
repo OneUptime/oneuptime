@@ -1654,7 +1654,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
         )
         .await;
 
-        let feed_id = Uuid::new_v4();
+        let feed_id = Uuid::now_v7();
         // Best-effort IncidentFeed entry matching Node `PostmortemActionItemCodeTasks.ts:327-345`.
         let is_test = kind.eq_ignore_ascii_case("Test");
         let feed_markdown = action_item_code_task_markdown(&item_title, is_test, &repo_name);

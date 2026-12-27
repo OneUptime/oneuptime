@@ -1263,15 +1263,26 @@ async fn write_joined_entries_in_tx(
     let Some(entry) = entry else {
         return Ok(());
     };
+    let feed_ids: Vec<Uuid> = (0..added.ids.len()).map(|_| Uuid::now_v7()).collect();
     let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{feed}"
+        r#"WITH rows AS (
+               SELECT m."projectId", m."{rec_col}" AS "recordId", m."addedAt",
+                      ROW_NUMBER() OVER () AS rn
+               FROM "{members}" m
+               WHERE m."_id" = ANY($1::uuid[]) AND m."deletedAt" IS NULL
+           ),
+           ids AS (
+               SELECT id, ord
+               FROM UNNEST($5::uuid[]) WITH ORDINALITY AS t(id, ord)
+           )
+           INSERT INTO "{feed}"
            ("_id", "version", "projectId", "{record_column}", "{event_type_column}",
             "feedInfoInMarkdown", "displayColor", "postedAt",
             "createdByActorType", "createdAt", "updatedAt")
-           SELECT gen_random_uuid(), 1, m."projectId", m."{rec_col}", $2, $3, $4, m."addedAt",
+           SELECT ids.id, 1, rows."projectId", rows."recordId", $2, $3, $4, rows."addedAt",
                   'System', NOW(), NOW()
-           FROM "{members}" m
-           WHERE m."_id" = ANY($1::uuid[]) AND m."deletedAt" IS NULL
+           FROM rows
+           JOIN ids ON ids.ord = rows.rn
            RETURNING "_id""#,
         feed = entry.feed.table,
         record_column = entry.feed.record_column,
@@ -1283,6 +1294,7 @@ async fn write_joined_entries_in_tx(
     .bind(entry.event_type)
     .bind(&entry.markdown)
     .bind(entry.display_color)
+    .bind(&feed_ids)
     .fetch_all(&mut **tx)
     .await
     .map_err(pg_err("grouping"))?;

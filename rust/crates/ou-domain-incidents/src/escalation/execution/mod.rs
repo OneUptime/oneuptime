@@ -252,7 +252,7 @@ impl EscalationEngine {
             None => (req.is_test_page.then(|| "Incident".to_string()), None, None),
         };
         let log = ExecutionLogRecord {
-            id: Uuid::new_v4().to_string(),
+            id: Uuid::now_v7().to_string(),
             project_id: req.project_id.to_lowercase(),
             on_call_duty_policy_id: policy.id,
             record_kind: req.record_kind,

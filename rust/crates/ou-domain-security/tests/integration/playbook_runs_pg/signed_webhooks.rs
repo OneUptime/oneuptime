@@ -447,6 +447,11 @@ async fn a_secret_is_in_nothing_that_a_reader_gets() -> TestResult {
             assert!(!row.contains(&got[0].0), "{table}");
         }
     }
+    let webhook_log_ids: Vec<Uuid> = sqlx::query_scalar(r#"SELECT "_id" FROM "WebhookLog""#)
+        .fetch_all(&pool)
+        .await?;
+    assert!(!webhook_log_ids.is_empty());
+    assert!(webhook_log_ids.iter().all(|id| id.get_version_num() == 7));
 
     // It goes with its playbook.
     sqlx::query(r#"DELETE FROM "SecurityPlaybook" WHERE "_id" = $1"#)

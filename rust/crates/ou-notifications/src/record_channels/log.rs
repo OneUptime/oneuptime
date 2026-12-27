@@ -140,7 +140,7 @@ async fn insert(pool: &PgPool, row: Row<'_>) -> Result<(), sqlx::Error> {
         row.record
             .and_then(|(record_kind, id)| (record_kind == kind).then_some(id))
     };
-    let log_id = Uuid::new_v4();
+    let log_id = Uuid::now_v7();
     sqlx::query(
         r#"INSERT INTO "WorkspaceNotificationLog"
                ("_id", "projectId", "workspaceType", "channelId", "channelName", "threadId",

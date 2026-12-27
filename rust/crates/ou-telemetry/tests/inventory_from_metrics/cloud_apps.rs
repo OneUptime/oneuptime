@@ -4,6 +4,7 @@
 
 use crate::harness::{harness, says, text, Harness, TestResult};
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 const ENVIRONMENT: &str = r#"SELECT "_id", "name", "cloudPlatform", "cloudProvider", "cloudRegion",
       "cloudAccountId", "cloudResourceKind", "otelCollectorStatus"
@@ -23,7 +24,7 @@ const INSTANCES: &str = r#"SELECT i."instanceName", i."revision", a."name" AS "a
 
 /// The lines of the environment's feed an app's revisions write: all but the one that says
 /// telemetry added the environment.
-const FEED: &str = r#"SELECT "cloudResourceFeedEventType", "feedInfoInMarkdown", "displayColor"
+const FEED: &str = r#"SELECT "_id", "cloudResourceFeedEventType", "feedInfoInMarkdown", "displayColor"
     FROM "CloudResourceFeed"
     WHERE "projectId" = $1 AND "cloudResourceFeedEventType" <> 'CloudResourceCreated'
     ORDER BY "createdAt""#;
@@ -139,6 +140,7 @@ async fn an_app_its_revisions_and_its_instances_are_kept_from_its_telemetry() ->
     );
     let feed = h.rows(FEED).await?;
     assert_eq!(feed.len(), 1);
+    assert_eq!(Uuid::parse_str(text(&feed[0], "_id"))?.get_version_num(), 7);
     says(
         &feed[0],
         &json!({"cloudResourceFeedEventType": "AppDeployed", "displayColor": "#6366f1"}),

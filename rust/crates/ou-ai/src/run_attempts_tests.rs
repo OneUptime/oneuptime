@@ -80,6 +80,23 @@ async fn last_call_used_global_provider_covers_true_false_missing_and_error() ->
     assert!(!last_call_used_global_provider(&pool, run_byok).await);
     assert!(!last_call_used_global_provider(&pool, Uuid::new_v4()).await);
 
+    record_attempt_end(
+        &pool,
+        project_id,
+        run_global,
+        "AttemptEnded",
+        serde_json::json!({ "outcome": "WillRetry" }),
+    )
+    .await;
+    let event_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "AIRunEvent" WHERE "aiRunId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_global)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(event_ids.len(), 1);
+    assert_eq!(event_ids[0].get_version_num(), 7);
+
     sqlx::query(r#"DROP TABLE "LlmLog" CASCADE"#)
         .execute(&pool)
         .await?;

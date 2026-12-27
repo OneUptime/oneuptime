@@ -539,7 +539,7 @@ pub(crate) async fn admit_workflow_run(
     let log_id = request
         .workflow_log_id
         .clone()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
+        .unwrap_or_else(|| Uuid::now_v7().to_string());
     let trigger_values = kept_trigger_values(request);
     let started_by = request.started_by_user_id.as_deref();
     let test_run_line = test_run_line(store, request.is_test_run, started_by).await;

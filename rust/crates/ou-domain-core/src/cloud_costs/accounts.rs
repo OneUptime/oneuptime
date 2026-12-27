@@ -147,7 +147,7 @@ async fn write_created_feed(
             "createdByActorType")
            VALUES ($1, 1, $2, $3, $4, 'CloudAccountCreated', $5, $6, $6, $6, 'System')"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(finder.project_id)
     .bind(cloud_account_id)
     .bind(line.as_str())

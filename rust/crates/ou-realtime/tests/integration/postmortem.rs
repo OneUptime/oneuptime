@@ -1811,7 +1811,10 @@ async fn a_session_is_closed_with_all_that_is_kept_of_it_or_stays_open() -> Test
             let row = documents.row(&incident).await?.ok_or("its document")?;
             assert_eq!(row["editingStartedAt"], Value::Null, "{table}: closed");
             assert_eq!(documents.versions(&incident).await?.len(), 1, "{table}");
-            assert_eq!(documents.feed_items(&incident).await?.len(), 1, "{table}");
+            let feed_items = documents.feed_items(&incident).await?;
+            assert_eq!(feed_items.len(), 1, "{table}");
+            let feed_id = feed_items[0]["_id"].as_str().ok_or("feed _id")?;
+            assert_eq!(Uuid::parse_str(feed_id)?.get_version_num(), 7, "{table}");
             assert_eq!(documents.mentions(&incident).await?.len(), 1, "{table}");
         }
     }

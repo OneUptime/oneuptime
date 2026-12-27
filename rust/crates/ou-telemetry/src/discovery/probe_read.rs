@@ -215,11 +215,12 @@ async fn note(
     };
     let statement = format!(
         r#"INSERT INTO "{table}"
-             ("projectId", "{column}", "{event_column}", "displayColor", "feedInfoInMarkdown",
+             ("_id", "projectId", "{column}", "{event_column}", "displayColor", "feedInfoInMarkdown",
               "moreInformationInMarkdown", "postedAt", "version", "createdByActorType")
-           VALUES ($1, $2, $3, $4, $5, $6, now(), 1, 'System')"#
+           VALUES ($1, $2, $3, $4, $5, $6, $7, now(), 1, 'System')"#
     );
     sqlx::query(sqlx::AssertSqlSafe(statement))
+        .bind(Uuid::now_v7())
         .bind(parse_id(project_id)?)
         .bind(probe_read.id)
         .bind(event)

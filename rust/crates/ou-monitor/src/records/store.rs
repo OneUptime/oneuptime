@@ -1147,7 +1147,7 @@ impl MonitorRecords {
             } else {
                 ("Scheduled", ON_CALL_RUN_SCHEDULED_MESSAGE, true)
             };
-            let run_id = Uuid::new_v4();
+            let run_id = Uuid::now_v7();
             let scheduled = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
                 .bind(run_id)
                 .bind(project_id)

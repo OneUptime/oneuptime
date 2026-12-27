@@ -411,9 +411,10 @@ pub async fn record_attempt_end(
                "_id", "version", "projectId", "aiRunId", "sequence", "eventType", "resultSummary",
                "createdByActorType"
            )
-           SELECT gen_random_uuid(), 1, $1, $2, COALESCE(MAX("sequence"), -1) + 1, $3, $4, 'System'
-             FROM "AIRunEvent" WHERE "aiRunId" = $2 AND "deletedAt" IS NULL"#,
+           SELECT $1, 1, $2, $3, COALESCE(MAX("sequence"), -1) + 1, $4, $5, 'System'
+             FROM "AIRunEvent" WHERE "aiRunId" = $3 AND "deletedAt" IS NULL"#,
     )
+    .bind(Uuid::now_v7())
     .bind(project_id)
     .bind(run_id)
     .bind(event_type)

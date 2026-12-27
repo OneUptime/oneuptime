@@ -245,7 +245,7 @@ impl Triaged {
         if kept.rows_affected() == 0 {
             return Ok(Written::CaseGone);
         }
-        let entry_id = Uuid::new_v4();
+        let entry_id = Uuid::now_v7();
         sqlx::query(
             r#"INSERT INTO "SecurityCaseFeed" (
                    "_id", "version", "projectId", "securityCaseId", "feedInfoInMarkdown",

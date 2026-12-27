@@ -713,11 +713,12 @@ impl CloudAppChange {
         };
         sqlx::query(
             r#"INSERT INTO "CloudResourceFeed"
-                 ("projectId", "cloudResourceId", "feedInfoInMarkdown",
+                 ("_id", "projectId", "cloudResourceId", "feedInfoInMarkdown",
                   "cloudResourceFeedEventType", "displayColor", "postedAt", "version",
                   "createdByActorType")
-               VALUES ($1, $2, $3, $4, $5, $6, 1, 'System')"#,
+               VALUES ($1, $2, $3, $4, $5, $6, $7, 1, 'System')"#,
         )
+        .bind(Uuid::now_v7())
         .bind(parse_id(project_id)?)
         .bind(self.environment_id)
         .bind(self.feed_line(&app_link))
