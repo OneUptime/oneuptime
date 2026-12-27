@@ -69,6 +69,15 @@ pub const NETWORK_SITE_DELETE_PERMISSIONS: &[&str] = &[
 /// Exact Node refusal when a caller lacks permission to delete empty sites (`#14160`).
 pub const DELETE_EMPTY_SITES_REFUSED_MESSAGE: &str = "You may not delete sites in this project. Ask a Project Owner or Project Admin to delete the empty sites.";
 
+/// The number that is saved of `value`, which may be sent as its text.
+fn number(value: Option<&Value>) -> Option<f64> {
+    match value? {
+        Value::Number(number) => number.as_f64(),
+        Value::String(number) => number.trim().parse().ok(),
+        _ => None,
+    }
+}
+
 /// Builds a `ClickHouseClient` from environment variables when ClickHouse is configured.
 pub fn clickhouse_client_from_env(env: &EnvSource) -> Option<ClickHouseClient> {
     env.get_non_empty("CLICKHOUSE_HOST")?;

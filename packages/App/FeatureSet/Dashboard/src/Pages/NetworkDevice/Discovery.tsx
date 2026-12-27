@@ -48,6 +48,7 @@ import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
 import ScanTargetUtil from "Common/Utils/NetworkDiscovery/ScanTargetUtil";
 import ScanNameUtil from "Common/Utils/NetworkDiscovery/ScanNameUtil";
+import { clampRescanIntervalInMinutes } from "Common/Utils/NetworkDiscovery/RescanIntervalUtil";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import SnmpConfigListEditor from "../../Components/NetworkDevice/SnmpConfigListEditor";
 import DiscoveryScanMethodChoice from "../../Components/NetworkDevice/DiscoveryScanMethodChoice";
@@ -963,6 +964,9 @@ const NetworkDeviceDiscovery: FunctionComponent<
               const name: string | null = ScanNameUtil.getDisplayName(item);
               const methodBadge: DiscoveryScanMethodBadge =
                 getDiscoveryScanMethodBadge(item);
+              const rescanMinutes: number | null = clampRescanIntervalInMinutes(
+                item.rescanIntervalInMinutes,
+              );
 
               return (
                 <div className="min-w-56 max-w-xs space-y-1">
@@ -1014,10 +1018,10 @@ const NetworkDeviceDiscovery: FunctionComponent<
                      * once and never again.
                      */}
                     {item.isRecurring
-                      ? item.rescanIntervalInMinutes
+                      ? rescanMinutes
                         ? translator.translateTemplate(
                             "Repeats every {{minutes}} min",
-                            { minutes: item.rescanIntervalInMinutes },
+                            { minutes: rescanMinutes },
                           )
                         : translator.translateText("Repeats automatically")
                       : translator.translateText("On demand")}
@@ -1273,18 +1277,22 @@ const NetworkDeviceDiscovery: FunctionComponent<
                * never picked up by the requeue worker, because `NULL <= now`
                * is UNKNOWN in SQL — so "Every 60 min" was, for those rows, a
                * flat untruth with nothing to hint at it (OneUptime issue
-               * #3444). The server now derives the column instead, so a row
-               * like that should no longer exist; if one does, it says so.
+               * #3444). The server derives the column and refuses a recurring
+               * scan without an interval, so only one saved with none before
+               * it did is left like that, and it says so.
                */
               const isRunUnderway: boolean =
                 item.status === "Pending" || item.status === "In Progress";
+              const rescanMinutes: number | null = clampRescanIntervalInMinutes(
+                item.rescanIntervalInMinutes,
+              );
 
               return (
                 <div>
                   <div className="text-sm text-gray-900">
-                    {item.rescanIntervalInMinutes
+                    {rescanMinutes
                       ? translator.translateTemplate("Every {{minutes}} min", {
-                          minutes: item.rescanIntervalInMinutes,
+                          minutes: rescanMinutes,
                         })
                       : translator.translateText("Recurring")}
                   </div>
@@ -1300,7 +1308,7 @@ const NetworkDeviceDiscovery: FunctionComponent<
                         time: OneUptimeDate.fromNow(nextScanAt),
                       })}
                     </div>
-                  ) : isRunUnderway ? (
+                  ) : isRunUnderway && rescanMinutes ? (
                     <div className="text-xs text-gray-500">
                       {translator.translateText(
                         "Next scan is scheduled when this run finishes",

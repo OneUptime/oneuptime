@@ -3,17 +3,19 @@
 //! - `on_before_create`: validates scan target (`cidr`) via `ScanTargetUtil` (including the
 //!   32,768-host ceiling), normalizes/validates optional `name`, nulls empty numeric strings,
 //!   validates/normalizes/mirrors `snmpConfigs`, checks `probeId` belongs to the project or is
-//!   global and no probe that OneUptime hosts, and clears SNMP columns for ICMP-only scans.
-//! - `on_create_success`: wakes the scan's probe (`ProbePendingWorkHints.markPending`,
-//!   `discoveryScans`).
-//! - `on_before_update`: validates `cidr`, `name`, `snmpConfigs`, probe ownership, and
-//!   single-vs-multi legacy SNMP edits; computes per-row `ScanUpdatePlan` without writing
-//!   non-updatable status columns into the caller's update payload.
+//!   global and no probe that OneUptime hosts, holds a recurring scan to an interval it can keep,
+//!   and clears SNMP columns for ICMP-only scans.
+//! - `on_before_update`: validates `cidr`, `name`, `snmpConfigs`, probe ownership, a changed
+//!   schedule, and single-vs-multi legacy SNMP edits; computes per-row `ScanUpdatePlan` without
+//!   writing non-updatable status columns into the caller's update payload.
 //! - `on_update_success`: retires run results (`status = "Pending"`, clears results/counts) on
-//!   sweep change, rebuilds `snmpConfigs` on legacy single-credential edits, re-derives
-//!   `nextScanAt` on sweep/schedule edits (via root `ignore_hooks` write), and wakes the probe.
+//!   sweep change, rebuilds `snmpConfigs` on legacy single-credential edits, and re-derives
+//!   `nextScanAt` on sweep/schedule edits (via root `ignore_hooks` write).
 //! - `on_find_success`: refreshes `discoveredDevices[*].{isAlreadyRegistered, registeredDeviceId,
 //!   sharedAddress}` live from current `"NetworkDevice"` inventory seen from each scan's probe.
+//!
+//! [`NetworkDiscoveryScanWakeProbeHooks`] tells the probe of a new scan, or of one whose sweep
+//! changed (`ProbePendingWorkHints.markPending`, `discoveryScans`).
 
 use super::*;
 use crate::device_address_scope::{seen_from, DeviceAt, ProbeReach, SeenAt};
@@ -79,29 +81,16 @@ const MAXIMUM_SNMP_PORT: i64 = 65_535;
 const LEGACY_SNMP_CONFIG_ID: &str = "legacy";
 const LOOKUP_CHUNK_SIZE: usize = 500;
 
+/// What a save is refused with that has a scan repeat more often, or at no interval.
+const RESCAN_INTERVAL_ERROR: &str =
+    "A recurring scan needs a Rescan Interval of at least 15 minutes.";
+
 const RETIRE_RUN_STATUS_MESSAGE: &str = "Settings changed, so this scan is queued to run again. The hosts the previous run found have been cleared - they described settings this scan no longer has.";
 
 /// `ModelHooks` for `"NetworkDeviceDiscoveryScan"` implementing Node's
 /// `NetworkDeviceDiscoveryScanService` lifecycle hooks.
-#[derive(Clone, Default)]
-pub struct NetworkDiscoveryScanHooks {
-    cache: Option<Arc<dyn CacheBackend>>,
-}
-
-impl std::fmt::Debug for NetworkDiscoveryScanHooks {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NetworkDiscoveryScanHooks")
-            .field("has_cache", &self.cache.is_some())
-            .finish()
-    }
-}
-
-impl NetworkDiscoveryScanHooks {
-    /// Builds `NetworkDiscoveryScanHooks` with an optional shared cache for waking probes.
-    pub fn with_cache(cache: Option<Arc<dyn CacheBackend>>) -> Self {
-        Self { cache }
-    }
-}
+#[derive(Debug)]
+pub struct NetworkDiscoveryScanHooks;
 
 /// Additional `"NetworkDeviceDiscoveryScan"` hook wired by `ou_domain_core::hooks` (which
 /// receives the app's `CacheBackend`) so creates and sweep-changing updates wake the scan's
@@ -869,17 +858,44 @@ async fn validate_probe_is_usable(
     Ok(())
 }
 
-fn clamp_rescan_interval(interval: Option<&Value>) -> Option<i64> {
-    let val = interval?;
-    let n = match val {
-        Value::Number(num) => num.as_f64()?,
-        Value::String(s) => s.trim().parse::<f64>().ok()?,
-        _ => return None,
-    };
-    if !n.is_finite() || n <= 0.0 {
-        return None;
+/// When a scan runs again: whether it does so by itself, and after how many minutes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Schedule {
+    is_recurring: bool,
+    minutes: Option<f64>,
+}
+
+impl Schedule {
+    /// The schedule of which `column` reads the columns.
+    fn read<'a>(column: impl Fn(&str) -> Option<&'a Value>) -> Self {
+        Self {
+            is_recurring: column("isRecurring") == Some(&Value::Bool(true)),
+            minutes: number(column("rescanIntervalInMinutes")),
+        }
     }
-    Some((n as i64).max(MINIMUM_RESCAN_INTERVAL_IN_MINUTES))
+
+    /// The minutes between two of its runs, or none when it runs once. Scans that were saved
+    /// before [`check_schedule`] may ask for less than the shortest wait, and get that one.
+    fn wait(self) -> Option<i64> {
+        let minutes = self.minutes.filter(|minutes| *minutes > 0.0)?;
+        self.is_recurring
+            .then_some((minutes as i64).max(MINIMUM_RESCAN_INTERVAL_IN_MINUTES))
+    }
+}
+
+/// Refuses a save of `data` that has a scan repeat more often than a probe can sweep, or at no
+/// interval at all. `scan` is as it was: one that was saved so already goes on, and the rest of it
+/// can be changed.
+fn check_schedule(data: &PgRow, scan: &PgRow) -> Result<(), DbError> {
+    let before = Schedule::read(|column| scan.get(column));
+    let after = Schedule::read(|column| data.get(column).or_else(|| scan.get(column)));
+    let is_long_enough = after
+        .minutes
+        .is_some_and(|minutes| minutes >= MINIMUM_RESCAN_INTERVAL_IN_MINUTES as f64);
+    if after.is_recurring && !is_long_enough && after != before {
+        return Err(DbError::BadData(RESCAN_INTERVAL_ERROR.to_string()));
+    }
+    Ok(())
 }
 
 fn parse_timestamp(val: Option<&Value>) -> Option<DateTime<Utc>> {
@@ -889,22 +905,19 @@ fn parse_timestamp(val: Option<&Value>) -> Option<DateTime<Utc>> {
         .map(|dt| dt.with_timezone(&Utc))
 }
 
-fn get_next_scan_at(
-    is_recurring: bool,
-    interval: Option<&Value>,
+/// When a scan of `schedule` runs next: its interval after its last run ended, also where that has
+/// passed, so that the same scan has the same time however often it is saved. None while a run
+/// waits or goes on, as its end sets the time.
+fn next_scan_at(
+    schedule: Schedule,
     status: Option<&str>,
     completed_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
-    if !is_recurring {
-        return None;
-    }
-    let minutes = clamp_rescan_interval(interval)?;
     if !matches!(status, Some("Completed" | "Failed")) {
         return None;
     }
-    let base = completed_at.unwrap_or(now);
-    Some(base + Duration::minutes(minutes))
+    Some(completed_at.unwrap_or(now) + Duration::minutes(schedule.wait()?))
 }
 
 fn retire_run_payload() -> PgRow {
@@ -1052,6 +1065,7 @@ impl ModelHooks for NetworkDiscoveryScanHooks {
         }
 
         null_empty_numbers(&mut create_by.data);
+        check_schedule(&create_by.data, &PgRow::new())?;
 
         let is_snmp_enabled = !is_icmp_only(&create_by.data);
         if is_snmp_enabled {
@@ -1077,22 +1091,6 @@ impl ModelHooks for NetworkDiscoveryScanHooks {
         }
 
         Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_create_success(
-        &self,
-        _ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
-        created_row: PgRow,
-    ) -> Result<PgRow, DbError> {
-        if let (Some(cache), Some(probe_id)) = (
-            self.cache.as_ref(),
-            created_row.get("probeId").and_then(relation_id::read),
-        ) {
-            probe_pending_work::mark_pending(cache.as_ref(), &probe_id, feature::DISCOVERY_SCANS)
-                .await;
-        }
-        Ok(created_row)
     }
 
     async fn on_before_update(
@@ -1148,6 +1146,8 @@ impl ModelHooks for NetworkDiscoveryScanHooks {
             ("snmpV3AuthKey".to_string(), Value::Bool(true)),
             ("snmpV3PrivProtocol".to_string(), Value::Bool(true)),
             ("snmpV3PrivKey".to_string(), Value::Bool(true)),
+            ("isRecurring".to_string(), Value::Bool(true)),
+            ("rescanIntervalInMinutes".to_string(), Value::Bool(true)),
         ]);
         let scans = ctx
             .service
@@ -1159,6 +1159,7 @@ impl ModelHooks for NetworkDiscoveryScanHooks {
             let Some(scan_id) = scan.get("_id").and_then(relation_id::read) else {
                 continue;
             };
+            check_schedule(&update_by.data, scan)?;
             let project_id = scan.get("projectId").and_then(relation_id::read);
             validate_probe_is_usable(&ctx, &update_by.data, project_id.as_deref()).await?;
             let is_legacy_snmp_written = reconcile_legacy_snmp_update(&update_by.data, scan)?;
@@ -1201,7 +1202,6 @@ impl ModelHooks for NetworkDiscoveryScanHooks {
             ("rescanIntervalInMinutes".to_string(), Value::Bool(true)),
             ("completedAt".to_string(), Value::Bool(true)),
             ("nextScanAt".to_string(), Value::Bool(true)),
-            ("probeId".to_string(), Value::Bool(true)),
             ("isSnmpEnabled".to_string(), Value::Bool(true)),
             ("snmpVersion".to_string(), Value::Bool(true)),
             ("snmpCommunityString".to_string(), Value::Bool(true)),
@@ -1250,10 +1250,6 @@ impl ModelHooks for NetworkDiscoveryScanHooks {
             }
 
             if plan.is_sweep_changed || plan.is_schedule_written {
-                let is_recurring = scan
-                    .get("isRecurring")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
                 let effective_status = if plan.is_sweep_changed {
                     Some("Pending")
                 } else {
@@ -1264,9 +1260,8 @@ impl ModelHooks for NetworkDiscoveryScanHooks {
                 } else {
                     parse_timestamp(scan.get("completedAt"))
                 };
-                let next_scan = get_next_scan_at(
-                    is_recurring,
-                    scan.get("rescanIntervalInMinutes"),
+                let next_scan = next_scan_at(
+                    Schedule::read(|column| scan.get(column)),
                     effective_status,
                     effective_completed,
                     now,
@@ -1288,20 +1283,6 @@ impl ModelHooks for NetworkDiscoveryScanHooks {
                 ctx.service
                     .update_by(ctx.table, UpdateBy::by_id(item_id, reconcile, root.clone()))
                     .await?;
-            }
-
-            if plan.is_sweep_changed {
-                if let (Some(cache), Some(probe_id)) = (
-                    self.cache.as_ref(),
-                    scan.get("probeId").and_then(relation_id::read),
-                ) {
-                    probe_pending_work::mark_pending(
-                        cache.as_ref(),
-                        &probe_id,
-                        feature::DISCOVERY_SCANS,
-                    )
-                    .await;
-                }
             }
         }
         Ok(())
@@ -1551,5 +1532,71 @@ impl ModelHooks for NetworkDiscoveryScanWakeProbeHooks {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(time: &str) -> DateTime<Utc> {
+        time.parse().unwrap_or_default()
+    }
+
+    /// The minutes from a run's end at midnight to the next, half an hour after that end.
+    fn minutes_to_next(schedule: Value, status: &str, has_ended_at: bool) -> Option<i64> {
+        let ended_at = at("2026-12-25T00:00:00Z");
+        let next = next_scan_at(
+            Schedule::read(|column| schedule.get(column)),
+            Some(status),
+            has_ended_at.then_some(ended_at),
+            ended_at + Duration::minutes(30),
+        );
+        next.map(|next| (next - ended_at).num_minutes())
+    }
+
+    #[test]
+    fn a_recurring_scan_runs_again_its_interval_after_its_last_run() {
+        let every =
+            |minutes: Value| json!({ "isRecurring": true, "rescanIntervalInMinutes": minutes });
+        for (schedule, status, minutes) in [
+            (every(json!(60)), "Completed", Some(60)),
+            (every(json!(60)), "Failed", Some(60)),
+            // Due already: it stays the time it was due at.
+            (every(json!(15)), "Completed", Some(15)),
+            // Saved before the least wait was asked for.
+            (every(json!(1)), "Completed", Some(15)),
+            // Its end sets the time.
+            (every(json!(60)), "Pending", None),
+            (every(json!(60)), "In Progress", None),
+            // No interval that could be kept.
+            (every(json!(null)), "Completed", None),
+            (every(json!(0)), "Completed", None),
+            (every(json!(-5)), "Completed", None),
+            (json!({ "isRecurring": true }), "Completed", None),
+            (
+                json!({ "isRecurring": false, "rescanIntervalInMinutes": 60 }),
+                "Completed",
+                None,
+            ),
+            (json!({ "rescanIntervalInMinutes": 60 }), "Completed", None),
+        ] {
+            assert_eq!(
+                minutes_to_next(schedule.clone(), status, true),
+                minutes,
+                "{schedule} after {status}"
+            );
+        }
+        // One that does not say when it ended runs again its interval from now.
+        assert_eq!(
+            minutes_to_next(every(json!(60)), "Completed", false),
+            Some(90)
+        );
+    }
+
+    #[test]
+    fn a_refused_interval_is_told_the_least_one() {
+        let least = format!(" {MINIMUM_RESCAN_INTERVAL_IN_MINUTES} minutes");
+        assert!(RESCAN_INTERVAL_ERROR.contains(&least));
     }
 }
