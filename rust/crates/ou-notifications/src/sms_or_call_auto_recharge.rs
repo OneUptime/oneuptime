@@ -780,12 +780,15 @@ impl SmsOrCallAutoRecharge {
             asked_by,
         );
         ou_runtime::requests::spawn(async move {
-            if let Err(error) = client
-                .send_incoming_webhook(&webhook_url, &text, None)
-                .await
-            {
-                tracing::error!(%project_id, "Error sending slack message for SMS and call balance refill: {error}");
-            }
+            crate::operator_slack::post_operator_slack(
+                &client,
+                &webhook_url,
+                &text,
+                "SMS and call balance refill",
+                Some(&project_id.to_string()),
+                None,
+            )
+            .await;
         });
     }
 

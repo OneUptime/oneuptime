@@ -11,6 +11,9 @@
 //! converting to Slack `mrkdwn` so tokens like `<!channel>` never ping Slack.
 
 use chrono::{DateTime, Utc};
+use ou_delivery_ledger::{
+    DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
+};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText, SLACK_MARKDOWN_MAX_LENGTH};
 use serde_json::{Map, Value};
 
@@ -492,7 +495,13 @@ pub async fn post_operator_slack(
     project_id: Option<&str>,
     user_id: Option<&str>,
 ) {
-    if let Err(error) = client.send_incoming_webhook(webhook_url, text, None).await {
+    let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Slack)
+        .via(DeliveryProvider::Slack)
+        .to_destination(DeliveryDestination::IncomingWebhook)
+        .on_settings(DeliveryConfig::Server);
+    let sent = client.send_incoming_webhook(webhook_url, text, None).await;
+    dispatch.end_as_sent(sent.is_ok());
+    if let Err(error) = sent {
         tracing::error!(
             project_id = project_id.unwrap_or(""),
             user_id = user_id.unwrap_or(""),

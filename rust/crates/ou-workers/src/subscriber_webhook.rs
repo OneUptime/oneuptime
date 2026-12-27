@@ -4,6 +4,9 @@
 
 use crate::user_notifications::resolve_url_ips;
 use chrono::Utc;
+use ou_delivery_ledger::{
+    DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
+};
 use ou_http_kit::client::{backoff_delay, parse_retry_after, unanswered_reason};
 use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
 use ou_http_kit::trusting_process_roots;
@@ -61,7 +64,8 @@ impl Refusal {
     }
 }
 
-/// Posts `body` to a subscriber's endpoint, as [`post_to_webhook`] does.
+/// Posts `body` to a subscriber's endpoint, as [`post_to_webhook`] does, counting the delivery
+/// once across retries for OneUptime Health > Delivery and `notification.send.count`.
 ///
 /// # Errors
 ///
@@ -71,7 +75,9 @@ pub async fn post_to_subscriber_webhook(
     url: &str,
     body: &Value,
 ) -> Result<(), String> {
-    post_to_webhook(policy, url, body, &WITH_A_SUBSCRIBER).await
+    post_subscriber_webhook(policy, url, body)
+        .await
+        .map_err(|refusal| refusal.problem)
 }
 
 /// [`post_to_subscriber_webhook`] for what a job posts, which can wait longer.
@@ -84,11 +90,25 @@ pub async fn try_subscriber_webhook(
     url: &str,
     body: &Value,
 ) -> Result<(), NotSent> {
-    let posted = post(policy, url, body, &WITH_A_SUBSCRIBER).await;
+    let posted = post_subscriber_webhook(policy, url, body).await;
     posted.map_err(|refusal| NotSent {
         why: refusal.problem,
         another_try: AnotherTry::soon_if(refusal.is_for_now),
     })
+}
+
+async fn post_subscriber_webhook(
+    policy: &SsrfPolicy,
+    url: &str,
+    body: &Value,
+) -> Result<(), Refusal> {
+    let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Webhook)
+        .via(DeliveryProvider::Webhook)
+        .to_destination(DeliveryDestination::StatusPageSubscriber)
+        .on_settings(DeliveryConfig::Project);
+    let posted = post(policy, url, body, &WITH_A_SUBSCRIBER).await;
+    dispatch.end_as_sent(posted.is_ok());
+    posted
 }
 
 /// Posts `body` to the endpoint at `url`, which `policy` must let OneUptime call: at the

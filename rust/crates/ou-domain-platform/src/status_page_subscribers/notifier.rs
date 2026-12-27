@@ -9,6 +9,9 @@ use async_trait::async_trait;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_delivery_ledger::{
+    DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
+};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_i18n::dates::write_digits;
 use ou_i18n::ServerTranslator;
@@ -308,10 +311,8 @@ impl LiveSubscriberNotifier {
         let Some(dispatcher) = self.sms_dispatcher.as_ref() else {
             // No database to send it with: failed, as Node's `SmsService` failed with nothing
             // to send through.
-            let mut dispatch = ou_delivery_ledger::DeliveryDispatch::start(
-                ou_delivery_ledger::DeliveryChannel::Sms,
-            )
-            .for_project(Some(message.project_id.as_str()));
+            let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Sms)
+                .for_project(Some(message.project_id.as_str()));
             dispatch.end_as_sent(false);
             return Err(NotSent::for_good("There is nothing to send a text with."));
         };
@@ -353,19 +354,35 @@ impl LiveSubscriberNotifier {
                 let Some(markdown) = subscriber_chat_message(message) else {
                     return Ok(());
                 };
-                self.slack
+                let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Slack)
+                    .via(DeliveryProvider::Slack)
+                    .to_destination(DeliveryDestination::IncomingWebhook)
+                    .on_settings(DeliveryConfig::Project)
+                    .for_project(Some(message.project_id.as_str()));
+                let sent = self
+                    .slack
                     .send_incoming_webhook(url, &markdown_to_webhook_text(&markdown), None)
                     .await
-                    .map_err(NotSent::from)
+                    .map_err(NotSent::from);
+                dispatch.end_as_sent(sent.is_ok());
+                sent
             }
             "microsoft-teams" => {
                 let Some(markdown) = subscriber_chat_message(message) else {
                     return Ok(());
                 };
-                self.teams
+                let mut dispatch = DeliveryDispatch::start(DeliveryChannel::MicrosoftTeams)
+                    .via(DeliveryProvider::MicrosoftTeams)
+                    .to_destination(DeliveryDestination::IncomingWebhook)
+                    .on_settings(DeliveryConfig::Project)
+                    .for_project(Some(message.project_id.as_str()));
+                let sent = self
+                    .teams
                     .send_incoming_webhook(url, "", &markdown)
                     .await
-                    .map_err(NotSent::from)
+                    .map_err(NotSent::from);
+                dispatch.end_as_sent(sent.is_ok());
+                sent
             }
             _ => {
                 let Some(payload) = subscriber_webhook_payload(message) else {
@@ -564,6 +581,23 @@ impl LiveSubscriberNotifier {
         sent.map_err(NotSent::from)
     }
 
+    /// A notifier that posts to whatever address of this machine it is given.
+    #[cfg(test)]
+    pub(super) fn posting_to_this_machine() -> Self {
+        Self {
+            mail_service: None,
+            sms_dispatcher: None,
+            slack: SlackClient::new("https://slack.com/api", false),
+            teams: MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false),
+            team_webhooks: SsrfPolicy {
+                allowlist: vec![ou_http_kit::ssrf::AllowlistEntry::ExactHost(
+                    "127.0.0.1".to_owned(),
+                )],
+                ..SsrfPolicy::default()
+            },
+        }
+    }
+
     /// Tells the page's owners and the subscriber's creator that a subscriber the team added
     /// unsubscribed itself: Node's `SimpleMessage` email, built by
     /// `StatusPageSubscriberUnsubscribeNotice.build`, to each with their user id.
@@ -620,7 +654,6 @@ mod tests {
     use axum::{Json, Router};
     use futures::future::join_all;
     use ou_crypto::encrypt;
-    use ou_http_kit::ssrf::AllowlistEntry;
     use ou_testkit::CapturedLog;
     use parking_lot::Mutex;
     use serde_json::Value;
@@ -628,16 +661,7 @@ mod tests {
 
     /// A notifier that posts to whatever address of this machine it is given.
     fn posting_to_this_machine() -> LiveSubscriberNotifier {
-        LiveSubscriberNotifier {
-            mail_service: None,
-            sms_dispatcher: None,
-            slack: SlackClient::new("https://slack.com/api", false),
-            teams: MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false),
-            team_webhooks: SsrfPolicy {
-                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_owned())],
-                ..SsrfPolicy::default()
-            },
-        }
+        LiveSubscriberNotifier::posting_to_this_machine()
     }
 
     /// #17076: an endpoint that restarts while somebody signs up with it, or asks for the link

@@ -848,26 +848,19 @@ impl<'a> Sender<'a> {
         } else {
             &public_addresses
         };
-        let sent = async {
-            self.show_pictures(None).await;
-            let sent = post_to_subscriber_webhook(policy, url, &body).await;
-            if let Err(problem) = &sent {
+        self.show_pictures(None).await;
+        match post_to_subscriber_webhook(policy, url, &body).await {
+            Ok(()) => Outcome::Sent,
+            Err(problem) => {
                 tracing::warn!(
                     job = self.kind.job_name(),
                     subscriber_id = %subscriber.id,
                     problem,
                     "A subscriber's webhook did not take a notification"
                 );
+                Outcome::Failed
             }
-            sent.is_ok()
-        };
-        posted(
-            DeliveryChannel::Webhook,
-            DeliveryProvider::Webhook,
-            DeliveryDestination::StatusPageSubscriber,
-            sent,
-        )
-        .await
+        }
     }
 }
 
