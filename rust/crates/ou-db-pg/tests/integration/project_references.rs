@@ -744,6 +744,47 @@ async fn a_json_column_names_only_the_projects_records() -> TestResult {
     Ok(())
 }
 
+/// `episodeMemberRoles` of an incident grouping rule is not used any more, and scripts and
+/// Terraform configurations still send it: it is taken, kept and held to the project's roles.
+#[tokio::test]
+async fn a_grouping_rule_still_takes_the_episode_member_roles_that_nothing_uses() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let service = service_with(&pool, PgHookRegistry::new());
+    let rules = table("IncidentGroupingRule")?;
+    let owner = project_owner();
+
+    let refused_role = row(json!({"name": "By service", "episodeMemberRoles": [THEIR_ROLE]}));
+    assert_refused(
+        service.create(rules, refused_role, &owner, vec![]).await,
+        &refused(
+            "incident grouping rule",
+            &format!("Episode Member Roles \"{THEIR_ROLE}\""),
+        ),
+    )?;
+
+    let data = row(json!({"name": "By service", "episodeMemberRoles": [ROLE]}));
+    let created = service.create(rules, data, &owner, vec![]).await?;
+    let id = Uuid::parse_str(created.record["_id"].as_str().ok_or("no _id")?)?;
+    let held = "SELECT count(*) FROM \"IncidentGroupingRuleEpisodeMemberRole\"";
+    assert_eq!(count(&pool, held).await?, 1);
+
+    // The whole rule sent back, with the field and a change beside it.
+    let data = row(json!({"name": "By team", "episodeMemberRoles": [ROLE]}));
+    let updated = service
+        .update_one_by_id(rules, id, data, None, &owner)
+        .await?;
+    assert_eq!(updated, 1);
+    assert_eq!(count(&pool, held).await?, 1);
+
+    let data = row(json!({"episodeMemberRoles": []}));
+    let updated = service
+        .update_one_by_id(rules, id, data, None, &owner)
+        .await?;
+    assert_eq!(updated, 1);
+    assert_eq!(count(&pool, held).await?, 0);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_shared_probe_is_anyones_and_a_server_write_may_be_left_unchecked() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(seeded().await?);

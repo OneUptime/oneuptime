@@ -36,7 +36,9 @@ type Said = Record<string, unknown>;
 interface SchemaTable extends Said {
   // The model's class.
   className: string;
-  columns: Array<Said & { name: string }>;
+  columns: Array<Said>;
+  // The records of other tables that it names: one beside its ID, or a list.
+  relations: Array<Said>;
 }
 
 const schemaTables: Map<string, SchemaTable> = new Map(
@@ -99,26 +101,24 @@ describe("The models and the server's schema", () => {
 
       const columns: Dictionary<TableColumnMetadata> = getTableColumns(model);
 
-      for (const column of table.columns) {
-        const metadata: TableColumnMetadata | undefined = columns[column.name];
+      for (const inFile of [...table.columns, ...table.relations]) {
+        const field: string = (inFile["name"] ||
+          inFile["propertyName"]) as string;
+        const metadata: TableColumnMetadata | undefined = columns[field];
 
         if (!metadata) {
-          differ.push(`${name}.${column.name} is in the schema file alone`);
+          differ.push(`${name}.${field} is in the schema file alone`);
           continue;
         }
 
         differ.push(
-          ...differences(
-            `${name}.${column.name}`,
-            saidOfColumn(metadata),
-            column,
-          ),
+          ...differences(`${name}.${field}`, saidOfColumn(metadata), inFile),
         );
         compared++;
       }
     }
 
     expect(differ).toEqual([]);
-    expect(compared).toBeGreaterThan(17000);
+    expect(compared).toBeGreaterThan(20000);
   });
 });

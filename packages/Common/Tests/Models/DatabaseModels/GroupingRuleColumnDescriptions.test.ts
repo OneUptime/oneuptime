@@ -9,7 +9,9 @@ import { describe, expect, test } from "@jest/globals";
  *
  * The API takes two JSON objects that no rule goes by, matchCriteria and
  * groupByFields. Their descriptions say so and name what does the job: criteria
- * and the single settings, and the Group By settings (#20545).
+ * and the single settings, and the Group By settings (#20545). An incident's
+ * rule takes a list of roles besides, episodeMemberRoles, which gives nobody
+ * one: episodeMemberRoleAssignments does (#20686).
  *
  * The API reference and the Terraform documentation are made from the schema
  * IR, which grouping_rules_asked_pg.rs (ou-domain-incidents) holds to the same.
@@ -20,7 +22,25 @@ const RULES: Array<[string, BaseModel, string]> = [
   ["an incident's", new IncidentGroupingRule(), "incidentTitlePattern"],
 ];
 
-describe("the JSON settings no grouping rule goes by", () => {
+function expectNotRead(
+  rule: BaseModel,
+  setting: string,
+  instead: Array<string>,
+): void {
+  const metadata: TableColumnMetadata = rule.getTableColumnMetadata(setting);
+  const description: string = metadata.description || "";
+
+  expect(description).toMatch(
+    /^Kept for API compatibility: OneUptime does not read it/,
+  );
+
+  for (const used of instead) {
+    expect(rule.getTableColumnMetadata(used)).toBeDefined();
+    expect(description).toContain(used);
+  }
+}
+
+describe("the settings no grouping rule goes by", () => {
   test.each(RULES)(
     "%s matchCriteria and groupByFields say so, and what to use instead",
     (_whose: string, rule: BaseModel, titlePattern: string) => {
@@ -29,20 +49,15 @@ describe("the JSON settings no grouping rule goes by", () => {
         ["groupByFields", ["groupByMonitor", "groupBySeverity"]],
       ];
 
-      for (const [column, instead] of settings) {
-        const metadata: TableColumnMetadata =
-          rule.getTableColumnMetadata(column);
-        const description: string = metadata.description || "";
-
-        expect(description).toMatch(
-          /^Kept for API compatibility: OneUptime does not read it/,
-        );
-
-        for (const setting of instead) {
-          expect(rule.getTableColumnMetadata(setting)).toBeDefined();
-          expect(description).toContain(setting);
-        }
+      for (const [setting, instead] of settings) {
+        expectNotRead(rule, setting, instead);
       }
     },
   );
+
+  test("an incident's episodeMemberRoles says so, and what to use instead", () => {
+    expectNotRead(new IncidentGroupingRule(), "episodeMemberRoles", [
+      "episodeMemberRoleAssignments",
+    ]);
+  });
 });
