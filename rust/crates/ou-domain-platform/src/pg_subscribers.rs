@@ -447,28 +447,27 @@ impl PgPlatformStore {
         let Some(sub_uuid) = id_of(subscriber_id) else {
             return Ok(false);
         };
-        let confirmed: Option<(Uuid, bool)> = sqlx::query_as(
+        let confirmed: Option<Uuid> = sqlx::query_scalar(
             r#"UPDATE "StatusPageSubscriber"
                SET "isSubscriptionConfirmed" = true, "version" = "version" + 1, "updatedAt" = NOW()
                WHERE "_id" = $1 AND "subscriptionConfirmationToken" = $2
-                 AND "isSubscriptionConfirmed" = false AND "deletedAt" IS NULL
-               RETURNING "projectId", "isUnsubscribed""#,
+                 AND "isSubscriptionConfirmed" = false AND "isUnsubscribed" = false
+                 AND "deletedAt" IS NULL
+               RETURNING "projectId""#,
         )
         .bind(sub_uuid)
         .bind(code)
         .fetch_optional(self.pool())
         .await
         .map_err(failed)?;
-        let Some((project_uuid, is_unsubscribed)) = confirmed else {
+        let Some(project_uuid) = confirmed else {
             return Ok(false);
         };
-        if !is_unsubscribed {
-            self.milestones().reach_in_background(
-                project_uuid.to_string(),
-                ou_db_pg::milestones::ActivationMilestone::FirstStatusPageSubscriberAdded,
-                None,
-            );
-        }
+        self.milestones().reach_in_background(
+            project_uuid.to_string(),
+            ou_db_pg::milestones::ActivationMilestone::FirstStatusPageSubscriberAdded,
+            None,
+        );
         Ok(true)
     }
 
