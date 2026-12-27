@@ -31,7 +31,7 @@ const METRIC_ALIAS: &str = "refresh_failed";
 /// What a tool that is not the project's answers.
 pub const BI_TOOL_NOT_FOUND: &str = "No such BI tool in this project.";
 /// What a refresh alert asks of a project that lacks one of its monitor's records.
-const MISSING_SEED: &str = "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the BI tool again.";
+pub const MISSING_SEED_MESSAGE: &str = "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the BI tool again.";
 
 /// `getDataBiRefreshMonitorName`: the tool's name, and what the monitor watches.
 pub fn bi_refresh_monitor_name(tool_name: &str) -> String {
@@ -169,7 +169,7 @@ pub async fn sync_bi_refresh_alert(
         }
         return Ok(Some(monitor.id));
     }
-    let seed = read_project_seed_or(pool, project_id, MISSING_SEED).await?;
+    let seed = read_project_seed_or(pool, project_id, MISSING_SEED_MESSAGE).await?;
     let monitor = NewMonitor {
         name: monitor_name,
         description: format!(

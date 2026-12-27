@@ -27,8 +27,13 @@ pub const DATA_BI_TOOLS: [&str; 7] = [
 ];
 
 /// Why a tool is refused that OneUptime does not read.
-pub const PICK_THE_TOOL_MESSAGE: &str =
-    "Pick the BI tool: Metabase, Superset, Tableau, Looker or Power BI.";
+fn pick_the_tool() -> DbError {
+    let [others @ .., last] = &DATA_BI_TOOLS;
+    DbError::BadData(format!(
+        "Pick the BI tool: {} or {last}.",
+        others.join(", ")
+    ))
+}
 
 /// Why a changed address is refused.
 pub const ADDRESS_NOT_A_URL_MESSAGE: &str = "The address must be an https:// or http:// URL.";
@@ -41,6 +46,37 @@ pub const CREDENTIALS_NOT_AN_OBJECT_MESSAGE: &str =
 /// from their makers' APIs (`needsBaseUrl`).
 fn needs_base_url(tool: &str) -> bool {
     !matches!(tool, "Power BI" | "Hightouch" | "Census")
+}
+
+/// Why a tool read at an address is refused without one.
+fn needs_its_address(tool: &str) -> DbError {
+    DbError::BadData(format!(
+        "{tool} needs its address, such as https://bi.acme.com."
+    ))
+}
+
+/// Whether a write says that a tool has no address.
+fn is_no_address(value: &Value) -> bool {
+    value.is_null() || value.as_str().is_some_and(|text| js_trim(text).is_empty())
+}
+
+/// Refuses an update that takes the address away from a tool read at it.
+async fn refuse_to_take_address_away(
+    ctx: &HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let tools = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select(&["tool", "baseUrl"]))
+        .await?;
+    for row in &tools {
+        let tool = row.get("tool").and_then(Value::as_str).unwrap_or_default();
+        let has_one = !row.get("baseUrl").is_none_or(is_no_address);
+        if has_one && needs_base_url(tool) {
+            return Err(needs_its_address(tool));
+        }
+    }
+    Ok(())
 }
 
 /// `readBaseUrl`: an address as the connectors call it - http or https, its origin and path
@@ -102,13 +138,11 @@ impl ModelHooks for DataBiConnectionHooks {
             .filter(|tool| DATA_BI_TOOLS.contains(tool))
             .map(str::to_string)
         else {
-            return Err(DbError::BadData(PICK_THE_TOOL_MESSAGE.to_string()));
+            return Err(pick_the_tool());
         };
         let base_url = read_base_url(data.get("baseUrl"));
         if needs_base_url(&tool) && base_url.is_none() {
-            return Err(DbError::BadData(format!(
-                "{tool} needs its address, such as https://bi.acme.com."
-            )));
+            return Err(needs_its_address(&tool));
         }
         if let Some(base_url) = base_url {
             data.insert("baseUrl".to_string(), Value::String(base_url));
@@ -119,16 +153,21 @@ impl ModelHooks for DataBiConnectionHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let data = &mut update_by.data;
-        if data.get("baseUrl").is_some_and(|value| !value.is_null()) {
-            let Some(base_url) = read_base_url(data.get("baseUrl")) else {
-                return Err(DbError::BadData(ADDRESS_NOT_A_URL_MESSAGE.to_string()));
+        if let Some(sent) = update_by.data.get("baseUrl") {
+            let base_url = if is_no_address(sent) {
+                refuse_to_take_address_away(&ctx, &mut update_by).await?;
+                Value::Null
+            } else {
+                let read = read_base_url(Some(sent));
+                let refused = || DbError::BadData(ADDRESS_NOT_A_URL_MESSAGE.to_string());
+                Value::String(read.ok_or_else(refused)?)
             };
-            data.insert("baseUrl".to_string(), Value::String(base_url));
+            update_by.data.insert("baseUrl".to_string(), base_url);
         }
+        let data = &update_by.data;
         if data
             .get("credentials")
             .is_some_and(|value| !value.is_null())
@@ -245,6 +284,24 @@ mod tests {
                 ),
                 "{refused}"
             );
+        }
+    }
+
+    #[test]
+    fn a_tool_that_is_not_read_is_refused_with_every_tool_that_is() {
+        assert_eq!(
+            pick_the_tool().to_string(),
+            "Pick the BI tool: Metabase, Superset, Tableau, Looker, Power BI, Hightouch or Census."
+        );
+    }
+
+    #[test]
+    fn an_empty_address_is_none() {
+        for none in [json!(null), json!(""), json!("  ")] {
+            assert!(is_no_address(&none), "{none}");
+        }
+        for given in [json!("bi.acme.com"), json!(5), json!([])] {
+            assert!(!is_no_address(&given), "{given}");
         }
     }
 
