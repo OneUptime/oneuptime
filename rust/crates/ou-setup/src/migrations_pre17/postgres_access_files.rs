@@ -22,6 +22,7 @@
 
 use crate::error_text;
 use crate::migrations_17x::postgres_simple::add_security_case_notification_settings_for_members;
+use ou_auth::default_notification_settings::DEFAULT_NOTIFICATION_SETTING_EVENTS;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -94,12 +95,13 @@ const INCIDENT_CREATED_OWNER_EVENT: &str =
 const SECURITY_HUNT_FOUND_EVENT: &str =
     "Send notification when a scheduled hunt that names me or my team finds security events";
 
+/// Gives the members of every project those of `events` that they have no setting for yet, switched
+/// on as for somebody who joins a project today.
 async fn insert_notification_settings_for_members(
     pool: &PgPool,
     migration_name: &str,
     events: &[&str],
     accepted_only: bool,
-    alert_by_push: bool,
 ) -> Result<(), String> {
     let accepted_clause = if accepted_only {
         r#"AND tm."hasAcceptedInvitation" = true"#
@@ -134,7 +136,7 @@ async fn insert_notification_settings_for_members(
     for event in events {
         let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(*event)
-            .bind(alert_by_push)
+            .bind(DEFAULT_NOTIFICATION_SETTING_EVENTS.contains(&(*event, true)))
             .execute(pool)
             .await
             .map_err(error_text)?;
@@ -152,7 +154,6 @@ pub(super) async fn add_on_call_notification_for_users(pool: &PgPool) -> Result<
         "AddOnCallNotificationForUsers",
         ON_CALL_NOTIFICATION_EVENTS,
         false,
-        false,
     )
     .await
 }
@@ -165,7 +166,6 @@ pub(super) async fn add_shift_reminder_notification_settings_for_users(
         pool,
         "AddShiftReminderNotificationSettingsForUsers",
         SHIFT_REMINDER_NOTIFICATION_EVENTS,
-        false,
         false,
     )
     .await
@@ -180,7 +180,6 @@ pub(super) async fn add_incoming_call_missed_notification_settings_for_users(
         "AddIncomingCallMissedNotificationSettingsForUsers",
         &[INCOMING_CALL_MISSED_EVENT],
         true,
-        false,
     )
     .await
 }
@@ -271,7 +270,6 @@ pub(super) async fn add_security_hunt_notification_settings_for_users(
         pool,
         "AddSecurityHuntNotificationSettingsForUsers",
         &[SECURITY_HUNT_FOUND_EVENT],
-        true,
         true,
     )
     .await
