@@ -28,7 +28,7 @@ Do **not** edit the frozen PostgreSQL baseline files for new schema changes. Ins
    - Set `non_transactional: true` for statements that must run outside a transaction (`CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `VALIDATE CONSTRAINT`), and make each non-transactional statement idempotent (`IF NOT EXISTS` / `IF EXISTS`) so an interrupted run can safely retry it.
    - Keep every statement compliant with [`ou_db_pg::validate_online_ddl`](../../rust/crates/ou-db-pg/src/lib.rs); `run_schema_migrations` refuses any migration that violates it, and the unit test `rust_schema_migrations_are_ordered_unique_and_online_ddl_safe` checks every registered migration in CI (`every_migration_file_is_applied` checks that every file in `migrations/` is registered or a bridge migration, and that every registered migration has its file there).
 
-3. **Test against a real PostgreSQL.** Run `oneuptime migrate` (and `oneuptime migrate --dry-run`) against a local PostgreSQL instance and verify both a fresh database (frozen baseline + Rust migrations) and an existing database upgrade path.
+3. **Test against a real PostgreSQL.** On each pull request every migration runs on a database with rows in all its tables ([`migrations_over_rows.rs`](../../rust/crates/ou-db-pg/tests/integration/migrations_over_rows.rs)): a row with a value in every column, another like it, and one with only what the table asks for. A migration that one of them stops would stop an operator's update as well. Beside that, run `oneuptime migrate` (and `oneuptime migrate --dry-run`) against a local PostgreSQL instance and verify both a fresh database (frozen baseline + Rust migrations) and an existing database upgrade path.
 
 ### How `oneuptime migrate` runs
 
