@@ -14,10 +14,11 @@ use super::cards::{
     MONITOR_SET_UP, OPENS_ALERTS_FOR_TEAM,
 };
 use super::monitor_records::{
-    build_monitor_steps, destination_of, is_ip, is_valid_hostname, monitoring_interval_for_minutes,
-    parse_website_address, read_check_every_minutes, HostDestination, MetricOperator,
-    MonitorStepsPlan, RecordWords, StepTarget, WebsiteMonitorSeeds, DEFAULT_CHECK_EVERY_MINUTES,
-    DEFAULT_SSL_WARNING_DAYS,
+    build_monitor_steps, destination_of, fit_name_with_suffix, is_ip, is_valid_hostname,
+    monitoring_interval_for_minutes, parse_website_address, read_check_every_minutes, utf16_prefix,
+    HostDestination, MetricOperator, MonitorStepsPlan, RecordWords, StepTarget,
+    WebsiteMonitorSeeds, DEFAULT_CHECK_EVERY_MINUTES, DEFAULT_SSL_WARNING_DAYS,
+    MONITOR_NAME_MAX_LENGTH,
 };
 use super::plan_limits::{monitor_plan_refused, read_monitor_plan_refusal};
 use super::reads::{
@@ -253,15 +254,27 @@ fn default_monitor_name(
     target_display: &str,
 ) -> String {
     if let Some(explicit) = arg_string(args, "name") {
-        return explicit.to_string();
+        return utf16_prefix(explicit, MONITOR_NAME_MAX_LENGTH)
+            .trim_end()
+            .to_string();
     }
     match kind {
-        SetupMonitorKind::Ssl => format!("{target_display} SSL"),
-        SetupMonitorKind::Port => format!("{target_display} Port"),
-        SetupMonitorKind::Ping => format!("{target_display} Ping"),
-        SetupMonitorKind::Metric => format!("{target_display} Metric Monitor"),
+        SetupMonitorKind::Ssl => {
+            fit_name_with_suffix(target_display, " SSL", MONITOR_NAME_MAX_LENGTH)
+        }
+        SetupMonitorKind::Port => {
+            fit_name_with_suffix(target_display, " Port", MONITOR_NAME_MAX_LENGTH)
+        }
+        SetupMonitorKind::Ping => {
+            fit_name_with_suffix(target_display, " Ping", MONITOR_NAME_MAX_LENGTH)
+        }
+        SetupMonitorKind::Metric => {
+            fit_name_with_suffix(target_display, " Metric Monitor", MONITOR_NAME_MAX_LENGTH)
+        }
         SetupMonitorKind::Log if target_display.is_empty() => "Log Monitor".to_string(),
-        SetupMonitorKind::Log => format!("{target_display} Log Monitor"),
+        SetupMonitorKind::Log => {
+            fit_name_with_suffix(target_display, " Log Monitor", MONITOR_NAME_MAX_LENGTH)
+        }
     }
 }
 

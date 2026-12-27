@@ -3,7 +3,8 @@
 //! monitor's criteria name, the language its words are written in, what a monitor costs on the
 //! Free plan, and a create whose name is numbered when the project requires unique names.
 
-use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PlanType};
+use ou_db_pg::unique_constraints::numbered_name as bounded_numbered_name;
+use ou_db_pg::{find_column, find_table, CreateBy, DbError, InteractionProps, PlanType};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -358,12 +359,10 @@ pub fn describe_monitor_price(ctx: &SetupActionContext) -> Option<Sentence> {
     })
 }
 
-/// `name`, numbered as a create that finds it taken numbers it (`getNumberedName`).
-pub fn numbered_name(name: &str, number: u32) -> String {
-    if number <= 1 {
-        return name.to_string();
-    }
-    format!("{} {number}", name.trim())
+/// `name`, numbered as a create that finds it taken numbers it (`getNumberedName`), keeping
+/// within `max_length` UTF-16 units when set.
+pub fn numbered_name(name: &str, number: u32, max_length: Option<usize>) -> String {
+    bounded_numbered_name(name, number, max_length)
 }
 
 /// Creates a `table` record of the project as the person, through the app's service, its name
@@ -377,6 +376,9 @@ pub async fn create_with_free_name(
 ) -> Result<Map<String, Value>, ActionFailure> {
     let descriptor = find_table(table)
         .ok_or_else(|| ActionFailure::Failed(format!("the {table} table is not known")))?;
+    let max_name_length = find_column(descriptor, "name")
+        .and_then(|column| column.length)
+        .and_then(|length| length.parse::<usize>().ok());
     let base_name = record
         .get("name")
         .and_then(Value::as_str)
@@ -387,7 +389,10 @@ pub async fn create_with_free_name(
     let mut number = 1;
     loop {
         let mut data = record.clone();
-        data.insert("name".to_string(), json!(numbered_name(&base_name, number)));
+        data.insert(
+            "name".to_string(),
+            json!(numbered_name(&base_name, number, max_name_length)),
+        );
         data.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
         let mut create = CreateBy::new(data, props.clone());
         create.misc_data_props = misc_data_props.clone();
@@ -404,10 +409,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_taken_name_is_numbered_from_two() {
-        assert_eq!(numbered_name("example.com", 1), "example.com");
-        assert_eq!(numbered_name("example.com", 2), "example.com 2");
-        assert_eq!(numbered_name(" example.com ", 3), "example.com 3");
+    fn a_taken_name_is_numbered_from_two_and_keeps_column_width() {
+        assert_eq!(numbered_name("example.com", 1, Some(100)), "example.com");
+        assert_eq!(numbered_name("example.com", 2, Some(100)), "example.com 2");
+        assert_eq!(
+            numbered_name(" example.com ", 3, Some(100)),
+            "example.com 3"
+        );
+        let full = "a".repeat(100);
+        let second = numbered_name(&full, 2, Some(100));
+        assert_eq!(second.encode_utf16().count(), 100);
+        assert!(second.ends_with(" 2"));
+        let tenth = numbered_name(&full, 10, Some(100));
+        assert_eq!(tenth.encode_utf16().count(), 100);
+        assert!(tenth.ends_with(" 10"));
     }
 
     #[test]

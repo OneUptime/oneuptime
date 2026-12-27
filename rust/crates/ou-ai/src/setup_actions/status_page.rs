@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::cards::{ActionCard, CardFact, FactValue, LinePart};
-use super::monitor_records::{parse_website_address, RecordWords};
+use super::monitor_records::{parse_website_address, utf16_prefix, RecordWords};
 use super::plan_limits::{read_status_page_plan_refusal, status_page_plan_refused};
 use super::reads::{read_as_person, read_setup_records_language, row_id, LIMIT_PER_PROJECT};
 use super::slo::read_names;
@@ -35,6 +35,8 @@ const ADD_MONITORS_PLAN_ORDER: u32 = 40;
 
 /// Create Status Page's own rule: a name of at least two letters (`STATUS_PAGE_NAME_MIN_LENGTH`).
 const STATUS_PAGE_NAME_MIN_LENGTH: usize = 2;
+/// Longest status page name `StatusPage.name` (`varchar(100)`) holds.
+const STATUS_PAGE_NAME_MAX_LENGTH: usize = 100;
 
 /// What the model is told it does.
 const DESCRIPTION: &str = "Publish a status page that shows monitors, as the status page guided setup does: the page is created together with the monitors it shows - each with its status, uptime and history - and is public at its link from that moment. Name the monitors by their names (query_monitors), or by the address of one set_up_website_monitoring sets up in the same answer. The name defaults to '<project name> Status', in the language the person reads the Dashboard in. Use it for 'publish a status page', 'show our uptime to customers'. It always shows the person an approval card, in every mode.";
@@ -281,9 +283,30 @@ fn describe_monitors_to_show(monitors: &MonitorsToShow) -> Vec<Sentence> {
 /// The name a page is published under (`readStatusPageName`): the call's, else the project's
 /// and "Status", in the language the person reads the Dashboard in, else "Status". The project
 /// is read as OneUptime: a person whose role reads the project may not read its name.
+fn clip_status_page_name(name: &str) -> String {
+    utf16_prefix(name.trim(), STATUS_PAGE_NAME_MAX_LENGTH)
+        .trim_end()
+        .to_string()
+}
+
+fn format_default_status_page_name(language: Option<&str>, project: &str) -> String {
+    let words = RecordWords::for_language(language);
+    let around = words
+        .of_template(DEFAULT_STATUS_PAGE_NAME, &[("project", "")])
+        .encode_utf16()
+        .count();
+    let room = STATUS_PAGE_NAME_MAX_LENGTH.saturating_sub(around);
+    let clipped_project = utf16_prefix(project.trim(), room);
+    let formatted = words.of_template(
+        DEFAULT_STATUS_PAGE_NAME,
+        &[("project", clipped_project.trim_end())],
+    );
+    clip_status_page_name(&formatted)
+}
+
 async fn read_status_page_name(args: &Map<String, Value>, ctx: &SetupActionContext) -> String {
     if let Some(named) = arg_string(args, "name") {
-        return named.to_string();
+        return clip_status_page_name(named);
     }
     let project: Option<String> = sqlx::query_scalar(
         r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -300,8 +323,7 @@ async fn read_status_page_name(args: &Map<String, Value>, ctx: &SetupActionConte
         return "Status".to_string();
     };
     let language = read_setup_records_language(ctx).await;
-    RecordWords::for_language(language.as_deref())
-        .of_template(DEFAULT_STATUS_PAGE_NAME, &[("project", &project)])
+    format_default_status_page_name(language.as_deref(), &project)
 }
 
 /// The monitors put on a page (`AddedMonitors`): put on, on it already, and refused, with why.
@@ -480,7 +502,7 @@ impl SetupAction for PublishStatusPage {
         args: &Map<String, Value>,
         ctx: &SetupActionContext,
     ) -> Option<SetupRefusal> {
-        let name = arg_string(args, "name").unwrap_or_default();
+        let name = clip_status_page_name(arg_string(args, "name").unwrap_or_default());
         if name.encode_utf16().count() < STATUS_PAGE_NAME_MIN_LENGTH {
             return Some(SetupRefusal::told(
                 "Nothing proposed: a status page's name needs at least two characters. Ask the person what to call it.",
@@ -508,7 +530,7 @@ impl SetupAction for PublishStatusPage {
         args: &Map<String, Value>,
         ctx: &SetupActionContext,
     ) -> Result<ActionResult, ActionFailure> {
-        let name = arg_string(args, "name").unwrap_or_default().to_string();
+        let name = clip_status_page_name(arg_string(args, "name").unwrap_or_default());
         if name.encode_utf16().count() < STATUS_PAGE_NAME_MIN_LENGTH {
             return Err(ActionFailure::BadData(
                 "A status page's name needs at least two characters.".to_string(),

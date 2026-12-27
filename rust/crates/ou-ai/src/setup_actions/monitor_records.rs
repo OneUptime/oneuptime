@@ -110,7 +110,7 @@ fn without_trailing_slashes(path: &str) -> &str {
 }
 
 /// The first `units` UTF-16 units of `text`, as `String.slice` cuts it.
-fn utf16_prefix(text: &str, units: usize) -> String {
+pub(super) fn utf16_prefix(text: &str, units: usize) -> String {
     let mut used = 0;
     let mut out = String::new();
     for character in text.chars() {
@@ -121,6 +121,23 @@ fn utf16_prefix(text: &str, units: usize) -> String {
         out.push(character);
     }
     out
+}
+
+/// Composes `prefix` followed by `suffix` within `max_units` UTF-16 units, keeping `suffix`
+/// intact and trimming trailing whitespace from the clipped prefix so database `varchar`
+/// columns accept generated monitor names.
+pub(super) fn fit_name_with_suffix(prefix: &str, suffix: &str, max_units: usize) -> String {
+    let suffix_units = suffix.encode_utf16().count();
+    let room = max_units.saturating_sub(suffix_units);
+    let head = utf16_prefix(prefix.trim(), room);
+    let head = head.trim_end();
+    if head.is_empty() {
+        utf16_prefix(suffix.trim(), max_units)
+            .trim_end()
+            .to_string()
+    } else {
+        format!("{head}{suffix}")
+    }
 }
 
 /// The address `input` names, or `None` when it is no web address a website monitor checks

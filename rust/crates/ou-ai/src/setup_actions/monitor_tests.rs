@@ -213,5 +213,66 @@ async fn set_up_monitor_covers_refusals_prepare_check_and_execute_for_all_kinds(
         assert_eq!(exec.row_count, 1);
         assert!(exec.card.is_some());
     }
+
+    // Long metric name and long explicit name clip to Monitor.name varchar(100), and creating a
+    // second monitor with the same 100-char name in a unique-name project numbers within 100 chars.
+    sqlx::query(r#"UPDATE "Project" SET "requireUniqueNames" = TRUE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let long_metric = format!("k8s.container.cpu.{}", "throttled_".repeat(12));
+    let long_metric_args = obj(json!({
+        "kind": "metric",
+        "metricName": long_metric,
+        "threshold": 1
+    }));
+    let long_metric_prep = action.prepare(long_metric_args, &ctx).await;
+    let long_metric_exec = action
+        .execute(&long_metric_prep.arguments, &ctx)
+        .await
+        .map_err(|e| format!("long metric execute: {e:?}"))?;
+    assert_eq!(long_metric_exec.row_count, 1);
+    let long_metric_name = long_metric_exec
+        .card
+        .as_ref()
+        .map(|card| card.heading.as_str())
+        .unwrap_or_default();
+    assert!(
+        long_metric_name.encode_utf16().count() <= 100
+            && long_metric_name.ends_with(" Metric Monitor"),
+        "unexpected clipped metric monitor name: {long_metric_name}"
+    );
+
+    let long_explicit = "m".repeat(125);
+    let explicit_args = obj(json!({
+        "kind": "ping",
+        "address": "1.1.1.1",
+        "name": long_explicit
+    }));
+    let explicit_prep = action.prepare(explicit_args, &ctx).await;
+    let first_exec = action
+        .execute(&explicit_prep.arguments, &ctx)
+        .await
+        .map_err(|e| format!("long explicit execute #1: {e:?}"))?;
+    let first_name = first_exec
+        .card
+        .as_ref()
+        .map(|card| card.heading.as_str())
+        .unwrap_or_default();
+    assert_eq!(first_name.encode_utf16().count(), 100);
+
+    let second_exec = action
+        .execute(&explicit_prep.arguments, &ctx)
+        .await
+        .map_err(|e| format!("long explicit execute #2: {e:?}"))?;
+    let second_name = second_exec
+        .card
+        .as_ref()
+        .map(|card| card.heading.as_str())
+        .unwrap_or_default();
+    assert!(
+        second_name.encode_utf16().count() <= 100 && second_name.ends_with(" 2"),
+        "unexpected numbered monitor name: {second_name}"
+    );
     Ok(())
 }

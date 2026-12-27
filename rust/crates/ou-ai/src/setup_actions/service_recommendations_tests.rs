@@ -30,4 +30,16 @@ fn monitor_name_and_telemetry_recommendations_cover_empty_and_milestones() {
         let fps = recommendation_fingerprints(rec, Uuid::new_v4(), "Checkout", &defaults);
         assert!(!fps.is_empty());
     }
+
+    let long_service = "checkout-".repeat(15);
+    let clipped = monitor_name(first, &long_service);
+    assert!(
+        clipped.encode_utf16().count() <= 100,
+        "service monitor name exceeded varchar(100): {}",
+        clipped.encode_utf16().count()
+    );
+    assert!(
+        clipped.ends_with(&format!(" - {}", first.name)),
+        "expected recommendation suffix to be preserved: {clipped}"
+    );
 }
