@@ -52,7 +52,8 @@ import ProjectUtil from "Common/UI/Utils/Project";
  *
  * Reads: the project's severities (the grid's cards), the person's rules -
  * their ids and method ids only, never a method's number or address, so an
- * admin's view of a member reads nothing readiness did not already mask -
+ * admin's view of a member reads nothing readiness did not already mask,
+ * and the names of the server's custom channels, which are everybody's -
  * and, on your own page, your methods.
  *
  * Writes: a ladder, in one request (POST /paging-ladder/apply), which the
@@ -62,6 +63,11 @@ import ProjectUtil from "Common/UI/Utils/Project";
 export interface PagingLadderData {
   cells: Array<PagingLadderCell>;
   rules: Array<PagingLadderRule>;
+  /*
+   * The custom channels that the rules name, whether they are on or not
+   * (#20730). Not known: they are among the person's methods, or have no name.
+   */
+  channelsOfRules?: Array<PagingMethodChoice> | undefined;
   // By severity id: the colour each card's title draws.
   severityColors: Record<string, string>;
   /*
@@ -116,8 +122,14 @@ export interface PagingLadderSaveResult {
   unchangedCount: number;
 }
 
-// The columns a ladder reads off a rule: ids, never a method's identifier.
-export const PAGING_LADDER_RULE_SELECT: Record<string, boolean> = {
+/*
+ * The columns a ladder reads off a rule: ids, never a method's identifier,
+ * and the name of a custom channel.
+ */
+export const PAGING_LADDER_RULE_SELECT: Record<
+  string,
+  boolean | Record<string, boolean>
+> = {
   _id: true,
   ruleType: true,
   incidentSeverityId: true,
@@ -137,6 +149,7 @@ export const PAGING_LADDER_RULE_SELECT: Record<string, boolean> = {
   userMattermostId: true,
   userWebhookId: true,
   customNotificationChannelId: true,
+  customNotificationChannel: { name: true },
 };
 
 export class PagingLadderSaveError extends Error {}
@@ -166,6 +179,102 @@ const readSeverities: (
     });
 
   return result.data;
+};
+
+const toChoice: (data: {
+  column: PagingMethodColumn;
+  model: BaseModel;
+  isVerified: boolean;
+  // A number an administrator added that this server pages unverified (#12627).
+  isUsableUnverified?: boolean | undefined;
+  hasPushLevel?: boolean | undefined;
+}) => PagingMethodChoice | null = (data: {
+  column: PagingMethodColumn;
+  model: BaseModel;
+  isVerified: boolean;
+  isUsableUnverified?: boolean | undefined;
+  hasPushLevel?: boolean | undefined;
+}): PagingMethodChoice | null => {
+  if (!data.model.id) {
+    return null;
+  }
+
+  const label: { title: string; identifier: string } = splitMethodLabel(
+    NotificationMethodUtil.getLabel(data.model),
+  );
+
+  return {
+    methodColumn: data.column,
+    methodId: data.model.id.toString(),
+    channel: getChannelForPagingMethodColumn(data.column),
+    title: label.title,
+    identifier: label.identifier,
+    isVerified: data.isVerified,
+    ...(data.isUsableUnverified && !data.isVerified
+      ? { isUsableUnverified: true }
+      : {}),
+    hasPushLevel: Boolean(data.hasPushLevel),
+  };
+};
+
+/*
+ * The custom channels that the rules name (#20730). The list of the server's
+ * channels holds those that are on: one that is turned off stays in the
+ * rules, and is said to be off only when that list could be read.
+ */
+const readChannelsOfRules: (
+  rules: ReadonlyArray<UserNotificationRule>,
+) => Promise<Array<PagingMethodChoice>> = async (
+  rules: ReadonlyArray<UserNotificationRule>,
+): Promise<Array<PagingMethodChoice>> => {
+  const channels: Map<string, PagingMethodChoice> = new Map();
+
+  for (const rule of rules) {
+    const model: CustomNotificationChannel | undefined =
+      rule.customNotificationChannel;
+    const id: ObjectID | undefined = rule.customNotificationChannelId;
+
+    if (!model || !id) {
+      continue;
+    }
+
+    model.id = id;
+
+    const choice: PagingMethodChoice | null = toChoice({
+      column: "customNotificationChannelId",
+      model: model,
+      isVerified: true,
+    });
+
+    if (choice) {
+      channels.set(choice.methodId, choice);
+    }
+  }
+
+  if (channels.size === 0) {
+    return [];
+  }
+
+  let turnedOn: Array<CustomNotificationChannel> | null = null;
+
+  try {
+    turnedOn = await loadCustomNotificationChannels();
+  } catch {
+    turnedOn = null;
+  }
+
+  return [...channels.values()].map(
+    (choice: PagingMethodChoice): PagingMethodChoice => {
+      return {
+        ...choice,
+        isTurnedOff:
+          turnedOn !== null &&
+          !turnedOn.some((channel: CustomNotificationChannel): boolean => {
+            return channel.id?.toString() === choice.methodId;
+          }),
+      };
+    },
+  );
 };
 
 export const loadPagingLadderData: (
@@ -209,45 +318,10 @@ export const loadPagingLadderData: (
       alertSeverities: alertSeverities,
     }),
     rules: ruleList.data as unknown as Array<PagingLadderRule>,
+    channelsOfRules: await readChannelsOfRules(ruleList.data),
     severityColors: severityColors,
     isPhoneMethodRequired: projectFacts.isPhoneMethodRequired,
     defaultSteps: projectFacts.defaultSteps,
-  };
-};
-
-const toChoice: (data: {
-  column: PagingMethodColumn;
-  model: BaseModel;
-  isVerified: boolean;
-  // A number an administrator added that this server pages unverified (#12627).
-  isUsableUnverified?: boolean | undefined;
-  hasPushLevel?: boolean | undefined;
-}) => PagingMethodChoice | null = (data: {
-  column: PagingMethodColumn;
-  model: BaseModel;
-  isVerified: boolean;
-  isUsableUnverified?: boolean | undefined;
-  hasPushLevel?: boolean | undefined;
-}): PagingMethodChoice | null => {
-  if (!data.model.id) {
-    return null;
-  }
-
-  const label: { title: string; identifier: string } = splitMethodLabel(
-    NotificationMethodUtil.getLabel(data.model),
-  );
-
-  return {
-    methodColumn: data.column,
-    methodId: data.model.id.toString(),
-    channel: getChannelForPagingMethodColumn(data.column),
-    title: label.title,
-    identifier: label.identifier,
-    isVerified: data.isVerified,
-    ...(data.isUsableUnverified && !data.isVerified
-      ? { isUsableUnverified: true }
-      : {}),
-    hasPushLevel: Boolean(data.hasPushLevel),
   };
 };
 

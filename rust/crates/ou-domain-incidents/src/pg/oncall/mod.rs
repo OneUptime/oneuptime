@@ -124,25 +124,29 @@ pub(super) struct MethodTable {
 }
 
 impl MethodTable {
-    /// The methods of this kind `$1`'s person `$2` may be paged on in project `$1`, honoring
-    /// `GlobalConfig.allowUnverifiedAdminPhoneNotifications` for SMS/Call (`#12627`, `#16605`)
-    /// and `custom_channels_are_active` for `CustomNotificationChannel`.
+    /// The methods of this kind that a step of person `$2`'s ladder in project `$1` may name:
+    /// those they may be paged on, honoring `GlobalConfig.allowUnverifiedAdminPhoneNotifications`
+    /// for SMS/Call (`#12627`, `#16605`). Of the custom channels, those that are on, which none is
+    /// without `custom_channels_active`, and those that their rules name already: a channel that
+    /// is turned off sends nothing and leaves nobody's rules (`#20730`).
     pub(super) fn usable(
         &self,
         allow_unverified_admin_phone: bool,
         custom_channels_active: bool,
     ) -> String {
         if !self.personal {
-            if !custom_channels_active {
-                return format!(
-                    r#"SELECT '{}'::text AS channel, NULL::text AS id WHERE FALSE"#,
-                    self.channel
-                );
-            }
+            let is_on = if custom_channels_active {
+                r#"m."isEnabled""#
+            } else {
+                "FALSE"
+            };
             return format!(
                 r#"SELECT '{}' AS channel, m."_id"::text AS id FROM "{}" m
-                   WHERE m."isEnabled" AND m."deletedAt" IS NULL"#,
-                self.channel, self.table
+                   WHERE m."deletedAt" IS NULL AND ({is_on} OR EXISTS (
+                       SELECT 1 FROM "UserNotificationRule" r
+                       WHERE r."projectId" = $1 AND r."userId" = $2 AND r."deletedAt" IS NULL
+                         AND r."{}" = m."_id"))"#,
+                self.channel, self.table, self.column
             );
         }
         let verified = if !self.verified {
