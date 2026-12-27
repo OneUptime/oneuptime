@@ -509,6 +509,27 @@ fn guard_version(
     true
 }
 
+/// Whether the branch brings the release `APP_TAG` names, if it names one: its images run with
+/// its own files. After `oneuptime rollback`, and where a release was picked, the branch goes on
+/// without them, and which of the two was meant is not for an update to guess.
+fn is_release_of_app_tag(app_tag: &str, newest: &str, console: &mut Console<'_>) -> bool {
+    let (Some(pinned), Some(newest)) = (parse_version(app_tag), parse_version(newest)) else {
+        return true;
+    };
+    if pinned == newest {
+        return true;
+    }
+    let edition = if app_tag.starts_with(ENTERPRISE_TAG_PREFIX) {
+        ENTERPRISE_TAG_PREFIX
+    } else {
+        ""
+    };
+    console.say(&format!(
+        "  {STOP} APP_TAG in {CONFIG_FILE} is {app_tag}, so {pinned}'s images run here, which this update would leave with {newest}'s files. Nothing was changed. To update to the newest release and follow it from then on, set APP_TAG={edition}release in {CONFIG_FILE}, then run oneuptime update. To move to one release and stay on it, run oneuptime update --to {newest}."
+    ));
+    false
+}
+
 /// BreakingChanges.js: says the breaking changes on the way, and asks whether
 /// to go on, before anything is backed up, pulled or moved.
 fn review_breaking_changes(
@@ -1028,7 +1049,10 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
         return 1;
     };
 
+    let follows_branch = is_git && bundle.is_none() && target_override.is_none();
     if !guard_version(&current_version, &target.version, allow_major_skip, console)
+        || (follows_branch
+            && !is_release_of_app_tag(&install.env.or("APP_TAG", ""), &target.version, console))
         || (bundle.is_none()
             && !can_pull(
                 &install,
