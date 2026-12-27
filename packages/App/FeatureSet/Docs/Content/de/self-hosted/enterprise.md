@@ -244,14 +244,15 @@ Was endet, wenn eine Lizenz ausläuft:
 - **Die Audit-Protokollierung zeichnet nichts mehr auf.** Bisher aufgezeichnete Audit-Logs bleiben erhalten.
 - **Aufbewahrungs-Überschreibungen gelten nicht mehr.** Neue Telemetrie wird für die Standard-Aufbewahrung des Projekts behalten. Bereits gespeicherte Telemetrie behält die Aufbewahrung, mit der sie geschrieben wurde. Über die API können Sie eine Überschreibung weiterhin entfernen, aber keine setzen.
 - **Statusseiten zeigen wieder Powered by OneUptime.** Eine Seite, die die Zeile ausblendet, zeigt sie, bis eine Lizenz aktiviert ist. Die Einstellung bleibt erhalten.
-- **Geplante Backups enden.** Es wird kein neues Backup erstellt. Bereits erstellte Backups bleiben an ihrem Ziel, und Sie können sie weiterhin wiederherstellen und löschen.
+- **Geplante Backups und Wiederherstellungstests enden.** Es wird kein neues Backup erstellt. Bereits erstellte Backups bleiben an ihrem Ziel, und Sie können sie weiterhin wiederherstellen und löschen.
 - **Benutzerdefinierte Kanäle werden angehalten.** An einen benutzerdefinierten Kanal wird weder ein Alarm noch eine Benachrichtigung gesendet, und in Bereitschaftsregeln wird keiner angeboten. Die Kanäle und die Regeln, die sie verwenden, bleiben erhalten, und Sie können einen Kanal weiterhin löschen.
+- **Die Zustandswarnungen für PostgreSQL und Valkey enden.** Sie werden den Master-Admins nicht mehr per E-Mail gesendet. Die Enterprise-Dashboards unter OneUptime-Zustand und die Query Console sind gesperrt.
 - **Hilfe und Support kehrt zu den Standardwerten von OneUptime zurück.** Jeder Link und jede Meldung zeigt den Standardwert von OneUptime, bis eine Lizenz aktiviert wird. Ihre gespeicherten Einstellungen bleiben erhalten.
 
 Was **nicht** endet:
 
 - **Single Sign-On.** Die Anmeldung per SAML und OIDC für Projekte, private Statusseiten, die gesamte Instanz (globales SSO) und die mobilen Apps sowie „Require SSO to sign in“ gehören zu jeder Edition. Eine abgelaufene Lizenz ändert nichts daran, und die Single-Sign-On-Konfiguration bleibt bearbeitbar.
-- **Das Kern-Monitoring ist nie betroffen**: Monitore, Warnungen, Incidents, Bereitschaftsdienst, Statusseiten und Telemetrie funktionieren alle weiter.
+- **Das Kern-Monitoring ist nie betroffen**: Monitore, Warnungen, Incidents, Bereitschaftsdienst, Statusseiten und Telemetrie funktionieren alle weiter. Alarme werden weiterhin per E-Mail, SMS, Anruf, Push-Benachrichtigung und Chat gesendet.
 - **Master-Admins können sich immer mit ihrem Passwort anmelden.**
 - **Benutzerdefinierte Rollen, IP-Zulassungslisten und die Zugriffssteuerung für Statusseiten gelten weiter.** Sie können sie entfernen, aber nicht anlegen oder ändern.
 - **Sitzungsdauern gelten weiter.** Sie können sie entfernen, aber nicht festlegen oder ändern.

@@ -244,14 +244,15 @@ Qué se detiene cuando una licencia caduca:
 - **El registro de auditoría deja de grabar.** Los registros de auditoría grabados hasta entonces se conservan.
 - **Las anulaciones de retención dejan de aplicarse.** La telemetría nueva se conserva durante la retención predeterminada del proyecto. La telemetría ya almacenada conserva la retención con la que se escribió. Todavía puede borrar una anulación por la API, pero no configurar una.
 - **Las páginas de estado vuelven a mostrar Powered by OneUptime.** Una página que oculta la línea la muestra hasta que se activa una licencia. El ajuste se conserva.
-- **Las copias de seguridad programadas se detienen.** No se hace ninguna copia nueva. Las copias ya hechas siguen en su destino, y todavía puede restaurarlas y eliminarlas.
+- **Las copias de seguridad programadas y los simulacros de restauración se detienen.** No se hace ninguna copia nueva. Las copias ya hechas siguen en su destino, y todavía puede restaurarlas y eliminarlas.
 - **Los canales personalizados se detienen.** No se envía ningún aviso ni notificación a un canal personalizado, y no se ofrece ninguno en las reglas de guardia. Los canales y las reglas que los usan se conservan, y todavía puede eliminar un canal.
+- **Las alertas de salud de PostgreSQL y Valkey se detienen.** Ya no se envían por correo electrónico a los administradores maestros. Los paneles Enterprise de Estado de OneUptime y la Consola de consultas quedan bloqueados.
 - **Ayuda y soporte vuelve a los valores predeterminados de OneUptime.** Cada enlace y mensaje muestra el valor predeterminado de OneUptime hasta que se active una licencia. Tus ajustes guardados se conservan.
 
 Qué **no** se detiene:
 
 - **El inicio de sesión único.** El inicio de sesión SAML y OIDC en proyectos, páginas de estado privadas, toda la instancia (SSO global) y las aplicaciones móviles, así como «Require SSO to sign in», forman parte de todas las ediciones. Una licencia caducada no cambia nada de esto, y la configuración del inicio de sesión único sigue siendo editable.
-- **La monitorización básica nunca se ve afectada**: monitores, alertas, incidentes, guardias, páginas de estado y telemetría siguen funcionando.
+- **La monitorización básica nunca se ve afectada**: monitores, alertas, incidentes, guardias, páginas de estado y telemetría siguen funcionando. Los avisos se siguen enviando por correo electrónico, SMS, llamada, notificación push y chat.
 - **Los administradores maestros siempre pueden iniciar sesión con su contraseña.**
 - **Los roles personalizados, las listas de IP permitidas y los controles de acceso de las páginas de estado siguen aplicándose.** Puede quitarlos, pero no crearlos ni cambiarlos.
 - **Las duraciones de la sesión siguen aplicándose.** Puede quitarlas, pero no establecerlas ni cambiarlas.

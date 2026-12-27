@@ -161,25 +161,30 @@ pub enum EnterpriseFeature {
 }
 
 impl EnterpriseFeature {
-    /// Parses a wire feature name; explicitly rejects retired `"sso"`.
+    /// Every feature, in the order the expiry reminder names what stops with the license: first
+    /// what nobody would notice.
+    pub const EACH: [Self; 13] = [
+        Self::CustomNotificationChannels,
+        Self::Backups,
+        Self::Scim,
+        Self::AuditLogs,
+        Self::InstanceHealth,
+        Self::TelemetryRetention,
+        Self::StatusPageBranding,
+        Self::HelpAndSupport,
+        Self::TeamCompliance,
+        Self::CustomRoles,
+        Self::IpAllowlists,
+        Self::StatusPageAccessControls,
+        Self::SessionLength,
+    ];
+
+    /// Parses a wire feature name; the retired `"sso"` is none.
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "*" => Some(Self::All),
-            "scim" => Some(Self::Scim),
-            "team-compliance" => Some(Self::TeamCompliance),
-            "audit-logs" => Some(Self::AuditLogs),
-            "instance-health" => Some(Self::InstanceHealth),
-            "telemetry-retention" => Some(Self::TelemetryRetention),
-            "custom-roles" => Some(Self::CustomRoles),
-            "ip-allowlists" => Some(Self::IpAllowlists),
-            "status-page-branding" => Some(Self::StatusPageBranding),
-            "status-page-access-controls" => Some(Self::StatusPageAccessControls),
-            "backups" => Some(Self::Backups),
-            "custom-notification-channels" => Some(Self::CustomNotificationChannels),
-            "session-length" => Some(Self::SessionLength),
-            "help-and-support" => Some(Self::HelpAndSupport),
-            _ => None,
-        }
+        let raw = raw.trim();
+        std::iter::once(Self::All)
+            .chain(Self::EACH)
+            .find(|feature| feature.as_str() == raw)
     }
 
     /// Canonical wire string for this feature.

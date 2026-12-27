@@ -244,14 +244,15 @@ O que para quando uma licença expira:
 - **O registro de auditoria deixa de gravar.** Os logs de auditoria gravados até então são mantidos.
 - **As substituições de retenção deixam de valer.** A telemetria nova é mantida pela retenção padrão do projeto. A telemetria já armazenada mantém a retenção com que foi gravada. Você ainda pode apagar uma substituição pela API, mas não configurar uma.
 - **As páginas de status voltam a mostrar Powered by OneUptime.** Uma página que oculta a linha a mostra até que uma licença seja ativada. A configuração é mantida.
-- **Os backups agendados param.** Nenhum backup novo é feito. Os backups já feitos continuam no destino, e você ainda pode restaurá-los e excluí-los.
+- **Os backups agendados e os testes de restauração param.** Nenhum backup novo é feito. Os backups já feitos continuam no destino, e você ainda pode restaurá-los e excluí-los.
 - **Os canais personalizados param.** Nenhum alerta ou notificação é enviado a um canal personalizado, e nenhum é oferecido nas regras de plantão. Os canais e as regras que os usam são mantidos, e você ainda pode excluir um canal.
+- **Os alertas de saúde do PostgreSQL e do Valkey param.** Eles não são mais enviados por e-mail aos administradores master. Os painéis Integridade do OneUptime de Enterprise e o Console de consultas ficam bloqueados.
 - **Ajuda e suporte volta aos padrões do OneUptime.** Cada link e mensagem mostra o padrão do OneUptime até que uma licença seja ativada. Suas configurações salvas são mantidas.
 
 O que **não** para:
 
 - **O login único.** O login SAML e OIDC em projetos, páginas de status privadas, na instância inteira (SSO global) e nos aplicativos móveis, e «Require SSO to sign in», fazem parte de todas as edições. Uma licença expirada não muda nada disso, e a configuração do login único continua editável.
-- **O monitoramento principal nunca é afetado**: monitores, alertas, incidentes, plantão, páginas de status e telemetria continuam funcionando.
+- **O monitoramento principal nunca é afetado**: monitores, alertas, incidentes, plantão, páginas de status e telemetria continuam funcionando. Os alertas continuam sendo enviados por e-mail, SMS, ligação, notificação push e chat.
 - **Os administradores master sempre podem entrar com a sua senha.**
 - **Funções personalizadas, listas de IPs permitidos e controles de acesso das páginas de status continuam valendo.** Você pode removê-los, mas não criá-los nem alterá-los.
 - **As durações da sessão continuam valendo.** Você pode removê-las, mas não defini-las nem alterá-las.

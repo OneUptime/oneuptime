@@ -244,14 +244,15 @@ Hvad der stopper, når en licens udløber:
 - **Auditlogningen holder op med at registrere.** Auditlogs, der er registreret indtil da, bevares.
 - **Tilsidesættelser af opbevaring holder op med at gælde.** Ny telemetri opbevares i projektets standardopbevaring. Telemetri, der allerede er gemt, beholder den opbevaring, den blev skrevet med. Du kan stadig rydde en tilsidesættelse via API'en, men ikke indstille en.
 - **Statussider viser Powered by OneUptime igen.** En side, der skjuler linjen, viser den, indtil en licens aktiveres. Indstillingen bevares.
-- **Planlagte sikkerhedskopier stopper.** Der laves ingen ny sikkerhedskopi. Sikkerhedskopier, der allerede er lavet, bliver på deres destination, og du kan stadig gendanne og slette dem.
+- **Planlagte sikkerhedskopier og gendannelsesøvelser stopper.** Der laves ingen ny sikkerhedskopi. Sikkerhedskopier, der allerede er lavet, bliver på deres destination, og du kan stadig gendanne og slette dem.
 - **Brugerdefinerede kanaler stopper.** Der sendes ingen alarmer eller notifikationer til en brugerdefineret kanal, og ingen tilbydes i vagtregler. Kanalerne og de regler, der bruger dem, bevares, og du kan stadig slette en kanal.
+- **Tilstandsadvarslerne for PostgreSQL og Valkey stopper.** De sendes ikke længere på e-mail til masteradministratorerne. Enterprise-dashboards under OneUptime-tilstand og Forespørgselskonsol er låst.
 - **Hjælp og support vender tilbage til OneUptimes standardindstillinger.** Hvert link og hver besked viser OneUptimes standard, indtil en licens aktiveres. Dine gemte indstillinger bevares.
 
 Hvad der **ikke** stopper:
 
 - **Single sign-on.** Login med SAML og OIDC til projekter, private statussider, hele instansen (globalt SSO) og mobilapps samt "Require SSO to sign in" er en del af alle udgaver. En udløbet licens ændrer intet af det, og konfigurationen af single sign-on kan stadig redigeres.
-- **Den grundlæggende overvågning påvirkes aldrig**: monitorer, advarsler, hændelser, vagtordning, statussider og telemetri virker alle fortsat.
+- **Den grundlæggende overvågning påvirkes aldrig**: monitorer, advarsler, hændelser, vagtordning, statussider og telemetri virker alle fortsat. Alarmer sendes stadig via e-mail, sms, opkald, pushnotifikation og chat.
 - **Masteradministratorer kan altid logge ind med deres adgangskode.**
 - **Brugerdefinerede roller, IP-tilladelseslister og adgangskontrol for statussider gælder fortsat.** Du kan fjerne dem, men ikke oprette eller ændre dem.
 - **Sessionslængder gælder fortsat.** Du kan fjerne dem, men ikke angive eller ændre dem.

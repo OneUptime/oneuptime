@@ -244,14 +244,15 @@ Wat stopt als een licentie afloopt:
 - **Auditlogging registreert niets meer.** Auditlogboeken die tot dan toe zijn vastgelegd, blijven bewaard.
 - **Bewaar-overschrijvingen gelden niet meer.** Nieuwe telemetrie wordt bewaard volgens de standaardbewaartermijn van het project. Telemetrie die al is opgeslagen, houdt de bewaartermijn waarmee ze is geschreven. Via de API kunt u een overschrijving nog wel wissen, maar niet instellen.
 - **Statuspagina's tonen weer Powered by OneUptime.** Een pagina die de regel verbergt, toont hem tot er een licentie is geactiveerd. De instelling blijft bewaard.
-- **Geplande back-ups stoppen.** Er wordt geen nieuwe back-up gemaakt. Back-ups die al zijn gemaakt, blijven op hun bestemming, en u kunt ze nog steeds terugzetten en verwijderen.
+- **Geplande back-ups en hersteloefeningen stoppen.** Er wordt geen nieuwe back-up gemaakt. Back-ups die al zijn gemaakt, blijven op hun bestemming, en u kunt ze nog steeds terugzetten en verwijderen.
 - **Aangepaste kanalen stoppen.** Er wordt geen oproep of melding naar een aangepast kanaal gestuurd, en in bereikbaarheidsregels wordt er geen aangeboden. De kanalen en de regels die ze gebruiken, blijven bewaard, en u kunt een kanaal nog steeds verwijderen.
+- **De gezondheidswaarschuwingen voor PostgreSQL en Valkey stoppen.** Ze worden niet meer naar de hoofdbeheerders gemaild. De enterprise-dashboards onder OneUptime-gezondheid en de Queryconsole zijn vergrendeld.
 - **Hulp en ondersteuning keert terug naar de standaardwaarden van OneUptime.** Elke link en elk bericht toont de standaardwaarde van OneUptime totdat een licentie is geactiveerd. Uw opgeslagen instellingen blijven bewaard.
 
 Wat **niet** stopt:
 
 - **Single sign-on.** Aanmelden met SAML en OIDC voor projecten, privé-statuspagina's, de hele instantie (globale SSO) en de mobiele apps, en "Require SSO to sign in", horen bij elke editie. Een verlopen licentie verandert daar niets aan, en de configuratie van single sign-on blijft bewerkbaar.
-- **De kernmonitoring wordt nooit geraakt**: monitors, alerts, incidenten, piketdienst, statuspagina's en telemetrie blijven allemaal werken.
+- **De kernmonitoring wordt nooit geraakt**: monitors, alerts, incidenten, piketdienst, statuspagina's en telemetrie blijven allemaal werken. Oproepen gaan nog steeds uit via e-mail, sms, telefoon, pushmelding en chat.
 - **Hoofdbeheerders kunnen zich altijd aanmelden met hun wachtwoord.**
 - **Aangepaste rollen, IP-toelatingslijsten en toegangsbeheer voor statuspagina's blijven gelden.** U kunt ze verwijderen, maar niet aanmaken of wijzigen.
 - **De sessieduur blijft gelden.** U kunt die verwijderen, maar niet instellen of wijzigen.

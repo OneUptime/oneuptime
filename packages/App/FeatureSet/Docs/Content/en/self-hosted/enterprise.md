@@ -244,14 +244,15 @@ What stops when a license lapses:
 - **Audit logging stops recording.** Audit logs recorded so far are kept.
 - **Retention overrides stop applying.** New telemetry is kept for the project's default retention. Telemetry already stored keeps the retention it was written with. You can still clear an override through the API, but not set one.
 - **Status pages show Powered by OneUptime again.** A page that hides the line shows it until a license is activated. The setting is kept.
-- **Scheduled backups stop.** No new backup is made. Backups already made stay at their destination, and you can still restore and delete them.
+- **Scheduled backups and restore drills stop.** No new backup is made. Backups already made stay at their destination, and you can still restore and delete them.
 - **Custom channels stop.** No page or notification is sent to a custom channel, and none is offered in on-call rules. The channels and the rules that use them are kept, and you can still delete a channel.
+- **PostgreSQL and Valkey health alerts stop.** They are no longer emailed to the master admins. The enterprise OneUptime Health dashboards and the Query Console are locked.
 - **Help and Support returns to OneUptime's defaults.** Every link and message shows OneUptime's default until a license is activated. Your saved settings are kept.
 
 What does **not** stop:
 
 - **Single sign-on.** SAML and OIDC sign-in for projects, private status pages, the whole instance (global SSO) and the mobile apps, and "Require SSO to sign in", are part of every edition. A lapsed license changes none of it, and single sign-on configuration stays editable.
-- **Core monitoring is never affected**: monitors, alerts, incidents, on-call, status pages and telemetry all keep working.
+- **Core monitoring is never affected**: monitors, alerts, incidents, on-call, status pages and telemetry all keep working. People are still paged by email, text message, call, push notification and chat.
 - **Master admins can always sign in with their password.**
 - **Custom roles, IP allowlists and status page access controls keep applying.** You can remove them, but not create or change them.
 - **Session lengths keep applying.** You can remove them, but not set or change them.
