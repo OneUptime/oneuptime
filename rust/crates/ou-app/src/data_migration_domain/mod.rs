@@ -26,6 +26,10 @@ use ou_setup::migrations_17x::{DomainDataMigrationRunner, DomainMigrationFuture}
 use ou_workers::ExecutorDeps;
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
+
+use crate::database::MetricsBehind;
+use crate::written_behind::{WrittenBehind, HANDED_ON_WITHIN};
 
 /// Runs all domain-engine-backed data migrations (`17.x` + pre-`17.0.0`) on the
 /// live PostgreSQL, ClickHouse, and Valkey/local cache connections used by
@@ -35,6 +39,8 @@ pub struct AppDomainDataMigrationRunner {
     locks: Arc<dyn DistributedLock>,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
+    /// The metrics of the incidents and alerts the migrations change.
+    behind: Option<WrittenBehind>,
 }
 
 impl std::fmt::Debug for AppDomainDataMigrationRunner {
@@ -79,13 +85,28 @@ impl AppDomainDataMigrationRunner {
             );
         }
 
-        let incidents_deps = IncidentsHookDeps::new(crate::billing_enabled(env))
+        let behind = clickhouse.as_ref().map(|clickhouse| WrittenBehind {
+            clickhouse: clickhouse.clone(),
+            metrics: Some(MetricsBehind::new(
+                pool.clone(),
+                clickhouse.clone(),
+                valkey.clone(),
+            )),
+            arrivals: None,
+            postgres: pool.clone(),
+        });
+        let metrics = behind.as_ref().and_then(|behind| behind.metrics.clone());
+        let mut incidents_deps = IncidentsHookDeps::new(crate::billing_enabled(env))
             .with_incidents_held_back(!env.opens_automatically(AutomaticRecord::Incident))
             .with_postgres(pool.clone())
             .with_encryption_secret(encryption_secret.clone())
             .with_previous_encryption_secret(previous_encryption_secret.clone())
             .with_dashboard_url(dashboard_url)
             .with_cache(Arc::clone(&cache));
+        if let Some(metrics) = &metrics {
+            incidents_deps =
+                incidents_deps.with_measurement_and_analytics_sink(Arc::new(metrics.clone()));
+        }
         if let Err(err) = register_incident_model_hooks(&mut hooks, &incidents_deps) {
             tracing::warn!(
                 error = %err,
@@ -102,6 +123,9 @@ impl AppDomainDataMigrationRunner {
                 ..PgServiceConfig::without_key()
             },
         ));
+        if let Some(metrics) = &metrics {
+            metrics.set_service(&service);
+        }
 
         let mut deps = ExecutorDeps::new(pool, service, cache).with_env(env.clone());
         if let Some(ch) = clickhouse {
@@ -116,6 +140,15 @@ impl AppDomainDataMigrationRunner {
             locks,
             encryption_secret,
             previous_encryption_secret,
+            behind,
+        }
+    }
+
+    /// Waits up to `budget` until ClickHouse has the metrics of the incidents and alerts the
+    /// migrations changed. What it has not by then waits in the job queue for a server.
+    pub async fn finish(&self, budget: Duration) {
+        if let Some(behind) = &self.behind {
+            behind.finish(budget, HANDED_ON_WITHIN).await;
         }
     }
 

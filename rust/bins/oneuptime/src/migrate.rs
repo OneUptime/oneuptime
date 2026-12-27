@@ -108,6 +108,10 @@ const WAIT_MIGRATIONS_NAMED: usize = 5;
 /// How long Valkey has to answer the migrations a server runs: they go on without it.
 const VALKEY_HAS: Duration = Duration::from_secs(2);
 
+/// How long ClickHouse has to take the metrics of the incidents and alerts that the data migrations
+/// change. A server writes what it has not by then.
+const METRICS_WRITTEN_WITHIN: Duration = Duration::from_secs(60);
+
 /// The tasks of ClickHouse's distributed DDL queue that are not finished
 /// (`warnOnUnfinishedDistributedDdl`).
 const UNFINISHED_DISTRIBUTED_DDL: &str = "SELECT entry, host, status FROM system.distributed_ddl_queue WHERE status != 'Finished' ORDER BY entry ASC LIMIT 200";
@@ -710,12 +714,21 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
         Err(why) if run.start.is_some() && clickhouse_waits.is_none() => {
             // One of those that need ClickHouse may have failed: a server needs the others alone.
             step.without_clickhouse = true;
-            let others = run_data_migrations(pool, recorder, &step).await?;
-            clickhouse_waits = Some(why);
+            let others = run_data_migrations(pool, recorder, &step).await;
+            clickhouse_waits = others.is_ok().then_some(why);
             others
         }
-        ran => ran?,
+        ran => ran,
     };
+    // Also when one failed: those before it do not run again.
+    domain_runner
+        .finish(if step.without_clickhouse {
+            Duration::ZERO
+        } else {
+            METRICS_WRITTEN_WITHIN
+        })
+        .await;
+    let data = data?;
     match (&clickhouse_waits, run.start) {
         (Some(why), Some(start)) => {
             tracing::error!(
@@ -2523,6 +2536,130 @@ mod tests {
         assert_eq!(tables.why_missing(), None);
         let ran = data_migrations(&pool).await?;
         assert!(all.is_subset(&ran));
+        pool.close().await;
+        Ok(())
+    }
+
+    /// An incident of a monitor that is turned off, whose recovery would have resolved it.
+    async fn incident_the_upgrade_resolves(pool: &PgPool) -> Result<String, sqlx::Error> {
+        let steps = json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [{
+            "_type": "MonitorStep",
+            "value": { "id": "step", "monitorCriteria": { "_type": "MonitorCriteria", "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": {
+                        "id": "offline",
+                        "incidents": [{ "id": "outage", "autoResolveIncident": true }],
+                    },
+                }],
+            } } },
+        }] } });
+        let incident = sqlx::query_scalar(
+            r#"WITH project AS (
+                 INSERT INTO "Project" (version, name, slug)
+                 VALUES (1, 'Shop', gen_random_uuid()::text) RETURNING "_id"),
+               offline AS (
+                 INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority, "isOfflineState")
+                 SELECT 1, "_id", 'Offline', gen_random_uuid()::text, '#ef4444', 2, TRUE FROM project RETURNING "_id"),
+               monitor AS (
+                 INSERT INTO "Monitor" (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId",
+                                        "monitorSteps", "disableActiveMonitoring")
+                 SELECT 1, project."_id", 'Checkout', gen_random_uuid()::text, 'API', offline."_id", $1, TRUE
+                   FROM project, offline RETURNING "_id"),
+               investigating AS (
+                 INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState")
+                 SELECT 1, "_id", 'Investigating', gen_random_uuid()::text, '#ef4444', 1, TRUE FROM project RETURNING "_id"),
+               resolved AS (
+                 INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isResolvedState")
+                 SELECT 1, "_id", 'Resolved', gen_random_uuid()::text, '#22c55e', 2, TRUE FROM project),
+               severity AS (
+                 INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+                 SELECT 1, "_id", 'Major', gen_random_uuid()::text, '#ef4444', 1 FROM project RETURNING "_id"),
+               measurement AS (
+                 INSERT INTO "IncidentMeasurement" (version, "projectId", name, key, unit, "metricName",
+                                                    "startAnchorType", "endAnchorType", "endIncidentStateRole",
+                                                    "endStateOccurrence")
+                 SELECT 1, "_id", 'Open for', 'open-for', 'minutes', 'oneuptime.incident.open-for',
+                        'Created At', 'State Role Entered', 'Resolved', 'First' FROM project),
+               incident AS (
+                 INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId",
+                                         "incidentSeverityId", "createdCriteriaId", "createdIncidentTemplateId",
+                                         "createdAt")
+                 SELECT 1, project."_id", 'Checkout is down', gen_random_uuid()::text, investigating."_id",
+                        severity."_id", 'offline', 'outage', now() - interval '10 minutes'
+                   FROM project, investigating, severity RETURNING "_id")
+               INSERT INTO "IncidentMonitor" ("incidentId", "monitorId")
+               SELECT incident."_id", monitor."_id" FROM incident, monitor RETURNING "incidentId"::text"#,
+        )
+        .bind(steps)
+        .fetch_one(pool)
+        .await?;
+        sqlx::query(r#"DELETE FROM public."DataMigrations" WHERE "name" = $1"#)
+            .bind("ResolveWhatMonitorsTurnedOffWouldHaveResolved")
+            .execute(pool)
+            .await?;
+        Ok(incident)
+    }
+
+    /// Whether `incident` is resolved, and the state of its measurement.
+    async fn resolved_and_measured(
+        pool: &PgPool,
+        incident: &str,
+    ) -> Result<(bool, String, bool), sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT state."isResolvedState", measured.status,
+                      measured."endedAt" IS NOT NULL AND measured."valueInSeconds" BETWEEN 600 AND 900
+                 FROM "Incident" incident
+                 JOIN "IncidentState" state ON state."_id" = incident."currentIncidentStateId"
+                 JOIN "IncidentMeasurementValue" measured ON measured."incidentId" = incident."_id"
+                WHERE incident."_id"::text = $1"#,
+        )
+        .bind(incident)
+        .fetch_one(pool)
+        .await
+    }
+
+    /// #21017: an incident that an upgrade resolves counts in the project's times as one that a
+    /// person resolves does. ClickHouse has its metrics as the migrations end, and a server that
+    /// starts while ClickHouse is away writes them later.
+    #[tokio::test]
+    async fn an_incident_the_upgrade_resolves_has_its_times() -> TestResult {
+        ou_testkit::trace_everything();
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        let env = test_env(&pg, &ch, &[])?;
+        run_migrate(&env, WET).await?;
+        let pool = pg.connect().await?;
+        let measured = (true, "Recorded".to_string(), true);
+
+        let incident = incident_the_upgrade_resolves(&pool).await?;
+        run_migrate(&env, WET).await?;
+        assert_eq!(resolved_and_measured(&pool, &incident).await?, measured);
+        let database = ch.database();
+        let written = ch
+            .server()
+            .execute(&format!(
+                "SELECT DISTINCT name FROM `{database}`.MutableMetricItem WHERE primaryEntityId = '{incident}'
+                    AND name IN ('oneuptime.incident.time-to-resolve', 'oneuptime.incident.open-for') ORDER BY name"
+            ))
+            .await?;
+        let names: Vec<&str> = written.split_whitespace().collect();
+        let expected = [
+            "oneuptime.incident.open-for",
+            "oneuptime.incident.time-to-resolve",
+        ];
+        assert_eq!(names, expected);
+
+        let incident = incident_the_upgrade_resolves(&pool).await?;
+        let away = test_env(&pg, &ch, &[("CLICKHOUSE_PORT", "1")])?;
+        migrate_at_start(&away, &ReleaseTables::default(), Duration::ZERO).await?;
+        assert_eq!(resolved_and_measured(&pool, &incident).await?, measured);
+        let left: String = sqlx::query_scalar(
+            r#"SELECT string_agg("payload"::text, ' ') FROM ou_jobs
+                WHERE "payload"->>'jobName' = 'Telemetry:WriteRecordMetricsOfStoppedServer'"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(left.contains(&incident), "{left}");
         pool.close().await;
         Ok(())
     }

@@ -154,7 +154,7 @@ impl WrittenBehind {
                 tracing::warn!(
                     bytes,
                     records,
-                    "graceful shutdown: ClickHouse did not take the last monitor logs and metrics in time. They wait in PostgreSQL, and a server writes them once ClickHouse answers"
+                    "ClickHouse did not take the last monitor logs and metrics in time. They wait in PostgreSQL, and a server writes them once ClickHouse answers"
                 );
                 return;
             }
@@ -165,7 +165,7 @@ impl WrittenBehind {
             bytes,
             records,
             error,
-            "graceful shutdown: ClickHouse did not take the last monitor logs and metrics in time, and not all of them could be kept in PostgreSQL. The others are lost"
+            "ClickHouse did not take the last monitor logs and metrics in time, and not all of them could be kept in PostgreSQL. The others are lost"
         );
     }
 
