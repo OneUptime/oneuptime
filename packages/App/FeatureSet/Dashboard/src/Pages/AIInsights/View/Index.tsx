@@ -13,11 +13,13 @@ import {
   getSeverityTileClasses,
   getStatusElement,
   getStatusLabel,
+  getTriageVerdictElement,
 } from "../../../Components/AIInsights/InsightPresentation";
 import InsightFactsList, {
   InsightFact,
 } from "../../../Components/AIInsights/InsightFactsList";
 import InsightPanel from "../../../Components/AIInsights/InsightPanel";
+import InsightTriageReport from "../../../Components/AIInsights/InsightTriageReport";
 import InsightActionError, {
   InsightActionRefusal,
   readInsightActionRefusal,
@@ -238,6 +240,7 @@ const AIInsightViewPage: FunctionComponent<
             occurrenceCount: true,
             detailMarkdown: true,
             triageSummaryMarkdown: true,
+            classification: true,
             fixAiRunId: true,
           },
         });
@@ -1143,6 +1146,26 @@ const AIInsightViewPage: FunctionComponent<
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-3">
         <div className="min-w-0 space-y-5 xl:col-span-2">
           {/*
+           * What OneUptime AI made of it comes first once it has: whoever
+           * opens a finding wants to know what is wrong and what to do
+           * (issue #14343). The verdict is the title's badge.
+           */}
+          {insight.triageSummaryMarkdown ? (
+            <InsightPanel
+              title="AI Triage"
+              icon={IconProp.Sparkles}
+              badge={getTriageVerdictElement(insight.classification)}
+            >
+              <InsightTriageReport
+                reportMarkdown={insight.triageSummaryMarkdown}
+                insightId={modelId.toString()}
+              />
+            </InsightPanel>
+          ) : (
+            <></>
+          )}
+
+          {/*
            * What the finding rests on, in a reader's words: the numbers
            * OneUptime counted in the telemetry when it filed it (the
            * detector's own, deterministic - no AI wrote them). It said
@@ -1177,28 +1200,14 @@ const AIInsightViewPage: FunctionComponent<
             )}
           </InsightPanel>
 
-          {triageRun || insight.triageSummaryMarkdown ? (
+          {triageRun && !insight.triageSummaryMarkdown ? (
             <InsightPanel
               title="AI Triage"
               icon={IconProp.Sparkles}
               description="OneUptime AI looked into this without changing anything: the likely cause, what it affects and what to do first, with the evidence for each."
             >
               <div className="space-y-5">
-                {insight.triageSummaryMarkdown ? (
-                  /*
-                   * safeMode is mandatory here too: this summary is LLM output
-                   * produced from a prompt that embeds the insight's detail
-                   * markdown and the telemetry behind it, so it is
-                   * prompt-injectable — the model can be talked into emitting
-                   * an image or link the attacker chose. Same defense the AI
-                   * chat uses for the same reason
-                   * (Components/AIChat/SafeChatMarkdown).
-                   */
-                  <MarkdownViewer
-                    text={insight.triageSummaryMarkdown}
-                    safeMode={true}
-                  />
-                ) : isTriageFailed && triageRun ? (
+                {isTriageFailed ? (
                   /*
                    * What stopped it, in words to act on, how many times it
                    * was tried, and Try again (issues #6437, #6438).
@@ -1240,7 +1249,7 @@ const AIInsightViewPage: FunctionComponent<
                   is not drawn as a second message (a chat bubble that said
                   "Triaging…" again under the strip that said it).
                 */}
-                {!insight.triageSummaryMarkdown && triageEvents.length > 0 ? (
+                {triageEvents.length > 0 ? (
                   <section
                     aria-labelledby={triageActivityHeadingId}
                     data-testid="ai-triage-activity"
@@ -1257,9 +1266,7 @@ const AIInsightViewPage: FunctionComponent<
                         hideChrome={true}
                         showLiveIndicator={false}
                         maxVisibleSteps={MAX_VISIBLE_STEPS}
-                        run={
-                          triageRun ? toActivityFeedRun(triageRun) : undefined
-                        }
+                        run={toActivityFeedRun(triageRun)}
                         showStepTimes={true}
                         hasEarlierEvents={hasEarlierTriageEvents}
                       />

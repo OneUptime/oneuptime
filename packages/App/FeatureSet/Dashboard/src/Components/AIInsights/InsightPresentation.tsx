@@ -10,6 +10,7 @@ import {
 import IconProp from "Common/Types/Icon/IconProp";
 import { CodeTaskSummaryJSON } from "Common/Types/AI/CodeTask";
 import CodeTaskStageUtil from "Common/Types/AI/CodeTaskStage";
+import { getErrorClassBadgeLabel } from "../../Utils/ExceptionErrorClassLabels";
 import CodeTaskStageBadge from "../Code/CodeTaskStageBadge";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
@@ -308,4 +309,25 @@ export function getHumanVerdictElement(
     );
   }
   return <></>;
+}
+
+/*
+ * What the insight's triage judged it to be: a fault in the code, somebody's
+ * wrong input, a check doing its job, the environment. Nothing when it could
+ * not tell, or none has finished: a badge that says "we do not know" is noise.
+ */
+export function getTriageVerdictElement(
+  classification: string | undefined,
+): ReactElement | undefined {
+  const label: string | null = getErrorClassBadgeLabel(classification);
+
+  return label ? (
+    <Pill
+      text={label}
+      tone={PillTone.Neutral}
+      isDotHidden={true}
+      tooltip="Fault domain from AI triage"
+      dataTestId="ai-triage-verdict"
+    />
+  ) : undefined;
 }

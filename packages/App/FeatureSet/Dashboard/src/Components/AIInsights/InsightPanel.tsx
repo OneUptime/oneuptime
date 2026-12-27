@@ -8,6 +8,8 @@ export interface ComponentProps {
   title: string;
   description?: string | undefined;
   icon?: IconProp | undefined;
+  // What the section comes to in a word, at the end of its title's line.
+  badge?: ReactElement | undefined;
   children: Array<ReactElement> | ReactElement;
 }
 
@@ -42,6 +44,11 @@ const InsightPanel: FunctionComponent<ComponentProps> = (
           <h2 className="text-sm font-semibold text-gray-900">
             {translator.translateText(props.title)}
           </h2>
+          {props.badge ? (
+            <div className="ms-auto min-w-0">{props.badge}</div>
+          ) : (
+            <></>
+          )}
         </div>
         {props.description ? (
           <p className="mt-1.5 text-sm leading-relaxed text-gray-500">
