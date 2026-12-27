@@ -6,6 +6,7 @@
 //! routes), as Node gives them. Each case runs on the in-memory key store
 //! and on the PostgreSQL one, its keys rows as Node writes them.
 
+use crate::replay_routes::built_recorder;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
@@ -350,7 +351,8 @@ async fn ingest(backend: Backend) -> Result<Option<Ingest>, Box<dyn std::error::
     old.expired = true;
     keys.add(old).await?;
 
-    // The instance offers replays, and the project records those of its web app.
+    // The instance offers replays, its recorder is built, and the project records those of its web
+    // app.
     let (replay, policies, _) = SessionReplayState::in_memory(
         store.clone(),
         SessionReplayChunkStorage::new(
@@ -364,6 +366,7 @@ async fn ingest(backend: Backend) -> Result<Option<Ingest>, Box<dyn std::error::
             enabled_by_default: true,
             ..SessionReplaySettings::default()
         }),
+        artifacts: Arc::new(built_recorder()?),
         ..replay
     };
     policies.put_project(PROJECT, true);

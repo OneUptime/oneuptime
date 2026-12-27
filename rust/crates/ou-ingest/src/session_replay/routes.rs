@@ -25,9 +25,11 @@ pub(super) struct GateDecision {
     pub(super) directive: &'static str,
     pub(super) config_epoch: i64,
     pub(super) retry_after_seconds: Option<u64>,
+    /// What the refusal is counted as.
     pub(super) reason: &'static str,
     pub(super) policy: Option<Arc<SessionReplayGatePolicy>>,
-    /// Which switch refused replay, when it is not enabled (`policyRefusal`).
+    /// Which switch, or plan, refused replay when it is not enabled (`policyRefusal`): the
+    /// recorder prints this for the person who looks for it.
     pub(super) policy_refusal: Option<&'static str>,
 }
 
@@ -73,7 +75,7 @@ pub(super) async fn decide_chunk_request(
     }
     let resolution = match state
         .gate
-        .resolve_policy(input.project_id, input.app_identifier)
+        .resolve_running_policy(input.project_id, input.app_identifier)
         .await
     {
         Ok(resolution) => resolution,
@@ -94,14 +96,9 @@ pub(super) async fn decide_chunk_request(
         let refusal = resolution
             .refusal
             .unwrap_or(SessionReplayPolicyRefusal::ApplicationUnknown);
-        // The recorder prints the reason: a plan is not a switch somebody could look for.
-        let reason = match refusal {
-            SessionReplayPolicyRefusal::PlanNotIncluded => refusal.as_str(),
-            _ => "not-enabled",
-        };
         return GateDecision {
             policy_refusal: Some(refusal.as_str()),
-            ..GateDecision::stop(reason, None)
+            ..GateDecision::stop("not-enabled", None)
         };
     };
     if !is_origin_allowed(&policy, input.origin.as_deref()) {
@@ -165,6 +162,7 @@ pub(super) fn send_chunk_directive(status: StatusCode, decision: &GateDecision) 
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_seconds: Option<u64>,
     }
+    let reason = decision.policy_refusal.unwrap_or(decision.reason);
     let mut response = if status == StatusCode::NO_CONTENT {
         let mut response = StatusCode::NO_CONTENT.into_response();
         let headers = response.headers_mut();
@@ -178,7 +176,7 @@ pub(super) fn send_chunk_directive(status: StatusCode, decision: &GateDecision) 
         );
         headers.insert(
             "x-oneuptime-replay-reason",
-            HeaderValue::from_static(decision.reason),
+            HeaderValue::from_static(reason),
         );
         response
     } else {
@@ -187,7 +185,7 @@ pub(super) fn send_chunk_directive(status: StatusCode, decision: &GateDecision) 
             Json(ChunkResponse {
                 directive: decision.directive,
                 config_epoch: decision.config_epoch,
-                reason: decision.reason,
+                reason,
                 message: matches!(decision.outcome, GateOutcome::OriginRefused)
                     .then_some(APPLICATION_ORIGIN_REFUSED_MESSAGE),
                 retry_after_seconds: decision.retry_after_seconds,
