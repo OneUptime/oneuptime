@@ -340,9 +340,23 @@ describe("the messages people act on name Runbooks", () => {
     expect(runnerRuntime).toContain("(Runbooks > Runners)");
 
     // A variable a step names that is not there says where variables live.
-    expect(
-      read("Common", "Types", "Runbook", "RunbookVariableProblems.ts"),
-    ).toContain("(Runbooks → Settings → Global Variables)");
+    const runbookVariables: string = fs
+      .readFileSync(
+        path.join(
+          REPO_ROOT,
+          "rust",
+          "crates",
+          "ou-runbook",
+          "src",
+          "variables.rs",
+        ),
+        "utf8",
+      )
+      .replace(/\s+/g, " ");
+
+    expect(runbookVariables).toContain(
+      "Runbooks \\u{2192} Settings \\u{2192} Global Variables",
+    );
 
     /*
      * Where a step with no Runner of its own runs - the global Runners, or
