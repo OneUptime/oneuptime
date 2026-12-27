@@ -4,7 +4,7 @@ use super::provider::*;
 use super::token_store::*;
 use super::*;
 use crate::caller::RequestHeaders;
-use crate::dashboards_integrations::dashboard_pg_service;
+use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
 use crate::not_served::ZOOM_EVENTS_NOT_SET_UP;
 use crate::oauth_state::{
     consume_oauth_state, create_oauth_state, page_url, provider_error_from_query,
@@ -503,7 +503,7 @@ pub(super) async fn assert_may_start(
                             VIDEO_CALL_CONNECT_PERMISSION_MESSAGE.to_string(),
                         )
                     }
-                    DbError::PaymentRequired(msg) => PlatformError::Forbidden(msg),
+                    err @ DbError::PaymentRequired(_) => map_db_error(err),
                     other => PlatformError::Internal(other.to_string()),
                 })?;
             let matches_provider = found.rows.first().is_some_and(|r| {

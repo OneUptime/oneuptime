@@ -405,6 +405,10 @@ async fn incidents_api_routes_cover_active_incidents_who_is_told_affected_search
         DomainError::NotAuthorized(_)
     ));
     assert!(matches!(
+        incidents::map_pg_db_error(DbError::PaymentRequired("x".into())),
+        DomainError::PaymentRequired(_)
+    ));
+    assert!(matches!(
         incidents::map_pg_db_error(DbError::NotFound("x".into())),
         DomainError::NotFound(_)
     ));

@@ -307,7 +307,6 @@ fn map_declare_db_error(err: DbError) -> DeclareIncidentError {
         | DbError::Conflict(msg) => DeclareIncidentError::BadData(msg),
         DbError::NotAuthorized(msg)
         | DbError::Forbidden(msg)
-        | DbError::PaymentRequired(msg)
         | DbError::SsoRequired(msg)
         | DbError::NotAuthenticated(msg) => DeclareIncidentError::NotAuthorized(msg),
         DbError::NotFound(msg) | DbError::TenantNotFound(msg) => DeclareIncidentError::BadData(msg),
@@ -680,5 +679,17 @@ mod tests {
         );
         assert_eq!(record.get("hosts"), Some(&json!([{ "_id": host_id }])));
         assert_eq!(record.get("services"), Some(&json!([{ "_id": svc_id }])));
+    }
+
+    #[test]
+    fn map_declare_db_error_keeps_payment_required_status() {
+        let mapped = map_declare_db_error(DbError::PaymentRequired("Upgrade plan.".to_string()));
+        assert!(matches!(
+            mapped,
+            DeclareIncidentError::Failed(
+                ou_wire::ExceptionCode::PaymentRequiredException,
+                ref msg
+            ) if msg == "Upgrade plan."
+        ));
     }
 }

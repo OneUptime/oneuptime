@@ -36,13 +36,11 @@ fn read_case_id(body: &Value) -> Result<Uuid, PlatformError> {
 
 fn db_error_response(error: DbError) -> Response {
     match error {
-        DbError::NotAuthorized(msg) | DbError::Forbidden(msg) | DbError::PaymentRequired(msg) => {
-            PlatformError::Thrown {
-                code: ExceptionCode::NotAuthorizedException,
-                message: msg,
-            }
-            .into_response()
+        DbError::NotAuthorized(msg) | DbError::Forbidden(msg) => PlatformError::Thrown {
+            code: ExceptionCode::NotAuthorizedException,
+            message: msg,
         }
+        .into_response(),
         DbError::BadData(msg)
         | DbError::NameTaken { message: msg, .. }
         | DbError::ValueTaken { message: msg, .. }
@@ -197,5 +195,19 @@ pub(crate) async fn post_story(
         Ok(Some(story)) => Json(story).into_response(),
         Ok(None) => case_not_found_response(),
         Err(err) => db_error_response(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn db_error_response_keeps_payment_required_status() {
+        let resp = db_error_response(DbError::PaymentRequired(
+            "Upgrade your plan to use this feature.".to_string(),
+        ));
+        assert_eq!(resp.status(), StatusCode::PAYMENT_REQUIRED);
     }
 }

@@ -13,6 +13,7 @@ mod calendar_feeds_rbac;
 
 use self::calendar_feeds::*;
 use self::calendar_feeds_rbac::*;
+use crate::dashboards_integrations::map_db_error;
 use crate::state::{CachedHealthOutcome, PlatformDomainState, ShortLinkRecord};
 use crate::{assert_authenticated_project_member, assert_can_write, PlatformError, RequestHeaders};
 use axum::extract::{Path, State};
@@ -619,37 +620,6 @@ pub(super) fn push_encode_uri(out: &mut String, c: char) {
 // (`crate::tool_import::runs`). They answer what the Dashboard reads: a read
 // or an upload `{ runId }`, a run `{ run, plan?, report? }`.
 
-pub(super) fn tool_import_error(error: ou_db_pg::DbError) -> PlatformError {
-    use ou_db_pg::DbError;
-    match error {
-        DbError::BadData(message)
-        | DbError::NameTaken { message, .. }
-        | DbError::ValueTaken { message, .. }
-        | DbError::ReauthenticationRequired { message, .. }
-        | DbError::Conflict(message) => PlatformError::BadData(message),
-        DbError::TooManyRequestsWithRetryAfter {
-            message,
-            retry_after_secs,
-        } => PlatformError::TooManyRequests {
-            message,
-            retry_after_secs,
-        },
-        DbError::NotAuthenticated(message) => PlatformError::NotAuthenticated(message),
-        DbError::NotAuthorized(message)
-        | DbError::Forbidden(message)
-        | DbError::PaymentRequired(message)
-        | DbError::SsoRequired(message) => PlatformError::NotAuthorized(message),
-        DbError::NotFound(message) | DbError::TenantNotFound(message) => {
-            PlatformError::NotFound(message)
-        }
-        DbError::Database(why) => PlatformError::Internal(why),
-        said => PlatformError::Refused {
-            code: said.exception_code(),
-            message: said.to_string(),
-        },
-    }
-}
-
 /// The project's database: an import is kept there, and refused without it.
 pub(super) fn tool_import_pool(state: &PlatformDomainState) -> Result<sqlx::PgPool, PlatformError> {
     state.store.pg_pool().cloned().ok_or_else(|| {
@@ -680,14 +650,14 @@ pub(super) fn assert_tool_import_allowed(
     principal: &crate::state::CallerPrincipal,
     body: &Value,
 ) -> Result<(), PlatformError> {
-    let source = crate::tool_import::runs::requested_source(body).map_err(tool_import_error)?;
+    let source = crate::tool_import::runs::requested_source(body).map_err(map_db_error)?;
     if principal.is_owner_or_admin() {
         return Ok(());
     }
     crate::tool_import::runs::assert_can_import_anything(source, |table| {
         principal.may(table, DatabaseRequestType::Create)
     })
-    .map_err(tool_import_error)
+    .map_err(map_db_error)
 }
 
 pub(super) fn tool_import_rbac(state: &PlatformDomainState) -> ou_db_pg::RbacEngine {
@@ -709,7 +679,7 @@ pub(super) async fn tool_import_list_runs(
     )
     .await
     .map(Json)
-    .map_err(tool_import_error)
+    .map_err(map_db_error)
 }
 
 pub(super) async fn tool_import_read(
@@ -721,7 +691,7 @@ pub(super) async fn tool_import_read(
     assert_can_write(&principal)?;
     assert_tool_import_allowed(&principal, &body)?;
     crate::tool_import::runs::check_read_request(&body, &tool_import_settings(&state))
-        .map_err(tool_import_error)?;
+        .map_err(map_db_error)?;
     let pool = tool_import_pool(&state)?;
     let run_id = crate::tool_import::runs::start_read(
         &pool,
@@ -732,7 +702,7 @@ pub(super) async fn tool_import_read(
         state.config.now(),
     )
     .await
-    .map_err(tool_import_error)?;
+    .map_err(map_db_error)?;
     Ok(Json(json!({ "runId": run_id })))
 }
 
@@ -747,12 +717,12 @@ pub(super) async fn tool_import_upload(
     // The file is read before anything is kept, and never stored itself.
     let now = state.config.now();
     let (source, snapshot) =
-        crate::tool_import::runs::read_upload(&body, now).map_err(tool_import_error)?;
+        crate::tool_import::runs::read_upload(&body, now).map_err(map_db_error)?;
     let pool = tool_import_pool(&state)?;
     let run_id =
         crate::tool_import::runs::keep_upload(&pool, &project_id, &user_id, source, &snapshot, now)
             .await
-            .map_err(tool_import_error)?;
+            .map_err(map_db_error)?;
     Ok(Json(json!({ "runId": run_id })))
 }
 
@@ -777,7 +747,7 @@ pub(super) async fn tool_import_get_run(
     )
     .await
     .map(Json)
-    .map_err(tool_import_error)
+    .map_err(map_db_error)
 }
 
 pub(super) async fn tool_import_start_run(
@@ -798,7 +768,7 @@ pub(super) async fn tool_import_start_run(
         state.config.now(),
     )
     .await
-    .map_err(tool_import_error)?;
+    .map_err(map_db_error)?;
     Ok(Json(json!({ "started": true })))
 }
 
@@ -818,7 +788,7 @@ pub(super) async fn tool_import_cancel_run(
         state.config.now(),
     )
     .await
-    .map_err(tool_import_error)?;
+    .map_err(map_db_error)?;
     Ok(Json(json!({ "cancelled": true })))
 }
 
