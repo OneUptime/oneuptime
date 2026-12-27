@@ -9,6 +9,7 @@ import {
 } from "Common/Types/Telemetry/TraceSpanType";
 import RouteMap, { RouteUtil } from "./RouteMap";
 import PageMap from "./PageMap";
+import { AIInsightResource, getAIInsightResource } from "./AIInsightResource";
 import { ProfilesUrlState, buildProfilesRoute } from "./ProfilesUrlState";
 /*
  * Sibling-relative on purpose: the `Common` package specifier resolves
@@ -57,10 +58,12 @@ import {
  *   MetricMissingRequestMetrics hour, the operations (the requests) its
  *                             metrics would measure
  *
+ * An insight about something else than a service - a host, a cluster, a
+ * function - opens its explorer on that resource, never on the service that
+ * is called the same (AIInsightResource).
+ *
  * Everything here is pure (no network, no React) so App/Tests/Dashboard can
- * exercise the whole matrix in plain Node; the caller resolves service
- * names to ObjectIDs (MetricsCrossSignalPivot.resolveServiceIdsByNames)
- * and passes the result in as `serviceId`.
+ * exercise the whole matrix in plain Node.
  */
 
 /*
@@ -129,13 +132,19 @@ export interface AIInsightExplorerLinkInput {
   insightType?: string | undefined;
   serviceName?: string | undefined;
   /**
-   * Service ObjectID string: the model's telemetryServiceId, or one the
-   * caller resolved from serviceName. When absent the scope degrades to a
-   * `resource.service.name` attribute filter (logs/traces carry resource
-   * attributes under that key at ingest) or, for the exceptions list —
-   * which has no name-shaped filter — to a reported drop.
+   * Service ObjectID string: the model's telemetryServiceId. When absent the
+   * scope degrades to a `resource.service.name` attribute filter (logs/traces
+   * carry resource attributes under that key at ingest) or, for the
+   * exceptions list — which has no name-shaped filter — to a reported drop.
    */
   serviceId?: string | undefined;
+  /**
+   * What the insight is about, by its kind and ID: the model's resourceType
+   * and resourceId. A resource that is no service is what the link is scoped
+   * to, and serviceId and serviceName are not read.
+   */
+  resourceType?: string | undefined;
+  resourceId?: string | undefined;
   /** NewException / ExceptionSpike: the exception group behind the insight. */
   telemetryExceptionId?: string | undefined;
   /** MetricDrift: the drifting metric's name. */
@@ -419,20 +428,30 @@ function withQueryParams(
   }
 }
 
-interface InsightServiceScope {
-  serviceIds?: Array<string> | undefined;
-  attributes?: Dictionary<string> | undefined;
-}
+type InsightServiceScope = Pick<
+  TelemetryCrossSignalScope,
+  "serviceIds" | "resourceFacetSelections" | "attributes"
+>;
 
 /*
- * Service scope for the logs/traces serializers: the resolved ObjectID when
- * the caller has one, else the name as a verbatim `resource.service.name`
+ * Service scope for the logs/traces serializers: the service's ObjectID when
+ * the insight has one, else the name as a verbatim `resource.service.name`
  * attribute (the same degradation MetricsCrossSignalPivot uses — logs and
- * spans store resource attributes under that key), else nothing.
+ * spans store resource attributes under that key), else nothing. A resource
+ * that is no service goes by its kind's own filter - by its ID alone where
+ * the explorers have none for the kind.
  */
 function buildServiceScope(
   input: AIInsightExplorerLinkInput,
 ): InsightServiceScope {
+  const resource: AIInsightResource | null = getAIInsightResource(input);
+
+  if (resource) {
+    return resource.facetKey
+      ? { resourceFacetSelections: { [resource.facetKey]: [resource.id] } }
+      : { serviceIds: [resource.id] };
+  }
+
   const serviceId: string | null = trimmedOrNull(input.serviceId);
 
   if (serviceId) {
@@ -528,10 +547,8 @@ function buildTraceFindingLink(
   input: AIInsightExplorerLinkInput,
 ): AIInsightExplorerLink | null {
   const serviceScope: InsightServiceScope = buildServiceScope(input);
-  const scopeParams: CrossSignalQueryParams = toTracesExplorerQueryParams({
-    serviceIds: serviceScope.serviceIds,
-    attributes: serviceScope.attributes,
-  });
+  const scopeParams: CrossSignalQueryParams =
+    toTracesExplorerQueryParams(serviceScope);
 
   const filters: Array<[string, string]> = [];
 
@@ -674,8 +691,7 @@ function buildLogFindingLink(
       : trimmedOrNull(input.log?.searchText);
 
   const scope: TelemetryCrossSignalScope = {
-    serviceIds: serviceScope.serviceIds,
-    attributes: serviceScope.attributes,
+    ...serviceScope,
     ...(severityTexts.length > 0 ? { severityTexts } : {}),
     ...(searchText ? { bodyContains: searchText } : {}),
     startTime: window?.startTime,
@@ -767,8 +783,7 @@ function buildMetricFindingLink(
     input.insightType === AIInsightType.MetricMissingRequestMetrics
   ) {
     const serialized: CrossSignalQueryParams = toTracesExplorerQueryParams({
-      serviceIds: serviceScope.serviceIds,
-      attributes: serviceScope.attributes,
+      ...serviceScope,
       startTime: window?.startTime,
       endTime: window?.endTime,
     });
@@ -839,8 +854,7 @@ function buildMetricFindingLink(
 
   const serialized: CrossSignalQueryParams = toMetricsExplorerQueryParams(
     {
-      serviceIds: serviceScope.serviceIds,
-      attributes: serviceScope.attributes,
+      ...serviceScope,
       startTime: window?.startTime,
       endTime: window?.endTime,
     },
@@ -911,8 +925,7 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
 
         const scope: TelemetryCrossSignalScope = {
           severityTexts: [...ERROR_LOG_SPIKE_SEVERITIES],
-          serviceIds: serviceScope.serviceIds,
-          attributes: serviceScope.attributes,
+          ...serviceScope,
           startTime: window?.startTime,
           endTime: window?.endTime,
         };
@@ -955,8 +968,7 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
         const serviceScope: InsightServiceScope = buildServiceScope(input);
 
         const scope: TelemetryCrossSignalScope = {
-          serviceIds: serviceScope.serviceIds,
-          attributes: serviceScope.attributes,
+          ...serviceScope,
           startTime: window?.startTime,
           endTime: window?.endTime,
         };
@@ -1016,19 +1028,23 @@ export const buildInsightInvestigationLink: BuildInsightInvestigationLinkFunctio
          * List fallback (ExceptionsViewer URL grammar): `status=all` keeps
          * resolved/archived groups visible on arrival, `filters` is a JSON
          * array of [facetKey, value] pairs where `primaryEntityId` takes
-         * the service ObjectID, and a Custom range needs `range` + `start`
-         * + `end`. The list has no name-shaped service filter, so a name
-         * that never resolved to an id is reported dropped rather than
-         * compiled into a `primaryEntityId = '<name>'` predicate that
-         * would match nothing.
+         * the service ObjectID and a resource's own facet key its ID, and a
+         * Custom range needs `range` + `start` + `end`. The list has no
+         * name-shaped service filter, so a name without an id is reported
+         * dropped rather than compiled into a `primaryEntityId = '<name>'`
+         * predicate that would match nothing.
          */
         const params: Dictionary<string> = { status: "all" };
         const dropped: Array<string> = [];
 
-        const serviceId: string | null = trimmedOrNull(input.serviceId);
+        const resource: AIInsightResource | null = getAIInsightResource(input);
+        const entityId: string | null =
+          resource?.id || trimmedOrNull(input.serviceId);
 
-        if (serviceId) {
-          params["filters"] = JSON.stringify([["primaryEntityId", serviceId]]);
+        if (entityId) {
+          params["filters"] = JSON.stringify([
+            [resource?.facetKey || "primaryEntityId", entityId],
+          ]);
         } else if (trimmedOrNull(input.serviceName)) {
           dropped.push("serviceIds");
         }

@@ -1540,6 +1540,26 @@ describe("ErrorLogSpike → Logs monitor", () => {
       basis: Prefill.ErrorLogSpikeThresholdBasis.ProjectBar,
     });
 
+    // A cluster called like the service is another entry (issue #20532).
+    expect(
+      Prefill.getErrorLogSpikeThreshold({
+        evidence: {
+          ...evidence,
+          baselineHourlyAverage: 400,
+          topServices: [
+            {
+              serviceName: "checkout",
+              count: 1000,
+              resourceType: "ProxmoxCluster",
+            },
+            { serviceName: "checkout", count: 700 },
+          ],
+        },
+        serviceName: "checkout",
+        isServiceScoped: true,
+      }).threshold,
+    ).toBe(700);
+
     // A service missing from the attribution list keeps the project's bar.
     expect(
       Prefill.getErrorLogSpikeThreshold({

@@ -1,6 +1,6 @@
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { toLabelTerm, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
 
@@ -36,7 +36,8 @@ export const INSIGHT_FACT_VALUE_CLASS_NAME: string =
  * already knows from every other "details" sidebar, so nothing has to be
  * decoded; in a narrow rail a long value goes under its label, still at
  * the end. Each label is given in English and drawn in the reader's
- * language.
+ * language, with a capital: what an insight is about is named by a noun the
+ * sentences share ("clúster de Proxmox", toLabelTerm).
  */
 const InsightFactsList: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -56,7 +57,10 @@ const InsightFactsList: FunctionComponent<ComponentProps> = (
               <span className="flex-shrink-0 text-gray-400">
                 <Icon icon={fact.icon} className="h-3.5 w-3.5" />
               </span>
-              {translator.translateText(fact.label)}
+              {toLabelTerm(
+                translator.translateText(fact.label) || fact.label,
+                translator.language,
+              )}
             </dt>
             {/*
              * Fall back to the value itself so a truncated Service or Metric

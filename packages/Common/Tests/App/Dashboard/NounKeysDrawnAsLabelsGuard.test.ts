@@ -244,6 +244,16 @@ const SITES: Readonly<Record<string, NounSite>> = {
       },
     ],
   },
+  [`${DASHBOARD}/Utils/AIInsightResource.ts`]: {
+    asLabel:
+      "What an AI insight is about, a row of its page's Details beside the resource's name (#20532).",
+    drawnBy: [
+      {
+        file: `${DASHBOARD}/Components/AIInsights/InsightFactsList.tsx`,
+        call: /toLabelTerm\(\s*translator\.translateText\(fact\.label\) \|\| fact\.label,\s*translator\.language,?\s*\)/,
+      },
+    ],
+  },
   "packages/Common/UI/Components/Dashboard/DashboardResourceScopeWords.ts": {
     asLabel:
       "A dashboard variable's Resource Type, an option of the Variables dialog (#11258).",

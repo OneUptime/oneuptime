@@ -5,15 +5,23 @@
 //! ([`ou_db_pg::owned_scope::SaysKind`]). A finding names the resource by its id alone, so its
 //! kind is read here, where the resource is kept. What nobody can tell, such as a resource that
 //! is gone, is left empty: that insight is for those who read the whole project.
+//!
+//! A detector reads the resource's name here too ([`places`]), so that an insight says it the way
+//! the lists and pages of that resource do.
 
 use std::collections::{BTreeSet, HashMap};
 
+use ou_db_pg::find_table;
 use ou_db_pg::owned_scope::{owned_through, ABOUT_THE_PROJECT};
+use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
 
 /// A table, which is read by the labels of the data store it is in.
 const TABLE: &str = "DataAsset";
+
+/// The kind of a service.
+pub(crate) const SERVICE: &str = "Service";
 
 /// What an insight is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +40,63 @@ impl About {
         let ids = std::iter::once(self.resource_id).chain(self.data_store_id);
         ids.map(|id| id.to_string()).collect()
     }
+}
+
+/// What telemetry came from: a service, a host, a cluster or another resource, with its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The resource.
+    pub id: Uuid,
+    /// Its kind, by the table it is kept in.
+    pub kind: String,
+    /// What its lists and pages call it.
+    pub name: String,
+}
+
+impl Place {
+    /// The service it is, if it is one: a cluster that is called like a service is none.
+    pub fn service_id(&self) -> Option<Uuid> {
+        (self.kind == SERVICE).then_some(self.id)
+    }
+
+    /// Its kind as a person reads it, such as `Proxmox Cluster`.
+    pub fn kind_in_words(&self) -> &str {
+        kind_in_words(&self.kind)
+    }
+}
+
+/// A kind of resource as a person reads it, such as `Proxmox Cluster`. Of a cloud's resources
+/// it is the environments that send telemetry.
+pub(crate) fn kind_in_words(kind: &str) -> &str {
+    if kind == "CloudResource" {
+        return "Cloud Environment";
+    }
+    find_table(kind).map_or(kind, |table| table.singular_name)
+}
+
+/// The resources of `project_id` with the ids `named`, each with its name. One without a name is
+/// left out, and so are all when they cannot be read: a finding is filed without it.
+pub async fn places(pool: &PgPool, project_id: Uuid, named: &[Uuid]) -> HashMap<Uuid, Place> {
+    if named.is_empty() {
+        return HashMap::new();
+    }
+    let rows = match read_rows(pool, project_id, named).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::error!(%project_id, "AI Insights: could not read the names of what findings are about: {error}");
+            return HashMap::new();
+        }
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let place = Place {
+                id: row.try_get("resource").ok()?,
+                kind: row.try_get("kind").ok()?,
+                name: row.try_get::<Option<String>, _>("name").ok()??,
+            };
+            (!place.name.is_empty()).then_some((place.id, place))
+        })
+        .collect()
 }
 
 /// What each of `named` is in `project_id`, by the id it is named by: a resource, a data check for
@@ -59,12 +124,7 @@ pub async fn read(
         return Ok(found);
     }
     let named: Vec<Uuid> = named.into_iter().collect();
-    let rows = sqlx::query(AssertSqlSafe(resources_sql()))
-        .bind(project_id)
-        .bind(&named)
-        .fetch_all(pool)
-        .await?;
-    for row in rows {
+    for row in read_rows(pool, project_id, &named).await? {
         let about = About {
             resource_id: row.try_get("resource")?,
             kind: row.try_get("kind")?,
@@ -75,9 +135,30 @@ pub async fn read(
     Ok(found)
 }
 
+/// What is known of `named` in `project_id`, a row for each that is found.
+async fn read_rows(
+    pool: &PgPool,
+    project_id: Uuid,
+    named: &[Uuid],
+) -> Result<Vec<PgRow>, sqlx::Error> {
+    sqlx::query(AssertSqlSafe(resources_sql()))
+        .bind(project_id)
+        .bind(named)
+        .fetch_all(pool)
+        .await
+}
+
+/// The column with what a resource of `kind` is called.
+fn name_column(kind: &str) -> &'static str {
+    match kind {
+        "DataPipeline" => "jobName",
+        _ => "name",
+    }
+}
+
 /// Every place where what an insight may be about is kept, read by its id. A resource that is
-/// deleted has left its kind where an owner or a label had set it apart; of a table that is
-/// deleted, nobody knows the data store.
+/// deleted has left its kind where an owner or a label had set it apart, and no name; of a table
+/// that is deleted, nobody knows the data store.
 fn resources_sql() -> String {
     let kinds = owned_through("AIInsight")
         .into_iter()
@@ -85,23 +166,25 @@ fn resources_sql() -> String {
     let mut reads: Vec<String> = kinds
         .filter(|kind| ![ABOUT_THE_PROJECT, TABLE].contains(kind))
         .map(|kind| {
+            let name = name_column(kind);
             format!(
-                r#"SELECT r."_id" AS "named", '{kind}' AS "kind", r."_id" AS "resource", NULL::uuid AS "store"
+                r#"SELECT r."_id" AS "named", '{kind}' AS "kind", r."_id" AS "resource", NULL::uuid AS "store",
+                          CASE WHEN r."deletedAt" IS NULL THEN r."{name}"::text END AS "name"
                      FROM "{kind}" r WHERE r."projectId" = $1 AND r."_id" = ANY($2)"#
             )
         })
         .collect();
     reads.push(format!(
-        r#"SELECT t."_id", '{TABLE}', t."_id", t."dataStoreId"
+        r#"SELECT t."_id", '{TABLE}', t."_id", t."dataStoreId", t."name"::text
              FROM "{TABLE}" t WHERE t."projectId" = $1 AND t."_id" = ANY($2)"#
     ));
     reads.push(format!(
-        r#"SELECT c."_id", '{TABLE}', t."_id", t."dataStoreId"
+        r#"SELECT c."_id", '{TABLE}', t."_id", t."dataStoreId", t."name"::text
              FROM "DataCheck" c JOIN "{TABLE}" t ON t."_id" = c."dataAssetId"
             WHERE c."projectId" = $1 AND c."_id" = ANY($2)"#
     ));
     reads.push(format!(
-        r#"SELECT d."resource_id", d."kind", d."resource_id", NULL::uuid
+        r#"SELECT d."resource_id", d."kind", d."resource_id", NULL::uuid, NULL::text
              FROM "ou_deleted_resources" d
             WHERE d."project_id" = $1 AND d."resource_id" = ANY($2) AND d."kind" <> '{TABLE}'"#
     ));
@@ -110,6 +193,8 @@ fn resources_sql() -> String {
 
 #[cfg(test)]
 mod tests {
+    use ou_db_pg::find_column;
+
     use super::*;
 
     #[test]
@@ -125,6 +210,31 @@ mod tests {
         assert!(!sql.contains(r#"FROM "Project""#));
         // A data check stands for its table, and a deleted resource for itself.
         assert_eq!(sql.matches("UNION ALL").count(), kinds.len());
+    }
+
+    #[test]
+    fn every_kind_the_rule_knows_is_read_with_its_name() {
+        let insights = owned_through("AIInsight");
+        let kinds = insights.into_iter().flat_map(|it| it.kinds());
+        for kind in kinds.filter(|kind| *kind != ABOUT_THE_PROJECT) {
+            let column = find_table(kind).and_then(|table| find_column(table, name_column(kind)));
+            assert!(column.is_some(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_cluster_that_is_called_like_a_service_is_none() {
+        let place = |kind: &str| Place {
+            id: Uuid::from_u128(1),
+            kind: kind.to_string(),
+            name: "checkout".to_string(),
+        };
+        let (service, cluster) = (place("Service"), place("ProxmoxCluster"));
+        assert_eq!(service.service_id(), Some(Uuid::from_u128(1)));
+        assert_eq!(service.kind_in_words(), "Service");
+        assert_eq!(cluster.service_id(), None);
+        assert_eq!(cluster.kind_in_words(), "Proxmox Cluster");
+        assert_eq!(place("CloudResource").kind_in_words(), "Cloud Environment");
     }
 
     #[test]

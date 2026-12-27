@@ -1,5 +1,6 @@
 //! What an insight is about is written on its row by the scan that files it (#18911): the
-//! resource of whatever kind, the data store of a table, or the project itself.
+//! resource of whatever kind, the data store of a table, or the project itself. An insight says
+//! the resource's name (#20532).
 
 use std::collections::BTreeMap;
 
@@ -132,6 +133,87 @@ async fn an_insight_found_again_says_what_it_is_about() -> Outcome {
         upsert_candidates(&pool, project_id, &found, Utc::now(), &nothing_set_apart).await;
         let expected = BTreeMap::from([("slow page".to_string(), about)]);
         assert_eq!(told(&pool, project_id).await?, expected);
+    }
+    Ok(())
+}
+
+/// A service and a Proxmox cluster are both called checkout, and each has a new exception and more
+/// error logs than usual.
+#[tokio::test]
+async fn an_insight_names_a_cluster_and_takes_it_for_no_service() -> Outcome {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let service = seed_service(&pool, project_id, "checkout").await?;
+    let called = json!({ "name": "checkout" });
+    let cluster = stored(&pool, "ProxmoxCluster", project_id, called).await?;
+    let now = Utc::now();
+    let mut logs = Vec::new();
+    for (entity_id, fingerprint) in [(service, "fp-service"), (cluster, "fp-cluster")] {
+        seed_exception(
+            &pool,
+            ExceptionSeed {
+                project_id,
+                entity_id,
+                message: "card declined",
+                fingerprint,
+                count: 5,
+                first_seen_at: now - Duration::hours(1),
+                error_class: "unknown",
+                merged_into: None,
+            },
+        )
+        .await?;
+        for index in 0..150 {
+            let (body, nothing) = ("the payment failed", json!({}));
+            let at = now - Duration::seconds(10 + index * 10);
+            logs.push(log_row(
+                project_id, entity_id, "Error", body, "", nothing, at,
+            ));
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("LogItemV3", ndjson(&logs).as_bytes())
+        .await?;
+
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    for (created, refreshed) in [(4, 0), (0, 4)] {
+        let summary = scanner.scan_all_projects(&never_out_of_time).await;
+        assert_eq!(
+            (summary.created, summary.refreshed),
+            (created, refreshed),
+            "{summary:?}"
+        );
+        for row in insights(&pool, project_id).await? {
+            let title: String = row.try_get("title")?;
+            assert!(title.ends_with(" in checkout"), "{title}");
+            assert_eq!(row.try_get::<String, _>("serviceName")?, "checkout");
+            let (kind, id, _) = about_of(&row)?;
+            let service_id: Option<Uuid> = row.try_get("telemetryServiceId")?;
+            // The findings it is grouped with, itself among them.
+            let evidence: Value = row.try_get("evidence")?;
+            let grouped = evidence["correlation"]["correlatedSummaries"].as_array();
+            let told = (kind.as_deref(), service_id, grouped.map(Vec::len));
+            let expected = if id == Some(cluster) {
+                (Some("ProxmoxCluster"), None, None)
+            } else {
+                (Some("Service"), Some(service), Some(2))
+            };
+            assert_eq!(told, expected, "{title}");
+        }
+        // The insights that said the cluster's id say its name when they are found again.
+        sqlx::query(
+            r#"UPDATE "AIInsight" SET "title" = 'Errors in ' || "resourceId"::text,
+                      "serviceName" = "resourceId"::text WHERE "resourceId" = $1"#,
+        )
+        .bind(cluster)
+        .execute(&pool)
+        .await?;
     }
     Ok(())
 }

@@ -276,6 +276,7 @@ impl PgAiPipelinesStore {
                 "severity",
                 "serviceName",
                 "telemetryServiceId",
+                "resourceId",
                 "occurrenceCount",
                 "firstSeenAt",
                 "lastSeenAt",
@@ -307,8 +308,8 @@ impl PgAiPipelinesStore {
 
         let rows = sqlx::query(
             r#"SELECT "_id", "title", "insightType", "severity", "serviceName",
-                      "telemetryServiceId", "occurrenceCount", "firstSeenAt", "lastSeenAt",
-                      "triageSummaryMarkdown"
+                      "telemetryServiceId", "resourceId", "occurrenceCount", "firstSeenAt",
+                      "lastSeenAt", "triageSummaryMarkdown"
                FROM "AIInsight"
                WHERE "projectId" = $1
                  AND "status" = ANY($2)
@@ -336,6 +337,7 @@ impl PgAiPipelinesStore {
                     severity: row.try_get("severity")?,
                     service_name: row.try_get("serviceName")?,
                     telemetry_service_id: opt_uuid_str(row.try_get("telemetryServiceId")?),
+                    resource_id: opt_uuid_str(row.try_get("resourceId")?),
                     occurrence_count: row
                         .try_get::<Option<i32>, _>("occurrenceCount")?
                         .map(i64::from),

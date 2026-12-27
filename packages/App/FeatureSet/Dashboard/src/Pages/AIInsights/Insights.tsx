@@ -440,6 +440,8 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
               title: true,
               serviceName: true,
               telemetryServiceId: true,
+              resourceType: true,
+              resourceId: true,
               telemetryExceptionId: true,
               metricName: true,
               severity: true,

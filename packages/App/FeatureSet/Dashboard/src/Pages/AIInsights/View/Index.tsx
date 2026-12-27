@@ -47,11 +47,13 @@ import {
   buildMetricExplorerRoute,
   getEvidenceWindow,
 } from "../../../Utils/AIInsightExplorerLinks";
-import { buildTraceViewRoute } from "../../../Utils/LogsCrossSignalPivot";
 import {
-  formatDroppedScopeHint,
-  resolveServiceIdsByNames,
-} from "../../../Utils/MetricsCrossSignalPivot";
+  AIInsightResource,
+  getAIInsightResource,
+} from "../../../Utils/AIInsightResource";
+import { getUsedByRowRoute } from "../../../Components/UsedBy/UsedByWords";
+import { buildTraceViewRoute } from "../../../Utils/LogsCrossSignalPivot";
+import { formatDroppedScopeHint } from "../../../Utils/MetricsCrossSignalPivot";
 import {
   AIInsightMetricShape,
   buildAIInsightMonitorRoute,
@@ -85,7 +87,6 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import OneUptimeDate from "Common/Types/Date";
-import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -226,6 +227,8 @@ const AIInsightViewPage: FunctionComponent<
             humanVerdict: true,
             serviceName: true,
             telemetryServiceId: true,
+            resourceType: true,
+            resourceId: true,
             telemetryExceptionId: true,
             traceId: true,
             metricName: true,
@@ -545,59 +548,7 @@ const AIInsightViewPage: FunctionComponent<
     [status, humanVerdict, modelId, reopenStatus, fetchInsight],
   );
 
-  /*
-   * Service-name -> ObjectID resolution for the investigate link, needed
-   * only when a detector stored the name without the id (e.g. an
-   * ErrorLogSpike attributed to a non-Service entity). One cached list
-   * call (MetricsCrossSignalPivot.resolveServiceIdsByNames), fired lazily
-   * in exactly that degraded case so the ordinary page load costs nothing
-   * extra; on failure the link falls back to attribute passthrough — never
-   * a broken link.
-   */
-  const [resolvedServiceId, setResolvedServiceId] = useState<string | null>(
-    null,
-  );
-
   const insightType: string | undefined = insight?.insightType;
-  const serviceName: string = insight?.serviceName || "";
-  const telemetryServiceId: string =
-    insight?.telemetryServiceId?.toString() || "";
-  const telemetryExceptionId: string =
-    insight?.telemetryExceptionId?.toString() || "";
-
-  useEffect(() => {
-    const needsServiceResolution: boolean = Boolean(
-      serviceName &&
-        !telemetryServiceId &&
-        (insightType === AIInsightType.ErrorLogSpike ||
-          insightType === AIInsightType.TraceLatencyRegression ||
-          ((insightType === AIInsightType.NewException ||
-            insightType === AIInsightType.ExceptionSpike) &&
-            !telemetryExceptionId)),
-    );
-
-    if (!needsServiceResolution) {
-      return;
-    }
-
-    let isCancelled: boolean = false;
-
-    resolveServiceIdsByNames([serviceName])
-      .then((mapping: Dictionary<string>) => {
-        if (!isCancelled && mapping[serviceName]) {
-          setResolvedServiceId(mapping[serviceName] as string);
-        }
-      })
-      .catch(() => {
-        // Best-effort — the link degrades to attribute passthrough.
-      });
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [insightType, serviceName, telemetryServiceId, telemetryExceptionId]);
-
-  const serviceIdString: string = telemetryServiceId || resolvedServiceId || "";
 
   // The per-detector "prove or disprove me in the explorer" deep link.
   const investigationLink: AIInsightExplorerLink | null = useMemo(() => {
@@ -608,8 +559,10 @@ const AIInsightViewPage: FunctionComponent<
     return buildInsightInvestigationLink({
       insightType: insight.insightType,
       serviceName: insight.serviceName,
-      serviceId: serviceIdString || undefined,
-      telemetryExceptionId: telemetryExceptionId || undefined,
+      serviceId: insight.telemetryServiceId?.toString(),
+      resourceType: insight.resourceType,
+      resourceId: insight.resourceId?.toString(),
+      telemetryExceptionId: insight.telemetryExceptionId?.toString(),
       metricName: insight.metricName,
       lastSeenAt: insight.lastSeenAt,
       spikeWindowMinutes: insight.evidence?.logSpike?.windowMinutes,
@@ -621,7 +574,7 @@ const AIInsightViewPage: FunctionComponent<
       rumWebVitals: insight.evidence?.rumWebVitals,
       productFunnel: insight.evidence?.productFunnel,
     });
-  }, [insight, serviceIdString, telemetryExceptionId]);
+  }, [insight]);
 
   /*
    * What a drifting metric IS, for the Create Monitor button: a cumulative
@@ -830,16 +783,31 @@ const AIInsightViewPage: FunctionComponent<
 
   if (insight.serviceName) {
     /*
-     * Linkified through ServiceElement when the service's ObjectID is known
-     * (stored by the detector, or resolved from the name above) — the
-     * component itself suppresses navigation for the synthetic "Unknown
-     * Service". Plain text otherwise.
+     * What the insight is about, named by its kind and opened on its own
+     * page: a service through ServiceElement (the component itself suppresses
+     * navigation for the synthetic "Unknown Service"), any other resource on
+     * its kind's page. Told by its ID, never by its name: a cluster may be
+     * called like a service. Plain text when the insight says no ID.
      */
-    let serviceValue: string | ReactElement = insight.serviceName;
+    const resource: AIInsightResource | null = getAIInsightResource(insight);
+    const resourceRoute: Route | null = resource
+      ? getUsedByRowRoute(resource.kind, resource.id)
+      : null;
+    let value: string | ReactElement = insight.serviceName;
 
-    if (serviceIdString) {
+    if (resourceRoute) {
+      value = (
+        <Link
+          to={resourceRoute}
+          className="hover:underline"
+          title={insight.serviceName}
+        >
+          {insight.serviceName}
+        </Link>
+      );
+    } else if (!resource && insight.telemetryServiceId) {
       const service: Service = new Service();
-      service.id = new ObjectID(serviceIdString);
+      service.id = insight.telemetryServiceId;
       service.name = insight.serviceName;
 
       /*
@@ -848,7 +816,7 @@ const AIInsightViewPage: FunctionComponent<
        * overflowed to the left and lost its start ("eu-west-1-production").
        * Whole under the pointer (the fact's title).
        */
-      serviceValue = (
+      value = (
         <span className="flex min-w-0 justify-end [&>*]:min-w-0">
           <ServiceElement
             service={service}
@@ -859,9 +827,10 @@ const AIInsightViewPage: FunctionComponent<
     }
 
     facts.push({
-      label: "Service",
+      label:
+        resource?.name || (insight.telemetryServiceId ? "Service" : "Resource"),
       icon: IconProp.Cube,
-      value: serviceValue,
+      value,
       title: insight.serviceName,
     });
   }

@@ -41,6 +41,7 @@ use crate::code_task::file_owners::{owners_of_files, FileOwners, OwnersAsk, TRIA
 use crate::code_task::normalize_path;
 use crate::code_task::present::utf16_prefix;
 use crate::code_task::stack_repository::{candidate_paths, merge_candidate_paths};
+use crate::insight_scan::about::{kind_in_words, SERVICE};
 use crate::insight_scan::correlator::is_duplicate_fix_suppressed;
 use crate::insight_scan::impact_priority::{compare_impact_priority, score_persisted_insight};
 use crate::insight_scan::turns::{turn_of_finding, StillFound};
@@ -1086,9 +1087,9 @@ pub(crate) async fn insight_summary(
     insight_id: Uuid,
 ) -> Result<Option<(String, Option<FileOwners>)>, sqlx::Error> {
     let Some(insight) = sqlx::query(
-        r#"SELECT "insightType", "title", "severity", "serviceName", "metricName", "traceId",
-                  "firstSeenAt", "lastSeenAt", "occurrenceCount", "detailMarkdown", "evidence",
-                  "telemetryExceptionId"
+        r#"SELECT "insightType", "title", "severity", "serviceName", "telemetryServiceId",
+                  "resourceType", "metricName", "traceId", "firstSeenAt", "lastSeenAt",
+                  "occurrenceCount", "detailMarkdown", "evidence", "telemetryExceptionId"
              FROM "AIInsight" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(insight_id)
@@ -1103,6 +1104,8 @@ pub(crate) async fn insight_summary(
         title: insight.try_get("title")?,
         severity: insight.try_get("severity")?,
         service_name: insight.try_get("serviceName")?,
+        telemetry_service_id: insight.try_get("telemetryServiceId")?,
+        resource_type: insight.try_get("resourceType")?,
         metric_name: insight.try_get("metricName")?,
         trace_id: insight.try_get("traceId")?,
         first_seen_at: insight.try_get("firstSeenAt")?,
@@ -1130,10 +1133,14 @@ async fn owners_of(readers: &RunReaders, finding: &Finding) -> Option<FileOwners
         paths = candidate_paths(&stack_trace_of(readers, id).await?);
     }
     let props = readers.audience().read_props();
+    // A host or a cluster may be called like a service, whose repository is not its own.
+    let service_name = finding
+        .telemetry_service_id
+        .and(finding.service_name.as_deref());
     let ask = OwnersAsk {
         project_id: readers.audience().project_id,
         paths: &paths,
-        service_name: finding.service_name.as_deref(),
+        service_name,
         props: &props,
         within: TRIAGE_WAITS,
     };
@@ -1192,7 +1199,12 @@ struct Finding {
     insight_type: Option<String>,
     title: Option<String>,
     severity: Option<String>,
+    /// What it was found in, by name.
     service_name: Option<String>,
+    /// The service that is, if it is one.
+    telemetry_service_id: Option<Uuid>,
+    /// The kind of what it is about, by its table: none on an insight of before kinds were kept.
+    resource_type: Option<String>,
     metric_name: Option<String>,
     trace_id: Option<String>,
     first_seen_at: DateTime<Utc>,
@@ -1223,8 +1235,12 @@ fn question_of(finding: &Finding, owners: Option<&FileOwners>) -> String {
     ] {
         lines.push(format!("{label}: {}", said(value).unwrap_or("N/A")));
     }
+    let attributed = match finding.resource_type.as_deref() {
+        None | Some(SERVICE) => "Attributed service".to_string(),
+        Some(kind) => format!("Attributed {}", kind_in_words(kind)),
+    };
     for (label, value) in [
-        ("Attributed service", &finding.service_name),
+        (attributed.as_str(), &finding.service_name),
         ("Metric", &finding.metric_name),
         ("Representative trace id", &finding.trace_id),
     ] {
@@ -1512,6 +1528,8 @@ mod tests {
             title: Some("New exception: Session expired".to_string()),
             severity: Some("High".to_string()),
             service_name: Some("gateway".to_string()),
+            telemetry_service_id: None,
+            resource_type: None,
             metric_name: Some("http.server.request.duration".to_string()),
             trace_id: Some("0af7651916cd43dd8448eb211c80319c".to_string()),
             first_seen_at: at(3, 4),
@@ -1549,6 +1567,21 @@ mod tests {
         assert_eq!(told, FRAMING);
         assert_eq!(json!(finding), node["question"]);
         Ok(())
+    }
+
+    #[test]
+    fn a_finding_in_a_cluster_is_asked_about_as_the_clusters() {
+        for (kind, told) in [
+            ("Service", "\nAttributed service: gateway\n"),
+            ("ProxmoxCluster", "\nAttributed Proxmox Cluster: gateway\n"),
+        ] {
+            let finding = Finding {
+                resource_type: Some(kind.to_string()),
+                ..expired_session()
+            };
+            let question = question_of(&finding, None);
+            assert!(question.contains(told), "{question}");
+        }
     }
 
     #[test]

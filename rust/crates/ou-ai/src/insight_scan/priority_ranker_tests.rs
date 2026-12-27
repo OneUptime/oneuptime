@@ -116,6 +116,40 @@ fn the_figures_told_leave_out_the_resources_set_apart() {
     assert!(nothing.cost_by_service_name.is_empty());
 }
 
+/// A service called billing is of the first tier, and a cluster is called billing too.
+#[test]
+fn a_cluster_that_is_called_like_a_service_has_not_its_tier() {
+    let service = Uuid::new_v4().to_string();
+    let tier = "Tier 1 (Critical)".to_string();
+    let enriched = EnrichedProjectImpactSignals {
+        service_id_by_name: HashMap::from([("billing".to_string(), service.clone())]),
+        service_tier_by_id: HashMap::from([(service, tier.clone())]),
+        ..Default::default()
+    };
+    let tier_of = |insight_type: &'static str, resource_id: Option<Uuid>| {
+        let candidate = InsightCandidate {
+            insight_type,
+            fingerprint: "fp".to_string(),
+            title: "More errors than usual in billing".to_string(),
+            detail_markdown: String::new(),
+            severity: "High",
+            evidence: json!({ "logSpike": { "topServices": [{ "serviceName": "billing" }] } }),
+            service_name: Some("billing".to_string()),
+            resource_id,
+            telemetry_service_id: None,
+            telemetry_exception_id: None,
+            trace_id: None,
+            metric_name: None,
+        };
+        build_signals_for_candidate(&candidate, &enriched).service_tier
+    };
+    let other = Some(Uuid::new_v4());
+    assert_eq!(tier_of("ErrorLogSpike", None), Some(tier.clone()));
+    assert_eq!(tier_of("ErrorLogSpike", other), None);
+    // What a web application's visitors met goes by the application's name.
+    assert_eq!(tier_of("RumFrustrationSpike", other), Some(tier));
+}
+
 #[test]
 fn covers_extractors_occurrence_counts_and_direct_rum_signals() {
     let sid = Uuid::new_v4();

@@ -2,10 +2,20 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::{
-    clickhouse_time, restricted_service_ids, service_name_of, to_fixed, DetectorContext, SetApart,
+    about, clickhouse_time, is_about_no_service, restricted_service_ids, to_fixed, DetectorContext,
+    SetApart, ERROR_LOG_SPIKE, PRODUCT_FUNNEL_DROP,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[test]
+fn only_a_service_and_a_web_applications_own_readings_go_by_a_services_name() {
+    // A host whose errors rose, a service, and what names no resource.
+    assert!(is_about_no_service(ERROR_LOG_SPIKE, true, false));
+    assert!(!is_about_no_service(ERROR_LOG_SPIKE, true, true));
+    assert!(!is_about_no_service(ERROR_LOG_SPIKE, false, false));
+    assert!(!is_about_no_service(PRODUCT_FUNNEL_DROP, true, false));
+}
 
 #[tokio::test]
 async fn detector_context_debug_to_fixed_and_pg_helpers_are_covered() -> TestResult {
@@ -57,11 +67,9 @@ async fn detector_context_debug_to_fixed_and_pg_helpers_are_covered() -> TestRes
     .execute(&pool)
     .await?;
 
-    assert_eq!(
-        service_name_of(&pool, svc_restricted).await.as_deref(),
-        Some("ClaudeSvc")
-    );
-    assert_eq!(service_name_of(&pool, Uuid::new_v4()).await, None);
+    let places = about::places(&pool, project_id, &[svc_restricted, Uuid::new_v4()]).await;
+    let named: Vec<&str> = places.values().map(|place| place.name.as_str()).collect();
+    assert_eq!(named, ["ClaudeSvc"]);
 
     // One restricted company-tool connection + one "everyone" company-tool connection + one provider account
     sqlx::query(
