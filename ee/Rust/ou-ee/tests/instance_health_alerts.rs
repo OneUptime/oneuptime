@@ -268,6 +268,32 @@ async fn valkey() -> Result<Option<ValkeyCacheBackend>, Box<dyn std::error::Erro
     }
 }
 
+/// The outage notifications say what its email did not: that a warning needs fixing now.
+#[tokio::test]
+async fn a_notification_keeps_whether_its_email_said_that_it_is_critical() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    add_master_admins(&pool).await?;
+    let mailer = RecordingMailer::default();
+    let env = EnvSource::from_pairs([("HOST", "health.test")]);
+    let notifier = HealthNotifier::new(&pool, Some(&mailer), &env);
+    let now = Utc::now();
+    for is_critical in [false, true] {
+        let found = HealthCheck {
+            is_critical,
+            ..check(true)
+        };
+        evaluate_notification(&notifier, &notification(true, Some(found), None), now).await?;
+        let opened = latest(&pool, POSTGRES_STORAGE_EVENT).await?;
+        assert_eq!(opened["status"], "NotificationActive");
+        assert_eq!(opened["metadata"]["notifiedAsCritical"], is_critical);
+        let cleared = notification(true, Some(check(false)), None);
+        evaluate_notification(&notifier, &cleared, now).await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_breach_is_opened_emailed_held_and_resolved() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -874,10 +900,10 @@ async fn the_jobs_run_licensed_by_one_worker_at_a_time() -> TestResult {
     let (written, summary) = run_instance_health_job(&licensed, POSTGRES_HEALTH_JOB, now).await?;
     assert_eq!(written, 1);
     assert!(summary.contains("PostgresWraparoundNotification: Notified"));
-    assert_eq!(
-        latest(&pool, POSTGRES_WRAPAROUND_EVENT).await?["status"],
-        "NotificationActive"
-    );
+    let told = latest(&pool, POSTGRES_WRAPAROUND_EVENT).await?;
+    assert_eq!(told["status"], "NotificationActive");
+    // A warning, far from where it needs fixing: that it does is still to be told.
+    assert_eq!(told["metadata"]["notifiedAsCritical"], false);
     let sent = mailer.take();
     assert_eq!(sent.len(), 2);
     assert!(sent[0].subject.ends_with(" on health.test"));

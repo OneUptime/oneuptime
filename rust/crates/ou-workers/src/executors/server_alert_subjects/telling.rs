@@ -86,7 +86,7 @@ pub async fn tell_subjects(
                     if !message.is_reminder
                         && is_told_by_email(
                             pool,
-                            &[email_of_subject(message.subject)],
+                            &[email_of_subject(message.subject, signals)],
                             message.condition,
                             now,
                         )

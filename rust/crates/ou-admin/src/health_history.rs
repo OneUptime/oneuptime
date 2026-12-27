@@ -547,8 +547,9 @@ async fn open_period(
         r#"INSERT INTO "InstanceHealthFindingPeriod" ("_id", "findingKey",
               "findingId", "level", "lastLevel", "openedAt", "lastSeenAt",
               "checkCount", "clearCheckCount", "worstFinding", "lastFinding",
-              "version", "createdByActorType")
-           VALUES ($1, $2, $3, $4, $4, $5, $5, 1, 0, $6::jsonb, $6::jsonb, 1, 'System')
+              "version", "createdByActorType", "fixSince")
+           VALUES ($1, $2, $3, $4, $4, $5, $5, 1, 0, $6::jsonb, $6::jsonb, 1, 'System',
+                   CASE WHEN $4::varchar = 'fix' THEN $5::timestamptz END)
            ON CONFLICT ("findingKey")
              WHERE "closedAt" IS NULL AND "deletedAt" IS NULL
              DO NOTHING
@@ -578,6 +579,9 @@ async fn mark_seen(
                "level" = $4,
                "lastFinding" = $5::jsonb,
                "worstFinding" = CASE WHEN $6 THEN $5::jsonb ELSE "worstFinding" END,
+               "fixSince" = CASE WHEN $3::varchar = 'fix'
+                                      AND "lastLevel" IS DISTINCT FROM 'fix'
+                                 THEN $2 ELSE "fixSince" END,
                "checkCount" = "checkCount" + 1,
                "clearCheckCount" = 0,
                "clearedAt" = NULL,
@@ -692,6 +696,10 @@ pub struct HistoryPeriod {
     pub finding: Value,
     /// What it said at its worst.
     pub worst_finding: Value,
+    /// The check that found it something to fix, when it was not before; none
+    /// while it never was, and for a period that an older release opened.
+    #[serde(skip)]
+    pub fix_since: Option<DateTime<Utc>>,
 }
 
 impl HistoryPeriod {
@@ -729,7 +737,7 @@ pub async fn read_periods(
 ) -> Result<Vec<HistoryPeriod>, sqlx::Error> {
     let rows = sqlx::query(
         r#"SELECT "findingKey", "level", "lastLevel", "openedAt", "lastSeenAt",
-                  "clearedAt", "closedAt", "checkCount", "worstFinding", "lastFinding"
+                  "clearedAt", "closedAt", "checkCount", "worstFinding", "lastFinding", "fixSince"
            FROM "InstanceHealthFindingPeriod"
            WHERE "deletedAt" IS NULL
              AND ("closedAt" IS NULL OR "closedAt" >= $1)
@@ -770,6 +778,7 @@ pub async fn read_periods(
             check_count: to_count(row.try_get("checkCount")?),
             finding,
             worst_finding,
+            fix_since: row.try_get("fixSince")?,
         });
     }
     Ok(periods)

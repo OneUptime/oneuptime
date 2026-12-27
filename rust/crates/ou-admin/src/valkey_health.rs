@@ -289,6 +289,8 @@ pub struct ValkeyPressure {
     pub is_failing: bool,
     /// Why, in a few words, while it is: "memory is at 91% of its limit".
     pub reason: Option<String>,
+    /// It is its memory, not its eviction policy or the keys it evicts.
+    pub is_of_memory: bool,
 }
 
 /// `ServerAlertsUtil.evaluateValkeyPressure` of the one Valkey (#12768,
@@ -305,10 +307,11 @@ pub fn valkey_pressure(
     window: Option<CounterWindow>,
     telemetry_refused_from: u64,
 ) -> Option<ValkeyPressure> {
-    let failing = |reason: String| {
+    let failing = |reason: String, is_of_memory: bool| {
         Some(ValkeyPressure {
             is_failing: true,
             reason: Some(reason),
+            is_of_memory,
         })
     };
     let policy = info.max_memory_policy.trim();
@@ -316,7 +319,10 @@ pub fn valkey_pressure(
         && !policy.eq_ignore_ascii_case("unknown")
         && !policy.eq_ignore_ascii_case("noeviction")
     {
-        return failing(format!("maxmemory-policy is {policy}, not noeviction"));
+        return failing(
+            format!("maxmemory-policy is {policy}, not noeviction"),
+            false,
+        );
     }
     let used = info.used_memory.unwrap_or(0);
     let max = info.max_memory.unwrap_or(0);
@@ -324,7 +330,8 @@ pub fn valkey_pressure(
     if let Some(percent) = percent {
         let is_refusing = telemetry_refused_from > 0 && percent >= telemetry_refused_from as f64;
         if is_refusing || percent >= VALKEY_MEMORY_FIX_PERCENT {
-            return failing(format!("memory is at {}% of its limit", percent.round()));
+            let reason = format!("memory is at {}% of its limit", percent.round());
+            return failing(reason, true);
         }
     }
     let is_near_limit = percent.is_some_and(|percent| percent >= VALKEY_MEMORY_NEAR_LIMIT_PERCENT);
@@ -334,11 +341,12 @@ pub fn valkey_pressure(
         info.uptime_seconds.filter(|uptime| *uptime > 0),
     );
     if let Some(evicted) = evicted.filter(|evicted| evicted.count > 0) {
-        return failing(describe_recent(evicted, "keys", "evicted"));
+        return failing(describe_recent(evicted, "keys", "evicted"), false);
     }
     (!is_near_limit).then_some(ValkeyPressure {
         is_failing: false,
         reason: None,
+        is_of_memory: false,
     })
 }
 
@@ -771,9 +779,14 @@ mod tests {
             valkey_pressure(&healthy(), None, DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT),
             Some(ValkeyPressure {
                 is_failing: false,
-                reason: None
+                reason: None,
+                is_of_memory: false,
             })
         );
+        // Whether an email about its memory says it too.
+        let is_of_memory = |info: &ValkeyInfo, window: Option<CounterWindow>| {
+            valkey_pressure(info, window, 0).map(|pressure| pressure.is_of_memory)
+        };
         // An eviction policy other than noeviction.
         let lru = ValkeyInfo {
             max_memory_policy: "allkeys-lru".to_string(),
@@ -783,6 +796,7 @@ mod tests {
             reason(&lru, None, 85).as_deref(),
             Some("maxmemory-policy is allkeys-lru, not noeviction")
         );
+        assert_eq!(is_of_memory(&lru, None), Some(false));
         // Memory at the fix line, or from where telemetry is refused when lower.
         let full = ValkeyInfo {
             used_memory: Some(GIGABYTE * 91 / 100),
@@ -792,6 +806,7 @@ mod tests {
             reason(&full, None, 0).as_deref(),
             Some("memory is at 91% of its limit")
         );
+        assert_eq!(is_of_memory(&full, None), Some(true));
         let refusing = ValkeyInfo {
             used_memory: Some(GIGABYTE * 81 / 100),
             ..healthy()
@@ -816,6 +831,7 @@ mod tests {
             reason(&evicted, Some(lately), 85).as_deref(),
             Some("12 keys were evicted in the last 30 minutes")
         );
+        assert_eq!(is_of_memory(&evicted, Some(lately)), Some(false));
         let long_ago = CounterWindow {
             evicted_keys: 0,
             ..lately

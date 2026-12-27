@@ -4,23 +4,35 @@
 //! once, through a stand-in mail server, when browsers refuse it; nothing
 //! more while it stays so; a `Resolved` entry once it is valid. A HOST that
 //! cannot be opened holds what was told, plain HTTP tells nothing, and the
-//! ingress's temporary certificate waits for HOST's first order to fail.
+//! ingress's temporary certificate waits for HOST's first order to fail. What
+//! becomes worse after that email, the outage notifications tell (#20917).
 
-use crate::fixtures::{deps, run_job, TestResult};
-use async_trait::async_trait;
-use ou_cache::CacheBackend;
-use ou_config::EnvSource;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
-use ou_notifications::email_settings::{
-    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+use crate::fixtures::{deps, mail_to, run_job, server_email, Mailbox, TestResult};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_admin::health_history::{record_check, HealthCheck};
+use ou_admin::tls_certificates::{
+    served_certificate_findings, ServedCertificateFact, ServedCertificateState,
+    TLS_CERTIFICATES_CHECK,
 };
-use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
+use ou_cache::CacheBackend;
+use ou_config::setup::InstallKind;
+use ou_config::EnvSource;
+use ou_notifications::email::EmailMessage;
 use ou_workers::execution::JobDeadline;
+use ou_workers::executors::finding_alerts::{tell_master_admins_as, ServerSenders};
+use ou_workers::executors::instance_capacity::read_latest_health_log;
+use ou_workers::executors::instance_health_notification::{
+    evaluate_instance_health_notification, InstanceHealthNotification,
+};
+use ou_workers::executors::served_certificate::{
+    to_served_certificate_check_result, SERVED_CERTIFICATE_EVENT_TYPE,
+    SERVED_CERTIFICATE_HEALTH_PAGE_BUTTON_TEXT, SERVED_CERTIFICATE_HEALTH_ROUTE,
+    SERVED_CERTIFICATE_TEMPLATE,
+};
+use ou_workers::executors::server_alert_destinations::ServerAlertDestinationSender;
+use ou_workers::executors::server_alert_subjects::SubjectSignals;
+use ou_workers::user_notifications::ChannelDispatcher;
 use ou_workers::ExecutorDeps;
-use parking_lot::Mutex;
 use rcgen::{
     date_time_ymd, BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair,
 };
@@ -36,68 +48,9 @@ use uuid::Uuid;
 
 const JOB: &str = "InstanceHealth:EvaluateServedCertificate";
 
-/// A mail server that keeps what it is handed.
-#[derive(Debug, Default)]
-struct Mailbox {
-    sent: Mutex<Vec<EmailMessage>>,
-}
-
-impl Mailbox {
-    fn take(&self) -> Vec<EmailMessage> {
-        std::mem::take(&mut *self.sent.lock())
-    }
-}
-
-#[derive(Debug)]
-struct Transports(Arc<Mailbox>);
-
-#[async_trait]
-impl MailTransport for Transports {
-    fn provider_name(&self) -> &'static str {
-        "ServedCertificateTestMailbox"
-    }
-
-    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        self.0.sent.lock().push(message.clone());
-        Ok(None)
-    }
-}
-
-#[async_trait]
-impl MailTransports for Transports {
-    async fn transport(
-        &self,
-        _server: &EmailServer,
-        _timeout: Option<Duration>,
-    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
-        Ok(Box::new(Transports(Arc::clone(&self.0))))
-    }
-
-    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
-        Box::new(Transports(Arc::clone(&self.0)))
-    }
-}
-
-/// The server's settings row, its email set up.
-async fn global_config(pool: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)
-           ON CONFLICT ("_id") DO NOTHING"#,
-    )
-    .bind(Uuid::nil())
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"UPDATE "GlobalConfig"
-           SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local',
-               "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com',
-               "smtpFromName" = 'OneUptime'
-           WHERE "_id" = $1"#,
-    )
-    .bind(Uuid::nil())
-    .execute(pool)
-    .await?;
-    Ok(())
+/// The emails handed to the mail server since it was last asked.
+fn take(mailbox: &Mailbox) -> Vec<EmailMessage> {
+    std::mem::take(&mut *mailbox.sent.lock())
 }
 
 async fn master_admin(pool: &PgPool, email: &str) -> Result<Uuid, sqlx::Error> {
@@ -124,22 +77,6 @@ fn server_with(
     mailbox: &Arc<Mailbox>,
     pairs: &[(&str, String)],
 ) -> ExecutorDeps {
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
-    let mail = Arc::new(MailService::new(
-        Arc::new(PgEmailStore::new(service)),
-        Arc::new(Transports(Arc::clone(mailbox))),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings {
-            branding: None,
-            is_billing_enabled: false,
-            server_support_email: None,
-            year: None,
-        },
-        "https://localhost/admin".to_owned(),
-    ));
     let mut env: Vec<(String, String)> = vec![(
         "ENCRYPTION_SECRET".to_string(),
         "an encryption secret".to_string(),
@@ -150,7 +87,7 @@ fn server_with(
             .map(|(key, value)| ((*key).to_string(), value.clone())),
     );
     base.with_env(EnvSource::from_pairs(env))
-        .with_mail_service(mail)
+        .with_mail_service(mail_to(pool, mailbox))
 }
 
 fn https_at(port: u16, extra: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
@@ -293,7 +230,7 @@ async fn health_log(pool: &PgPool) -> Result<Vec<(String, String, Value)>, sqlx:
 async fn a_refused_certificate_is_told_to_the_master_admins_once_and_resolved_once_valid(
 ) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    global_config(&pool).await?;
+    server_email(&pool).await?;
     master_admin(&pool, "admin@example.com").await?;
     let mailbox = Arc::new(Mailbox::default());
 
@@ -302,7 +239,7 @@ async fn a_refused_certificate_is_told_to_the_master_admins_once_and_resolved_on
     let deps = server(&pool, &mailbox, &https_at(refused, &[]));
     run_job(&deps, JOB, JobDeadline::none()).await?;
 
-    let sent = mailbox.take();
+    let sent = take(&mailbox);
     assert_eq!(sent.len(), 1, "one email: {sent:?}");
     let email = sent.first().ok_or("an email")?;
     assert_eq!(email.to, "admin@example.com");
@@ -337,7 +274,7 @@ async fn a_refused_certificate_is_told_to_the_master_admins_once_and_resolved_on
 
     // The next run finds it told, and says nothing more.
     run_job(&deps, JOB, JobDeadline::none()).await?;
-    assert!(mailbox.take().is_empty());
+    assert!(take(&mailbox).is_empty());
     assert_eq!(health_log(&pool).await?.len(), 1);
 
     // HOST cannot be opened from inside the network: what was told holds.
@@ -350,7 +287,7 @@ async fn a_refused_certificate_is_told_to_the_master_admins_once_and_resolved_on
         JobDeadline::none(),
     )
     .await?;
-    assert!(mailbox.take().is_empty());
+    assert!(take(&mailbox).is_empty());
     assert_eq!(health_log(&pool).await?.len(), 1);
 
     // A valid certificate, from an authority of your own the server trusts
@@ -368,7 +305,7 @@ async fn a_refused_certificate_is_told_to_the_master_admins_once_and_resolved_on
         JobDeadline::none(),
     )
     .await?;
-    assert!(mailbox.take().is_empty());
+    assert!(take(&mailbox).is_empty());
     let log = health_log(&pool).await?;
     assert_eq!(log.len(), 2, "{log:?}");
     let (status, message, metadata) = log.last().ok_or("an entry")?;
@@ -385,7 +322,7 @@ async fn a_refused_certificate_is_told_to_the_master_admins_once_and_resolved_on
 #[tokio::test]
 async fn one_expiring_soon_is_a_warning_and_plain_http_tells_nothing() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    global_config(&pool).await?;
+    server_email(&pool).await?;
     master_admin(&pool, "admin@example.com").await?;
     let mailbox = Arc::new(Mailbox::default());
 
@@ -399,13 +336,13 @@ async fn one_expiring_soon_is_a_warning_and_plain_http_tells_nothing() -> TestRe
         ("HTTP_PROTOCOL", "http".to_string()),
     ];
     run_job(&server(&pool, &mailbox, &plain), JOB, JobDeadline::none()).await?;
-    assert!(mailbox.take().is_empty());
+    assert!(take(&mailbox).is_empty());
     assert!(health_log(&pool).await?.is_empty());
 
     // Trusted, and expiring in ten days: told, as a warning.
     let https = https_at(soon, &[("NODE_EXTRA_CA_CERTS", trusted.path())]);
     run_job(&server(&pool, &mailbox, &https), JOB, JobDeadline::none()).await?;
-    let sent = mailbox.take();
+    let sent = take(&mailbox);
     let email = sent.first().ok_or("an email")?;
     assert_eq!(
         email.subject,
@@ -420,7 +357,7 @@ async fn one_expiring_soon_is_a_warning_and_plain_http_tells_nothing() -> TestRe
 
     // Switched to plain HTTP, what was told is resolved as switched off.
     run_job(&server(&pool, &mailbox, &plain), JOB, JobDeadline::none()).await?;
-    assert!(mailbox.take().is_empty());
+    assert!(take(&mailbox).is_empty());
     let log = health_log(&pool).await?;
     let (status, message, metadata) = log.last().ok_or("an entry")?;
     assert_eq!(status, "Resolved");
@@ -435,7 +372,7 @@ async fn one_expiring_soon_is_a_warning_and_plain_http_tells_nothing() -> TestRe
 #[tokio::test]
 async fn the_ingress_temporary_certificate_waits_for_hosts_first_order_to_fail() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    global_config(&pool).await?;
+    server_email(&pool).await?;
     master_admin(&pool, "admin@example.com").await?;
     let mailbox = Arc::new(Mailbox::default());
     let port = serve(placeholder("localhost")?).await?;
@@ -445,7 +382,7 @@ async fn the_ingress_temporary_certificate_waits_for_hosts_first_order_to_fail()
 
     // OneUptime is still ordering HOST's first certificate: nothing yet.
     run_job(&deps, JOB, JobDeadline::none()).await?;
-    assert!(mailbox.take().is_empty());
+    assert!(take(&mailbox).is_empty());
     assert!(health_log(&pool).await?.is_empty());
 
     // Its order failed (as Node's CertificateOrderFailures keeps it): told,
@@ -466,7 +403,7 @@ async fn the_ingress_temporary_certificate_waits_for_hosts_first_order_to_fail()
         )
         .await?;
     run_job(&deps, JOB, JobDeadline::none()).await?;
-    let sent = mailbox.take();
+    let sent = take(&mailbox);
     let email = sent.first().ok_or("an email")?;
     assert_eq!(
         email.subject,
@@ -485,5 +422,180 @@ async fn the_ingress_temporary_certificate_waits_for_hosts_first_order_to_fail()
         log.first().map(|(status, _, _)| status.as_str()),
         Some("NotificationActive")
     );
+    Ok(())
+}
+
+/// A server that only each master admin's own email tells of anything: no device takes a push, and
+/// no number, Admin Notification Email or alert destination is set.
+struct NewServer {
+    pool: PgPool,
+    deps: ExecutorDeps,
+    mailbox: Arc<Mailbox>,
+}
+
+impl NewServer {
+    async fn of(pool: PgPool) -> Result<Self, Box<dyn std::error::Error>> {
+        server_email(&pool).await?;
+        master_admin(&pool, "admin@example.com").await?;
+        let mailbox = Arc::new(Mailbox::default());
+        let settings = [
+            ("HOST", "oneuptime.example.com".to_string()),
+            ("HTTP_PROTOCOL", "https".to_string()),
+        ];
+        Ok(Self {
+            deps: server(&pool, &mailbox, &settings),
+            pool,
+            mailbox,
+        })
+    }
+
+    /// One look at `now` of each job that looks at the certificate people get: the one that emails
+    /// of it, OneUptime Health's record, and the outage notifications. What is emailed: each
+    /// subject and text.
+    async fn look(
+        &self,
+        served: &ServedCertificateFact,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+        let latest = read_latest_health_log(&self.pool, SERVED_CERTIFICATE_EVENT_TYPE).await?;
+        evaluate_instance_health_notification(
+            &self.deps,
+            &ChannelDispatcher::from_executor_deps(&self.deps),
+            &InstanceHealthNotification {
+                event_type: SERVED_CERTIFICATE_EVENT_TYPE,
+                template: SERVED_CERTIFICATE_TEMPLATE,
+                health_route: SERVED_CERTIFICATE_HEALTH_ROUTE,
+                health_page_button_text: SERVED_CERTIFICATE_HEALTH_PAGE_BUTTON_TEXT,
+                is_enabled: true,
+                check: to_served_certificate_check_result(Some(served), false, None),
+            },
+            latest.as_ref(),
+            now,
+        )
+        .await?;
+        let check = HealthCheck {
+            checked_at: now,
+            findings: served_certificate_findings(Some(served), &[], InstallKind::DockerCompose),
+            checked: vec![TLS_CERTIFICATES_CHECK.to_string()],
+            unchecked: Vec::new(),
+        };
+        record_check(&self.pool, &check).await?;
+        tell_master_admins_as(
+            &self.deps,
+            &ServerSenders::new(&self.deps),
+            &ServerAlertDestinationSender::new(&self.deps),
+            Some(&SubjectSignals::of_sending),
+            now,
+        )
+        .await?;
+        let sent = take(&self.mailbox).into_iter();
+        Ok(sent.map(|email| (email.subject, email.html)).collect())
+    }
+}
+
+/// The certificate of oneuptime.example.com, which runs out at `expires_at`.
+fn certificate(state: ServedCertificateState, expires_at: DateTime<Utc>) -> ServedCertificateFact {
+    ServedCertificateFact {
+        state,
+        address: "oneuptime.example.com".to_string(),
+        issuer: Some("Acme CA".to_string()),
+        expires_at: Some(expires_at),
+        days_until_expiry: Some(10),
+        reason: None,
+        checked_at: expires_at,
+        is_own_certificate: None,
+    }
+}
+
+/// The subjects of `emails`.
+fn subjects(emails: &[(String, String)]) -> Vec<&str> {
+    emails.iter().map(|(subject, _)| subject.as_str()).collect()
+}
+
+const TO_FIX: &str = "To fix on oneuptime.example.com: TLS certificate";
+const STILL_TO_FIX: &str = "Still to fix on oneuptime.example.com: TLS certificate";
+const NO_LONGER_TO_FIX: &str = "No longer to fix on oneuptime.example.com: TLS certificate";
+
+/// Two weeks before it runs out, an email says so. Whatever browsers then refuse is told at the
+/// next look, each once, and counted from when they began to refuse it.
+#[tokio::test]
+async fn a_certificate_refused_after_the_email_that_it_expires_soon_is_told_too() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = NewServer::of(pool).await?;
+    let (days, minutes) = (ChronoDuration::days, ChronoDuration::minutes);
+    let mut start = Utc::now();
+    for (state, says) in [
+        (ServedCertificateState::Expired, "expired on"),
+        (
+            ServedCertificateState::WrongName,
+            "a certificate for another name",
+        ),
+        (
+            ServedCertificateState::Untrusted,
+            "a certificate browsers do not trust",
+        ),
+    ] {
+        let expires_at = start + days(14);
+        let soon = certificate(ServedCertificateState::ExpiringSoon, expires_at);
+        let warned = server.look(&soon, start).await?;
+        assert_eq!(
+            subjects(&warned),
+            ["People who open https://oneuptime.example.com get a certificate that expires within two weeks"]
+        );
+        for look in [start + minutes(5), start + days(1), start + days(13)] {
+            assert!(server.look(&soon, look).await?.is_empty(), "{state:?}");
+        }
+
+        // Browsers refuse it from here on: told at once, and once.
+        let refused = certificate(state, expires_at);
+        let told = server.look(&refused, expires_at).await?;
+        assert_eq!(subjects(&told), [TO_FIX], "{state:?}");
+        assert!(told[0].1.contains(says), "{state:?}: {}", told[0].1);
+        let next = expires_at + minutes(5);
+        assert!(server.look(&refused, next).await?.is_empty(), "{state:?}");
+
+        // A day later the reminder counts from there, not from the warning.
+        let reminded = server.look(&refused, expires_at + days(1)).await?;
+        assert_eq!(subjects(&reminded), [STILL_TO_FIX], "{state:?}");
+        assert!(
+            reminded[0].1.contains("for 24 hours: "),
+            "{}",
+            reminded[0].1
+        );
+
+        // And so does the all-clear, once two checks found nothing.
+        let fine = certificate(ServedCertificateState::Ok, expires_at + days(90));
+        let renewed_at = expires_at + days(1) + minutes(60);
+        assert!(
+            server.look(&fine, renewed_at).await?.is_empty(),
+            "{state:?}"
+        );
+        let over = server.look(&fine, renewed_at + minutes(5)).await?;
+        assert_eq!(subjects(&over), [NO_LONGER_TO_FIX], "{state:?}");
+        assert!(over[0].1.contains("It lasted 25 hours."), "{}", over[0].1);
+        start = renewed_at + days(75);
+    }
+    Ok(())
+}
+
+/// What its email said, that browsers refuse it, is not emailed again but as a daily reminder.
+#[tokio::test]
+async fn a_certificate_that_its_email_said_is_refused_is_not_told_twice() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = NewServer::of(pool).await?;
+    let start = Utc::now();
+    let refused = certificate(ServedCertificateState::Untrusted, start);
+    let told = server.look(&refused, start).await?;
+    assert_eq!(
+        subjects(&told),
+        ["People who open https://oneuptime.example.com get a certificate browsers do not trust"]
+    );
+    for minute in [5, 10, 60, 23 * 60] {
+        let look = start + ChronoDuration::minutes(minute);
+        assert!(server.look(&refused, look).await?.is_empty(), "{minute}");
+    }
+    let day_on = start + ChronoDuration::minutes(5) + ChronoDuration::days(1);
+    let reminded = server.look(&refused, day_on).await?;
+    assert_eq!(subjects(&reminded), [STILL_TO_FIX]);
     Ok(())
 }

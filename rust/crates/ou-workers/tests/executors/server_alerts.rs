@@ -1047,7 +1047,8 @@ async fn background_work_that_stops_is_told_and_a_capacity_email_speaks_for_post
     sqlx::query(
         r#"INSERT INTO "InstanceHealthLog" ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message", "metadata")
            VALUES ($1, NOW(), NOW(), 1, 'PostgresConnectionCapacityNotification', 'NotificationActive',
-                   'PostgreSQL connections are nearly full.', '{}')"#,
+                   'PostgreSQL connections are nearly full.',
+                   '{"notifiedAsCritical": true, "capacityCheck": {"setting": "pgbouncer"}}')"#,
     )
     .bind(Uuid::new_v4())
     .execute(&pool)

@@ -162,6 +162,7 @@ fn readings(
             signals.valkey_pressure = stands.map(|_| ValkeyPressure {
                 is_failing: is_down,
                 reason: is_down.then(|| "memory is at 91% of its limit".to_string()),
+                is_of_memory: is_down,
             });
         }
         ServerAlertSubject::PostgresConnections => {

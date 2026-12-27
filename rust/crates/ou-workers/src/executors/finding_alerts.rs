@@ -9,7 +9,7 @@
 //!   - once it opens, after [`FINDING_ALERT_MIN_CHECKS`] checks saw it, so
 //!     one that comes and goes within a check is not told;
 //!   - once a day while it stays something to fix;
-//!   - once it clears - its period closes - with how long it lasted,
+//!   - once it clears - its period closes - with how long it needed fixing,
 //!     counted from the first period told of;
 //!   - at most one message about a finding an hour, but that it cleared,
 //!     which goes out on the next look after the message that it needs
@@ -17,7 +17,8 @@
 //!     takes it, tried again an hour later.
 //!
 //! What an email of the Workers' own already told every master admin is not
-//! emailed to them again (`told_by_email`). Findings that open, stay or clear
+//! emailed to them again; what has become worse since, or is something else, is
+//! (`told_by_email`). Findings that open, stay or clear
 //! at once are told together, one message a change. What was told is kept
 //! under `GlobalConfig."serverAlertState"`'s `findings`, beside what the rest
 //! of the server keeps there, finding by finding, and forgotten a week after
@@ -65,7 +66,7 @@ use crate::executors::server_sending_states::{
     read_server_sending_states, ServerSendingChannel, ServerSendingStates,
 };
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::executors::told_by_email::{email_of_finding, is_told_by_email};
+use crate::executors::told_by_email::{email_of_finding, is_told_by_email, SaidByEmail};
 use crate::user_notifications::{
     ChannelDeliveryOutcome, ChannelDispatcher, NotificationAbout, PushPresentation,
 };
@@ -535,7 +536,7 @@ pub struct FindingAlertItem {
     pub sentence: String,
     /// When its period opened.
     pub opened_at: String,
-    /// When what is told of it began.
+    /// Since when it needed fixing.
     pub since: String,
     /// When it cleared; none while it is open.
     pub cleared_at: Option<String>,
@@ -549,9 +550,8 @@ pub struct FindingAlertItem {
     pub admin_path: Option<String>,
     /// Its guide.
     pub guide_path: Option<String>,
-    /// The stream of the Workers' own email that says it too; none when no
-    /// email does (`told_by_email`).
-    pub email: Option<&'static str>,
+    /// The email of the Workers' own that says it too; none when no email does.
+    pub email: Option<SaidByEmail>,
 }
 
 /// One message: what changed, the findings, and the channels that may carry it.
@@ -718,7 +718,9 @@ pub fn plan(
         if told.as_ref().is_some_and(|told| !is_due(told, now)) {
             continue;
         }
-        opened.push(to_item(period, iso(period.opened_at), None));
+        // Not since it was first something to watch.
+        let since = period.fix_since.unwrap_or(period.opened_at);
+        opened.push(to_item(period, iso(since), None));
     }
 
     // In the order Node read them in: as PostgreSQL keeps a jsonb object's
@@ -1470,8 +1472,11 @@ pub async fn tell_findings(
                     }
                     // An email of the Workers' own said it to them already:
                     // told. Not a reminder, which no such email says.
-                    let emails: Vec<Option<&'static str>> =
-                        message.items.iter().map(|item| item.email).collect();
+                    let emails: Vec<Option<SaidByEmail>> = message
+                        .items
+                        .iter()
+                        .map(|item| item.email.clone())
+                        .collect();
                     if message.change != FindingAlertChange::StillOpen
                         && is_told_by_email(pool, &emails, message.change.condition(), now).await
                     {
@@ -1854,6 +1859,7 @@ mod tests {
             check_count,
             finding: finding.clone(),
             worst_finding: finding,
+            fix_since: None,
         }
     }
 
