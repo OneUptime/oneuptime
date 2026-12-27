@@ -20,6 +20,10 @@
 //! ([`start_telling_owner`]), and words what the unresolved reminders tell (`#14089`, `#14336`,
 //! `#14407`, `#14422`).
 
+pub mod reminders;
+
+use reminders::{MaintenanceStart, OwnerReminder, Standing};
+
 use crate::affected_resources;
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -1008,20 +1012,22 @@ async fn settle_told_again(
 // reminders, following the reminder rules it matches, through `start_telling_owner`.
 // ============================================================================
 
-/// What reminding owner `user_id` that incident `incident_id` is still open sends them, by
-/// email (`IncidentOwnerUnresolvedReminder`), SMS, call, push and WhatsApp, as Node's
+/// What reminding an owner that an incident is still open sends them, by email
+/// (`IncidentOwnerUnresolvedReminder`), SMS, call, push and WhatsApp, as Node's
 /// `IncidentOwner:SendUnresolvedReminderNotification` words it; `None` when the incident is
-/// gone. `is_project_owner`: they are told as one of the project's owners, the incident
-/// having none of its own.
+/// gone.
 pub async fn build_incident_reminder_request_by_id(
     pool: &PgPool,
-    base_url: &str,
-    project_id: Uuid,
-    incident_id: Uuid,
-    user_id: Uuid,
-    is_project_owner: bool,
-    now: DateTime<Utc>,
+    reminder: &OwnerReminder<'_>,
 ) -> Option<SendUserNotificationRequest> {
+    let &OwnerReminder {
+        base_url,
+        project_id,
+        record_id: incident_id,
+        user_id,
+        now,
+        ..
+    } = reminder;
     let row = sqlx::query(
         r#"SELECT i."title", i."description",
                   i."incidentNumber", i."incidentNumberWithPrefix",
@@ -1138,9 +1144,7 @@ pub async fn build_incident_reminder_request_by_id(
         Value::String(view_link.clone()),
     );
     set_push_entity(&mut vars, "incident", incident_id);
-    if !is_project_owner {
-        vars.insert("isOwner".to_string(), Value::String("true".to_string()));
-    }
+    reminder.put_into(&mut vars);
 
     vars.insert(
         crate::owner_words::PUSH_TAG_VAR.to_string(),
@@ -1191,18 +1195,21 @@ pub async fn build_incident_reminder_request_by_id(
     })
 }
 
-/// What reminding owner `user_id` that alert `alert_id` is still open sends them
+/// What reminding an owner that an alert is still open sends them
 /// (`AlertOwnerUnresolvedReminder`), as [`build_incident_reminder_request_by_id`] does for an
 /// incident.
 pub async fn build_alert_reminder_request_by_id(
     pool: &PgPool,
-    base_url: &str,
-    project_id: Uuid,
-    alert_id: Uuid,
-    user_id: Uuid,
-    is_project_owner: bool,
-    now: DateTime<Utc>,
+    reminder: &OwnerReminder<'_>,
 ) -> Option<SendUserNotificationRequest> {
+    let &OwnerReminder {
+        base_url,
+        project_id,
+        record_id: alert_id,
+        user_id,
+        now,
+        ..
+    } = reminder;
     let row = sqlx::query(
         r#"SELECT a."title", a."description",
                   a."alertNumber", a."alertNumberWithPrefix", a."createdAt",
@@ -1319,9 +1326,7 @@ pub async fn build_alert_reminder_request_by_id(
         Value::String(view_link.clone()),
     );
     set_push_entity(&mut vars, "alert", alert_id);
-    if !is_project_owner {
-        vars.insert("isOwner".to_string(), Value::String("true".to_string()));
-    }
+    reminder.put_into(&mut vars);
 
     vars.insert(
         crate::owner_words::PUSH_TAG_VAR.to_string(),
@@ -1372,23 +1377,25 @@ pub async fn build_alert_reminder_request_by_id(
     })
 }
 
-/// What reminding owner `user_id` that scheduled maintenance event `sm_id` is still open sends
-/// them (`ScheduledMaintenanceOwnerUnresolvedReminder`), as
-/// [`build_incident_reminder_request_by_id`] does for an incident.
+/// What reminding an owner of a scheduled maintenance event sends them
+/// (`ScheduledMaintenanceOwnerUnresolvedReminder`): when it starts, and once it has, that it is
+/// still open, as [`build_incident_reminder_request_by_id`] does for an incident.
 pub async fn build_scheduled_maintenance_reminder_request_by_id(
     pool: &PgPool,
-    base_url: &str,
-    project_id: Uuid,
-    sm_id: Uuid,
-    user_id: Uuid,
-    is_project_owner: bool,
-    now: DateTime<Utc>,
+    reminder: &OwnerReminder<'_>,
 ) -> Option<SendUserNotificationRequest> {
+    let &OwnerReminder {
+        base_url,
+        project_id,
+        record_id: sm_id,
+        user_id,
+        now,
+        ..
+    } = reminder;
     let row = sqlx::query(
         r#"SELECT sm."title", sm."description",
                   sm."scheduledMaintenanceNumber", sm."scheduledMaintenanceNumberWithPrefix",
-                  sm."startsAt", sm."createdAt",
-                  st."name" AS "stateName", st."color" AS "stateColor"
+                  sm."createdAt", st."name" AS "stateName", st."color" AS "stateColor"
            FROM "ScheduledMaintenance" sm
            LEFT JOIN "ScheduledMaintenanceState" st
              ON st."_id" = sm."currentScheduledMaintenanceStateId" AND st."deletedAt" IS NULL
@@ -1425,31 +1432,22 @@ pub async fn build_scheduled_maintenance_reminder_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_else(|| "#3b82f6".to_string());
-    // Open since it started, when it has; since it was created, before.
-    let opened_at = row
-        .try_get::<Option<DateTime<Utc>>, _>("startsAt")
-        .ok()
-        .flatten()
-        .filter(|starts_at| *starts_at < now)
-        .or_else(|| {
-            row.try_get::<Option<DateTime<Utc>>, _>("createdAt")
-                .ok()
-                .flatten()
-        })
-        .unwrap_or(now);
-
-    let open_duration = format_open_duration((now - opened_at).num_seconds());
+    let planned_at = row.try_get("createdAt").unwrap_or(now);
+    let start = MaintenanceStart::of(pool, sm_id, now).await?;
     let affected =
         affected_resources::text_for_scheduled_maintenance(pool, project_id, sm_id, "None").await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
+    let standing = Standing::of(start, &state_name, planned_at, now, &prefs);
     let view_link =
         format!("{base_url}/dashboard/{project_id}/scheduled-maintenance-events/{sm_id}");
-    let subject =
-        format!("[Reminder] Scheduled Maintenance {number_label} is still {state_name} - {title}");
-    let reminder_sentence = format!(
-        "Reminder: Scheduled maintenance {number_label} ({title}) is still {state_name} and has been open for {open_duration}."
+    let subject = format!(
+        "[Reminder] Scheduled Maintenance {number_label} {} - {title}",
+        standing.subject
     );
-    let push_body = format!("{title} is still {state_name}. Open for {open_duration}.");
+    let reminder_sentence = format!(
+        "Reminder: Scheduled maintenance {number_label} ({title}) {}.",
+        standing.sentence
+    );
 
     let mut vars = Map::new();
     vars.insert(
@@ -1474,22 +1472,15 @@ pub async fn build_scheduled_maintenance_reminder_request_by_id(
         Value::String("#ffffff".to_string()),
     );
     vars.insert("resourcesAffected".to_string(), Value::String(affected));
-    vars.insert(
-        "openedAt".to_string(),
-        Value::String(date_for(opened_at, &prefs)),
-    );
-    vars.insert(
-        "openDuration".to_string(),
-        Value::String(open_duration.clone()),
-    );
+    for (name, value) in standing.details {
+        vars.insert(name.to_string(), Value::String(value));
+    }
     vars.insert(
         "scheduledMaintenanceViewLink".to_string(),
         Value::String(view_link.clone()),
     );
     set_push_entity(&mut vars, "scheduledMaintenance", sm_id);
-    if !is_project_owner {
-        vars.insert("isOwner".to_string(), Value::String("true".to_string()));
-    }
+    reminder.put_into(&mut vars);
 
     vars.insert(
         crate::owner_words::PUSH_TAG_VAR.to_string(),
@@ -1504,8 +1495,8 @@ pub async fn build_scheduled_maintenance_reminder_request_by_id(
         &[
             ("event_number", strip_leading_hash(&number_label)),
             ("event_title", title.clone()),
-            ("event_state", state_name),
-            ("elapsed_time", open_duration.clone()),
+            ("event_state", standing.whatsapp_state),
+            ("elapsed_time", standing.whatsapp_open_for),
             ("event_link", view_link.clone()),
         ],
     );
@@ -1525,8 +1516,11 @@ pub async fn build_scheduled_maintenance_reminder_request_by_id(
         },
         sms_message: build_notification_sms(&reminder_sentence),
         call_message: reminder_call_message(&reminder_sentence),
-        push_title: format!("Reminder: Scheduled Maintenance {number_label} is still open"),
-        push_body,
+        push_title: format!(
+            "Reminder: Scheduled Maintenance {number_label} {}",
+            standing.push_title
+        ),
+        push_body: format!("{title} {}", standing.push_body),
         push_url: Some(view_link),
         whatsapp: Some(whatsapp),
         telegram_html: None,
@@ -1542,6 +1536,7 @@ pub async fn build_scheduled_maintenance_reminder_request_by_id(
 
 #[cfg(test)]
 mod tests {
+    use super::reminders::RemindedUntil;
     use super::*;
     use crate::catalog::find_job_spec;
     use crate::cron::WorkerJobContext;
@@ -1567,6 +1562,24 @@ mod tests {
         match start_telling_owner(pool, service, params, request).await {
             Ok(settled) => settled.await.unwrap_or(BROKEN_OFF),
             Err(outcome) => outcome,
+        }
+    }
+
+    /// A reminder of `record_id` to its owner `user_id`, by a rule that waits for its end.
+    fn reminder_to(
+        project_id: Uuid,
+        record_id: Uuid,
+        user_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> OwnerReminder<'static> {
+        OwnerReminder {
+            base_url: "https://ou.test",
+            project_id,
+            record_id,
+            user_id,
+            is_project_owner: false,
+            until: RemindedUntil::Over,
+            now,
         }
     }
 
@@ -1700,30 +1713,22 @@ mod tests {
                 "title": "Upgrade", "startsAt": began, "endsAt": now,
                 "currentScheduledMaintenanceStateId": of_kinds["ScheduledMaintenanceState"],
             });
-            let url = "https://oneuptime.example.com";
             let id = Uuid::parse_str(&seed_row(&pool, &project, "Incident", incident).await?)?;
-            let of_incident = build_incident_reminder_request_by_id(
-                &pool, url, project_id, id, reader, false, now,
-            )
-            .await
-            .ok_or("the incident's reminder")?;
+            let reminder = reminder_to(project_id, id, reader, now);
+            let of_incident = build_incident_reminder_request_by_id(&pool, &reminder)
+                .await
+                .ok_or("the incident's reminder")?;
             let id = Uuid::parse_str(&seed_row(&pool, &project, "Alert", alert).await?)?;
-            let of_alert =
-                build_alert_reminder_request_by_id(&pool, url, project_id, id, reader, false, now)
-                    .await
-                    .ok_or("the alert's reminder")?;
+            let reminder = reminder_to(project_id, id, reader, now);
+            let of_alert = build_alert_reminder_request_by_id(&pool, &reminder)
+                .await
+                .ok_or("the alert's reminder")?;
             let id = seed_row(&pool, &project, "ScheduledMaintenance", maintenance).await?;
-            let of_maintenance = build_scheduled_maintenance_reminder_request_by_id(
-                &pool,
-                url,
-                project_id,
-                Uuid::parse_str(&id)?,
-                reader,
-                false,
-                now,
-            )
-            .await
-            .ok_or("the maintenance event's reminder")?;
+            let reminder = reminder_to(project_id, Uuid::parse_str(&id)?, reader, now);
+            let of_maintenance =
+                build_scheduled_maintenance_reminder_request_by_id(&pool, &reminder)
+                    .await
+                    .ok_or("the maintenance event's reminder")?;
             for (reminder, when) in [
                 (of_incident, "declaredAt"),
                 (of_alert, "createdAt"),
@@ -1942,28 +1947,13 @@ mod tests {
             )
             .await?,
         )?;
-        assert!(build_incident_reminder_request_by_id(
-            &pool,
-            "https://ou.test",
-            proj_id,
-            Uuid::new_v4(),
-            alice,
-            false,
-            now,
-        )
-        .await
-        .is_none());
-        let inc_rem = build_incident_reminder_request_by_id(
-            &pool,
-            "https://ou.test",
-            proj_id,
-            inc_id,
-            alice,
-            false,
-            now,
-        )
-        .await
-        .ok_or("expected incident reminder")?;
+        let of_none = reminder_to(proj_id, Uuid::new_v4(), alice, now);
+        let not_there = build_incident_reminder_request_by_id(&pool, &of_none).await;
+        assert!(not_there.is_none());
+        let of_incident = reminder_to(proj_id, inc_id, alice, now);
+        let inc_rem = build_incident_reminder_request_by_id(&pool, &of_incident)
+            .await
+            .ok_or("expected incident reminder")?;
         assert_eq!(inc_rem.event_type, EVENT_INCIDENT_REMINDER);
         assert!(inc_rem.email_envelope.subject.contains("INC-12"));
         assert_eq!(
@@ -2006,28 +1996,15 @@ mod tests {
             )
             .await?,
         )?;
-        assert!(build_alert_reminder_request_by_id(
-            &pool,
-            "https://ou.test",
-            proj_id,
-            Uuid::new_v4(),
-            alice,
-            true,
-            now,
-        )
-        .await
-        .is_none());
-        let alrt_rem = build_alert_reminder_request_by_id(
-            &pool,
-            "https://ou.test",
-            proj_id,
-            alrt_id,
-            alice,
-            true,
-            now,
-        )
-        .await
-        .ok_or("expected alert reminder")?;
+        let not_there = build_alert_reminder_request_by_id(&pool, &of_none).await;
+        assert!(not_there.is_none());
+        let of_alert = OwnerReminder {
+            is_project_owner: true,
+            ..reminder_to(proj_id, alrt_id, alice, now)
+        };
+        let alrt_rem = build_alert_reminder_request_by_id(&pool, &of_alert)
+            .await
+            .ok_or("expected alert reminder")?;
         assert_eq!(alrt_rem.event_type, EVENT_ALERT_REMINDER);
         assert!(alrt_rem.email_envelope.subject.contains("#5"));
         assert!(!alrt_rem.email_envelope.vars.contains_key("isOwner"));
@@ -2056,28 +2033,12 @@ mod tests {
             )
             .await?,
         )?;
-        assert!(build_scheduled_maintenance_reminder_request_by_id(
-            &pool,
-            "https://ou.test",
-            proj_id,
-            Uuid::new_v4(),
-            alice,
-            false,
-            now,
-        )
-        .await
-        .is_none());
-        let sm_rem = build_scheduled_maintenance_reminder_request_by_id(
-            &pool,
-            "https://ou.test",
-            proj_id,
-            sm_id,
-            alice,
-            false,
-            now,
-        )
-        .await
-        .ok_or("expected scheduled maintenance reminder")?;
+        let not_there = build_scheduled_maintenance_reminder_request_by_id(&pool, &of_none).await;
+        assert!(not_there.is_none());
+        let of_maintenance = reminder_to(proj_id, sm_id, alice, now);
+        let sm_rem = build_scheduled_maintenance_reminder_request_by_id(&pool, &of_maintenance)
+            .await
+            .ok_or("expected scheduled maintenance reminder")?;
         assert_eq!(sm_rem.event_type, EVENT_SCHEDULED_MAINTENANCE_REMINDER);
         assert!(sm_rem.email_envelope.subject.contains("SM-3"));
 

@@ -3,11 +3,11 @@
 use super::*;
 
 /// A kind of record that owners are reminded of, and what its card says of it.
-struct Kind {
-    table: &'static str,
-    record_column: &'static str,
-    event_type: &'static str,
-    job: &'static str,
+pub(super) struct Kind {
+    pub(super) table: &'static str,
+    pub(super) record_column: &'static str,
+    pub(super) event_type: &'static str,
+    pub(super) job: &'static str,
     route: &'static str,
     /// Its first state, with the flag of it, and the state its reminders stop at.
     states: [(&'static str, &'static str); 2],
@@ -18,7 +18,7 @@ struct Kind {
     check_in: &'static str,
 }
 
-const INCIDENT: Kind = Kind {
+pub(super) const INCIDENT: Kind = Kind {
     table: "Incident",
     record_column: "incidentId",
     event_type: EVENT_INCIDENT_REMINDER,
@@ -47,59 +47,64 @@ const INCIDENT: Kind = Kind {
     check_in: "Incident status check-in",
 };
 
-const KINDS: [Kind; 3] = [
-    INCIDENT,
-    Kind {
-        table: "Alert",
-        record_column: "alertId",
-        event_type: EVENT_ALERT_REMINDER,
-        job: ALERT_JOB,
-        route: "alerts",
-        states: [
-            ("Created", "isCreatedState"),
-            ("Resolved", "isResolvedState"),
-        ],
-        due: r#"WITH severity AS (
-                    INSERT INTO "AlertSeverity" ("projectId", "name", "slug", "color", "order", "version")
-                    VALUES ($2, 'Critical', 'critical', '#dc2626', 1, 1) RETURNING "_id"
-                ),
-                rule AS (
-                    INSERT INTO "AlertReminderRule" ("projectId", "name", "order", "isEnabled",
-                        "reminderIntervalInMinutes", "stopRemindersOnState", "version")
-                    VALUES ($2, 'Every half hour', 1, TRUE, 30, 'Resolved', 1)
-                )
-                INSERT INTO "Alert" ("_id", "projectId", "title", "alertNumber",
-                    "currentAlertStateId", "alertSeverityId", "nextReminderNotificationAt", "version")
-                SELECT $1, $2, 'Payments down', 7, $3, "_id", NOW() - INTERVAL '1 minute', 1
-                FROM severity"#,
-        label: "Alert",
-        check_in: "Alert status check-in",
-    },
-    Kind {
-        table: "ScheduledMaintenance",
-        record_column: "scheduledMaintenanceId",
-        event_type: EVENT_SCHEDULED_MAINTENANCE_REMINDER,
-        job: MAINTENANCE_JOB,
-        route: "scheduled-maintenance-events",
-        states: [("Ongoing", "isOngoingState"), ("Ended", "isEndedState")],
-        due: r#"WITH rule AS (
-                    INSERT INTO "ScheduledMaintenanceReminderRule" ("projectId", "name", "order",
-                        "isEnabled", "reminderIntervalInMinutes", "stopRemindersOnState", "version")
-                    VALUES ($2, 'Every half hour', 1, TRUE, 30, 'Ended', 1)
-                )
-                INSERT INTO "ScheduledMaintenance" ("_id", "projectId", "title", "slug",
-                    "scheduledMaintenanceNumber", "currentScheduledMaintenanceStateId", "startsAt",
-                    "endsAt", "nextReminderNotificationAt", "version")
-                VALUES ($1, $2, 'Payments upgrade', 'payments-upgrade', 7, $3,
-                        NOW() - INTERVAL '2 hours', NOW() + INTERVAL '2 hours',
-                        NOW() - INTERVAL '1 minute', 1)"#,
-        label: "Scheduled Maintenance",
-        check_in: "Maintenance status check-in",
-    },
-];
+pub(super) const ALERT: Kind = Kind {
+    table: "Alert",
+    record_column: "alertId",
+    event_type: EVENT_ALERT_REMINDER,
+    job: ALERT_JOB,
+    route: "alerts",
+    states: [
+        ("Created", "isCreatedState"),
+        ("Resolved", "isResolvedState"),
+    ],
+    due: r#"WITH severity AS (
+                INSERT INTO "AlertSeverity" ("projectId", "name", "slug", "color", "order", "version")
+                VALUES ($2, 'Critical', 'critical', '#dc2626', 1, 1) RETURNING "_id"
+            ),
+            rule AS (
+                INSERT INTO "AlertReminderRule" ("projectId", "name", "order", "isEnabled",
+                    "reminderIntervalInMinutes", "stopRemindersOnState", "version")
+                VALUES ($2, 'Every half hour', 1, TRUE, 30, 'Resolved', 1)
+            )
+            INSERT INTO "Alert" ("_id", "projectId", "title", "alertNumber",
+                "currentAlertStateId", "alertSeverityId", "nextReminderNotificationAt", "version")
+            SELECT $1, $2, 'Payments down', 7, $3, "_id", NOW() - INTERVAL '1 minute', 1
+            FROM severity"#,
+    label: "Alert",
+    check_in: "Alert status check-in",
+};
+
+pub(super) const MAINTENANCE: Kind = Kind {
+    table: "ScheduledMaintenance",
+    record_column: "scheduledMaintenanceId",
+    event_type: EVENT_SCHEDULED_MAINTENANCE_REMINDER,
+    job: MAINTENANCE_JOB,
+    route: "scheduled-maintenance-events",
+    states: [("Ongoing", "isOngoingState"), ("Ended", "isEndedState")],
+    due: r#"WITH rule AS (
+                INSERT INTO "ScheduledMaintenanceReminderRule" ("projectId", "name", "order",
+                    "isEnabled", "reminderIntervalInMinutes", "stopRemindersOnState", "version")
+                VALUES ($2, 'Every half hour', 1, TRUE, 30, 'Ended', 1)
+            )
+            INSERT INTO "ScheduledMaintenance" ("_id", "projectId", "title", "slug",
+                "scheduledMaintenanceNumber", "currentScheduledMaintenanceStateId", "startsAt",
+                "endsAt", "nextReminderNotificationAt", "version")
+            VALUES ($1, $2, 'Payments upgrade', 'payments-upgrade', 7, $3,
+                    NOW() - INTERVAL '2 hours', NOW() + INTERVAL '2 hours',
+                    NOW() - INTERVAL '1 minute', 1)"#,
+    label: "Scheduled Maintenance",
+    check_in: "Maintenance status check-in",
+};
+
+const KINDS: [Kind; 3] = [INCIDENT, ALERT, MAINTENANCE];
 
 /// Whether `person` gets `event_type` by email.
-async fn tell_by_email(pool: &PgPool, person: Uuid, event_type: &str, is_told: bool) -> TestResult {
+pub(super) async fn tell_by_email(
+    pool: &PgPool,
+    person: Uuid,
+    event_type: &str,
+    is_told: bool,
+) -> TestResult {
     let told = sqlx::query(
         r#"UPDATE "UserNotificationSetting" SET "alertByEmail" = $3
            WHERE "userId" = $1 AND "eventType" = $2"#,
@@ -114,7 +119,7 @@ async fn tell_by_email(pool: &PgPool, person: Uuid, event_type: &str, is_told: b
 }
 
 /// A project of Ana, who is told of every reminder by email, and Bo, who is told of none.
-async fn people(pool: &PgPool) -> TestResult<(Uuid, [Uuid; 2])> {
+pub(super) async fn people(pool: &PgPool) -> TestResult<(Uuid, [Uuid; 2])> {
     let (project_id, ana) = seed_project(pool, EVENT_INCIDENT_REMINDER).await?;
     let bo = Uuid::new_v4();
     sqlx::query(
@@ -157,7 +162,12 @@ async fn people(pool: &PgPool) -> TestResult<(Uuid, [Uuid; 2])> {
 }
 
 /// A record of `kind` in `project_id` whose reminder is due, owned by `owners`.
-async fn due(pool: &PgPool, kind: &Kind, project_id: Uuid, owners: &[Uuid]) -> TestResult<Uuid> {
+pub(super) async fn due(
+    pool: &PgPool,
+    kind: &Kind,
+    project_id: Uuid,
+    owners: &[Uuid],
+) -> TestResult<Uuid> {
     let states = format!("{}State", kind.table);
     let [(first, is_first), (last, is_last)] = kind.states;
     let state = insert_state(pool, &states, project_id, first, 1, is_first).await?;

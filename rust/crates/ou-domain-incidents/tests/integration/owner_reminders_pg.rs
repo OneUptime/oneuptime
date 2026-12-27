@@ -48,6 +48,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod what_ends_them;
 mod whom_cards_name;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;

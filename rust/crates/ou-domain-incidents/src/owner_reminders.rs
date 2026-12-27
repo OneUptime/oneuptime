@@ -9,8 +9,9 @@
 //! 1. writes down whom the reminder is to tell - the record's owners, or the project's when it
 //!    has none - as one `OwnerNotificationDelivery` row each, numbered by the reminder;
 //! 2. moves the reminder on by one compare-and-set, so of two runs at once only one tells of it;
-//! 3. tells each owner once, by email, SMS, call, push and WhatsApp, as Node words it, and waits
-//!    for none of them;
+//! 3. tells each owner once, by email, SMS, call, push and WhatsApp, and waits for none of them:
+//!    as Node words it, but that the email says what ends the reminders by the rule, and that
+//!    owners of a maintenance event yet to start are told when it does;
 //! 4. says in the record's feed whom it reached, and posts that to the record's Slack,
 //!    Microsoft Teams and Mattermost channels as a reminder (`updateKinds: [Reminders]`).
 //!
@@ -24,6 +25,7 @@
 //! and only those (`OwnerReminderBacklog.startWorkflowsWatching`): a workflow that escalates at
 //! the third reminder.
 
+use crate::node_dates::friendly_server_date;
 use crate::rules::{
     find_matching_reminder_rule, has_reached_reminder_stop_state, MatchedReminderRule,
     ReminderRecordKind,
@@ -46,6 +48,9 @@ use ou_runtime::job_places::WaitsOutside;
 use ou_workers::affected_resources;
 use ou_workers::cron::HandlerError;
 use ou_workers::execution::JobDeadline;
+use ou_workers::executors::owner_notifications::reminders::{
+    about_how_long, MaintenanceStart, OwnerReminder, RemindedUntil,
+};
 use ou_workers::executors::owner_notifications::{
     build_alert_reminder_request_by_id, build_incident_reminder_request_by_id,
     build_scheduled_maintenance_reminder_request_by_id, format_open_duration,
@@ -178,6 +183,8 @@ struct Reminder {
     record_id: Uuid,
     /// Which reminder of the record it is: one is told apart from the next by it.
     number: i32,
+    /// What ends the reminders, which the email says.
+    until: RemindedUntil,
     /// Whether its card is posted to the record's channels (not `OwnersOnly`).
     posts_to_channels: bool,
     /// The rule's own words, which an incident's card ends with.
@@ -313,7 +320,7 @@ async fn rule_reminding_of(
         return Ok(None);
     };
     if let Some(state_id) = state_id {
-        if has_reached_reminder_stop_state(pool, of.kind, project_id, state_id, &rule.stop_on_state)
+        if has_reached_reminder_stop_state(pool, of.kind, project_id, state_id, rule.until)
             .await
             .map_err(|error| error.to_string())?
         {
@@ -363,15 +370,9 @@ async fn remind(
         }
     }
     if let Some(state_id) = due.state_id {
-        if has_reached_reminder_stop_state(
-            pool,
-            of.kind,
-            due.project_id,
-            state_id,
-            &rule.stop_on_state,
-        )
-        .await
-        .map_err(|error| error.to_string())?
+        if has_reached_reminder_stop_state(pool, of.kind, due.project_id, state_id, rule.until)
+            .await
+            .map_err(|error| error.to_string())?
         {
             move_from(deps, of, due, due.read, None, None, now).await?;
             return Ok(false);
@@ -384,6 +385,7 @@ async fn remind(
         project_id: due.project_id,
         record_id: due.record_id,
         number: due.read.number(),
+        until: rule.until,
         posts_to_channels,
         message: rule.reminder_message.clone(),
     };
@@ -615,16 +617,16 @@ async fn tell(deps: &ExecutorDeps, reminder: &Reminder, now: DateTime<Utc>) -> R
     let base_url = deps.public_base_url();
     let mut being_told = Vec::with_capacity(planned.to_tell.len());
     for &user_id in &planned.to_tell {
-        let Some(request) = reminder_request(
-            pool,
-            &base_url,
-            reminder,
+        let to_owner = OwnerReminder {
+            base_url: &base_url,
+            project_id: reminder.project_id,
+            record_id: reminder.record_id,
             user_id,
-            planned.is_project_owners,
+            is_project_owner: planned.is_project_owners,
+            until: reminder.until,
             now,
-        )
-        .await
-        else {
+        };
+        let Some(request) = reminder_request(pool, reminder.of, &to_owner).await else {
             continue;
         };
         let params = DeliveryRowParams {
@@ -696,52 +698,17 @@ async fn notified_lines(deps: &ExecutorDeps, reminder: &Reminder, told: &[Uuid])
     lines
 }
 
-/// What reminding `user_id` sends them.
+/// What `reminder` sends one of its owners.
 async fn reminder_request(
     pool: &PgPool,
-    base_url: &str,
-    reminder: &Reminder,
-    user_id: Uuid,
-    is_project_owner: bool,
-    now: DateTime<Utc>,
+    of: Reminded,
+    reminder: &OwnerReminder<'_>,
 ) -> Option<SendUserNotificationRequest> {
-    let (project_id, record_id) = (reminder.project_id, reminder.record_id);
-    match reminder.of.kind {
-        ReminderRecordKind::Incident => {
-            build_incident_reminder_request_by_id(
-                pool,
-                base_url,
-                project_id,
-                record_id,
-                user_id,
-                is_project_owner,
-                now,
-            )
-            .await
-        }
-        ReminderRecordKind::Alert => {
-            build_alert_reminder_request_by_id(
-                pool,
-                base_url,
-                project_id,
-                record_id,
-                user_id,
-                is_project_owner,
-                now,
-            )
-            .await
-        }
+    match of.kind {
+        ReminderRecordKind::Incident => build_incident_reminder_request_by_id(pool, reminder).await,
+        ReminderRecordKind::Alert => build_alert_reminder_request_by_id(pool, reminder).await,
         ReminderRecordKind::ScheduledMaintenance => {
-            build_scheduled_maintenance_reminder_request_by_id(
-                pool,
-                base_url,
-                project_id,
-                record_id,
-                user_id,
-                is_project_owner,
-                now,
-            )
-            .await
+            build_scheduled_maintenance_reminder_request_by_id(pool, reminder).await
         }
     }
 }
@@ -872,6 +839,7 @@ async fn take_up(
         project_id,
         record_id,
         number,
+        until: rule.as_ref().map_or(RemindedUntil::Over, |rule| rule.until),
         posts_to_channels,
         message: rule.and_then(|rule| rule.reminder_message),
     };
@@ -924,7 +892,10 @@ struct RecordFacts {
     title: String,
     state: String,
     severity: String,
+    /// Since when it is open: not of a maintenance event that is yet to start.
     opened_at: Option<DateTime<Utc>>,
+    /// When a maintenance event starts that is yet to.
+    starts_at: Option<DateTime<Utc>>,
 }
 
 /// Writes the reminder's card in the record's feed - that the owners were told, with `told`
@@ -988,25 +959,7 @@ async fn write_card(
             Vec::new(),
         ),
         ReminderRecordKind::ScheduledMaintenance => (
-            FeedMarkdown::template(
-                &[
-                    if has_told_owners {
-                        "🔔 **Reminder sent to owners of [Scheduled Maintenance "
-                    } else {
-                        "🔔 **Maintenance status check-in for [Scheduled Maintenance "
-                    },
-                    "](",
-                    ")**: This scheduled maintenance is still **",
-                    "** and has been open for **",
-                    "**.",
-                ],
-                &[
-                    MarkdownArg::Text(&facts.number),
-                    MarkdownArg::Text(&link),
-                    MarkdownArg::Text(&facts.state),
-                    MarkdownArg::Text(&open_for),
-                ],
-            ),
+            maintenance_card(&facts, &link, &open_for, has_told_owners, now),
             Vec::new(),
         ),
     };
@@ -1074,8 +1027,7 @@ async fn record_facts(pool: &PgPool, reminder: &Reminder, now: DateTime<Utc>) ->
             r#"SELECT r."title",
                       COALESCE(NULLIF(r."scheduledMaintenanceNumberWithPrefix", ''),
                                '#' || r."scheduledMaintenanceNumber"::text) AS "number",
-                      st."name" AS "state", NULL::text AS "severity",
-                      CASE WHEN r."startsAt" < $2 THEN r."startsAt" ELSE r."createdAt" END AS "openedAt"
+                      st."name" AS "state", NULL::text AS "severity"
                FROM "ScheduledMaintenance" r
                LEFT JOIN "ScheduledMaintenanceState" st
                  ON st."_id" = r."currentScheduledMaintenanceStateId"
@@ -1083,11 +1035,6 @@ async fn record_facts(pool: &PgPool, reminder: &Reminder, now: DateTime<Utc>) ->
         }
     };
     let query = sqlx::query(sql).bind(reminder.record_id);
-    let query = if matches!(reminder.of.kind, ReminderRecordKind::ScheduledMaintenance) {
-        query.bind(now)
-    } else {
-        query
-    };
     let row = query.fetch_optional(pool).await.ok().flatten();
     let text = |name: &str| -> String {
         row.as_ref()
@@ -1103,16 +1050,73 @@ async fn record_facts(pool: &PgPool, reminder: &Reminder, now: DateTime<Utc>) ->
             }
             .to_string()
         });
+    let (opened_at, starts_at) = match reminder.of.kind {
+        ReminderRecordKind::ScheduledMaintenance => {
+            match MaintenanceStart::of(pool, reminder.record_id, now).await {
+                Some(MaintenanceStart::Ahead(at)) => (None, Some(at)),
+                Some(MaintenanceStart::Since(at)) => (Some(at), None),
+                None => (None, None),
+            }
+        }
+        _ => {
+            let opened_at = row.as_ref().and_then(|row| row.try_get("openedAt").ok());
+            (opened_at, None)
+        }
+    };
     RecordFacts {
         number: text("number"),
         title: text("title"),
         state,
         severity: text("severity"),
-        opened_at: row.as_ref().and_then(|row| {
-            row.try_get::<Option<DateTime<Utc>>, _>("openedAt")
-                .ok()
-                .flatten()
-        }),
+        opened_at,
+        starts_at,
+    }
+}
+
+/// A maintenance event's reminder card: when it starts, and once it has, how long it has been open.
+fn maintenance_card(
+    facts: &RecordFacts,
+    link: &str,
+    open_for: &str,
+    has_told_owners: bool,
+    now: DateTime<Utc>,
+) -> MarkdownText {
+    let opening = if has_told_owners {
+        "🔔 **Reminder sent to owners of [Scheduled Maintenance "
+    } else {
+        "🔔 **Maintenance status check-in for [Scheduled Maintenance "
+    };
+    let is_still = ")**: This scheduled maintenance is still **";
+    let [number, link, state] =
+        [facts.number.as_str(), link, facts.state.as_str()].map(MarkdownArg::Text);
+    match facts.starts_at {
+        Some(starts_at) => FeedMarkdown::template(
+            &[
+                opening,
+                "](",
+                is_still,
+                "** and starts in **",
+                "**, on **",
+                "**.",
+            ],
+            &[
+                number,
+                link,
+                state,
+                MarkdownArg::Text(&about_how_long(starts_at - now)),
+                MarkdownArg::Text(&friendly_server_date(starts_at, "en")),
+            ],
+        ),
+        None => FeedMarkdown::template(
+            &[
+                opening,
+                "](",
+                is_still,
+                "** and has been open for **",
+                "**.",
+            ],
+            &[number, link, state, MarkdownArg::Text(open_for)],
+        ),
     }
 }
 
@@ -1412,7 +1416,7 @@ mod tests {
         let mut rule = MatchedReminderRule {
             id: Uuid::nil(),
             interval_minutes: 5,
-            stop_on_state: "Resolved".to_string(),
+            until: RemindedUntil::Over,
             remind_while_scheduled: false,
             reminder_target: "OwnersAndWorkspaceChannels".to_string(),
             reminder_message: None,
