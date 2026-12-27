@@ -22,7 +22,7 @@ use crate::state::{
 use crate::RequestHeaders;
 use async_trait::async_trait;
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, HeaderValue};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::Utc;
@@ -46,11 +46,15 @@ use ou_security::{CounterRefusal, DistinctRefusal, RateLimitStore, RateLimitStor
 use ou_workers::subscriber_webhook::post_to_subscriber_webhook;
 use parking_lot::Mutex;
 use serde_json::{json, Map};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use uuid::Uuid;
+
+static LEDGER_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 #[derive(Debug, Clone)]
 struct CapturedEmail {
@@ -379,6 +383,7 @@ fn a_subscriber_s_text_names_the_page_and_its_own_sms_config() {
 #[tokio::test]
 async fn a_subscriber_s_text_with_nothing_to_send_it_is_counted_failed(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let _guard = LEDGER_LOCK.lock().await;
     let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
         return Ok(());
     };
@@ -425,6 +430,122 @@ async fn a_subscriber_s_text_with_nothing_to_send_it_is_counted_failed(
         .map(|count| (count.key.to_field(), count.count))
         .collect();
     assert_eq!(fields, vec![("sms|server|0|failed|".to_string(), 1)]);
+    Ok(())
+}
+
+/// Every status page subscriber welcome post (webhook, Slack, Microsoft Teams) is counted once
+/// in OneUptime Health > Delivery across retries and on address refusal; a channel with no
+/// message for a kind (such as Slack confirmation) is not counted.
+#[tokio::test]
+async fn a_subscriber_s_webhook_slack_and_teams_welcomes_are_counted_once(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _guard = LEDGER_LOCK.lock().await;
+    let Some(valkey_url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    let prefix = format!("ou-domain-platform-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    ou_delivery_ledger::install(ledger.clone());
+
+    let retry_attempts = Arc::new(AtomicUsize::new(0));
+    let retry_handler = {
+        let retry_attempts = Arc::clone(&retry_attempts);
+        move || {
+            let retry_attempts = Arc::clone(&retry_attempts);
+            async move {
+                if retry_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::OK
+                }
+            }
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let app = Router::new()
+        .route("/ok", post(|| async { StatusCode::OK }))
+        .route("/retry", post(retry_handler));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let notifier = LiveSubscriberNotifier::posting_to_this_machine();
+    notifier
+        .deliver(SubscriberNotificationMessage {
+            channel: "webhook".to_owned(),
+            destination: format!("{base}/retry"),
+            is_added_by_team: true,
+            ..phone_message(SubscriberNotificationKind::Subscribed, "Acme", None)
+        })
+        .await;
+    notifier
+        .deliver(SubscriberNotificationMessage {
+            channel: "webhook".to_owned(),
+            destination: "http://127.0.0.1:1/blocked".to_owned(),
+            is_added_by_team: false,
+            ..phone_message(SubscriberNotificationKind::Subscribed, "Acme", None)
+        })
+        .await;
+    for channel in ["slack", "microsoft-teams"] {
+        notifier
+            .deliver(SubscriberNotificationMessage {
+                channel: channel.to_owned(),
+                destination: format!("{base}/ok"),
+                is_added_by_team: true,
+                ..phone_message(SubscriberNotificationKind::Subscribed, "Acme", None)
+            })
+            .await;
+    }
+    // Confirmation has no Slack chat message, so nothing is posted or counted.
+    notifier
+        .deliver(SubscriberNotificationMessage {
+            channel: "slack".to_owned(),
+            destination: format!("{base}/ok"),
+            is_added_by_team: true,
+            ..phone_message(SubscriberNotificationKind::Confirmation, "Acme", None)
+        })
+        .await;
+    server.abort();
+
+    let mut read = LedgerRead::default();
+    for _ in 0..50 {
+        read = ledger.read(Utc::now()).await?;
+        if read.hours.iter().map(|count| count.count).sum::<u64>() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let hour = Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+    for hour in [hour - HOUR_MS, hour] {
+        valkey.delete(&ledger.minutes_key(hour)).await?;
+        valkey.delete(&ledger.hours_key(hour)).await?;
+    }
+    for channel in [
+        DeliveryChannel::Webhook,
+        DeliveryChannel::Slack,
+        DeliveryChannel::MicrosoftTeams,
+    ] {
+        for config in DeliveryConfig::ALL {
+            let key = ledger.failed_projects_key(channel, config);
+            valkey.delete(&key).await?;
+        }
+    }
+
+    assert_eq!(retry_attempts.load(Ordering::SeqCst), 2);
+    let fields: BTreeMap<String, u64> = read
+        .hours
+        .iter()
+        .map(|count| (count.key.to_field(), count.count))
+        .collect();
+    let expected: BTreeMap<String, u64> = [
+        ("webhook|project|0|sent|".to_owned(), 1),
+        ("webhook|project|0|failed|".to_owned(), 1),
+        ("slack|project|0|sent|".to_owned(), 1),
+        ("microsoft_teams|project|0|sent|".to_owned(), 1),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(fields, expected);
     Ok(())
 }
 

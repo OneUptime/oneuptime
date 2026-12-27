@@ -9,6 +9,9 @@ use ou_admin::health_history::iso;
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_config::EnvSource;
 use ou_db_pg::PgService;
+use ou_delivery_ledger::{
+    DeliveryChannel, DeliveryConfig, DeliveryDestination, DeliveryDispatch, DeliveryProvider,
+};
 use ou_http_kit::{
     classify_ip, is_forbidden_hostname, is_private_hostname, parse_retry_after, pinned_client,
     sign_oneuptime_webhook, trusting_process_roots, AddressTier, SsrfError, SsrfPolicy,
@@ -667,11 +670,16 @@ impl ServerAlertDestinationSender {
             }
         };
         if destination.kind == DestinationKind::Slack {
-            return match self
+            let mut dispatch = DeliveryDispatch::start(DeliveryChannel::Slack)
+                .via(DeliveryProvider::Slack)
+                .to_destination(DeliveryDestination::IncomingWebhook)
+                .on_settings(DeliveryConfig::Server);
+            let sent = self
                 .slack
                 .send_incoming_webhook(&destination.url, &markdown_to_slack_mrkdwn(markdown), None)
-                .await
-            {
+                .await;
+            dispatch.end_as_sent(sent.is_ok());
+            return match sent {
                 Ok(()) => Taken::took(),
                 Err(SlackError::Validation(_)) => Taken::refused(
                     "Slack Webhook URL must start with https://hooks.slack.com/services/",
@@ -683,11 +691,16 @@ impl ServerAlertDestinationSender {
                 Err(SlackError::Transport(said)) => Taken::refused(said),
             };
         }
-        match self
+        let mut dispatch = DeliveryDispatch::start(DeliveryChannel::MicrosoftTeams)
+            .via(DeliveryProvider::MicrosoftTeams)
+            .to_destination(DeliveryDestination::IncomingWebhook)
+            .on_settings(DeliveryConfig::Server);
+        let sent = self
             .teams
             .send_incoming_webhook(&destination.url, "", markdown)
-            .await
-        {
+            .await;
+        dispatch.end_as_sent(sent.is_ok());
+        match sent {
             Ok(()) => Taken::took(),
             Err(TeamsError::UntrustedWebhookUrl(_)) => Taken::refused(format!(
                 "Microsoft Teams Webhook URL must be an https URL on {}.",
