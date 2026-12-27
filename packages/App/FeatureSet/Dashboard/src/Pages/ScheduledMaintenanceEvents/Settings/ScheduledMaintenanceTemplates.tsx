@@ -173,7 +173,7 @@ export const getTemplateFormFields: GetTemplateFormFieldsFunction = (data: {
       getOwnersFormField<ScheduledMaintenanceTemplate>({
         stepId: "event",
         description:
-          "Who owns events scheduled from this template. They are notified when the event's status changes.",
+          "Who owns events scheduled from this template. They receive updates they turned on in Notification Settings.",
         collapsibleSection: advancedSection,
       }),
     ]);

@@ -56,6 +56,8 @@ import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
 import OnCallDutyPolicyEscalationRuleTeam from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
 import OnCallDutyPolicyEscalationRuleUser from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
+import UserNotificationSetting from "../../../Models/DatabaseModels/UserNotificationSetting";
+import NotificationSettingEventType from "../../../Types/NotificationSetting/NotificationSettingEventType";
 import Team from "../../../Models/DatabaseModels/Team";
 import User from "../../../Models/DatabaseModels/User";
 import Includes from "../../../Types/BaseDatabase/Includes";
@@ -1986,5 +1988,78 @@ describe("who may do what the summary and step 4 offer", () => {
 
     allowOnly([]);
     expect(mayUseOnCallSetup()).toBe(false);
+  });
+});
+
+describe("Monitor status changed email setting (#20954)", () => {
+  test("isMonitorStatusEmailOn reads alertByEmail and returns false when missing or off", async () => {
+    jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(id(10));
+
+    getListSpy.mockResolvedValueOnce(list([]));
+    expect(
+      await WebsiteDownApi.isMonitorStatusEmailOn({ userId: id(1).toString() }),
+    ).toBe(false);
+
+    getListSpy.mockResolvedValueOnce(
+      list([
+        model(UserNotificationSetting, { _id: id(20), alertByEmail: false }),
+      ]),
+    );
+    expect(
+      await WebsiteDownApi.isMonitorStatusEmailOn({ userId: id(1).toString() }),
+    ).toBe(false);
+
+    getListSpy.mockResolvedValueOnce(
+      list([
+        model(UserNotificationSetting, { _id: id(20), alertByEmail: true }),
+      ]),
+    );
+    expect(
+      await WebsiteDownApi.isMonitorStatusEmailOn({ userId: id(1).toString() }),
+    ).toBe(true);
+  });
+
+  test("enableMonitorStatusEmail creates a row when absent and updates an existing row in place", async () => {
+    jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(id(10));
+    const updateSpy: LooseSpy = jest
+      .spyOn(ModelAPI, "updateById")
+      .mockResolvedValue({} as never) as unknown as LooseSpy;
+
+    // No row yet: creates one with alertByEmail = true.
+    getListSpy.mockResolvedValueOnce(list([]));
+    createSpy.mockResolvedValueOnce({} as never);
+    expect(
+      await WebsiteDownApi.enableMonitorStatusEmail({
+        userId: id(1).toString(),
+      }),
+    ).toBe(true);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    const createdModel: UserNotificationSetting = (
+      createSpy.mock.calls[0]![0] as unknown as {
+        model: UserNotificationSetting;
+      }
+    ).model;
+    expect(createdModel.eventType).toBe(
+      NotificationSettingEventType.SEND_MONITOR_STATUS_CHANGED_OWNER_NOTIFICATION,
+    );
+    expect(createdModel.alertByEmail).toBe(true);
+    expect(createdModel.alertBySMS).toBe(false);
+
+    // Existing row with alertByEmail = false: updates in place.
+    getListSpy.mockResolvedValueOnce(
+      list([
+        model(UserNotificationSetting, { _id: id(21), alertByEmail: false }),
+      ]),
+    );
+    expect(
+      await WebsiteDownApi.enableMonitorStatusEmail({
+        userId: id(1).toString(),
+      }),
+    ).toBe(true);
+    expect(updateSpy).toHaveBeenCalledWith({
+      modelType: UserNotificationSetting,
+      id: id(21),
+      data: { alertByEmail: true },
+    });
   });
 });

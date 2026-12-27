@@ -776,7 +776,7 @@ const TeamView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         resourceDisplayName="scheduled maintenance template"
         ownerUserModelType={ScheduledMaintenanceTemplateOwnerUser}
         ownerTeamModelType={ScheduledMaintenanceTemplateOwnerTeam}
-        description="People and teams who own every event scheduled from this template. They are added as the event's owners and notified."
+        description="People and teams who own every event scheduled from this template. They are added as the event's owners."
         emptyDescription="Add a teammate or a team to own every event scheduled from this template."
       />
 

@@ -445,6 +445,8 @@ export const AI_ACTION_LINES: {
   monitorOpensIncident: string;
   monitorGoesOffline: string;
   monitorOwnerEmailed: string;
+  monitorOwnerEmailOff: string;
+  monitorOwnerEmailTurnedOn: string;
   monitorBilledOnFreePlan: string;
   monitorNoLocations: string;
   probeAgreementSome: string;
@@ -550,6 +552,12 @@ export const AI_ACTION_LINES: {
   ),
   monitorOwnerEmailed: translationKey(
     "You own this monitor, so you are emailed when its status changes.",
+  ),
+  monitorOwnerEmailOff: translationKey(
+    "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.",
+  ),
+  monitorOwnerEmailTurnedOn: translationKey(
+    "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.",
   ),
   /*
    * What a monitor the plan sets up adds to the bill (#9995), on each

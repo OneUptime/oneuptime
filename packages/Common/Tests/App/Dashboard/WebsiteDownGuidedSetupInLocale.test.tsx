@@ -41,6 +41,8 @@ const api: Record<string, MockFunction> = {
   loadIncidentSeverityName: getJestMockFunction(),
   isMonitorOwner: getJestMockFunction(),
   ensureMonitorOwner: getJestMockFunction(),
+  isMonitorStatusEmailOn: getJestMockFunction(),
+  enableMonitorStatusEmail: getJestMockFunction(),
   needsPaymentMethod: getJestMockFunction(),
   findOtherMonitor: getJestMockFunction(),
   loadDefaultLocationCount: getJestMockFunction(),
@@ -80,6 +82,8 @@ jest.mock(
       "loadIncidentSeverityName",
       "isMonitorOwner",
       "ensureMonitorOwner",
+      "isMonitorStatusEmailOn",
+      "enableMonitorStatusEmail",
       "needsPaymentMethod",
       "findOtherMonitor",
       "loadDefaultLocationCount",
@@ -432,6 +436,8 @@ beforeEach(() => {
   api["loadIncidentSeverityName"]!.mockResolvedValue(SEVERITY_NAME);
   api["isMonitorOwner"]!.mockResolvedValue(true);
   api["ensureMonitorOwner"]!.mockResolvedValue(true);
+  api["isMonitorStatusEmailOn"]!.mockResolvedValue(true);
+  api["enableMonitorStatusEmail"]!.mockResolvedValue(true);
   api["needsPaymentMethod"]!.mockResolvedValue(false);
   api["findOtherMonitor"]!.mockResolvedValue(null);
   api["loadDefaultLocationCount"]!.mockResolvedValue(2);

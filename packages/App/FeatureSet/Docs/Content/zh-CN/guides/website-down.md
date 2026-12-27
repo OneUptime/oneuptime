@@ -46,7 +46,7 @@ flowchart TB
 
 - 如果还没有值班策略或值班规则，你已经在 **呼叫对象** 中。点击 **添加团队成员**，添加已在项目中的人员，然后点击 **保存并继续**。这会创建 **默认值班策略**，它会在项目中每个新事件和警报发生时呼叫他们。每个人都会按其 **如何联系我** 的设置被呼叫：该链接会在新标签页中打开你自己的设置。
 - 如果已有值班策略或规则，则由项目自己的规则决定呼叫谁：点击 **继续**。
-- 作为成员，你不能设置呼叫，这一步会告诉你将以监视器所有者的身份收到电子邮件：点击 **继续**。
+- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
 
 ### 给自己发送测试
 

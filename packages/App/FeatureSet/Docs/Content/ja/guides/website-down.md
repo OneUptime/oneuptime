@@ -46,7 +46,7 @@ flowchart TB
 
 - オンコールポリシーもオンコールルールもまだない場合、あなたはすでに **呼び出し先** に入っています。すでにプロジェクトに参加している人を追加するには **チームメンバーを追加** をクリックし、 **保存して続行** をクリックします。これで **デフォルトのオンコールポリシー** が作成され、プロジェクトの新しいインシデントとアラートのたびにこの人たちを呼び出します。 各自は **私への連絡方法** のとおりに呼び出されます。このリンクは、あなた自身の設定を新しいタブで開きます。
 - オンコールポリシーかルールがすでにある場合は、プロジェクト自身のルールで呼び出す人が決まります。 **続行** をクリックします。
-- 呼び出しを設定できないメンバーの場合は、モニターの所有者としてメールを受け取ることが表示されます。 **続行** をクリックします。
+- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
 
 ### 自分にテストを送る
 

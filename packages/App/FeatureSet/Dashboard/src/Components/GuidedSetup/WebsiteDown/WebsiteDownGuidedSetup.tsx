@@ -176,6 +176,7 @@ export interface ComponentProps {
 interface SummaryExtras {
   incidentSeverityName: string | null;
   isMonitorOwner: boolean;
+  isMonitorStatusEmailOn: boolean;
   /*
    * Who the monitor tells, as its overview's When this goes down says it
    * (#7055): read for a project whose own rules decide who is paged. Null
@@ -281,6 +282,16 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
    * setup makes them one when the server does not, #7409). Null until read.
    */
   const [isOwner, setIsOwner] = useState<boolean | null>(null);
+  /*
+   * Whether "Monitor status changed" email is on for this person (#20954):
+   * starts off by default, so step 2 and the summary promise email only
+   * when this is true, and offer to turn it on when it is false.
+   */
+  const [isMonitorStatusEmailOn, setIsMonitorStatusEmailOn] = useState<
+    boolean | null
+  >(null);
+  const [isEnablingMonitorEmail, setIsEnablingMonitorEmail] =
+    useState<boolean>(false);
   /*
    * How many locations a monitor made now would be checked from, read when
    * step 1 is the one to do (#7461). Null until read, or when it cannot be.
@@ -459,11 +470,13 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
       const [
         loadedWhoFacts,
         loadedIsOwner,
+        loadedMonitorEmailOn,
         loadedNeedsPayment,
         loadedLocationCount,
         loadedStatusPages,
       ]: [
         WhoIsToldFacts,
+        boolean | null,
         boolean | null,
         boolean,
         number | null,
@@ -473,6 +486,11 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
         loadedMonitor
           ? WebsiteDownApi.isMonitorOwner({
               monitorId: loadedMonitor.id,
+              userId: userId,
+            })
+          : Promise.resolve(null),
+        loadedMonitor
+          ? WebsiteDownApi.isMonitorStatusEmailOn({
               userId: userId,
             })
           : Promise.resolve(null),
@@ -540,6 +558,7 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
       }
 
       setIsOwner(loadedIsOwner);
+      setIsMonitorStatusEmailOn(loadedMonitorEmailOn);
       setNeedsPayment(loadedNeedsPayment);
       setLocationCount(loadedLocationCount);
       setMonitor(loadedMonitor);
@@ -695,11 +714,13 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
         getIncidentSeverityId(monitor.monitorSteps),
       ),
       WebsiteDownApi.isMonitorOwner({ monitorId: monitor.id, userId: userId }),
+      WebsiteDownApi.isMonitorStatusEmailOn({ userId: userId }),
       whoIsToldRead,
     ])
       .then(
-        ([severityName, isOwner, whoIsTold]: [
+        ([severityName, isOwner, isMonitorEmailOn, whoIsTold]: [
           string | null,
+          boolean,
           boolean,
           WhoIsToldResult | null,
         ]) => {
@@ -707,6 +728,7 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
             setSummaryExtras({
               incidentSeverityName: severityName,
               isMonitorOwner: isOwner,
+              isMonitorStatusEmailOn: isMonitorEmailOn,
               whoIsTold: whoIsTold,
             });
           }
@@ -717,6 +739,7 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
           setSummaryExtras({
             incidentSeverityName: null,
             isMonitorOwner: false,
+            isMonitorStatusEmailOn: false,
             whoIsTold: null,
           });
         }
@@ -930,16 +953,23 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
       setNeedsPayment(false);
 
       /*
-       * The person setting this up owns the monitor, so the next step's
-       * "you are emailed when it goes down" holds - a master admin too,
-       * whom the server never makes the owner of what they create (#7409).
+       * The person setting this up owns the monitor - a master admin too,
+       * whom the server never makes the owner of what they create (#7409) -
+       * and step 2 checks whether their "Monitor status changed" email
+       * switch is on (#20954).
        */
-      setIsOwner(
-        await WebsiteDownApi.ensureMonitorOwner({
-          monitorId: monitorId,
-          userId: userId,
-        }),
-      );
+      const [ensuredOwner, monitorEmailOn]: [boolean, boolean] =
+        await Promise.all([
+          WebsiteDownApi.ensureMonitorOwner({
+            monitorId: monitorId,
+            userId: userId,
+          }),
+          WebsiteDownApi.isMonitorStatusEmailOn({
+            userId: userId,
+          }),
+        ]);
+      setIsOwner(ensuredOwner);
+      setIsMonitorStatusEmailOn(monitorEmailOn);
 
       /*
        * A monitor of theirs that a status page shows already makes step 4
@@ -1527,6 +1557,26 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
     setIsSaving(false);
   };
 
+  const turnOnMonitorStatusEmail: () => Promise<void> =
+    async (): Promise<void> => {
+      setIsEnablingMonitorEmail(true);
+      setSaveError("");
+
+      try {
+        const enabled: boolean = await WebsiteDownApi.enableMonitorStatusEmail({
+          userId: userId,
+        });
+
+        if (enabled) {
+          setIsMonitorStatusEmailOn(true);
+        }
+      } catch (err) {
+        setSaveError(API.getFriendlyMessage(err));
+      }
+
+      setIsEnablingMonitorEmail(false);
+    };
+
   const whoDoneLine: string = policy
     ? policy.responders.length > 0
       ? translator.translateTemplate('"{{policy}}" pages {{people}}.', {
@@ -1540,12 +1590,17 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
         translator: translator,
         mode: mode,
         isMonitorOwner: isOwner,
+        isMonitorStatusEmailOn: isMonitorStatusEmailOn,
       });
 
-  // Who is told without a policy of this run: as the owner, only when they are.
+  /*
+   * Who is told without a policy of this run: as the owner, only when they are
+   * and their Monitor status changed email switch is on (#20954).
+   */
   const whoHelp: string | null = getWhoIsToldHelp({
     mode: mode,
     isMonitorOwner: isOwner,
+    isMonitorStatusEmailOn: isMonitorStatusEmailOn,
   });
 
   /*
@@ -1644,6 +1699,34 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
               >
                 {translator.translateText(whoHelp)}
               </p>
+            ) : (
+              <></>
+            )}
+            {isOwner === true &&
+            isMonitorStatusEmailOn === false &&
+            canSendEmail ? (
+              <div className={ACTIONS_CLASS_NAME}>
+                <Button
+                  title={WEBSITE_DOWN_COPY.turnOnMonitorStatusEmail}
+                  buttonStyle={ButtonStyleType.OUTLINE}
+                  isLoading={isEnablingMonitorEmail}
+                  dataTestId="guided-setup-turn-on-monitor-email"
+                  onClick={() => {
+                    void turnOnMonitorStatusEmail();
+                  }}
+                />
+                <a
+                  href={`${routeOf(PageMap.USER_SETTINGS_NOTIFICATION_SETTINGS).toString()}?tab=monitoring`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={linkClassName}
+                  data-testid="guided-setup-open-notification-settings"
+                >
+                  {translator.translateText(
+                    WEBSITE_DOWN_COPY.openNotificationSettings,
+                  )}
+                </a>
+              </div>
             ) : (
               <></>
             )}
@@ -2278,6 +2361,7 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
           policyName: policy?.name || null,
           policyResponders: policy?.responders || [],
           isMonitorOwner: summaryExtras.isMonitorOwner,
+          isMonitorStatusEmailOn: summaryExtras.isMonitorStatusEmailOn,
           whoIsToldSentences: summaryExtras.whoIsTold
             ? getWhoIsToldToldSentences(summaryExtras.whoIsTold, translator)
             : null,
@@ -2407,6 +2491,7 @@ const WebsiteDownGuidedSetup: FunctionComponent<ComponentProps> = (
             setPolicyGone(null);
             setShowNotReceivedHelp(false);
             setIsOwner(null);
+            setIsMonitorStatusEmailOn(null);
             setOtherMonitor(null);
             setStatusPageShowing(null);
             setOpenStepKey(WebsiteDownStep.Check);

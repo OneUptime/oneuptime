@@ -39,7 +39,7 @@ const PLAN_ORDER: u32 = 20;
 pub const NOT_AN_ADDRESS: &str = "That is not a web address a website monitor can check. Ask the person for the address, such as example.com or https://example.com/health, and propose the setup again.";
 
 /// What the model is told it does.
-const DESCRIPTION: &str = "Set up monitoring for a website or API address, as the guided setup does: a Website monitor (or an API monitor, with isApi) with Create Monitor's defaults - it opens an incident when the address does not answer or answers with an error - checked from the locations a new monitor starts with. The person owns the monitor, so they are emailed when its status changes. Use it for 'monitor example.com', 'tell me when my site is down', 'watch our API'. Who else is paged is set_up_paging's job: propose both in the same answer when the person asks to be paged, texted or called. It always shows the person an approval card, in every mode.";
+const DESCRIPTION: &str = "Set up monitoring for a website or API address, as the guided setup does: a Website monitor (or an API monitor, with isApi) with Create Monitor's defaults - it opens an incident when the address does not answer or answers with an error - checked from the locations a new monitor starts with. The person owns the monitor; Monitor status changed email starts off by default, so they are emailed when its status changes only if that switch is already on for them or emailOnStatusChange is true. Use it for 'monitor example.com', 'tell me when my site is down', 'watch our API'. Who else is paged is set_up_paging's job: propose both in the same answer when the person asks to be paged, texted or called. It always shows the person an approval card, in every mode.";
 
 /// The card's title (`AI_ACTION_TITLES.setUpWebsiteMonitoring`).
 const TITLE: &str = "Set up monitoring for {{address}}";
@@ -70,9 +70,16 @@ const MONITOR_OPENS_INCIDENT: &str =
 /// `AI_ACTION_LINES.monitorGoesOffline`.
 const MONITOR_GOES_OFFLINE: &str =
     "If it does not answer, or answers with an error, its status changes to Offline.";
+/// `UserNotificationSetting.eventType` for Monitor status changed notifications.
+const EVENT_MONITOR_STATUS_CHANGED: &str =
+    "Send monitor status changed notification when I am the owner of the monitor";
 /// `AI_ACTION_LINES.monitorOwnerEmailed`.
 const MONITOR_OWNER_EMAILED: &str =
     "You own this monitor, so you are emailed when its status changes.";
+/// `AI_ACTION_LINES.monitorOwnerEmailOff`.
+const MONITOR_OWNER_EMAIL_OFF: &str = "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.";
+/// `AI_ACTION_LINES.monitorOwnerEmailTurnedOn`.
+const MONITOR_OWNER_EMAIL_TURNED_ON: &str = "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.";
 /// `PROBE_AGREEMENT_SENTENCES.some`.
 const PROBE_AGREEMENT_SOME: &str =
     "A status change needs {{required}} of {{count}} connected probes to agree.";
@@ -285,15 +292,119 @@ fn probe_agreement(minimum: Option<i64>, location_count: i64) -> Option<Sentence
     })
 }
 
+/// Whether the person's Monitor status changed email is already on, will be turned on by this
+/// action, or remains off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnerEmailState {
+    AlreadyOn,
+    WillTurnOn,
+    Off,
+}
+
+/// Reads whether the calling person has Monitor status changed email enabled in this project.
+/// Returns `false` when no row exists, when `alertByEmail` is false, or when it cannot be read.
+async fn read_monitor_status_email_on(ctx: &SetupActionContext) -> bool {
+    let Some(user_id) = ctx.user_id() else {
+        return false;
+    };
+    let row = sqlx::query(
+        r#"SELECT "alertByEmail"
+           FROM "UserNotificationSetting"
+           WHERE "projectId" = $1
+             AND "userId" = $2
+             AND "eventType" = $3
+             AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(ctx.project_id)
+    .bind(user_id)
+    .bind(EVENT_MONITOR_STATUS_CHANGED)
+    .fetch_optional(&ctx.pool)
+    .await;
+    match row {
+        Ok(Some(row)) => row.try_get::<bool, _>("alertByEmail").unwrap_or(false),
+        Ok(None) => false,
+        Err(error) => {
+            tracing::debug!(
+                "set_up_website_monitoring could not read Monitor status changed setting: {error}"
+            );
+            false
+        }
+    }
+}
+
+/// Turns on `alertByEmail` for `EVENT_MONITOR_STATUS_CHANGED` for `user_id` in `ctx.project_id`,
+/// preserving any existing row's other channels. Called only when the person explicitly opted in
+/// via `emailOnStatusChange: true`.
+async fn enable_monitor_status_email(
+    ctx: &SetupActionContext,
+    user_id: Uuid,
+) -> Result<(), DbError> {
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "UserNotificationSetting"
+           WHERE "projectId" = $1
+             AND "userId" = $2
+             AND "eventType" = $3
+             AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(ctx.project_id)
+    .bind(user_id)
+    .bind(EVENT_MONITOR_STATUS_CHANGED)
+    .fetch_optional(&ctx.pool)
+    .await
+    .map_err(|error| DbError::Database(error.to_string()))?;
+
+    if let Some(setting_id) = existing {
+        sqlx::query(
+            r#"UPDATE "UserNotificationSetting"
+               SET "alertByEmail" = TRUE, "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(setting_id)
+        .execute(&ctx.pool)
+        .await
+        .map_err(|error| DbError::Database(error.to_string()))?;
+    } else {
+        sqlx::query(
+            r#"INSERT INTO "UserNotificationSetting" (
+                   "_id", "createdAt", "updatedAt", "version",
+                   "projectId", "userId", "eventType",
+                   "alertByEmail", "alertBySMS", "alertByCall", "alertByPush",
+                   "alertByWhatsApp", "alertByTelegram", "alertByWebhook",
+                   "alertBySlack", "alertByMicrosoftTeams", "alertByMattermost",
+                   "alertByCustomChannel", "createdByActorType"
+               ) VALUES (
+                   $1, NOW(), NOW(), 1,
+                   $2, $3, $4,
+                   TRUE, FALSE, FALSE, FALSE,
+                   FALSE, FALSE, FALSE,
+                   FALSE, FALSE, FALSE,
+                   FALSE, 'System'
+               )"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(ctx.project_id)
+        .bind(user_id)
+        .bind(EVENT_MONITOR_STATUS_CHANGED)
+        .execute(&ctx.pool)
+        .await
+        .map_err(|error| DbError::Database(error.to_string()))?;
+    }
+    Ok(())
+}
+
 /// What the card says the monitor will do (`describeWebsiteMonitoringForPerson`): what is
 /// checked and how often, from where, what happens when it goes down - when its locations agree
-/// it is - and who is emailed.
+/// it is - and whether the owner is emailed.
 fn describe_website_monitoring(
     address: &WebsiteAddress,
     is_api: bool,
     minutes: i64,
     location_count: Option<i64>,
     incident_severity_name: Option<&str>,
+    owner_email: OwnerEmailState,
 ) -> Vec<Sentence> {
     let mut sentences = vec![Sentence::counting(
         if is_api {
@@ -324,7 +435,11 @@ fn describe_website_monitoring(
     if let Some(agreement) = location_count.and_then(|count| probe_agreement(None, count)) {
         sentences.push(agreement);
     }
-    sentences.push(Sentence::plain(MONITOR_OWNER_EMAILED));
+    sentences.push(Sentence::plain(match owner_email {
+        OwnerEmailState::AlreadyOn => MONITOR_OWNER_EMAILED,
+        OwnerEmailState::WillTurnOn => MONITOR_OWNER_EMAIL_TURNED_ON,
+        OwnerEmailState::Off => MONITOR_OWNER_EMAIL_OFF,
+    }));
     sentences
 }
 
@@ -367,6 +482,10 @@ impl SetupAction for SetUpWebsiteMonitoring {
                 "checkEveryMinutes": {
                     "type": "number",
                     "description": "How often to check, in minutes: 1, 2, 5, 10, 15, 30 or 60 (Create Monitor's choices; another number is read as the nearest). Defaults to 5. Set it only when the person asked for how often."
+                },
+                "emailOnStatusChange": {
+                    "type": "boolean",
+                    "description": "True to also turn on the person's 'Monitor status changed' email notification (which starts off by default) so they are emailed when this monitor changes status. Defaults to false. Set it only when the person asks to be emailed or notified when the monitor goes down."
                 }
             },
             "required": ["address"]
@@ -395,10 +514,16 @@ impl SetupAction for SetUpWebsiteMonitoring {
     async fn prepare(&self, args: Map<String, Value>, ctx: &SetupActionContext) -> Prepared {
         let minutes = read_check_every_minutes(&args);
         let is_api = arg_bool(&args, "isApi") == Some(true);
+        let email_on_status_change = arg_bool(&args, "emailOnStatusChange") == Some(true);
         let address = read_address(&args);
         let mut arguments = args;
         arguments.insert("isApi".to_string(), json!(is_api));
         arguments.insert("checkEveryMinutes".to_string(), json!(minutes));
+        if email_on_status_change {
+            arguments.insert("emailOnStatusChange".to_string(), json!(true));
+        } else {
+            arguments.remove("emailOnStatusChange");
+        }
         let Some(address) = address else {
             return Prepared {
                 arguments,
@@ -410,25 +535,37 @@ impl SetupAction for SetUpWebsiteMonitoring {
             Ok(Some(seeds)) => read_incident_severity_name(ctx, seeds.incident_severity_id).await,
             _ => None,
         };
+        let owner_email = if read_monitor_status_email_on(ctx).await {
+            OwnerEmailState::AlreadyOn
+        } else if email_on_status_change {
+            OwnerEmailState::WillTurnOn
+        } else {
+            OwnerEmailState::Off
+        };
         let mut description = describe_website_monitoring(
             &address,
             is_api,
             minutes,
             count_new_monitor_locations(ctx).await,
             incident_severity_name.as_deref(),
+            owner_email,
         );
         description.extend(describe_monitor_price(ctx));
+        let mut described_arguments = vec![
+            "address".to_string(),
+            "isApi".to_string(),
+            "checkEveryMinutes".to_string(),
+        ];
+        if email_on_status_change {
+            described_arguments.push("emailOnStatusChange".to_string());
+        }
         Prepared {
             arguments,
             words: CardWords {
                 title: None,
                 description,
                 named_arguments: Vec::new(),
-                described_arguments: vec![
-                    "address".to_string(),
-                    "isApi".to_string(),
-                    "checkEveryMinutes".to_string(),
-                ],
+                described_arguments,
                 ..CardWords::default()
             },
             not_run_without_approval: None,
@@ -480,6 +617,7 @@ impl SetupAction for SetUpWebsiteMonitoring {
             )));
         }
         let is_api = arg_bool(args, "isApi") == Some(true);
+        let email_on_status_change = arg_bool(args, "emailOnStatusChange") == Some(true);
         let minutes = read_check_every_minutes(args);
         let seeds = read_monitor_seeds(ctx)
             .await?
@@ -501,6 +639,19 @@ impl SetupAction for SetUpWebsiteMonitoring {
         let created = create_with_free_name(ctx, "Monitor", monitor, misc_data_props).await?;
         let monitor_id = row_id(&created, "_id")
             .ok_or_else(|| ActionFailure::Failed("the new monitor has no id".to_string()))?;
+        let was_email_on = read_monitor_status_email_on(ctx).await;
+        let owner_email = if was_email_on {
+            OwnerEmailState::AlreadyOn
+        } else if email_on_status_change {
+            if let Some(user_id) = ctx.user_id() {
+                enable_monitor_status_email(ctx, user_id).await?;
+                OwnerEmailState::WillTurnOn
+            } else {
+                OwnerEmailState::Off
+            }
+        } else {
+            OwnerEmailState::Off
+        };
         let incident_severity_name =
             read_incident_severity_name(ctx, seeds.incident_severity_id).await;
         let location_count = count_monitor_locations(ctx, monitor_id).await;
@@ -554,8 +705,19 @@ impl SetupAction for SetUpWebsiteMonitoring {
         } else {
             TEST_PAGE_OFFER_IN_CHAT
         };
+        let owner_email_sentence = match owner_email {
+            OwnerEmailState::AlreadyOn => {
+                "The person owns it, so they are emailed when its status changes."
+            }
+            OwnerEmailState::WillTurnOn => {
+                "The person owns it, and Monitor status changed email was turned on in their notification settings so they are emailed when its status changes."
+            }
+            OwnerEmailState::Off => {
+                "The person owns it, but Monitor status changed is off in their User Settings > Notification Settings (Monitoring tab), so they are not emailed when its status changes until they turn it on."
+            }
+        };
         let text_for_llm = format!(
-            "Created the {kind} monitor \"{}\", checking {} every {every}{from}.{no_location} {opens}{} The person owns it, so they are emailed when its status changes. Who else is told depends on the project's on-call policies and rules: who_is_told answers it. {test_page_offer}\n- {}",
+            "Created the {kind} monitor \"{}\", checking {} every {every}{from}.{no_location} {opens}{} {owner_email_sentence} Who else is told depends on the project's on-call policies and rules: who_is_told answers it. {test_page_offer}\n- {}",
             address.monitor_name,
             address.url,
             agreement.map(|sentence| format!(" {sentence}")).unwrap_or_default(),
@@ -603,7 +765,14 @@ mod tests {
     #[test]
     fn the_card_names_the_address_and_says_what_the_monitor_does() -> Result<(), &'static str> {
         let address = address("example.com")?;
-        let lines = describe_website_monitoring(&address, false, 5, Some(3), Some("Critical"));
+        let lines = describe_website_monitoring(
+            &address,
+            false,
+            5,
+            Some(3),
+            Some("Critical"),
+            OwnerEmailState::AlreadyOn,
+        );
         let english: Vec<String> = lines.iter().map(Sentence::english).collect();
         assert_eq!(
             english,
@@ -615,7 +784,8 @@ mod tests {
                 "You own this monitor, so you are emailed when its status changes.",
             ]
         );
-        let lines = describe_website_monitoring(&address, true, 1, Some(0), None);
+        let lines =
+            describe_website_monitoring(&address, true, 1, Some(0), None, OwnerEmailState::Off);
         let english: Vec<String> = lines.iter().map(Sentence::english).collect();
         assert_eq!(
             english,
@@ -623,8 +793,21 @@ mod tests {
                 "An API monitor checks https://example.com every minute.",
                 "No location checks example.com yet. Probes are added under Monitors > Settings > Probes.",
                 "If it does not answer, or answers with an error, its status changes to Offline.",
-                "You own this monitor, so you are emailed when its status changes.",
+                "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.",
             ]
+        );
+        let lines = describe_website_monitoring(
+            &address,
+            false,
+            5,
+            Some(1),
+            None,
+            OwnerEmailState::WillTurnOn,
+        );
+        let english: Vec<String> = lines.iter().map(Sentence::english).collect();
+        assert_eq!(
+            english.last().map(String::as_str),
+            Some("You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.")
         );
         Ok(())
     }
