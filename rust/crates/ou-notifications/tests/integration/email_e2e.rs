@@ -15,6 +15,8 @@ use hmac::{Hmac, Mac};
 use ou_cache::LocalCacheBackend;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_markdown::email::{EmailInlineImage, EmailOwnImage};
+use ou_notifications::aws_sign_in::AwsSignIn;
+use ou_notifications::aws_sts::AwsCredentials;
 use ou_notifications::email::{
     build_mime_message, format_mailbox, send_broadcast_email, send_even_without_images,
     sign_aws_sigv4, verify_amazon_sns_event, verify_mailgun_event, verify_postmark_event,
@@ -610,9 +612,12 @@ async fn all_six_http_mail_transports_against_local_mock_servers() -> TestResult
     // 1. Amazon SES
     let ses = AmazonSesTransport {
         region: "us-east-1".to_owned(),
-        access_key_id: "AKIA123".to_owned(),
-        secret_access_key: "SECRET123".to_owned(),
-        session_token: Some("TOK123".to_owned()),
+        sign_in: AwsSignIn::AccessKey(AwsCredentials {
+            access_key_id: "AKIA123".to_owned(),
+            secret_access_key: "SECRET123".to_owned(),
+            session_token: Some("TOK123".to_owned()),
+            expires_at: None,
+        }),
         base_url: Some(base.clone()),
         api: HttpMailApi::new(Duration::from_secs(5)),
     };

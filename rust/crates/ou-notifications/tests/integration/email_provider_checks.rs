@@ -5,6 +5,7 @@
 use crate::email_support::{message, TestResult};
 use chrono::{TimeZone, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_notifications::aws_sign_in::AwsSignIn;
 use ou_notifications::email::{
     AmazonSesTransport, EmailError, GraphOAuth, HttpMailApi, MailApiRequest, MailTransport,
     MailgunRegion, MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
@@ -163,9 +164,10 @@ fn transport(need: &Need) -> Result<Box<dyn MailTransport>, String> {
     Ok(match need.provider.as_str() {
         "amazon_ses" => Box::new(AmazonSesTransport {
             region: setting(need, "region").to_owned(),
-            access_key_id: setting(need, "accessKeyId").to_owned(),
-            secret_access_key: setting(need, "secretAccessKey").to_owned(),
-            session_token: None,
+            sign_in: AwsSignIn::access_key(
+                setting(need, "accessKeyId"),
+                setting(need, "secretAccessKey"),
+            ),
             base_url: Some(nowhere),
             api,
         }),

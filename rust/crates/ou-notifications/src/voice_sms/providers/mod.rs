@@ -293,29 +293,21 @@ pub(super) async fn send(
 
     let config = message.config;
     let is_call = message.is_call;
-    let request = match config.kind {
-        Kind::HttpTemplate => return http_template::send(&dispatcher.asker, message).await,
-        Kind::SipVoiceGateway => return sip::call(&dispatcher.asker, message).await,
-        Kind::AwsEndUserMessaging => aws::end_user_messaging(message, &dispatcher.aws).await?,
-        Kind::AmazonSns => aws::sns(message, &dispatcher.aws).await?,
-        Kind::Telnyx => telnyx::request(message)?,
-        Kind::Vonage => vonage::request(message)?,
-        Kind::Plivo if is_call => plivo::call(message, dispatcher.cache.as_deref()).await?,
-        Kind::Plivo => plivo::sms(message)?,
-        Kind::Sinch => sinch::request(message)?,
-        Kind::AzureAcs if is_call => azure::call(message, dispatcher.cache.as_deref()).await?,
-        Kind::AzureAcs => azure::sms(message)?,
-        Kind::Twilio | Kind::Gateway | Kind::Smpp | Kind::Snpp => {
-            return Err(missing("This provider is not asked here."));
-        }
-    };
     let purpose = match is_call {
         // Azure knows a call it was asked for before by the ID the request has.
         true if config.kind == Kind::AzureAcs => Purpose::Answer,
         true => Purpose::Call,
         false => Purpose::Sms,
     };
-    let answer = ask(&dispatcher.asker, config, is_call, purpose, request).await?;
+    let answer = match config.kind {
+        Kind::HttpTemplate => return http_template::send(&dispatcher.asker, message).await,
+        Kind::SipVoiceGateway => return sip::call(&dispatcher.asker, message).await,
+        kind if is_aws(kind) => aws::ask(dispatcher, message, purpose).await?,
+        _ => {
+            let request = request_for(dispatcher, message).await?;
+            ask(&dispatcher.asker, config, is_call, purpose, request).await?
+        }
+    };
     if !answer.status.is_success() {
         return Err(refused(config, is_call, &answer));
     }
@@ -333,6 +325,33 @@ pub(super) async fn send(
         _ => provider_message_id(&answered),
     };
     Ok(taken(config, answer.status, id))
+}
+
+/// The request that asks for `message` at the API of a provider other than AWS.
+async fn request_for(
+    dispatcher: &AlternativeTelephonyDispatcher,
+    message: &Message<'_>,
+) -> Result<Request, TelephonyError> {
+    use TelephonyProviderKind as Kind;
+
+    let cache = dispatcher.cache.as_deref();
+    match message.config.kind {
+        Kind::Telnyx => telnyx::request(message),
+        Kind::Vonage => vonage::request(message),
+        Kind::Plivo if message.is_call => plivo::call(message, cache).await,
+        Kind::Plivo => plivo::sms(message),
+        Kind::Sinch => sinch::request(message),
+        Kind::AzureAcs if message.is_call => azure::call(message, cache).await,
+        Kind::AzureAcs => azure::sms(message),
+        _ => Err(missing("This provider is not asked here.")),
+    }
+}
+
+const fn is_aws(kind: TelephonyProviderKind) -> bool {
+    matches!(
+        kind,
+        TelephonyProviderKind::AmazonSns | TelephonyProviderKind::AwsEndUserMessaging
+    )
 }
 
 /// What the provider's own API answers `request`, which is about an SMS or a call.
@@ -366,11 +385,7 @@ fn refused(config: &AlternativeProviderConfig, is_call: bool, answer: &Answer) -
     };
     let words = refusal(&refused, answer.status, &answer.text);
     // AWS says that it is busy with an error of its own, and "400 Bad Request".
-    let is_aws = matches!(
-        config.kind,
-        TelephonyProviderKind::AmazonSns | TelephonyProviderKind::AwsEndUserMessaging
-    );
-    let status = if is_aws && answer.text.contains("Throttl") {
+    let status = if is_aws(config.kind) && answer.text.contains("Throttl") {
         StatusCode::TOO_MANY_REQUESTS
     } else {
         answer.status

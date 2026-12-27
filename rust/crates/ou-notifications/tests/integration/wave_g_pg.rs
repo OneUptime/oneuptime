@@ -38,6 +38,8 @@ use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::account_mailer::NotificationAccountMailer;
+use ou_notifications::aws_sign_in::AwsSignIn;
+use ou_notifications::aws_sts::AwsCredentials;
 use ou_notifications::chat_members::{member_props, ChatRefusal};
 use ou_notifications::custom_channel::{
     send_custom_channel, CustomChannelConfig, CustomChannelFailure, MqttChannelConfig,
@@ -1600,9 +1602,12 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
     // 3. Debug redaction on AmazonSesTransport, MicrosoftGraphTransport, PostmarkTransport, TelegramUpdateContext
     let ses = AmazonSesTransport {
         region: "us-east-1".to_owned(),
-        access_key_id: "AKIA_SECRET_KEY".to_owned(),
-        secret_access_key: "SUPER_SECRET_SES".to_owned(),
-        session_token: Some("SES_SESS_TOK".to_owned()),
+        sign_in: AwsSignIn::AccessKey(AwsCredentials {
+            access_key_id: "AKIA_SECRET_KEY".to_owned(),
+            secret_access_key: "SUPER_SECRET_SES".to_owned(),
+            session_token: Some("SES_SESS_TOK".to_owned()),
+            expires_at: None,
+        }),
         base_url: None,
         api: HttpMailApi::default(),
     };
@@ -2993,9 +2998,7 @@ async fn wave_j_cards_table_credentials_checks_ssrf_empty_ips_and_no_store_route
     // 3. email_providers/credentials_check.rs: SES invalid region + SES AccessDenied/500 + Graph OAuth transport failure
     let ses_bad_region = AmazonSesTransport {
         region: "not a valid region!".to_owned(),
-        access_key_id: "AKIA1234567890123456".to_owned(),
-        secret_access_key: "secret".to_owned(),
-        session_token: None,
+        sign_in: AwsSignIn::access_key("AKIA1234567890123456", "secret"),
         base_url: None,
         api: HttpMailApi::default(),
     };
@@ -3038,9 +3041,7 @@ async fn wave_j_cards_table_credentials_checks_ssrf_empty_ips_and_no_store_route
     fast_api.max_attempts = 1;
     let ses_mock = AmazonSesTransport {
         region: "us-east-1".to_owned(),
-        access_key_id: "AKIA1234567890123456".to_owned(),
-        secret_access_key: "secret".to_owned(),
-        session_token: None,
+        sign_in: AwsSignIn::access_key("AKIA1234567890123456", "secret"),
         base_url: Some(sbase),
         api: fast_api,
     };

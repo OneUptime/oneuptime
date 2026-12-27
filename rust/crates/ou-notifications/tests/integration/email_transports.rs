@@ -32,6 +32,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
+use crate::email_support::message;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const SMTP_CONFIG: &str = "22222222-2222-4222-8222-222222222222";
@@ -198,14 +200,20 @@ async fn amazon_ses_signs_in_as_nodes_provider_allows() -> TestResult {
             AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE,
         ),
     ];
-    for (mail_server, message) in cases {
-        let refused = all.transport(&mail_server, None).await;
+    for (mail_server, words) in cases {
+        let refused = match all.transport(&mail_server, None).await {
+            Ok(amazon) => {
+                let sent = amazon.send_mail(&message("<p>Hi</p>")).await;
+                sent.map_err(EmailSendError::Mail)
+            }
+            Err(refused) => Err(refused),
+        };
         let code = refused
             .as_ref()
             .err()
             .and_then(EmailSendError::exception_code);
         assert_eq!(code, Some(ExceptionCode::BadDataException));
-        assert_eq!(refusal(refused)?, message);
+        assert_eq!(refusal(refused)?, words);
     }
     Ok(())
 }

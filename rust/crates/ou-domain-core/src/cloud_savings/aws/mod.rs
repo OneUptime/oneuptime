@@ -1136,23 +1136,22 @@ async fn request_role_session(
     clouds: &Clouds,
     server: &AwsKeys,
     region: &str,
-    fields: Vec<(&str, String)>,
+    fields: &[(&str, String)],
     step: &str,
 ) -> Result<String, CloudError> {
-    send(
-        clouds,
-        &Query {
-            keys: server,
+    let ask = |keys: AwsKeys| async move {
+        let query = Query {
+            keys: &keys,
             service: "sts",
             region,
             step,
             // A sign-in hands out a session and changes nothing.
             url: None,
             safe_to_repeat: true,
-        },
-        &fields,
-    )
-    .await
+        };
+        send(clouds, &query, fields).await
+    };
+    clouds.ask_aws_as_server(server, region, ask).await
 }
 
 /// Signs in to the role with the project's own external id, once a check found that the
@@ -1210,7 +1209,7 @@ async fn assume_role_with_options(
             clouds,
             &server,
             region,
-            vec![
+            &[
                 ("Action", "AssumeRole".to_string()),
                 ("Version", STS_VERSION.to_string()),
                 ("RoleArn", role_arn.to_string()),
@@ -1248,7 +1247,7 @@ async fn assume_role_with_options(
         clouds,
         &server,
         region,
-        vec![
+        &[
             ("Action", "AssumeRole".to_string()),
             ("Version", STS_VERSION.to_string()),
             ("RoleArn", role_arn.to_string()),

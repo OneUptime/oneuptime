@@ -3,6 +3,8 @@
 //! provider writes it (`MailProviders/*.ts`), and each refusal in Node's words, the
 //! words an Email Log keeps.
 
+pub(super) use crate::aws_sign_in::{Asked, AwsSignIn};
+pub(super) use crate::aws_sts::{AwsCredentials, AwsSignInError};
 pub(super) use crate::credentials_checks::{
     is_success, read, read_oauth_refusal, read_record, read_words, run, said_or_stop, CheckAnswer,
     CredentialsCheckOutcome,
@@ -19,6 +21,7 @@ pub(super) use base64::engine::general_purpose::STANDARD;
 pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Utc};
 pub(super) use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+pub(super) use parking_lot::Mutex;
 pub(super) use rand::Rng as _;
 pub(super) use serde::Serialize;
 pub(super) use serde_json::Value;
@@ -412,38 +415,18 @@ fn ses_request(message: &EmailMessage) -> SesRequest {
     }
 }
 
-/// Amazon SES v2 (`POST /v2/email/outbound-emails`, signed with an access key).
-#[derive(Clone)]
+/// Amazon SES v2 (`POST /v2/email/outbound-emails`, signed as [`AwsSignIn`] says).
+#[derive(Debug, Clone)]
 pub struct AmazonSesTransport {
     /// AWS region (e.g. `us-east-1`).
     pub region: String,
-    /// AWS access key ID.
-    pub access_key_id: String,
-    /// AWS secret access key.
-    pub secret_access_key: String,
-    /// Optional AWS session token (temporary credentials).
-    pub session_token: Option<String>,
+    /// What its requests are signed with.
+    pub sign_in: AwsSignIn,
     /// Where the request goes instead of the Region's host (a local fake in a
     /// test); it is still signed for that host.
     pub base_url: Option<String>,
     /// Shared HTTP mail retry engine.
     pub api: HttpMailApi,
-}
-
-impl std::fmt::Debug for AmazonSesTransport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AmazonSesTransport")
-            .field("region", &self.region)
-            .field("access_key_id", &"[REDACTED]")
-            .field("secret_access_key", &"[REDACTED]")
-            .field(
-                "session_token",
-                &self.session_token.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field("base_url", &self.base_url)
-            .field("api", &self.api)
-            .finish()
-    }
 }
 
 /// The SES error an answer carries (`readError`): its code and its words.
@@ -503,9 +486,53 @@ pub fn unverified_identities(message: &str) -> Vec<String> {
         .collect()
 }
 
-/// Node's `AmazonSesMailProvider.explainError` for an access key.
+/// What Amazon SES means that does not take the sign-in, and what to change, when `code` says so.
+fn refused_sign_in(sign_in: &AwsSignIn, code: &str, status: &str) -> Option<String> {
+    let who = match sign_in {
+        AwsSignIn::AccessKey(_) => "The access key",
+        AwsSignIn::Server(_) => "This server's IAM role",
+        AwsSignIn::ProjectRole { .. } => "This config's IAM role",
+    };
+    Some(match (code, sign_in) {
+        ("UnrecognizedClientException" | "InvalidClientTokenId", AwsSignIn::AccessKey(_)) => format!(
+            "Amazon SES does not recognize the access key ({status}). Check the Access Key ID, and that the key is active in IAM."
+        ),
+        ("UnrecognizedClientException" | "InvalidClientTokenId", AwsSignIn::Server(_)) => format!(
+            "Amazon SES does not recognize this server's IAM role credentials ({status}). New ones are fetched for the next email; if this goes on, check the IAM role this server runs as."
+        ),
+        ("UnrecognizedClientException" | "InvalidClientTokenId", AwsSignIn::ProjectRole { .. }) => format!(
+            "Amazon SES does not recognize the credentials of this config's IAM role ({status}). OneUptime signs in to the role again for the next email."
+        ),
+        ("SignatureDoesNotMatch" | "InvalidSignatureException" | "IncompleteSignature", AwsSignIn::AccessKey(_)) => format!(
+            "Amazon SES did not accept the request's signature ({status}). Check that the Secret Access Key belongs to the Access Key ID, and that this server's clock is right."
+        ),
+        ("SignatureDoesNotMatch" | "InvalidSignatureException" | "IncompleteSignature", _) => format!(
+            "Amazon SES did not accept the request's signature ({status}). Check that this server's clock is right."
+        ),
+        ("AccessDeniedException" | "AccessDenied", _) => {
+            let policy = match sign_in {
+                AwsSignIn::AccessKey(_) => "the IAM user's or role's policy",
+                _ => "the role's policy",
+            };
+            format!("{who} may not send with Amazon SES ({status}). Allow ses:SendEmail on the sender's identity in {policy}.")
+        }
+        ("ExpiredTokenException" | "ExpiredToken", AwsSignIn::AccessKey(_)) => {
+            format!("The access key has expired ({status}). Use a long-lived IAM access key.")
+        }
+        ("ExpiredTokenException" | "ExpiredToken", AwsSignIn::Server(_)) => format!(
+            "This server's IAM role credentials expired before Amazon SES read them ({status}). New ones are fetched for the next try."
+        ),
+        ("ExpiredTokenException" | "ExpiredToken", AwsSignIn::ProjectRole { .. }) => format!(
+            "The session of this config's IAM role expired before Amazon SES read it ({status}). OneUptime signs in to the role again for the next try."
+        ),
+        _ => return None,
+    })
+}
+
+/// Node's `AmazonSesMailProvider.explainError`.
 fn explain_ses_error(
     answer: &Answer<'_>,
+    sign_in: &AwsSignIn,
     region: &str,
     from_email: &str,
     had_inline_images: bool,
@@ -532,24 +559,12 @@ fn explain_ses_error(
                 "TooManyRequestsException" | "ThrottlingException" | "Throttling"
             )
             || words.contains("maximum sending rate exceeded"));
-    let is_expired = matches!(code.as_str(), "ExpiredTokenException" | "ExpiredToken");
     let identities = unverified_identities(&message);
     let sender = from_email.trim().to_lowercase();
     let only_recipients_unverified =
         !identities.is_empty() && !sender.is_empty() && !identities.contains(&sender);
-    let meaning = match code.as_str() {
-        "UnrecognizedClientException" | "InvalidClientTokenId" => format!(
-            "Amazon SES does not recognize the access key ({status}). Check the Access Key ID, and that the key is active in IAM."
-        ),
-        "SignatureDoesNotMatch" | "InvalidSignatureException" | "IncompleteSignature" => format!(
-            "Amazon SES did not accept the request's signature ({status}). Check that the Secret Access Key belongs to the Access Key ID, and that this server's clock is right."
-        ),
-        "AccessDeniedException" | "AccessDenied" => format!(
-            "The access key may not send with Amazon SES ({status}). Allow ses:SendEmail on the sender's identity in the IAM user's or role's policy."
-        ),
-        _ if is_expired => format!(
-            "The access key has expired ({status}). Use a long-lived IAM access key."
-        ),
+    let not_signed_in = refused_sign_in(sign_in, &code, &status);
+    let meaning = not_signed_in.unwrap_or_else(|| match code.as_str() {
         _ if words.contains("not verified") && only_recipients_unverified => format!(
             "Amazon SES has not verified the recipient {} in {region} ({status}). While the account is in the SES sandbox, it sends only to verified addresses: verify this one, or request production access.",
             identities.join(", ")
@@ -577,7 +592,7 @@ fn explain_ses_error(
         ),
         "MessageRejected" => format!("Amazon SES rejected the email ({status})."),
         _ => format!("Amazon SES did not send the email ({status})."),
-    };
+    });
     refusal(
         "Amazon SES",
         answer.status,
@@ -589,15 +604,26 @@ fn explain_ses_error(
     )
 }
 
+impl From<AwsSignInError> for EmailError {
+    fn from(error: AwsSignInError) -> Self {
+        if error.is_retryable {
+            Self::SignInNotAnswered(error.message)
+        } else {
+            Self::OAuth(error.message)
+        }
+    }
+}
+
 impl AmazonSesTransport {
-    /// The request Node sends for `message`, signed at `draw.now`.
+    /// The request Node sends for `message`, signed with `credentials` at `draw.now`.
     pub fn build_request(
         &self,
+        credentials: &AwsCredentials,
         message: &EmailMessage,
         draw: &SendDraw,
     ) -> Result<MailApiRequest, EmailError> {
-        let access_key_id = self.access_key_id.trim();
-        let secret_access_key = self.secret_access_key.trim();
+        let access_key_id = credentials.access_key_id.trim();
+        let secret_access_key = credentials.secret_access_key.trim();
         let region = self.region.trim().to_lowercase();
         if access_key_id.is_empty() || secret_access_key.is_empty() || region.is_empty() {
             return Err(needs(
@@ -615,7 +641,7 @@ impl AmazonSesTransport {
             body: &body,
             access_key_id,
             secret_access_key,
-            session_token: self.session_token.as_deref().map(str::trim),
+            session_token: credentials.session_token.as_deref().map(str::trim),
             region: &region,
             service: "ses",
             now: draw.now,
@@ -630,6 +656,74 @@ impl AmazonSesTransport {
             body,
         })
     }
+
+    /// The gate that emails of the same settings wait at: a role's credentials change, and the
+    /// gate does not.
+    fn slot_key(&self, credentials: &AwsCredentials, region: &str) -> String {
+        let (config_id, signed_in_with) = match &self.sign_in {
+            AwsSignIn::AccessKey(_) => {
+                let key = credentials.access_key_id.trim();
+                let secret = credentials.secret_access_key.trim();
+                (None, format!("{key}:{secret}:{region}"))
+            }
+            AwsSignIn::Server(_) => (None, format!("server-iam-role:{region}")),
+            AwsSignIn::ProjectRole {
+                config_id,
+                role_arn,
+                ..
+            } => (
+                Some(config_id.as_str()),
+                format!("project-iam-role:{role_arn}:{region}"),
+            ),
+        };
+        HttpMailApi::slot_key("Amazon SES", config_id, &signed_in_with)
+    }
+
+    /// Sends `message` with a request that is signed with `credentials`.
+    async fn send_as(
+        &self,
+        credentials: AwsCredentials,
+        message: &EmailMessage,
+        region: &str,
+    ) -> Asked<Result<Option<String>, EmailError>> {
+        let refused_with = Mutex::new(String::new());
+        let outcome = async {
+            let request = self.build_request(&credentials, message, &SendDraw::random())?;
+            let session = credentials.session_token.as_deref().unwrap_or_default();
+            let secrets = [credentials.secret_access_key.trim(), session];
+            let had_images = !message.inline_images.is_empty();
+            self.api
+                .send(
+                    "Amazon SES",
+                    &self.slot_key(&credentials, region),
+                    &request.url,
+                    request.header_map()?,
+                    request.body,
+                    &secrets,
+                    |reply| {
+                        if reply.status.is_success() {
+                            return Ok(json_answer_message_id(reply.body, "MessageId"));
+                        }
+                        let answer = Answer::of(reply);
+                        *refused_with.lock() = ses_error(&answer).0;
+                        Err(explain_ses_error(
+                            &answer,
+                            &self.sign_in,
+                            region,
+                            &message.from_email,
+                            had_images,
+                            &secrets,
+                        ))
+                    },
+                )
+                .await
+        }
+        .await;
+        Asked {
+            outcome,
+            refused_with: refused_with.into_inner(),
+        }
+    }
 }
 
 #[async_trait]
@@ -643,39 +737,11 @@ impl MailTransport for AmazonSesTransport {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        let request = self.build_request(message, &SendDraw::random())?;
         let region = self.region.trim().to_lowercase();
-        let credential = format!(
-            "{}:{}:{region}",
-            self.access_key_id.trim(),
-            self.secret_access_key.trim()
-        );
-        let slot = HttpMailApi::slot_key("Amazon SES", None, &credential);
-        let session = self.session_token.clone().unwrap_or_default();
-        let secrets = [self.secret_access_key.trim(), session.as_str()];
-        let had_images = !message.inline_images.is_empty();
-        self.api
-            .send(
-                "Amazon SES",
-                &slot,
-                &request.url,
-                request.header_map()?,
-                request.body,
-                &secrets,
-                |reply| {
-                    if reply.status.is_success() {
-                        return Ok(json_answer_message_id(reply.body, "MessageId"));
-                    }
-                    let answer = Answer::of(reply);
-                    Err(explain_ses_error(
-                        &answer,
-                        &region,
-                        &message.from_email,
-                        had_images,
-                        &secrets,
-                    ))
-                },
-            )
+        self.sign_in
+            .ask(&region, |credentials| {
+                self.send_as(credentials, message, &region)
+            })
             .await
     }
 }

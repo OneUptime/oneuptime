@@ -14,6 +14,8 @@ use axum::response::IntoResponse;
 use axum::Router;
 use chrono::{TimeZone, Utc};
 use ou_markdown::EmailInlineImage;
+use ou_notifications::aws_sign_in::AwsSignIn;
+use ou_notifications::aws_sts::AwsCredentials;
 use ou_notifications::email::{
     AmazonSesTransport, EmailFileAttachment, EmailMessage, HttpMailApi, MailTransport,
     MailgunRegion, MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
@@ -246,12 +248,19 @@ fn api() -> HttpMailApi {
     HttpMailApi::new(Duration::from_secs(10))
 }
 
-fn ses() -> AmazonSesTransport {
-    AmazonSesTransport {
-        region: "eu-west-1".to_owned(),
+fn ses_key() -> AwsCredentials {
+    AwsCredentials {
         access_key_id: "fixture-access-key-id".to_owned(),
         secret_access_key: "fixture-secret-access-key".to_owned(),
         session_token: None,
+        expires_at: None,
+    }
+}
+
+fn ses() -> AmazonSesTransport {
+    AmazonSesTransport {
+        region: "eu-west-1".to_owned(),
+        sign_in: AwsSignIn::AccessKey(ses_key()),
         base_url: None,
         api: api(),
     }
@@ -304,7 +313,7 @@ fn sendgrid(base_url: &str) -> SendGridTransport {
 #[test]
 fn amazon_ses_gets_nodes_request_and_signature() -> TestResult {
     for case in fixture("amazon_ses")?.cases {
-        let request = ses().build_request(&message(&case.input), &draw())?;
+        let request = ses().build_request(&ses_key(), &message(&case.input), &draw())?;
         assert_request(&case, &request.url, &request.headers, &request.body)?;
     }
     Ok(())

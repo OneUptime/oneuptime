@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_cache::LocalCacheBackend;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::aws_sign_in::AwsSignIn;
 use ou_notifications::credentials_checks::{CredentialsCheckOutcome, CredentialsCheckResult};
 use ou_notifications::email::{
     GraphOAuth, HttpMailApi, MailTransport, MailgunRegion, MailgunTransport,
@@ -253,9 +254,7 @@ async fn mailgun_is_asked_for_the_sending_domain() -> TestResult {
 async fn amazon_ses_is_asked_for_the_account_with_a_signed_request() -> TestResult {
     let ses = |url: String| AmazonSesTransport {
         region: "us-east-1".to_owned(),
-        access_key_id: "AKIAEXAMPLE".to_owned(),
-        secret_access_key: "ses-secret-access-key".to_owned(),
-        session_token: None,
+        sign_in: AwsSignIn::access_key("AKIAEXAMPLE", "ses-secret-access-key"),
         base_url: Some(url),
         api: HttpMailApi::default(),
     };

@@ -9,6 +9,7 @@ use axum::response::IntoResponse;
 use axum::Router;
 use hyper::ext::ReasonPhrase;
 use ou_markdown::email::EmailInlineImage;
+use ou_notifications::aws_sign_in::AwsSignIn;
 use ou_notifications::email::{
     AmazonSesTransport, EmailError, EmailMessage, HttpMailApi, MailTransport, MailgunRegion,
     MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
@@ -128,9 +129,7 @@ fn transport(provider: &str, base_url: String) -> Result<Box<dyn MailTransport>,
     Ok(match provider {
         "amazon_ses" => Box::new(AmazonSesTransport {
             region: "eu-west-1".to_owned(),
-            access_key_id: "fixture-access-key-id".to_owned(),
-            secret_access_key: "fixture-secret-access-key".to_owned(),
-            session_token: None,
+            sign_in: AwsSignIn::access_key("fixture-access-key-id", "fixture-secret-access-key"),
             base_url: Some(base_url),
             api: instant(),
         }),

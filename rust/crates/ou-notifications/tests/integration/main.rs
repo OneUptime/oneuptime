@@ -18,6 +18,7 @@ mod alternative_telephony;
 mod asked_again;
 mod audit_p1_16128;
 mod aws_credentials;
+mod aws_role_sessions;
 mod azure_calls_pg;
 mod behind_a_proxy;
 mod blocked_projects;

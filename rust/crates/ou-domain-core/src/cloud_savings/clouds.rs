@@ -12,12 +12,14 @@ use crate::app_platforms::app_service_activity::KeptAppServiceReads;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_notifications::aws_credentials::NO_AWS_CREDENTIALS_MESSAGE;
 use ou_notifications::aws_role_checks::AwsRoleChecks;
 use ou_notifications::aws_sts::AwsStsClient;
 use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -114,6 +116,19 @@ fn server_sts_region(env: &EnvSource) -> &'static str {
         .find(|value| is_aws_region(value))
         .unwrap_or_default();
     sts_home_region(&region)
+}
+
+/// The key OneUptime was given for signing in to customers' AWS roles, if it was.
+fn cloud_connect_key(env: &EnvSource) -> Option<AwsKeys> {
+    let read = |name: &str| {
+        let value = env.get_non_empty(name)?.trim().to_string();
+        (!value.is_empty()).then_some(value)
+    };
+    Some(AwsKeys {
+        access_key_id: read(CLOUD_CONNECT_AWS_ACCESS_KEY_ID)?,
+        secret_access_key: read("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY")?,
+        session_token: None,
+    })
 }
 
 /// The clouds, reached as one.
@@ -254,58 +269,32 @@ impl Clouds {
     /// us-east-1), else the server's own credentials (asked in the home Region of the
     /// partition the server runs in).
     async fn read_aws_server_identity(&self) -> Option<AwsCallerIdentity> {
-        let (keys, region, source) = match &self.aws_identity {
-            AwsIdentity::Fixed(keys) => (keys.clone(), "us-east-1", "a fixed key"),
-            AwsIdentity::Server(env, sts) => {
-                let read = |name: &str| {
-                    env.get_non_empty(name)
-                        .map(|value| value.trim().to_string())
-                        .filter(|value| !value.is_empty())
-                };
-                if let (Some(access_key_id), Some(secret_access_key)) = (
-                    read(CLOUD_CONNECT_AWS_ACCESS_KEY_ID),
-                    read("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY"),
-                ) {
-                    (
-                        AwsKeys {
-                            access_key_id,
-                            secret_access_key,
-                            session_token: None,
-                        },
-                        "us-east-1",
-                        CLOUD_CONNECT_AWS_ACCESS_KEY_ID,
-                    )
-                } else {
-                    let region = server_sts_region(env);
-                    match sts.resolve_server_credentials(region).await {
-                        Ok(found) => (
-                            AwsKeys {
-                                access_key_id: found.access_key_id,
-                                secret_access_key: found.secret_access_key,
-                                session_token: found.session_token,
-                            },
-                            region,
-                            "the server's own AWS credentials",
-                        ),
-                        Err(error) => {
-                            let words = format!(
-                                "Cloud connections: this OneUptime has no Cloud Connect access key ({CLOUD_CONNECT_AWS_ACCESS_KEY_ID}) and no AWS credentials of its own, so the IAM role way of connecting AWS is not offered. {error}"
-                            );
-                            // No AWS here at all is how most installations run: said quietly.
-                            if error.starts_with(
-                                ou_notifications::aws_credentials::NO_AWS_CREDENTIALS_MESSAGE,
-                            ) {
-                                tracing::debug!("{words}");
-                            } else {
-                                tracing::warn!("{words}");
-                            }
-                            return None;
-                        }
-                    }
-                }
+        let (region, source) = match &self.aws_identity {
+            AwsIdentity::Fixed(_) => ("us-east-1", "a fixed key"),
+            AwsIdentity::Server(env, _) if cloud_connect_key(env).is_some() => {
+                ("us-east-1", CLOUD_CONNECT_AWS_ACCESS_KEY_ID)
+            }
+            AwsIdentity::Server(env, _) => {
+                (server_sts_region(env), "the server's own AWS credentials")
             }
         };
-        match aws::caller_identity(self, &keys, region).await {
+        let keys = match self.aws_server_keys(region).await {
+            Ok(keys) => keys,
+            Err(error) => {
+                let words = format!(
+                    "Cloud connections: this OneUptime has no Cloud Connect access key ({CLOUD_CONNECT_AWS_ACCESS_KEY_ID}) and no AWS credentials of its own, so the IAM role way of connecting AWS is not offered. {error}"
+                );
+                // No AWS here at all is how most installations run: said quietly.
+                if error.starts_with(NO_AWS_CREDENTIALS_MESSAGE) {
+                    tracing::debug!("{words}");
+                } else {
+                    tracing::warn!("{words}");
+                }
+                return None;
+            }
+        };
+        let ask = |keys: AwsKeys| async move { aws::caller_identity(self, &keys, region).await };
+        match self.ask_aws_as_server(&keys, region, ask).await {
             Ok(identity) => Some(identity),
             Err(error) => {
                 tracing::error!(
@@ -347,28 +336,54 @@ impl Clouds {
         }
     }
 
-    /// The keys OneUptime signs in to a customer's AWS role with.
+    /// The keys OneUptime signs in to a customer's AWS role with: the Cloud Connect key, else the
+    /// server's own.
     pub(crate) async fn aws_server_keys(&self, region: &str) -> Result<AwsKeys, String> {
+        let (env, sts) = match &self.aws_identity {
+            AwsIdentity::Fixed(keys) => return Ok(keys.clone()),
+            AwsIdentity::Server(env, sts) => (env, sts),
+        };
+        if let Some(key) = cloud_connect_key(env) {
+            return Ok(key);
+        }
+        let found = sts.resolve_server_credentials(region).await?;
+        Ok(AwsKeys {
+            access_key_id: found.access_key_id,
+            secret_access_key: found.secret_access_key,
+            session_token: found.session_token,
+        })
+    }
+
+    /// What AWS answers `ask`, signed with `keys`, which [`Self::aws_server_keys`] gave. When AWS
+    /// does not take the server's own any more - the session of its role was ended, say - it is
+    /// asked once more, with new ones.
+    pub(crate) async fn ask_aws_as_server<T, F>(
+        &self,
+        keys: &AwsKeys,
+        region: &str,
+        ask: impl Fn(AwsKeys) -> F,
+    ) -> Result<T, CloudError>
+    where
+        F: Future<Output = Result<T, CloudError>>,
+    {
+        let refused = match ask(keys.clone()).await {
+            Err(error) if self.forget_refused_keys(keys, &error) => error,
+            answer => return answer,
+        };
+        match self.aws_server_keys(region).await {
+            Ok(renewed) => ask(renewed).await,
+            Err(_) => Err(refused),
+        }
+    }
+
+    /// Forgets the server's own `keys` when AWS refused them, with `error`, as ones that it does
+    /// not take any more. Whether there can be others.
+    fn forget_refused_keys(&self, keys: &AwsKeys, error: &CloudError) -> bool {
         match &self.aws_identity {
-            AwsIdentity::Fixed(keys) => Ok(keys.clone()),
-            AwsIdentity::Server(env, sts) => {
-                if let (Some(access_key_id), Some(secret_access_key)) = (
-                    env.get_non_empty("CLOUD_CONNECT_AWS_ACCESS_KEY_ID"),
-                    env.get_non_empty("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY"),
-                ) {
-                    return Ok(AwsKeys {
-                        access_key_id,
-                        secret_access_key,
-                        session_token: None,
-                    });
-                }
-                let found = sts.resolve_server_credentials(region).await?;
-                Ok(AwsKeys {
-                    access_key_id: found.access_key_id,
-                    secret_access_key: found.secret_access_key,
-                    session_token: found.session_token,
-                })
+            AwsIdentity::Server(env, sts) if cloud_connect_key(env).is_none() => {
+                sts.refused(&keys.access_key_id, &aws::error_code(&error.body))
             }
+            _ => false,
         }
     }
 
