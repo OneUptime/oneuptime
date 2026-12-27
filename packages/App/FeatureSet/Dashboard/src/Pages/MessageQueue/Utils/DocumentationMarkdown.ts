@@ -302,13 +302,17 @@ function exporterLines(vars: SetupGuideVariables): Array<string> {
     `    endpoint: ${quoted(`${vars.oneuptimeUrl}/otlp`)}`,
     "    headers:",
     `      x-oneuptime-token: ${quoted(vars.apiKey)}`,
+    "    sending_queue:",
+    "      sizer: items",
+    "      queue_size: 100000",
+    "      batch: {}",
   ];
 }
 
 /*
- * A metrics-only collector config: optional extensions, the receivers, a
- * batch processor, the OneUptime exporter and the pipeline — the shape of
- * every broker config on the docs page.
+ * A metrics-only collector config: optional extensions, the receivers, the
+ * OneUptime exporter (with exporter-level batching) and the pipeline — the
+ * shape of every broker config on the docs page.
  */
 function metricsCollectorConfig(data: {
   vars: SetupGuideVariables;
@@ -324,9 +328,6 @@ function metricsCollectorConfig(data: {
   lines.push(
     ...data.receiverLines,
     "",
-    "processors:",
-    "  batch: {}",
-    "",
     ...exporterLines(data.vars),
     "",
     "service:",
@@ -338,7 +339,6 @@ function metricsCollectorConfig(data: {
     "  pipelines:",
     "    metrics:",
     `      receivers: [${data.receivers.join(", ")}]`,
-    "      processors: [batch]",
     "      exporters: [otlphttp]",
   );
   return codeLines("yaml", lines);
@@ -728,7 +728,6 @@ function bullMqTransformConfig(vars: SetupGuideVariables): string {
     "    metric_statements:",
     '      - set(datapoint.attributes["messaging.system"], "bullmq") where datapoint.attributes["bullmq.queue.name"] != nil and datapoint.attributes["messaging.system"] == nil',
     '      - set(datapoint.attributes["messaging.destination.name"], datapoint.attributes["bullmq.queue.name"]) where datapoint.attributes["messaging.system"] == "bullmq" and datapoint.attributes["messaging.destination.name"] == nil',
-    "  batch: {}",
     "",
     ...exporterLines(vars),
     "",
@@ -736,11 +735,11 @@ function bullMqTransformConfig(vars: SetupGuideVariables): string {
     "  pipelines:",
     "    traces:",
     "      receivers: [otlp]",
-    "      processors: [transform/bullmq, batch]",
+    "      processors: [transform/bullmq]",
     "      exporters: [otlphttp]",
     "    metrics:",
     "      receivers: [otlp]",
-    "      processors: [transform/bullmq, batch]",
+    "      processors: [transform/bullmq]",
     "      exporters: [otlphttp]",
   ]);
 }

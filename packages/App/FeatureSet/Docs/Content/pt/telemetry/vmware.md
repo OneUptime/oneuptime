@@ -244,7 +244,7 @@ O OneUptime também grava as taxas de swap pelas quais avalia cada VM e cada poo
 
 ### Estado de energia das VMs
 
-O receiver não envia nenhuma métrica de estado de energia de uma VM. Ele envia `vcenter.vm.cpu.*` **só para VMs ligadas**, então o OneUptime deduz o estado a partir do que chegou em cada coleta: uma VM que informou métricas de CPU está **Powered on**; uma que informou só uso de memória e disco fica como **Energia desligada** (ou suspensa: aqui o vSphere não diferencia as duas). Modelos de VM não têm estado de energia. Isso lê **uma coleta inteira de cada vez**, e é por isso que o processador `batch` incluído tem um `send_batch_size` grande e, de propósito, nenhum `send_batch_max_size`: uma coleta dividida entre duas exportações zeraria as contagens do inventário e "desligaria" VMs. Mantenha as configurações de batch como vêm.
+O receiver não envia nenhuma métrica de estado de energia de uma VM. Ele envia `vcenter.vm.cpu.*` **só para VMs ligadas**, então o OneUptime deduz o estado a partir do que chegou em cada coleta: uma VM que informou métricas de CPU está **Powered on**; uma que informou só uso de memória e disco fica como **Energia desligada** (ou suspensa: aqui o vSphere não diferencia as duas). Modelos de VM não têm estado de energia. Isso lê **uma coleta inteira de cada vez**, e é por isso que o `sending_queue.batch` incluído no exportador tem um `min_size` grande e, de propósito, `max_size: 0` (sem limite): uma coleta dividida entre duas exportações zeraria as contagens do inventário e "desligaria" VMs. Mantenha as configurações de batch como vêm.
 
 ## O vCenter no OneUptime
 
@@ -547,7 +547,7 @@ A função Read-Only foi atribuída no objeto vCenter sem **Propagate to childre
 :::
 
 :::details Todas as VMs aparecem como desligadas
-O estado de energia de uma VM é deduzido dos pontos de dados `vcenter.vm.cpu.*` que chegam na mesma coleta que os pontos de dados de memória e disco dela (veja [Estado de energia das VMs](#estado-de-energia-das-vms)). Se você mudou o processador `batch` e acrescentou um `send_batch_max_size`, um inventário grande é dividido entre várias exportações e os pontos de dados de CPU chegam em outra requisição que o restante: volte às configurações de batch incluídas.
+O estado de energia de uma VM é deduzido dos pontos de dados `vcenter.vm.cpu.*` que chegam na mesma coleta que os pontos de dados de memória e disco dela (veja [Estado de energia das VMs](#estado-de-energia-das-vms)). Se você mudou `sending_queue.batch` e definiu um `max_size` diferente de zero, um inventário grande é dividido entre várias exportações e os pontos de dados de CPU chegam em outra requisição que o restante: volte às configurações de batch incluídas.
 :::
 
 :::details Um host mostra Não responde ou Nenhum uso informado

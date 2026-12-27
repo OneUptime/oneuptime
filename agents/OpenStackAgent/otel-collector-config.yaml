@@ -704,7 +704,7 @@ processors:
       # one is out. The collector image docker-compose.yml pins, its last number
       # raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.167.0"
+        value: "0.167.1"
         action: upsert
       # The prometheus receiver synthesizes service.name (the scrape job's name)
       # and service.instance.id on every batch. OneUptime routes batches by
@@ -749,15 +749,6 @@ processors:
     initial_value: drop
     max_staleness: 2h
 
-  # At most this many datapoints a request. A scrape is otherwise one batch however large, and
-  # OneUptime refuses a request over 50 MiB: 200,000 instances are about 140 MiB in one. An
-  # instance's series, the longest there is, is about 1.3 KB as JSON and less on the wire, so
-  # this is about 26 MiB at worst, and a part split across requests is put back together on
-  # the way in (OpenStackResourceService.reconcileHypervisorStates).
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
-    send_batch_max_size: 20000
   # 512 is plenty for a cloud of thousands of instances. A scrape is held in memory whole: give
   # a cloud of tens of thousands more, and see "Very large clouds" in the docs.
   memory_limiter:
@@ -781,7 +772,18 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 512
+      sizer: bytes
+      queue_size: 67108864
+      # At most max_size datapoints a request. A scrape is otherwise one batch however large, and
+      # OneUptime refuses a request over 50 MiB: 200,000 instances are about 140 MiB in one. An
+      # instance's series, the longest there is, is about 1.3 KB as JSON and less on the wire, so
+      # this is about 26 MiB at worst, and a part split across requests is put back together on
+      # the way in (OpenStackResourceService.reconcileHypervisorStates).
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 20000
 
 connectors:
   # From metrics/control-plane-increases, which works out the increases, into the metrics
@@ -799,7 +801,7 @@ service:
         - prometheus/single-cloud-exporter
         - prometheus/database-exporter
         - forward/control-plane-increases
-      processors: [memory_limiter, transform/openstack-identity, resource, batch]
+      processors: [memory_limiter, transform/openstack-identity, resource]
       exporters: [otlphttp]
     metrics/control-plane-increases:
       receivers: [prometheus/control-plane]

@@ -169,7 +169,7 @@ processors:
       # a newer one is out. The collector image docker-compose.yml pins, its
       # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.167.0"
+        value: "0.167.1"
         action: upsert
       # Optionally also stamp the cluster fsid (\`ceph fsid\`). Uncomment
       # and set CEPH_CLUSTER_FSID in the .env file:
@@ -188,9 +188,6 @@ processors:
         action: delete
       - key: service.instance.id
         action: delete
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -211,19 +208,25 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 256
+      sizer: bytes
+      queue_size: 33554432
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [memory_limiter, resource, batch]
+      processors: [memory_limiter, resource]
       exporters: [otlphttp]
     # Uncomment together with the filelog receiver above to ship the Ceph
     # cluster log (powers the Cluster Log page):
     # logs:
     #   receivers: [filelog]
-    #   processors: [memory_limiter, resource, batch]
+    #   processors: [memory_limiter, resource]
     #   exporters: [otlphttp]
 `;
 

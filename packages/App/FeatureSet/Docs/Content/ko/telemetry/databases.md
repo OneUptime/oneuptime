@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-`logs` 파이프라인의 `batch` 앞에 추가하세요.
+`logs` 파이프라인에 추가하세요.
 
 ## 엔드포인트와 단일 소유자 규칙
 
@@ -672,7 +672,7 @@ processors:
 
 ### 무엇에 경고를 걸까
 
-임계값이 있는 게이지(한도 대비 연결, 메모리, 복제 지연, 캐시 적중률, 차단된 세션) 또는 같은 스크레이프에서 얻은 두 게이지의 비율입니다. 누적 카운터(느린 쿼리, 교착 상태, 거부된 연결, 축출)는 증가하기만 하고 모니터에는 비율 함수가 없으므로, 원시 값에 대한 임계값은 한 번 발생한 뒤 해제되지 않습니다. 그래도 **메트릭** 탭은 이를 비율로 차트에 보여 줍니다. 이런 카운터에 경고를 걸려면 Collector에서 `cumulativetodelta` 프로세서로 델타로 바꾸세요. 그러면 각 포인트가 이전 포인트 이후의 증가량이 되고, 모니터 창 전체의 합계(Sum)에 임계값을 적용할 수 있습니다. 에이전트의 `otel-collector-config.yaml`에서 프로세서를 추가하고 `metrics` 파이프라인의 `batch` 앞에 넣으세요:
+임계값이 있는 게이지(한도 대비 연결, 메모리, 복제 지연, 캐시 적중률, 차단된 세션) 또는 같은 스크레이프에서 얻은 두 게이지의 비율입니다. 누적 카운터(느린 쿼리, 교착 상태, 거부된 연결, 축출)는 증가하기만 하고 모니터에는 비율 함수가 없으므로, 원시 값에 대한 임계값은 한 번 발생한 뒤 해제되지 않습니다. 그래도 **메트릭** 탭은 이를 비율로 차트에 보여 줍니다. 이런 카운터에 경고를 걸려면 Collector에서 `cumulativetodelta` 프로세서로 델타로 바꾸세요. 그러면 각 포인트가 이전 포인트 이후의 증가량이 되고, 모니터 창 전체의 합계(Sum)에 임계값을 적용할 수 있습니다. 에이전트의 `otel-collector-config.yaml`에서 프로세서를 추가하고 `metrics` 파이프라인에 넣으세요:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 경고를 거는 카운터만 나열하세요. 그 뒤로는 데이터베이스의 차트가 그 메트릭을 간격별 값으로 보여 줍니다. 업그레이드는 구성을 교체하고 편집한 사본을 그 옆에 남기므로([업그레이드 및 제거](#업그레이드-및-제거) 참조), 업그레이드한 뒤 편집 내용을 다시 적용하세요.

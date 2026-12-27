@@ -247,12 +247,6 @@ processors:
       - key: oneuptime.agent.version
         value: "0.167.0"
         action: upsert
-  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
@@ -271,16 +265,23 @@ exporters:
       num_consumers: 4
       sizer: bytes
       queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 @tab macOS
@@ -407,12 +408,6 @@ processors:
       - key: oneuptime.agent.version
         value: "0.167.0"
         action: upsert
-  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
@@ -431,16 +426,23 @@ exporters:
       num_consumers: 4
       sizer: bytes
       queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [filelog/system]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 @tab Windows
@@ -604,12 +606,6 @@ processors:
       - key: oneuptime.agent.version
         value: "0.167.0"
         action: upsert
-  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
@@ -628,24 +624,31 @@ exporters:
       num_consumers: 4
       sizer: bytes
       queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics, windows_service]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers:
         - windowseventlog/system
         - windowseventlog/application
         - windowseventlog/security
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 :::
 
-Каждая конфигурация — это та, которую панель выводит в разделе **Продукты → Инфраструктура → Хосты → Документация**, с добавленным пайплайном логов: её процессоры — `memory_limiter`, `resourcedetection`, `resourcedetection/cloud`, `resource` и `batch`, а экспортёр — `otlphttp/oneuptime`. Она не задаёт `service.name`, поэтому телеметрия хоста принадлежит самому хосту и хранится как `host/<hostname>`. Добавляйте `service.name` в процессор `resource`, только если хотите, чтобы она хранилась под телеметрическим сервисом с этим именем.
+Каждая конфигурация — это та, которую панель выводит в разделе **Продукты → Инфраструктура → Хосты → Документация**, с добавленным пайплайном логов: её процессоры — `memory_limiter`, `resourcedetection`, `resourcedetection/cloud` и `resource`, а экспортёр — `otlphttp/oneuptime`. Она не задаёт `service.name`, поэтому телеметрия хоста принадлежит самому хосту и хранится как `host/<hostname>`. Добавляйте `service.name` в процессор `resource`, только если хотите, чтобы она хранилась под телеметрическим сервисом с этим именем.
 
 ### Установите и запустите коллектор
 
@@ -782,7 +785,7 @@ Get-WinEvent -LogName Application -MaxEvents 20 | Where-Object ProviderName -eq 
 
 ## Что собирать
 
-Все конфигурации устроены одинаково: приёмники для того, что читать, процессоры `memory_limiter`, `resourcedetection`, `resource` и `batch` и экспортёр `otlphttp/oneuptime`. Добавьте приёмники ниже в `receivers:` и в их пайплайн, затем перезапустите коллектор (`sudo systemctl restart otelcol-contrib`, `launchctl unload` и `load` на Mac, `Restart-Service otelcol-contrib` в Windows). Встраивайте каждый фрагмент в уже имеющиеся разделы конфигурации: второй ключ `processors:` или `service:` заменяет первый.
+Все конфигурации устроены одинаково: приёмники для того, что читать, процессоры `memory_limiter`, `resourcedetection` и `resource` и экспортёр `otlphttp/oneuptime`. Добавьте приёмники ниже в `receivers:` и в их пайплайн, затем перезапустите коллектор (`sudo systemctl restart otelcol-contrib`, `launchctl unload` и `load` на Mac, `Restart-Service otelcol-contrib` в Windows). Встраивайте каждый фрагмент в уже имеющиеся разделы конфигурации: второй ключ `processors:` или `service:` заменяет первый.
 
 ### Метрики хоста
 
@@ -874,7 +877,7 @@ service:
   pipelines:
     metrics:
       receivers: [hostmetrics, systemd]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
 ```
 
 Приёмник впервые появился в `otelcol-contrib` v0.142.0, а первый выпуск, который стоит запускать, — v0.143.0. На любой более старой версии добавление `systemd` приводит к ошибке при запуске `'receivers' unknown type: "systemd"`; только v0.142.0 называет свою метрику CPU `systemd.unit.cpu.time` и ищет статистику cgroup у каждого юнита, из-за чего пишет ошибку опроса для каждого юнита, который не является `.service`.
@@ -977,7 +980,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels]
 ```
 
 Метки сравниваются без учёта регистра, поэтому существующая метка `Production` используется повторно, а не дублируется, а метки, добавленные в OneUptime, коллектор никогда не удаляет. Хост даёт не больше 100 меток, остальные отбрасываются.
@@ -1024,7 +1027,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-hardware]
 ```
 
 Добавьте `resource/oneuptime-hardware` в уже имеющийся список процессоров, а не вставляйте эту строку вместо него: уберёте `resource` — и хост потеряет поле **Версия агента**. В любом случае держите `resourcedetection` первым, сразу после `memory_limiter`: именно он привязывает пакет к хосту.
@@ -1353,18 +1356,18 @@ processors:
 
 Список разрешённых — тяжёлый молот: всё, что вы забыли назвать, пропадает вместе с построенными на нём мониторами. Лучше отбрасывайте немногие ненужные метрики или исключите сборщик, который их создаёт: метрику, которая никогда не собирается, фильтровать ничего не стоит.
 
-Затем добавьте процессор в его пайплайн перед `batch`:
+Затем добавьте процессор в его пайплайн:
 
 ```yaml
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
     logs:
       receivers: [journald]
-      processors: [memory_limiter, filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, filter/drop-low-severity, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 
@@ -1474,12 +1477,6 @@ processors:
       - key: oneuptime.agent.version
         value: "0.167.0"
         action: upsert
-  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
-
 exporters:
   otlphttp/oneuptime:
     endpoint: https://oneuptime.com/otlp
@@ -1498,12 +1495,19 @@ exporters:
       num_consumers: 4
       sizer: bytes
       queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, batch]
+      processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource]
       exporters: [otlphttp/oneuptime]
 ```
 

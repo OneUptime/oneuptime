@@ -175,7 +175,6 @@ describe("every default config", () => {
           "memory_limiter",
           "resource_detection",
           "resource_detection/cloud",
-          "batch",
         ]);
       }
     },
@@ -222,6 +221,12 @@ describe("every default config", () => {
         num_consumers: 4,
         sizer: "bytes",
         queue_size: 32 * 1024 * 1024,
+        batch: {
+          sizer: "items",
+          flush_timeout: "5s",
+          min_size: 1024,
+          max_size: 0,
+        },
       });
       expect(exporter["retry_on_failure"]).toEqual({
         enabled: true,
@@ -233,20 +238,27 @@ describe("every default config", () => {
   );
 
   /*
-   * A request every 5 seconds rather than every 200 ms, the processor's own
+   * A request every 5 seconds rather than every 200 ms, the exporter's own
    * default - and never half a scrape: OneUptime reads a host's fullest
    * disk and failed systemd units from each request whole
-   * (HostReadingsScan), so send_batch_max_size, which splits one, stays out.
+   * (HostReadingsScan), so max_size stays 0 (no cap) and the deprecated
+   * batch processor stays out.
    */
   test.each(everyDefault())(
     "%s sends a request every 5 seconds, or at 1,024 readings or lines, and never splits a scrape",
     (_label: string, text: string) => {
-      const batch: Record<string, unknown> = parse(text).processors[
-        "batch"
-      ] as Record<string, unknown>;
+      const config: ParsedConfig = parse(text);
+      const sendingQueue: Record<string, unknown> = config.exporters[
+        "otlp_http/oneuptime"
+      ]!["sending_queue"] as Record<string, unknown>;
 
-      expect(batch).toEqual({ timeout: "5s", send_batch_size: 1024 });
-      expect(batch).not.toHaveProperty("send_batch_max_size");
+      expect(config.processors).not.toHaveProperty("batch");
+      expect(sendingQueue["batch"]).toEqual({
+        sizer: "items",
+        flush_timeout: "5s",
+        min_size: 1024,
+        max_size: 0,
+      });
     },
   );
 
@@ -262,11 +274,7 @@ describe("every default config", () => {
     // Metrics and logs each queue up to their bytes, which take more than that in memory.
     expect(softLimitMib).toBeGreaterThan(2 * HOST_COLLECTOR_SENDING_QUEUE_MIB);
     expect(HOST_COLLECTOR_PIPELINE_PROCESSORS[0]).toBe("memory_limiter");
-    expect(
-      HOST_COLLECTOR_PIPELINE_PROCESSORS[
-        HOST_COLLECTOR_PIPELINE_PROCESSORS.length - 1
-      ],
-    ).toBe("batch");
+    expect(HOST_COLLECTOR_PIPELINE_PROCESSORS).not.toContain("batch");
   });
 
   /*

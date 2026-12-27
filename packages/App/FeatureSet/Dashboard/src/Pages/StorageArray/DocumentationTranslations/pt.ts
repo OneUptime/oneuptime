@@ -87,8 +87,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **Cada tarefa rotula suas séries com `scrape_endpoint: <endpoint>`**, para que o OneUptime saiba de quais objetos um lote é a lista completa: é assim que um objeto excluído sai do inventário. Mantenha os rótulos como vêm.",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **A latência por volume e por host mantém três dimensões** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); uma regra de `metric_relabel_configs` descarta o detalhamento por QoS, fila, SAN e tempo de serviço, que multiplica a contagem de séries de um array grande. O detalhamento do array inteiro é mantido.",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **Sem `send_batch_max_size`.** O OneUptime reconstrói o inventário a partir de uma coleta inteira, então o processor `batch` nunca divide uma.",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **Sem limite de tamanho de lote (`max_size: 0`).** O OneUptime reconstrói o inventário a partir de uma coleta inteira, então `sending_queue.batch` do exportador nunca divide uma.",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "Este é o `otel-collector-config.yaml` completo que o agente executa; o arquivo `.env` fornece os valores `${env:...}`:",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

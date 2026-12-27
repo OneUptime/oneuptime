@@ -459,10 +459,19 @@ export const HOST_COLLECTOR_MEMORY_LIMITER: string = `  # Refuses new data while
 
 /*
  * How the default's exporter bounds what it holds while OneUptime cannot
- * be reached, as written under the exporter, four spaces in. A Collector
- * Config whose exporter queues without a bound is offered it as written
- * here (HostCollectorMemoryBounds, #12486), and the Hosts guide's
- * config.yaml writes it too (#12487).
+ * be reached and batches what it sends, as written under the exporter, four
+ * spaces in. A Collector Config whose exporter queues without a bound is
+ * offered it as written here (HostCollectorMemoryBounds, #12486), and the
+ * Hosts guide's config.yaml writes it too (#12487).
+ *
+ * The batch waits up to 5 seconds to fill a request (#12446). At the
+ * exporter's default 200 ms, a host with a busy journal sent five requests
+ * a second, each one OneUptime had to take in; now it sends one every few
+ * seconds, and a line still reaches the host's Logs within seconds.
+ * max_size is deliberately 0: a cap would split a scrape across requests,
+ * and OneUptime reads a host's readings - its fullest disk, its failed
+ * systemd units - from each request whole (HostReadingsScan), so half a
+ * scrape would overwrite them with half the answer.
  */
 export const HOST_COLLECTOR_EXPORTER_BOUNDS: string = `    # While OneUptime cannot be reached, retry each request for up to two
     # minutes and hold at most ${HOST_COLLECTOR_SENDING_QUEUE_MIB} MiB of them per signal: what arrives
@@ -476,24 +485,14 @@ export const HOST_COLLECTOR_EXPORTER_BOUNDS: string = `    # While OneUptime can
       enabled: true
       num_consumers: 4
       sizer: bytes
-      queue_size: ${HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024}`;
-
-/*
- * The batch waits up to 5 seconds to fill a request (#12446). At the
- * processor's own 200 ms, a host with a busy journal sent five requests a
- * second, each one OneUptime had to take in; now it sends one every few
- * seconds, and a line still reaches the host's Logs within seconds. There
- * is deliberately no send_batch_max_size: it would split a scrape across
- * requests, and OneUptime reads a host's readings - its fullest disk, its
- * failed systemd units - from each request whole (HostReadingsScan), so
- * half a scrape would overwrite them with half the answer. The Hosts
- * guide's config.yaml batches the same way (#12487).
- */
-export const HOST_COLLECTOR_BATCH: string = `  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024`;
+      queue_size: ${HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024}
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0`;
 
 /*
  * Stamps host.name, host.id and os.type on everything the host sends: that
@@ -525,19 +524,17 @@ ${HOST_COLLECTOR_MEMORY_LIMITER}
           enabled: true
         os.version:
           enabled: true
-${HOST_COLLECTOR_CLOUD_DETECTION}
-${HOST_COLLECTOR_BATCH}`;
+${HOST_COLLECTOR_CLOUD_DETECTION}`;
 
 /*
  * Every pipeline's processors: the memory limit first, so it refuses data
  * before any work is spent on it, then the host's identity, then its
- * cloud's, then the batch.
+ * cloud's.
  */
 export const HOST_COLLECTOR_PIPELINE_PROCESSORS: ReadonlyArray<string> = [
   "memory_limiter",
   "resource_detection",
   HOST_COLLECTOR_CLOUD_DETECTION_PROCESSOR,
-  "batch",
 ];
 
 const PIPELINE_PROCESSORS: string = `[${HOST_COLLECTOR_PIPELINE_PROCESSORS.join(", ")}]`;

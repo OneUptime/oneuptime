@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Adicione-o ao pipeline `logs`, antes de `batch`.
+Adicione-o ao pipeline `logs`.
 
 ## Endpoints e a regra do proprietário único
 
@@ -672,7 +672,7 @@ Agrupar por `server.address` não liga nada: agrupe por `oneuptime.database.serv
 
 ### Sobre o que alertar
 
-Gauges com limite (conexões em relação ao limite delas, memória, atraso de replicação, taxa de acertos do cache, sessões bloqueadas) ou uma razão entre dois gauges da mesma coleta. Um contador cumulativo (consultas lentas, deadlocks, conexões recusadas, remoções) só cresce e os monitores não têm função de taxa, então um limite sobre o valor bruto dele dispara uma vez e nunca se recupera; a guia **Métricas** ainda o mostra como taxa. Para alertar sobre um deles, transforme-o em deltas no coletor com um processador `cumulativetodelta`: cada ponto passa a ser o aumento desde o anterior, e uma soma na janela do monitor aplica o limite. No `otel-collector-config.yaml` do agente, adicione o processador e coloque-o no pipeline `metrics` antes de `batch`:
+Gauges com limite (conexões em relação ao limite delas, memória, atraso de replicação, taxa de acertos do cache, sessões bloqueadas) ou uma razão entre dois gauges da mesma coleta. Um contador cumulativo (consultas lentas, deadlocks, conexões recusadas, remoções) só cresce e os monitores não têm função de taxa, então um limite sobre o valor bruto dele dispara uma vez e nunca se recupera; a guia **Métricas** ainda o mostra como taxa. Para alertar sobre um deles, transforme-o em deltas no coletor com um processador `cumulativetodelta`: cada ponto passa a ser o aumento desde o anterior, e uma soma na janela do monitor aplica o limite. No `otel-collector-config.yaml` do agente, adicione o processador e coloque-o no pipeline `metrics`:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Liste só os contadores sobre os quais você alerta: a partir daí, os gráficos do banco de dados mostram essas métricas por intervalo. Uma atualização substitui a configuração e mantém a sua cópia editada ao lado dela (veja [Atualizar e desinstalar](#atualizar-e-desinstalar)), então reaplique a edição depois.

@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -477,7 +475,7 @@ SDK:t exporterar troligen över gRPC till en HTTP-endpoint, eller till `localhos
 :::
 
 :::details Collectorn loggar `Exporting failed` med `413`
-En batch är större än storleksgränsen. Minska batcherna, till exempel med `send_batch_max_size: 1000` på processorn `batch`. Om du kör i egen drift bakom din egen proxy, kontrollera också den proxyns gräns för body-storlek.
+En batch är större än storleksgränsen. Minska batcherna, till exempel med `max_size: 1000` under `sending_queue.batch` på exportören. Om du kör i egen drift bakom din egen proxy, kontrollera också den proxyns gräns för body-storlek.
 :::
 
 :::details Data hamnar under fel tjänst, eller under "Okänd tjänst"

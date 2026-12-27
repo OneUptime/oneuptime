@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-把它添加到 `logs` 管道中，放在 `batch` 之前。
+把它添加到 `logs` 管道中。
 
 ## 端点和唯一所有者规则
 
@@ -672,7 +672,7 @@ processors:
 
 ### 针对什么设置警报
 
-带阈值的仪表（连接数与其上限的对比、内存、复制延迟、缓存命中率、被阻塞的会话），或者同一次抓取中两个仪表的比值。累积计数器（慢查询、死锁、被拒绝的连接、驱逐）只会增长，而监视器没有速率函数，因此对其原始值设置的阈值只会触发一次且永不恢复；**指标** 选项卡仍会把它绘制为速率。要对这类计数器设置警报，请在 Collector 中用 `cumulativetodelta` 处理器把它转换为增量：这样每个点都是相对上一个点的增量，再对监视器窗口内的 Sum 设置阈值。在代理的 `otel-collector-config.yaml` 中添加该处理器，并把它放在 `metrics` 管道中 `batch` 之前：
+带阈值的仪表（连接数与其上限的对比、内存、复制延迟、缓存命中率、被阻塞的会话），或者同一次抓取中两个仪表的比值。累积计数器（慢查询、死锁、被拒绝的连接、驱逐）只会增长，而监视器没有速率函数，因此对其原始值设置的阈值只会触发一次且永不恢复；**指标** 选项卡仍会把它绘制为速率。要对这类计数器设置警报，请在 Collector 中用 `cumulativetodelta` 处理器把它转换为增量：这样每个点都是相对上一个点的增量，再对监视器窗口内的 Sum 设置阈值。在代理的 `otel-collector-config.yaml` 中添加该处理器，并把它放在 `metrics` 管道中：
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 只列出你要设置警报的计数器：从那以后，数据库的图表会按间隔显示这些指标。升级会替换配置，并把你编辑过的副本保留在它旁边（见 [升级和卸载](#升级和卸载)），因此升级后请重新应用修改。

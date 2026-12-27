@@ -836,10 +836,11 @@ describe("the install guide is wired to the shipped agent", () => {
 
   test("the config forbids splitting a scrape across exports", () => {
     /*
-     * The comment explaining WHY it is absent mentions the key, so only an
-     * actual YAML setting line counts.
+     * Every Pure Storage config keeps max_size: 0 in sending_queue.batch and
+     * never uses the deprecated send_batch_max_size setting.
      */
     expect(markdownSource).not.toMatch(/^\s*send_batch_max_size:/m);
+    expect(markdownSource).toMatch(/^\s*max_size:\s*0$/m);
   });
 
   test("the guide documents every agent environment variable", () => {

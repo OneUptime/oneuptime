@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -477,7 +475,7 @@ SDK 很可能在通过 gRPC 向 HTTP 端点或 `localhost` 导出。设置 `OTEL
 :::
 
 :::details Collector 记录了带 `413` 的 `Exporting failed`
-某个批次超过了大小限制。减小批次大小，例如在 `batch` 处理器上设置 `send_batch_max_size: 1000`。如果你在自己的代理后面自托管，也要检查该代理的请求体大小限制。
+某个批次超过了大小限制。减小批次大小，例如在导出器的 `sending_queue.batch` 中设置 `max_size: 1000`。如果你在自己的代理后面自托管，也要检查该代理的请求体大小限制。
 :::
 
 :::details 数据进入了错误的服务，或进入了“未知服务”

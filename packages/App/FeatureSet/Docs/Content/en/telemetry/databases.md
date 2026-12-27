@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Add it to the `logs` pipeline, before `batch`.
+Add it to the `logs` pipeline.
 
 ## Endpoints and the one-owner rule
 
@@ -672,7 +672,7 @@ Grouping by `server.address` attaches nothing: group by `oneuptime.database.serv
 
 ### What to alert on
 
-Threshold gauges — connections against their limit, memory, replication lag, cache hit ratio, blocked sessions — or a ratio of two gauges from the same scrape. A cumulative counter (slow queries, deadlocks, rejected connections, evictions) only ever grows and monitors have no rate function, so a threshold on its raw value fires once and never clears; the **Metrics** tab still charts it as a rate. To alert on one, turn it into deltas in the collector with a `cumulativetodelta` processor — each point is then the increase since the previous one, and a Sum over the monitor's window thresholds it. In the agent's `otel-collector-config.yaml`, add the processor and put it in the `metrics` pipeline before `batch`:
+Threshold gauges — connections against their limit, memory, replication lag, cache hit ratio, blocked sessions — or a ratio of two gauges from the same scrape. A cumulative counter (slow queries, deadlocks, rejected connections, evictions) only ever grows and monitors have no rate function, so a threshold on its raw value fires once and never clears; the **Metrics** tab still charts it as a rate. To alert on one, turn it into deltas in the collector with a `cumulativetodelta` processor — each point is then the increase since the previous one, and a Sum over the monitor's window thresholds it. In the agent's `otel-collector-config.yaml`, add the processor and put it in the `metrics` pipeline:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 List only the counters you alert on: from then on the database's charts show those metrics per interval. An upgrade replaces the config and keeps your edited copy next to it (see [Upgrading and uninstalling](#upgrading-and-uninstalling)), so re-apply the edit afterwards.

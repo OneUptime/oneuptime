@@ -35,7 +35,10 @@
 const fs = require("fs");
 const path = require("path");
 const yaml = require("js-yaml");
-const { componentNamesFor } = require("./CollectorComponentTypes");
+const {
+  collectorVersion,
+  componentNamesFor,
+} = require("./CollectorComponentTypes");
 
 const PIPELINE = "metrics/restarts-increase";
 // The pipeline the increases join, which sends them.
@@ -53,8 +56,9 @@ const LIFTED_PROCESSORS = [
 /*
  * The metrics pipeline's processors, as the chart renders them for the
  * script (with its defaults, eBPF off), by the types the chart's pinned
- * collector knows: this runs all but memory_limiter and batch, with
- * K8S_ATTRIBUTES_STAND_IN in k8s_attributes' place.
+ * collector knows: this runs all but memory_limiter (and batch on older
+ * collectors < 0.131.0), with K8S_ATTRIBUTES_STAND_IN in k8s_attributes'
+ * place.
  */
 const METRICS_PIPELINE_PROCESSORS = [
   "memory_limiter",
@@ -64,10 +68,31 @@ const METRICS_PIPELINE_PROCESSORS = [
   "k8s_attributes",
   "transform/pod-level-unmark",
   "resource",
-  "batch",
 ];
+// First collector release where exporter sending_queue.batch replaces the batch processor.
+const QUEUE_BATCH_SINCE = [0, 131, 0];
 const K8S_ATTRIBUTES = "k8s_attributes";
 const K8S_ATTRIBUTES_STAND_IN = "transform/k8sattributes-stand-in";
+
+function usesBatchProcessor(image) {
+  if (!image) {
+    return false;
+  }
+  const version = collectorVersion(image);
+  for (let index = 0; index < QUEUE_BATCH_SINCE.length; index++) {
+    if (version[index] !== QUEUE_BATCH_SINCE[index]) {
+      return version[index] < QUEUE_BATCH_SINCE[index];
+    }
+  }
+  return false;
+}
+
+function metricsPipelineProcessorsFor(image) {
+  const processors = usesBatchProcessor(image)
+    ? [...METRICS_PIPELINE_PROCESSORS, "batch"]
+    : METRICS_PIPELINE_PROCESSORS;
+  return componentNamesFor(processors, image);
+}
 
 const RESTARTS_METRIC = "k8s.container.restarts";
 const INCREASE_METRIC = "k8s.container.restarts.increase";
@@ -530,10 +555,7 @@ function liftedMetricsProcessors(image) {
  */
 function behaviourConfig(collector, image) {
   const liftedProcessors = componentNamesFor(LIFTED_PROCESSORS, image);
-  const metricsPipelineProcessors = componentNamesFor(
-    METRICS_PIPELINE_PROCESSORS,
-    image,
-  );
+  const metricsPipelineProcessors = metricsPipelineProcessorsFor(image);
   const exporters = componentNamesFor(["otlp_http"], image);
   const pipeline = collector.service.pipelines[PIPELINE];
   if (!pipeline) {
@@ -1002,6 +1024,7 @@ module.exports = {
   scrapePayload,
   podsByUid,
   k8sAttributesStandIn,
+  metricsPipelineProcessorsFor,
   liftedMetricsProcessors,
   behaviourConfig,
   problemsWith,

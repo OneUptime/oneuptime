@@ -783,7 +783,7 @@ describe("the agents that report the collector they pin", () => {
   test.each(PINS)(
     "%s: the pinned release, or a newer one, is drawn exactly as before",
     (kind: AgentKind, pin: string) => {
-      for (const version of [pin, "0.167.0"]) {
+      for (const version of [pin, "0.168.0"]) {
         const { container }: RenderResult = render(
           <AgentVersion kind={kind} version={version} />,
         );

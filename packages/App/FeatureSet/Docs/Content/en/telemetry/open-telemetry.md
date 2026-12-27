@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -477,7 +475,7 @@ The SDK is probably exporting over gRPC to an HTTP endpoint, or to `localhost`. 
 :::
 
 :::details The collector logs `Exporting failed` with `413`
-A batch is larger than the size limit. Lower the batch size, for example `send_batch_max_size: 1000` on the `batch` processor. If you self-host behind your own proxy, also check that proxy's body-size limit.
+A batch is larger than the size limit. Lower the batch size, for example `max_size: 1000` under `sending_queue.batch` on the exporter. If you self-host behind your own proxy, also check that proxy's body-size limit.
 :::
 
 :::details Data arrives under the wrong service, or under Unknown Service

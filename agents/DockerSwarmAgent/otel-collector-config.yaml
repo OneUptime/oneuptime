@@ -726,10 +726,6 @@ processors:
       - key: oneuptime.agent.version
         value: "${env:APP_VERSION}"
         action: upsert
-  batch:
-    timeout: 10s
-    send_batch_size: 1024
-    send_batch_max_size: 4096
   memory_limiter:
     check_interval: 1s
     limit_mib: 512
@@ -755,15 +751,15 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      queue_size: 512
-      # OneUptime takes a request of up to 64 MB. What the batch processor put
-      # together leaves in several requests when it is larger, as many long
-      # lines at once can be; anything smaller leaves at once, as it is.
+      sizer: bytes
+      queue_size: 67108864
+      # Batches every 10s or at 512 KiB and caps each request at 32 MiB so a
+      # burst of long lines always stays under OneUptime's 64 MiB limit.
       batch:
-        flush_timeout: 1s
-        min_size: 0
-        max_size: 33554432
         sizer: bytes
+        flush_timeout: 10s
+        min_size: 524288
+        max_size: 33554432
 
 service:
   pipelines:
@@ -779,7 +775,6 @@ service:
           transform/swarm-task-labels,
           transform/swarm-node-name,
           resource,
-          batch,
         ]
       exporters: [otlphttp]
     logs:
@@ -790,16 +785,15 @@ service:
           filter/drop_self_logs,
           transform/swarm-node-name,
           resource,
-          batch,
         ]
       exporters: [otlphttp]
     logs/inventory:
       receivers: [filelog/inventory]
-      processors: [memory_limiter, resource, batch]
+      processors: [memory_limiter, resource]
       exporters: [otlphttp]
     # The swarm's state as metrics. Like the inventory, it describes the
     # whole cluster, not the node the poller runs on: no swarm-node-name.
     metrics/inventory:
       receivers: [otlpjsonfile/inventory]
-      processors: [memory_limiter, resource, batch]
+      processors: [memory_limiter, resource]
       exporters: [otlphttp]

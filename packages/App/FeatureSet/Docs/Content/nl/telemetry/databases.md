@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Voeg hem toe aan de `logs`-pipeline, vóór `batch`.
+Voeg hem toe aan de `logs`-pipeline.
 
 ## Endpoints en de regel van één eigenaar
 
@@ -672,7 +672,7 @@ Groeperen op `server.address` koppelt niets: groepeer op `oneuptime.database.ser
 
 ### Waarop je waarschuwt
 
-Gauges met een drempel (verbindingen ten opzichte van hun limiet, geheugen, replicatievertraging, cachehitratio, geblokkeerde sessies) of een verhouding van twee gauges uit dezelfde scrape. Een cumulatieve teller (trage query's, deadlocks, geweigerde verbindingen, evictions) groeit alleen maar en monitors hebben geen snelheidsfunctie, dus een drempel op de ruwe waarde gaat één keer af en herstelt nooit; het tabblad **Metrieken** toont hem nog steeds als snelheid. Om erop te waarschuwen, zet je hem in de collector om in delta's met een `cumulativetodelta`-processor: elk punt is dan de toename sinds het vorige, en een som over het venster van de monitor legt er de drempel op. Voeg in de `otel-collector-config.yaml` van de agent de processor toe en zet hem in de `metrics`-pipeline vóór `batch`:
+Gauges met een drempel (verbindingen ten opzichte van hun limiet, geheugen, replicatievertraging, cachehitratio, geblokkeerde sessies) of een verhouding van twee gauges uit dezelfde scrape. Een cumulatieve teller (trage query's, deadlocks, geweigerde verbindingen, evictions) groeit alleen maar en monitors hebben geen snelheidsfunctie, dus een drempel op de ruwe waarde gaat één keer af en herstelt nooit; het tabblad **Metrieken** toont hem nog steeds als snelheid. Om erop te waarschuwen, zet je hem in de collector om in delta's met een `cumulativetodelta`-processor: elk punt is dan de toename sinds het vorige, en een som over het venster van de monitor legt er de drempel op. Voeg in de `otel-collector-config.yaml` van de agent de processor toe en zet hem in de `metrics`-pipeline:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Noem alleen de tellers waarop je waarschuwt: vanaf dan tonen de grafieken van de database die metrics per interval. Een update vervangt de configuratie en bewaart je bewerkte kopie ernaast (zie [Bijwerken en verwijderen](#bijwerken-en-verwijderen)), dus pas de wijziging daarna opnieuw toe.

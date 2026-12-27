@@ -244,7 +244,7 @@ OneUptime also writes the swap rates it judges each VM and resource pool by, `on
 
 ### VM power state
 
-The receiver sends no power-state metric for a VM. It sends `vcenter.vm.cpu.*` **only for powered-on VMs**, so OneUptime infers the state from what arrived in each collection: a VM that reported CPU metrics is **Powered on**; one that reported only memory and disk usage is **Powered off** (or suspended: vSphere does not tell the two apart here). VM templates have no power state. This reads a **whole collection at a time**, which is why the shipped `batch` processor has a large `send_batch_size` and on purpose no `send_batch_max_size`: a collection split across two exports would zero the inventory counts and turn VMs "off". Keep the batch settings as shipped.
+The receiver sends no power-state metric for a VM. It sends `vcenter.vm.cpu.*` **only for powered-on VMs**, so OneUptime infers the state from what arrived in each collection: a VM that reported CPU metrics is **Powered on**; one that reported only memory and disk usage is **Powered off** (or suspended: vSphere does not tell the two apart here). VM templates have no power state. This reads a **whole collection at a time**, which is why the exporter's shipped `sending_queue.batch` has a large `min_size` and on purpose `max_size: 0` (no cap): a collection split across two exports would zero the inventory counts and turn VMs "off". Keep the batch settings as shipped.
 
 ## The vCenter in OneUptime
 
@@ -547,7 +547,7 @@ The Read-Only role was granted on the vCenter object without **Propagate to chil
 :::
 
 :::details Every VM shows as powered off
-A VM's power state is inferred from `vcenter.vm.cpu.*` datapoints arriving in the same collection as its memory and disk datapoints (see [VM power state](#vm-power-state)). If you changed the `batch` processor and added a `send_batch_max_size`, a large inventory is split across exports and the CPU datapoints land in another request than the rest: put the shipped batch settings back.
+A VM's power state is inferred from `vcenter.vm.cpu.*` datapoints arriving in the same collection as its memory and disk datapoints (see [VM power state](#vm-power-state)). If you changed `sending_queue.batch` and set a non-zero `max_size`, a large inventory is split across exports and the CPU datapoints land in another request than the rest: put the shipped batch settings back.
 :::
 
 :::details A host shows Not responding or No usage reported

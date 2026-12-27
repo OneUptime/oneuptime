@@ -621,8 +621,9 @@ describe("the install guide embeds the real agent configuration", () => {
       "insecure_skip_verify: ${env:VCENTER_INSECURE_SKIP_VERIFY}",
       "vcenter.host.memory.capacity:",
       'value: "${env:VMWARE_VCENTER_NAME}"',
-      "send_batch_size: 8192",
-      "processors: [memory_limiter, resource, batch]",
+      "min_size: 8192",
+      "max_size: 0",
+      "processors: [memory_limiter, resource]",
       'endpoint: "${env:ONEUPTIME_URL}/otlp"',
       'x-oneuptime-token: "${env:ONEUPTIME_INGESTION_KEY}"',
     ]) {
@@ -644,11 +645,12 @@ describe("the install guide embeds the real agent configuration", () => {
 
   test("the config forbids splitting a scrape across exports", () => {
     /*
-     * send_batch_max_size would break inventory counts and power-state
-     * inference. The comment explaining WHY it is absent mentions the key,
-     * so only an actual YAML setting line counts.
+     * A positive max_size would break inventory counts and power-state
+     * inference. Every exporter batch must keep max_size: 0 and never use the
+     * deprecated send_batch_max_size setting.
      */
     expect(markdownSource).not.toMatch(/^\s*send_batch_max_size:/m);
+    expect(markdownSource).toMatch(/^\s*max_size:\s*0$/m);
   });
 
   test("it gives the real Docker Compose .env quoting rule", () => {

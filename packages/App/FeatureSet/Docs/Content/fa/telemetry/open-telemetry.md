@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -477,7 +475,7 @@ SDK به مسیر نادرستی می‌فرستد. `OTEL_EXPORTER_OTLP_ENDPOINT
 :::
 
 :::details Collector خطای `Exporting failed` را با `413` ثبت می‌کند
-یک دسته از محدودیت اندازه بزرگ‌تر است. اندازهٔ دسته را کم کنید، برای نمونه با `send_batch_max_size: 1000` روی پردازندهٔ `batch`. اگر پشت پراکسی خودتان میزبانی شخصی دارید، سقف اندازهٔ بدنهٔ آن پراکسی را هم بررسی کنید.
+یک دسته از محدودیت اندازه بزرگ‌تر است. اندازهٔ دسته را کم کنید، برای نمونه با `max_size: 1000` زیر `sending_queue.batch` در صادرکننده. اگر پشت پراکسی خودتان میزبانی شخصی دارید، سقف اندازهٔ بدنهٔ آن پراکسی را هم بررسی کنید.
 :::
 
 :::details داده زیر سرویس نادرست، یا زیر «سرویس ناشناخته» می‌رسد

@@ -181,13 +181,14 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * 0.166.1 moved docker_stats off the deprecated
  * container_labels_to_metric_labels onto
  * container_labels_to_resource_attributes (#13272). Then collector 0.167.0
- * started it again at the collector's (#14681), and 0.167.1 puts a line that
+ * started it again at the collector's (#14681), 0.167.1 puts a line that
  * Docker cut into parts together again and keeps its requests to the size
- * OneUptime takes (#20568).
+ * OneUptime takes (#20568), and 0.167.2 moves batching from the deprecated
+ * batch processor into the exporter's sending_queue (#18802).
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.1";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.2";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every
@@ -204,12 +205,14 @@ export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.1";
  * limit and GOMEMLIMIT (#12456). Then collector 0.166.0 started it again
  * at the collector's (#10655), and 0.166.1 pinned the AI agent container
  * image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276). Then collector 0.167.0
- * started it again at the collector's (#14681). So an agent
+ * started it again at the collector's (#14681), and 0.167.1 moves batching
+ * from the deprecated batch processor into the exporter's sending_queue
+ * (#18802). So an agent
  * still running the old files reports its older number and is told to
  * upgrade. AgentKind.test.ts and AgentFilesVersion.test.ts fail when the
  * agent's files move on without this.
  */
-export const DATABASE_AGENT_VERSION: string = "0.167.0";
+export const DATABASE_AGENT_VERSION: string = "0.167.1";
 
 // The collector the Database agent runs: the image its docker-compose.yml pins.
 export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.167.0";
@@ -232,9 +235,10 @@ export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * collector's (#10655), and Proxmox's, Ceph's, VMware's and XCP-ng's
  * 0.166.1 pinned the AI agent container image tag to
  * ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276). Then collector 0.167.0 started each
- * again at the collector's (#14681).
+ * again at the collector's (#14681), and 0.167.1 moves batching from the
+ * deprecated batch processor into the exporter's sending_queue (#18802).
  */
-export const PROXMOX_AGENT_VERSION: string = "0.167.0";
+export const PROXMOX_AGENT_VERSION: string = "0.167.1";
 
 /*
  * The collector the Proxmox agent runs: the image its docker-compose.yml
@@ -261,15 +265,17 @@ export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * 0.165.4, the main collector the first thing the kernel stops should it outgrow the
  * machine (#12617). Then collector 0.166.0 started it again at the collector's (#10655),
  * and 0.166.1 pinned the AI agent container image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG
- * (#13276). Then collector 0.167.0 started it again at the collector's (#14681).
+ * (#13276). Then collector 0.167.0 started it again at the collector's (#14681),
+ * and 0.167.1 moves batching from the deprecated batch processor into the
+ * exporter's sending_queue (#18802).
  */
-export const OPENSTACK_AGENT_VERSION: string = "0.167.0";
+export const OPENSTACK_AGENT_VERSION: string = "0.167.1";
 // The collector the OpenStack agent runs: the image its docker-compose.yml pins.
 export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.167.0";
-export const CEPH_AGENT_VERSION: string = "0.167.0";
+export const CEPH_AGENT_VERSION: string = "0.167.1";
 // The collector the Ceph agent runs: the image its docker-compose.yml pins.
 export const CEPH_AGENT_COLLECTOR_VERSION: string = "0.167.0";
-export const VMWARE_AGENT_VERSION: string = "0.167.0";
+export const VMWARE_AGENT_VERSION: string = "0.167.1";
 // The collector the VMware agent runs: the image its docker-compose.yml pins.
 export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 /*
@@ -284,10 +290,11 @@ export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * was pinned to (#12999); 0.165.5, that busybox from ECR Public's copy of
  * Docker's official image, which keeps its digests (#12999) - so an agent
  * still running older files is told to upgrade. Then collector 0.166.0
- * started it again at the collector's (#10655), and collector 0.167.0 started
- * it again at the collector's (#14681).
+ * started it again at the collector's (#10655), collector 0.167.0 started
+ * it again at the collector's (#14681), and 0.167.1 moves batching from the
+ * deprecated batch processor into the exporter's sending_queue (#18802).
  */
-export const STORAGE_ARRAY_AGENT_VERSION: string = "0.167.0";
+export const STORAGE_ARRAY_AGENT_VERSION: string = "0.167.1";
 // The collector the Storage Array agent runs: the image its docker-compose.yml pins.
 export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 /*
@@ -296,11 +303,13 @@ export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * collector - 0.165.1, the memory limiter looking once a second, the
  * exporter's bounded retries and queue, and the collector's container
  * memory limit and GOMEMLIMIT (#12456). Then collector 0.166.0 started it
- * again at the collector's (#10655), and 0.166.1 pinned the AI agent
- * container image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276). Then
- * collector 0.167.0 started it again at the collector's (#14681).
+ * again at the collector's (#10655), 0.166.1 pinned the AI agent
+ * container image tag to ONEUPTIME_AI_AGENT_IMAGE_TAG (#13276), collector
+ * 0.167.0 started it again at the collector's (#14681), and 0.167.1 moves
+ * batching from the deprecated batch processor into the exporter's
+ * sending_queue (#18802).
  */
-export const XCP_NG_AGENT_VERSION: string = "0.167.0";
+export const XCP_NG_AGENT_VERSION: string = "0.167.1";
 // The collector the XCP-ng agent runs: the image its docker-compose.yml pins.
 export const XCP_NG_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 

@@ -181,7 +181,7 @@ Datapoint attributes (`{...}` above) are exactly what you filter and group by in
 
 ### VM power state
 
-The receiver does not export a per-VM power-state metric. Instead it emits `vcenter.vm.cpu.*` **only for powered-on VMs**, so OneUptime infers the state from what arrived in each collection: a VM that reported CPU metrics is *powered on*; one that reported only memory and disk usage is *powered off* (or suspended — vSphere does not tell them apart here). This inference reads a **whole collection at a time**, which is why the shipped `batch` processor has a large `send_batch_size` and deliberately no `send_batch_max_size`: a collection split across two exports would zero inventory counts and flip VMs to "off". Keep the batch settings as shipped.
+The receiver does not export a per-VM power-state metric. Instead it emits `vcenter.vm.cpu.*` **only for powered-on VMs**, so OneUptime infers the state from what arrived in each collection: a VM that reported CPU metrics is *powered on*; one that reported only memory and disk usage is *powered off* (or suspended — vSphere does not tell them apart here). This inference reads a **whole collection at a time**, which is why the exporter's shipped `sending_queue.batch` has a large `min_size` and deliberately `max_size: 0` (no cap): a collection split across two exports would zero inventory counts and flip VMs to "off". Keep the batch settings as shipped.
 
 ## Shipping ESXi syslog (optional)
 

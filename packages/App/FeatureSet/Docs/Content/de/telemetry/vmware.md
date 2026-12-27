@@ -244,7 +244,7 @@ OneUptime schreibt außerdem die Auslagerungsraten, nach denen es jede VM und je
 
 ### Betriebszustand von VMs
 
-Der Receiver sendet keine Metrik für den Betriebszustand einer VM. Er sendet `vcenter.vm.cpu.*` **nur für eingeschaltete VMs**; OneUptime leitet den Zustand daher aus dem ab, was in jeder Erfassung ankam: Eine VM, die CPU-Metriken gemeldet hat, ist **Eingeschaltet**; eine, die nur Speicher- und Festplattennutzung gemeldet hat, ist **Ausgeschaltet** (oder angehalten: vSphere unterscheidet die beiden hier nicht). VM-Vorlagen haben keinen Betriebszustand. Dies liest **eine ganze Erfassung auf einmal**, weshalb der mitgelieferte Processor `batch` eine große `send_batch_size` und mit Absicht kein `send_batch_max_size` hat: Eine auf zwei Exporte verteilte Erfassung würde die Inventarzählwerte auf null setzen und VMs „aus“ schalten. Behalten Sie die Batch-Einstellungen bei, wie sie ausgeliefert werden.
+Der Receiver sendet keine Metrik für den Betriebszustand einer VM. Er sendet `vcenter.vm.cpu.*` **nur für eingeschaltete VMs**; OneUptime leitet den Zustand daher aus dem ab, was in jeder Erfassung ankam: Eine VM, die CPU-Metriken gemeldet hat, ist **Eingeschaltet**; eine, die nur Speicher- und Festplattennutzung gemeldet hat, ist **Ausgeschaltet** (oder angehalten: vSphere unterscheidet die beiden hier nicht). VM-Vorlagen haben keinen Betriebszustand. Dies liest **eine ganze Erfassung auf einmal**, weshalb das mitgelieferte `sending_queue.batch` des Exporters eine große `min_size` und mit Absicht `max_size: 0` (keine Obergrenze) hat: Eine auf zwei Exporte verteilte Erfassung würde die Inventarzählwerte auf null setzen und VMs „aus“ schalten. Behalten Sie die Batch-Einstellungen bei, wie sie ausgeliefert werden.
 
 ## Das vCenter in OneUptime
 
@@ -547,7 +547,7 @@ Die Rolle Read-Only wurde auf dem vCenter-Objekt ohne **Propagate to children** 
 :::
 
 :::details Jede VM wird als ausgeschaltet angezeigt
-Der Betriebszustand einer VM wird aus `vcenter.vm.cpu.*`-Datenpunkten abgeleitet, die in derselben Erfassung ankommen wie ihre Speicher- und Festplatten-Datenpunkte (siehe [Betriebszustand von VMs](#betriebszustand-von-vms)). Haben Sie den Processor `batch` geändert und ein `send_batch_max_size` hinzugefügt, wird ein großes Inventar auf mehrere Exporte verteilt, und die CPU-Datenpunkte landen in einer anderen Anfrage als der Rest: Stellen Sie die mitgelieferten Batch-Einstellungen wieder her.
+Der Betriebszustand einer VM wird aus `vcenter.vm.cpu.*`-Datenpunkten abgeleitet, die in derselben Erfassung ankommen wie ihre Speicher- und Festplatten-Datenpunkte (siehe [Betriebszustand von VMs](#betriebszustand-von-vms)). Haben Sie `sending_queue.batch` geändert und eine `max_size` ungleich null gesetzt, wird ein großes Inventar auf mehrere Exporte verteilt, und die CPU-Datenpunkte landen in einer anderen Anfrage als der Rest: Stellen Sie die mitgelieferten Batch-Einstellungen wieder her.
 :::
 
 :::details Ein Host zeigt Reagiert nicht oder Keine Nutzung gemeldet

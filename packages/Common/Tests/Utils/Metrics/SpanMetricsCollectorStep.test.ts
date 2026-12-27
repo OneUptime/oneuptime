@@ -21,7 +21,6 @@ import {
   SPAN_METRICS_DURATION_METRIC,
   SPAN_METRICS_NAMESPACE,
   SPAN_METRICS_ONEUPTIME_EXPORTER,
-  SPAN_METRICS_PROCESSOR,
   SPAN_METRICS_RECEIVER,
 } from "../../../Utils/Metrics/SpanMetricsCollectorStep";
 import { isRequestMetricName } from "../../../Utils/Metrics/MetricInsight";
@@ -30,7 +29,6 @@ import { describe, expect, test } from "@jest/globals";
 
 interface Pipeline {
   receivers: Array<string>;
-  processors: Array<string>;
   exporters: Array<string>;
 }
 
@@ -57,12 +55,10 @@ describe("the span metrics step", () => {
         pipelines: {
           traces: {
             receivers: ["otlp"],
-            processors: ["batch"],
             exporters: ["otlphttp", "spanmetrics"],
           },
           metrics: {
             receivers: ["otlp", "spanmetrics"],
-            processors: ["batch"],
             exporters: ["otlphttp"],
           },
         },
@@ -88,16 +84,14 @@ describe("the span metrics step", () => {
     expect(receivesIn).toEqual(["metrics"]);
   });
 
-  test("both pipelines keep the receiver, the processor and the exporter the OpenTelemetry docs' collector config names", () => {
+  test("both pipelines keep the receiver and the exporter the OpenTelemetry docs' collector config names", () => {
     const pipelines: Record<string, Pipeline> = readPipelines();
 
     expect(SPAN_METRICS_RECEIVER).toBe("otlp");
-    expect(SPAN_METRICS_PROCESSOR).toBe("batch");
     expect(SPAN_METRICS_ONEUPTIME_EXPORTER).toBe("otlphttp");
 
     for (const pipeline of Object.values(pipelines)) {
       expect(pipeline.receivers).toContain(SPAN_METRICS_RECEIVER);
-      expect(pipeline.processors).toEqual([SPAN_METRICS_PROCESSOR]);
       expect(pipeline.exporters).toContain(SPAN_METRICS_ONEUPTIME_EXPORTER);
     }
   });

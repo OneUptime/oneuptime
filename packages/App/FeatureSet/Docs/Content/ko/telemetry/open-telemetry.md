@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -477,7 +475,7 @@ SDK가 HTTP 엔드포인트나 `localhost`로 gRPC 내보내기를 하고 있을
 :::
 
 :::details Collector가 `413`과 함께 `Exporting failed`를 기록합니다
-배치가 크기 한도를 넘었습니다. `batch` 프로세서에 `send_batch_max_size: 1000`을 설정하는 등으로 배치 크기를 줄이세요. 자체 프록시 뒤에서 자체 호스팅한다면 그 프록시의 본문 크기 한도도 확인하세요.
+배치가 크기 한도를 넘었습니다. 익스포터의 `sending_queue.batch`에 `max_size: 1000`을 설정하는 등으로 배치 크기를 줄이세요. 자체 프록시 뒤에서 자체 호스팅한다면 그 프록시의 본문 크기 한도도 확인하세요.
 :::
 
 :::details 데이터가 엉뚱한 서비스나 "알 수 없는 서비스"에 들어갑니다

@@ -679,7 +679,6 @@ describe("the shared collector config", () => {
           "resourcedetection",
           "resourcedetection/cloud",
           "resource",
-          "batch",
         ],
         exporters: ["otlphttp/oneuptime"],
       },
@@ -755,20 +754,24 @@ describe("the shared collector config", () => {
       num_consumers: 4,
       sizer: "bytes",
       queue_size: HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024,
+      batch: {
+        sizer: "items",
+        flush_timeout: "5s",
+        min_size: 1024,
+        max_size: 0,
+      },
     });
     expect(exporter["sending_queue"]).toEqual(defaultExporter["sending_queue"]);
     expect(exporter["retry_on_failure"]).toEqual(
       defaultExporter["retry_on_failure"],
     );
     expect(exporter["retry_on_failure"]["max_elapsed_time"]).toBe("120s");
-    // No send_batch_max_size: OneUptime reads each request whole (HostReadingsScan).
-    expect(config["processors"]["batch"]).toEqual(
-      defaults["processors"]["batch"],
-    );
-    expect(config["processors"]["batch"]).toEqual({
-      timeout: "5s",
-      send_batch_size: 1024,
-    });
+    /*
+     * No deprecated batch processor: batching lives on the exporter with max_size: 0
+     * so OneUptime reads each request whole (HostReadingsScan).
+     */
+    expect(config["processors"]["batch"]).toBeUndefined();
+    expect(defaults["processors"]["batch"]).toBeUndefined();
 
     for (const [name, pipeline] of Object.entries(
       config["service"]["pipelines"] as YamlMap,
@@ -788,14 +791,13 @@ describe("the shared collector config", () => {
      */
     const doc: string = squash(readRepoFile(HOST_DOCS_PAGE));
     expect(doc).toContain(
-      "its processors are `memory_limiter`, `resourcedetection`, `resourcedetection/cloud`, `resource` and `batch`, and its exporter is `otlphttp/oneuptime`",
+      "its processors are `memory_limiter`, `resourcedetection`, `resourcedetection/cloud` and `resource`, and its exporter is `otlphttp/oneuptime`",
     );
     // The block it tells them to merge keeps every processor the config has.
     expect(doc).toContain(
-      "processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]",
+      "processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource]",
     );
     expect(Object.keys(config["processors"]).sort()).toEqual([
-      "batch",
       "memory_limiter",
       "resource",
       "resourcedetection",
@@ -985,7 +987,6 @@ describe("the systemd receiver", () => {
           "resourcedetection",
           "resourcedetection/cloud",
           "resource",
-          "batch",
         ],
       });
     },
@@ -1527,7 +1528,7 @@ describe("upgrading the collector", () => {
     ).map((processor: string): string => {
       return `\`${processor}:\``;
     });
-    expect(processors).toHaveLength(5);
+    expect(processors).toHaveLength(4);
     expect(topic!.markdown).toContain(
       `alongside ${processors.slice(0, -1).join(", ")} and ${processors[processors.length - 1]}`,
     );

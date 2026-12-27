@@ -38,13 +38,13 @@ tests:
           path: data["otel-collector-config.yaml"]
           pattern: "\\n  filter/pod-logs-opt-out:\\n    error_mode: ignore\\n    logs:\\n      log_record:\\n        - 'resource\\.attributes\\[\"oneuptime\\.k8s\\.pod_logs\"\\] == \"false\"'\\n\\n"
 
-  - it: runs the filter in the logs pipeline right after the k8s attributes processor, before batch
+  - it: runs the filter in the logs pipeline right after the k8s attributes processor, before export
     templates:
       - templates/configmap-daemonset.yaml
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n    logs:\\n      receivers:\\n(?:        [^\\n]*\\n)+      processors:\\n        - memory_limiter\\n        - k8s_attributes\\n(?:        #[^\\n]*\\n)*        - filter/pod-logs-opt-out\\n(?:        [^\\n]*\\n)*?        - batch\\n"
+          pattern: "\\n    logs:\\n      receivers:\\n(?:        [^\\n]*\\n)+      processors:\\n        - memory_limiter\\n        - k8s_attributes\\n(?:        #[^\\n]*\\n)*        - filter/pod-logs-opt-out\\n(?:        [^\\n]*\\n)*?      exporters:\\n"
 
   - it: does not filter metrics
     templates:

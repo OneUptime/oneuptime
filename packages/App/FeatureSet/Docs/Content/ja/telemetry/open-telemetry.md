@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -477,7 +475,7 @@ SDK が HTTP のエンドポイント、または `localhost` に gRPC でエク
 :::
 
 :::details Collector が `413` 付きで `Exporting failed` を記録する
-バッチがサイズ制限を超えています。`batch` プロセッサーに `send_batch_max_size: 1000` を設定するなどして、バッチサイズを下げてください。独自のプロキシの背後でセルフホストしている場合は、そのプロキシのボディサイズの上限も確認してください。
+バッチがサイズ制限を超えています。エクスポーターの `sending_queue.batch` に `max_size: 1000` を設定するなどして、バッチサイズを下げてください。独自のプロキシの背後でセルフホストしている場合は、そのプロキシのボディサイズの上限も確認してください。
 :::
 
 :::details データが間違ったサービスや「不明なサービス」に届く

@@ -212,7 +212,7 @@ processors:
       # last number raised each time the agent's files change on that
       # collector (0.165.1: PowerStore, ONTAP and PowerScale beside Pure).
       - key: oneuptime.agent.version
-        value: "0.167.0"
+        value: "0.167.1"
         action: upsert
       # Optional: promote resource attributes to project labels on the
       # array — oneuptime.label.<dimension>=<value> becomes the label
@@ -232,15 +232,6 @@ processors:
         action: delete
       - key: service.instance.id
         action: delete
-  batch:
-    timeout: 10s
-    # Large enough to hold a whole scrape of a big cluster. There is
-    # deliberately NO send_batch_max_size: a scrape must never be split
-    # across exports, because OneUptime reads a whole part per request to
-    # rebuild the inventory (volume, port and drive counts, hardware health)
-    # — a split scrape would make objects vanish and counts drop until the
-    # next one.
-    send_batch_size: 8192
   memory_limiter:
     check_interval: 1s
     # A cluster with thousands of volumes returns a large scrape; 512 MiB
@@ -263,17 +254,26 @@ exporters:
     sending_queue:
       enabled: true
       num_consumers: 4
-      # Each request is a whole scrape (no send_batch_max_size above), so
-      # this holds 64 of them while OneUptime cannot be reached, not the
-      # exporter's default of 1,000.
-      queue_size: 64
+      # Holds up to 64 MiB of whole scrapes while OneUptime cannot be reached.
+      sizer: bytes
+      queue_size: 67108864
+      # Large enough to hold a whole scrape of a big cluster. max_size is
+      # deliberately 0 (no cap): a scrape must never be split across exports,
+      # because OneUptime reads a whole part per request to rebuild the
+      # inventory (volume, port and drive counts, hardware health) — a split
+      # scrape would make objects vanish and counts drop until the next one.
+      batch:
+        sizer: items
+        flush_timeout: 10s
+        min_size: 8192
+        max_size: 0
 
 service:
   pipelines:
     # Everything the exporter answers, as it answered it.
     metrics:
       receivers: [prometheus]
-      processors: [memory_limiter, transform/powerstore-node-state, resource, batch]
+      processors: [memory_limiter, transform/powerstore-node-state, resource]
       exporters: [otlphttp]
     # The used percent of each appliance and file system, worked out from
     # the same scrapes (see filter/powerstore-space-operands above).
@@ -288,6 +288,5 @@ service:
           filter/powerstore-space-used-percent,
           transform/powerstore-space-object-labels,
           resource,
-          batch,
         ]
       exporters: [otlphttp]

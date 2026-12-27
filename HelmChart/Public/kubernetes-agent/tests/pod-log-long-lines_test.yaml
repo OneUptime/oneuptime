@@ -40,7 +40,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '\n    sending_queue:\n(?:      [^\n]*\n)*?      batch:\n        flush_timeout: 1s\n        min_size: 0\n        max_size: 33554432\n        sizer: bytes\n'
+          pattern: '\n    sending_queue:\n(?:      [^\n]*\n)*?      batch:\n        sizer: bytes\n        flush_timeout: 10s\n        min_size: 524288\n        max_size: 33554432\n'
 
   - it: leaves that setting out on a collector that does not know it
     set:

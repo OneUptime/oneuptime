@@ -8,7 +8,6 @@ import {
   SPAN_METRICS_CONNECTOR,
   SPAN_METRICS_DURATION_METRIC,
   SPAN_METRICS_ONEUPTIME_EXPORTER,
-  SPAN_METRICS_PROCESSOR,
   SPAN_METRICS_RECEIVER,
 } from "Common/Utils/Metrics/SpanMetricsCollectorStep";
 
@@ -89,7 +88,7 @@ export const SPAN_METRICS_STEP_COPY: {
    * across them.
    */
   addStepDescription: translationKey(
-    "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}}, {{processor}} or {{exporter}}, keep the names your config already uses.",
+    "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}} or {{exporter}}, keep the names your config already uses.",
   ),
   restartTitle: translationKey("Restart the collector"),
   /*
@@ -119,7 +118,6 @@ export const SPAN_METRICS_STEP_NAMES: {
   addStep: {
     connector: SPAN_METRICS_CONNECTOR,
     receiver: SPAN_METRICS_RECEIVER,
-    processor: SPAN_METRICS_PROCESSOR,
     exporter: SPAN_METRICS_ONEUPTIME_EXPORTER,
   },
   restart: {

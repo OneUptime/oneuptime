@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Legg den til i `logs`-pipelinen, før `batch`.
+Legg den til i `logs`-pipelinen.
 
 ## Endepunkter og regelen om én eier
 
@@ -672,7 +672,7 @@ Den raskeste måten å bygge en på er fra selve grafen: en graf som er åpnet f
 
 ### Hva du bør varsle på
 
-Gauges med terskel (tilkoblinger mot grensen, minne, replikeringsforsinkelse, treffrate i hurtigbufferen, blokkerte økter) eller et forhold mellom to gauges fra samme skraping. En kumulativ teller (trege spørringer, vranglåser, avviste tilkoblinger, evictions) bare vokser, og monitorer har ingen ratefunksjon, så en terskel på råverdien utløses én gang og faller aldri tilbake; fanen **Målinger** viser den likevel som rate. For å varsle på en av dem gjør du den om til deltaer i collectoren med en `cumulativetodelta`-prosessor: hvert punkt er da økningen siden det forrige, og en sum over monitorens vindu setter terskelen. I agentens `otel-collector-config.yaml` legger du til prosessoren og plasserer den i `metrics`-pipelinen før `batch`:
+Gauges med terskel (tilkoblinger mot grensen, minne, replikeringsforsinkelse, treffrate i hurtigbufferen, blokkerte økter) eller et forhold mellom to gauges fra samme skraping. En kumulativ teller (trege spørringer, vranglåser, avviste tilkoblinger, evictions) bare vokser, og monitorer har ingen ratefunksjon, så en terskel på råverdien utløses én gang og faller aldri tilbake; fanen **Målinger** viser den likevel som rate. For å varsle på en av dem gjør du den om til deltaer i collectoren med en `cumulativetodelta`-prosessor: hvert punkt er da økningen siden det forrige, og en sum over monitorens vindu setter terskelen. I agentens `otel-collector-config.yaml` legger du til prosessoren og plasserer den i `metrics`-pipelinen:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 List bare tellerne du varsler på: fra da av viser databasens grafer disse målingene per intervall. En oppgradering erstatter konfigurasjonen og beholder den redigerte kopien din ved siden av (se [Oppgradering og avinstallering](#oppgradering-og-avinstallering)), så bruk endringen på nytt etterpå.

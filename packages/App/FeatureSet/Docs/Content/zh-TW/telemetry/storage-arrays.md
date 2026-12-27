@@ -285,7 +285,7 @@ Dell 的匯出器不回報主機和複寫工作階段，因此此版本兩者都
 - **依磁碟區和依主機的延遲保留三個維度。** 每個磁碟區和主機最多以十六個 `dimension` 匯出其延遲。一條 `metric_relabel_configs` 規則會保留 `usec_per_read_op`、`usec_per_write_op` 和 `usec_per_mirrored_write_op`，並捨棄 QoS 速率限制、佇列、SAN 和服務時間的細分，這些細分會使大型陣列的序列數成倍增加。`purefa_array_performance_latency_usec` 上的陣列層級細分會保留。刪除該規則即可同時保留依磁碟區的細分。
 - **API 權杖是 Bearer 權杖。** 原生設定會把它傳送給陣列本身；匯出器設定只透過 Compose 網路把它傳送給匯出器，而匯出器的連接埠從不發布。
 - **PowerStore 每 5 分鐘一次。** Dell 的匯出器在 `/metrics/<cluster>/<part>` 提供叢集的每個部分：設定每 60 秒讀取一次 `cluster`（即其心跳），每 5 分鐘讀取一次 `appliance`、`capacity`、`hardware`、`port`、`volume`、`volumeGroup`、`nas` 和 `file`，因為 PowerStore 以五分鐘樣本計算它們。
-- **沒有 `send_batch_max_size`。** OneUptime 每個要求都會根據一次完整的抓取重建清單，因此隨附的 `batch` 處理器從不把一次抓取拆分到多次匯出中。請保持隨附的 batch 設定不變。
+- **不設批次大小上限（`max_size: 0`）。** OneUptime 每個要求都會根據一次完整的抓取重建清單，因此匯出器隨附的 `sending_queue.batch` 從不把一次抓取拆分到多次匯出中。請保持隨附的 batch 設定不變。
 - **ONTAP：Harvest 輪詢叢集，Collector 抓取 Harvest。** Harvest 每 3 分鐘讀取一次叢集的設定和狀態，每分鐘讀取一次其效能（延遲以每次作業的微秒計，作業數和位元組數以每秒計），每 3 分鐘讀取一次其 EMS 事件，並在 `netapp-harvest:12990` 上提供所有內容的最新值，Collector 每 60 秒抓取一次該端點，並加上 `scrape_endpoint: harvest` 標籤。三個 `netapp-harvest-*.yaml` 檔案把 Harvest 限制為只讀取 OneUptime 需要的內容。Harvest 自己的 `netapp_metadata_*` 序列說明它完整列出了哪些物件，因此已刪除的磁碟區會離開清單，而 Harvest 無法讀取的物件則保留其最後的計數。Collector 會捨棄 Harvest 對自身的量測以及依磁碟的效能序列，並把每個 SnapMirror 關係的排程轉換為 `netapp_snapmirror_schedule_seconds`（每小時一次的排程為 3600），SnapMirror Behind Schedule 用它與落後進行比較。
 
 ## 代理程式收集的內容

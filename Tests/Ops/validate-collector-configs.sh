@@ -248,6 +248,11 @@ VALIDATE_IMAGE="${COLLECTOR_IMAGE}"
 # (kubernetes-agent.componentType, #9930).
 DEPRECATED_ALIAS_LOG='alias is deprecated'
 
+# Collector 0.167.0 deprecates the `batch` processor in favour of exporter-level
+# batching (`sending_queue.batch`, #18802). Starting the collector catches any
+# regression that reintroduces `processors.batch`.
+DEPRECATED_BATCH_PROCESSOR_LOG='The batch processor is deprecated.'
+
 # Collector 0.167.0 deprecates docker_stats' `container_labels_to_metric_labels`
 # in favour of `container_labels_to_resource_attributes` (#13272). The warning
 # is logged when the receiver is constructed (before Start fails on the absent
@@ -340,6 +345,9 @@ check_no_deprecated_alias() {
     failures=$((failures + 1))
   elif printf '%s\n' "${logs}" | grep -F "${DEPRECATED_ALIAS_LOG}"; then
     echo "    FAILED: ${label}: names a component by a deprecated alias"
+    failures=$((failures + 1))
+  elif printf '%s\n' "${logs}" | grep -F "${DEPRECATED_BATCH_PROCESSOR_LOG}"; then
+    echo "    FAILED: ${label}: logged deprecated batch processor warning"
     failures=$((failures + 1))
   else
     echo "    ok"

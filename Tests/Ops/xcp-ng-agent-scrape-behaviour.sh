@@ -304,16 +304,13 @@ running=$(compose ps --services --status running | sort | tr '\n' ' ')
   || fail "unexpected services running: ${running}"
 wait_for "Xen Orchestra served four scrapes" 90 served_at_least 4
 collector_log >"${WORK_DIR}/collector.log"
-# Since 0.167.0 the collector says as it starts that its batch processor is
-# deprecated. That is no trouble with reading Xen Orchestra.
-grep -E '\b(warn|error)\b' "${WORK_DIR}/collector.log" \
-  | grep -vF 'The batch processor is deprecated.' >"${WORK_DIR}/complaints.log" || true
+grep -E '\b(warn|error)\b' "${WORK_DIR}/collector.log" >"${WORK_DIR}/complaints.log" || true
 if [ -s "${WORK_DIR}/complaints.log" ]; then
   head -5 "${WORK_DIR}/complaints.log"
   fail "the collector logged a warning or an error while reading Xen Orchestra"
 fi
 echo "ok: the collector logged no warning and no error (# EOF without a newline, OpenMetrics seconds, a sample with no timestamp)"
-# The batch processor sends what it holds when the collector stops.
+# The exporter's sending_queue.batch sends what it holds when the collector stops.
 compose stop -t 30 oneuptime-xcp-ng-agent >/dev/null 2>&1
 sleep 3
 [ "$(sink_lines)" -gt 0 ] || fail "nothing reached the sink"

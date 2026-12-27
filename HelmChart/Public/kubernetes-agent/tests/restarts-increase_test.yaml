@@ -101,7 +101,7 @@ tests:
       # connector alike.
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n    metrics:\\n      receivers:\\n(?: *(?:#[^\\n]*|- [^\\n]*)\\n)+      processors:\\n        - memory_limiter\\n(?:        #[^\\n]*\\n)*        - transform/job-failures-increase\\n        - cumulative_to_delta/job-failures-increase\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n(?: *(?:#[^\\n]*|- [^\\n]*)\\n)*?        - batch\\n      exporters:\\n        - otlp_http\\n"
+          pattern: "\\n    metrics:\\n      receivers:\\n(?: *(?:#[^\\n]*|- [^\\n]*)\\n)+      processors:\\n        - memory_limiter\\n(?:        #[^\\n]*\\n)*        - transform/job-failures-increase\\n        - cumulative_to_delta/job-failures-increase\\n        - transform/pod-level-mark\\n        - k8s_attributes\\n        - transform/pod-level-unmark\\n        - resource\\n(?: *(?:#[^\\n]*|- [^\\n]*)\\n)*?      exporters:\\n        - otlp_http\\n"
       # Every workload name, by the pod's UID, which the increase keeps: the
       # pod's IP is first, but no k8s_cluster resource carries one.
       - matchRegex:
