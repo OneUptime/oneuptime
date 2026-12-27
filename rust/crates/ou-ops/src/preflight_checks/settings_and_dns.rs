@@ -38,8 +38,6 @@ const NAME_HINTS: [(&str, &str); 9] = [
     ("HTTPS", "PROVISION_SSL"),
 ];
 
-const NOT_AN_INSTALLS_COMPOSE_FILES: [&str; 1] = ["docker-compose.rust.yml"];
-
 fn is_ident_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_'
 }
@@ -138,9 +136,7 @@ pub fn known_setting_names(cwd: &Path, settings: &Settings) -> Option<HashSet<St
             .collect();
         names.sort();
         for name in names {
-            if is_compose_yaml_name(&name)
-                && !NOT_AN_INSTALLS_COMPOSE_FILES.contains(&name.as_str())
-            {
+            if is_compose_yaml_name(&name) {
                 compose_files.push(cwd.join(name));
             }
         }
