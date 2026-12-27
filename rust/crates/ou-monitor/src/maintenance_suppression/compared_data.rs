@@ -111,11 +111,7 @@ impl ComparedData {
             return Ok(None);
         }
 
-        let is_maintained = |store: &Uuid| {
-            maintained
-                .data_store_ids
-                .contains(store.to_string().as_str())
-        };
+        let is_maintained = |store: &Uuid| maintained.data_store_ids.contains(store);
         let mut kept_quiet_by = BTreeSet::new();
         let mut good_again = Vec::new();
         for one in watched {

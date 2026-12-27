@@ -651,7 +651,7 @@ En databases **Oversikt** sier det samme: tilstanden i toppfeltet (_Tilstand ukj
 
 ## Varsler for en database
 
-Fanene **Varsler** og **Hendelser** for en database viser hva monitorene som navngir den, har åpnet. Mens databasen er i et pågående vindu for planlagt vedlikehold, åpner disse monitorene ingen nye hendelser eller varsler, med mindre de også navngir en ressurs utenfor vinduet. Statusen deres oppdateres fortsatt, og det de åpnet før vinduet, løses fortsatt. Databaser kan også knyttes manuelt til hendelser, varsler og planlagt vedlikehold, som alle andre ressurser: oppretter du en fra databasens egen fane **Hendelser**, **Varsler** eller **Planlagt vedlikehold**, er databasen allerede valgt.
+Fanene **Varsler** og **Hendelser** for en database viser hva monitorene som navngir den, har åpnet. Mens databasen er i et pågående vindu for planlagt vedlikehold, åpner disse monitorene ingen nye hendelser eller varsler, med mindre de også overvåker noe utenfor vinduet. Statusen deres oppdateres fortsatt, og det de åpnet før vinduet, løses fortsatt. Databaser kan også knyttes manuelt til hendelser, varsler og planlagt vedlikehold, som alle andre ressurser: oppretter du en fra databasens egen fane **Hendelser**, **Varsler** eller **Planlagt vedlikehold**, er databasen allerede valgt.
 
 ### Anbefalte monitorer
 
