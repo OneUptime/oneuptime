@@ -501,20 +501,10 @@ impl PublicNoteAsks {
     /// place.
     pub(super) async fn may_be_told(&self, note: &Note, user_id: Uuid) -> Result<bool, AskError> {
         let (user, project) = (user_id.to_string(), note.project_id.to_string());
-        let mut props = props_of_person_in_project(&self.0.pool, &user, &project).await?;
+        let props = props_of_person_in_project(&self.0.pool, &user, &project).await?;
         if !is_project_member(&props, &project) {
             return Ok(false);
         }
-        let teams: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT DISTINCT "teamId" FROM "TeamMember"
-               WHERE "userId" = $1 AND "projectId" = $2 AND "hasAcceptedInvitation" = true
-                 AND "deletedAt" IS NULL AND "teamId" IS NOT NULL"#,
-        )
-        .bind(user_id)
-        .bind(note.project_id)
-        .fetch_all(&self.0.pool)
-        .await?;
-        props.user_team_ids = teams.iter().map(Uuid::to_string).collect();
         let name = note.kind.note_table();
         let table = find_table(name)
             .ok_or_else(|| DbError::Database(format!("No table is named {name}.")))?;

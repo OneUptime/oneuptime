@@ -303,16 +303,14 @@ fn global_from_json(cached: &Map<String, Value>) -> UserGlobalAccessPermission {
     }
 }
 
-/// A person's permissions in a project as their teams there grant them now
-/// (`refreshUserTenantAccessPermission`, nothing kept): the rows of every team they are on in
-/// the project, after the two every member holds, and `ProjectUser`; `None` for one who is on
-/// none. A membership that names no team is no team of theirs, as `getTeamIdsForUser` reads it
+/// The teams a person is on in a project, each once: those of the memberships they accepted
+/// there. A membership that names no team is no team of theirs, as `getTeamIdsForUser` reads it
 /// (Node's read failed on one, #14066).
-async fn read_tenant_permission(
+async fn read_team_ids(
     pool: &PgPool,
     user_id: &str,
     project_id: &str,
-) -> Result<Option<UserTenantAccessPermission>, DbError> {
+) -> Result<Vec<String>, DbError> {
     let team_ids: Vec<Option<String>> = sqlx::query_scalar(
         r#"SELECT "teamId"::text FROM "TeamMember"
         WHERE "userId" = $1::uuid AND "projectId" = $2::uuid AND "hasAcceptedInvitation" = true
@@ -325,7 +323,22 @@ async fn read_tenant_permission(
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
-    let team_ids: Vec<String> = team_ids.into_iter().flatten().collect();
+    let mut seen = HashSet::new();
+    Ok(team_ids
+        .into_iter()
+        .flatten()
+        .filter(|id| seen.insert(id.clone()))
+        .collect())
+}
+
+/// What `team_ids`, the teams a person is on in a project, grant them there now
+/// (`refreshUserTenantAccessPermission`, nothing kept): the rows of every one of them, after the
+/// two every member holds, and `ProjectUser`; `None` for a person who is on none.
+async fn read_tenant_permission(
+    pool: &PgPool,
+    project_id: &str,
+    team_ids: &[String],
+) -> Result<Option<UserTenantAccessPermission>, DbError> {
     if team_ids.is_empty() {
         return Ok(None);
     }
@@ -343,7 +356,7 @@ async fn read_tenant_permission(
             AND tp."deletedAt" IS NULL
         ORDER BY tp."createdAt" DESC, tp."_id" ASC"#,
     )
-    .bind(&team_ids)
+    .bind(team_ids)
     .bind(project_id)
     .fetch_all(pool)
     .await
@@ -353,9 +366,9 @@ async fn read_tenant_permission(
 
 /// What a person may do in a project, as a job reads it for them
 /// (`AccessTokenService.getDatabaseCommonInteractionPropsByUserAndProject`): their id, the
-/// projects they are in and what everyone signed in holds, and what their teams in the project
-/// grant them - none when they are on no team there, so they are no member of it. Read from
-/// their memberships now, as a set nothing kept is built.
+/// projects they are in and what everyone signed in holds, and their teams in the project with
+/// what those grant them - none when they are on no team there, so they are no member of it. Read
+/// from their memberships now, as a set nothing kept is built.
 pub async fn props_of_person_in_project(
     pool: &PgPool,
     user_id: &str,
@@ -379,7 +392,9 @@ pub async fn props_of_person_in_project(
             .collect(),
         global_permissions: GLOBAL_PERMISSIONS.map(String::from).to_vec(),
     });
-    if let Some(permission) = read_tenant_permission(pool, user_id, project_id).await? {
+    props.user_team_ids = read_team_ids(pool, user_id, project_id).await?;
+    let granted = read_tenant_permission(pool, project_id, &props.user_team_ids).await?;
+    if let Some(permission) = granted {
         props
             .user_tenant_access_permission
             .insert(project_id.to_string(), permission);
@@ -575,7 +590,8 @@ impl PgAuthResolver {
         let begun = self.tenant_permissions.begin();
         let marks = [marks::person(user_id), marks::project(project_id)];
         let marks = self.marks_for_new_sets(&marks).await?;
-        let Some(permission) = read_tenant_permission(&self.pool, user_id, project_id).await?
+        let team_ids = read_team_ids(&self.pool, user_id, project_id).await?;
+        let Some(permission) = read_tenant_permission(&self.pool, project_id, &team_ids).await?
         else {
             if clear_if_not_member {
                 self.tenant_permissions.forget(&l1_key);
@@ -605,24 +621,7 @@ impl PgAuthResolver {
             return Ok(team_ids);
         }
         let begun = self.team_ids.begin();
-        let rows: Vec<Option<String>> = sqlx::query_scalar(
-            r#"SELECT "teamId"::text FROM "TeamMember"
-            WHERE "userId" = $1::uuid AND "projectId" = $2::uuid AND "hasAcceptedInvitation" = true
-                AND "deletedAt" IS NULL
-            ORDER BY "createdAt" DESC, "_id" ASC LIMIT $3"#,
-        )
-        .bind(user_id)
-        .bind(project_id)
-        .bind(LIMIT_MAX)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(database_error)?;
-        let mut seen = HashSet::new();
-        let team_ids: Vec<String> = rows
-            .into_iter()
-            .flatten()
-            .filter(|id| seen.insert(id.clone()))
-            .collect();
+        let team_ids = read_team_ids(&self.pool, user_id, project_id).await?;
         self.team_ids
             .keep(begun, &key, team_ids.clone(), TEAM_IDS_TTL_MS, now_ms);
         Ok(team_ids)

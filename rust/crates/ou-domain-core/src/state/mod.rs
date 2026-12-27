@@ -666,17 +666,7 @@ impl CoreDomainState {
         let not_served = Arc::new(NotServed);
         #[cfg(not(any(test, feature = "testkit")))]
         let not_served = Arc::new(UnconfiguredProviders);
-        let plan_vars: Vec<(&str, String)> = [
-            "SUBSCRIPTION_PLAN_FREE",
-            "SUBSCRIPTION_PLAN_BASIC",
-            "SUBSCRIPTION_PLAN_GROWTH",
-            "SUBSCRIPTION_PLAN_SCALE",
-            "SUBSCRIPTION_PLAN_ENTERPRISE",
-        ]
-        .into_iter()
-        .filter_map(|k| env.get_non_empty(k).map(|v| (k, v)))
-        .collect();
-        let subscription_plans = SubscriptionPlans::from_env(plan_vars);
+        let subscription_plans = SubscriptionPlans::from_settings(|name| env.get_non_empty(name));
         let server_products_env = env.get_non_empty("SERVER_PRODUCTS").unwrap_or_default();
         let disable_telemetry_ingestion = env.is_switch_on("DISABLE_TELEMETRY_INGESTION");
         let github_app = GitHubAppConfig::from_env(env);

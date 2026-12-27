@@ -626,20 +626,8 @@ pub(super) async fn move_huntress_connections_to_workflows(
     .map_err(|err| err.to_string())?;
 
     let billing_enabled = crate::billing_enabled(&deps.env);
-    let plans = if billing_enabled {
-        let env_pairs: Vec<(String, String)> = [
-            "SUBSCRIPTION_PLAN_FREE",
-            "SUBSCRIPTION_PLAN_GROWTH",
-            "SUBSCRIPTION_PLAN_SCALE",
-            "SUBSCRIPTION_PLAN_ENTERPRISE",
-        ]
-        .into_iter()
-        .filter_map(|k| Some((k.to_string(), deps.env.get(k)?.to_string())))
-        .collect();
-        Some(SubscriptionPlans::from_env(env_pairs))
-    } else {
-        None
-    };
+    let plans = billing_enabled
+        .then(|| SubscriptionPlans::from_settings(|name| deps.env.get_non_empty(name)));
 
     let mut projects_told: HashSet<Uuid> = HashSet::new();
     let mut moved_count: usize = 0;

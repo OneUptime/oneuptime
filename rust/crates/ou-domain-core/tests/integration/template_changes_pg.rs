@@ -227,8 +227,15 @@ impl Acme {
             .to_string())
     }
 
-    /// The job runs the change, and whoever asked for it reads what came of it.
+    /// The job runs the change to its end, and whoever asked for it reads what came of it.
     async fn runs(&self, who: &Person, change: &str) -> TestResult<Value> {
+        let change = self.runs_and_shows(who, change).await?;
+        assert_eq!(change["status"], "Completed", "{change}");
+        Ok(change)
+    }
+
+    /// The job runs the change, and `who` reads what came of it.
+    async fn runs_and_shows(&self, who: &Person, change: &str) -> TestResult<Value> {
         let cache = Arc::new(LocalCacheBackend::new(64));
         let deps = ExecutorDeps::new(self.scene.pool.clone(), Arc::clone(&self.service), cache)
             .with_auto_import_rules(Arc::new(RuleMonitors::new(self.scene.pool.clone())));
@@ -247,7 +254,6 @@ impl Acme {
         let uri = format!("/api/monitor-template-change/change/{change}");
         let (status, answer) = self.scene.ask(who, Method::GET, &uri, None).await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        assert_eq!(answer["change"]["status"], "Completed", "{answer}");
         Ok(answer["change"].clone())
     }
 
@@ -664,6 +670,37 @@ async fn a_stopped_change_is_told_as_it_is_read() -> TestResult {
         .ask(&acme.owner, Method::GET, &read, None)
         .await?;
     assert_eq!(lines(&answer), Some(2), "{answer}");
+    Ok(())
+}
+
+/// Somebody who is blocked keeps their teams, and what they asked for before does not go on: the
+/// monitors stay as they are, and the change says why.
+#[tokio::test]
+async fn a_change_that_waits_ends_when_whoever_asked_for_it_is_blocked() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    acme.finds(&["10.0.2.1", "10.0.2.2"]).await?;
+    let admins = acme.scene.team("ProjectAdmin").await?;
+    let (somebody, _) = acme.scene.person(false, &[admins]).await?;
+
+    let change = acme.asks_to_move(&somebody).await?;
+    sqlx::query(r#"UPDATE "User" SET "isBlocked" = true WHERE "_id" = $1"#)
+        .bind(somebody.id)
+        .execute(&acme.scene.pool)
+        .await?;
+    let change = acme.runs_and_shows(&acme.owner, &change).await?;
+    assert_eq!(change["status"], "Failed", "{change}");
+    assert_eq!(
+        change["error"],
+        "The person who asked for this change is blocked in OneUptime, so it was stopped. \
+         What it changed is kept."
+    );
+    assert_eq!(change["progress"]["notReached"], 2, "{change}");
+    let none = Vec::<String>::new();
+    assert_eq!(
+        acme.devices_on(acme.camera_health).await?,
+        (none.clone(), none)
+    );
     Ok(())
 }
 

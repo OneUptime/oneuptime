@@ -85,6 +85,15 @@ impl SubscriptionPlan {
     }
 }
 
+/// The variables a server's plans are defined in.
+const PLAN_VARIABLES: [&str; 5] = [
+    "SUBSCRIPTION_PLAN_FREE",
+    "SUBSCRIPTION_PLAN_BASIC",
+    "SUBSCRIPTION_PLAN_GROWTH",
+    "SUBSCRIPTION_PLAN_SCALE",
+    "SUBSCRIPTION_PLAN_ENTERPRISE",
+];
+
 /// The plans the server's environment defines, in their order (Node's
 /// `SubscriptionPlan.getSubscriptionPlans` and the lookups it serves).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -93,6 +102,15 @@ pub struct SubscriptionPlans {
 }
 
 impl SubscriptionPlans {
+    /// The plans of a server whose settings `setting` reads: what one of them holds, by its name.
+    pub fn from_settings(setting: impl Fn(&str) -> Option<String>) -> Self {
+        Self::from_env(
+            PLAN_VARIABLES
+                .into_iter()
+                .filter_map(|name| Some((name, setting(name)?))),
+        )
+    }
+
     /// The plans the `SUBSCRIPTION_PLAN_*` variables among `vars` define,
     /// by their order. A plan whose order is not a number sorts as 0: Node
     /// compares its `NaN` as equal to every order, and leaves it wherever

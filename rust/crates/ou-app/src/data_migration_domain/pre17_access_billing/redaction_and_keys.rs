@@ -105,16 +105,7 @@ pub(super) async fn notify_owners_of_stopped_api_keys_and_scim(
         return Ok(());
     }
 
-    let env_pairs: Vec<(String, String)> = [
-        "SUBSCRIPTION_PLAN_FREE",
-        "SUBSCRIPTION_PLAN_GROWTH",
-        "SUBSCRIPTION_PLAN_SCALE",
-        "SUBSCRIPTION_PLAN_ENTERPRISE",
-    ]
-    .into_iter()
-    .filter_map(|k| Some((k.to_string(), deps.env.get(k)?.to_string())))
-    .collect();
-    let plans = SubscriptionPlans::from_env(env_pairs);
+    let plans = SubscriptionPlans::from_settings(|name| deps.env.get_non_empty(name));
     let now = Utc::now();
 
     let project_ids: Vec<Uuid> = sqlx::query_scalar(
