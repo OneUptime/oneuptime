@@ -221,6 +221,7 @@ pub const PARTIAL_SOURCES: &[(&str, &str)] = node_files!(
         "LinkBlock",
         "Logo",
         "OwnerInfo",
+        "OwnerStatusUpdatesNotice",
         "RequestOriginFields",
         "SeverityBadge",
         "Start",
@@ -992,4 +993,61 @@ pub fn render_email(
         )?
     };
     Ok(RenderedEmail { subject, body })
+}
+
+#[cfg(test)]
+mod owner_status_updates_tests {
+    use super::*;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn owner_status_updates_partial_renders_switch_off_or_keeps_original_sentence() -> TestResult {
+        let on_html = render_email_template("MonitorOwnerAdded.hbs", &json!({}))?;
+        assert!(
+            on_html.contains("You will be notified when the status of this monitor changes."),
+            "expected original sentence when switch is on: {on_html}"
+        );
+        assert!(
+            !on_html.contains("is off for you."),
+            "unexpected off-notice when switch is on: {on_html}"
+        );
+
+        let off_html = render_email_template(
+            "MonitorOwnerAdded.hbs",
+            &json!({
+                "futureUpdatesSwitchOff": true,
+                "futureUpdatesSwitchName": "Monitor status changed",
+                "futureUpdatesReason": "to hear when this monitor goes down or comes back",
+                "futureUpdatesSettingsUrl": "https://oneuptime.example.com/dashboard/p1/user-settings/notification-settings?tab=monitoring",
+            }),
+        )?;
+        assert!(
+            !off_html.contains("You will be notified when the status of this monitor changes."),
+            "must not promise future updates when switch is off: {off_html}"
+        );
+        assert!(
+            off_html.contains("Monitor status changed</strong> is off for you. Turn it on in your <a class=\"st-Link\" href=\"https://oneuptime.example.com/dashboard/p1/user-settings/notification-settings?tab&#x3D;monitoring\" style=\"color: #111111; font-weight: 500; text-decoration: underline;\">notification settings</a> to hear when this monitor goes down or comes back."),
+            "unexpected off-notice html: {off_html}"
+        );
+
+        let off_without_url = render_email_template(
+            "StatusPageOwnerAdded.hbs",
+            &json!({
+                "futureUpdatesSwitchOff": true,
+                "futureUpdatesSwitchName": "Status page announcement posted",
+                "futureUpdatesReason": "to hear when new announcements are posted on this status page",
+            }),
+        )?;
+        assert!(
+            !off_without_url.contains("You will be notified when new announcements are posted"),
+            "{off_without_url}"
+        );
+        assert!(
+            off_without_url.contains("Status page announcement posted</strong> is off for you. Turn it on in your notification settings to hear when new announcements are posted on this status page."),
+            "{off_without_url}"
+        );
+        Ok(())
+    }
 }

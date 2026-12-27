@@ -2,6 +2,7 @@
 //! its own provider, and none waits for another's (Node hands them all over and waits for none).
 
 use super::chat_words::ChatWords;
+use super::future_updates::apply_future_updates_notice;
 use super::methods::NoticeMethods;
 use super::service::{derive_push_entity_data, push_tag, webhook_summary};
 use super::settings_tab::tab_query;
@@ -212,6 +213,8 @@ impl Notice {
                     tab_query(&req.event_type)
                 ))
             });
+        apply_future_updates_notice(&self.dispatcher, req.project_id, req.user_id, &mut envelope)
+            .await;
         let (pool, project, person) = (self.dispatcher.pool(), req.project_id, req.user_id);
         let (event, now) = (req.event_type.as_str(), Utc::now());
         if !self.options.at_once
