@@ -199,6 +199,7 @@ import Route from "../../../Types/API/Route";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import { TwilioConfigUse } from "../../../Types/CallAndSMS/TwilioConfigUse";
 import ObjectID from "../../../Types/ObjectID";
+import StatusPageSubscriberNotificationEventType from "../../../Types/StatusPage/StatusPageSubscriberNotificationEventType";
 import StatusPageSubscriberNotificationMethod from "../../../Types/StatusPage/StatusPageSubscriberNotificationMethod";
 import Field from "../../../UI/Components/Forms/Types/Field";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -267,6 +268,9 @@ const PAGE_PROPS: PageComponentProps = {
 
 let storedStatusPage: Record<string, unknown> = {};
 let linkedMethods: Array<StatusPageSubscriberNotificationMethod> = [];
+// The event of each linked template: an incident's, unless a test says otherwise.
+let linkedEvent: StatusPageSubscriberNotificationEventType =
+  StatusPageSubscriberNotificationEventType.SubscriberIncidentCreated;
 
 beforeEach(() => {
   recordedTables.length = 0;
@@ -278,6 +282,8 @@ beforeEach(() => {
 
   storedStatusPage = {};
   linkedMethods = [];
+  linkedEvent =
+    StatusPageSubscriberNotificationEventType.SubscriberIncidentCreated;
 
   getItemMock.mockReset();
   getItemMock.mockImplementation(async (): Promise<unknown> => {
@@ -298,6 +304,7 @@ beforeEach(() => {
           const template: StatusPageSubscriberNotificationTemplate =
             new StatusPageSubscriberNotificationTemplate();
           template.notificationMethod = method;
+          template.eventType = linkedEvent;
 
           const link: StatusPageSubscriberNotificationTemplateStatusPage =
             new StatusPageSubscriberNotificationTemplateStatusPage();
@@ -654,6 +661,10 @@ describe("Subscriber Settings", () => {
       return screen.queryByTestId("custom-templates-require-configuration");
     }
 
+    function notUsed(): HTMLElement | null {
+      return screen.queryByTestId("linked-templates-not-used");
+    }
+
     test("no linked template, and no Custom SMTP or Twilio Config: nothing to warn about", async () => {
       linkedMethods = [];
 
@@ -665,16 +676,70 @@ describe("Subscriber Settings", () => {
       ).not.toBeInTheDocument();
     });
 
-    test("Slack, Microsoft Teams and webhook templates need nothing more", async () => {
+    test("Slack and Microsoft Teams templates need nothing more", async () => {
       linkedMethods = [
         StatusPageSubscriberNotificationMethod.Slack,
         StatusPageSubscriberNotificationMethod.MicrosoftTeams,
-        StatusPageSubscriberNotificationMethod.Webhook,
       ];
 
       await openTemplates();
 
       expect(warning()).not.toBeInTheDocument();
+      expect(notUsed()).not.toBeInTheDocument();
+    });
+
+    test("a linked webhook template: says that webhook templates are not used", async () => {
+      linkedMethods = [
+        StatusPageSubscriberNotificationMethod.Slack,
+        StatusPageSubscriberNotificationMethod.Webhook,
+      ];
+
+      await openTemplates();
+
+      await waitFor(() => {
+        expect(notUsed()).toBeInTheDocument();
+      });
+      expect(notUsed()).toHaveTextContent("Some Linked Templates Are Not Used");
+      expect(notUsed()).toHaveTextContent(
+        "Webhook subscribers always get the standard JSON payload, so Webhook templates are not used.",
+      );
+      // Nothing to configure would make it used.
+      expect(warning()).not.toBeInTheDocument();
+    });
+
+    test("a linked SMS template of the welcome: says that only Email templates are used for it", async () => {
+      linkedEvent =
+        StatusPageSubscriberNotificationEventType.SubscriberSubscribed;
+      linkedMethods = [
+        StatusPageSubscriberNotificationMethod.SMS,
+        StatusPageSubscriberNotificationMethod.Slack,
+      ];
+
+      await openTemplates();
+
+      await waitFor(() => {
+        expect(notUsed()).toBeInTheDocument();
+      });
+      expect(notUsed()).toHaveTextContent(
+        "Only Email templates are used for Subscriber Subscription Confirmation, Subscriber Subscribed and Subscriber Report.",
+      );
+      // A Twilio Config would not make it used either.
+      expect(warning()).not.toBeInTheDocument();
+    });
+
+    test("the Link form offers no webhook template", async () => {
+      await openTemplates();
+
+      const [field] = lastTable()["formFields"] as Array<{
+        dropdownModal: { query: { notificationMethod: Includes } };
+      }>;
+
+      expect(field!.dropdownModal.query.notificationMethod.values).toEqual([
+        StatusPageSubscriberNotificationMethod.Email,
+        StatusPageSubscriberNotificationMethod.SMS,
+        StatusPageSubscriberNotificationMethod.Slack,
+        StatusPageSubscriberNotificationMethod.MicrosoftTeams,
+      ]);
     });
 
     test("a linked Email template without a Custom SMTP: says the email templates are not used", async () => {
@@ -753,7 +818,7 @@ describe("Subscriber Settings", () => {
       expect(warning()).not.toHaveTextContent("Custom SMTP is not configured");
     });
 
-    test("asks for this page's linked templates and their method, each time the table loads", async () => {
+    test("asks for this page's linked templates, their method and event, each time the table loads", async () => {
       await openTemplates();
 
       expect(getListMock).toHaveBeenCalledTimes(1);
@@ -775,6 +840,7 @@ describe("Subscriber Settings", () => {
         _id: true,
         statusPageSubscriberNotificationTemplate: {
           notificationMethod: true,
+          eventType: true,
         },
       });
 

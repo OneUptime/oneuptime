@@ -22,9 +22,10 @@ import StatusPageSubscriberNotificationMethod from "Common/Types/StatusPage/Stat
  *   is just `{{{body}}}`), so the user has to provide their own styling — the
  *   HTML below produces a similar visual result that is short enough to
  *   translate.
- * - Webhook defaults are best-effort JSON since the workers don't currently
- *   dispatch webhook notifications, but the form still allows creating these
- *   templates.
+ *
+ * A template that is never used has none: a webhook's, and the SMS, Slack and
+ * Microsoft Teams ones of a confirmation, the welcome after it and a report
+ * (see SubscriberTemplateConfiguration.ts).
  */
 
 export interface DefaultSubscriberNotificationTemplate {
@@ -179,21 +180,6 @@ const incidentCreatedDefaults: EventDefaults = {
 **Description:** {{incidentDescription}}
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
   },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "incident.created",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "incident": {
-    "title": "{{incidentTitle}}",
-    "description": "{{incidentDescription}}",
-    "severity": "{{incidentSeverity}}",
-    "resourcesAffected": "{{resourcesAffected}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
-  },
 };
 
 const incidentStateChangedDefaults: EventDefaults = {
@@ -235,22 +221,6 @@ const incidentStateChangedDefaults: EventDefaults = {
 **Status:** {{incidentState}}
 
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
-  },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "incident.stateChanged",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "incident": {
-    "title": "{{incidentTitle}}",
-    "description": "{{incidentDescription}}",
-    "severity": "{{incidentSeverity}}",
-    "state": "{{incidentState}}",
-    "resourcesAffected": "{{resourcesAffected}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
   },
 };
 
@@ -298,23 +268,6 @@ const incidentNoteCreatedDefaults: EventDefaults = {
 {{note}}
 
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
-  },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "incident.noteCreated",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "incident": {
-    "title": "{{incidentTitle}}",
-    "severity": "{{incidentSeverity}}",
-    "state": "{{incidentState}}",
-    "resourcesAffected": "{{resourcesAffected}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "note": "{{note}}",
-  "postedAt": "{{postedAt}}",
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
   },
 };
 
@@ -364,21 +317,6 @@ const incidentNoteUpdatedDefaults: EventDefaults = {
 
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
   },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "incident.noteUpdated",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "incident": {
-    "title": "{{incidentTitle}}",
-    "severity": "{{incidentSeverity}}",
-    "resourcesAffected": "{{resourcesAffected}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "note": "{{note}}",
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
-  },
 };
 
 const incidentPostmortemPublishedDefaults: EventDefaults = {
@@ -419,21 +357,6 @@ const incidentPostmortemPublishedDefaults: EventDefaults = {
 **Postmortem:** {{postmortemNote}}
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
   },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "incident.postmortemPublished",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "incident": {
-    "title": "{{incidentTitle}}",
-    "severity": "{{incidentSeverity}}",
-    "resourcesAffected": "{{resourcesAffected}}",
-    "postmortemNote": "{{postmortemNote}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
-  },
 };
 
 const announcementCreatedDefaults: EventDefaults = {
@@ -466,19 +389,6 @@ const announcementCreatedDefaults: EventDefaults = {
 **Description:** {{announcementDescription}}
 
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
-  },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "announcement.created",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "announcement": {
-    "title": "{{announcementTitle}}",
-    "description": "{{announcementDescription}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
   },
 };
 
@@ -513,19 +423,6 @@ const announcementUpdatedDefaults: EventDefaults = {
 **Description:** {{announcementDescription}}
 
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
-  },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "announcement.updated",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "announcement": {
-    "title": "{{announcementTitle}}",
-    "description": "{{announcementDescription}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
   },
 };
 
@@ -576,22 +473,6 @@ const scheduledMaintenanceCreatedDefaults: EventDefaults = {
 
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
   },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "scheduledMaintenance.created",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "scheduledMaintenance": {
-    "title": "{{scheduledMaintenanceTitle}}",
-    "description": "{{scheduledMaintenanceDescription}}",
-    "scheduledStartTime": "{{scheduledStartTime}}",
-    "scheduledEndTime": "{{scheduledEndTime}}",
-    "resourcesAffected": "{{resourcesAffected}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
-  },
 };
 
 const scheduledMaintenanceStateChangedDefaults: EventDefaults = {
@@ -630,21 +511,6 @@ const scheduledMaintenanceStateChangedDefaults: EventDefaults = {
 **State Changed To:** {{scheduledMaintenanceState}}
 **Resources Affected:** {{resourcesAffected}}
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
-  },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "scheduledMaintenance.stateChanged",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "scheduledMaintenance": {
-    "title": "{{scheduledMaintenanceTitle}}",
-    "description": "{{scheduledMaintenanceDescription}}",
-    "state": "{{scheduledMaintenanceState}}",
-    "resourcesAffected": "{{resourcesAffected}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
   },
 };
 
@@ -692,22 +558,6 @@ const scheduledMaintenanceNoteCreatedDefaults: EventDefaults = {
 
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
   },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "scheduledMaintenance.noteCreated",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "scheduledMaintenance": {
-    "title": "{{scheduledMaintenanceTitle}}",
-    "description": "{{scheduledMaintenanceDescription}}",
-    "state": "{{scheduledMaintenanceState}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "note": "{{note}}",
-  "postedAt": "{{postedAt}}",
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
-  },
 };
 
 const scheduledMaintenanceNoteUpdatedDefaults: EventDefaults = {
@@ -751,20 +601,6 @@ const scheduledMaintenanceNoteUpdatedDefaults: EventDefaults = {
 
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
   },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "scheduledMaintenance.noteUpdated",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "scheduledMaintenance": {
-    "title": "{{scheduledMaintenanceTitle}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "note": "{{note}}",
-  "postedAt": "{{postedAt}}",
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
-  },
 };
 
 const episodeCreatedDefaults: EventDefaults = {
@@ -804,21 +640,6 @@ const episodeCreatedDefaults: EventDefaults = {
 **Resources Affected:** {{resourcesAffected}}
 **Description:** {{episodeDescription}}
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
-  },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "episode.created",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "episode": {
-    "title": "{{episodeTitle}}",
-    "description": "{{episodeDescription}}",
-    "severity": "{{episodeSeverity}}",
-    "resourcesAffected": "{{resourcesAffected}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
   },
 };
 
@@ -861,21 +682,6 @@ const episodeStateChangedDefaults: EventDefaults = {
 **Status:** {{episodeState}}
 
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
-  },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "episode.stateChanged",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "episode": {
-    "title": "{{episodeTitle}}",
-    "severity": "{{episodeSeverity}}",
-    "state": "{{episodeState}}",
-    "resourcesAffected": "{{resourcesAffected}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
   },
 };
 
@@ -923,21 +729,6 @@ const episodeNoteCreatedDefaults: EventDefaults = {
 {{note}}
 
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
-  },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "episode.noteCreated",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "episode": {
-    "title": "{{episodeTitle}}",
-    "severity": "{{episodeSeverity}}",
-    "resourcesAffected": "{{resourcesAffected}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "note": "{{note}}",
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
   },
 };
 
@@ -987,21 +778,6 @@ const episodeNoteUpdatedDefaults: EventDefaults = {
 
 [View Status Page]({{statusPageUrl}}) | [Unsubscribe]({{unsubscribeUrl}})`,
   },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "episode.noteUpdated",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "episode": {
-    "title": "{{episodeTitle}}",
-    "severity": "{{episodeSeverity}}",
-    "resourcesAffected": "{{resourcesAffected}}",
-    "detailsUrl": "{{detailsUrl}}"
-  },
-  "note": "{{note}}",
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
-  },
 };
 
 /*
@@ -1020,9 +796,6 @@ const episodeNoteUpdatedDefaults: EventDefaults = {
  * tiles become three rows, label on the left and value on the right
  * (td.st-Stat, as the built-in report's Partials/Style.hbs does): a third of
  * a phone was narrower than "minutes", and the word broke in two.
- * SMS / Slack / Microsoft Teams / Webhook reports have no worker send path
- * today, so their defaults are best-effort summaries (like Webhook is for the
- * other events) and exist only so the form is usable.
  */
 const reportDefaults: EventDefaults = {
   [StatusPageSubscriberNotificationMethod.Email]: {
@@ -1109,46 +882,6 @@ const reportDefaults: EventDefaults = {
   {{/if}}
 </div>`,
   },
-  [StatusPageSubscriberNotificationMethod.SMS]: {
-    body: `{{statusPageName}} uptime report for {{report.reportPeriodName}} ({{report.reportDates}}): {{report.averageUptimePercent}} average uptime, {{report.totalIncidents}} incidents, {{report.totalDowntimeInHoursAndMinutes}} downtime. {{statusPageUrl}}`,
-  },
-  [StatusPageSubscriberNotificationMethod.Slack]: {
-    body: `## 📊 Uptime Report - {{statusPageName}}
-
-**Period:** {{report.reportPeriodName}} ({{report.reportDates}} {{report.reportTimezone}})
-**Average Uptime:** {{report.averageUptimePercent}}
-**Total Downtime:** {{report.totalDowntimeInHoursAndMinutes}}
-**Incidents:** {{report.totalIncidents}}
-
-[View Status Page]({{statusPageUrl}})`,
-  },
-  [StatusPageSubscriberNotificationMethod.MicrosoftTeams]: {
-    body: `## 📊 Uptime Report - {{statusPageName}}
-**Period:** {{report.reportPeriodName}} ({{report.reportDates}} {{report.reportTimezone}})
-**Average Uptime:** {{report.averageUptimePercent}}
-**Total Downtime:** {{report.totalDowntimeInHoursAndMinutes}}
-**Incidents:** {{report.totalIncidents}}
-[View Status Page]({{statusPageUrl}})`,
-  },
-  [StatusPageSubscriberNotificationMethod.Webhook]: {
-    body: `{
-  "event": "subscriber.report",
-  "statusPage": "{{statusPageName}}",
-  "statusPageUrl": "{{statusPageUrl}}",
-  "report": {
-    "reportDates": "{{report.reportDates}}",
-    "reportPeriodName": "{{report.reportPeriodName}}",
-    "reportStartDate": "{{report.reportStartDate}}",
-    "reportEndDate": "{{report.reportEndDate}}",
-    "reportTimezone": "{{report.reportTimezone}}",
-    "averageUptimePercent": "{{report.averageUptimePercent}}",
-    "totalDowntimeInHoursAndMinutes": "{{report.totalDowntimeInHoursAndMinutes}}",
-    "totalIncidents": "{{report.totalIncidents}}",
-    "totalResources": "{{report.totalResources}}"
-  },
-  "unsubscribeUrl": "{{unsubscribeUrl}}"
-}`,
-  },
 };
 
 const defaultsByEvent: Record<
@@ -1216,8 +949,6 @@ export const getDefaultTemplateLanguage: (
   switch (notificationMethod) {
     case StatusPageSubscriberNotificationMethod.Email:
       return "html";
-    case StatusPageSubscriberNotificationMethod.Webhook:
-      return "json";
     case StatusPageSubscriberNotificationMethod.Slack:
     case StatusPageSubscriberNotificationMethod.MicrosoftTeams:
       return "markdown";

@@ -417,7 +417,7 @@ On OneUptime Cloud, subscriber notification templates are a **Scale** plan featu
 | **SMS**                            | a **Twilio Config**                                                            |
 | **Slack** and **Microsoft Teams**  | nothing more                                                                   |
 
-Without them the page sends its default email or SMS. When a linked Email or SMS template cannot be used for that reason, the **Notification Templates** tab says so with **Custom Templates Require Configuration**. Custom SMTP and Twilio configs need the **Growth** plan or above. Webhook subscribers always get the standard JSON payload.
+Without them the page sends its default email or SMS. When a linked Email or SMS template cannot be used for that reason, the **Notification Templates** tab says so with **Custom Templates Require Configuration**. Custom SMTP and Twilio configs need the **Growth** plan or above. Webhook subscribers always get the standard JSON payload. For **Subscriber Subscription Confirmation**, **Subscriber Subscribed** and **Subscriber Report** only an **Email** template is used.
 
 None of this is needed to put incident custom fields into messages. Fields marked **Include in Subscriber Notifications** are in the default email, Slack, Microsoft Teams and webhook messages on every plan that has custom fields (see [Incident custom fields in notifications](#incident-custom-fields-in-notifications)). A custom template is for placing them yourself, anywhere in your own layout.
 

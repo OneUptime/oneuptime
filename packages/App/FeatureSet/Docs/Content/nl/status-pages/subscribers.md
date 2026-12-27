@@ -417,7 +417,7 @@ Op OneUptime Cloud zijn meldingssjablonen voor abonnees een functie van het abon
 | **SMS** | een **Twilio-configuratie** |
 | **Slack** en **Microsoft Teams** | niets meer |
 
-Zonder die verstuurt de pagina haar standaard-e-mail of -sms. Wanneer een gekoppeld e-mail- of sms-sjabloon om die reden niet kan worden gebruikt, meldt het tabblad **Meldingssjablonen** dat met **Aangepaste sjablonen vereisen configuratie**. Aangepaste SMTP- en Twilio-configuraties hebben het abonnement **Growth** of hoger nodig. Webhook-abonnees krijgen altijd de standaard-JSON-payload.
+Zonder die verstuurt de pagina haar standaard-e-mail of -sms. Wanneer een gekoppeld e-mail- of sms-sjabloon om die reden niet kan worden gebruikt, meldt het tabblad **Meldingssjablonen** dat met **Aangepaste sjablonen vereisen configuratie**. Aangepaste SMTP- en Twilio-configuraties hebben het abonnement **Growth** of hoger nodig. Webhook-abonnees krijgen altijd de standaard-JSON-payload. Voor **Bevestiging van abonnement**, **Abonnement afgesloten** en **Rapport voor abonnees** wordt alleen een sjabloon voor **E-mail** gebruikt.
 
 Niets hiervan is nodig om aangepaste incidentvelden in berichten te zetten. Velden die zijn gemarkeerd met **Opnemen in meldingen aan abonnees** staan in de standaardberichten via e-mail, Slack, Microsoft Teams en webhook op elk abonnement dat aangepaste velden heeft (zie [Aangepaste incidentvelden in meldingen](#aangepaste-incidentvelden-in-meldingen)). Een aangepast sjabloon is om ze zelf te plaatsen, waar dan ook in uw eigen opmaak.
 
